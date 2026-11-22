@@ -1,8 +1,7 @@
-//! The ledger arm under wrong wall clocks and restarts, for rows of the three origins of the prune
-//! (ADR-166; task L2d4g of `10-dynamic-updates-later.md`, the regressions of reviews L2-001,
-//! L2N-001 and L2D-001, and plan 3). The test keeps its own real time: the instants that it gives
-//! to the batches. A row must stand 7 days of that time after it finished, whatever the wall clock
-//! read, and go once 7 days and 1 hour of it pass after its stamp and the start hold is over.
+//! The ledger arm under wrong wall clocks and restarts, for rows of the three origins of the prune.
+//! The test keeps its own real time: the instants that it gives to the batches. A row must stand 7
+//! days of that time after it finished, whatever the wall clock read, and go once 7 days and 1 hour
+//! of it pass after its stamp and the start hold is over.
 
 #![allow(clippy::unwrap_used)]
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
@@ -91,11 +90,10 @@ impl Wall {
 
 /// Under each wall clock, rows of the three origins finish after the first batch of the process,
 /// and a batch stamps them a second later. No row goes 7 days after it finished, nor at its cutoff
-/// exactly, and every row goes a second past it (reviews L2-001, L2N-001, L2D-001): a clock 8
-/// days behind that comes back a minute later, with the rows finished inside that minute; a clock
-/// of 1970, and one 10 days behind, then a sync; and a recovery of 3 hours under a wall clock that
-/// does not move, after which the rows finish. Breaks: the cutoff by the time of finish, and B5 of
-/// plan 3 (a batch that takes the rows of ACME alone).
+/// exactly, and every row goes a second past it: a clock 8 days behind that comes back a minute
+/// later, with the rows finished inside that minute; a clock of 1970, and one 10 days behind, then
+/// a sync; and a recovery of 3 hours under a wall clock that does not move, after which the rows
+/// finish. Breaks: the cutoff by the time of finish, and a batch that takes the rows of ACME alone.
 #[cfg(debug_assertions)]
 #[test]
 fn rows_stand_7_days_whatever_the_wall_clock_reads() {
@@ -123,11 +121,11 @@ fn rows_stand_7_days_whatever_the_wall_clock_reads() {
     }
 }
 
-/// A process stamps rows of the three origins, and 100 s later a restart reads a wall clock 30
-/// days ahead. The new process has a frame and a start hold of its own, so the rows stand 7 days
-/// and 1 hour of it, though its cutoff is past their stamps at once, and go after that. Break B7
-/// of plan 3: a frame kept across the restart, which ends the hold 7 days and 1 hour after the
-/// first start and takes the rows 89 s early.
+/// A process stamps rows of the three origins, and 100 s later a restart reads a wall clock 30 days
+/// ahead. The new process has a frame and a start hold of its own, so the rows stand 7 days and 1
+/// hour of it, though its cutoff is past their stamps at once, and go after that. Break: a frame
+/// kept across the restart, which ends the hold 7 days and 1 hour after the first start and takes
+/// the rows 89 s early.
 #[cfg(debug_assertions)]
 #[test]
 fn a_restart_with_a_clock_30_days_ahead_keeps_rows_through_its_hold() {

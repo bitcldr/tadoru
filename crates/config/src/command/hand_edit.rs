@@ -45,9 +45,9 @@ impl ConfigManager {
     /// frozen zone, and where the record of the running revision cannot be read or names another
     /// revision, so that nothing proves that it leaves the files of a frozen zone.
     ///
-    /// A stub zone that runs takes the rule of a stub first ([`ConfigManager::stub_rule`],
-    /// decisions 14 and 130): its deletion passes, and a change of its settings alone passes where
-    /// no journal left a trace under its id and is refused where one did.
+    /// A stub zone that runs takes the rule of a stub first ([`ConfigManager::stub_rule`]): its
+    /// deletion passes, and a change of its settings alone passes where no journal left a trace
+    /// under its id and is refused where one did.
     pub(super) fn check_frozen(
         &self,
         payload: &Payload,
@@ -110,8 +110,7 @@ impl ConfigManager {
                     ));
                 }
                 // Before the replay of a process that holds the serial witness, every zone with a
-                // journal waits for the replay to read it, for each writer of its files (A-001,
-                // decision 93).
+                // journal waits for the replay to read it, for each writer of its files.
                 Held::Unread(why) if self.holds_witness() => {
                     let what = match stays {
                         true => "takes no change of its files",
@@ -290,11 +289,11 @@ impl ConfigManager {
 
     /// Refuse an edit of the files of zone `id` by hand where the running generation `parent` runs
     /// it as a stub: any change of a stub's files that neither deletes it whole nor changes its
-    /// settings alone, which [`ConfigManager::stub_rule`] takes first. It comes
-    /// before the freeze state, so the refusal is one before the replay and after it, and names no
-    /// thaw, which takes no stub. A stub with a trace of a journal gets the words of decision 14,
-    /// and one with none the ways that a stub changes. With no `parent`, the checks of any zone
-    /// follow.
+    /// settings alone, which [`ConfigManager::stub_rule`] takes first. It comes before the freeze
+    /// state, so the refusal is one before the replay and after it, and names no thaw, which takes
+    /// no stub. A stub with a trace of a journal gets the words that name the deletion of the stub
+    /// as the way out, and one with none the ways that a stub changes. With no `parent`, the checks
+    /// of any zone follow.
     fn no_hand_edit_of_a_stub(
         &self,
         parent: Option<&ConfigGeneration>,
@@ -316,7 +315,7 @@ impl ConfigManager {
 
     /// Whether `payload` changes the settings of a stub zone of the running generation `parent`
     /// that holds a trace of a journal, so that a change equal to the files that run still meets
-    /// its refusal rather than the answer of no change (review R-SN-001).
+    /// its refusal rather than the answer of no change.
     pub(super) fn meets_a_stub_trace(&self, payload: &Payload, parent: &ConfigGeneration) -> bool {
         let mut changes = Vec::new();
         edits_of(payload, &mut changes);
@@ -333,11 +332,10 @@ impl ConfigManager {
     }
 
     /// Whether the running generation `parent` holds zone `id` as a stub zone, read with every
-    /// check of a stub. Files that do not read say no, and the checks that follow refuse them.
-    /// What zone `id` is in the running generation `parent`, from its `zone.toml` alone, read as
-    /// its record holds it ([`ConfigManager::file_of`]), so damage of its other files hides no
-    /// stub (review SR-002). A zone that the record does not hold reads as a primary: nothing of it
-    /// runs as a stub.
+    /// check of a stub. Files that do not read say no, and the checks that follow refuse them. What
+    /// zone `id` is in the running generation `parent`, from its `zone.toml` alone, read as its
+    /// record holds it ([`ConfigManager::file_of`]), so damage of its other files hides no stub. A
+    /// zone that the record does not hold reads as a primary: nothing of it runs as a stub.
     pub(super) fn kind_in(&self, parent: &ConfigGeneration, id: &zone::ZoneId) -> Running {
         let meta = Path::new(crate::zones::DIR)
             .join(id.as_str())
@@ -393,7 +391,7 @@ impl ConfigManager {
             let doubted = match &held {
                 Held::Frozen(_) => None,
                 Held::Doubted(way_out) => Some(way_out.clone()),
-                // Before the replay, a zone with a journal can still be frozen (A-001).
+                // Before the replay, a zone with a journal can still be frozen.
                 Held::Unread(why) if self.holds_witness() => Some(format!(
                     "Nothing of it is taken before the replay of the start reads its journal \
                      ({why}): make the zone again once the start has replayed the journals"
@@ -448,10 +446,10 @@ impl ConfigManager {
         let Some(record) = crate::projected::Record::read(&self.roots.state.path).usable() else {
             return Ok(false);
         };
-        // Through held directories, with no link followed and each file bounded, because this
-        // runs under the lock of the applier: a pipe here held every command, a link read a file
-        // outside the root, and a file of any size was read whole. Found by the plan pass of the
-        // walk through held directories.
+        // Through held directories, with no link followed and each file bounded, because this runs
+        // under the lock of the applier: a pipe here held every command, a link read a file outside
+        // the root, and a file of any size was read whole. The plan pass of the walk through held
+        // directories found it.
         let inside = Path::new(crate::zones::DIR).join(id.as_str());
         let looked = |refused: crate::walk::Refused| {
             let error = refused.into_config("zones");
@@ -661,7 +659,7 @@ impl ConfigManager {
                     }
                 }
                 // A zone whose `zone.toml` of the running generation does not read can be a stub,
-                // so a trace refuses any change of it, its drop included (review SR-002).
+                // so a trace refuses any change of it, its drop included.
                 Running::Unread(why) => {
                     if let Some(trace) = self.journal_trace(&id) {
                         let how = format!(
@@ -817,8 +815,8 @@ impl ConfigManager {
             .cloned();
         if let Some(reason) = stopped {
             // A journal that ends in a freeze takes no remake, and a stopped zone takes no thaw,
-            // but a cut back to the freeze keeps it, so the next start finds the zone frozen
-            // (review HE2-003). The message names the cut only where the cut works (FR2-001).
+            // but a cut back to the freeze keeps it, so the next start finds the zone frozen. The
+            // message names the cut only where the cut works.
             let problem = match self.freeze_cut(id) {
                 FreezeCut::Keeps => format!(
                     "zone {id} is stopped ({reason}) and its journal ends in a freeze, so it takes \
@@ -878,11 +876,11 @@ impl ConfigManager {
         }
     }
 
-    /// What a cut does for the freeze in which the whole frames of the journal of zone `id` end.
-    /// It keeps the freeze where every check of the cut passes ([`ConfigManager::cut_of`]) and its
-    /// default point is that freeze (review FR2-001). The server can run here, so the zone is read
-    /// with no write ([`ConfigManager::read_journal_command`], [`ReadFor::Generation`]). The cut,
-    /// run later with the server stopped, reads it again.
+    /// What a cut does for the freeze in which the whole frames of the journal of zone `id` end. It
+    /// keeps the freeze where every check of the cut passes ([`ConfigManager::cut_of`]) and its
+    /// default point is that freeze. The server can run here, so the zone is read with no write
+    /// ([`ConfigManager::read_journal_command`], [`ReadFor::Generation`]). The cut, run later with
+    /// the server stopped, reads it again.
     fn freeze_cut(&self, id: &zone::ZoneId) -> FreezeCut {
         let bytes = std::fs::read(self.journal_path(id)).ok();
         let Ok(Some(frozen)) = self.standing_freeze(id, bytes.as_deref()) else {
@@ -1017,8 +1015,8 @@ fn doubted(id: &zone::ZoneId, what: &str, way_out: &str) -> String {
     format!("zone {id} {what} while its freeze state is not certain: {way_out}")
 }
 
-/// The words of a refusal of zone `id` before the replay of a process that holds the serial
-/// witness has read its journal: `what` it takes not, and `why` it waits (A-001, decision 93).
+/// The words of a refusal of zone `id` before the replay of a process that holds the serial witness
+/// has read its journal: `what` it takes not, and `why` it waits.
 fn unreplayed(id: &zone::ZoneId, what: &str, why: &str) -> String {
     format!(
         "zone {id} {what} before the replay of the start reads its journal ({why}). Try again once \
@@ -1027,8 +1025,8 @@ fn unreplayed(id: &zone::ZoneId, what: &str, why: &str) -> String {
 }
 
 /// The words of the refusal of a rollback over the stub `id`, which holds `trace` of a journal of a
-/// primary zone, where `how` says what the rollback does to it (ADR-332 points 4 and 5). The way
-/// out is its deletion, after which the rollback makes the zone again.
+/// primary zone, where `how` says what the rollback does to it. The way out is its deletion, after
+/// which the rollback makes the zone again.
 fn rolled_back_stub(id: &zone::ZoneId, how: &str, trace: &str) -> String {
     format!(
         "zone {id}: this stub holds the journal of a primary zone, and {how} (found: {trace}). \
@@ -1040,7 +1038,7 @@ fn rolled_back_stub(id: &zone::ZoneId, how: &str, trace: &str) -> String {
 }
 
 /// What a zone is in a running revision, read from its `zone.toml` alone, so a stub whose other
-/// files do not read is still a stub (review SR-002).
+/// files do not read is still a stub.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Running {
     Primary,
@@ -1072,7 +1070,7 @@ pub(super) fn kind_of_meta(meta: &[u8]) -> Running {
 /// What zone `id` is in the generation directory `generation`, from its `zone.toml` read through
 /// held directories with its bound, or `None` where the directory holds no directory of it. A
 /// directory of the zone with no `zone.toml` in it is `Unread`: its zone can be a stub whose
-/// `zone.toml` is gone (review SR-R2-001).
+/// `zone.toml` is gone.
 pub(super) fn kind_in_directory(generation: &Path, id: &zone::ZoneId) -> Option<Running> {
     let meta = Path::new(crate::zones::DIR)
         .join(id.as_str())

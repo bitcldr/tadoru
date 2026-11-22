@@ -81,8 +81,8 @@ impl Cut {
     }
 
     /// The line that `tadoru zone journal cut` prints where the cut records `unread`: the freeze
-    /// state of the zone is not certain, and the statement to make before the next start (ADR-309,
-    /// task 15e). `None` where it records `read`.
+    /// state of the zone is not certain, and the statement to make before the next start. `None`
+    /// where it records `read`.
     pub fn freeze_line(&self) -> Option<String> {
         super::remake::unread_line(&self.zone, "cut", self.freeze_read)
     }
@@ -212,8 +212,8 @@ impl ConfigManager {
             Err(super::updates::Stop::Failed(reason)) => {
                 return Err(JournalCommandError::Unreadable(reason));
             }
-            // The recovery of the start stops the zone for a change of records, and a cut below
-            // its place is the way out (ADR-170, R8AA-002).
+            // The recovery of the start stops the zone for a change of records, and a cut below its
+            // place is the way out.
             Ok(_) if self.records_stop_of(id, &read.unfinished).is_some() => {}
             Ok(one) => {
                 let reason = one.at_files.map_or_else(String::new, |reason| {
@@ -286,11 +286,11 @@ impl ConfigManager {
             ));
         }
         // The base of the file is at or above the base that the ledger records, and one sequence
-        // has one checksum (ADR-151, point 5). A prune writes the file first and the ledger after
-        // it, so a crash between the two leaves the file above the ledger, which the cut takes:
-        // the check of the floor below holds the file to what its files start from, and the
-        // ledger raises the row of the journal to the base of the cut. A base below, or the same
-        // base with another checksum, is refused.
+        // has one checksum. A prune writes the file first and the ledger after it, so a crash
+        // between the two leaves the file above the ledger, which the cut takes: the check of the
+        // floor below holds the file to what its files start from, and the ledger raises the row of
+        // the journal to the base of the cut. A base below, or the same base with another checksum,
+        // is refused.
         if let Some(row) = journals.iter().find(|journal| journal.journal == current)
             && crate::journal::base_pair(
                 (row.row.base, row.row.base_checksum),
@@ -404,9 +404,9 @@ impl ConfigManager {
         }
         // The ledger holds a sequence as an `i64`, so it records no cut at a point past it, as
         // `Journal::append` writes no frame past it. A cut at such a point would fail at the ledger
-        // at each run, so it is refused here, before anything is said or made (plan pass
-        // CBP-002). The base needs no check: the file holds the floor, and the ledger or the record
-        // of a revision holds the floor as an `i64`.
+        // at each run, so it is refused here, before anything is said or made. The base needs no
+        // check: the file holds the floor, and the ledger or the record of a revision holds the
+        // floor as an `i64`.
         if i64::try_from(at).is_err() {
             return refused(format!(
                 "the point {at} of zone {id} is past {}, the highest sequence that the ledger \
@@ -475,8 +475,8 @@ impl ConfigManager {
 }
 
 impl ConfigManager {
-    /// Make the cut that [`ConfigManager::decide_cut`] decided, with the audit row of `command`,
-    /// in the order of ADR-079. Gives the id of the new journal.
+    /// Make the cut that [`ConfigManager::decide_cut`] decided, with the audit row of `command`, in
+    /// the order that follows. Gives the id of the new journal.
     ///
     /// It reads `updates.jnl` again first, and compares its `blake3` digest with that of the octets
     /// that the decision read. Where the file is missing or differs, it refuses and makes nothing,
@@ -486,8 +486,7 @@ impl ConfigManager {
     /// 1. The new journal goes to `updates.jnl.new` ([`Journal::copy_new`]). Its header keeps the
     ///    header base of the journal it cuts, and names the point and that journal. The frames up
     ///    to the point follow as the file holds them, each read and checked again, and none
-    ///    written again by the writer, so a frame past `zone::journal::MAX_FRAME` is kept too
-    ///    (review JFFP-008).
+    ///    written again by the writer, so a frame past `zone::journal::MAX_FRAME` is kept too.
     /// 2. The ledger records the journal, its link and the audit row in one transaction.
     /// 3. The old file goes to `updates.jnl.replaced`.
     /// 4. The new journal goes into place.

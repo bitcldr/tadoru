@@ -1,5 +1,5 @@
-//! Tests of the readers of a generation through held directories (`05-file-watcher.md`,
-//! ADR-030). A hook makes each change between two steps of the read.
+//! Tests of the readers of a generation through held directories. A hook makes each change between
+//! two steps of the read.
 
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;

@@ -38,7 +38,7 @@ pub enum CertificateSource<'a> {
     Pkcs12(&'a Path),
     /// An ACME authority, which the server orders the certificate from and renews it with.
     Acme(&'a Acme),
-    /// A certificate that the server makes and keeps itself (`tls_self_signed`, ADR-344).
+    /// A certificate that the server makes and keeps itself (`tls_self_signed`).
     SelfSigned,
 }
 
@@ -528,9 +528,9 @@ fn http_addresses(
 mod url_tests {
     use super::*;
 
-    /// `acme_directory` refuses a URL with a user or a password, and a refused directory shows
-    /// its scheme and host alone (decision 478, review LR-8S-004). A directory with a query reads,
-    /// as before. Breaks: a userinfo read; the refused value quoted whole.
+    /// `acme_directory` refuses a URL with a user or a password, and a refused directory shows its
+    /// scheme and host alone. A directory with a query reads, as before. Breaks: a userinfo read;
+    /// the refused value quoted whole.
     #[test]
     fn a_directory_shows_its_scheme_and_host_alone() {
         let file = Path::new("/etc/tadoru/node.toml");

@@ -740,7 +740,7 @@ mod tests {
 
     /// An add whose own zone fills the set, with no other zone past its base, promises no
     /// checkpoint: nothing is due, and the reason says to make room. Review found the checkpoints
-    /// promised where none came (AM1-01).
+    /// promised where none came.
     #[test]
     fn an_add_that_fills_the_set_alone_promises_no_checkpoint() {
         let (_dir, manager, live) = serving();
@@ -757,7 +757,7 @@ mod tests {
     }
 
     /// A zone held stopped counts one whole master file, and no checkpoint comes for it: the
-    /// refusal names it, with its way out, and promises it no checkpoint (AM1-01).
+    /// refusal names it, with its way out, and promises it no checkpoint.
     #[test]
     fn an_add_past_a_held_zone_names_it_and_its_way_out() {
         use super::super::updates::tests::add_room_zone;

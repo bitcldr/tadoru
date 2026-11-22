@@ -46,8 +46,8 @@ fn history(manager: &ConfigManager) -> Vec<(u64, CommandState, String)> {
 
 /// A change sent with no key that the machine refused is judged again when it is sent again, as a
 /// new attempt that takes its revision in its name, and it lands once the machine takes it. Every
-/// other submitter still gets the refusal. Before ADR-200 the resend answered "already refused" with
-/// the old reason for as long as the revision ran.
+/// other submitter still gets the refusal. Before a refused change was judged again, the resend
+/// answered "already refused" with the old reason for as long as the revision ran.
 #[test]
 fn a_refused_change_is_judged_again_on_request() {
     let (_dir, manager, refusing) = refusing_manager();
@@ -55,8 +55,7 @@ fn a_refused_change_is_judged_again_on_request() {
 
     refusing.store(true, Ordering::SeqCst);
     let first = manager.submit_without_key(change(), None, 200).unwrap_err();
-    // The refusal of another change leaves this one alone: each is judged by its own attempts
-    // (Codex DI-04).
+    // The refusal of another change leaves this one alone: each is judged by its own attempts.
     let other = command("api:aa09", replace("server.toml", "max_retries = 8\n"));
     assert_eq!(manager.submit_without_key(other, None, 205).ok(), None);
     assert!(first.to_string().contains("port is in use"), "{first}");
@@ -96,8 +95,8 @@ fn a_refused_change_is_judged_again_on_request() {
 }
 
 /// A change sent with no key that landed answers its first answer, whatever ran or was refused
-/// since, and a rollback too, which no test of the running files can catch. Codex DI-01 and DI-02
-/// found that a name that moved with the refusals of other changes applied a lost rollback twice.
+/// since, and a rollback too, which no test of the running files can catch. Review found that a
+/// name that moved with the refusals of other changes applied a lost rollback twice.
 #[test]
 fn a_landed_change_replays_whatever_ran_since() {
     for payload in [
@@ -179,7 +178,7 @@ fn a_repeat_in_flight_joins() {
 }
 
 /// The dry run of a change sent with no key reads the newest attempt as its save does: after a
-/// refusal it runs every check again, and after a landing it answers that. Codex DI-03.
+/// refusal it runs every check again, and after a landing it answers that.
 #[test]
 fn the_dry_run_reads_the_newest_attempt() {
     let (_dir, manager, refusing) = refusing_manager();

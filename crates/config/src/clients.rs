@@ -1,10 +1,9 @@
 //! `clients.toml`: who is asking, by name.
 //!
-//! Shared. In a cluster every node runs the same copy, because a client is policy
-//! rather than a fact about one machine. One selector is about a machine anyway,
-//! which is `arrived_on`: it names an address this server listens on, and a rule
-//! about that address applies on whichever node holds it. Phase 14 is where a
-//! per-node override belongs.
+//! Shared. In a cluster every node runs the same copy, because a client is policy rather than a
+//! fact about one machine. One selector is about a machine anyway, which is `arrived_on`: it names
+//! an address this server listens on, and a rule about that address applies on whichever node holds
+//! it.
 //!
 //! Entries rather than settings. Each `[[client]]` is a name and the selectors that
 //! pick it out, and there is nothing else in the file.
@@ -135,11 +134,10 @@ impl raw::Group {
 
 /// Which sources of `blocking.toml` a group uses.
 ///
-/// A value with two variants rather than an absent key, so "every source that is
-/// enabled, including one added tomorrow" is a thing the file says. The first draft of
-/// `06-client-groups.md` made an absent key mean every source and an empty list mean
-/// none, and review was right that two lines differing by two characters must not mean
-/// opposite things.
+/// A value with two variants rather than an absent key, so "every source that is enabled, including
+/// one added tomorrow" is a thing the file says. A first draft made an absent key mean every source
+/// and an empty list mean none, and review was right that two lines differing by two characters
+/// must not mean opposite things.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Selection {
     /// Every source that is enabled, whichever ones those are in this revision.
@@ -771,13 +769,12 @@ fn entries_of(
 /// why this is an `Option`: the default lives in another file, and this crate checks one
 /// file at a time.
 ///
-/// A group states its whole answer or none of it. There is no key by key default, so a
-/// group that writes `mode = "address"` and one address answers nothing for the other
-/// family, exactly as `blocking.toml` does with the same two keys. Per key inheritance
-/// reads better in a table and cannot be checked here at all: `block_v4` alone would have
-/// to wait for the other file to say whether the mode it inherits is `address`, and then a
-/// mode nobody can see decides whether an address is a refusal or a value. The design file
-/// said per key in its table and whole in its prose, and this is the half that is true.
+/// A group states its whole answer or none of it. There is no key by key default, so a group that
+/// writes `mode = "address"` and one address answers nothing for the other family, exactly as
+/// `blocking.toml` does with the same two keys. Per key inheritance reads better in a table and
+/// cannot be checked here at all: `block_v4` alone would have to wait for the other file to say
+/// whether the mode it inherits is `address`, and then a mode nobody can see decides whether an
+/// address is a refusal or a value.
 ///
 /// A failure comes back naming the group, by way of the setting path. `mode` in a file
 /// with four groups says which key and not which group, and the operator has to find the

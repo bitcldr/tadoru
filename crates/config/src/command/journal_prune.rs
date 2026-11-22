@@ -1,4 +1,4 @@
-//! The prune of the journal of a zone by the command applier (ADR-151, points 3 and 4).
+//! The prune of the journal of a zone by the command applier.
 //!
 //! `config::journal::prune` chooses the base and the zone, and `config::journal::rewrite` writes
 //! the file. This holds the order: the lock of the prune, a short hold of the lock of the applier
@@ -28,7 +28,7 @@ use crate::journal::rewrite::{Copy, Renamed, Served};
 use crate::journal::{JournalFileError, Lasting};
 
 /// How many rounds a prune copies, outside the lock of the applier and back under it, before it
-/// gives up its tick. A proposal of ADR-151, which the build can move.
+/// gives up its tick. A starting value, which the build can move.
 pub const ROUNDS: usize = 3;
 
 /// The most octets of a header that a read of a header takes. A header is far shorter.
@@ -200,11 +200,10 @@ pub(super) fn read_header(path: &std::path::Path) -> Option<Header> {
 }
 
 impl ConfigManager {
-    /// Run at most one due prune of a journal, as the timer does after the checkpoint of its tick
-    /// (ADR-151, point 3). `at` is the moment of the tick, and `busy` whether updates wait. `None`
-    /// where nothing runs: a backup or a restore holds the lock of the prune, no zone is due, each
-    /// due zone gives way, a kept record or the listing of the revisions does not read, or the
-    /// applier is closed.
+    /// Run at most one due prune of a journal, as the timer does after the checkpoint of its tick.
+    /// `at` is the moment of the tick, and `busy` whether updates wait. `None` where nothing runs:
+    /// a backup or a restore holds the lock of the prune, no zone is due, each due zone gives way,
+    /// a kept record or the listing of the revisions does not read, or the applier is closed.
     pub fn run_one_due_prune(
         &self,
         at: Instant,
@@ -226,9 +225,9 @@ impl ConfigManager {
             if self.owes_for_every_zone() {
                 return None;
             }
-            // Each zone that owes a result tries it, from the map alone, before any read (task
-            // 7a3). A zone that still owes it is left waiting by the plans.
-            // A zone that its try stops is held stopped, and the plans leave it with no read.
+            // Each zone that owes a result tries it, from the map alone, before any read. A zone
+            // that still owes it is left waiting by the plans. A zone that its try stops is held
+            // stopped, and the plans leave it with no read.
             for id in self.owed_zones() {
                 let _ = self.tried_barrier(&id, &|| self.wall_now());
             }
@@ -500,12 +499,11 @@ impl ConfigManager {
                 ids
             }
         };
-        // A zone that owes the result of a change of records waits, before any read of it.
-        // Where every zone waits, nothing else is read. A zone that this
-        // process holds stopped, as a try that the ledger disagrees with stops it, is held before
-        // any read of it too.
-        // A zone that waits for its serial to move past its row is held so too, in each check of
-        // the plans, so its head stays the head of the wait (W8-004).
+        // A zone that owes the result of a change of records waits, before any read of it. Where
+        // every zone waits, nothing else is read. A zone that this process holds stopped, as a try
+        // that the ledger disagrees with stops it, is held before any read of it too. A zone that
+        // waits for its serial to move past its row is held so too, in each check of the plans, so
+        // its head stays the head of the wait.
         let held_stopped = |id: &zone::ZoneId| {
             self.stopped
                 .lock()
@@ -602,9 +600,9 @@ impl ConfigManager {
     }
 
     /// The plan of zone `id`, from the header of its journal, with that header base, and the octets
-    /// of the plan left at 0 for the caller to count. A ledger or a header that does not read leaves
-    /// the zone alone with [`Left::Unread`], and a file whose base breaks the rule of point 5 with
-    /// [`Left::Broken`]. The other zones go on.
+    /// of the plan left at 0 for the caller to count. A ledger or a header that does not read
+    /// leaves the zone alone with [`Left::Unread`], and a file whose base breaks the rule of the
+    /// header base with [`Left::Broken`]. The other zones go on.
     fn plan_of(
         &self,
         id: &zone::ZoneId,
@@ -664,10 +662,10 @@ impl ConfigManager {
         Ok((plan(&zone, |_| 0)?, header.base))
     }
 
-    /// The records of the kept revisions of ADR-151, point 1: each revision directory on the disk,
-    /// but for those of revisions that never ran. A revision that the ledger does not hold is a
-    /// stage that never recorded, and a failed one never ran. Any other record that does not read
-    /// is [`Record::Unread`], and a listing of the directories that does not read is an error.
+    /// The records of the kept revisions: each revision directory on the disk, but for those of
+    /// revisions that never ran. A revision that the ledger does not hold is a stage that never
+    /// recorded, and a failed one never ran. Any other record that does not read is
+    /// [`Record::Unread`], and a listing of the directories that does not read is an error.
     fn kept_records(&self) -> Result<Vec<Record>, String> {
         let revisions = self
             .generations
@@ -722,10 +720,9 @@ impl ConfigManager {
         waiters
     }
 
-    /// Prune journal `journal` of zone `id` to `base`, by the order of ADR-151, point 4, with the
-    /// copy up to `served`, the end that the zone served at the plan. A change of the journal under
-    /// the copy is [`Pruned::Changed`], and the copy deletes its file on every path that gives it
-    /// up.
+    /// Prune journal `journal` of zone `id` to `base`, in the order of a prune, with the copy up to
+    /// `served`, the end that the zone served at the plan. A change of the journal under the copy
+    /// is [`Pruned::Changed`], and the copy deletes its file on every path that gives it up.
     fn prune_zone(
         &self,
         id: &zone::ZoneId,
@@ -767,9 +764,9 @@ impl ConfigManager {
                 rounds += 1;
                 continue;
             }
-            // The copy read again, whole, outside the lock (ADR-151 point 4 step 6), so the last
-            // hold reads only the frames of its last append again. Review found the whole read
-            // after the rename under the lock (JFF-001).
+            // The copy read again, whole, outside the lock, so the last hold reads only the frames
+            // of its last append again. Review found the whole read after the rename under the
+            // lock.
             copy.check(open_to_scan)?;
             let Some(held) = Held::take(self) else {
                 return Ok(Pruned::Changed);
@@ -793,8 +790,8 @@ impl ConfigManager {
                 }) if same == journal && now >= base => {}
                 _ => return Ok(Pruned::Changed),
             }
-            // A tail past the bound of the last step is not read under the lock (JFG-001): the
-            // round after reads it outside.
+            // A tail past the bound of the last step is not read under the lock: the round after
+            // reads it outside.
             let Some(delta) = copy.delta_within(crate::journal::rewrite::DELTA_OCTETS)? else {
                 drop(held);
                 if rounds == ROUNDS {
@@ -836,12 +833,11 @@ impl ConfigManager {
             if let Err(error) = self.record_base(journal, base, checksum) {
                 tracing::warn!(zone = %id, %error, "the ledger does not take the base of a pruned journal, and the next start records it");
             }
-            // The journal is the file that the checks read, before the head moves to it (ADR-151
-            // point 4 step 6). Review found the head moved on what the copy kept alone (JFR-003).
-            // Otherwise the zone stops in this process under this hold, with its head unsettled at
-            // its place. A head left unsettled alone would let the next
-            // generation replay the file and serve it. Review found the octets of another file
-            // served so after the check found it (RJGA-001).
+            // The journal is the file that the checks read, before the head moves to it. Review
+            // found the head moved on what the copy kept alone. Otherwise the zone stops in this
+            // process under this hold, with its head unsettled at its place. A head left unsettled
+            // alone would let the next generation replay the file and serve it. Review found the
+            // octets of another file served so after the check found it.
             match crate::journal::rewrite::check_renamed(&zones, id, &new_header, checked) {
                 Ok(()) => self.move_head(id, old, &new_header, (end, history)),
                 Err(error) => self.stop_for_difference(

@@ -62,7 +62,7 @@ impl RecordTag {
 /// so a client sends the tag of a row back as it sends the tag of a read.
 pub fn record_tag_of(row: &Recorded) -> Option<RecordTag> {
     // A generation of a change that was refused after its stage holds a record and never ran, so
-    // its row has no tag (ETC2-004).
+    // its row has no tag.
     if !matches!(row.state, CommandState::Staged | CommandState::Activated) {
         return None;
     }
@@ -169,8 +169,7 @@ pub enum Payload {
     /// a person editing a file has already made the whole content, and there is
     /// no smaller change to describe.
     ReplaceFile { path: PathBuf, content: String },
-    /// Add a file the configuration did not have. A zone, mostly, and phase 04
-    /// needs it on its first day for local records.
+    /// Add a file the configuration did not have. A zone, mostly.
     ///
     /// No scope here. It comes from the name, the same way it does when a file
     /// set is read back, so a file cannot be local in the generation that
@@ -235,8 +234,8 @@ pub enum Payload {
     /// update policy reads, and which [`ConfigManager::submit_acme_record`] alone takes.
     /// It writes the journal of its zone, as an update does, and makes no revision.
     AcmeRecord(acme::AcmeRecord),
-    /// Change the records of one zone through the API: the desired-state edit of ADR-095. It
-    /// writes the journal of its zone, as an update does, makes no revision, and goes through
+    /// Change the records of one zone through the API: the desired-state edit. It writes the
+    /// journal of its zone, as an update does, makes no revision, and goes through
     /// `submit_record_change` alone.
     RecordChange(record_change::RecordChange),
     /// Move the serial of zone `zone` past the serial that its apex served, as the serve gate
@@ -634,8 +633,8 @@ pub struct ConfigManager {
     /// ([`ConfigManager::older_build_for_tests`]).
     #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
     older_build: std::sync::atomic::AtomicBool,
-    /// The place of the telemetry store that a `node.toml` asks for, in the tests of the write path
-    /// before the keys of task 19 exist ([`ConfigManager::places_for_tests`]).
+    /// The place of the telemetry store that a `node.toml` asks for, in the tests of the write
+    /// path, where a test sets how it is read ([`ConfigManager::places_for_tests`]).
     #[cfg(test)]
     places_for_tests: std::sync::OnceLock<PlaceOfText>,
     /// What makes the new generation the one being served.
@@ -674,8 +673,8 @@ pub struct ConfigManager {
     /// marks one is refused with that reason, and each goes with its stop.
     differing: Mutex<std::collections::HashMap<zone::ZoneId, Arc<str>>>,
     /// The zones that owe the result of a change of records, one each at most, which no writer of
-    /// the zone's journal passes (ADR-095 Decision 6, [`ConfigManager::owed_barrier`]). `None`
-    /// holds every zone: a command whose zone the ledger does not give.
+    /// the zone's journal passes ([`ConfigManager::owed_barrier`]). `None` holds every zone: a
+    /// command whose zone the ledger does not give.
     owed: Mutex<std::collections::BTreeMap<Option<zone::ZoneId>, Owed>>,
     /// The zones that the recovery of the start stopped, and whether it stopped every zone, which
     /// the replay of the start and every generation keep ([`record_recovery::StartStops`]).
@@ -695,8 +694,8 @@ pub struct ConfigManager {
     /// the same state takes it up rather than build it again (`command/view.rs`).
     view_prepared: arc_swap::ArcSwapOption<view::ZoneView>,
     /// The store of the times of the records, what this process knows of each zone, and the queue
-    /// of the lock that runs (ADR-307, `command/record_times.rs`). Counted, so each change builds a
-    /// new view.
+    /// of the lock that runs (`command/record_times.rs`). Counted, so each change builds a new
+    /// view.
     times: view::Counted<record_times::TimesState>,
     /// Whether a replay filled [`ConfigManager::frozen`]: the replay of the start, or the check of
     /// a generation. From then on the map is what a writer of the files of a zone reads, rather
@@ -717,18 +716,18 @@ pub struct ConfigManager {
     /// (`command/checkpoint.rs`).
     checkpoints: Mutex<checkpoint::Checkpoints>,
     /// The zones due for the prune of their journal, with the moment each became due
-    /// (`command/journal_prune.rs`, ADR-151).
+    /// (`command/journal_prune.rs`).
     prunes: Mutex<journal_prune::Prunes>,
     /// The clock gate of the process, for the write-path refusal of a negative trust anchor.
     ///
     /// `None` where nobody handed one in, and then the refusal reads the bounds of `until` alone.
     /// The binary hands in the gate the query path reads, so both agree on the clock.
     clock: Option<Arc<tadoru_core::ClockGate>>,
-    /// The frame of the ledger arm of the prunes for this process (ADR-166 point 2,
-    /// `command/ledger_prune.rs`), set at its first batch, under the lock of the applier.
+    /// The frame of the ledger arm of the prunes for this process (`command/ledger_prune.rs`), set
+    /// at its first batch, under the lock of the applier.
     ledger_frame: Mutex<Option<state::LedgerFrame>>,
     /// The serial witness and its rows, from [`ConfigManager::open_witness`] at the start of the
-    /// server (ADR-194, `command/witness.rs`). `None` for the command line, which never opens it.
+    /// server (`command/witness.rs`). `None` for the command line, which never opens it.
     witness: Mutex<Option<witness::Held>>,
     /// The copy of the first and the last serial of each row of the witness, which the witness
     /// stores again at each change of its rows, so a reader takes no lock of the witness.
@@ -736,15 +735,14 @@ pub struct ConfigManager {
     witness_serials: std::sync::Arc<arc_swap::ArcSwapOption<witness::Serials>>,
     /// Each quarantine row, with its `until`, its arc of old serials and its command, by apex in
     /// lowercased wire form, which [`ConfigManager::open_witness`] reads at the start. A leaf lock
-    /// of its own, so a publish takes no lock of the witness (`command/lists.rs`, `03-ixfr.md`
-    /// tasks 11a, 14b5 and 15a2).
+    /// of its own, so a publish takes no lock of the witness (`command/lists.rs`).
     whole_zone_times: Mutex<std::collections::BTreeMap<Vec<u8>, state::QuarantineRow>>,
     /// The apexes whose new history this process said, so each says it once (`command/lists.rs`).
     histories_said: lists::Said,
     /// What the start and the generations of this process found of the freeze state of each zone
-    /// that they read (ADR-309, `command/witness/freeze.rs`).
+    /// that they read (`command/witness/freeze.rs`).
     freeze_doubts: Mutex<witness::FreezeDoubts>,
-    /// Whether each publish keeps the differences of its zones (`command/lists.rs`, `03-ixfr.md`).
+    /// Whether each publish keeps the differences of its zones (`command/lists.rs`).
     difference_lists: DifferenceLists,
     /// The commands that this process refused where the ledger did not take the write of `failed`,
     /// so their rows still say `staged` or `received`. Their revisions never ran, so a rollback
@@ -757,15 +755,14 @@ pub struct ConfigManager {
     /// that fails between two writes.
     unwritten_failures: Mutex<std::collections::BTreeSet<CommandId>>,
     /// The lists of `pending-lists.toml` whose command this process judged where the write that
-    /// takes them out of the record failed, by path and digest (task 10d of
-    /// `11-console-parity/02-allow-and-block-lists.md`). A walk takes them as owed no more, so a
-    /// judged list is not judged again while the record still names it. The next write of the
+    /// takes them out of the record failed, by path and digest. A walk takes them as owed no more,
+    /// so a judged list is not judged again while the record still names it. The next write of the
     /// record that holds clears the set.
     spent_lists: Mutex<std::collections::BTreeSet<(PathBuf, [u8; 32])>>,
     /// Whether readers can see a record of owed lists, or its delete, that no flush of the state
     /// root has confirmed: a flush that failed after its rename, or a record that an earlier
     /// process wrote. The next pass flushes before its first command, and only a flush that
-    /// succeeds clears it (review PL10-A-002). True at the open.
+    /// succeeds clears it. True at the open.
     owed_unconfirmed: std::sync::atomic::AtomicBool,
 }
 
@@ -855,8 +852,8 @@ impl ConfigManager {
     /// owns.
     ///
     /// What it does write is the databases opening: SQLite makes its own side files, and a
-    /// migration takes the write lock and applies. That is the case ADR-026 covers, where
-    /// two processes open one database and the second finds the work done.
+    /// migration takes the write lock and applies. That is the case where two processes open one
+    /// database and the second finds the work done.
     pub fn open_beside(roots: &Roots) -> Result<Self, CommandError> {
         Self::opened(roots, Ownership::Reader)
     }
@@ -973,9 +970,9 @@ impl ConfigManager {
     fn older_build_for_tests(&self) {}
 
     /// Read the place of the telemetry store that a `node.toml` asks for through `place`, in the
-    /// running revision and in the revision that a command makes, as the keys of task 19 will.
-    /// `None` from it is a file whose place does not
-    /// read. Only in the tests of this crate, so no build of the server holds it.
+    /// running revision and in the revision that a command makes, as the keys of `node.toml` are.
+    /// `None` from it is a file whose place does not read. Only in the tests of this crate, so no
+    /// build of the server holds it.
     #[cfg(test)]
     pub(crate) fn places_for_tests(&self, place: PlaceOfText) {
         assert!(
@@ -1062,9 +1059,9 @@ impl ConfigManager {
             .map_err(CommandError::Invalid)?
             .is_some()
         {
-            // The record was lost. Nothing here guesses what that means: the
-            // pass in `05-file-watcher.md` decides, and what it decides is to
-            // judge nothing until the record can be trusted again.
+            // The record was lost. Nothing here guesses what that means: the pass of the file
+            // watcher decides, and what it decides is to judge nothing until the record can be
+            // trusted again.
             tracing::error!(
                 "there is no record this server can use of what it wrote into \
                  the config root"
@@ -1255,8 +1252,8 @@ impl ConfigManager {
         // The directory of the zone, each step opened relative to the one before it with no link
         // followed. A link in place of `zones` or of the zone's own directory would be followed by
         // reads by the path, and the walk of the whole set refuses one. Review found the reader
-        // following it, and the plan pass of the walk through held directories the window
-        // between a look at each step and the reads by path.
+        // following it, and the plan pass the window between a look at each step and the reads by
+        // path.
         let zones_name = std::ffi::OsStr::new(crate::zones::DIR);
         let zone_name = std::ffi::OsStr::new(id.as_str());
         let opened = crate::walk::Directory::root(&directory).and_then(|top| {
@@ -1554,9 +1551,8 @@ impl ConfigManager {
         };
 
         let (commands, found) = decide(revision)?;
-        // The projection after one command of this pass leaves the files of every other command
-        // of it, which that command decides (task 10c of
-        // `11-console-parity/02-allow-and-block-lists.md`).
+        // The projection after one command of this pass leaves the files of every other command of
+        // it, which that command decides.
         let files = PassFiles::of(&commands);
         // The lists that the pass owes, which `decide` wrote before this. Each leaves
         // the record once its command has an outcome, so a stop before that outcome leaves it
@@ -1577,8 +1573,8 @@ impl ConfigManager {
                 lists
             });
             let id = command.id.clone();
-            // A refusal names the row that holds it: a new attempt of the id has a name of its
-            // own, and a refusal that the ledger answered names its newest attempt (DI-A04).
+            // A refusal names the row that holds it: a new attempt of the id has a name of its own,
+            // and a refusal that the ledger answered names its newest attempt.
             let mut named = None;
             outcomes.push(
                 match self.apply_named(tried.generation(), command, again, carried, now, &mut named)
@@ -1781,7 +1777,7 @@ impl ConfigManager {
         };
         // No repeat is an answer here. The name holds a number past every row, so a row of that
         // name is one that somebody wrote by hand, and its answer would say that a revision runs
-        // where none does, or replay a refusal (review AP-03).
+        // where none does, or replay a refusal.
         self.apply_locked(tried.generation(), command, Again::Never, now)
             .map(|applied| Some(applied.revision))
     }
@@ -1793,8 +1789,8 @@ impl ConfigManager {
     ///
     /// A row at `failed` counts as an attempt as well as one at `received` or `staged`. It is what
     /// the recovery leaves of a row at `received`, and what a refused attempt leaves, so a start
-    /// that refused it again would stop for ever, the fault that ADR-199 removes. No revision ever
-    /// ran, so no history is lost by adopting over it.
+    /// that refused it again would stop for ever, the fault that naming an adoption by its revision
+    /// removes. No revision ever ran, so no history is lost by adopting over it.
     ///
     /// `false` where a pointer names a revision, where the store holds no directory of a revision,
     /// where one cannot be listed, where an entry named like a revision is no directory that the
@@ -1880,8 +1876,7 @@ impl ConfigManager {
         self.apply_locked(tried.generation(), command, again, now)
     }
 
-    /// Check `command` as a save of it checks it, and keep nothing: the dry run of
-    /// `10-web-console/03-settings-forms.md`.
+    /// Check `command` as a save of it checks it, and keep nothing: the dry run.
     ///
     /// Under the lock of the applier, it runs the steps of a save up to the preflight: the test of
     /// [`ConfigManager::submit_if_changed`], the refusal of a thaw that waits, [`Self::next_set`],
@@ -2111,8 +2106,7 @@ impl ConfigManager {
             return Ok(None);
         };
         // A change of the settings of a stub that holds a trace of a journal is refused whether it
-        // changes the files or not, so it takes the ordinary path, which refuses it (decision 14,
-        // review R-SN-001).
+        // changes the files or not, so it takes the ordinary path, which refuses it.
         if self.meets_a_stub_trace(&command.payload, &generation) {
             return Ok(None);
         }
@@ -2149,11 +2143,10 @@ impl ConfigManager {
 
     /// Everything `submit` does, with the lock already held.
     ///
-    /// The reconcile in `05-file-watcher.md` needs to read the config root,
-    /// decide what changed and apply it without a command landing in between:
-    /// reading outside the lock let it compare against one revision and submit
-    /// against another, so a projection could be read as an edit and older text
-    /// written over a newer command. Found by review.
+    /// The reconcile of the file watcher needs to read the config root, decide what changed and
+    /// apply it without a command landing in between: reading outside the lock let it compare
+    /// against one revision and submit against another, so a projection could be read as an edit
+    /// and older text written over a newer command. Found by review.
     ///
     /// `tried` is the try of every owed result for this generation, under the lock of this
     /// manager, which it takes up, so the next generation tries again.
@@ -2169,10 +2162,9 @@ impl ConfigManager {
 
     /// [`ConfigManager::apply_locked`], which puts in `named` the name that the command was
     /// recorded under, where it was recorded: its id, or the name of a new attempt of it. So a
-    /// refusal is reported under the row that holds it (review DI-A04). `carried` holds the files
-    /// of the other commands of the pass of the watcher that this command is one of, which its
-    /// projection leaves ([`ConfigManager::apply_all_with`]). It is [`Carried::NONE`] for any
-    /// other command.
+    /// refusal is reported under the row that holds it. `carried` holds the files of the other
+    /// commands of the pass of the watcher that this command is one of, which its projection leaves
+    /// ([`ConfigManager::apply_all_with`]). It is [`Carried::NONE`] for any other command.
     fn apply_named(
         &self,
         tried: updates::Tried<'_>,
@@ -2367,8 +2359,8 @@ impl ConfigManager {
                 // The zones that the check replayed are served at the head of this generation.
                 self.settle_generation(&replay);
                 // What the generation did to the times of the records, at `received_at` of its
-                // command, which `record_attempt` wrote from `now` (ADR-307 Decision 2, review
-                // RT3-P-005). The pointer moved, so this is after the commit.
+                // command, which `record_attempt` wrote from `now`. The pointer moved, so this is
+                // after the commit.
                 if self.times_ready() {
                     let view_after = self.built_view();
                     self.times_queue_generation(
@@ -2445,10 +2437,9 @@ impl ConfigManager {
     ) -> Result<Flipped, CommandError> {
         let current = self.generations.current().map_err(CommandError::Invalid)?;
         let mut next = self.next_set(command, current, now)?;
-        // What the set changes goes into the row of the command once, after the checks: the set
-        // as the serve gate left it, with each serial that it moved, or the set as the command
-        // asked for it where a check refuses it, so a refusal keeps it (`04-revision-history.md`,
-        // W9-001). A dry run never comes here.
+        // What the set changes goes into the row of the command once, after the checks: the set as
+        // the serve gate left it, with each serial that it moved, or the set as the command asked
+        // for it where a check refuses it, so a refusal keeps it. A dry run never comes here.
         #[cfg(test)]
         crash_point(CrashBefore::Changes);
         let requested = self.changes_for(command, current, &next.files, &[]);
@@ -2563,15 +2554,15 @@ impl ConfigManager {
         }
     }
 
-    /// The words that the ledger keeps of a refusal, `error`, with no root of the server in them.
-    /// A route answers a keyed repeat with them, also after
-    /// the data directory moved to another place, and the history of the revisions shows them. So a
-    /// file under the config root is named by its path inside it, and a refusal of the check of the
-    /// binary ([`ConfigManager::hook_refusal`]), whose file is the config root itself, is named
+    /// The words that the ledger keeps of a refusal, `error`, with no root of the server in them. A
+    /// route answers a keyed repeat with them, also after the data directory moved to another
+    /// place, and the history of the revisions shows them. So a file under the config root is named
+    /// by its path inside it, and a refusal of the check of the binary
+    /// ([`ConfigManager::hook_refusal`]), whose file is the config root itself, is named
     /// `configuration`. Every other path under a root loses the root. The words of the check stay,
-    /// so the history keeps the reason, and nothing is logged: a log line never quotes them (task
-    /// 8s). A route that must not show them, such as the delete of a list file, puts its own words
-    /// in its answer.
+    /// so the history keeps the reason, and nothing is logged: a log line never quotes them. A
+    /// route that must not show them, such as the delete of a list file, puts its own words in its
+    /// answer.
     fn recorded_words(&self, error: &CommandError) -> String {
         let mut words = match error {
             CommandError::Invalid(invalid) => {
@@ -2696,12 +2687,11 @@ impl ConfigManager {
         })
     }
 
-    /// Whether a command may stage the set `files` by its count ([`MAX_FILES`]). A set past it
-    /// is admitted where it holds no more files than the generation `current` records in the
-    /// ledger: a server that an older build left with more keeps its size or shrinks, so its
-    /// checkpoints, its moves of serials and its edits by hand go on, and it never grows (decision
-    /// 683). A rollback has the same room (decision 696, which replaces the strict rollback of
-    /// 683): the count of the running generation comes from its record, which a damaged directory
+    /// Whether a command may stage the set `files` by its count ([`MAX_FILES`]). A set past it is
+    /// admitted where it holds no more files than the generation `current` records in the ledger: a
+    /// server that an older build left with more keeps its size or shrinks, so its checkpoints, its
+    /// moves of serials and its edits by hand go on, and it never grows. A rollback has the same
+    /// room: the count of the running generation comes from its record, which a damaged directory
     /// does not change, so a rollback stays the way out of such a server. The record is read only
     /// for a set past the count.
     fn admit_files(
@@ -2778,9 +2768,8 @@ impl ConfigManager {
         // before the files are checked, so a broken edit of a frozen zone meets the freeze first.
         self.check_frozen(&command.payload, current, files)?;
         // A backslash right before a line end, a CRLF or an LF, or at the very end, of a new text
-        // of a `.zone` file. Before the reader, which takes a CRLF case of an
-        // earlier line with a warning and refuses an LF case of a later one, so the first such line
-        // is the one named (review RECC-001).
+        // of a `.zone` file. Before the reader, which takes a CRLF case of an earlier line with a
+        // warning and refuses an LF case of a later one, so the first such line is the one named.
         escapes::refuse_escapes(&command.payload, &self.roots.config.path)?;
         // The count of a new set, before the checks that read it: lower than the count that a
         // recorded set holds, which `validate` applies.
@@ -2910,8 +2899,7 @@ impl ConfigManager {
             .collect::<Result<std::collections::BTreeMap<zone::ZoneId, bool>, CommandError>>()?;
         let unchanged = |zone: &zone::ZoneId| unchanged_zones.get(zone).copied().unwrap_or(false);
         // A hand edit of a static zone whose records changed and whose serial is not ahead is
-        // taken, as in phase 04, with a warning once the generation is active: a secondary keeps
-        // the old records.
+        // taken, with a warning once the generation is active: a secondary keeps the old records.
         let unmoved = if is_hand_edit(&command.payload) {
             self.unmoved_serials(&checked, parent.as_ref(), &unchanged)
         } else {
@@ -3048,18 +3036,17 @@ impl ConfigManager {
             put_back_stops,
             now,
         )?;
-        // Each text that it moved goes with the record, so the projection writes over the edit
-        // that the move replaced (`MoveRecord`). So does each move of the running generation that
-        // no projection has landed yet, where this one stages the same text for it: a projection
-        // that failed leaves the edit in the root, and an unrelated generation must not drop the
-        // binding of it (R-W9-001).
+        // Each text that it moved goes with the record, so the projection writes over the edit that
+        // the move replaced (`MoveRecord`). So does each move of the running generation that no
+        // projection has landed yet, where this one stages the same text for it: a projection that
+        // failed leaves the edit in the root, and an unrelated generation must not drop the binding
+        // of it.
         marks.moves = gate.moves.clone();
         marks
             .moves
             .extend(self.unprojected_moves(parent.as_ref(), files, &gate.moves));
         // The witness says what a judged zone serves, and moves a zone that waits for it, so the
-        // warning of a serial that stays is for a zone that it neither judged nor holds a wait
-        // of (R-W9A-006).
+        // warning of a serial that stays is for a zone that it neither judged nor holds a wait of.
         let unmoved: Vec<_> = unmoved
             .into_iter()
             .filter(|(zone, ..)| {
@@ -3107,10 +3094,10 @@ impl ConfigManager {
     /// Each zone of `checked` with no update policy whose records differ from those of the
     /// generation `parent` that runs while its serial is not ahead of the serial there by RFC 1982,
     /// with the serial before and after. A secondary transfers a zone only where the serial is
-    /// ahead, so it keeps the old records. Phase 12 makes it a refusal for a zone that a secondary
-    /// transfers. A zone that `unchanged` reads as unchanged, a zone new to this revision and a
-    /// zone of the parent that does not read are passed over, and so is every zone where no
-    /// parent is recorded. Only the files of each zone that can warn are read from the parent.
+    /// ahead, so it keeps the old records. A zone that `unchanged` reads as unchanged, a zone new
+    /// to this revision and a zone of the parent that does not read are passed over, and so is
+    /// every zone where no parent is recorded. Only the files of each zone that can warn are read
+    /// from the parent.
     fn unmoved_serials(
         &self,
         checked: &crate::Unserved,
@@ -3151,16 +3138,16 @@ impl ConfigManager {
         unmoved
     }
 
-    /// Whether the records and the apex of `zone` in `files` match those of `parent`, so a
-    /// journal made since the parent applies to them. The rest of `zone.toml`, such as the update
-    /// policy, changes no record. Review found a comment in `zone.toml` that made a zone unmarked.
+    /// Whether the records and the apex of `zone` in `files` match those of `parent`, so a journal
+    /// made since the parent applies to them. The rest of `zone.toml`, such as the update policy,
+    /// changes no record. Review found a comment in `zone.toml` that made a zone unmarked.
     /// `record_expiry` changes how a `;expires=` mark of the records reads, as a time or as the
-    /// text of a comment, and not which records they hold, so the journal still applies: it
-    /// states the notes of each record that it names, and the replay keeps the notes of the files
-    /// for every other record. The bound of the text does change with it, so the room of a
-    /// generation keys that bound by the `zone.toml` as staged (`room.rs`, RE-C-001).
-    /// With no parent, every zone has changed, and so has a zone that only one of the two holds.
-    /// The write path and the recovery of a staged generation both ask this.
+    /// text of a comment, and not which records they hold, so the journal still applies: it states
+    /// the notes of each record that it names, and the replay keeps the notes of the files for
+    /// every other record. The bound of the text does change with it, so the room of a generation
+    /// keys that bound by the `zone.toml` as staged (`room.rs`). With no parent, every zone has
+    /// changed, and so has a zone that only one of the two holds. The write path and the recovery
+    /// of a staged generation both ask this.
     ///
     /// A `zone.toml` with the digest that the parent records keeps the apex, and no file is read.
     /// Otherwise the apex of the parent comes from its generation, where the bytes match that
@@ -3275,8 +3262,8 @@ impl ConfigManager {
                     })
                 })?;
                 // The running revision has a record, or nothing runs. A row that is gone, a record
-                // that holds no generation, or one that names another revision cannot check the tag,
-                // so it is a failure of the store too (ETC2-001).
+                // that holds no generation, or one that names another revision cannot check the
+                // tag, so it is a failure of the store too.
                 let identity = identity.ok_or_else(|| {
                     CommandError::Storage(StoreError::Unreadable {
                         table: "commands",
@@ -3540,14 +3527,12 @@ const MAX_DEPTH: usize = 4;
 /// record decides ([`crate::generation::record_bound`]), so a set of fewer files can be refused.
 ///
 /// A set that an older build recorded with more is read by [`MAX_FILES_READ`], and a command may
-/// keep its size or shrink it, and never grow it ([`ConfigManager::admit_files`], decisions 683
-/// and 696).
+/// keep its size or shrink it, and never grow it ([`ConfigManager::admit_files`]).
 pub const MAX_FILES: usize = 2_000;
 
 /// How many files a set that is already recorded may hold, as the walk, a start, a recovery and the
 /// read-back of a stage read it, and as a restore takes a set that the record of its archive holds.
-/// An older build admitted 10,000, and a server that runs such a set must still start (decisions
-/// 681 and 696).
+/// An older build admitted 10,000, and a server that runs such a set must still start.
 const MAX_FILES_READ: usize = 10_000;
 
 /// How large it may be in total: 256 MiB. A command and a start read a generation into memory
@@ -3574,10 +3559,10 @@ use crate::{kind_of_file, max_bytes_of};
 /// checked only the bytes accepted an archive of twenty thousand files, and then every change an
 /// operator made was refused. Review found it.
 ///
-/// The count here is that of a set already recorded ([`MAX_FILES_READ`]). A new set meets the
-/// lower count of [`MAX_FILES`] as well: in the judgment of a command
-/// ([`ConfigManager::admit_files`]), and in a restore ([`admit_restored`]), with the room that
-/// decisions 683 and 696 give a set that an older build recorded.
+/// The count here is that of a set already recorded ([`MAX_FILES_READ`]). A new set meets the lower
+/// count of [`MAX_FILES`] as well: in the judgment of a command ([`ConfigManager::admit_files`]),
+/// and in a restore ([`admit_restored`]), with the room that a set that an older build recorded
+/// has.
 ///
 /// `size` is the file's length rather than its content, so a caller can answer from a directory
 /// entry and refuse before it reads anything.
@@ -3603,10 +3588,9 @@ pub fn set_within_bounds<'a>(
                 format!("would be more than {MAX_DEPTH} directories deep"),
             ));
         }
-        // One file's own size, as well as the total. Phase 03 left this for the first file
-        // that can hold thousands of entries, which is `blocking.toml`.
-        // Without it one file could be the
-        // whole of the total on its own, and every generation check would read it.
+        // One file's own size, as well as the total. This is for the first file that can hold
+        // thousands of entries, which is `blocking.toml`. Without it one file could be the whole of
+        // the total on its own, and every generation check would read it.
         let limit = max_bytes_of(path);
         if size > limit {
             return Err(ConfigError::invalid(
@@ -3632,8 +3616,8 @@ pub fn set_within_bounds<'a>(
 
 /// The revision `revision` in the generation directory `directory`, read as
 /// [`ConfigManager::snapshot_of`] reads one, with no manager: for a restore, which judges the
-/// revision that it puts back from its staged generation before anything is replaced (task 17e1 of
-/// `12-zone-replication/01-serial-witness.md`). `roots` names the config root of the messages.
+/// revision that it puts back from its staged generation before anything is replaced. `roots` names
+/// the config root of the messages.
 ///
 /// # Errors
 ///
@@ -3826,11 +3810,11 @@ type Visit<'v> = dyn FnMut(PathBuf, Vec<u8>, Scope) -> Result<(), ConfigError> +
 
 /// One directory of a walk, held open, and everything below it.
 ///
-/// Every step opens relative to the directory above it, with `O_NOFOLLOW`. A by-path
-/// walk resolved each path again at each step, so a directory swapped for a link between the look
-/// and the listing, or between the listing and the open of a file in it, was followed out of the
-/// root, and the walk read what the link led to. Review found the second window, and the plan pass
-/// the first. `within` is the path of `directory` under `root`.
+/// Every step opens relative to the directory above it, with `O_NOFOLLOW`. A by-path walk resolved
+/// each path again at each step, so a directory swapped for a link between the look and the
+/// listing, or between the listing and the open of a file in it, was followed out of the root, and
+/// the walk read what the link led to. The plan pass found the first window and review the second.
+/// `within` is the path of `directory` under `root`.
 fn collect_into(
     root: &std::path::Path,
     directory: &crate::walk::Directory,
@@ -4088,8 +4072,7 @@ fn held_to_record(
     Ok(contents)
 }
 
-/// `words` with each whole path `root` taken out (reviews LD-G-001, LD-H-002, LD-H-003, LD-I-001,
-/// LD-I-002, LD-J-001 and LD-J-002).
+/// `words` with each whole path `root` taken out.
 ///
 /// The root is compared by its components, as [`std::path::Path::components`] reads them, so
 /// `/srv//state`, `/srv/./state` and `/srv/state/` are the root `/srv/state`. The words are read
@@ -4212,9 +4195,8 @@ fn unrooted_counting(words: &str, root: &std::path::Path, name: &str) -> (String
 
 /// Which side of the cluster boundary a file is on.
 ///
-/// By name, because `02-config-files.md` makes the boundary a file rather than
-/// a per-setting flag: a setting is replicated because of which file it is in,
-/// which is a question anybody can answer by looking.
+/// By name, because the boundary is a file rather than a per-setting flag: a setting is replicated
+/// because of which file it is in, which is a question anybody can answer by looking.
 fn scope_of(relative: &std::path::Path) -> Scope {
     match relative.to_str() {
         Some("node.toml" | "bootstrap.toml") => Scope::Local,
@@ -4495,11 +4477,10 @@ fn validate(
         stub_rules,
     };
 
-    // The files against each other, last, because each one has to be a file before it can
-    // disagree with another. This is the check phase 03 left for the phase where two files
-    // first refer to each other. It runs on the
-    // set this command would produce, so a group naming a source that a second edit deleted
-    // is refused before the flip rather than found at the next start.
+    // The files against each other, last, because each one has to be a file before it can disagree
+    // with another. This is the check for two files that refer to each other. It runs on the set
+    // this command would produce, so a group naming a source that a second edit deleted is refused
+    // before the flip rather than found at the next start.
     //
     // The groups alone. The checks of the zones run on the zones as they are served, with the
     // journals replayed. That is in the check of a generation, in the recovery and at the start.
@@ -4691,8 +4672,7 @@ pub(crate) fn skipped_name_refusal(
 
 /// Whether this server reads the file at `path`, inside the config root, as text: a settings file
 /// of the config root, a file of a zone, or a path that the zones directory does not permit. Such a
-/// file takes no bytes that need not be text, whether a source names it or not (decision 419,
-/// review LY-A-001).
+/// file takes no bytes that need not be text, whether a source names it or not.
 pub(crate) fn read_as_text(path: &Path) -> bool {
     crate::ConfigFile::ALL
         .iter()
@@ -5206,11 +5186,10 @@ fn set_in_text(
 
     // A table with no header of its own, which holds only tables: the header of a list of tables
     // under it made it, as `[[zones.transfer.allow]]` makes `zones` in the file as it ships. Where
-    // the file documents the table with a commented header and the commented line of the key,
-    // both come to life in place, as for a table that the file does not hold. Where it does not,
-    // the header and the key go right above the first block of the table. The edit of the
-    // document below wrote the header of the table above the banner. Review found it (A-ZRP-001,
-    // R-ZRP2-001).
+    // the file documents the table with a commented header and the commented line of the key, both
+    // come to life in place, as for a table that the file does not hold. Where it does not, the
+    // header and the key go right above the first block of the table. The edit of the document
+    // below wrote the header of the table above the banner. Review found it.
     if let [parent, key] = path.as_slice()
         && document.get(parent).is_some_and(holds_only_tables)
     {
@@ -5239,9 +5218,8 @@ fn set_in_text(
         return Ok(uncommented);
     }
 
-    // A dotted setting reaches into a table, which the files of this phase do not
-    // have and later ones do. One level at a time, and a name that is not a table
-    // is refused rather than replaced.
+    // A dotted setting reaches into a table. One level at a time, and a name that is not a table is
+    // refused rather than replaced.
     let mut table = document.as_table_mut();
     let (last, parents) = path
         .split_last()
@@ -5809,7 +5787,7 @@ fn under_prose(text: &str, setting: &str, value: &str) -> Option<String> {
         _ => "\n",
     };
     // A paragraph that ends the file with no line end would need one added, and a `null` would
-    // leave it there. The document edit takes that case, as it did before (FT-C2-001).
+    // leave it there. The document edit takes that case, as it did before.
     if number
         .checked_sub(1)
         .is_some_and(|above| ending(lines[above]).is_empty())
@@ -6145,8 +6123,7 @@ fn hash_payload(payload: &Payload, hasher: &mut sha2::Sha256) {
             field(content.as_bytes(), hasher);
         }
         // Tags of their own, which no other tag starts with or is the start of: the bytes variants
-        // refuse what their text twins take, so the same bytes are never the same command (review
-        // LY-P-003).
+        // refuse what their text twins take, so the same bytes are never the same command.
         Payload::ReplaceBytes { path, content } => {
             hasher.update(b"bytes-replace");
             field(path.as_os_str().as_encoded_bytes(), hasher);
@@ -6469,13 +6446,12 @@ pub struct Recovered {
     /// after it and before the outcome leaves a change that was made.
     pub journaled: Vec<CommandId>,
     /// Commands without a revision left at `received` where the scan of a zone they name is
-    /// incomplete, for example because its journal is lost or does not read, or where the
-    /// ledger cannot give their zones. A command that names no zone waits for every zone. The zones
-    /// not listed whole, or marks that are not known, keep every such command. They stay at
-    /// `received`, because a discard would deny a change that can be on disk, and a later start
-    /// whose scan is complete decides them. A command of a change of records with no row whose
-    /// frame a journal holds waits too, with its zones stopped, because no answer of it is stored
-    /// (task 8a5e).
+    /// incomplete, for example because its journal is lost or does not read, or where the ledger
+    /// cannot give their zones. A command that names no zone waits for every zone. The zones not
+    /// listed whole, or marks that are not known, keep every such command. They stay at `received`,
+    /// because a discard would deny a change that can be on disk, and a later start whose scan is
+    /// complete decides them. A command of a change of records with no row whose frame a journal
+    /// holds waits too, with its zones stopped, because no answer of it is stored.
     pub waiting: Vec<CommandId>,
     /// Zones whose thaw the running generation commits and whose journal did not hold it, now
     /// appended: the last run activated the generation of the thaw and stopped before its append.
@@ -6489,19 +6465,18 @@ pub struct Recovered {
     /// instead, as [`Owed::Undecided`], and holds every zone until a start reads the ledger.
     pub owed_records: Vec<CommandId>,
     /// Commands of changes of records whose row settled and which stayed at `received`, now moved
-    /// to the state that follows the result, where the journal of the zone agrees with the row
-    /// (ADR-095 Decision 6, task 8a4e).
+    /// to the state that follows the result, where the journal of the zone agrees with the row.
     pub repaired: Vec<CommandId>,
-    /// Zones that the start stops, each with the reason, where a row of a change of records and
-    /// the journal of its zone disagree (task 8a4d), or a change of records with no row has a frame
-    /// in the journal (task 8a5e). They answer SERVFAIL until the process ends.
+    /// Zones that the start stops, each with the reason, where a row of a change of records and the
+    /// journal of its zone disagree, or a change of records with no row has a frame in the journal.
+    /// They answer SERVFAIL until the process ends.
     pub stopped: Vec<(zone::ZoneId, String)>,
     /// Commands of pending changes of records that the start settled from the journal of their
     /// zone: `failed` where no frame of the change is at its place, and `unknown` where a cut below
-    /// it or a remake replaced its journal (ADR-095 Decision 6, ADR-170, task 8a5a).
+    /// it or a remake replaced its journal.
     pub settled: Vec<CommandId>,
     /// Why the start stops every zone, where the ledger cannot say which journal a change of
-    /// records can change (task 8a4f). Every zone answers SERVFAIL until the process ends.
+    /// records can change. Every zone answers SERVFAIL until the process ends.
     pub stopped_every: Option<String>,
 }
 
@@ -6520,13 +6495,12 @@ pub(in crate::command) enum Owed {
     /// ([`record_submit::OwedResult`]).
     Result(Box<record_submit::OwedResult>),
     /// A pending row that the recovery of this start left for its replay: a whole frame of the
-    /// change at its place, or a torn frame there ([`record_recovery::Recovering`], task 8b). The
-    /// replay of the start settles it, or makes it [`Owed::Started`].
+    /// change at its place, or a torn frame there ([`record_recovery::Recovering`]). The replay of
+    /// the start settles it, or makes it [`Owed::Started`].
     Recovering(Box<record_recovery::Recovering>),
     /// A row of `record_changes`, named `row` as the store names it, that a lookup under the lock
-    /// found and could not read, such as a row whose command has no zone or two: nothing says
-    /// which journal it can change, so it holds every zone until a start reads the ledger (task
-    /// 6b4d).
+    /// found and could not read, such as a row whose command has no zone or two: nothing says which
+    /// journal it can change, so it holds every zone until a start reads the ledger.
     Unread { row: String },
 }
 
@@ -6538,7 +6512,7 @@ thread_local! {
         const { std::cell::Cell::new(false) };
 }
 
-/// What decides a pending row of a change of records that a start leaves owed (R8BA-002).
+/// What decides a pending row of a change of records that a start leaves owed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::command) enum Until {
     /// The next start of this build decides it, once its cause is gone: a ledger that failed for a
@@ -6696,10 +6670,10 @@ impl ConfigManager {
         ))
     }
 
-    /// Hold the head of each zone that owes a result `Unsettled` at the place that it serves, so
-    /// a generation holds the zone, the health report names it and it has no version (ADR-095
-    /// Decision 6). An entry of every zone holds every zone with a head. Called after the replay
-    /// of the start and after each generation sets its heads.
+    /// Hold the head of each zone that owes a result `Unsettled` at the place that it serves, so a
+    /// generation holds the zone, the health report names it and it has no version. An entry of
+    /// every zone holds every zone with a head. Called after the replay of the start and after each
+    /// generation sets its heads.
     pub(super) fn hold_owed_heads(&self) {
         let owed: Vec<Option<zone::ZoneId>> = self
             .owed
@@ -6882,12 +6856,11 @@ impl ConfigManager {
         // running generation are read. Review found the scan reading the marks before that.
         let mut scan: Option<updates::Scan> = None;
         // The steps between the commands with a revision and the rest, which run once, before the
-        // first command without a revision or after the last command (plan 3 of tasks 8a and 8b,
-        // section 1): the running generation is read again, the thaws that it commits go into
-        // the journals, a new journal of each zone of a change of records is finished, and every
-        // row of a change of records with a place is checked or held. So the scan and the rows
-        // read the journals as the start serves them. A settled row is repaired only where the
-        // ledger said which commands rows name.
+        // first command without a revision or after the last command: the running generation is
+        // read again, the thaws that it commits go into the journals, a new journal of each zone of
+        // a change of records is finished, and every row of a change of records with a place is
+        // checked or held. So the scan and the rows read the journals as the start serves them. A
+        // settled row is repaired only where the ledger said which commands rows name.
         let decides = undecided.is_empty();
         let mut between: Option<(Vec<zone::ZoneId>, record_recovery::RecordsRecovered)> = None;
         for command in unfinished {
@@ -6964,14 +6937,12 @@ impl ConfigManager {
                         recovered.unfinishable.push((command.id, reason));
                     }
                 },
-                // A command without a revision is decided only where the scan of each zone it
-                // names is complete (`updates::Scan::complete_for`), or of every zone where it
-                // names none: a discard would deny a change that can be on disk. It waits for a
-                // start whose scan is complete. Then a transaction in a journal is its commit,
-                // which the design in `09-authoritative-zones/05-dynamic-updates.md` sets out.
-                // The recovery of the rows checked, repaired or held each command of a row that
-                // reads (`between_passes`). A command whose row it could not read holds every
-                // zone.
+                // A command without a revision is decided only where the scan of each zone it names
+                // is complete (`updates::Scan::complete_for`), or of every zone where it names
+                // none: a discard would deny a change that can be on disk. It waits for a start
+                // whose scan is complete. Then a transaction in a journal is its commit. The
+                // recovery of the rows checked, repaired or held each command of a row that reads
+                // (`between_passes`). A command whose row it could not read holds every zone.
                 CommandState::Received
                     if command.revision.is_none() && records.contains(&command.id) =>
                 {
@@ -7021,8 +6992,8 @@ impl ConfigManager {
                             None
                         }
                     };
-                    // A change of records with no row can have its frame in any journal, so it waits
-                    // for the scan of every zone (R8A-005).
+                    // A change of records with no row can have its frame in any journal, so it
+                    // waits for the scan of every zone.
                     let records = command.id.as_str().starts_with("records:");
                     let zones = match zones {
                         Some(zones) if records && scan.complete_for(&[]) => Ok(zones),
@@ -7045,7 +7016,7 @@ impl ConfigManager {
                     // A change of records with no row has no stored answer, so its frame in a
                     // journal would serve a change that no repeat of its key can answer. Every zone
                     // whose journal holds it stops, whatever zone the ledger gives the command, and
-                    // it stays at `received` (R8P-003, R8A-005).
+                    // it stays at `received`.
                     let found = scan.zones_in(&digest, &[]);
                     if records && !found.is_empty() {
                         for zone in found.iter().filter_map(|zone| zone::ZoneId::new(zone).ok()) {
@@ -7168,11 +7139,11 @@ impl ConfigManager {
             self.prune(revision);
 
             // A thaw that the generation commits goes into the journal before anything reads the
-            // journal, the watcher pass and the replay included. The thaws
-            // went in before the scan and the rows of the changes of records, above. They are
-            // tried again here all the same: a thaw in the journal is left alone, so a second try
-            // changes nothing, and a read of the generation that failed before does not skip the
-            // append. Review found the second try skipped (RON1-01).
+            // journal, the watcher pass and the replay included. The thaws went in before the scan
+            // and the rows of the changes of records, above. They are tried again here all the
+            // same: a thaw in the journal is left alone, so a second try changes nothing, and a
+            // read of the generation that failed before does not skip the append. Review found the
+            // second try skipped.
             recovered.thawed.extend(self.finish_thaws(&generation));
 
             // No usable record with a generation running means the record was
@@ -7686,8 +7657,8 @@ enum Finished {
 /// took, and the projection writes the generation's text over it with no copy. The binding is
 /// one-shot: it holds only while `record`, what this server last wrote, does not hold the text of
 /// the generation for that path. Once it does, the old text that comes back is an edit again.
-/// Without a record the binding holds. A path can bind more than one text: a zone moved again
-/// while the projection of its earlier move has not landed binds the edit of each (R-W92-002).
+/// Without a record the binding holds. A path can bind more than one text: a zone moved again while
+/// the projection of its earlier move has not landed binds the edit of each.
 pub(crate) fn bound_by_writes(
     generation: &ConfigGeneration,
     record: Option<&crate::projected::Projection>,
@@ -7740,7 +7711,7 @@ impl ConfigManager {
     /// Each move of `parent`, the running generation, whose moved text the record of what this
     /// server wrote into the config root does not hold yet, and that `files` stages unchanged or
     /// that `moved` moves again. The root then still holds the edit that the move replaced, so a
-    /// move again binds it beside its own (R-W92-002). With no record to read, each such move.
+    /// move again binds it beside its own. With no record to read, each such move.
     fn unprojected_moves(
         &self,
         parent: Option<&ConfigGeneration>,
@@ -7918,8 +7889,8 @@ thread_local! {
 
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 thread_local! {
-    /// Whether the judgment of a command on this thread admits a set of any count, as a build before
-    /// task 10e did, so a test can make the larger set that such a build left behind.
+    /// Whether the judgment of a command on this thread admits a set of any count, as a build
+    /// before the file limit did, so a test can make the larger set that such a build left behind.
     static AS_AN_OLDER_BUILD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -7965,7 +7936,7 @@ fn crash_point(at: CrashBefore) {
 
 /// Make the next save of this thread panic past the stage of its generation: before the row says
 /// `staged` where `marked` is false, and before the flip where it is true. For a test of a start
-/// after a first adoption that stopped there (ADR-199, review AD-02).
+/// after a first adoption that stopped there.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub fn crash_next_stage_for_tests(marked: bool) {
     let at = match marked {
@@ -8704,11 +8675,11 @@ mod tests {
     }
 
     /// The words that the ledger keeps of a refused change name no root of the server, so a keyed
-    /// repeat after the data directory moved names no old path (decisions 534 and 539, review
-    /// LD-F-003). A refusal of the check keeps its own words under the file `configuration`, so the
-    /// history keeps the reason, and each root that those words name alone becomes its name, while
-    /// a sibling of a root stays. A refusal of a file names it inside the config
-    /// root. Breaks: record `error.to_string()`; take out `<root>/` alone.
+    /// repeat after the data directory moved names no old path. A refusal of the check keeps its
+    /// own words under the file `configuration`, so the history keeps the reason, and each root
+    /// that those words name alone becomes its name, while a sibling of a root stays. A refusal of
+    /// a file names it inside the config root. Breaks: record `error.to_string()`; take out
+    /// `<root>/` alone.
     #[test]
     fn the_stored_words_of_a_refusal_name_no_root_after_the_data_moves() {
         let dir = tempfile::tempdir().unwrap();
@@ -9776,10 +9747,10 @@ mod tests {
         }
     }
 
-    /// The record is checked under the lock with the revision. The tag of the running
-    /// revision with another record is stale, as from before a restore, and so is a set of tags
-    /// that names no record. Each refusal is recorded under its key, and a repeat of a key that
-    /// applied gets its first answer, whatever it sends now (ET1-001).
+    /// The record is checked under the lock with the revision. The tag of the running revision with
+    /// another record is stale, as from before a restore, and so is a set of tags that names no
+    /// record. Each refusal is recorded under its key, and a repeat of a key that applied gets its
+    /// first answer, whatever it sends now.
     #[test]
     fn a_tag_of_another_record_is_stale_under_the_lock() {
         let (_dir, manager) = manager();
@@ -9829,7 +9800,7 @@ mod tests {
     }
 
     /// A record of the running revision that does not read is a failure of the store, not a stale
-    /// tag: the tag cannot be checked (ET1-007).
+    /// tag: the tag cannot be checked.
     #[cfg(debug_assertions)]
     #[test]
     fn a_record_that_does_not_read_is_no_stale_tag() {
@@ -9859,8 +9830,7 @@ mod tests {
     }
 
     /// A running revision whose row is gone, whose row holds no generation, or whose record names
-    /// another revision cannot check a tag: each is a failure of the store, and not a stale tag
-    /// (ETC2-001).
+    /// another revision cannot check a tag: each is a failure of the store, and not a stale tag.
     #[cfg(debug_assertions)]
     #[test]
     fn a_running_revision_with_no_record_is_no_stale_tag() {
@@ -9896,7 +9866,7 @@ mod tests {
     }
 
     /// A row tags its revision only where it is staged or activated: a change refused after its
-    /// stage holds a record that never ran (ETC2-004).
+    /// stage holds a record that never ran.
     #[test]
     fn a_refused_row_has_no_tag() {
         let (_dir, manager) = manager();
@@ -10959,8 +10929,8 @@ mod tests {
     /// A file the walk reads is opened without following a link.
     ///
     /// The entry said regular file and the open used to follow the name, so a link that arrived
-    /// between the two was read from wherever it pointed. `O_NOFOLLOW` closes that, which is
-    /// ADR-030's guarantee for a `path` source brought here. Found by review.
+    /// between the two was read from wherever it pointed. `O_NOFOLLOW` closes that, for a `path`
+    /// source brought here. Found by review.
     ///
     /// This holds the flag for the readers that open by a path. The window of the walk itself is
     /// tested with a hook in `held_walk`.
@@ -11170,8 +11140,7 @@ mod tests {
     /// one byte more builds on the generation at the bound.
     #[test]
     fn a_generation_at_its_bound_commits_and_one_byte_more_does_not() {
-        // The bound `09-authoritative-zones/04-zone-files.md` names, so a change of it is a
-        // change of this line and of that file.
+        // The bound of the whole set of files, so a change of it is a change of this line.
         assert_eq!(MAX_TOTAL_BYTES, 256 * 1024 * 1024);
         let (dir, manager) = manager();
         let root = dir.path().join("config");
@@ -11390,7 +11359,7 @@ mod tests {
     #[test]
     fn a_list_file_has_the_bound_of_its_place() {
         use crate::{MAX_FILE_BYTES, MAX_LIST_FILE_BYTES};
-        // The bound that `11-console-parity/02-allow-and-block-lists.md` names.
+        // The bound of a list file.
         assert_eq!(MAX_LIST_FILE_BYTES, 16 * 1024 * 1024);
         let root = Path::new("/config");
         for list in ["blocklists/ours.txt", "blocklists/somebody/list.txt"] {
@@ -13175,7 +13144,7 @@ mod tests {
     }
 
     /// A row that holds the name of this adoption is no answer that a revision runs: only a hand
-    /// can write one, because the name holds a number past every row. Review AP-03.
+    /// can write one, because the name holds a number past every row.
     #[cfg(debug_assertions)]
     #[test]
     fn a_row_of_the_name_of_an_adoption_reports_no_success() {
@@ -13257,7 +13226,7 @@ mod tests {
 
     /// A directory of a revision with a row at `failed`, no pointer, and no revision that ever ran,
     /// as a start after a write-off finds it, is a first start: the next adopt takes the files as
-    /// the next revision. Refusing it would bring the stuck start back (review AD-01, rejected).
+    /// the next revision. Refusing it would bring the stuck start back.
     #[test]
     fn a_revision_with_a_failed_row_and_no_pointer_is_a_first_start() {
         let (dir, manager) = after_a_first_crash(CrashBefore::Mark);
@@ -13274,8 +13243,8 @@ mod tests {
         assert_eq!(manager.generations.current().unwrap(), Some(2));
     }
 
-    /// An entry named like a revision that is no directory the list holds, beside the directory
-    /// of a first start, is damage: a file, a link, and a name such as `01` (review AT-01).
+    /// An entry named like a revision that is no directory the list holds, beside the directory of
+    /// a first start, is damage: a file, a link, and a name such as `01`.
     #[test]
     fn an_entry_like_a_revision_that_is_no_directory_is_no_first_start() {
         let (_dir, manager) = after_a_first_crash(CrashBefore::Flip);
@@ -14790,8 +14759,8 @@ mod tests {
             "#: banner\r\n\r\n#: as forwarder_retries = 1\r\nforwarder_retries = 3\r\n\r\n\
              # max_retries = 2\r\n"
         );
-        // A paragraph that ends the file with no line end: the document edit, so a `null` after
-        // the change gives back the same bytes (FT-C2-001).
+        // A paragraph that ends the file with no line end: the document edit, so a `null` after the
+        // change gives back the same bytes.
         let unterminated = "#: forwarder_retries = 1";
         let written = set_in_text(path, unterminated, "forwarder_retries", "3").unwrap();
         assert_eq!(written, "forwarder_retries = 3\n#: forwarder_retries = 1");
@@ -14815,11 +14784,11 @@ mod tests {
         }
     }
 
-    /// A list of rules of transfers in the file as it ships writes `[[zones.transfer.allow]]` at the
-    /// end, so `zones` is a table with no header of its own. A key of `[zones]` after it brings the
-    /// commented `# [zones]` and the line of the key to life in place, as in the file with no list.
-    /// The edit of the document wrote `[zones]` above the banner (review A-ZRP-001). The files with
-    /// no usable commented header are in the next test.
+    /// A list of rules of transfers in the file as it ships writes `[[zones.transfer.allow]]` at
+    /// the end, so `zones` is a table with no header of its own. A key of `[zones]` after it brings
+    /// the commented `# [zones]` and the line of the key to life in place, as in the file with no
+    /// list. The edit of the document wrote `[zones]` above the banner. The files with no usable
+    /// commented header are in the next test.
     #[test]
     fn a_key_of_zones_after_the_rules_of_transfers_is_written_in_place() {
         let shipped = crate::ConfigFile::Server.default_text();
@@ -14884,12 +14853,11 @@ mod tests {
         assert!(another.starts_with(&shipped[..shipped.find("# [zones]").unwrap()]));
     }
 
-    /// Where `zones` stands only in the headers of its blocks, a key of `[zones]` keeps the order of
-    /// the text (review R-ZRP2-001). With no commented `# [zones]`, the header and the key go right
-    /// above the first block, below a banner or any other text. A commented header with a comment
-    /// after it comes to life with its comment. The edit of the document wrote `[zones]` above the
-    /// banner in both. Breaks: no header above the blocks, and a commented header matched only
-    /// without a comment.
+    /// Where `zones` stands only in the headers of its blocks, a key of `[zones]` keeps the order
+    /// of the text. With no commented `# [zones]`, the header and the key go right above the first
+    /// block, below a banner or any other text. A commented header with a comment after it comes to
+    /// life with its comment. The edit of the document wrote `[zones]` above the banner in both.
+    /// Breaks: no header above the blocks, and a commented header matched only without a comment.
     #[test]
     fn a_key_of_zones_beside_its_blocks_keeps_the_order_of_the_text() {
         let path = std::path::Path::new("server.toml");
@@ -15255,10 +15223,9 @@ pub struct Projected {
     pub left: Vec<PathBuf>,
     /// Edits that were about to be lost, and where the copy went.
     ///
-    /// An editor holds no lock, so somebody who saves at the moment a command
-    /// is applied has their save overwritten by the projection that follows.
-    /// ADR-014 says this race loses data; what it does not have to lose is the
-    /// text, so it is kept and the log says where.
+    /// An editor holds no lock, so somebody who saves at the moment a command is applied has their
+    /// save overwritten by the projection that follows. This race loses data; what it does not have
+    /// to lose is the text, so it is kept and the log says where.
     ///
     /// One window stays open: a save that lands between the read below and the
     /// rename is neither seen nor kept. Nothing outside the filesystem closes
@@ -15345,16 +15312,15 @@ impl Carried<'_> {
 /// What a projection does about a file somebody edited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Overwrite {
-    /// Write it, keeping a copy of what was there. This is what follows a
-    /// command: the command is newer than the edit and wins, and ADR-014 says
-    /// that race loses data. What it does not have to lose is the text.
+    /// Write it, keeping a copy of what was there. This is what follows a command: the command is
+    /// newer than the edit and wins, and that race loses data. What it does not have to lose is the
+    /// text.
     Edits,
     /// Leave it, and write only files that nobody edited.
     ///
-    /// This is startup. An edit made while the server was stopped is a change
-    /// the watcher is about to import, and overwriting it first would throw
-    /// away a save that the reconcile in `05-file-watcher.md` promises to
-    /// pick up. Found by review: recovery projected over it unconditionally.
+    /// This is startup. An edit made while the server was stopped is a change the watcher is about
+    /// to import, and overwriting it first would throw away a save that the reconcile of the file
+    /// watcher promises to pick up. Found by review: recovery projected over it unconditionally.
     NotEdits,
 }
 
@@ -15434,10 +15400,9 @@ impl ConfigManager {
     /// projection from touching every file on every command, and what stops the
     /// watcher seeing its own work as a new edit.
     ///
-    /// A crash part-way leaves the two out of step, and the reconcile in
-    /// `05-file-watcher.md` finishes it. Running it again is safe: it compares
-    /// before it writes, so a second run over a finished projection does
-    /// nothing.
+    /// A crash part-way leaves the two out of step, and the reconcile of the file watcher finishes
+    /// it. Running it again is safe: it compares before it writes, so a second run over a finished
+    /// projection does nothing.
     fn project(
         &self,
         generation: &ConfigGeneration,
@@ -15446,12 +15411,11 @@ impl ConfigManager {
         self.project_carrying(generation, overwrite, Carried::NONE)
     }
 
-    /// [`ConfigManager::project`], which leaves each file that `carried` holds: a file that
-    /// another command of the same pass of the watcher carries. That command decides it. Its own
-    /// projection writes it where it applies, and a refusal keeps the text of the person, so a
-    /// stop between the two commands loses no file of the pass (task 10c of
-    /// `11-console-parity/02-allow-and-block-lists.md`). A file whose bytes are the generation's is
-    /// still recorded.
+    /// [`ConfigManager::project`], which leaves each file that `carried` holds: a file that another
+    /// command of the same pass of the watcher carries. That command decides it. Its own projection
+    /// writes it where it applies, and a refusal keeps the text of the person, so a stop between
+    /// the two commands loses no file of the pass. A file whose bytes are the generation's is still
+    /// recorded.
     fn project_carrying(
         &self,
         generation: &ConfigGeneration,
@@ -15706,15 +15670,13 @@ impl ConfigManager {
             written.write(state)?;
         }
 
-        // There was no record to add to, and now there is something honest to
-        // write. Nothing was left behind, so every file in the config root
-        // holds what the generation holds, and a record saying so guesses at
-        // nothing. This is what ends the refusal in `05-file-watcher.md`: the
-        // pass judges nothing while the record cannot be trusted, and one
-        // command through this path puts the two in step and rebuilds it. A
-        // damaged file was not written either, so the config root does not hold
-        // it, and a record built then would name bytes nobody wrote. Found by
-        // review.
+        // There was no record to add to, and now there is something honest to write. Nothing was
+        // left behind, so every file in the config root holds what the generation holds, and a
+        // record saying so guesses at nothing. This is what ends the refusal in the file watcher:
+        // the pass judges nothing while the record cannot be trusted, and one command through this
+        // path puts the two in step and rebuilds it. A damaged file was not written either, so the
+        // config root does not hold it, and a record built then would name bytes nobody wrote.
+        // Found by review.
         if !recording {
             if projected.left.is_empty()
                 && projected.damaged.is_empty()
@@ -15758,15 +15720,16 @@ const COPIES: usize = 10_000;
 /// Keep a copy of `contents`, the edit at `path` of the config root, in `overwritten` of the
 /// state root `state`, and answer the path of the copy.
 ///
-/// The state root survives a restart, an upgrade and a reboot, and no backup carries
-/// `overwritten` and no restore sweeps it, so a copy stays until somebody deletes it. Through held
-/// directories: the state root opens once and refuses a link at its own name, as every root does,
-/// and `overwritten` opens below it and refuses a link. The state root is flushed after
-/// that, and a flush that fails is a refusal, so a directory just made, by this writer or another,
-/// is durable before the copy counts (R-RSC-001). The name is the path flattened, with `/` and `\`
-/// each as `_`, so `zones/home-arpa/records.zone` needs no tree of its own, with `.1` and up for a
-/// later copy of the same file, or of another that flattens to the same name. A copy never replaces a name, so two writers keep two copies. The directory is
-/// looked at again once the copy is there, so the answer names where the copy is.
+/// The state root survives a restart, an upgrade and a reboot, and no backup carries `overwritten`
+/// and no restore sweeps it, so a copy stays until somebody deletes it. Through held directories:
+/// the state root opens once and refuses a link at its own name, as every root does, and
+/// `overwritten` opens below it and refuses a link. The state root is flushed after that, and a
+/// flush that fails is a refusal, so a directory just made, by this writer or another, is durable
+/// before the copy counts. The name is the path flattened, with `/` and `\` each as `_`, so
+/// `zones/home-arpa/records.zone` needs no tree of its own, with `.1` and up for a later copy of
+/// the same file, or of another that flattens to the same name. A copy never replaces a name, so
+/// two writers keep two copies. The directory is looked at again once the copy is there, so the
+/// answer names where the copy is.
 fn keep_copy(
     state: &std::path::Path,
     path: &std::path::Path,
@@ -15803,7 +15766,7 @@ fn keep_copy(
 
 /// What the refusal of a copy of an edit adds to its reason: what follows at once. The edit stays
 /// in its file, nothing is written after it, and the next pass takes it for a new change, which
-/// undoes the change whose projection this was (R-RSC4-001).
+/// undoes the change whose projection this was.
 const STAYS: &str = "so no copy of the edit can be kept. The edit stays in its file, and the next \
                      pass takes it for a new change, which undoes the change that was being \
                      written. Fix this, and send that change again";

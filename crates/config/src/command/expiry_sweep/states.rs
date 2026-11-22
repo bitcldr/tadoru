@@ -1,5 +1,4 @@
-//! The states of the zones that the expiry sweep passes over, for its scheduler (task 22 of
-//! `11-console-parity/01-zone-editing.md`, "What blocks a sweep").
+//! The states of the zones that the expiry sweep passes over, for its scheduler.
 
 use super::super::ConfigManager;
 use super::super::updates::{ZoneState, marked_at_head};

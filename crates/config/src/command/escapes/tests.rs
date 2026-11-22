@@ -125,8 +125,8 @@ fn warned_crlf(manager: &ConfigManager, revision: u64) -> Vec<(String, usize, us
 }
 
 /// A command that writes a `.zone` file whose text ends in a backslash that escapes nothing is
-/// refused, with the file and the line, in a batch and alone. A file that no `$INCLUDE` reads is
-/// a new text too (BSP-001). Two backslashes are one escaped backslash, and pass.
+/// refused, with the file and the line, in a batch and alone. A file that no `$INCLUDE` reads is a
+/// new text too. Two backslashes are one escaped backslash, and pass.
 #[test]
 fn a_written_zone_file_that_ends_in_a_lone_backslash_is_refused() {
     let (_dir, manager) = manager();
@@ -150,8 +150,7 @@ fn a_written_zone_file_that_ends_in_a_lone_backslash_is_refused() {
     let spare = |name: &str, text: &str| command(name, create("spare.zone", text));
     let unread = manager.submit(spare("spare", "spare IN A 192.0.2.8\\"), 120);
     refused_at(&manager, unread, "spare.zone", 1);
-    // An error before the end hides nothing, on the same line or on a line above it (review
-    // RBS-001).
+    // An error before the end hides nothing, on the same line or on a line above it.
     for (name, text, line) in [
         ("spare-open", "spare IN TXT ( a\\", 1),
         (
@@ -170,7 +169,7 @@ fn a_written_zone_file_that_ends_in_a_lone_backslash_is_refused() {
 
 /// The watcher sends a file that an editor wrote into the config root as a command. So a new text
 /// that ends in such a backslash is refused with the file and the line, with an earlier error of
-/// the text or without one, and what ran keeps running (review RBS-001).
+/// the text or without one, and what ran keeps running.
 #[test]
 fn the_watcher_refuses_such_a_file_of_the_config_root() {
     let (_dir, manager) = adopted(&[("records.zone", &records(""))]);
@@ -190,8 +189,8 @@ fn the_watcher_refuses_such_a_file_of_the_config_root() {
 }
 
 /// The same text again is refused, and is no answer of no change: a save without a key, a save
-/// against a base with the test of no change, and the dry run with that test and without it
-/// (BSP-002). The control is `zone.toml` with its own text, which is no change.
+/// against a base with the test of no change, and the dry run with that test and without it. The
+/// control is `zone.toml` with its own text, which is no change.
 #[test]
 fn the_same_text_again_is_refused_and_not_unchanged() {
     let ended = records("note IN TXT a\\");
@@ -221,8 +220,8 @@ fn the_same_text_again_is_refused_and_not_unchanged() {
 }
 
 /// A file that the command does not write and that the zone already reads keeps its warning, and
-/// blocks no edit of another file of the zone or of the set (BSP-003, BSP-004). A new text of that
-/// file that keeps the backslash is refused.
+/// blocks no edit of another file of the zone or of the set. A new text of that file that keeps the
+/// backslash is refused.
 #[test]
 fn an_edit_of_a_zone_keeps_the_warning_of_a_file_that_it_does_not_write() {
     let ended = "plug IN A 192.0.2.7\nnote IN TXT a\\";
@@ -271,8 +270,8 @@ fn an_edit_of_a_zone_keeps_the_warning_of_a_file_that_it_does_not_write() {
 }
 
 /// A file that a written file makes the zone read for the first time is a new text, though the
-/// command does not write it: a new `$INCLUDE` line reads it (BSP-003). The same edit with the
-/// file mended in one batch passes.
+/// command does not write it: a new `$INCLUDE` line reads it. The same edit with the file mended in
+/// one batch passes.
 #[test]
 fn a_file_that_an_edit_makes_the_zone_read_is_refused() {
     let (_dir, manager) = adopted(&[
@@ -296,10 +295,9 @@ fn a_file_that_an_edit_makes_the_zone_read_is_refused() {
         .expect("the include with the file mended");
 }
 
-/// An edit of a zone reads the zone of the running generation once, though three files that it
-/// does not write end in such a backslash, and that reading logs nothing: the edit logs as much
-/// with the check as without it. An edit that writes no `.zone` file reads none (review RBS-002 and
-/// RBSA-002).
+/// An edit of a zone reads the zone of the running generation once, though three files that it does
+/// not write end in such a backslash, and that reading logs nothing: the edit logs as much with the
+/// check as without it. An edit that writes no `.zone` file reads none.
 #[test]
 fn an_edit_reads_the_running_zone_once_and_logs_nothing_of_it() {
     let includes = "$INCLUDE a.zone\n$INCLUDE b.zone\n$INCLUDE c.zone\n";
@@ -379,9 +377,9 @@ fn a_new_text_of_a_static_stub_is_refused() {
         .expect("a stub with a line end");
 }
 
-/// A generation that a build before this check staged with such a file activates at the recovery
-/// of a start, with the warning: a start never refuses it (BSP-004). The check is off while it is
-/// staged, as no such check ran in that build.
+/// A generation that a build before this check staged with such a file activates at the recovery of
+/// a start, with the warning: a start never refuses it. The check is off while it is staged, as no
+/// such check ran in that build.
 #[test]
 fn a_staged_generation_of_an_older_build_activates_with_the_warning() {
     let (dir, manager) = adopted(&[("records.zone", &records(""))]);
@@ -411,8 +409,8 @@ fn a_staged_generation_of_an_older_build_activates_with_the_warning() {
     );
 }
 
-/// The files of an archive with such a file pass the check of a restore, as the generation that
-/// the restore makes active and as a generation of its history (BSP-004).
+/// The files of an archive with such a file pass the check of a restore, as the generation that the
+/// restore makes active and as a generation of its history.
 #[test]
 fn the_check_of_a_restore_takes_such_a_file() {
     let ended = records("note IN TXT a\\");
@@ -429,9 +427,9 @@ fn the_check_of_a_restore_takes_such_a_file() {
     crate::check_set_of_history(root, &pairs).expect("a generation of its history");
 }
 
-/// A rollback to a generation that holds such a file is taken, and the zone keeps its warning
-/// (BSP-004, BSP-006). The edit before it mends the file, with the same records and serial, so
-/// the rollback writes the file back as it was.
+/// A rollback to a generation that holds such a file is taken, and the zone keeps its warning. The
+/// edit before it mends the file, with the same records and serial, so the rollback writes the file
+/// back as it was.
 #[test]
 fn a_rollback_to_such_a_file_is_taken() {
     let ended = records("note IN TXT a\\");
@@ -454,9 +452,8 @@ fn a_rollback_to_such_a_file_is_taken() {
 
 /// A freeze checkpoints a zone only where updates sit past the base of its journal. With one, the
 /// checkpoint writes a backslash right before a CRLF line end as `\013` in place, and the warning
-/// goes. With none, the freeze writes no file, so the backslash and its warning stay (ADR-174 point
-/// 5, reviews REC-006 and RECA-004). The zone is made with the check off, as a build before the
-/// check made it.
+/// goes. With none, the freeze writes no file, so the backslash and its warning stay. The zone is
+/// made with the check off, as a build before the check made it.
 #[test]
 fn a_freeze_writes_a_backslash_before_a_crlf_line_end_only_where_it_checkpoints() {
     let zone = zone::ZoneId::new("example-test").unwrap();
@@ -535,8 +532,8 @@ fn check_file_refuses_such_a_text_of_a_zone_file() {
 }
 
 /// A thaw takes the files of a frozen zone from the config root, and a new text of its
-/// `records.zone` that ends in such a backslash is refused, with the file and the line (BSP-001).
-/// The same thaw of a text with a line end at its end passes.
+/// `records.zone` that ends in such a backslash is refused, with the file and the line. The same
+/// thaw of a text with a line end at its end passes.
 #[test]
 fn a_thaw_that_writes_such_a_file_is_refused() {
     let (dir, manager, _live) = crate::command::updates::tests::serving();
@@ -642,9 +639,8 @@ fn a_written_zone_file_with_a_backslash_before_a_crlf_line_end_is_refused() {
     let text = records("note IN TXT a\\\r\nmore IN TXT b\\\r\n");
     let refused = manager.submit(command("made", made(&text)), 100);
     refused_with(&manager, refused, ("records.zone", 5), CRLF_REFUSAL);
-    // A file that the zone reads, with the CRLF case on line 5 and an LF case on line 6. The
-    // reader takes line 5 with a warning and refuses line 6, so the check comes first and names
-    // line 5 (review RECC-001).
+    // A file that the zone reads, with the CRLF case on line 5 and an LF case on line 6. The reader
+    // takes line 5 with a warning and refuses line 6, so the check comes first and names line 5.
     let both = records("note IN TXT a\\\r\nmore IN TXT b\\\n");
     let refused = manager.submit(command("made-both", made(&both)), 105);
     refused_with(&manager, refused, ("records.zone", 5), CRLF_REFUSAL);
@@ -664,8 +660,8 @@ fn a_written_zone_file_with_a_backslash_before_a_crlf_line_end_is_refused() {
             "bad IN TXT \"open\r\nspare IN TXT a\\\r\n",
             2,
         ),
-        // A file that no line reads is held to a backslash before an LF too, and the first line
-        // of either line end is named (review REC-001).
+        // A file that no line reads is held to a backslash before an LF too, and the first line of
+        // either line end is named.
         ("spare-lf", "spare IN TXT a\\\nmore IN A 192.0.2.8\n", 1),
         (
             "spare-both",
@@ -684,7 +680,7 @@ fn a_written_zone_file_with_a_backslash_before_a_crlf_line_end_is_refused() {
 
 /// The same text with such a backslash again is refused, and is no answer of no change, by each
 /// shortcut: a save without a key, a save against a base, and the dry run with the test of no
-/// change and without it (ADR-174 point 4, BSP-002).
+/// change and without it.
 #[test]
 fn the_same_text_with_a_backslash_before_a_crlf_line_end_is_refused_again() {
     let escaped = records("note IN TXT a\\\r\n");
@@ -707,10 +703,9 @@ fn the_same_text_with_a_backslash_before_a_crlf_line_end_is_refused_again() {
 }
 
 /// A file with such a backslash that the zone already reads and that the command does not write
-/// keeps its warning, and blocks no edit of another file. A new text of it that keeps the
-/// backslash is refused. A file with one that a new `$INCLUDE` line makes the zone read is a new
-/// text, and is refused, by the save and by the dry run; the same edit with the file mended in one
-/// batch passes (ADR-174 point 4, BSP-003).
+/// keeps its warning, and blocks no edit of another file. A new text of it that keeps the backslash
+/// is refused. A file with one that a new `$INCLUDE` line makes the zone read is a new text, and is
+/// refused, by the save and by the dry run; the same edit with the file mended in one batch passes.
 #[test]
 fn a_file_with_a_backslash_before_a_crlf_line_end_is_old_where_it_runs_and_new_where_it_is_included()
  {
@@ -757,8 +752,8 @@ fn a_file_with_a_backslash_before_a_crlf_line_end_is_old_where_it_runs_and_new_w
 }
 
 /// A generation that a build before this check staged with such a backslash activates at the
-/// recovery of a start, with the warning; the check of a restore takes the files of an archive
-/// with one; and a rollback to it is taken, with the warning (ADR-174 point 4, BSP-004).
+/// recovery of a start, with the warning; the check of a restore takes the files of an archive with
+/// one; and a rollback to it is taken, with the warning.
 #[test]
 fn a_file_with_a_backslash_before_a_crlf_line_end_loads_where_it_runs() {
     let escaped = records("note IN TXT a\\\r\n");
@@ -819,7 +814,7 @@ fn check_file_and_the_import_refuse_a_backslash_before_a_crlf_line_end() {
         assert_eq!((&error.file, error.line), (&path, Some(1)));
         assert_eq!(error.problem, CRLF_REFUSAL);
         crate::check_file(&path, "note IN TXT a\\013\r\n").expect("a decimal escape");
-        // The first line of either line end, in order (review REC-001).
+        // The first line of either line end, in order.
         let both = "a IN TXT b\\\nc IN TXT d\\\r\n";
         let error = crate::check_file(&path, both).expect_err("both line ends");
         assert_eq!(
@@ -842,7 +837,7 @@ fn check_file_and_the_import_refuse_a_backslash_before_a_crlf_line_end() {
         })
     );
     // The CRLF case on line 5 and an LF case on line 6: the import names line 5, before the reader
-    // refuses line 6 (review RECC-001).
+    // refuses line 6.
     let both = records("note IN TXT a\\\r\nmore IN TXT b\\\n");
     assert_eq!(
         crate::zone_import::checked(&id, apex, &both),
@@ -855,8 +850,8 @@ fn check_file_and_the_import_refuse_a_backslash_before_a_crlf_line_end() {
 
 /// A thaw that writes such a backslash into `records.zone` is refused at its line, without the bump
 /// and with it: the bump writes such a backslash as `\013`, so the thaw checks the files of the
-/// operator before it (ECR-007). The same thaw with `\013` moves the serial with the bump, and the
-/// file keeps its comment and its CR (ADR-174 points 4 and 5).
+/// operator before it. The same thaw with `\013` moves the serial with the bump, and the file keeps
+/// its comment and its CR.
 #[test]
 fn a_thaw_refuses_a_backslash_before_a_crlf_line_end_with_the_bump_or_without() {
     let (dir, manager, _live) = crate::command::updates::tests::serving();

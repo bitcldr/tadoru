@@ -7,11 +7,11 @@ repository.workspace = true
 description = "Where the configuration lives and what it says, and the one write path that changes it, the journal of each zone included. It also holds a reader of PKCS #12 files and a bounded reader of the trust store files of the machine, which judge no certificate."
 
 # Rule: owns the config roots, the file set, and the parsing. It reads and
-# writes files and knows nothing about DNS (`docs/00-project/01-architecture.md`).
+# writes files and knows nothing about DNS.
 [dependencies]
 serde = { workspace = true, features = ["derive"] }
 # A stored answer of a change of records reads only where it is one JSON object, so a damaged row
-# answers `row-unread` and never a body that is not JSON (ADR-095 Decision 6). The test that
+# answers `row-unread` and never a body that is not JSON. The test that
 # holds `manual/server/configuration.md` to the settings these types carry serializes a default with it,
 # which is the way to enumerate the fields without a macro of our own.
 serde_json.workspace = true
@@ -22,43 +22,40 @@ utoipa.workspace = true
 toml.workspace = true
 toml_edit.workspace = true
 tracing.workspace = true
-# The counter of the lists of differences that start empty, beside the line that says each
-# (`docs/12-zone-replication/03-ixfr.md`, "Metrics"), and the moves of a serial past the serial
-# witness and the zones that it stops (`12-zone-replication/01-serial-witness.md`, "What an operator
-# sees"). The binary installs the recorder.
+# The counter of the lists of differences that start empty, beside the line that says each,
+# and the moves of a serial past the serial witness and the zones that it stops. The binary
+# installs the recorder.
 metrics.workspace = true
 thiserror.workspace = true
 sha2.workspace = true
-# The fingerprint of a source's settings, which is the hash the artifact uses as well
-# (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+# The fingerprint of a source's settings, which is the hash the artifact uses as well.
 blake3.workspace = true
 # The random id of the journal of a zone, which a new journal of the zone must never share with
-# an old one (ADR-037, `docs/09-authoritative-zones/05-dynamic-updates.md`).
+# an old one.
 rand.workspace = true
 tadoru-core.workspace = true
 # `blocking.toml` becomes the checked types of `blocklist` while a generation is checked,
 # so a bad source id is a refused revision rather than a value the refresh task defends
-# against (`04-blocking-and-first-deploy/01-blocklist-engine.md`).
+# against.
 blocklist.workspace = true
 # A zone is two files in the config root, so the pair becomes a checked `zone::Zone` while a
 # generation is checked. A master file that does not read is a refused revision rather than a
-# zone the query path has to defend against
-# (`04-blocking-and-first-deploy/10-local-zone-lite.md`).
+# zone the query path has to defend against.
 zone.workspace = true
 # For the apex name of a zone, which `zone.toml` carries as text.
 dns-proto.workspace = true
 state.workspace = true
 notify.workspace = true
-# The published snapshot (`07-hot-reload.md`): one pointer the query path reads
+# The published snapshot: one pointer the query path reads
 # without a lock, and a `watch` channel that says a new revision exists.
 arc-swap.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 # The open `std` does not offer: `O_NOFOLLOW`, so reading a configuration file cannot follow a
-# link that arrived between the directory entry and the open (ADR-030). A safe wrapper, so
+# link that arrived between the directory entry and the open. A safe wrapper, so
 # `unsafe_code = deny` stands. `time` gives the boot-time clock of the zone clock, which counts a
-# suspend of the host (ADR-156 point 9).
+# suspend of the host.
 rustix = { workspace = true, features = ["time"] }
-# The reader of a PKCS #12 file (`src/pkcs12.rs`, ADR-343): the types of the file and the KDF of
+# The reader of a PKCS #12 file (`src/pkcs12.rs`): the types of the file and the KDF of
 # PKCS #12, the HMAC and SHA-1 of its MAC, the decoder of DER, and the types of the schemes of an
 # encrypted safe. `zeroize` wipes the bytes of the password that a KDF takes, and the key of the
 # MAC.
@@ -76,8 +73,8 @@ aes.workspace = true
 cbc.workspace = true
 des.workspace = true
 rc2.workspace = true
-# The read of the PEM files of the machine's trust store, with a bound (`src/trust_store.rs`,
-# `11-console-parity/03-dns-client.md`, task 18a). `rustls-pki-types` parses PEM as
+# The read of the PEM files of the machine's trust store, with a bound (`src/trust_store.rs`).
+# `rustls-pki-types` parses PEM as
 # `rustls-native-certs` does. No TLS client and no check of a certificate comes with it.
 rustls-pki-types.workspace = true
 
@@ -108,7 +105,7 @@ test-support = ["state/test-support"]
 # under one command id in two copies of a root.
 state = { workspace = true, features = ["test-support"] }
 # The tests of a cut that keeps a frame past the bound of the writer, which lower the bound for
-# the length of a closure rather than write a frame of 512 MiB (review JFFP-008).
+# the length of a closure rather than write a frame of 512 MiB.
 zone = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 # The benchmark of a start with a full window of rows writes them through a connection of its own.

@@ -1,6 +1,5 @@
 //! The public forwarders: the table of services that the console offers in "Add a public
-//! forwarder" (`docs/11-console-parity/05-resolver-and-forwarders.md`, "The catalog of public
-//! forwarders", decision 304).
+//! forwarder".
 //!
 //! The table is built into the server, beside [`super::BLOCKLISTS`], and a release changes it.
 //! Nothing here asks a resolver or fetches a page. One operator can run several services with
@@ -493,8 +492,7 @@ pub const FORWARDERS: &[ForwarderProfile] = &[
     // Evidence, read on 2026-11-15:
     // - The plain addresses, under "Ads & Tracking": https://docs.controld.com/docs/free-dns. The
     //   filters, "Blocks malware, ads, and trackers": https://controld.com/free-dns. No encrypted
-    //   entry: the pages give a host name for the encrypted service and no address of it (review
-    //   FC-A-002).
+    //   entry: the pages give a host name for the encrypted service and no address of it.
     // - dnssec and ecs are unknown: the pages say nothing of them for the free resolvers.
     ForwarderProfile {
         id: "controld-ads",

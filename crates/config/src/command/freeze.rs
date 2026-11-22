@@ -220,7 +220,7 @@ impl ConfigManager {
             ));
         }
         // A zone that waits for its serial to move past the serial that it served takes no freeze
-        // in either phase, so no freeze lands between the wait and its move (W8-004).
+        // in either phase, so no freeze lands between the wait and its move.
         if let Some(reason) = self.witness_wait_of(zone) {
             return Err(refused(
                 self,
@@ -471,7 +471,7 @@ impl ConfigManager {
         match super::updates::freeze_in(zone, &bytes) {
             Ok(Some(frozen)) => Held::Frozen(frozen),
             // Its doubt is the replay's to read, with the chain, the marks and the base that the
-            // replay checks: the files wait for it (A-001).
+            // replay checks: the files wait for it.
             Ok(None) if self.holds_witness() => Held::Unread(String::from(
                 "the start reads the journal before it takes an edit of the zone",
             )),
@@ -674,7 +674,7 @@ impl ConfigManager {
                 .is_some_and(|record| record.manifest.iter().any(|entry| entry.path == meta))
         };
         // The kind from the `zone.toml` alone, as the check of the stubs of a restore reads it, so
-        // a stub whose other files do not read is no zone that a thaw takes (review SR-R2-003).
+        // a stub whose other files do not read is no zone that a thaw takes.
         let stub = |zone: &zone::ZoneId| {
             record
                 .as_ref()
@@ -719,10 +719,9 @@ impl Drop for ClosedQueue<'_> {
 /// How often a freeze looks at the queue of updates of its zone while it waits.
 const UPDATES_POLL: std::time::Duration = std::time::Duration::from_millis(10);
 
-/// The refusal of a freeze of `zone`, naming its `zone.toml` in the config root.
-/// The refusal of a freeze of `zone`, which serves its files for `reason`: a freeze would bind its
-/// journal to files that may lack its updates. Each reason names the way that works for it (review
-/// C-004 of task 15 of `12-zone-replication/01-serial-witness.md`, A-FW2-001 and A-FW2-002):
+/// The refusal of a freeze of `zone`, naming its `zone.toml` in the config root. The refusal of a
+/// freeze of `zone`, which serves its files for `reason`: a freeze would bind its journal to files
+/// that may lack its updates. Each reason names the way that works for it:
 ///
 /// - a journal that is missing and not lost: the first update makes it again, as a
 ///   remake, and a remake refuses the zone, which serves its files;
@@ -733,7 +732,7 @@ const UPDATES_POLL: std::time::Duration = std::time::Duration::from_millis(10);
 ///
 /// Where the journal ends in a freeze that stands, `frozen`, the thaw comes first, whatever the
 /// reason: the checkpoint and the remake refuse a frozen journal, and after the thaw the freeze
-/// lands (review R-FW-001). A journal that is missing holds no freeze.
+/// lands. A journal that is missing holds no freeze.
 fn at_files_refusal(
     zone: &zone::ZoneId,
     reason: super::updates::AtFilesReason,
@@ -790,9 +789,9 @@ thread_local! {
     pub(crate) static JOURNAL_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// What the files of a zone wait for, by which each wait is logged once in a process: the freeze
-/// of this sequence, a journal that did not say, or a doubt of the freeze state. A wait for the
-/// replay of the start and a doubt that the replay finds after it are two lines (A-006).
+/// What the files of a zone wait for, by which each wait is logged once in a process: the freeze of
+/// this sequence, a journal that did not say, or a doubt of the freeze state. A wait for the replay
+/// of the start and a doubt that the replay finds after it are two lines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum WaitKey {
     Frozen(u64),
@@ -1176,10 +1175,10 @@ mod tests {
     use super::super::updates::AtFilesReason;
     use super::*;
 
-    /// Each reason that a zone serves its files names its own way out, after the reason itself.
-    /// The update for a journal that the next update makes again, the remake where no update
-    /// does, the checkpoint for a listed zone with its journal, and nothing until the ledger
-    /// reads (A-FW2-001, A-FW2-002). Break: name one way for two reasons.
+    /// Each reason that a zone serves its files names its own way out, after the reason itself. The
+    /// update for a journal that the next update makes again, the remake where no update does, the
+    /// checkpoint for a listed zone with its journal, and nothing until the ledger reads. Break:
+    /// name one way for two reasons.
     #[test]
     fn each_reason_at_the_files_names_its_way_out() {
         let zone = zone::ZoneId::new("example-test").unwrap();
@@ -1220,7 +1219,7 @@ mod tests {
                 .filter(|other| refusal.contains(*other))
                 .count();
             assert_eq!(others, 1, "{reason:?} names one way: {refusal}");
-            // A freeze that stands names the thaw first, and no other way (R-FW-001).
+            // A freeze that stands names the thaw first, and no other way.
             let frozen = Frozen {
                 sequence: 3,
                 serial: 7,
