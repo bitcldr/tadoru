@@ -1,8 +1,11 @@
 # The workflows
 
-Three files, each with one reason to run. The self-hosted runner runs one job at a time, so a job of one file
-waits for the job that runs now in another. The times are those of runner01. The decisions behind them are in
-`server/00-project/02-decisions.md` of the repository bitcldr/tadoru-docs.
+Three files, each with one reason to run. The self-hosted runner runs one job at a time, so a job of one file waits
+for the job that runs now in another. The times are those of runner01. Every job of a release runs on the
+self-hosted runner, its tests, `plan` and `publish` included, because hosted minutes cost money while the repository
+is private and the runner already builds each release. The gate of a push replays the fuzz seeds and searches no new
+input, and the smoke fuzz and the slow checks run at night, so a release does not wait behind a long run on the one
+runner. The decisions behind them are in `server/00-project/02-decisions.md` of the repository bitcldr/tadoru-docs.
 
 | File            | Starts on                                                      | Runs on                                                                        | What it does                                                                                                                                                                                  | Cost                                                                                                                                                           |
 | --------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
