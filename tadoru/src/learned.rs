@@ -236,8 +236,7 @@ fn load(
             }
             Ok(None) => {}
             Err(error) => {
-                // The summary, which names the line: the file holds what the primaries answered
-                // (task 8s, kind K1).
+                // The summary, which names the line: the file holds what the primaries answered.
                 tracing::warn!(
                     zone = %id,
                     error = %error.logged(),
@@ -818,9 +817,9 @@ pub(crate) mod tests {
         assert!(failed.contains(&silent.socket.to_string()), "{failed}");
     }
 
-    /// A question that gets no reply is asked again, twice at most, before the primary is given
-    /// up: a primary that drops the first two copies of each question still teaches the stub, and
-    /// one that drops three does not (LSN1-8).
+    /// A question that gets no reply is asked again, twice at most, before the primary is given up:
+    /// a primary that drops the first two copies of each question still teaches the stub, and one
+    /// that drops three does not.
     #[tokio::test]
     async fn a_question_with_no_reply_is_asked_again() {
         let dropping = primary_with(false, 2, [10, 0, 0, 53]).await;
@@ -943,7 +942,7 @@ pub(crate) mod tests {
     /// The next refresh: at once with nothing learned, at the end of the refresh of the timers
     /// after a refresh, at once where the time of the refresh is past the clock, and the retry
     /// after a failure, the shortest one where nothing was learned. A failure later than the clock
-    /// counts as one now, so a clock that moved back does not hold the retry off (LS1-011).
+    /// counts as one now, so a clock that moved back does not hold the retry off.
     #[test]
     fn the_next_refresh_follows_the_timers() {
         let noon = SystemTime::UNIX_EPOCH + Duration::from_secs(1_792_152_000);
@@ -970,7 +969,7 @@ pub(crate) mod tests {
 
     /// A refresh settles only where the revision in force still holds the stub with the apex and
     /// the primaries it was asked for: a revision that changed them while it ran gets nothing, and
-    /// the `stub.zone` there stays as it was (LS1-002).
+    /// the `stub.zone` there stays as it was.
     #[tokio::test]
     async fn a_refresh_settles_only_for_the_stub_as_it_is() {
         let ours: SocketAddr = "192.0.2.53:53".parse().unwrap();
@@ -1027,11 +1026,10 @@ pub(crate) mod tests {
         assert_eq!(read.unwrap(), Some(learned));
     }
 
-    /// The task refreshes each stub of the revision in force that learns its servers, at once,
-    /// with the client that `client_of` gives for the revision, and keeps what it learned in
-    /// `stub.zone` and for the query path. A start refreshes at once even where its `stub.zone` is
-    /// fresh. The client goes out from the source address it was given, and a new revision gets
-    /// a new client (LS1-003).
+    /// The task refreshes each stub of the revision in force that learns its servers, at once, with
+    /// the client that `client_of` gives for the revision, and keeps what it learned in `stub.zone`
+    /// and for the query path. A start refreshes at once even where its `stub.zone` is fresh. The
+    /// client goes out from the source address it was given, and a new revision gets a new client.
     #[tokio::test]
     async fn the_task_refreshes_a_learned_stub_of_the_revision() {
         let answering = primary(false).await;
@@ -1135,7 +1133,7 @@ pub(crate) mod tests {
 
     /// A stub survives a restart without its primary: the start serves the servers of its
     /// `stub.zone`, and a failed refresh keeps them, which the test reads after the refresh ended.
-    /// A file past its expire stays expired (LS1-012).
+    /// A file past its expire stays expired.
     #[tokio::test]
     async fn a_start_keeps_the_servers_of_its_own_file() {
         let silent = primary(true).await;
@@ -1161,9 +1159,9 @@ pub(crate) mod tests {
         }
     }
 
-    /// A start loads a `stub.zone` only for the primaries that wrote it. A file of other
-    /// primaries is not loaded, and is deleted, and the file of a zone that is no learned stub of
-    /// the revision goes too (LS1-001).
+    /// A start loads a `stub.zone` only for the primaries that wrote it. A file of other primaries
+    /// is not loaded, and is deleted, and the file of a zone that is no learned stub of the
+    /// revision goes too.
     #[test]
     fn a_start_loads_only_the_file_of_its_primaries() {
         let primaries: [SocketAddr; 1] = ["192.0.2.53:53".parse().unwrap()];
@@ -1195,8 +1193,7 @@ pub(crate) mod tests {
 
     /// Each commit of the start loads the files for its revision. A stub whose file an earlier
     /// commit loaded, and whose primaries the next revision changed, forgets its servers, and the
-    /// task takes over with the stubs of the last commit, after which a commit loads nothing
-    /// (LS1-004).
+    /// task takes over with the stubs of the last commit, after which a commit loads nothing.
     #[test]
     fn each_commit_of_the_start_loads_its_revision() {
         let ours: SocketAddr = "192.0.2.53:53".parse().unwrap();
@@ -1229,7 +1226,7 @@ pub(crate) mod tests {
 
     /// The task sleeps on work that it can start. With [`AT_ONCE`] refreshes under way, a fifth
     /// stub that is due waits for one of them to end, and a stub whose old file did not go waits
-    /// for the retry of the delete (LS2-001).
+    /// for the retry of the delete.
     #[tokio::test]
     async fn the_task_sleeps_on_work_that_it_can_start() {
         let held = pipeline::LearnedStubs::default();
@@ -1266,7 +1263,7 @@ pub(crate) mod tests {
 
     /// The task follows on from the last commit of the start: a revision that lands before its
     /// first turn, and that changes the primaries of a stub, makes it forget the servers that the
-    /// start loaded, although its new primaries never answer (LS1-004).
+    /// start loaded, although its new primaries never answer.
     #[tokio::test]
     async fn the_task_follows_on_from_the_last_commit_of_the_start() {
         let silent = primary(true).await;
@@ -1329,8 +1326,7 @@ pub(crate) mod tests {
     }
 
     /// A start from a `stub.zone` past its expire answers SERVFAIL with code 22 under the stub, at
-    /// once and asking no server, through the settings that the binary builds for the revision
-    /// (LS1-012).
+    /// once and asking no server, through the settings that the binary builds for the revision.
     #[tokio::test]
     async fn a_start_from_an_expired_file_answers_servfail_22() {
         let primaries: [SocketAddr; 1] = ["192.0.2.53:53".parse().unwrap()];
@@ -1402,7 +1398,7 @@ pub(crate) mod tests {
     }
 
     /// A stub that leaves the revision, whose primaries change, or whose apex changes, loses its
-    /// `stub.zone` and its servers on the query path (LS1-005).
+    /// `stub.zone` and its servers on the query path.
     #[tokio::test]
     async fn a_stub_that_changes_forgets_its_servers() {
         let answering = primary(false).await;
@@ -1434,7 +1430,7 @@ pub(crate) mod tests {
     }
 
     /// A stub turned off keeps its `stub.zone` and its servers, and is not refreshed. Turned on
-    /// again, it is refreshed at once, and holds its servers meanwhile (LS1-009).
+    /// again, it is refreshed at once, and holds its servers meanwhile.
     #[tokio::test]
     async fn a_stub_turned_off_keeps_its_servers() {
         let answering = primary(false).await;
@@ -1461,7 +1457,7 @@ pub(crate) mod tests {
     }
 
     /// A `stub.zone` that cannot be deleted keeps the servers, and the delete is tried again at the
-    /// next turn of the task, which then forgets them (LS1-008).
+    /// next turn of the task, which then forgets them.
     #[tokio::test]
     async fn a_delete_that_fails_is_tried_again() {
         let answering = primary(false).await;
@@ -1492,7 +1488,7 @@ pub(crate) mod tests {
     }
 
     /// A stub added while refreshes of others stall is refreshed at once, because a revision wakes
-    /// the task, which starts each stub that is due beside those under way (LS1-010).
+    /// the task, which starts each stub that is due beside those under way.
     #[tokio::test]
     async fn a_new_stub_does_not_wait_behind_stalled_refreshes() {
         let silent = primary(true).await;

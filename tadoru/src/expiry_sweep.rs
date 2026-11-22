@@ -1,6 +1,5 @@
 //! The scheduler of the expiry sweep: a task that sweeps each zone with `record_expiry` at the
-//! expiry times of its records (task 21 of `11-console-parity/01-zone-editing.md`, "The wakes",
-//! ADR-334 point 7, decision 535).
+//! expiry times of its records.
 //!
 //! The task wakes at the deadline of a zone, at the retry of a zone, at each tick or resume of the
 //! zone clock, and at a publish of the zones. At each wake it reads the clock and the zones on the

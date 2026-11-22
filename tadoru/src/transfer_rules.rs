@@ -1,8 +1,8 @@
-//! The rules of a zone transfer as the binary builds them for the query path
-//! (`12-zone-replication/02-axfr.md`, review AZ-005). A config root goes through `config::load`
-//! and [`crate::build_settings`], as a revision does, and each decision runs through
-//! `DnsService::handle_stream`, which asks `Policy::may_transfer`. These tests ask the pipeline
-//! below the listeners, and `tests/zone_transfer.rs` asks the listener of the built binary.
+//! The rules of a zone transfer as the binary builds them for the query path. A config root goes
+//! through `config::load` and [`crate::build_settings`], as a revision does, and each decision runs
+//! through `DnsService::handle_stream`, which asks `Policy::may_transfer`. These tests ask the
+//! pipeline below the listeners, and `tests/zone_transfer.rs` asks the listener of the built
+//! binary.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -189,7 +189,7 @@ async fn the_rules_that_the_binary_builds_decide_each_transfer() {
 /// `query_from` of `[zones]`, which `build_settings` hands to the pipeline beside the rules, still
 /// refuses a client that the rule of `[zones]` allows, for a zone with no `query_from` of its own.
 /// The control is `open.example` for A under the same rule and no `query_from`, in the first test,
-/// which transfers (review R-BDAA-003).
+/// which transfers.
 #[tokio::test]
 async fn the_query_from_of_zones_refuses_a_client_that_the_rule_allows() {
     let server = format!("[zones]\nquery_from = [\"192.0.2.128/25\"]\n\n{ZONES_ALLOW_A}");

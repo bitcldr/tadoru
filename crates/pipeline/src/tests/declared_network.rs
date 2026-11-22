@@ -1,5 +1,4 @@
-//! The network that `ecs_network` declares, in the walk from the root (task 18 of
-//! `11-console-parity/05-resolver-and-forwarders.md`, ADR-341 point 6, decision 593).
+//! The network that `ecs_network` declares, in the walk from the root.
 //!
 //! The root refers every name to `example.test`, whose one server records the client subnet option
 //! of each query and answers `203.0.113.N`. `N` is the third octet of the network that the query
@@ -361,9 +360,9 @@ async fn a_client_of_another_family_sends_as_before() {
 }
 
 /// No option goes out for an address that is not globally reachable in the IANA special-purpose
-/// registries, as the client's own address or as a subnet that a trusted sender names. Control:
-/// the entries inside `2001::/23` that are reachable send their /56 (review EN-C2-001). Break:
-/// take `2001::/23` or `5f00::/16` out of `NOT_GLOBAL_V6`, or `2001:4:112::/48` out of `GLOBAL_V6`.
+/// registries, as the client's own address or as a subnet that a trusted sender names. Control: the
+/// entries inside `2001::/23` that are reachable send their /56. Break: take `2001::/23` or
+/// `5f00::/16` out of `NOT_GLOBAL_V6`, or `2001:4:112::/48` out of `GLOBAL_V6`.
 #[tokio::test]
 async fn an_address_that_does_not_route_sends_nothing() {
     let (service, zone) = service(24, policy(&[])).await;

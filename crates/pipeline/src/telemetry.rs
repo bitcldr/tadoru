@@ -4,16 +4,15 @@
 //! second metric that looks like the first. `server` reads them from this module
 //! for the same reason.
 //!
-//! Two rules, from `docs/01-wire-format-and-transports/09-observability-skeleton.md`:
+//! Two rules:
 //!
 //! - A name reads `dns_<subsystem>_<name>_<unit>`, and a counter ends in
 //!   `_total`. The prefix names the domain, not this program, the same way
 //!   `http_requests_total` does. Prometheus reads many exporters into one
 //!   namespace, so a bare `queries_total` merges with whatever else counts
 //!   queries, and the graph is then wrong rather than missing.
-//! - The system log is for people. Query detail belongs in a metric, or in the
-//!   query log that phase 03 adds. A log line per query is a denial of service
-//!   this server performs on itself.
+//! - The system log is for people. Query detail belongs in a metric, or in the query log. A log
+//!   line per query is a denial of service this server performs on itself.
 
 /// Queries that parsed. Labelled by transport and opcode.
 pub const QUERIES: &str = "dns_queries_total";
@@ -152,8 +151,7 @@ pub const ECS_IGNORED: &str = "dns_ecs_ignored_total";
 pub const TCP_CONNECTIONS: &str = "dns_tcp_connections_open";
 
 /// DNS over TLS handshakes that did not finish, by `reason`: `timeout`, `protocol`, `eof`, or
-/// `no_certificate` while ACME has not finished its first order (`08-encrypted-transports/01-dot.md`,
-/// `08-encrypted-transports/06-acme.md`).
+/// `no_certificate` while ACME has not finished its first order.
 pub const TLS_HANDSHAKE_FAILURES: &str = "dns_tls_handshake_failures_total";
 
 /// TLS sessions of DoT and DoH that the store pushed out before their 12 hours ended, by
@@ -263,9 +261,8 @@ pub const UDP_KERNEL_DROPS: &str = "dns_udp_kernel_drops_total";
 
 /// The configuration generation the server is answering under.
 ///
-/// A gauge rather than a counter: it is a number to read, not one to add up. It
-/// is how an operator sees that an edit took effect without a restart, and until
-/// `09-http-api.md` builds `/health` it is the only place that says so.
+/// A gauge rather than a counter: it is a number to read, not one to add up. It is how an operator
+/// sees that an edit took effect without a restart.
 pub const RUNNING_REVISION: &str = "dns_config_running_revision";
 
 /// Log lines that a sink of the log lost, standard output or the ring of recent lines, labelled by
@@ -373,10 +370,9 @@ pub const RECORD_CHANGES_PRUNED: &str = "dns_record_changes_pruned_total";
 /// `audit`. A batch of the audit whose bases of the journals did not read counts here too.
 pub const RECORD_CHANGES_PRUNE_FAILURES: &str = "dns_record_changes_prune_failures_total";
 
-/// Commands that the prune of the ledger deleted: finished dynamic updates, ACME records and
-/// sweeps of aging that made no revision, 7 days and 1 hour or more after a batch stamped them.
-/// Counted from each batch after its commit alone
-/// (`09-authoritative-zones/10-dynamic-updates-later.md`, task L2b2).
+/// Commands that the prune of the ledger deleted: finished dynamic updates, ACME records and sweeps
+/// of aging that made no revision, 7 days and 1 hour or more after a batch stamped them. Counted
+/// from each batch after its commit alone.
 pub const LEDGER_ROWS_PRUNED: &str = "dns_ledger_rows_pruned_total";
 
 /// Finished commands of the ledger that a batch stamped with its frame time, the start of their 7

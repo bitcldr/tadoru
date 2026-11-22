@@ -1,5 +1,4 @@
-//! The configuration a cached answer depends on, as a value (ADR-040,
-//! `06-advanced-cache/03-persistent-cache.md`).
+//! The configuration a cached answer depends on, as a value.
 //!
 //! `Generation` is a counter in memory, and every start begins it again, so the number an entry
 //! carries says nothing about which configuration stored it. A snapshot carries this instead, and
@@ -69,14 +68,13 @@ pub(crate) struct AnswerIdentity {
 ///
 /// An answer or a failure that came through one proxy is no answer of the direct route or of
 /// another proxy: a proxy that refused leaves failures that hold for `failure_ttl`, and a plain
-/// answer through a proxy is the proxy's to change. So a change of the route of a forward moves
-/// the generation of every part, as one of the ordinary list does, and a snapshot of the old route
-/// does not load (decision 716, review PF-A-101, `11-console-parity/08-outbound-proxy.md` task
-/// 15). A direct destination writes its text alone, the bytes of before, so the routes of the
+/// answer through a proxy is the proxy's to change. So a change of the route of a forward moves the
+/// generation of every part, as one of the ordinary list does, and a snapshot of the old route does
+/// not load. A direct destination writes its text alone, the bytes of before, so the routes of the
 /// lists, of ACME and of the update check move no identity. `Route`'s `Debug` says whether a user
 /// is set and never the user: a user added or taken away moves the identity, and another user or
-/// another password does not. A destination that no route takes, which the check
-/// of a revision refuses, writes its problem.
+/// another password does not. A destination that no route takes, which the check of a revision
+/// refuses, writes its problem.
 fn destination(entry: &Forwarder, routes: &Routes) -> String {
     match routes.select(RequestKind::Forwarders, &Target::forwarder(entry)) {
         Ok(Route::Direct) | Err(RouteProblem::OnionDirect(_)) => entry.to_string(),
@@ -344,9 +342,9 @@ impl AnswerIdentity {
             text(&mut out, dnssec);
         }
         out.push(u8::from(self.rebinding));
-        // The switch of `07-dnssec-validation/01-chain-of-trust.md`. A snapshot written with
-        // validation on holds signatures and states, and one written without holds neither. The
-        // `dnssec_sha1` word follows the switch where it is on.
+        // The validation switch. A snapshot written with validation on holds signatures and states,
+        // and one written without holds neither. The `dnssec_sha1` word follows the switch where it
+        // is on.
         match self.dnssec {
             None => out.push(0),
             Some(sha1) => {

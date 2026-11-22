@@ -81,9 +81,9 @@ async fn over_udp_an_allowed_client_gets_the_soa_whether_current_or_behind() {
     assert_eq!(applied(&run, 2, &versions[0]), Secondary::of(&versions[2]));
 }
 
-/// Under the gate `Whole`, an IXFR over UDP is refused as `02-axfr.md` refuses it, with no code
-/// even with an OPT record, and an AXFR over UDP stays refused under either gate. The control: the
-/// gate `Incremental` answers the IXFR with the SOA. Break: the path over UDP not behind the gate
+/// Under the gate `Whole`, an IXFR over UDP is refused as an AXFR is, with no code even with an OPT
+/// record, and an AXFR over UDP stays refused under either gate. The control: the gate
+/// `Incremental` answers the IXFR with the SOA. Break: the path over UDP not behind the gate
 /// answers the SOA under `Whole`.
 #[tokio::test]
 async fn over_udp_the_gate_whole_and_an_axfr_stay_refused() {
@@ -100,11 +100,10 @@ async fn over_udp_the_gate_whole_and_an_axfr_stay_refused() {
     assert_eq!(the_soa(&over_udp(&open, &ixfr(2), CLIENT).await), 4);
 }
 
-/// The other transports stay as `02-axfr.md` has them under the gate: an IXFR over DNS over TLS,
-/// HTTPS and QUIC gets REFUSED with code 18, and so does one through `handle` over plain TCP,
-/// because a transfer over TCP goes through the stream entry alone. The control: the same IXFR
-/// over UDP gets the SOA. Break: the check of the transport opened for every entry of one message
-/// answers them all.
+/// The other transports stay as they are under the gate: an IXFR over DNS over TLS, HTTPS and QUIC
+/// gets REFUSED with code 18, and so does one through `handle` over plain TCP, because a transfer
+/// over TCP goes through the stream entry alone. The control: the same IXFR over UDP gets the SOA.
+/// Break: the check of the transport opened for every entry of one message answers them all.
 #[tokio::test]
 async fn an_ixfr_off_udp_and_plain_tcp_stays_refused() {
     let service = gated(&listed(&versions()), crate::Ixfr::Incremental);
@@ -214,12 +213,12 @@ fn large_soa(serial: u32) -> zone::Zone {
     zone_of("example.test.", &text, None, None)
 }
 
-/// An SOA answer over UDP that does not fit the size of the client sets TC and holds no SOA, so
-/// the client asks again over TCP: at 512 octets with no OPT record, and at a payload size of 512
-/// in the OPT record. Neither writes the line `answered an IXFR with the SOA`, since no SOA went
-/// (R-IX15-002 of the review). The control: a payload size of 1232 holds the SOA, and writes the
-/// line. Breaks: an answer cut short in place of TC gives a message the client cannot tell apart;
-/// the line written at the decision says that the TC answers held the SOA.
+/// An SOA answer over UDP that does not fit the size of the client sets TC and holds no SOA, so the
+/// client asks again over TCP: at 512 octets with no OPT record, and at a payload size of 512 in
+/// the OPT record. Neither writes the line `answered an IXFR with the SOA`, since no SOA went. The
+/// control: a payload size of 1232 holds the SOA, and writes the line. Breaks: an answer cut short
+/// in place of TC gives a message the client cannot tell apart; the line written at the decision
+/// says that the TC answers held the SOA.
 #[tokio::test]
 async fn over_udp_a_large_soa_sets_tc_where_it_does_not_fit() {
     let set = listed(&[large_soa(4)]);
@@ -269,9 +268,9 @@ async fn over_udp_an_ixfr_writes_its_row() {
 
 /// Inside the whole-zone time of its apex, an IXFR over UDP from a client at the serial of the
 /// zone, ahead of it or behind it gets TC with no record, so it asks again over TCP, where it gets
-/// the whole zone (C-001 of the review). No list is read for it. The control: after a start, the
-/// same queries get the SOA. Break: the path over UDP that answers the SOA whatever the time
-/// tells the client at the serial of the zone that it is current.
+/// the whole zone. No list is read for it. The control: after a start, the same queries get the
+/// SOA. Break: the path over UDP that answers the SOA whatever the time tells the client at the
+/// serial of the zone that it is current.
 #[tokio::test]
 async fn over_udp_inside_the_whole_zone_time_every_ixfr_goes_to_tcp() {
     let versions = versions();

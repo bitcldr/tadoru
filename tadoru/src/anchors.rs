@@ -2,8 +2,6 @@
 //! merge with the keys of this build, the write, and the anchor task that refreshes the root's key
 //! set and writes the file after each refresh.
 //!
-//! See "The state file" and "When the tracker asks" in
-//! `docs/07-dnssec-validation/04-trust-anchors.md`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -734,9 +732,8 @@ mod tests {
         std::fs::read_to_string(root.join(FILE)).unwrap()
     }
 
-    /// A damaged file of the anchors is read as damaged by its line, never by a value of it,
-    /// which the warning of the start logs whole (review LR-8S-006). Break: the message of the
-    /// parser kept.
+    /// A damaged file of the anchors is read as damaged by its line, never by a value of it, which
+    /// the warning of the start logs whole. Break: the message of the parser kept.
     #[test]
     fn a_damaged_anchor_file_names_its_line_alone() {
         let dir = tempfile::tempdir().unwrap();
@@ -1637,7 +1634,8 @@ mod tests {
     ///
     /// The first process starts from `trusting`, not from `open`, so the file holds no built-in
     /// key. The `open` of the restart adds KSK-2017 and KSK-2024, and the fixture set leaves them
-    /// Missing. A real first start writes them at once, and they change nothing K2 waits for.
+    /// Missing. A real first start writes them at once, and they change nothing the hold-down waits
+    /// for.
     #[tokio::test]
     async fn a_restart_keeps_the_hold_down() {
         use dns_proto::{Algorithm, Class, DnskeyFlags, Name, RData, Record};

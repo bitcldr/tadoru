@@ -64,16 +64,15 @@ impl<'a> Decision<'a> {
     }
 }
 
-/// How this server answers an IXFR (`12-zone-replication/03-ixfr.md`, "One node", ADR-195 point
-/// 7). [`crate::Settings::ixfr`] carries it.
+/// How this server answers an IXFR. [`crate::Settings::ixfr`] carries it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Ixfr {
-    /// Every IXFR gets the answers of `02-axfr.md`: the whole zone, or one SOA over TCP, and
-    /// REFUSED over UDP. No list of differences is read.
+    /// Every IXFR gets the answers of an AXFR: the whole zone, or one SOA over TCP, and REFUSED
+    /// over UDP. No list of differences is read.
     #[default]
     Whole,
-    /// The answers of `03-ixfr.md`: the differences from the serial of the client where the list
-    /// of the zone holds them.
+    /// The incremental answers: the differences from the serial of the client where the list of the
+    /// zone holds them.
     Incremental,
 }
 
@@ -99,8 +98,8 @@ impl TransferKind {
         }
     }
 
-    /// The kind of `dns_transfers_total`, which keeps the two kinds of `02-axfr.md`, so its
-    /// dashboards do not break: `axfr`, or `ixfr` for both kinds of IXFR.
+    /// The kind of `dns_transfers_total`, which keeps its two kinds, so its dashboards do not
+    /// break: `axfr`, or `ixfr` for both kinds of IXFR.
     pub const fn family(self) -> &'static str {
         match self {
             Self::Axfr => "axfr",
@@ -171,7 +170,7 @@ pub enum WholeReason {
 }
 
 impl WholeReason {
-    /// The label of the reason, for the lines and the counter that task 15 adds.
+    /// The label of the reason, for the lines and the counter.
     pub const fn label(self) -> &'static str {
         match self {
             Self::Undefined => "undefined",
@@ -234,12 +233,12 @@ impl Body {
 #[cfg(test)]
 thread_local! {
     /// How many times this thread priced a run of differences, so a test holds that a client that
-    /// finds every place taken costs no walk of a run (R-IX12-001 of the review).
+    /// finds every place taken costs no walk of a run.
     pub(crate) static FOOTPRINTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// What a run of differences holds against the retained budget of `02-axfr.md`: each difference
-/// by [`Difference::heap_bound`] and the block of its `Arc`, the slots of the vector, and the SOA
+/// What a run of differences holds against the retained budget: each difference by
+/// [`Difference::heap_bound`] and the block of its `Arc`, the slots of the vector, and the SOA
 /// record. A difference that the live list shares counts whole, which over-counts and so fails
 /// safe.
 pub(crate) fn run_footprint(soa: &Record<'static>, run: &[Arc<Difference>]) -> usize {
@@ -612,9 +611,9 @@ impl DnsService {
         self.transfers.places_of(client.to_canonical())
     }
 
-    /// The decision on a transfer query, in the order of `02-axfr.md`: the transport, the shape of
-    /// the query, then the zone and the client. A client learns that a zone exists only where the
-    /// zone allows it, by the rule of the update path.
+    /// The decision on a transfer query, in order: the transport, the shape of the query, then the
+    /// zone and the client. A client learns that a zone exists only where the zone allows it, by
+    /// the rule of the update path.
     pub(crate) fn decide_transfer<'a>(
         &self,
         request: &Message<'a>,
@@ -648,17 +647,16 @@ impl DnsService {
         }
         // Every transfer query on plain TCP is a start of its client, a FORMERR and a refusal
         // included. The limit of the starts is enforced after the descendants, so a code decided
-        // before it wins, and a stranger never meets it (AP-001). An IXFR over UDP spends no start,
-        // since it takes no place and no octet of a transfer.
+        // before it wins, and a stranger never meets it. An IXFR over UDP spends no start, since it
+        // takes no place and no octet of a transfer.
         let now = std::time::Instant::now();
         if !datagram {
             self.transfers.start(ctx.client_ip(), now);
         }
         // 2. The shape. Neither query holds a record in its answer section, nor an additional
         // record but its OPT record, which the parse lifts out of the section. So a TSIG record is
-        // FORMERR until `05-tsig.md` reads one. The authority section of an AXFR query is empty,
-        // and that of an IXFR query holds the SOA of the client's version alone (RFC 1995 section
-        // 3), whose serial is C.
+        // FORMERR. The authority section of an AXFR query is empty, and that of an IXFR query holds
+        // the SOA of the client's version alone (RFC 1995 section 3), whose serial is C.
         let client_serial = match question.qtype {
             RecordType::IXFR => client_serial(request),
             _ => request.authorities.is_empty().then_some(0),
@@ -730,14 +728,13 @@ impl DnsService {
         // and it takes no place and spends no limit of a transfer.
         if datagram {
             // Inside the whole-zone time of its apex, a client at any serial must take the whole
-            // zone, which never goes over UDP: TC with no record sends it to TCP (C-001 of the
-            // review). The check reads whether the list is empty and why it started empty, and no
-            // difference.
+            // zone, which never goes over UDP: TC with no record sends it to TCP. The check reads
+            // whether the list is empty and why it started empty, and no difference.
             let behind = client_serial != zone.soa().serial
                 && !dns_proto::is_ahead(client_serial, zone.soa().serial);
             return Decision::answer(match zones.in_whole_zone_time(zone) {
                 true => {
-                    // No SOA goes, so no line says that one did (IX15-P-005 of the plan pass).
+                    // No SOA goes, so no line says that one did.
                     IxfrAnswer::OverTcp(Some(WholeReason::WholeZoneTime)).count(ctx);
                     over_tcp()
                 }
@@ -769,11 +766,9 @@ impl DnsService {
         //
         // Behind the gate `Incremental`, a client behind the zone gets the differences from its
         // serial where the list of the zone holds them, and the whole zone with a reason where it
-        // does not. Under the gate `Whole` no list
-        // is read.
-        // Inside the whole-zone time of its apex, every IXFR gets the whole zone, a client at the
-        // serial of the zone or ahead of it too: a new history can reuse the serial of an old
-        // content that the client still holds (ADR-195 point 6, C-001 of the review).
+        // does not. Under the gate `Whole` no list is read. Inside the whole-zone time of its apex,
+        // every IXFR gets the whole zone, a client at the serial of the zone or ahead of it too: a
+        // new history can reuse the serial of an old content that the client still holds.
         let whole_zone_time = settings.ixfr == Ixfr::Incremental && zones.in_whole_zone_time(zone);
         let kind = match question.qtype {
             RecordType::IXFR => {
@@ -781,7 +776,7 @@ impl DnsService {
                 let held = client_serial == serial || dns_proto::is_ahead(client_serial, serial);
                 if held && !whole_zone_time {
                     // `dns_transfers_total` counts the SOA answer over TCP as sent, as it did
-                    // before (IX15-P-007 of the plan pass).
+                    // before.
                     outcome(TransferKind::IxfrWhole.family(), "sent");
                     return Decision::answer(with_the_soa(
                         zone,
@@ -795,8 +790,8 @@ impl DnsService {
             _ => TransferKind::Axfr,
         };
         // The place first, for every transfer, so a client that finds every place taken costs no
-        // read of a list and no walk of a run (R-IX12-001 of the review). The place then holds the
-        // run or the version, each under one hold of the lock of the counts.
+        // read of a list and no walk of a run. The place then holds the run or the version, each
+        // under one hold of the lock of the counts.
         let place = match self.transfers.place(requester.address(), now) {
             Ok(place) => place,
             Err(limit) => return busy(limit),
@@ -949,7 +944,7 @@ fn kind_of(qtype: RecordType) -> &'static str {
 
 /// Count `answer`, an answer of one SOA to an IXFR from `from`, and give it with its debug line,
 /// which the writer logs once the written answer carries the SOA: an SOA too large for the client
-/// over UDP goes as TC with no record, and says nothing (R-IX15-002 of the review).
+/// over UDP goes as TC with no record, and says nothing.
 fn with_the_soa<'a>(
     zone: &zone::Zone,
     ctx: &QueryContext,

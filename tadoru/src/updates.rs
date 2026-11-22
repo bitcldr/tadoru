@@ -54,8 +54,8 @@ const CHECKPOINT_TICK: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Run the checkpoints that are due, at most one each [`CHECKPOINT_TICK`]
 /// ([`ConfigManager::run_one_due_checkpoint`]), and after it the prune of at most one journal
-/// ([`ConfigManager::run_one_due_prune`], ADR-151), until `stop` says so. The first tick comes at
-/// once, for the checkpoints that the start found due.
+/// ([`ConfigManager::run_one_due_prune`]), until `stop` says so. The first tick comes at once, for
+/// the checkpoints that the start found due.
 ///
 /// A checkpoint gives way while an update holds a place in `queue`: from before the query path
 /// sends it until it is answered or dropped. It gives way until its zone has waited
@@ -82,12 +82,11 @@ pub(crate) async fn checkpoints(
 /// `every`, which a test makes short.
 ///
 /// After the checkpoint and the prune of a journal, and the moves of the serial witness that wait
-/// ([`ConfigManager::run_serial_moves`]), each tick runs the rounds of its prunes, of the
-/// record changes and of the ledger ([`ConfigManager::prune_rounds`], task 9b of
-/// `07-zone-types.md`, task L2b2 of `10-dynamic-updates-later.md`), on a blocking thread of their
-/// own. They read `busy` before every batch, and a batch reads the clock under the lock of the
-/// applier. Their events go to the counters and the warning of
-/// [`crate::record_prune`]. A panic of the rounds is logged, and the next tick tries again.
+/// ([`ConfigManager::run_serial_moves`]), each tick runs the rounds of its prunes, of the record
+/// changes and of the ledger ([`ConfigManager::prune_rounds`]), on a blocking thread of their own.
+/// They read `busy` before every batch, and a batch reads the clock under the lock of the applier.
+/// Their events go to the counters and the warning of [`crate::record_prune`]. A panic of the
+/// rounds is logged, and the next tick tries again.
 async fn checkpoints_every(
     manager: Arc<ConfigManager>,
     busy: impl Fn() -> bool + Send + Sync + 'static,
@@ -119,8 +118,8 @@ async fn checkpoints_every(
                 std::time::Instant::now(),
                 busy_now,
             );
-            // The prune of a journal comes after the checkpoint of the tick, at most one, and
-            // logs what it did (ADR-151, point 3).
+            // The prune of a journal comes after the checkpoint of the tick, at most one, and logs
+            // what it did.
             checkpointing.run_one_due_prune(std::time::Instant::now(), busy_now);
             // Then each move of the serial witness that waits: one that a generation let go, or
             // that the settle of an owed result woke. Each holds the lock of the applier for one
@@ -908,12 +907,11 @@ mod tests {
         (zone.soa().serial, zone.stopped().is_some())
     }
 
-    /// Each tick of the checkpoints runs the moves of the serial witness that wait (task 12b of
-    /// `12-zone-replication/01-serial-witness.md`). `home.arpa` serves 1 and gets its row at a
-    /// first start. Its row then moves to 6, as after a crash between the row of a writer and its
-    /// append, so the next start publishes the zone stopped, waiting for its move. The control:
-    /// nothing moves it for a while with no tick. Then the timer of the checkpoints moves it to 7,
-    /// and it serves.
+    /// Each tick of the checkpoints runs the moves of the serial witness that wait. `home.arpa`
+    /// serves 1 and gets its row at a first start. Its row then moves to 6, as after a crash
+    /// between the row of a writer and its append, so the next start publishes the zone stopped,
+    /// waiting for its move. The control: nothing moves it for a while with no tick. Then the timer
+    /// of the checkpoints moves it to 7, and it serves.
     #[tokio::test]
     async fn a_tick_runs_the_moves_that_wait() {
         let (dir, manager, live) = served(None);

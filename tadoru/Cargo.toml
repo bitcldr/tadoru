@@ -6,14 +6,12 @@ license.workspace = true
 repository.workspace = true
 description = "The Tadoru DNS and DHCP server. Reads the configuration, wires the crates together, and runs."
 
-# The clock floor of `07-dnssec-validation/05-clock-sanity-gate.md`, which a signature time is
-# judged against, and the commit of the build from `TADORU_COMMIT`
-# (`10-web-console/02-session-and-node.md`).
+# The clock floor, which a signature time is judged against, and the commit of the build from
+# `TADORU_COMMIT`.
 build = "build.rs"
 
 [features]
-# The web console inside the binary, served on `console_listen`. Off by default
-# (`10-web-console/01-console-listener.md`).
+# The web console inside the binary, served on `console_listen`. Off by default.
 console = ["api/console"]
 
 [[bin]]
@@ -22,8 +20,8 @@ path = "src/main.rs"
 
 [dependencies]
 server.workspace = true
-# The ACME client: the HTTP-01 responder that the listeners bind, and later the order task that the
-# binary spawns (`08-encrypted-transports/06-acme.md`).
+# The ACME client: the HTTP-01 responder that the listeners bind, and the order task that the binary
+# spawns.
 acme.workspace = true
 pipeline.workspace = true
 cache.workspace = true
@@ -37,68 +35,63 @@ resolver.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-# `tadoru config` talks to a running server over its socket, because the state root's
-# lock belongs to that server (`06-config-cli.md`).
+# `tadoru config` talks to a running server over its socket, because the state root's lock belongs
+# to that server.
 hyper.workspace = true
 hyper-util.workspace = true
 http-body-util.workspace = true
-# The blocklist sources: the fetch and the refresh task, which this crate starts and hands
-# the pointer the query path reads (`04-blocking-and-first-deploy/01-blocklist-engine.md`).
+# The blocklist sources: the fetch and the refresh task, which this crate starts and hands the
+# pointer the query path reads.
 blocklist-sources.workspace = true
 blocklist.workspace = true
 # `tadoru blocklist import` adds entries to `blocking.toml` and leaves the comments and the
 # layout somebody wrote, which is what a document tree is for.
 toml_edit.workspace = true
-# `trust-anchors.toml`, the RFC 5011 state of the root, which a person reads and this crate
-# alone writes. A key there is DNSKEY text, and the TTL is a DNS TTL
-# (`07-dnssec-validation/04-trust-anchors.md`).
+# `trust-anchors.toml`, the RFC 5011 state of the root, which a person reads and this crate alone
+# writes. A key there is DNSKEY text, and the TTL is a DNS TTL.
 toml.workspace = true
 serde.workspace = true
 dns-proto.workspace = true
-# The compiled sets the refresh task publishes and the query path reads. One pointer swap,
-# read without a lock (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+# The compiled sets the refresh task publishes and the query path reads. One pointer swap, read
+# without a lock.
 arc-swap.workspace = true
 sha2.workspace = true
 # The PEM of the key and of the certificate that the node makes (RFC 7468), in its store.
 base64.workspace = true
-# `raw_value`: the reader of a page of the release feed skips each element by the grammar alone,
-# and builds no tree of it (`11-console-parity/09-update-check.md`, "The request and the answer").
+# `raw_value`: the reader of a page of the release feed skips each element by the grammar alone, and
+# builds no tree of it.
 serde_json = { workspace = true, features = ["raw_value"] }
 metrics-exporter-prometheus.workspace = true
-# The certificate files of the TLS listeners: the PEM reader, the key ring signs with, the RSA
-# bit count, and the owner and mode of the opened descriptor (`08-encrypted-transports/01-dot.md`).
+# The certificate files of the TLS listeners: the PEM reader, the key ring signs with, the RSA bit
+# count, and the owner and mode of the opened descriptor.
 rustls.workspace = true
 # The QUIC form of a TLS configuration, which a change of certificate installs on each endpoint of
-# DNS over QUIC and DNS over HTTP/3 (`08-encrypted-transports/03-doq.md`).
+# DNS over QUIC and DNS over HTTP/3.
 quinn.workspace = true
-# The TLS stream of the update check, with ring as the workspace line says (ADR-001), and the
-# connector of feature 08 that takes it through the route of `updates`
-# (`11-console-parity/09-update-check.md`, "The path of a request").
+# The TLS stream of the update check, with ring as the workspace line says, and the connector that
+# takes it through the route of `updates`.
 tokio-rustls.workspace = true
 outbound.workspace = true
 ring.workspace = true
-# The id of a thread in the system, which a panic message names as std does (ADR-327). The mode of
-# a terminal, whose echo `tadoru secret set` turns off while it reads a value, and the poll of that
-# read, which a suspend stops (`11-console-parity/07-web-service.md`, task 10).
+# The id of a thread in the system, which a panic message names as std does. The mode of a terminal,
+# whose echo `tadoru secret set` turns off while it reads a value, and the poll of that read, which
+# a suspend stops.
 rustix = { workspace = true, features = ["thread", "termios", "event"] }
-# The buffer of a secret of the node that is read from its file, wiped from its allocation onward
-# (`11-console-parity/07-web-service.md`, "The value").
+# The buffer of a secret of the node that is read from its file, wiped from its allocation onward.
 zeroize.workspace = true
 # The offset of the time zone of the machine, for `log_local_time` (`logging/zone.rs`).
 time.workspace = true
 thiserror.workspace = true
-# The expiry date of the leaf, for the health report and the expiry gauge (ADR-061).
+# The expiry date of the leaf, for the health report and the expiry gauge.
 x509-parser.workspace = true
 # The ANAME records of each owner, which the flattening task looks up, and the local zones of the
-# tests of the designation (`09-authoritative-zones/03-aname.md`).
+# tests of the designation.
 zone.workspace = true
-# Whether the leaf holds the host name and the addresses that discovery names
-# (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
+# Whether the leaf holds the host name and the addresses that discovery names.
 webpki.workspace = true
 
 [build-dependencies]
-# The check of `TADORU_RELEASE_VERSION`, by the rule that the release workflow reads too
-# (`18-ops-polish/01-packaging-final.md`, "The version rules").
+# The check of `TADORU_RELEASE_VERSION`, by the rule that the release workflow reads too.
 tadoru-core.workspace = true
 
 [lints]
@@ -106,12 +99,11 @@ workspace = true
 
 [dev-dependencies]
 # The hooks of the ring of the log, which the tests of the thread `log` hold and watch. A debug
-# build only (`11-console-parity/04-logs-and-stats.md`, task 7c).
+# build only.
 api = { workspace = true, features = ["test-support"] }
 # The small budget of the QUIC listeners, for the test of one budget across revisions.
 server = { workspace = true, features = ["test-support"] }
-# A paused clock, for the tests of the plan of the NOTIFY rounds and of its task
-# (`12-zone-replication/04-notify.md`).
+# A paused clock, for the tests of the plan of the NOTIFY rounds and of its task.
 tokio = { workspace = true, features = ["test-util"] }
 # A record of the `log` crate, for the test that the bridge to `tracing` is installed.
 log.workspace = true

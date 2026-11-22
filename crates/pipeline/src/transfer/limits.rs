@@ -1,5 +1,4 @@
-//! The limits of a zone transfer (`docs/12-zone-replication/02-axfr.md`, ADR-190 point 8,
-//! ADR-306).
+//! The limits of a zone transfer.
 //!
 //! The counts live in `DnsService`, beside the rate table, and not in the policy, so a revision
 //! resets none of them. One lock holds them all: a transfer is admitted a few times a minute for
@@ -22,8 +21,8 @@ const HOUR: Duration = Duration::from_secs(3600);
 /// transfer to start: the two-octet length in front of a message over TCP.
 const MESSAGE_OCTETS: u64 = u16::MAX as u64;
 
-/// The limits of a transfer, the constants of the table of `02-axfr.md` by default. A value
-/// rather than constants alone, so a test reaches a limit without a gibibyte of messages.
+/// The limits of a transfer, the constants of the default table. A value rather than constants
+/// alone, so a test reaches a limit without a gibibyte of messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TransferLimits {
     /// Transfers at once on the server.
@@ -235,8 +234,8 @@ impl Transfers {
 
     /// Record one start of `client` at `now`: every AXFR and IXFR query on plain TCP, a FORMERR and
     /// a refusal included. The two keys of the client are made together or not at all, so a start
-    /// that the full table has no room for counts against neither (R-AP-001), and
-    /// [`Transfers::starts_within`] then refuses its client.
+    /// that the full table has no room for counts against neither, and [`Transfers::starts_within`]
+    /// then refuses its client.
     pub(crate) fn start(&self, client: IpAddr, now: Instant) {
         let mut state = self.lock();
         let keys = Key::of(client);
@@ -267,8 +266,8 @@ impl Transfers {
         fits(state)
     }
 
-    /// Drop every idle count. A prefix holds no octets, so it stays while any address under it
-    /// is not idle: a client the table counts never loses the prefix half of its count (R-APA-002).
+    /// Drop every idle count. A prefix holds no octets, so it stays while any address under it is
+    /// not idle: a client the table counts never loses the prefix half of its count.
     fn drop_idle(state: &mut State, now: Instant) {
         let busy: HashSet<IpAddr> = state
             .counts
@@ -308,21 +307,21 @@ impl Transfers {
         Ok(())
     }
 
-    /// Admit one transfer of `zone` for `client` at `now`: its place ([`Transfers::place`]),
-    /// then its version ([`Held::with_version`]). The checks run cheapest first, and
-    /// `Zone::footprint` last of all, only for a version that no transfer holds (review AZ-008):
+    /// Admit one transfer of `zone` for `client` at `now`: its place ([`Transfers::place`]), then
+    /// its version ([`Held::with_version`]). The checks run cheapest first, and `Zone::footprint`
+    /// last of all, only for a version that no transfer holds:
     ///
     /// 1. The places: 10 on the server, 2 for the address and 2 for the prefix.
     /// 2. The octets of the hour of the address: what is left holds one message of 65,535 octets.
     /// 3. `Arc::ptr_eq` against the versions held: a version that a transfer holds is shared.
     /// 4. A new version: the versions of its zone that transfers hold, each once, this one
-    ///    included, stay at most 2. Each is retained once the live set moves past it, so the
-    ///    bound holds whatever the set publishes after, and a live version that no transfer holds
-    ///    takes no room (R-AP-002). Then its footprint, once.
-    /// 5. The budget: the footprints of every version held, live or not, this one included, and
-    ///    of every run of differences held ([`Held::with_run`]), stay at most 256 MiB. Every held
+    ///    included, stay at most 2. Each is retained once the live set moves past it, so the bound
+    ///    holds whatever the set publishes after, and a live version that no transfer holds takes
+    ///    no room. Then its footprint, once.
+    /// 5. The budget: the footprints of every version held, live or not, this one included, and of
+    ///    every run of differences held ([`Held::with_run`]), stay at most 256 MiB. Every held
     ///    version is charged, so the sum holds whatever the live set publishes after, and
-    ///    `reload_zones` needs no part in it (AP-003).
+    ///    `reload_zones` needs no part in it.
     ///
     /// The decision calls the two steps itself, so an IXFR takes its place before it reads a list.
     /// The tests of the limits call this.
@@ -337,10 +336,10 @@ impl Transfers {
     }
 
     /// Take a place of a transfer for `client` at `now`, which holds nothing against the budget
-    /// yet: the places and the octets of the hour, checks 1 and 2 of [`Transfers::admit`]. An
-    /// IXFR takes it before it reads the list of its zone, so a client that finds every place
-    /// taken costs no walk of a list (R-IX12-001 of the review). The place goes back where it
-    /// drops before [`Held::with_version`] or [`Held::with_run`] turns it into a transfer.
+    /// yet: the places and the octets of the hour, checks 1 and 2 of [`Transfers::admit`]. An IXFR
+    /// takes it before it reads the list of its zone, so a client that finds every place taken
+    /// costs no walk of a list. The place goes back where it drops before [`Held::with_version`] or
+    /// [`Held::with_run`] turns it into a transfer.
     pub(crate) fn place(self: &Arc<Self>, client: IpAddr, now: Instant) -> Result<Held, Limit> {
         let mut state = self.lock();
         self.room_to_start(&mut state, client, now)?;
@@ -361,7 +360,7 @@ impl Transfers {
                 return Err(Limit::Places);
             }
             // A transfer starts only where its first message, of up to 65,535 octets, fits what is
-            // left of the hour (R-APA-003).
+            // left of the hour.
             let left = limits.octets.saturating_sub(count.octets);
             if matches!(key, Key::Address(_)) && left < MESSAGE_OCTETS {
                 return Err(Limit::Octets);
@@ -450,7 +449,7 @@ impl Held {
                 // The versions of the zone held after this admission, each once. Every one of them
                 // is retained once the live set moves past it: where the live version is among
                 // them, its turn is reserved, and where no transfer holds it, it never turns
-                // retained, so it takes no room (R-AP-002).
+                // retained, so it takes no room.
                 let of_zone = state
                     .versions
                     .iter()
@@ -482,8 +481,8 @@ impl Held {
 
     /// This place, holding a run of differences whose footprint is `footprint`, which shares the
     /// budget with every version and every run held, under one hold of the lock. It holds no
-    /// version, so it counts against no version of its zone (`03-ixfr.md`, "The decision in the
-    /// pipeline"). A refusal gives the place back with its limit, so the whole zone can take it.
+    /// version, so it counts against no version of its zone. A refusal gives the place back with
+    /// its limit, so the whole zone can take it.
     pub(crate) fn with_run(mut self, footprint: usize) -> Result<Held, (Held, Limit)> {
         let transfers = Arc::clone(&self.transfers);
         let mut state = transfers.lock();

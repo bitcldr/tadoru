@@ -2,7 +2,7 @@
 //!
 //! A DNSSEC signature is judged against the wall clock, and a machine with no battery for its clock
 //! starts in 1970. So the build writes a time into the binary, and a clock earlier than it is wrong
-//! for certain. See `docs/07-dnssec-validation/05-clock-sanity-gate.md`.
+//! for certain.
 //!
 //! It also records the commit of the build. `TADORU_COMMIT` names it, and `GET /api/info` and
 //! `tadoru --version` show it. The script runs no

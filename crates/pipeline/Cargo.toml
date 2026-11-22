@@ -16,12 +16,11 @@ cache.workspace = true
 query-log.workspace = true
 resolver.workspace = true
 tadoru-core.workspace = true
-# The blocking test, which is a set lookup and nothing else. The crate is pure, so the
-# request path carries no socket (`04-blocking-and-first-deploy/01-blocklist-engine.md`).
+# The blocking test, which is a set lookup and nothing else. The crate is pure, so the request path
+# carries no socket.
 blocklist.workspace = true
-# The names this server answers for itself. The zones arrive compiled, so a lookup here is a
-# map read (`04-blocking-and-first-deploy/10-local-zone-lite.md`). Pure, for the same reason
-# `blocklist` is: nothing on the request path may open a file.
+# The names this server answers for itself. The zones arrive compiled, so a lookup here is a map
+# read. Pure, for the same reason `blocklist` is: nothing on the request path may open a file.
 zone.workspace = true
 tokio = { workspace = true, features = ["time", "sync"] }
 tracing.workspace = true
@@ -29,8 +28,7 @@ metrics.workspace = true
 arc-swap.workspace = true
 # Why a restore of the cache snapshot was refused, which the binary turns into a log line.
 thiserror.workspace = true
-# The alias chain a query log row carries, which is a list of names in one column
-# (`04-blocking-and-first-deploy/08-cname-cloaking.md`).
+# The alias chain a query log row carries, which is a list of names in one column.
 serde_json.workspace = true
 
 [dev-dependencies]
@@ -38,7 +36,7 @@ serde_json.workspace = true
 toml.workspace = true
 # The bench of the cached path (`benches/cached_path.rs`), which `harness = false` runs itself.
 criterion.workspace = true
-# The count of allocations of the budget test (`tests/allocations.rs`, decision 869).
+# The count of allocations of the budget test (`tests/allocations.rs`).
 dhat.workspace = true
 # The recorder of the metrics that the bench and the budget test install, so a counter costs what
 # it costs in a server.
@@ -48,10 +46,9 @@ blake3.workspace = true
 # The name of an encrypted upstream in a test that builds one.
 rustls.workspace = true
 tempfile.workspace = true
-# The capture of the lines of an IXFR answer (`12-zone-replication/03-ixfr.md`, "Log lines").
+# The capture of the lines of an IXFR answer.
 tracing-subscriber.workspace = true
-# The strict apply of a difference, so a test of an incremental answer reads it back
-# (`12-zone-replication/03-ixfr.md`).
+# The strict apply of a difference, so a test of an incremental answer reads it back.
 zone = { workspace = true, features = ["test-support"] }
 # The walk's test routing, so a test serves a root on loopback (`crates/resolver/src/iterate.rs`).
 resolver = { workspace = true, features = ["test-routes", "test-signing", "test-flight"] }

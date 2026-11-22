@@ -16,7 +16,7 @@
 //!
 //! The runtime is one thread, and each query is one `block_on`, which costs a little more than a
 //! task of the real runtime would. The number is for comparing two builds, not for quoting as a
-//! rate of the server. The record goes in `docs/99-reference/benchmarks.md` with the commit hash:
+//! rate of the server. The numbers go in the benchmark record with the commit hash:
 //!
 //! ```bash
 //! cargo bench -p pipeline --bench cached_path

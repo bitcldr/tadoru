@@ -28,10 +28,9 @@ pub(crate) use errors::Errors;
 pub(crate) use pipe::{DRAIN, DRAIN_AGAIN, Pipe};
 pub(crate) use zone::Zone;
 
-/// The log file of each revision (`11-console-parity/04-logs-and-stats.md`, "The log file", task
-/// 11): it starts the thread `log-file` once, at the first revision that turns the file on, and
-/// tells the distributor what each revision wants. It never waits: the distributor reads the latest
-/// state at its next item.
+/// The log file of each revision: it starts the thread `log-file` once, at the first revision that
+/// turns the file on, and tells the distributor what each revision wants. It never waits: the
+/// distributor reads the latest state at its next item.
 pub(crate) struct FileSwitch {
     /// The pipe, or none for a test of the applier that runs no log.
     pipe: Option<Pipe>,
@@ -155,7 +154,7 @@ pub(crate) fn env_filter(value: Option<&str>) -> (Option<EnvFilter>, Option<Stri
     match EnvFilter::try_new(value) {
         Ok(filter) => (Some(filter), None),
         // The value and the text of the parser stay out of the warning: an environment can hold
-        // anything, and a log line holds no outside text (task 8s, review LR-8S3-005).
+        // anything, and a log line holds no outside text.
         Err(_) => (
             None,
             Some(format!(
@@ -184,11 +183,11 @@ const QUIET_LIBRARIES: [&str; 7] = [
 
 /// The crates of this workspace, as the roots of their targets. The ring of recent lines takes an
 /// event only where its target starts with one of these and no span around it belongs to another
-/// target (task 8s, kind K7). An event of a library, such as a warning of rustls with the bytes of
-/// a name, or a line of the `log` bridge, can hold any text that a peer sent, and the console shows
-/// the ring to an operator. Standard output keeps such an event where `TADORU_LOG` names its
-/// library, because the operator of the machine asked for it there. A test holds this list to the
-/// members of the workspace.
+/// target. An event of a library, such as a warning of rustls with the bytes of a name, or a line
+/// of the `log` bridge, can hold any text that a peer sent, and the console shows the ring to an
+/// operator. Standard output keeps such an event where `TADORU_LOG` names its library, because the
+/// operator of the machine asked for it there. A test holds this list to the members of the
+/// workspace.
 pub(crate) const SERVER_CRATES: [&str; 19] = [
     "acme",
     "api",
@@ -222,7 +221,7 @@ fn of_the_server(target: &str) -> bool {
 /// Whether the ring takes `event`: its target, or the target of the record of the `log` crate that
 /// it carries, belongs to the server, and so does each span of its scope and each span from the one
 /// that is current to its root. The JSON form writes the current span, which for a root event, or
-/// an event with an explicit parent, is not its scope, so both are read (review LR-8S3-001).
+/// an event with an explicit parent, is not its scope, so both are read.
 fn ring_takes<S>(event: &tracing::Event<'_>, target: Option<&str>, ctx: &Context<'_, S>) -> bool
 where
     S: tracing::Subscriber + for<'a> LookupSpan<'a>,
@@ -267,10 +266,10 @@ fn named_targets(filter: &EnvFilter) -> Vec<String> {
 /// The cap as a layer. On events it holds [`QUIET_LIBRARIES`] at `info`. On spans it holds the
 /// spans of libraries: a span passes where it belongs to a crate of the server, where the filter
 /// names the family of its library, or where the filter has a directive of a span, which needs the
-/// spans that it names (review QL-C3-001). So under a bare `debug` or `trace` no span of a library
-/// exists, and an event of the server that runs inside one, such as the warning of a ticket key in
-/// the handshake that the driver of quinn polls in its span `drive`, stays a line of the ring with
-/// no field of that span (task 8s, review LS4-001, ADR-356).
+/// spans that it names. So under a bare `debug` or `trace` no span of a library exists, and an
+/// event of the server that runs inside one, such as the warning of a ticket key in the handshake
+/// that the driver of quinn polls in its span `drive`, stays a line of the ring with no field of
+/// that span.
 struct Cap {
     targets: Targets,
     /// The most that the `EnvFilter` shows, which is the level hint of the cap.
@@ -790,11 +789,10 @@ impl Log {
 }
 
 /// Keep a second subscriber registered for the whole run of the tests, once. Every capture of a
-/// test of this binary that reads a log calls it first (task 31 of
-/// `11-console-parity/02-allow-and-block-lists.md`): `logged_as`, `Captured` of this file, `capture`
-/// of `logging/file/tests.rs`, `log_in` of `logging/zone/tests.rs`, the two pipe captures and
-/// `wait_for_warns_once_and_waits_on` of `main.rs`. The captures of `aname.rs` and `listeners.rs`
-/// hold a second subscriber of their own.
+/// test of this binary that reads a log calls it first: `logged_as`, `Captured` of this file,
+/// `capture` of `logging/file/tests.rs`, `log_in` of `logging/zone/tests.rs`, the two pipe captures
+/// and `wait_for_warns_once_and_waits_on` of `main.rs`. The captures of `aname.rs` and
+/// `listeners.rs` hold a second subscriber of their own.
 ///
 /// `tracing` keeps one interest per log line for the whole process. Where one subscriber alone is
 /// registered, the first thread that meets a line decides that interest by its own subscriber. A
@@ -807,9 +805,9 @@ pub(crate) fn registered_beside() {
     BESIDE.get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new()));
 }
 
-/// The log under `run`, at `info`, through the real forms of this binary in `format`, for a test
-/// of another module that holds a line of its own to the rule of task 8s: no value from outside
-/// the code in a log line.
+/// The log under `run`, at `info`, through the real forms of this binary in `format`, for a test of
+/// another module that holds a line of its own to the rule that no value from outside the code goes
+/// in a log line.
 #[cfg(test)]
 pub(crate) fn logged_as(format: LogFormat, run: impl FnOnce()) -> String {
     #[derive(Clone, Default)]
@@ -1336,11 +1334,11 @@ mod tests {
         assert!(sink.lines().join("\n").contains("frame in a span"));
     }
 
-    /// A filter with a directive of a span keeps the spans of the libraries (QL-C3-001, ADR-356):
-    /// a span of a library that the filter needs stays enabled, so its `warn` and `error` events
-    /// show, and the cap still hides its `debug` and `trace` events. A `debug` span and a `trace`
-    /// span of target `h2`, under a filter that is off for every target and names the span alone.
-    /// Under a filter with no such directive and no name of the library, the span does not exist
+    /// A filter with a directive of a span keeps the spans of the libraries: a span of a library
+    /// that the filter needs stays enabled, so its `warn` and `error` events show, and the cap
+    /// still hides its `debug` and `trace` events. A `debug` span and a `trace` span of target
+    /// `h2`, under a filter that is off for every target and names the span alone. Under a filter
+    /// with no such directive and no name of the library, the span does not exist
     /// (`an_event_of_the_server_in_a_span_of_a_library_reaches_the_ring_under_a_bare_level`).
     #[test]
     fn a_span_of_a_library_stays_enabled_for_the_events_in_it() {
@@ -1449,7 +1447,7 @@ mod tests {
         assert_eq!(named("tadoru[request]=trace"), ["tadoru"]);
         assert_eq!(named("h2[request{a=2}]=trace"), ["h2"]);
         assert_eq!(named("debug,resolver"), ["resolver"]);
-        // A `[` in the name of a span does not hide the directive after it (QL-C3-002).
+        // A `[` in the name of a span does not hide the directive after it.
         assert_eq!(
             named("debug,tadoru[[]=trace,h2[request]=trace"),
             ["h2", "tadoru"]

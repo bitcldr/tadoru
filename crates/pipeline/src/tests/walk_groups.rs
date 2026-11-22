@@ -1,7 +1,6 @@
-//! The walk from the root of work that nobody waits on, with `Three` (task 10 of
-//! `11-console-parity/05-resolver-and-forwarders.md`, ADR-341 point 4, review RP10-P-004): a
-//! prefetch and the fetch of the root keys send no group, and a question that a client waits on
-//! asks a group. The walk sends no hedge, so a walk at 1 asks one server.
+//! The walk from the root of work that nobody waits on, with `Three`: a prefetch and the fetch of
+//! the root keys send no group, and a question that a client waits on asks a group. The walk sends
+//! no hedge, so a walk at 1 asks one server.
 //!
 //! The root has three servers on loopback, which the routes of the walk reach. Each reply waits
 //! until the three heard the question `members` times, so a group gets its reply only once each of

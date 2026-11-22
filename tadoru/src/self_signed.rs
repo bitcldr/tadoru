@@ -357,7 +357,7 @@ pub(crate) enum CommitError {
     /// serves stays. A retry of the same generation passes the check of its stamp.
     Failed(StoreError),
     /// A step failed after the rename may have taken, and the old `current` could not be put back
-    /// either. The disk may name the new generation while the old one serves. Task 18 keeps the
+    /// either. The disk may name the new generation while the old one serves. The caller keeps the
     /// old pair serving and refuses the revision. Each later call of the store puts the old
     /// `current` back first.
     Unresolved(StoreError),

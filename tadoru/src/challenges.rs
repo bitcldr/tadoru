@@ -1,5 +1,4 @@
-//! The end of `tadoru restore` for the records of DNS-01 challenges (ADR-082,
-//! `09-authoritative-zones/09-acme-dns01.md`).
+//! The end of `tadoru restore` for the records of DNS-01 challenges.
 //!
 //! An archive holds `pki/acme/challenges.toml` with the rest of `pki/`, and the ledger, and no
 //! journal. The two can disagree after a restore, because each is the copy of its own moment. So

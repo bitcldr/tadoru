@@ -1,8 +1,8 @@
 //! The task that watches for the witness of a set clock, and the gate the binary builds.
 //!
-//! The gate reads three things: the build floor, the grace window, and whether a time client set the
-//! clock. Nothing here reads a network. It is one `stat` call a second, and it stops calling once the
-//! witness appears. The same tick sets the gauge `dns_clock_state`. See `docs/07-dnssec-validation/05-clock-sanity-gate.md`.
+//! The gate reads three things: the build floor, the grace window, and whether a time client set
+//! the clock. Nothing here reads a network. It is one `stat` call a second, and it stops calling
+//! once the witness appears. The same tick sets the gauge `dns_clock_state`.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -71,7 +71,7 @@ pub fn watch(gate: Arc<ClockGate>, live: Arc<config::Live>) {
     });
 }
 
-/// One line per change of the verdict, by the table of `05-clock-sanity-gate.md`.
+/// One line per change of the verdict, by the table of the clock sanity gate.
 fn report(verdict: Clock, witnessed: bool, gate: &ClockGate, now: SystemTime) {
     let report = gate.report(now, Instant::now());
     match verdict {

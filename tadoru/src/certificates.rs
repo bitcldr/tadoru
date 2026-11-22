@@ -8,12 +8,11 @@
 //!
 //! **The copies of a PKCS #12 key.** The reader of `config::pkcs12` decodes in place, so a clear
 //! key bag sits in the buffer that the file is read into. That buffer has its full size,
-//! `MAX_FILE` + 1 bytes, before the first read, so it never grows into a new allocation and
-//! leaves the old one unwiped, and it is wiped when it drops (review PK12-P-001). The key that the
-//! reader hands out is in a buffer of its own that is wiped, and rustls takes it as a borrow. These
-//! are not wiped: the key pair that ring builds and signs with, the key pair that `rsa_bits`
-//! parses and drops, and the scratch of ring and of the ciphers. The PEM key is read into a plain
-//! `Vec`, as before.
+//! `MAX_FILE` + 1 bytes, before the first read, so it never grows into a new allocation and leaves
+//! the old one unwiped, and it is wiped when it drops. The key that the reader hands out is in a
+//! buffer of its own that is wiped, and rustls takes it as a borrow. These are not wiped: the key
+//! pair that ring builds and signs with, the key pair that `rsa_bits` parses and drops, and the
+//! scratch of ring and of the ciphers. The PEM key is read into a plain `Vec`, as before.
 
 use std::fs::File;
 use std::io::Read;
@@ -644,7 +643,7 @@ fn load_pkcs12(
 }
 
 /// The buffer that a PKCS #12 file is read into: `MAX_FILE` + 1 bytes, allocated and zeroed before
-/// the first read, and wiped when it drops (review PK12-P-001).
+/// the first read, and wiped when it drops.
 ///
 /// The reader decodes in place, so a clear key bag of the file stays here. A boxed slice cannot
 /// grow, so no read moves the bytes into a new allocation and leaves the old one unwiped, as
@@ -830,8 +829,8 @@ impl<'a> Named<'a> {
         }
     }
 
-    /// The owner and mode rule of ADR-059, apart from the file so a test can name an owner
-    /// that no test process can make.
+    /// The owner and mode rule, apart from the file so a test can name an owner that no test
+    /// process can make.
     fn permit(&self, owner: u32, mode: u32, forbidden: u32, service: u32) -> Result<(), Refusal> {
         if owner != 0 && owner != service {
             return Err(Refusal::Owner {
@@ -879,9 +878,8 @@ fn rsa_bits(key: &PrivateKeyDer<'_>) -> Option<usize> {
     Some(significant.len() * 8 - top.leading_zeros() as usize)
 }
 
-/// What the leaf `leaf` gives discovery, in the three parts of
-/// `08-encrypted-transports/08-discovery-of-designated-resolvers.md`, or `None` where `report`
-/// names no host.
+/// What the leaf `leaf` gives discovery, in the three parts of the discovery of designated
+/// resolvers, or `None` where `report` names no host.
 ///
 /// The verifier that rustls runs answers each name and each address. A leaf that does
 /// not parse holds nothing, so every check reads false. Never a refusal: a certificate that holds
@@ -1252,7 +1250,7 @@ pub(crate) mod tests {
         ));
     }
 
-    /// Refusal 4: the mode rule of ADR-059, with group read of the key allowed.
+    /// The mode rule, with group read of the key allowed.
     #[test]
     fn a_file_with_a_loose_mode_is_refused() {
         let modes = |chain: u32, key: u32| {
@@ -1917,9 +1915,8 @@ pub(crate) mod tests {
     }
 
     /// The buffer has its full size, `MAX_FILE` + 1 bytes, before the first read, and the same
-    /// allocation after it, through short and interrupted reads (review PK12-P-001). A file of
-    /// `MAX_FILE` bytes reads whole. One byte more, or a source that never ends, fills the buffer
-    /// and reads as too large.
+    /// allocation after it, through short and interrupted reads. A file of `MAX_FILE` bytes reads
+    /// whole. One byte more, or a source that never ends, fills the buffer and reads as too large.
     /// Break: read with `read_to_end` into a `Vec`, or stop at an interrupted read.
     #[test]
     fn the_buffer_has_its_full_size_and_never_grows() {

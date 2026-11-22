@@ -1,12 +1,9 @@
 //! How much each client has asked in its window, and whether it may ask more.
 //!
 //! The access list says who may ask. This table says how much. Each client is counted twice: once
-//! by its own address and once by the prefix around it, whose lengths the policy sets, a `/24`
-//! for IPv4 and a `/56` for IPv6 by default. Both have to pass. See
-//! `docs/05-recursive-resolver/07-rate-limiting.md`. The window lasts `rate_window_minutes`
-//! (`docs/11-console-parity/06-transport-settings.md`, "The window" and "The prefix"). Queries
-//! have one count with two bars, one for plain UDP and one for the other transports ("UDP and the
-//! other transports").
+//! by its own address and once by the prefix around it, whose lengths the policy sets, a `/24` for
+//! IPv4 and a `/56` for IPv6 by default. Both have to pass. The window lasts `rate_window_minutes`.
+//! Queries have one count with two bars, one for plain UDP and one for the other transports.
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -838,9 +835,9 @@ impl RateTable {
     }
 
     /// Group the clients by `grouping`, where it is not the grouping of `shape`: drop every prefix
-    /// entry, and build new ones from the address entries (`06-transport-settings.md`, "A live
-    /// regroup keeps the counts of what runs"). Runs under the write guard of `shape`, so no
-    /// charge and no permit runs, and takes the lock of one shard at a time.
+    /// entry, and build new ones from the address entries (a live regroup keeps the counts of what
+    /// runs). Runs under the write guard of `shape`, so no charge and no permit runs, and takes the
+    /// lock of one shard at a time.
     ///
     /// Each address entry is rolled first with the window of `shape`, so a window that ended adds
     /// nothing. It adds its counts, of its window and of now, to the entry of its new prefix, whose
@@ -1212,8 +1209,8 @@ impl RateTable {
         self.lock(key).refund(key, landed, period, cost);
     }
 
-    /// Give back the counts of now of a permit (`06-transport-settings.md`, "A permit knows where
-    /// it landed"), under one read of the shape, so a regroup comes wholly before or wholly after.
+    /// Give back the counts of now of a permit, which knows where it landed, under one read of the
+    /// shape, so a regroup comes wholly before or wholly after.
     ///
     /// - An address in the shared bucket gives back to the bucket, and charged no prefix.
     /// - In the epoch of its charge, the grouping is the one of the charge, so the prefix is the
@@ -1291,10 +1288,10 @@ impl RateTable {
 }
 
 /// The check of debug builds that no counted permit drops while its thread holds the lock of the
-/// shape of its table, read or write (review RP-P-002, Q5). Such a drop takes the read side, and
-/// waits for itself or for a writer that waits for it, so the server hangs. Here it panics, with
-/// the address of the table. The mark is a guard that drops on unwind too, so a panic leaves no
-/// mark behind, and a mark names one table, so the lock of another table does not trip it.
+/// shape of its table, read or write. Such a drop takes the read side, and waits for itself or for
+/// a writer that waits for it, so the server hangs. Here it panics, with the address of the table.
+/// The mark is a guard that drops on unwind too, so a panic leaves no mark behind, and a mark names
+/// one table, so the lock of another table does not trip it.
 #[cfg(debug_assertions)]
 mod tripwire {
     use std::cell::RefCell;
@@ -1508,9 +1505,9 @@ impl Keys {
     ///
     /// A charge of the address that runs next under the same lock draws the same sample, so it
     /// lands where this read. A prefix in the shard of its address is read before the address is
-    /// charged, and that charge can take the last room or evict the entry of the prefix (review
-    /// PL-A-003). The prefix then lands in a fresh entry or is skipped, and both pass, so the
-    /// answer still holds, though its place can differ.
+    /// charged, and that charge can take the last room or evict the entry of the prefix. The prefix
+    /// then lands in a fresh entry or is skipped, and both pass, so the answer still holds, though
+    /// its place can differ.
     fn admits_half(&self, key: Key, budget: Budget, full: Full, now: Instant) -> Option<Landed> {
         let own = budget.scaled(key);
         if let Some(spend) = self.spends.get(&key) {
@@ -1974,8 +1971,8 @@ mod tests {
         assert!(table.is_empty());
     }
 
-    /// Three times as many clients as the table holds leave it at its bound. The design asks for
-    /// a million, which took thirteen seconds in a debug build for the same assertion.
+    /// Three times as many clients as the table holds leave it at its bound. A million clients took
+    /// thirteen seconds in a debug build for the same assertion.
     #[test]
     fn many_keys_leave_the_table_at_its_bound() {
         let table = RateTable::default();
@@ -2894,9 +2891,9 @@ mod tests {
         }
     }
 
-    /// What the design says one key does, written from the events alone: a window starts at the
-    /// first query it counts, it ends at that start plus the length in force at a query, and a
-    /// query passes where the window holds fewer than the limit times the minutes in force.
+    /// What one key does, written from the events alone: a window starts at the first query it
+    /// counts, it ends at that start plus the length in force at a query, and a query passes where
+    /// the window holds fewer than the limit times the minutes in force.
     #[derive(Default)]
     struct Model {
         start: Option<Instant>,
@@ -3503,10 +3500,10 @@ mod tests {
         assert_eq!(live(&table, wide), Some((0, 0)));
     }
 
-    /// The worked case of review RP-P-007: 1000 queries of one address at its limit of 1000, then
-    /// at 30 seconds a regroup to `"32/128"` and a limit of 10, so 80 for the prefix. At 61 seconds
-    /// the address rolled, and its own prefix, whose window started at the regroup with the 1000,
-    /// still refuses. At 91 seconds that window ends too. So `"32/128"` stops the grouping of two
+    /// A worked case: 1000 queries of one address at its limit of 1000, then at 30 seconds a
+    /// regroup to `"32/128"` and a limit of 10, so 80 for the prefix. At 61 seconds the address
+    /// rolled, and its own prefix, whose window started at the regroup with the 1000, still
+    /// refuses. At 91 seconds that window ends too. So `"32/128"` stops the grouping of two
     /// addresses, and the counts that a change carries can refuse for one window.
     #[test]
     fn the_counts_that_a_regroup_carries_refuse_for_one_window() {
@@ -3696,9 +3693,9 @@ mod tests {
         })
     }
 
-    /// R1: a counted permit dropped inside a call, under its read of the shape, panics in a debug
-    /// build rather than waits for a writer that waits for it. The mark goes with the read, so a
-    /// drop after the call gives back as it should. Break: a `ShapeRead` with no mark.
+    /// A counted permit dropped inside a call, under its read of the shape, panics in a debug build
+    /// rather than waits for a writer that waits for it. The mark goes with the read, so a drop
+    /// after the call gives back as it should. Break: a `ShapeRead` with no mark.
     #[cfg(debug_assertions)]
     #[test]
     fn a_permit_dropped_under_a_read_of_its_table_panics() {
@@ -3744,7 +3741,7 @@ mod tests {
         assert_eq!(live(&other, Key::Address(ip("192.0.2.1"))), Some((0, 0)));
     }
 
-    /// R2: a counted permit dropped in the publication of `set_shape_and`, under the write guard,
+    /// A counted permit dropped in the publication of `set_shape_and`, under the write guard,
     /// panics in a debug build, and the mark goes on unwind, so the next drop on that thread gives
     /// back. Without the mark the drop waits for its own write guard, so the whole case runs in a
     /// worker, and the test waits for its answer with a deadline and touches the table only once
@@ -3796,10 +3793,10 @@ mod tests {
         assert_eq!(live(&table, Key::Address(ip("192.0.2.2"))), Some((0, 0)));
     }
 
-    /// R2 with two permits: the first panics, and the unwind drops the second under the same write
-    /// guard. The second skips its release rather than wait for the lock of its own thread, so the
-    /// worker ends, the panic of the first is the one that comes back, and the counts of both stay.
-    /// The case runs in a worker with a deadline. Break: a check that lets a
+    /// The same case with two permits: the first panics, and the unwind drops the second under the
+    /// same write guard. The second skips its release rather than wait for the lock of its own
+    /// thread, so the worker ends, the panic of the first is the one that comes back, and the
+    /// counts of both stay. The case runs in a worker with a deadline. Break: a check that lets a
     /// permit take the lock during any unwind, which then fails at the deadline.
     #[cfg(debug_assertions)]
     #[test]
@@ -4156,8 +4153,7 @@ mod tests {
         }
     }
 
-    // The half check of a prefetch and its charge under the locks of their shards (task 15a,
-    // reviews RW-P-003 and PL-P-001 to PL-P-005).
+    // The half check of a prefetch and its charge under the locks of their shards.
 
     /// Whether the shard of each of `keys` is locked now. A probe from the thread that holds a
     /// lock is refused as well, so a hook can ask it of its own call.
@@ -4435,10 +4431,10 @@ mod tests {
     }
 
     /// A shard that stays locked after the check of a prefetch fails its test within the bound of
-    /// the body, though the body holds counted permits, whose drop waits for that shard (review
-    /// PL-C-002). A hook at [`Stage::Checked`] keeps the locks of the first prefetch until it is
-    /// let go, which stands for a worker that never ends. The bound holds whatever the body does
-    /// after it, because the test thread holds no permit and waits for nothing past the bound.
+    /// the body, though the body holds counted permits, whose drop waits for that shard. A hook at
+    /// [`Stage::Checked`] keeps the locks of the first prefetch until it is let go, which stands
+    /// for a worker that never ends. The bound holds whatever the body does after it, because the
+    /// test thread holds no permit and waits for nothing past the bound.
     #[test]
     fn a_shard_held_past_its_check_fails_the_test_within_its_bound() {
         let (release, released) = std::sync::mpsc::sync_channel::<()>(1);
@@ -4851,8 +4847,7 @@ mod tests {
         );
     }
 
-    // One count with two bars (`06-transport-settings.md`, "UDP and the other transports",
-    // decision 313).
+    // One count with two bars.
 
     /// `other` queries a minute over every transport but plain UDP, and `udp` over plain UDP, on
     /// one count, with no other limit.

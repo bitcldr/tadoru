@@ -1,7 +1,6 @@
-//! What an operator sees of an IXFR answer (`03-ixfr.md`, "What an operator sees", tasks 15a1
-//! and 15a2): the counter `dns_ixfr_answers_total` of the form that the decision chose, the
-//! counter of `02-axfr.md`, the fields of the line `sent a zone transfer`, the debug line of an
-//! answer of one SOA, and the gauges of the lists of the set in force.
+//! What an operator sees of an IXFR answer: the counter `dns_ixfr_answers_total` of the form that
+//! the decision chose, the counter of an AXFR, the fields of the line `sent a zone transfer`, the
+//! debug line of an answer of one SOA, and the gauges of the lists of the set in force.
 
 use super::*;
 use crate::tests::browsing::Tally;
@@ -157,10 +156,10 @@ async fn each_form_of_an_ixfr_answer_counts_once() {
     assert_eq!(tally.total(crate::telemetry::IXFR_ANSWERS), 14);
 }
 
-/// `dns_transfers_total` keeps the kinds `axfr` and `ixfr` of `02-axfr.md` and what it counted:
-/// an incremental transfer and a whole one each count as `ixfr` when they end, and the SOA answer
-/// over TCP counts as `ixfr` and `sent` too. The answer over UDP counts nothing there. The control:
-/// no series carries the kinds of the line. Break: the kind of the line in the old counter.
+/// `dns_transfers_total` keeps the kinds `axfr` and `ixfr` and what it counted: an incremental
+/// transfer and a whole one each count as `ixfr` when they end, and the SOA answer over TCP counts
+/// as `ixfr` and `sent` too. The answer over UDP counts nothing there. The control: no series
+/// carries the kinds of the line. Break: the kind of the line in the old counter.
 #[tokio::test]
 async fn the_counter_of_transfers_keeps_its_kinds() {
     let tally = Tally::default();
@@ -228,8 +227,8 @@ async fn the_line_of_a_transfer_names_its_kind_and_the_serial_of_the_client() {
 /// An answer of one SOA writes the debug line `answered an IXFR with the SOA`, with the zone, the
 /// client, the serial of the client, that of the zone, the transport and the kind: over TCP at the
 /// serial, over UDP at the serial and behind it. The answer over UDP inside the whole-zone time
-/// holds no SOA, and writes no such line (IX15-P-005). The control: a transfer writes none.
-/// Breaks: drop a field, or write the line for the TC answer.
+/// holds no SOA, and writes no such line. The control: a transfer writes none. Breaks: drop a
+/// field, or write the line for the TC answer.
 #[tokio::test]
 async fn an_answer_of_one_soa_writes_its_debug_line() {
     let service = gated(&listed(&versions()), crate::Ixfr::Incremental);

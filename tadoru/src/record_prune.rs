@@ -1,7 +1,6 @@
-//! What the binary makes of the prunes of a tick, of the record changes (task 9b of
-//! `09-authoritative-zones/07-zone-types.md`) and of the ledger (task L2b2 of
-//! `10-dynamic-updates-later.md`): the counters of their batches, the gauge of the start hold of
-//! the ledger, and one warning at most an hour for each kind that fails.
+//! What the binary makes of the prunes of a tick, of the record changes and of the ledger: the
+//! counters of their batches, the gauge of the start hold of the ledger, and one warning at most an
+//! hour for each kind that fails.
 //!
 //! The rounds run in `config` ([`ConfigManager::prune_rounds`]), at each tick of the timer of the
 //! checkpoints, after the checkpoint, and once at the start ([`at_start`]). Each batch gives an
@@ -130,11 +129,11 @@ pub(crate) enum Line {
     Stopped,
 }
 
-/// Count `event` by its kind (review LPP-010). A commit of the ledger counts the rows it deleted,
-/// stamped and capped, and a failure counts once. Each sets the gauge of the start hold from the
-/// phase of the event, which config reads at the end of every batch of the ledger, committed,
-/// failed or panicked, so the gauge is the state of the hold at the last batch (reviews L2N-007b,
-/// L2B-001, L2BF-001). An event with no phase, of another kind, leaves the gauge.
+/// Count `event` by its kind. A commit of the ledger counts the rows it deleted, stamped and
+/// capped, and a failure counts once. Each sets the gauge of the start hold from the phase of the
+/// event, which config reads at the end of every batch of the ledger, committed, failed or
+/// panicked, so the gauge is the state of the hold at the last batch. An event with no phase, of
+/// another kind, leaves the gauge.
 fn count(event: &PruneEvent) {
     let rows = |rows: usize| u64::try_from(rows).unwrap_or(u64::MAX);
     if let Some(phase) = event.marked.hold {
@@ -162,17 +161,17 @@ fn count(event: &PruneEvent) {
 /// One batch of each prune at the start, right after the recovery and the replay publish the
 /// running revision, and before the updates and the timer of the checkpoints start: so the audit
 /// reads the bases of the revision that runs, and nothing else writes yet. The warnings go on to
-/// the timer, so a failure at the start and at the first tick warns once (review F9-003).
+/// the timer, so a failure at the start and at the first tick warns once.
 ///
 /// The gauge of the start hold reads 1 before the first batch, because the hold is in force from
 /// the start of the process, so a start batch that panics or finds the applier closed still shows
-/// it (review L2B-001).
+/// it.
 pub(crate) fn at_start(manager: &ConfigManager) -> Warnings {
     at_start_with(manager, &crate::unix_time)
 }
 
 /// [`at_start`] with the wall clock `clock`, which a test reads the gauge in, as the first batch
-/// reads its clock (review L2BF-003).
+/// reads its clock.
 fn at_start_with(manager: &ConfigManager, clock: &dyn Fn() -> i64) -> Warnings {
     gauge!(telemetry::LEDGER_PRUNE_START_HOLD).set(1.0);
     let rounds = manager.prune_at_start(clock);
@@ -221,7 +220,7 @@ mod tests {
     }
 
     /// The value of the sample `series`, the name with its labels as the exporter writes them, read
-    /// from a whole line of `text`, so a value of 1,000 does not read as 100 (review L2-005).
+    /// from a whole line of `text`, so a value of 1,000 does not read as 100.
     fn sample(text: &str, series: &str) -> Option<f64> {
         text.lines()
             .filter_map(|line| line.rsplit_once(' '))
@@ -231,9 +230,9 @@ mod tests {
 
     /// A committed batch counts its rows, a failed batch counts once, by kind. The ledger counts
     /// the rows it deleted, stamped and capped in counters of its own, with no label, and a failed
-    /// batch of the ledger counts in its failures alone (review L2BA-005). A plain test, because
-    /// the recorder is installed for this thread. Breaks: the stamps counted as deletes, and the
-    /// ledger counted with the record changes.
+    /// batch of the ledger counts in its failures alone. A plain test, because the recorder is
+    /// installed for this thread. Breaks: the stamps counted as deletes, and the ledger counted
+    /// with the record changes.
     #[test]
     fn the_counters_count_commits_and_failures_by_kind() {
         let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
@@ -274,9 +273,9 @@ mod tests {
 
     /// The gauge of the start hold follows the phase of each batch of the ledger, committed or
     /// failed: 1 inside the hold and 0 after it, also for a failure and for a commit that deleted
-    /// nothing (reviews L2N-007b, L2B-001, L2BA-002), and for a batch that panicked, which has its
-    /// phase too. An event with no phase leaves it. Breaks: a failure that leaves the gauge, a
-    /// gauge set from the deletes, and a gauge set by an event with no phase.
+    /// nothing, and for a batch that panicked, which has its phase too. An event with no phase
+    /// leaves it. Breaks: a failure that leaves the gauge, a gauge set from the deletes, and a
+    /// gauge set by an event with no phase.
     #[test]
     fn the_gauge_follows_the_phase_of_each_batch_of_the_ledger() {
         let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
@@ -390,8 +389,8 @@ mod tests {
     }
 
     /// A tick that ran no batch gives one line at debug with why: an update waits, the budget is
-    /// spent, or the applier is closed. A tick that ran a batch, or that had no arm, gives none
-    /// (review F9-008). Break: the line of a tick with no batch taken out.
+    /// spent, or the applier is closed. A tick that ran a batch, or that had no arm, gives none.
+    /// Break: the line of a tick with no batch taken out.
     #[test]
     fn a_tick_that_ran_no_batch_says_why() {
         let mut warnings = Warnings::default();
@@ -415,8 +414,8 @@ mod tests {
         assert!(warnings.lines(&ran, now).is_empty());
     }
 
-    /// A batch that panicked gives an error line with what the panic said, after the count of
-    /// what it committed (review F9-002).
+    /// A batch that panicked gives an error line with what the panic said, after the count of what
+    /// it committed.
     #[test]
     fn a_panic_of_a_batch_gives_an_error_line() {
         let mut warnings = Warnings::default();
@@ -424,9 +423,8 @@ mod tests {
         assert_eq!(warnings.lines(&stopped, Instant::now()), [Line::Stopped]);
     }
 
-    /// A failure at the start and the same failure at the first tick, seconds later, warn once:
-    /// the start hands its warnings to the timer (review F9-003). Break: a timer that starts its
-    /// own.
+    /// A failure at the start and the same failure at the first tick, seconds later, warn once: the
+    /// start hands its warnings to the timer. Break: a timer that starts its own.
     #[test]
     fn a_failure_at_the_start_and_at_the_first_tick_warns_once() {
         let mut warnings = Warnings::default();

@@ -5,8 +5,8 @@
 //! and the kernel tells the server which uid connected, which is what proves
 //! this command.
 //!
-//! What lives here is the client and nothing else. Which command uses it, and what it
-//! sends, is `cli.rs`. See `docs/03-config-store-and-api/06-config-cli.md`.
+//! What lives here is the client and nothing else. Which command uses it, and what it sends, is
+//! `cli.rs`.
 
 use std::path::{Path, PathBuf};
 
@@ -577,8 +577,8 @@ mod tests {
         assert_eq!(content_type("/api/server/check"), "text/plain");
         assert_eq!(content_type("/api/node/check"), "text/plain");
         assert_eq!(content_type("/api/server"), "text/plain");
-        // The two files that a generation can lack, and their dry runs (10.05). The text read as
-        // JSON was refused with 400 before.
+        // The two files that a generation can lack, and their dry runs. The text read as JSON was
+        // refused with 400 before.
         for route in [
             "/api/blocking",
             "/api/clients",

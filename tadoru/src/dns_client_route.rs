@@ -1,5 +1,4 @@
-//! The task that answers the DNS client of the API (`11-console-parity/03-dns-client.md`,
-//! ADR-338).
+//! The task that answers the DNS client of the API.
 //!
 //! The API holds one end of a channel ([`api::dns_client::DnsClientControl`]), and this task is at
 //! the other, as for the blocking search. `api` does not depend on `resolver`, so this task runs
@@ -9,11 +8,10 @@
 //! Each ask runs in a task of its own, which a supervisor watches, so a panic fails that query
 //! alone and the next one runs. Inside it, the network part runs in a task of its own as well, so
 //! the task of the ask outlives a panic there. That task keeps the cleanup's share of the permit
-//! until the network part has ended and no socket of the query is open ("The path of the permit",
-//! decision 518).
+//! until the network part has ended and no socket of the query is open.
 //!
 //! A server named by its host name is looked up after the acceptance, inside the deadline, and
-//! pinned to the first address that the rule takes ([`named`], task 15).
+//! pinned to the first address that the rule takes ([`named`]).
 //!
 //! The task writes the line of each query, and counts its attempts in
 //! `dns_client_attempts_total`, because the handler can be gone before the query ends. A line holds
@@ -45,8 +43,8 @@ use tokio::time::Instant;
 
 mod named;
 
-/// The part of the deadline of a query that is kept for the conversion of its reply (review
-/// DC-C-003). The network part ends this long before the deadline.
+/// The part of the deadline of a query that is kept for the conversion of its reply. The network
+/// part ends this long before the deadline.
 pub(crate) const CONVERSION: Duration = Duration::from_secs(1);
 
 /// How long past the deadline a socket of a query can stay open before the task says so. The
@@ -58,9 +56,9 @@ pub(crate) const NOT_ENDED: &str = "the query did not end by its deadline";
 
 /// What the task needs for every query.
 pub(crate) struct Asking {
-    /// The snapshot that runs: the prefixes of `rebind_nat64`, the outbound rules and
-    /// `store_names` of the one that accepts a query, and `store_names` again as each line is
-    /// written. A line names the question only where both say so (Zeus decision 708).
+    /// The snapshot that runs: the prefixes of `rebind_nat64`, the outbound rules and `store_names`
+    /// of the one that accepts a query, and `store_names` again as each line is written. A line
+    /// names the question only where both say so.
     pub(crate) live: Arc<config::Live>,
     /// The DNS listeners that serve now, which the reconciler publishes.
     pub(crate) listeners: watch::Receiver<Arc<[DnsListener]>>,
@@ -182,9 +180,9 @@ enum Decided {
     Refused(Vec<RefusedAddress>),
 }
 
-/// Step 5 of the admission: the rule of the target on the addresses of `target`, for the transport
-/// of its first attempt, against the listeners that serve at this moment. A host name names no
-/// address yet, so its rule runs after its lookup.
+/// The rule of the target on the addresses of `target`, for the transport of its first attempt,
+/// against the listeners that serve at this moment. A host name names no address yet, so its rule
+/// runs after its lookup.
 fn decide(
     target: &ClientTarget,
     listeners: &watch::Receiver<Arc<[DnsListener]>>,
@@ -248,8 +246,8 @@ async fn one<L, LFut, F, Fut>(
 {
     let snapshot = asking.live.snapshot();
     let nat64 = snapshot.server.rebinding().nat64();
-    // Whether names were on as the query started, which each of its lines reads with the setting
-    // in force as it is written (Zeus decision 708).
+    // Whether names were on as the query started, which each of its lines reads with the setting in
+    // force as it is written.
     let names_at_start = snapshot.server.store_names();
     #[cfg(test)]
     trip(Trip::BeforeAccept, ask.request());
@@ -845,8 +843,7 @@ fn log_refused(
 /// Whether a line of a query may name its question: only where `store_names` was on as the query
 /// started and is on in the snapshot that runs now. A reload that turns names off during a query
 /// keeps them out of its line, and one that turns them on names no question that was asked while
-/// they were off. This is the rule of `pipeline::DnsService` for a line of the rebinding check
-/// (Zeus decisions 706 and 708, review CN-A-001).
+/// they were off. This is the rule of `pipeline::DnsService` for a line of the rebinding check.
 fn names_now(live: &config::Live, names_at_start: bool) -> bool {
     names_at_start && live.snapshot().server.store_names()
 }

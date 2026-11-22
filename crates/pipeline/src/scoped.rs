@@ -132,8 +132,8 @@ impl Scoped {
             return;
         };
         let part = part.into();
-        // The key holds the name of its route too, the suffix of a forward, so the bound counts
-        // it. Review found it left out (FW1-003).
+        // The key holds the name of its route too, the suffix of a forward, so the bound counts it.
+        // Review found it left out.
         let bytes = sets.iter().map(RecordSet::heap_size).sum::<usize>()
             + name.wire_len()
             + part.route.top().map_or(0, Name::wire_len);
@@ -877,7 +877,7 @@ mod tests {
     }
 
     /// The bytes of a tailored answer in the part of a forward count the suffix of the forward,
-    /// which its key holds, so 4,096 keys of long suffixes stay inside the bound (FW1-003).
+    /// which its key holds, so 4,096 keys of long suffixes stay inside the bound.
     #[test]
     fn the_bound_counts_the_suffix_of_a_forward() {
         let bytes = |part: Partition| {
