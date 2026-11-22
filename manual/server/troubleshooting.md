@@ -4683,6 +4683,23 @@ The log names the client once a window for each limit, not once per query.
 a client reached a rate limit, and this server drops what goes past it
 ```
 
+## A client gets empty answers with the TC bit set
+
+A client outside `allow_recursion` that asks your zones over plain UDP more often than its bar gets
+an empty answer with the TC bit set, until its window ends. `dig` then shows `flags: qr aa tc` with
+no answer, and asks again over TCP by itself, which answers. A resolver does the same. The bar is
+the one of [the section above](#a-client-that-stops-getting-answers-with-no-error), counted apart
+from the clients of your network. The log names the client once a window:
+
+```
+a client outside allow_recursion reached a rate limit, and this server answers what goes past it empty with TC set, so a real client asks again over TCP
+```
+
+`dns_rate_limited_total` counts each such answer, with `limit="queries"`. Many such lines for
+addresses you do not know mean that somebody sends queries with forged sources, and the empty
+answers are what keeps your server from flooding the addresses they name. If the client is one you
+trust, add it to `allow_recursion`, or to `rate_bypass` in `node.toml`.
+
 A client can also reach a limit on the questions the cache cannot answer:
 `rate_resolutions_per_minute`, 100 a minute by default, and `rate_resolutions_in_flight`, 100 at
 once. Such a client still gets answers for the names in the cache, and silence for the rest. The

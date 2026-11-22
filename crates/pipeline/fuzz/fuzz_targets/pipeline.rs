@@ -48,6 +48,10 @@
 //!   expects, a run of differences applies strictly to the version at the
 //!   serial of the client and gives the zone, and a query over UDP reads no
 //!   list. Divided by 40, an odd byte makes the budget of a transfer tight.
+//! - Over plain UDP, an odd quotient of the first byte whose half of a half is even sends a query
+//!   that is not an update from a stranger, three times to one service with a bar of two. The third
+//!   answer is nothing, a bare REFUSED, or the empty answer with TC set and no longer than the
+//!   query. The checks live in `crates/pipeline/src/stranger_fuzzing.rs`.
 
 #![no_main]
 
@@ -144,6 +148,12 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
     if let Some(checked) = runtime().block_on(pipeline::stream_for_fuzzing(data)) {
+        if let Err(failure) = checked {
+            panic!("{failure}");
+        }
+        return;
+    }
+    if let Some(checked) = runtime().block_on(pipeline::stranger_for_fuzzing(data)) {
         if let Err(failure) = checked {
             panic!("{failure}");
         }

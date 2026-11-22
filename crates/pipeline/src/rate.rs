@@ -709,9 +709,9 @@ struct Regrouped {
 }
 
 impl RateTable {
-    /// A table of at most `most` keys over `shards` shards, each holding its share. Private,
-    /// because only a test needs a bound it can fill.
-    fn holding(most: usize, shards: usize) -> Self {
+    /// A table of at most `most` keys over `shards` shards, each holding its share. For a test
+    /// alone, which needs a bound it can fill; this module and the tests of the crate use it.
+    pub(crate) fn holding(most: usize, shards: usize) -> Self {
         let shards = shards.max(1);
         let now = Instant::now();
         Self {
@@ -824,6 +824,17 @@ impl RateTable {
             );
         }
         published
+    }
+
+    /// Put `window` and `grouping` in force for this table, as [`RateTable::set_shape_and`] does,
+    /// with no log line and nothing published. For the table of strangers, which a reload shapes
+    /// inside the guard of the table of the clients this server resolves for, so a query that reads
+    /// the new policy reads the new shape of both. That one regroup has its line already.
+    pub(crate) fn set_shape_beside(&self, window: Window, grouping: Grouping, limits: &RateLimits) {
+        let mut shape = self.shape.write().unwrap_or_else(PoisonError::into_inner);
+        let _holding = tripwire::Holding::of(self.address());
+        shape.window = window;
+        let _ = self.rebuild(&mut shape, grouping, limits, Instant::now());
     }
 
     /// Group the clients by `grouping`, where it is not the grouping of `shape`: drop every prefix
