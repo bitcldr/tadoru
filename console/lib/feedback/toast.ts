@@ -4,7 +4,7 @@ import { toast } from "sonner"
 
 import type { Problem } from "../api/problem.ts"
 import type { Phrase } from "../phrase.ts"
-import { problemMessage, problemText, type Translate } from "./problem-message.ts"
+import { grantPhrases, problemMessage, problemText, type Translate } from "./problem-message.ts"
 
 // A button in a toast, such as "Show in History". The page gives onClick,
 // because lib/ cannot use the router.
@@ -27,10 +27,15 @@ export function warned(message: string, description?: string): void {
   toast.warning(message, description ? { description } : undefined)
 }
 
-// The change failed. The toast shows the words of the problem.
+// The change failed. The toast shows the words of the problem, and the line
+// of each list that only an admin can give its reach to.
 export function failed(problem: Problem, t: Translate): void {
   const { title, detail } = problemMessage(problem, t)
-  toast.error(title, { description: detail })
+  const grants = grantPhrases(problem).map((grant) => t(grant.key, grant.values))
+  // The detail of the server can end with no mark, so a line after it starts a new sentence.
+  const lead = detail && grants.length > 0 && !/[.!?]$/.test(detail) ? `${detail}.` : detail
+  const lines = [lead, ...grants].filter(Boolean)
+  toast.error(title, { description: lines.length > 0 ? lines.join(" ") : undefined })
 }
 
 // A run of changes stopped at a failure. The message says what was done,

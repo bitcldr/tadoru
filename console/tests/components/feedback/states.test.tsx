@@ -28,3 +28,38 @@ for (const [name, draw] of [
     assert.deepEqual(looks, ["text-crimson font-semibold with detail", "text-crimson without detail"])
   })
 }
+
+// A needs-admin of the server names each list whose reach only an admin gives. The lines say it
+// in plain words under the words of the server, one item for each list, and a grant that the
+// console does not know keeps its own name.
+const NEEDS_ADMIN: Problem = {
+  type: "needs-admin",
+  title: "This change needs an admin",
+  status: 403,
+  detail: "c109op is an operator, and an admin alone makes this change.",
+  sources: [
+    { id: "nas", grant: "private" },
+    { id: "lan", grant: "proxied" },
+    { id: "mirror", grant: "proxy" },
+    { id: "later", grant: "tunnel" },
+  ],
+}
+
+test("ProblemLines names each list of a needs-admin and its reach, under the words of the server", () => {
+  const view = render(<ProblemLines problem={NEEDS_ADMIN} />)
+  const items = [...view.container.querySelectorAll("li")].map((item) => item.textContent)
+  assert.deepEqual(items, [
+    "The change lets the list nas reach an address inside your network.",
+    "The change reads the list lan from a web address that is not a known list, through the outbound proxy.",
+    "The change sends the list mirror through an outbound proxy that no list used before.",
+    "The change gives the list later a reach that only an admin gives: tunnel.",
+  ])
+  const texts = [...view.container.querySelectorAll("p, li")].map((line) => line.textContent ?? "")
+  assert.deepEqual(texts.slice(0, 2), [NEEDS_ADMIN.title, NEEDS_ADMIN.detail])
+  assert.equal(screen.getByText(NEEDS_ADMIN.title).className, "text-crimson font-semibold")
+})
+
+test("ProblemLines draws no list for a problem that names no list", () => {
+  const view = render(<ProblemLines problem={{ ...NEEDS_ADMIN, sources: undefined }} />)
+  assert.equal(view.container.querySelectorAll("ul").length, 0)
+})

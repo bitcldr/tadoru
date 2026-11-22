@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import type { Problem } from "@/lib/api/problem"
-import { problemMessage } from "@/lib/feedback/problem-message"
+import { grantPhrases, problemMessage } from "@/lib/feedback/problem-message"
 import type { Panel } from "@/lib/polling/panel"
 import { cn } from "@/lib/utils"
 
@@ -159,6 +159,8 @@ export function ProblemLines({ problem, id, live = true }: { problem: Problem | 
   const { t } = useTranslation()
   if (problem === null) return null
   const { title, detail } = problemMessage(problem, t)
+  // A needs-admin names each list whose reach only an admin gives.
+  const grants = grantPhrases(problem)
   return (
     <div
       id={id}
@@ -166,8 +168,15 @@ export function ProblemLines({ problem, id, live = true }: { problem: Problem | 
       role={live ? "alert" : undefined}
       className="flex flex-col gap-1 text-sm outline-none"
     >
-      <p className={detail ? "text-crimson font-semibold" : "text-crimson"}>{title}</p>
+      <p className={detail || grants.length > 0 ? "text-crimson font-semibold" : "text-crimson"}>{title}</p>
       {detail ? <p className="text-muted-foreground break-words">{detail}</p> : null}
+      {grants.length > 0 ? (
+        <ul className="flex list-disc flex-col gap-0.5 pl-5 break-words">
+          {grants.map((grant) => (
+            <li key={`${grant.values.id}-${grant.key}`}>{t(grant.key, grant.values)}</li>
+          ))}
+        </ul>
+      ) : null}
     </div>
   )
 }

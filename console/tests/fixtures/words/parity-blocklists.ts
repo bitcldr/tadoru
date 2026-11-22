@@ -292,4 +292,20 @@ export const PARITY_BLOCKLISTS_WORDS: readonly (readonly [string, string, string
     "Turn this on for a list that a machine of your network serves, such as a NAS, or that this server serves. The server can then connect to an address inside your network, at the host and the port of the web address. A redirect to another host still goes only to a public address. Only an admin can change this, because the web address then decides which machine of your network the server connects to.",
     "private",
   ],
+  ["problem.grants.private", "The change lets the list {{id}} reach an address inside your network.", "needs-admin"],
+  [
+    "problem.grants.proxied",
+    "The change reads the list {{id}} from a web address that is not a known list, through the outbound proxy.",
+    "needs-admin",
+  ],
+  [
+    "problem.grants.proxy",
+    "The change sends the list {{id}} through an outbound proxy that no list used before.",
+    "needs-admin",
+  ],
+  [
+    "problem.grants.other",
+    "The change gives the list {{id}} a reach that only an admin gives: {{grant}}.",
+    "needs-admin",
+  ],
 ]

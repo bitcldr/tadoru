@@ -55,6 +55,31 @@ test("failed shows the title of the problem with its detail under it", () => {
   assert.deepEqual(error.mock.calls[0]?.arguments, ["The pass failed", { description: "the body ends early" }])
 })
 
+test("failed puts the line of each list of a needs-admin after the detail", () => {
+  const error = mock.method(toast, "error", () => 1)
+  const sources = [
+    { id: "nas", grant: "private" },
+    { id: "lan", grant: "proxy" },
+  ]
+  failed(
+    { type: "needs-admin", title: "This change needs an admin", status: 403, detail: "An admin makes it.", sources },
+    t,
+  )
+  failed({ type: "needs-admin", title: "This change needs an admin", status: 403, sources: sources.slice(0, 1) }, t)
+  failed(
+    { type: "needs-admin", title: "This change needs an admin", status: 403, detail: "An admin makes it", sources },
+    t,
+  )
+  assert.deepEqual(
+    error.mock.calls.map((call) => call.arguments),
+    [
+      ["This change needs an admin", { description: "An admin makes it. problem.grants.private problem.grants.proxy" }],
+      ["This change needs an admin", { description: "problem.grants.private" }],
+      ["This change needs an admin", { description: "An admin makes it. problem.grants.private problem.grants.proxy" }],
+    ],
+  )
+})
+
 test("stopped shows the message with the detail of the problem under it", () => {
   const error = mock.method(toast, "error", () => 1)
   stopped("2 of 3 lists refreshed", PASS_FAILED, t)

@@ -35,7 +35,15 @@ export type Problem = {
   source?: string
   counts?: Readonly<Record<string, unknown>>
   checksum?: string
+  // A 403 needs-admin of a change of blocking.toml or node.toml, of its
+  // check or of a rollback names each list whose reach only an admin gives.
+  sources?: readonly GrantedSource[]
 }
+
+// One list of a 403 needs-admin: its id, and the reach that the change gives
+// it, which only an admin gives. The server names `private`, `proxied` and
+// `proxy`, and a newer one can name another, so `grant` stays a string.
+export type GrantedSource = { id: string; grant: string }
 
 const PROBLEM_CONTENT_TYPE = "application/problem+json"
 
@@ -140,9 +148,22 @@ function readProblem(value: unknown): Problem | undefined {
   if (typeof fields.excerpt === "string") problem.excerpt = fields.excerpt
   if (typeof fields.source === "string") problem.source = fields.source
   if (typeof fields.checksum === "string") problem.checksum = fields.checksum
+  const sources = grantedSources(fields.sources)
+  if (sources.length > 0) problem.sources = sources
   const { counts } = fields
   if (typeof counts === "object" && counts !== null && !Array.isArray(counts)) {
     problem.counts = counts as Record<string, unknown>
   }
   return problem
+}
+
+// The lists of a needs-admin, each with an id and a grant. A malformed item
+// goes, so the screen never shows half a line.
+function grantedSources(value: unknown): GrantedSource[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((item: unknown) => {
+    if (typeof item !== "object" || item === null) return []
+    const { id, grant } = item as Record<string, unknown>
+    return typeof id === "string" && typeof grant === "string" ? [{ id, grant }] : []
+  })
 }
