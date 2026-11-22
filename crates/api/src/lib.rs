@@ -107,7 +107,7 @@ pub struct ApiState {
     /// Each holds the texts of one file at a time.
     pub comparing: Arc<tokio::sync::Semaphore>,
     /// How many reads of the query log that its indexes do not answer alone may run at once:
-    /// [`SCANNING_AT_ONCE`]. `state::telemetry::Filter::scans` names them. Each one can read every
+    /// [`SCANNING_AT_ONCE`]. `query_log::Filter::scans` names them. Each one can read every
     /// row of the bound of a page. One that gets no place within [`SCANNING_WAIT`] is refused
     /// with 429 `busy` rather than slowing the others.
     pub scanning: Arc<tokio::sync::Semaphore>,
@@ -117,11 +117,11 @@ pub struct ApiState {
     /// a test. A log that still opens, or whose database did not open, is `Some`, and the
     /// endpoints that read it answer 503 `query-log-starting` or `unavailable` rather than
     /// failing as though the server were broken.
-    pub queries: Option<Arc<state::TelemetryStore>>,
+    pub queries: Option<Arc<query_log::TelemetryStore>>,
     /// The query log's writer, for a redaction. Two handles for one database
     /// because they are two different rights: this one changes rows, and it goes
     /// through the writer thread so that thread stays the only writer.
-    pub query_log: Option<state::QueryLog>,
+    pub query_log: Option<query_log::QueryLog>,
     /// What the blocking half of the server is serving, for the health line.
     ///
     /// `None` where nothing keeps the lists current, which is a build of the API without the
@@ -1208,7 +1208,7 @@ pub(crate) mod testing {
         ApiState,
         Arc<ConfigManager>,
         String,
-        state::telemetry::Writer,
+        query_log::Writer,
     ) {
         served_holding(role, Arc::default())
     }
@@ -1264,7 +1264,7 @@ pub(crate) mod testing {
         ApiState,
         Arc<ConfigManager>,
         String,
-        state::telemetry::Writer,
+        query_log::Writer,
     ) {
         let dir = tempfile::tempdir().unwrap();
         let decided = |name: &str| config::Decided {
@@ -1361,22 +1361,22 @@ pub(crate) mod testing {
         // answer. The writer is kept alive by the returned directory's lifetime
         // through the store handle, and the rows are written before it is dropped.
         let telemetry =
-            state::TelemetryStore::open(&roots.state.path, state::telemetry::Retention::default())
+            query_log::TelemetryStore::open(&roots.state.path, query_log::Retention::default())
                 .expect("a query log");
         // What may be written, the way a running server's first commit says it. The
         // store opens knowing nothing.
         telemetry
             .store
-            .reload(state::telemetry::Retention::default(), true, true);
+            .reload(query_log::Retention::default(), true, true);
         // The older row is a blocked one, so the answer's blocking columns have a value to
         // carry. A row with every blocking column empty passes a test that drops one of them.
         // Found by review.
         for (at, name, source) in [
-            (1_000, "one.example.", state::telemetry::Source::Blocked),
-            (2_000, "two.example.", state::telemetry::Source::Forwarded),
+            (1_000, "one.example.", query_log::Source::Blocked),
+            (2_000, "two.example.", query_log::Source::Forwarded),
         ] {
-            let blocked = source == state::telemetry::Source::Blocked;
-            telemetry.log.record(state::QueryRow {
+            let blocked = source == query_log::Source::Blocked;
+            telemetry.log.record(query_log::QueryRow {
                 client: Some(std::net::IpAddr::from([192, 0, 2, 7])),
                 // The name of that client as well as its address, so a test about the
                 // client column is a test about both columns the switch covers. Without
@@ -1387,7 +1387,7 @@ pub(crate) mod testing {
                 via: Some(std::net::IpAddr::from([10, 0, 0, 5])),
                 name: Some(name.to_string()),
                 answers: 1,
-                block_origin: blocked.then_some(state::telemetry::Origin::Group),
+                block_origin: blocked.then_some(query_log::Origin::Group),
                 block_group: blocked.then(|| String::from("kids")),
                 block_rule: blocked.then(|| String::from("*.one.example")),
                 // The two columns a cloaked block adds, so a test about the answer's `chain`
@@ -1417,7 +1417,7 @@ pub(crate) mod testing {
                 // row, which reads as a row of an older build.
                 transport: (!blocked).then_some(tadoru_core::Transport::Https),
                 authoritative: (!blocked).then_some(false),
-                ..state::QueryRow::new(at, 1, 0, source)
+                ..query_log::QueryRow::new(at, 1, 0, source)
             });
         }
         let writer = telemetry.writer;

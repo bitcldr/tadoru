@@ -286,23 +286,23 @@ impl PrivateRelay {
     }
 }
 
-impl From<state::Source> for super::QuerySource {
-    fn from(source: state::Source) -> Self {
+impl From<query_log::Source> for super::QuerySource {
+    fn from(source: query_log::Source) -> Self {
         match source {
-            state::Source::Cache => Self::Cache,
-            state::Source::Stale => Self::Stale,
-            state::Source::Synthesized => Self::Synthesized,
-            state::Source::Forwarded => Self::Forwarded,
-            state::Source::Recursed => Self::Recursed,
-            state::Source::Local => Self::Local,
-            state::Source::Blocked => Self::Blocked,
+            query_log::Source::Cache => Self::Cache,
+            query_log::Source::Stale => Self::Stale,
+            query_log::Source::Synthesized => Self::Synthesized,
+            query_log::Source::Forwarded => Self::Forwarded,
+            query_log::Source::Recursed => Self::Recursed,
+            query_log::Source::Local => Self::Local,
+            query_log::Source::Blocked => Self::Blocked,
         }
     }
 }
 
-impl From<state::telemetry::Policy> for super::QueryPolicy {
-    fn from(policy: state::telemetry::Policy) -> Self {
-        use state::telemetry::Policy;
+impl From<query_log::Policy> for super::QueryPolicy {
+    fn from(policy: query_log::Policy) -> Self {
+        use query_log::Policy;
         match policy {
             Policy::Applied => Self::Applied,
             Policy::Bypassed => Self::Bypassed,
@@ -324,9 +324,9 @@ pub enum QueryBlockOrigin {
     PrivateRelay,
 }
 
-impl From<state::telemetry::Origin> for QueryBlockOrigin {
-    fn from(origin: state::telemetry::Origin) -> Self {
-        use state::telemetry::Origin;
+impl From<query_log::Origin> for QueryBlockOrigin {
+    fn from(origin: query_log::Origin) -> Self {
+        use query_log::Origin;
         match origin {
             Origin::Source => Self::Source,
             Origin::Baseline => Self::Baseline,
@@ -346,11 +346,11 @@ pub enum QueryKind {
     Update,
 }
 
-impl From<state::telemetry::Kind> for QueryKind {
-    fn from(kind: state::telemetry::Kind) -> Self {
+impl From<query_log::Kind> for QueryKind {
+    fn from(kind: query_log::Kind) -> Self {
         match kind {
-            state::telemetry::Kind::Query => Self::Query,
-            state::telemetry::Kind::Update => Self::Update,
+            query_log::Kind::Query => Self::Query,
+            query_log::Kind::Update => Self::Update,
         }
     }
 }
@@ -363,11 +363,11 @@ pub enum QueryColumn {
     Client,
 }
 
-impl From<state::telemetry::Column> for QueryColumn {
-    fn from(column: state::telemetry::Column) -> Self {
+impl From<query_log::Column> for QueryColumn {
+    fn from(column: query_log::Column) -> Self {
         match column {
-            state::telemetry::Column::Name => Self::Name,
-            state::telemetry::Column::Client => Self::Client,
+            query_log::Column::Name => Self::Name,
+            query_log::Column::Client => Self::Client,
         }
     }
 }
@@ -612,7 +612,7 @@ mod tests {
     /// `every_listed_word_reads_back_to_its_source` holds the first set.
     #[test]
     fn every_listed_word_of_an_account_a_group_and_a_row_reads_back_to_its_source() {
-        use state::telemetry::{Column, Kind, Origin, Policy};
+        use query_log::{Column, Kind, Origin, Policy};
         use tadoru_core::{Blocked, Role};
 
         fn back<T, E: Serialize>(name: &str, read: fn(&str) -> Option<T>, wire: fn(T) -> E) {
@@ -625,7 +625,7 @@ mod tests {
         back("AccountRole", Role::from_label, AccountRole::from);
         back(
             "QuerySource",
-            state::Source::from_label,
+            query_log::Source::from_label,
             super::super::QuerySource::from,
         );
         back(
@@ -664,7 +664,7 @@ mod tests {
     /// The words of the account, client and query log answers, held as the first set is.
     #[test]
     fn every_word_of_an_account_a_group_and_a_row_is_the_word_of_its_label() {
-        use state::telemetry::{Column, Kind, Origin, Policy};
+        use query_log::{Column, Kind, Origin, Policy};
         use tadoru_core::{Blocked, Role};
 
         let roles = [
@@ -713,15 +713,15 @@ mod tests {
         assert_eq!(listed("PrivateRelay"), ["allow", "block"]);
 
         let sources = [
-            (state::Source::Cache, "cache"),
-            (state::Source::Stale, "stale"),
-            (state::Source::Synthesized, "synthesized"),
-            (state::Source::Forwarded, "forwarded"),
-            (state::Source::Recursed, "recursed"),
-            (state::Source::Local, "local"),
-            (state::Source::Blocked, "blocked"),
+            (query_log::Source::Cache, "cache"),
+            (query_log::Source::Stale, "stale"),
+            (query_log::Source::Synthesized, "synthesized"),
+            (query_log::Source::Forwarded, "forwarded"),
+            (query_log::Source::Recursed, "recursed"),
+            (query_log::Source::Local, "local"),
+            (query_log::Source::Blocked, "blocked"),
         ];
-        assert_eq!(sources.map(|(source, _)| source), state::Source::ALL);
+        assert_eq!(sources.map(|(source, _)| source), query_log::Source::ALL);
         for (source, literal) in sources {
             assert_eq!(word(super::super::QuerySource::from(source)), literal);
             assert_eq!(source.label(), literal);

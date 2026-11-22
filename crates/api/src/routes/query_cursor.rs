@@ -10,8 +10,8 @@
 //! two reads.
 
 use axum::http::StatusCode;
-use state::telemetry::{Direction, Order, Sort};
-use state::{Cursor, Position};
+use query_log::{Cursor, Position};
+use query_log::{Direction, Order, Sort};
 
 use crate::problem::Problem;
 

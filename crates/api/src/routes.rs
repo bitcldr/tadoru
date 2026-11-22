@@ -452,11 +452,11 @@ pub enum QueryLogHealth {
 
 impl QueryLogHealth {
     /// The state of a store, where there is one. `Failed` and no store are both `off`.
-    fn of(lifecycle: Option<state::telemetry::Lifecycle>) -> Self {
+    fn of(lifecycle: Option<query_log::Lifecycle>) -> Self {
         match lifecycle {
-            Some(state::telemetry::Lifecycle::Opening) => Self::Opening,
-            Some(state::telemetry::Lifecycle::Ready) => Self::Ready,
-            Some(state::telemetry::Lifecycle::Failed) | None => Self::Off,
+            Some(query_log::Lifecycle::Opening) => Self::Opening,
+            Some(query_log::Lifecycle::Ready) => Self::Ready,
+            Some(query_log::Lifecycle::Failed) | None => Self::Off,
         }
     }
 }
@@ -1026,7 +1026,10 @@ async fn health(
     let zones = with_frozen(&snapshot.zones, zones, seconds(wall), floor);
     // The state of the query log and its reports in one read, so `query_log` and `telemetry`
     // never disagree.
-    let reports = state.queries.as_deref().map(state::TelemetryStore::reports);
+    let reports = state
+        .queries
+        .as_deref()
+        .map(query_log::TelemetryStore::reports);
     Json(Health {
         live: true,
         revision: snapshot.revision,
@@ -3537,7 +3540,7 @@ async fn patch_server(
 ///
 /// Read before the change applies, because that is when the value it replaces is
 /// still there. Empty when the body turns nothing off.
-fn turning_off(state: &ApiState, body: &str) -> Vec<state::telemetry::Column> {
+fn turning_off(state: &ApiState, body: &str) -> Vec<query_log::Column> {
     let Ok(asked) = serde_json::from_str::<serde_json::Value>(body) else {
         return Vec::new();
     };
@@ -3547,12 +3550,12 @@ fn turning_off(state: &ApiState, body: &str) -> Vec<state::telemetry::Column> {
     for (setting, column, was_on) in [
         (
             "store_names",
-            state::telemetry::Column::Name,
+            query_log::Column::Name,
             running.server.store_names(),
         ),
         (
             "store_clients",
-            state::telemetry::Column::Client,
+            query_log::Column::Client,
             running.server.store_clients(),
         ),
     ] {
@@ -3568,10 +3571,7 @@ fn turning_off(state: &ApiState, body: &str) -> Vec<state::telemetry::Column> {
 /// Counted **after** the change, so a row written between the request and the
 /// change is in the number. A column whose count cannot be read is still reported,
 /// without a number: absent is not zero. Found by review.
-async fn still_carried(
-    state: &ApiState,
-    columns: Vec<state::telemetry::Column>,
-) -> Vec<StillStored> {
+async fn still_carried(state: &ApiState, columns: Vec<query_log::Column>) -> Vec<StillStored> {
     if columns.is_empty() {
         return Vec::new();
     }
@@ -5306,7 +5306,7 @@ async fn queries(
             Err(problem) => return problem.into_response(),
         };
     // The reader reads 0 as 1 and caps the rest at its most.
-    let limit = asked.limit.unwrap_or(state::telemetry::MAX_PAGE);
+    let limit = asked.limit.unwrap_or(query_log::MAX_PAGE);
     // A read that `Filter::scans` names can read up to the bound of a page in rows that it does
     // not give. [`crate::SCANNING_AT_ONCE`] run at once. One that finds no place free waits in
     // turn for [`crate::SCANNING_WAIT`], then answers 429. The permit goes into the read and ends
@@ -5342,7 +5342,7 @@ async fn queries(
             rows: page
                 .rows
                 .into_iter()
-                .map(|state::Logged { id, row }| Query {
+                .map(|query_log::Logged { id, row }| Query {
                     id,
                     at: row.at,
                     client: row.client.map(|address| address.to_string()),
@@ -5491,7 +5491,7 @@ async fn redact(
         Err(problem) => return problem.into_response(),
     };
 
-    let Some(column) = state::telemetry::Column::from_label(&asked.column) else {
+    let Some(column) = query_log::Column::from_label(&asked.column) else {
         return Problem::bad_request(format!(
             "{:?} is not a column this server can clear. It is name or client",
             asked.column
@@ -5709,7 +5709,10 @@ const OTHER_KEY: &str = "other";
 /// remainder, with every key that `name` cannot name, summed under `other`. A key that names
 /// nothing is a value of a damaged or foreign file, and summing it keeps the total equal to
 /// `queries`.
-fn named(list: &[state::Tallied], name: impl Fn(i64) -> Option<String>) -> BTreeMap<String, u64> {
+fn named(
+    list: &[query_log::Tallied],
+    name: impl Fn(i64) -> Option<String>,
+) -> BTreeMap<String, u64> {
     let mut counts = BTreeMap::new();
     for tallied in list {
         let key = name(tallied.key).unwrap_or_else(|| OTHER_KEY.to_owned());
@@ -5753,8 +5756,8 @@ pub struct HourTransports {
     pub h3: u64,
 }
 
-impl From<state::telemetry::Hourly> for Hour {
-    fn from(hour: state::telemetry::Hourly) -> Self {
+impl From<query_log::Hourly> for Hour {
+    fn from(hour: query_log::Hourly) -> Self {
         let parts = hour.breakdown;
         Self {
             hour: hour.hour,
@@ -6008,7 +6011,7 @@ async fn top(
     };
 
     let kind = asked.kind.as_deref().unwrap_or("domains");
-    let Some(which) = state::telemetry::Top::from_label(kind) else {
+    let Some(which) = query_log::Top::from_label(kind) else {
         return Problem::bad_request(format!(
             "{kind:?} is not a list this server keeps. It is domains or clients"
         ))
@@ -6219,8 +6222,8 @@ pub struct LatencyBand {
     pub to_us: Option<u64>,
 }
 
-impl From<state::telemetry::bands::Band> for LatencyBand {
-    fn from(band: state::telemetry::bands::Band) -> Self {
+impl From<query_log::bands::Band> for LatencyBand {
+    fn from(band: query_log::bands::Band) -> Self {
         Self {
             from_us: band.from_us,
             to_us: band.to_us,
@@ -6269,8 +6272,8 @@ pub struct Latency {
     pub p99: Option<LatencyBand>,
 }
 
-impl From<state::telemetry::Latency> for Latency {
-    fn from(read: state::telemetry::Latency) -> Self {
+impl From<query_log::Latency> for Latency {
+    fn from(read: query_log::Latency) -> Self {
         Self {
             answers: read.answers,
             queries: read.queries,
@@ -7375,7 +7378,7 @@ pub(crate) async fn patch_file(
     file: SettingsFile,
     body: &str,
     caller: &auth::Caller,
-    turned_off: Vec<state::telemetry::Column>,
+    turned_off: Vec<query_log::Column>,
     keep: Option<Arc<Charge>>,
 ) -> axum::response::Response {
     match settings_payload(headers, file.path(), body) {
@@ -7872,7 +7875,7 @@ async fn apply_and_say(
     headers: &HeaderMap,
     payload: Payload,
     caller: &auth::Caller,
-    turned_off: Vec<state::telemetry::Column>,
+    turned_off: Vec<query_log::Column>,
     keep: Option<Arc<Charge>>,
 ) -> axum::response::Response {
     let change = Change {
@@ -7898,7 +7901,7 @@ pub(crate) struct Change<'a> {
     /// What names the command, where it is not `payload`.
     pub(crate) identity: Option<&'a Payload>,
     pub(crate) caller: &'a auth::Caller,
-    pub(crate) turned_off: Vec<state::telemetry::Column>,
+    pub(crate) turned_off: Vec<query_log::Column>,
     pub(crate) refine: Refinement,
     /// The revision that the route checked the change against, where the request names none in
     /// `If-Match`: the change is applied only where it still runs ([`config::ConfigManager::submit_on`]).
@@ -15519,9 +15522,9 @@ mod tests {
         let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
         let log = state.query_log.clone().expect("a query log");
         let record = |at: i64, name: &str| {
-            log.record(state::QueryRow {
+            log.record(query_log::QueryRow {
                 name: Some(name.to_string()),
-                ..state::QueryRow::new(at, 1, 0, state::telemetry::Source::Forwarded)
+                ..query_log::QueryRow::new(at, 1, 0, query_log::Source::Forwarded)
             });
         };
         for (at, name) in [
@@ -15602,10 +15605,10 @@ mod tests {
         let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Viewer);
         let log = state.query_log.clone().expect("a query log");
         let record = |at: i64, elapsed_us: u64, name: &str| {
-            log.record(state::QueryRow {
+            log.record(query_log::QueryRow {
                 name: Some(name.to_string()),
                 elapsed_us,
-                ..state::QueryRow::new(at, 1, 0, state::telemetry::Source::Forwarded)
+                ..query_log::QueryRow::new(at, 1, 0, query_log::Source::Forwarded)
             });
         };
         // The two rows of the test server took 0 µs, at 1000 and 2000.
@@ -15718,9 +15721,9 @@ mod tests {
         )
         .unwrap();
         let record = |at: i64, name: &str| {
-            log.record(state::QueryRow {
+            log.record(query_log::QueryRow {
                 name: Some(name.to_string()),
-                ..state::QueryRow::new(at, 1, 0, state::telemetry::Source::Forwarded)
+                ..query_log::QueryRow::new(at, 1, 0, query_log::Source::Forwarded)
             });
         };
         // Now, and two seconds on: a clock of the read that is a second behind still misses one.
@@ -16017,23 +16020,21 @@ mod tests {
     fn with_started_log(
         state: &mut ApiState,
         state_root: &std::path::Path,
-    ) -> state::telemetry::Telemetry {
+    ) -> query_log::Telemetry {
         let telemetry =
-            state::TelemetryStore::start(state_root, state::telemetry::Retention::default());
+            query_log::TelemetryStore::start(state_root, query_log::Retention::default());
         telemetry
             .store
-            .reload(state::telemetry::Retention::default(), true, true);
+            .reload(query_log::Retention::default(), true, true);
         state.queries = Some(std::sync::Arc::new(telemetry.store.clone()));
         state.query_log = Some(telemetry.log.clone());
         telemetry
     }
 
     /// Wait until the log has left `Opening`, and say where it is.
-    async fn settled(store: &state::TelemetryStore) -> state::telemetry::Lifecycle {
+    async fn settled(store: &query_log::TelemetryStore) -> query_log::Lifecycle {
         let began = std::time::Instant::now();
-        while store.lifecycle() == state::telemetry::Lifecycle::Opening
-            && began.elapsed() < LOG_OUTER
-        {
+        while store.lifecycle() == query_log::Lifecycle::Opening && began.elapsed() < LOG_OUTER {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         store.lifecycle()
@@ -16079,11 +16080,8 @@ mod tests {
         let (_dir, mut state, _manager, _, writer) =
             crate::testing::served_with_writer(Role::Admin);
         let root = tempfile::tempdir().unwrap();
-        let gate = state::telemetry::gate::Gate::hold(
-            root.path(),
-            state::telemetry::gate::Point::BeforeOpen,
-        )
-        .unwrap();
+        let gate =
+            query_log::gate::Gate::hold(root.path(), query_log::gate::Point::BeforeOpen).unwrap();
         let telemetry = with_started_log(&mut state, root.path());
         assert!(gate.reached(LOG_OUTER));
         let router = crate::testing::router(state, crate::Door::Socket);
@@ -16092,10 +16090,7 @@ mod tests {
             assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
             assert_eq!(kind, "/problems/query-log-starting");
         }
-        assert_eq!(
-            telemetry.store.lifecycle(),
-            state::telemetry::Lifecycle::Opening
-        );
+        assert_eq!(telemetry.store.lifecycle(), query_log::Lifecycle::Opening);
         gate.release();
         drop((telemetry, writer));
     }
@@ -16148,11 +16143,8 @@ mod tests {
         let (_dir, mut state, _manager, _, writer) =
             crate::testing::served_with_writer(Role::Admin);
         let root = tempfile::tempdir().unwrap();
-        let gate = state::telemetry::gate::Gate::hold(
-            root.path(),
-            state::telemetry::gate::Point::BeforeOpen,
-        )
-        .unwrap();
+        let gate =
+            query_log::gate::Gate::hold(root.path(), query_log::gate::Point::BeforeOpen).unwrap();
         let telemetry = with_started_log(&mut state, root.path());
         assert!(gate.reached(LOG_OUTER));
         let scanning = std::sync::Arc::clone(&state.scanning);
@@ -16449,15 +16441,11 @@ mod tests {
             crate::testing::served_with_writer(Role::Admin);
         let root = tempfile::tempdir().unwrap();
         let telemetry = with_started_log(&mut state, root.path());
-        assert_eq!(
-            settled(&telemetry.store).await,
-            state::telemetry::Lifecycle::Ready
-        );
+        assert_eq!(settled(&telemetry.store).await, query_log::Lifecycle::Ready);
         let scanning = std::sync::Arc::clone(&state.scanning);
         let router = crate::testing::router(state, crate::Door::Socket);
         let gate = std::sync::Arc::new(
-            state::telemetry::gate::Gate::hold(root.path(), state::telemetry::gate::Point::Reader)
-                .unwrap(),
+            query_log::gate::Gate::hold(root.path(), query_log::gate::Point::Reader).unwrap(),
         );
 
         let read = |path: &'static str| {
@@ -16517,17 +16505,14 @@ mod tests {
         let (_dir, mut state, _manager, _, writer) =
             crate::testing::served_with_writer(Role::Admin);
         let root = tempfile::tempdir().unwrap();
-        let gate = state::telemetry::gate::Gate::hold(
-            root.path(),
-            state::telemetry::gate::Point::BeforeOpen,
-        )
-        .unwrap();
+        let gate =
+            query_log::gate::Gate::hold(root.path(), query_log::gate::Point::BeforeOpen).unwrap();
         let telemetry = with_started_log(&mut state, root.path());
         assert!(gate.reached(LOG_OUTER));
         for at in [1_000, 2_000] {
-            telemetry.log.record(state::QueryRow {
+            telemetry.log.record(query_log::QueryRow {
                 name: Some(String::from("www.example.com.")),
-                ..state::QueryRow::new(at, 1, 0, state::telemetry::Source::Forwarded)
+                ..query_log::QueryRow::new(at, 1, 0, query_log::Source::Forwarded)
             });
         }
         let router = crate::testing::router(state, crate::Door::Socket);
@@ -16537,10 +16522,7 @@ mod tests {
         let refused: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(refused["type"], "/problems/query-log-starting", "{body}");
         gate.release();
-        assert_eq!(
-            settled(&telemetry.store).await,
-            state::telemetry::Lifecycle::Ready
-        );
+        assert_eq!(settled(&telemetry.store).await, query_log::Lifecycle::Ready);
         wait_for_rows(&router, 2).await;
         let (_, body) = call(&router, get("/api/queries")).await;
         let answered: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -16563,22 +16545,17 @@ mod tests {
             crate::testing::served_with_writer(Role::Admin);
         let root = tempfile::tempdir().unwrap();
         let telemetry = with_started_log(&mut state, root.path());
-        assert_eq!(
-            settled(&telemetry.store).await,
-            state::telemetry::Lifecycle::Ready
-        );
-        telemetry.log.record(state::QueryRow {
+        assert_eq!(settled(&telemetry.store).await, query_log::Lifecycle::Ready);
+        telemetry.log.record(query_log::QueryRow {
             name: Some(String::from("www.example.com.")),
-            ..state::QueryRow::new(1_000, 1, 0, state::telemetry::Source::Forwarded)
+            ..query_log::QueryRow::new(1_000, 1, 0, query_log::Source::Forwarded)
         });
         let router = crate::testing::router(state, crate::Door::Socket);
         wait_for_rows(&router, 1).await;
         {
-            let _room = state::telemetry::gate::Room::report(
-                root.path(),
-                state::telemetry::gate::Reported::Free(1),
-            )
-            .unwrap();
+            let _room =
+                query_log::gate::Room::report(root.path(), query_log::gate::Reported::Free(1))
+                    .unwrap();
             let (status, body) = call(&router, redaction()).await;
             assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE, "{body}");
             let refused: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -16591,10 +16568,7 @@ mod tests {
                 "{detail}"
             );
             assert_eq!(
-                telemetry
-                    .store
-                    .carrying(state::telemetry::Column::Name)
-                    .unwrap(),
+                telemetry.store.carrying(query_log::Column::Name).unwrap(),
                 1
             );
         }
@@ -16617,34 +16591,26 @@ mod tests {
         // A row with a client from an earlier run, which the next run finds waiting.
         {
             let earlier =
-                state::TelemetryStore::open(root.path(), state::telemetry::Retention::default())
+                query_log::TelemetryStore::open(root.path(), query_log::Retention::default())
                     .unwrap();
             earlier
                 .store
-                .reload(state::telemetry::Retention::default(), true, true);
-            earlier.log.record(state::QueryRow {
+                .reload(query_log::Retention::default(), true, true);
+            earlier.log.record(query_log::QueryRow {
                 client: Some(std::net::IpAddr::from([192, 0, 2, 1])),
-                ..state::QueryRow::new(1_000, 1, 0, state::telemetry::Source::Forwarded)
+                ..query_log::QueryRow::new(1_000, 1, 0, query_log::Source::Forwarded)
             });
             let began = std::time::Instant::now();
-            while earlier
-                .store
-                .carrying(state::telemetry::Column::Client)
-                .unwrap()
-                < 1
-            {
+            while earlier.store.carrying(query_log::Column::Client).unwrap() < 1 {
                 assert!(began.elapsed() < LOG_OUTER, "the row was never written");
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
         }
         let telemetry =
-            state::TelemetryStore::start(root.path(), state::telemetry::Retention::default());
+            query_log::TelemetryStore::start(root.path(), query_log::Retention::default());
         state.queries = Some(std::sync::Arc::new(telemetry.store.clone()));
         state.query_log = Some(telemetry.log.clone());
-        assert_eq!(
-            settled(&telemetry.store).await,
-            state::telemetry::Lifecycle::Ready
-        );
+        assert_eq!(settled(&telemetry.store).await, query_log::Lifecycle::Ready);
         let router = crate::testing::router(state, crate::Door::Socket);
         let clients = || {
             signed()
@@ -16663,16 +16629,13 @@ mod tests {
         assert!(detail.contains("Nothing was cleared"), "{detail}");
         assert!(detail.contains("report this"), "{detail}");
         assert_eq!(
-            telemetry
-                .store
-                .carrying(state::telemetry::Column::Client)
-                .unwrap(),
+            telemetry.store.carrying(query_log::Column::Client).unwrap(),
             1
         );
 
         telemetry
             .store
-            .reload(state::telemetry::Retention::default(), true, true);
+            .reload(query_log::Retention::default(), true, true);
         let (status, body) = call(&router, clients()).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let cleared: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -16702,14 +16665,14 @@ mod tests {
 
         let root = tempfile::tempdir().unwrap();
         std::fs::write(
-            root.path().join(state::telemetry::FILE),
+            root.path().join(query_log::FILE),
             b"not a database, not at all",
         )
         .unwrap();
         let telemetry = with_started_log(&mut state, root.path());
         assert_eq!(
             settled(&telemetry.store).await,
-            state::telemetry::Lifecycle::Failed
+            query_log::Lifecycle::Failed
         );
         let router = crate::testing::router(state, crate::Door::Socket);
         for (status, kind) in log_answers(&router).await {
@@ -16738,33 +16701,24 @@ mod tests {
         assert_eq!(said(&state).await, "ready");
 
         let root = tempfile::tempdir().unwrap();
-        let gate = state::telemetry::gate::Gate::hold(
-            root.path(),
-            state::telemetry::gate::Point::BeforeOpen,
-        )
-        .unwrap();
+        let gate =
+            query_log::gate::Gate::hold(root.path(), query_log::gate::Point::BeforeOpen).unwrap();
         let telemetry = with_started_log(&mut state, root.path());
         assert!(gate.reached(LOG_OUTER));
         assert_eq!(said(&state).await, "opening");
         gate.release();
-        assert_eq!(
-            settled(&telemetry.store).await,
-            state::telemetry::Lifecycle::Ready
-        );
+        assert_eq!(settled(&telemetry.store).await, query_log::Lifecycle::Ready);
         assert_eq!(said(&state).await, "ready");
         drop(telemetry);
 
         let broken = tempfile::tempdir().unwrap();
         std::fs::write(
-            broken.path().join(state::telemetry::FILE),
+            broken.path().join(query_log::FILE),
             b"not a database, not at all",
         )
         .unwrap();
         let failed = with_started_log(&mut state, broken.path());
-        assert_eq!(
-            settled(&failed.store).await,
-            state::telemetry::Lifecycle::Failed
-        );
+        assert_eq!(settled(&failed.store).await, query_log::Lifecycle::Failed);
         assert_eq!(said(&state).await, "off");
 
         state.queries = None;
@@ -16781,11 +16735,8 @@ mod tests {
         let (_dir, mut state, _manager, _, writer) =
             crate::testing::served_with_writer(Role::Admin);
         let root = tempfile::tempdir().unwrap();
-        let gate = state::telemetry::gate::Gate::hold(
-            root.path(),
-            state::telemetry::gate::Point::BeforeOpen,
-        )
-        .unwrap();
+        let gate =
+            query_log::gate::Gate::hold(root.path(), query_log::gate::Point::BeforeOpen).unwrap();
         let telemetry = with_started_log(&mut state, root.path());
         assert!(gate.reached(LOG_OUTER));
         let router = crate::testing::router(state, crate::Door::Socket);
@@ -16928,9 +16879,9 @@ mod tests {
             .query_log
             .as_ref()
             .expect("a query log")
-            .record(state::QueryRow {
+            .record(query_log::QueryRow {
                 upstream: Some(String::from("192.0.2.54:53")),
-                ..state::QueryRow::new(3_000, 1, 0, state::telemetry::Source::Forwarded)
+                ..query_log::QueryRow::new(3_000, 1, 0, query_log::Source::Forwarded)
             });
         let router = crate::testing::router(state, crate::Door::Socket);
         wait_for_rows(&router, 3).await;
@@ -17017,11 +16968,11 @@ mod tests {
 
         call(&router, patch(r#"{"store_names":false}"#)).await;
         // A new hour, after the hour of the fixture.
-        log.record(state::QueryRow::new(
+        log.record(query_log::QueryRow::new(
             3_600_000 + 1,
             1,
             0,
-            state::telemetry::Source::Blocked,
+            query_log::Source::Blocked,
         ));
         tokio::task::spawn_blocking(move || store.fold_now(&log))
             .await
@@ -17250,14 +17201,14 @@ mod tests {
         let log = state.query_log.clone().expect("a writer");
         let router = crate::testing::router(state, crate::Door::Socket);
         wait_for_rows(&router, 2).await;
-        tokio::time::sleep(state::telemetry::BATCH_WAIT * 2).await;
+        tokio::time::sleep(query_log::BATCH_WAIT * 2).await;
         let now = now_seconds().saturating_mul(1000);
         for _ in 0..3 {
-            log.record(state::QueryRow::new(
+            log.record(query_log::QueryRow::new(
                 now,
                 1,
                 0,
-                state::telemetry::Source::Forwarded,
+                query_log::Source::Forwarded,
             ));
         }
         wait_for_rows(&router, 5).await;
@@ -17330,14 +17281,14 @@ mod tests {
             );
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        log.record(state::QueryRow {
+        log.record(query_log::QueryRow {
             name: Some(String::from("secret.example.")),
             client: Some(std::net::IpAddr::from([192, 0, 2, 7])),
-            ..state::QueryRow::new(
+            ..query_log::QueryRow::new(
                 now_seconds().saturating_mul(1000),
                 1,
                 0,
-                state::telemetry::Source::Blocked,
+                query_log::Source::Blocked,
             )
         });
         wait_for_rows(&router, 3).await;
@@ -17372,7 +17323,7 @@ mod tests {
             read("/api/stats/top-blocked")
         );
         assert!(
-            warmed.elapsed() < state::telemetry::LIVE_EVERY,
+            warmed.elapsed() < query_log::LIVE_EVERY,
             "control: within the count"
         );
         assert!(!domains.contains("secret"), "{domains}");
@@ -17387,7 +17338,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         let clients = read("/api/stats/top?kind=clients").await;
         assert!(
-            warmed.elapsed() < state::telemetry::LIVE_EVERY,
+            warmed.elapsed() < query_log::LIVE_EVERY,
             "control: within the count"
         );
         assert!(!clients.contains("192.0.2.7"), "{clients}");
@@ -17491,7 +17442,7 @@ mod tests {
     /// fails.
     #[tokio::test]
     async fn an_hour_answers_its_devices_sources_failures_and_transports() {
-        use state::telemetry::Source;
+        use query_log::Source;
         use tadoru_core::Transport;
 
         let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
@@ -17540,13 +17491,13 @@ mod tests {
             } else {
                 (None, [198, 51, 100, 1 + at % 8])
             };
-            log.record(state::QueryRow {
+            log.record(query_log::QueryRow {
                 client: Some(std::net::IpAddr::from(client)),
                 client_name,
                 name: Some(String::from("example.com.")),
                 transport,
                 authoritative: Some(aa),
-                ..state::QueryRow::new(hour + i64::from(at), 1, rcode, source)
+                ..query_log::QueryRow::new(hour + i64::from(at), 1, rcode, source)
             });
             written += 1;
         }
@@ -17621,7 +17572,7 @@ mod tests {
     /// asking.
     #[test]
     fn an_hour_of_an_older_build_leaves_out_what_it_did_not_count() {
-        let old = state::telemetry::Hourly {
+        let old = query_log::Hourly {
             hour: 3_600_000,
             queries: 4,
             blocked: 1,
@@ -17656,9 +17607,9 @@ mod tests {
         assert_eq!(answered["queries"], 4);
 
         // A count of 0 is a count, and is written: only a count that nobody made is left out.
-        let zero = state::telemetry::Hourly {
+        let zero = query_log::Hourly {
             devices: Some(0),
-            breakdown: Some(state::telemetry::Breakdown::default()),
+            breakdown: Some(query_log::Breakdown::default()),
             ..old
         };
         let answered = serde_json::to_value(Hour::from(zero)).unwrap();
@@ -17673,7 +17624,7 @@ mod tests {
     #[test]
     fn behind_tells_an_hour_that_answers_its_bucket() {
         use utoipa::PartialSchema as _;
-        let hour = |counting: bool, behind: bool| state::telemetry::Hourly {
+        let hour = |counting: bool, behind: bool| query_log::Hourly {
             hour: 3_600_000,
             queries: 1,
             blocked: 0,
@@ -17689,7 +17640,7 @@ mod tests {
             counting,
             behind,
         };
-        let latency = |counting: bool, behind: bool| state::telemetry::Latency {
+        let latency = |counting: bool, behind: bool| query_log::Latency {
             answers: 0,
             queries: 0,
             since: None,
@@ -17731,9 +17682,9 @@ mod tests {
     /// stands beside `other`.
     #[test]
     fn the_types_and_codes_of_an_hour_are_named() {
-        let tallied = |rows: &[(i64, u64)]| -> Vec<state::Tallied> {
+        let tallied = |rows: &[(i64, u64)]| -> Vec<query_log::Tallied> {
             rows.iter()
-                .map(|(key, queries)| state::Tallied {
+                .map(|(key, queries)| query_log::Tallied {
                     key: *key,
                     queries: *queries,
                 })
@@ -17789,21 +17740,21 @@ mod tests {
                     .flat_map(|(rcode, many)| std::iter::repeat_n(*rcode, *many)),
             );
         for (at, (qtype, rcode)) in (0..).zip(rows) {
-            log.record(state::QueryRow::new(
+            log.record(query_log::QueryRow::new(
                 hour + at,
                 qtype,
                 rcode,
-                state::telemetry::Source::Forwarded,
+                query_log::Source::Forwarded,
             ));
         }
         let wide = hour + 3_600_000;
         for qtype in 1..=40_u16 {
             for at in 0..(41 - qtype) {
-                log.record(state::QueryRow::new(
+                log.record(query_log::QueryRow::new(
                     wide + i64::from(qtype) * 100 + i64::from(at),
                     qtype,
                     0,
-                    state::telemetry::Source::Forwarded,
+                    query_log::Source::Forwarded,
                 ));
             }
         }
@@ -17865,11 +17816,11 @@ mod tests {
         // Hours of the future, which no prune of the rows reaches, one row in each of 745.
         let start = (now_seconds().saturating_mul(1000) / hour + 1000) * hour;
         for at in 0..=744 {
-            log.record(state::QueryRow::new(
+            log.record(query_log::QueryRow::new(
                 start + at * hour,
                 1,
                 0,
-                state::telemetry::Source::Forwarded,
+                query_log::Source::Forwarded,
             ));
         }
         tokio::task::spawn_blocking(move || while store.fold_now(&log).unwrap().more {})
@@ -17922,11 +17873,11 @@ mod tests {
         let half = hour / 2;
         let start = (now_seconds().saturating_mul(1000) / hour + 1000) * hour;
         for at in 0..=800 {
-            log.record(state::QueryRow::new(
+            log.record(query_log::QueryRow::new(
                 start + at * hour,
                 1,
                 0,
-                state::telemetry::Source::Forwarded,
+                query_log::Source::Forwarded,
             ));
         }
         tokio::task::spawn_blocking(move || while store.fold_now(&log).unwrap().more {})
@@ -17993,9 +17944,9 @@ mod tests {
         let router = crate::testing::router(state, crate::Door::Socket);
         // Rows older than the 30 days that rows are kept by default, so the prune keeps them.
         store.reload(
-            state::telemetry::Retention {
+            query_log::Retention {
                 max_age: std::time::Duration::from_secs(400 * 24 * 60 * 60),
-                ..state::telemetry::Retention::default()
+                ..query_log::Retention::default()
             },
             true,
             true,
@@ -18005,11 +17956,11 @@ mod tests {
         let now = now_seconds().saturating_mul(1000);
         let to = now - now.rem_euclid(hour) - 10 * hour + hour / 2;
         for (back, qtype) in [(1, 1), (743, 28), (744, 2), (746, 15)] {
-            log.record(state::QueryRow::new(
+            log.record(query_log::QueryRow::new(
                 to - back * hour,
                 qtype,
                 0,
-                state::telemetry::Source::Forwarded,
+                query_log::Source::Forwarded,
             ));
         }
         tokio::task::spawn_blocking(move || store.fold_now(&log))

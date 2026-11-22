@@ -1173,7 +1173,7 @@ mod tests {
         std::sync::Arc<tokio::sync::Semaphore>,
         std::sync::Arc<Hold>,
         usize,
-        state::telemetry::Writer,
+        query_log::Writer,
     ) {
         let hold = std::sync::Arc::new(Hold::default());
         let (dir, state, manager, _token, writer) =

@@ -160,6 +160,7 @@ dependencies = [
  "hyper-util",
  "metrics",
  "metrics-exporter-prometheus",
+ "query-log",
  "quinn",
  "rcgen",
  "rustls",
