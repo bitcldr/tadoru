@@ -22,7 +22,7 @@ tadoru/
 │   ├── resolver/     # Recursive iteration, forwarders over UDP/TCP/DoT/DoH/DoQ/DoH3, DNSSEC validation. Depends on cache, never the reverse.
 │   ├── config/       # Config manager: TOML files, watcher, generations, snapshot builder. Sole writer of config.
 │   ├── state/        # SQLite stores: control, auth, leases, serials, record times, and the backup and rewrite of the state root. Concrete types, one per concern. The telemetry store leaves for query-log (ADR-378).
-│   ├── sqlite-base/  # Planned (ADR-378). What every SQLite store shares: the open and the migration of a file, its modes, the copy of a live file, StoreError. No store of its own.
+│   ├── sqlite-base/  # What every SQLite store shares: the open and the migration of a file, its modes, the copy of a live file, StoreError. No store of its own.
 │   ├── query-log/    # Planned (ADR-378). telemetry.sqlite: the row of each query, the queue, the writer thread, the folds, the reads, telemetry.place.
 │   ├── zone-store/   # Planned (ADR-379). The files of the zones in the state root: the journal and its marks, the learned stubs, the zone clock. Never depends on config.
 │   ├── settings/     # Planned (ADR-379, stage L3). What the configuration files say, and the snapshot that the server runs. Writes nothing.

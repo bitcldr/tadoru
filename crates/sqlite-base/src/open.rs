@@ -25,7 +25,7 @@ pub const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How much a database is willing to lose in a power failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Durability {
+pub enum Durability {
     /// Flush on every commit. For the databases where losing the last write
     /// means a wrong answer rather than a missing note: a lost revision
     /// allocation is a generation directory nothing knows about, a lost lease
@@ -54,7 +54,7 @@ impl Durability {
 /// open sets it again (ADR-324, ADR-328). Neither setting clears the unused space inside a page
 /// that stays in use, which only a rewrite of the file clears.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Freed {
+pub enum Freed {
     /// SQLite's default: the bytes stay until the space is reused. No store asks for it since
     /// ADR-328: [`open`] gives it, for the fixtures of the tests that write a file as an older build
     /// did.
@@ -96,18 +96,18 @@ pub const DATABASE_MODE: u32 = 0o600;
 /// `mode` as the type that rustix takes. `mode_t` is a `u32` on Linux and a `u16` on macOS, and
 /// the modes here are permission bits, which fit in 12 bits, so the mask makes the cast exact.
 #[allow(clippy::unnecessary_cast)]
-pub(crate) fn rustix_mode(mode: u32) -> rustix::fs::Mode {
+pub fn rustix_mode(mode: u32) -> rustix::fs::Mode {
     rustix::fs::Mode::from_raw_mode((mode & 0o7777) as rustix::fs::RawMode)
 }
 
 /// The mode of a stat from rustix, as the `u32` of the standard library.
 #[allow(clippy::unnecessary_cast)]
-pub(crate) fn std_mode(mode: rustix::fs::RawMode) -> u32 {
+pub fn std_mode(mode: rustix::fs::RawMode) -> u32 {
     mode as u32
 }
 
 /// One migration: the version it produces and the statements that get there.
-pub(crate) struct Migration {
+pub struct Migration {
     pub version: u32,
     pub statements: &'static str,
 }
@@ -116,7 +116,7 @@ pub(crate) struct Migration {
 /// name of the database. A link there is refused at the open itself, whatever a caller checked of
 /// the name before, so no store writes, migrates or narrows a file outside its directory through
 /// a link put at its name. Review found the restore following one (RLC-001).
-pub(crate) fn flags() -> OpenFlags {
+pub fn flags() -> OpenFlags {
     OpenFlags::default() | OpenFlags::SQLITE_OPEN_NOFOLLOW
 }
 
@@ -126,7 +126,7 @@ pub(crate) fn flags() -> OpenFlags {
 /// (ADR-030), so the directory is resolved first, and only the name of the file is held to no
 /// link. Messages keep the path that the operator gave. Review found the start refused under a
 /// linked directory (FL-001).
-pub(crate) fn resolved(path: &Path) -> Result<PathBuf, StoreError> {
+pub fn resolved(path: &Path) -> Result<PathBuf, StoreError> {
     let (Some(directory), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(StoreError::Unopenable {
             path: path.to_path_buf(),
@@ -174,13 +174,13 @@ pub fn online_backup(from: &Path, to: &Path) -> Result<(), StoreError> {
     clippy::unnecessary_cast,
     reason = "the types differ between platforms"
 )]
-pub(crate) fn identity_of(stat: &rustix::fs::Stat) -> (u64, u64) {
+pub fn identity_of(stat: &rustix::fs::Stat) -> (u64, u64) {
     (stat.st_dev as u64, stat.st_ino as u64)
 }
 
 /// Whether this process holds open the file of `identity` (its device and its inode), as
 /// `/proc/self/fd` lists the open files. Linux, as the server is.
-pub(crate) fn process_holds(identity: (u64, u64)) -> Result<bool, String> {
+pub fn process_holds(identity: (u64, u64)) -> Result<bool, String> {
     holders(identity, true).map(|found| !found.is_empty())
 }
 
@@ -243,7 +243,7 @@ fn holders(identity: (u64, u64), first: bool) -> Result<Vec<u32>, String> {
     not(test),
     allow(dead_code, reason = "only the tests and their fixtures call it")
 )]
-pub(crate) fn open(
+pub fn open(
     path: &Path,
     durability: Durability,
     migrations: &[Migration],
@@ -252,7 +252,7 @@ pub(crate) fn open(
 }
 
 /// [`open`], with `freed` for what its deletes leave.
-pub(crate) fn open_as(
+pub fn open_as(
     path: &Path,
     durability: Durability,
     freed: Freed,
@@ -265,7 +265,7 @@ pub(crate) fn open_as(
 /// a database that this open made, a missing file and an empty one included. The version is read
 /// under the lock of the first migration that this open applies, so of two openers only the one
 /// that applied a migration sees the older version.
-pub(crate) fn open_versioned(
+pub fn open_versioned(
     path: &Path,
     durability: Durability,
     freed: Freed,
@@ -287,18 +287,17 @@ pub(crate) fn open_versioned(
 /// How a step of a migration commits: `commit_step` is given the `COMMIT` of the step, and runs
 /// it or answers an error instead. An error rolls the step back, and the open answers
 /// `MigrationFailed`.
-pub(crate) type CommitStep<'a> =
-    &'a dyn Fn(&dyn Fn() -> rusqlite::Result<()>) -> rusqlite::Result<()>;
+pub type CommitStep<'a> = &'a dyn Fn(&dyn Fn() -> rusqlite::Result<()>) -> rusqlite::Result<()>;
 
 /// What a store does before a step of a migration begins, given the version that the step makes.
 /// It runs before the `BEGIN` of the step, so it can fold the write-ahead log in. An error stops
 /// the open there, with nothing of the step written, and the open answers that error as it is.
-pub(crate) type PrepareStep<'a> = &'a dyn Fn(&Connection, u32) -> Result<(), StoreError>;
+pub type PrepareStep<'a> = &'a dyn Fn(&Connection, u32) -> Result<(), StoreError>;
 
 /// The hooks of the steps of an open. [`open`] and [`open_versioned`] give a prepare that does
 /// nothing and a commit that commits, so `control.sqlite`, `auth.sqlite` and the serial witness
 /// migrate as they always did.
-pub(crate) struct Steps<'a> {
+pub struct Steps<'a> {
     pub prepare: PrepareStep<'a>,
     pub commit: CommitStep<'a>,
 }
@@ -308,7 +307,7 @@ pub(crate) struct Steps<'a> {
 /// needs before the copy begins. Its stop can give up on an open that still runs, so it commits a
 /// step under the lock that the stop takes to give up, and each step commits before the give-up or
 /// not at all (`10-web-console/06-query-log.md`).
-pub(crate) fn open_committing_with(
+pub fn open_committing_with(
     path: &Path,
     durability: Durability,
     freed: Freed,
@@ -320,12 +319,12 @@ pub(crate) fn open_committing_with(
 
 /// What an open with no create checks right after SQLite opened the file, before any statement
 /// reads or writes it.
-pub(crate) type Opened<'a> = &'a dyn Fn(&Connection) -> Result<(), StoreError>;
+pub type Opened<'a> = &'a dyn Fn(&Connection) -> Result<(), StoreError>;
 
 /// [`open_committing_with`] for a file that exists already, which SQLite opens with no create:
 /// `opened` runs right after the open, before any statement, so it can refuse a file that SQLite
 /// found in another directory before anything is written to it (`telemetry::mount`).
-pub(crate) fn open_committing_within(
+pub fn open_committing_within(
     path: &Path,
     durability: Durability,
     freed: Freed,
@@ -431,7 +430,7 @@ fn open_with(
 /// What `manual/databases.md` says of each store, read from the connection that its constructor
 /// configured, so a change of `Durability` or `Freed` in a store fails `page_tests`.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub(crate) mod seen {
+pub mod seen {
     use std::cell::RefCell;
     use std::path::Path;
 
@@ -440,7 +439,7 @@ pub(crate) mod seen {
     thread_local! {
         /// The file name, `PRAGMA synchronous` and `PRAGMA secure_delete` of each open on this
         /// thread, in order.
-        pub(crate) static OPENED: RefCell<Vec<(String, i64, i64)>> = const { RefCell::new(Vec::new()) };
+        pub static OPENED: RefCell<Vec<(String, i64, i64)>> = const { RefCell::new(Vec::new()) };
     }
 
     pub(super) fn record(path: &Path, connection: &Connection) {
@@ -536,7 +535,7 @@ fn migrate(
 
 /// The page cache of a connection while its migrations run, as `PRAGMA cache_size` takes it: a
 /// negative number is a size in KiB, here 128 MiB.
-pub(crate) const MIGRATION_CACHE_KIB: i64 = -131_072;
+pub const MIGRATION_CACHE_KIB: i64 = -131_072;
 
 /// How long a connection whose migrations are due waits for the lock of another that migrates.
 /// Longer than a step of a large ledger on a slow disk, so the second opener does not fail while

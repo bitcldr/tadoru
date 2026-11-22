@@ -35,6 +35,9 @@ serde_json.workspace = true
 # a failure leaves the state root untouched.
 tempfile.workspace = true
 tadoru-core.workspace = true
+# The open and the migration of a database file, and `StoreError`, which `state` shares with the
+# query log (ADR-378).
+sqlite-base.workspace = true
 # The progress handler of `hooks` lets a fold on a snapshot of its own end inside a statement when
 # the writer cancels it (ADR-325).
 rusqlite = { workspace = true, features = ["hooks"] }
@@ -55,9 +58,11 @@ rustix.workspace = true
 # `debug_assertions` never reads. Off in an ordinary build of the binary. A build with
 # `--all-targets` turns it on, because it builds the tests of `tadoru` too, and every hook needs
 # debug assertions as well, so no release build holds one.
-test-support = []
+test-support = ["sqlite-base/test-support"]
 
 [dev-dependencies]
+# The record of each open that `page_tests` reads, and the fixture `open::open`.
+sqlite-base = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 # The tests of the metrics of the serial witness read what a write records, as `/metrics` serves it.
 metrics-exporter-prometheus.workspace = true

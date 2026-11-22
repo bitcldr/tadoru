@@ -361,7 +361,7 @@ impl StoreError {
     /// The refusal of an open, from the error that caused it. A SQLite error with the code
     /// `NOTADB` or `CORRUPT` makes [`StoreError::NotADatabase`]. The error is looked at by its type
     /// so that the many callers keep their call.
-    pub(crate) fn unopenable(path: &Path, error: &(impl std::fmt::Display + 'static)) -> Self {
+    pub fn unopenable(path: &Path, error: &(impl std::fmt::Display + 'static)) -> Self {
         let sqlite = (error as &dyn std::any::Any).downcast_ref::<rusqlite::Error>();
         if let Some(rusqlite::Error::SqliteFailure(failure, _)) = sqlite
             && matches!(
@@ -380,20 +380,20 @@ impl StoreError {
         }
     }
 
-    pub(crate) fn failed(operation: &'static str, error: &impl std::fmt::Display) -> Self {
+    pub fn failed(operation: &'static str, error: &impl std::fmt::Display) -> Self {
         Self::Failed {
             operation,
             problem: error.to_string(),
         }
     }
 
-    pub(crate) fn refused(error: &impl std::fmt::Display) -> Self {
+    pub fn refused(error: &impl std::fmt::Display) -> Self {
         Self::Refused {
             problem: error.to_string(),
         }
     }
 
-    pub(crate) fn unreadable(
+    pub fn unreadable(
         table: &'static str,
         id: impl Into<String>,
         problem: impl Into<String>,

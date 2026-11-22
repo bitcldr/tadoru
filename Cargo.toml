@@ -216,6 +216,7 @@ config = { path = "crates/config" }
 pipeline = { path = "crates/pipeline" }
 resolver = { path = "crates/resolver" }
 state = { path = "crates/state" }
+sqlite-base = { path = "crates/sqlite-base" }
 server = { path = "crates/server" }
 api = { path = "crates/api" }
 console-files = { path = "crates/console-files" }
