@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use blocklist::{Action, Effect};
 use dns_proto::{Name, RecordType};
-use state::telemetry::{Origin, Policy as Standing};
+use query_log::{Origin, Policy as Standing};
 use tadoru_core::{ClientName, GroupName};
 
 use crate::{BuiltIn, DnsService, Group, Hit, Judged, built_in, judged};

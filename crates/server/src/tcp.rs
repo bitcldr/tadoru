@@ -3061,7 +3061,7 @@ mod tests {
         }
 
         /// The rows the query log holds once `want` arrived.
-        fn rows(store: &state::TelemetryStore, want: usize) -> Vec<state::QueryRow> {
+        fn rows(store: &query_log::TelemetryStore, want: usize) -> Vec<query_log::QueryRow> {
             for _ in 0..40 {
                 let rows = store
                     .reader()
@@ -3085,11 +3085,11 @@ mod tests {
         async fn a_header_names_the_client_of_each_query() {
             let dir = tempfile::tempdir().unwrap();
             let telemetry =
-                state::TelemetryStore::open(dir.path(), state::telemetry::Retention::default())
+                query_log::TelemetryStore::open(dir.path(), query_log::Retention::default())
                     .unwrap();
             telemetry
                 .store
-                .reload(state::telemetry::Retention::default(), true, true);
+                .reload(query_log::Retention::default(), true, true);
             let mut clients = tadoru_core::Clients::default();
             let laptop = clients
                 .add(

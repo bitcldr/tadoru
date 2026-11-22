@@ -41,10 +41,10 @@ use std::time::{Duration, Instant};
 
 use cache::{Cache, TtlLimits};
 use metrics::{counter, gauge, histogram};
+use query_log::Source;
 use resolver::{
     Admitted, InFlight, RESOLUTION_TARGET, Request, Resolution, UpstreamHealth, assemble, cacheable,
 };
-use state::telemetry::Source;
 use tadoru_core::cached;
 use tadoru_core::{ClientName, Generation, NegativeAnswer, Observed, RecordSet, Via};
 
@@ -347,7 +347,7 @@ pub struct DnsService {
     ///
     /// `None` means the log is off or its database could not be opened, and the
     /// server answers either way: losing the log is not worth losing DNS.
-    queries: Option<state::QueryLog>,
+    queries: Option<query_log::QueryLog>,
     /// The compiled blocklists, which the refresh task owns and swaps.
     ///
     /// Its own pointer rather than part of the policy, because the two change for different
@@ -5698,7 +5698,7 @@ impl DnsService {
     /// Without one, the server answers and records nothing,
     /// which is what a broken telemetry database leaves it doing.
     #[must_use]
-    pub fn with_query_log(mut self, log: state::QueryLog) -> Self {
+    pub fn with_query_log(mut self, log: query_log::QueryLog) -> Self {
         self.queries = Some(log);
         self
     }
@@ -5962,9 +5962,7 @@ impl DnsService {
         let transferring = transfer::asks_transfer(&request);
         let decided = match transferring {
             true => match self.decide_transfer(&request, &ctx, &policy, entry) {
-                transfer::Decision::Answer(answer) => {
-                    (Some(*answer), state::telemetry::Policy::Applied)
-                }
+                transfer::Decision::Answer(answer) => (Some(*answer), query_log::Policy::Applied),
                 transfer::Decision::Transfer(transfer) => {
                     return Streamed::Transfer(
                         self.admitted(transfer, &request, &ctx, &policy, asker),
@@ -6011,7 +6009,7 @@ impl DnsService {
                 // as the names of any other answer are.
                 let answer = with_held(answer, Asked::of(&request));
                 let answer = match applied {
-                    state::telemetry::Policy::Applied if recursion => {
+                    query_log::Policy::Applied if recursion => {
                         let option = request.edns.is_some();
                         let question = &request.questions[0];
                         let answer =
@@ -6328,9 +6326,9 @@ impl DnsService {
         asker: Asker<'_>,
         held: &blocklist::Sources,
         recursion: bool,
-    ) -> (Option<Answer<'a>>, state::telemetry::Policy) {
+    ) -> (Option<Answer<'a>>, query_log::Policy) {
         if let Some(refusal) = edns_refusal(request) {
-            return (Some(refusal), state::telemetry::Policy::Applied);
+            return (Some(refusal), query_log::Policy::Applied);
         }
 
         // Exactly one question. Every major server refuses anything else,
@@ -6338,13 +6336,13 @@ impl DnsService {
         if request.questions.len() != 1 {
             return (
                 Some(Answer::code(Rcode::FORMERR)),
-                state::telemetry::Policy::Applied,
+                query_log::Policy::Applied,
             );
         }
         if request.flags.opcode() != Opcode::QUERY {
             return (
                 Some(Answer::code(Rcode::NOTIMP)),
-                state::telemetry::Policy::Applied,
+                query_log::Policy::Applied,
             );
         }
 
@@ -6359,7 +6357,7 @@ impl DnsService {
         if question.qclass != Class::IN {
             return (
                 Some(Answer::code(Rcode::NOTIMP)),
-                state::telemetry::Policy::Applied,
+                query_log::Policy::Applied,
             );
         }
 
@@ -6371,7 +6369,7 @@ impl DnsService {
         if matches!(question.qtype, RecordType::AXFR | RecordType::IXFR) {
             return (
                 Some(Answer::code(Rcode::REFUSED)),
-                state::telemetry::Policy::Applied,
+                query_log::Policy::Applied,
             );
         }
 
@@ -6427,7 +6425,7 @@ impl DnsService {
                     true => refused,
                     false => refused.with_extended(InfoCode::PROHIBITED),
                 };
-                return (Some(refused), state::telemetry::Policy::Applied);
+                return (Some(refused), query_log::Policy::Applied);
             }
             // `Applied` because no rule of the blocking policy was skipped for this client:
             // the policy does not apply to them at all, which `manual/server/query-log.md` says this
@@ -6436,7 +6434,7 @@ impl DnsService {
             // server resolves for the client, which is where the lists read the question.
             // Found by review, twice over: the first fix returned `Disabled` here, which
             // contradicted the manual and still ran the test while blocking was on.
-            return (None, state::telemetry::Policy::Applied);
+            return (None, query_log::Policy::Applied);
         }
 
         // Every name under `resolver.arpa` takes one branch, and it always answers: the encrypted
@@ -6450,7 +6448,7 @@ impl DnsService {
             // question: the setting and the switch, the bypass subnets and the group come before
             // the lists.
             let standing = if self.blocking_off(&policy.settings.blocking) {
-                state::telemetry::Policy::Disabled
+                query_log::Policy::Disabled
             } else if policy
                 .settings
                 .blocking
@@ -6458,11 +6456,11 @@ impl DnsService {
                 .iter()
                 .any(|net| net.contains(ctx.client_ip()))
             {
-                state::telemetry::Policy::Bypassed
+                query_log::Policy::Bypassed
             } else if !asker.group.blocking {
-                state::telemetry::Policy::GroupOff
+                query_log::Policy::GroupOff
             } else {
-                state::telemetry::Policy::Applied
+                query_log::Policy::Applied
             };
             return (
                 self.designated(question, ctx, policy, asker.group, held),
@@ -6474,7 +6472,7 @@ impl DnsService {
         // blocking off means off for everybody, not off for everybody the file does not already
         // name.
         if self.blocking_off(&policy.settings.blocking) {
-            return (None, state::telemetry::Policy::Disabled);
+            return (None, query_log::Policy::Disabled);
         }
 
         // The blocking test, after the checks above and before the cache below. Two things
@@ -7745,20 +7743,20 @@ impl DnsService {
         policy: &Arc<Policy>,
         held: &blocklist::Sources,
         option: bool,
-    ) -> (Option<Answer<'a>>, state::telemetry::Policy) {
+    ) -> (Option<Answer<'a>>, query_log::Policy) {
         let blocking = &policy.settings.blocking;
         // Bypass first, whatever else the file names: a client in it reads `bypassed` even
         // where no source or entry is configured either, and the list stays short enough
         // that scanning it costs nothing worth saving for that
         // case. Found by review, which is why the order is written down.
         if blocking.bypass.iter().any(|net| net.contains(client)) {
-            return (None, state::telemetry::Policy::Bypassed);
+            return (None, query_log::Policy::Bypassed);
         }
         // Then the group, which is the third way to answer without testing anything. Its own
         // value in the log rather than `bypassed`: an operator who turned this group off
         // edits `clients.toml`, and one who wrote the bypass list edits `blocking.toml`.
         if !group.blocking {
-            return (None, state::telemetry::Policy::GroupOff);
+            return (None, query_log::Policy::GroupOff);
         }
         // Then the two built-in answers, ahead of the lists and the entries. An allow entry must
         // not answer the canary normally, because such an entry is a rule about advertising and
@@ -7772,23 +7770,23 @@ impl DnsService {
         if let Some(kind) = built_in(&question.name, group) {
             return (
                 Some(self.built_in_answer(kind, group, policy, option)),
-                state::telemetry::Policy::Applied,
+                query_log::Policy::Applied,
             );
         }
         // Nothing configured for this group that can block a query of this type, so there is
         // nothing to test.
         if tests_nothing(group, blocking, held, question.qtype) {
-            return (None, state::telemetry::Policy::Applied);
+            return (None, query_log::Policy::Applied);
         }
 
         match judged(&question.name, question.qtype, group, blocking, held).blocked() {
             Some(hit) => (
                 Some(self.blocked_answer(question, &hit, group, policy, option)),
-                state::telemetry::Policy::Applied,
+                query_log::Policy::Applied,
             ),
             // Allowed by a rule and unlisted are the same answer here: the query goes on the
             // way it would have without any list.
-            None => (None, state::telemetry::Policy::Applied),
+            None => (None, query_log::Policy::Applied),
         }
     }
 
@@ -12171,7 +12169,7 @@ struct Outcome {
     blocked: Option<Blocked>,
     /// Why `blocked` is empty, when it is: a name nobody blocked, or a client the policy
     /// never ran for.
-    policy: state::telemetry::Policy,
+    policy: query_log::Policy,
     /// The Extended DNS Error codes the client received, in wire order.
     extended_errors: Vec<u16>,
 }
@@ -12247,7 +12245,7 @@ fn row_for(
     asker: Asker<'_>,
     outcome: Outcome,
     waited: Duration,
-) -> state::QueryRow {
+) -> query_log::QueryRow {
     let Outcome {
         source,
         upstream,
@@ -12262,8 +12260,8 @@ fn row_for(
     // is read here and the wait is taken off it, because a slow query recorded at
     // the moment it finished lands in the wrong minute. Found by review.
     let arrived = unix_millis().saturating_sub(i64::try_from(waited.as_millis()).unwrap_or(0));
-    state::QueryRow {
-        kind: state::telemetry::Kind::Query,
+    query_log::QueryRow {
+        kind: query_log::Kind::Query,
         // A row without the address is still a row, so the totals stay right and
         // only the machine is removed.
         client: settings.store_clients.then(|| ctx.client_ip()),
@@ -12347,7 +12345,7 @@ fn row_for(
         // neither switch.
         transport: settings.store_clients.then_some(ctx.transport),
         authoritative: Some(response.flags.authoritative()),
-        ..state::QueryRow::new(
+        ..query_log::QueryRow::new(
             arrived,
             question.map_or(0, |question| question.qtype.value()),
             response.rcode().value(),
@@ -12494,7 +12492,7 @@ struct Blocked {
     /// Which kind of rule matched, which is the `block_origin` column.
     /// Not an `Option` here: every rule that answers came from
     /// somewhere, and the column is empty only for a query nothing blocked.
-    origin: state::telemetry::Origin,
+    origin: query_log::Origin,
     /// The source that holds the rule, or `None` for the operator's own entry.
     list: Option<String>,
     /// The rule as this server compiled it, which is `name` or `*.name`. `None` where names are
@@ -12556,11 +12554,11 @@ fn count_blocked(source: &str, group: &Group, policy: &Policy) {
 /// `SourceId` in its variant and depends on nothing, and `state` holds what the column stores
 /// and cannot name a `blocklist` type. So the translation
 /// lives here, where both are in view.
-const fn origin_of(origin: blocklist::Origin<'_>) -> state::telemetry::Origin {
+const fn origin_of(origin: blocklist::Origin<'_>) -> query_log::Origin {
     match origin {
-        blocklist::Origin::Source(_) => state::telemetry::Origin::Source,
-        blocklist::Origin::Baseline => state::telemetry::Origin::Baseline,
-        blocklist::Origin::Group => state::telemetry::Origin::Group,
+        blocklist::Origin::Source(_) => query_log::Origin::Source,
+        blocklist::Origin::Baseline => query_log::Origin::Baseline,
+        blocklist::Origin::Group => query_log::Origin::Group,
     }
 }
 
@@ -12734,10 +12732,10 @@ enum BuiltIn {
 
 impl BuiltIn {
     /// Which kind of answer this is, which is the `block_origin` column.
-    const fn origin(self) -> state::telemetry::Origin {
+    const fn origin(self) -> query_log::Origin {
         match self {
-            Self::Canary => state::telemetry::Origin::Canary,
-            Self::PrivateRelay => state::telemetry::Origin::PrivateRelay,
+            Self::Canary => query_log::Origin::Canary,
+            Self::PrivateRelay => query_log::Origin::PrivateRelay,
         }
     }
 
@@ -13704,7 +13702,7 @@ fn chain_json(question: &Question<'_>, chain: &Chain) -> Option<String> {
         .collect();
     serde_json::to_string(&names)
         .ok()
-        .filter(|text| text.len() <= state::telemetry::MAX_CHAIN_TEXT)
+        .filter(|text| text.len() <= query_log::MAX_CHAIN_TEXT)
 }
 
 /// Which rule decided a name: a name in a sorted set, or a pattern. It is a blocking rule or an
@@ -13749,10 +13747,10 @@ impl<'a> Judged<'a> {
 
 impl Hit<'_> {
     /// The kind of rule, which is the `block_origin` column.
-    const fn origin(&self) -> state::telemetry::Origin {
+    const fn origin(&self) -> query_log::Origin {
         match self {
             Self::Name(matched) => origin_of(matched.origin),
-            Self::Pattern(_) => state::telemetry::Origin::Regex,
+            Self::Pattern(_) => query_log::Origin::Regex,
         }
     }
 
@@ -13810,7 +13808,7 @@ impl Hit<'_> {
 /// the crate that reads both. It fails the build rather than a test, because a pattern the column
 /// cuts is a row that names a rule nobody wrote. Cutting at the row limit made two patterns with
 /// the same first 512 bytes one row that names neither, which review found.
-const _: () = assert!(blocklist::pattern::MAX_PATTERN_BYTES <= state::telemetry::MAX_RULE_TEXT);
+const _: () = assert!(blocklist::pattern::MAX_PATTERN_BYTES <= query_log::MAX_RULE_TEXT);
 
 /// The string a TXT question about a blocked name answers with.
 ///
@@ -16971,7 +16969,7 @@ mod tests {
     /// With the check off, the cached answer is served. Each refusal counts once.
     #[test]
     fn a_cached_alias_meets_the_zones_in_force() {
-        use state::telemetry::Source::{Cache, Forwarded};
+        use query_log::Source::{Cache, Forwarded};
         let tally = browsing::Tally::default();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -17127,7 +17125,7 @@ mod tests {
             }
             let rows = wait_for_rows(&telemetry.store, 3);
             let sources: Vec<_> = rows.iter().map(|row| row.source).collect();
-            use state::telemetry::Source::{Forwarded, Stale};
+            use query_log::Source::{Forwarded, Stale};
             assert_eq!(sources, [Stale, Stale, Forwarded], "{printer:?}");
         }
     }
@@ -17919,7 +17917,7 @@ mod tests {
             }
             let rows = wait_for_rows(&telemetry.store, 2);
             let sources: Vec<_> = rows.iter().map(|row| row.source).collect();
-            use state::telemetry::Source::{Forwarded, Stale};
+            use query_log::Source::{Forwarded, Stale};
             assert_eq!(sources, [Stale, Forwarded], "stopped {stopped}");
         }
     }
@@ -18195,7 +18193,7 @@ mod tests {
     /// the CNAME back without the DNAME, and its target is still read.
     #[tokio::test]
     async fn a_cached_answer_into_a_stopped_zone_answers_servfail() {
-        use state::telemetry::Source::{Cache, Forwarded};
+        use query_log::Source::{Cache, Forwarded};
         for check in [false, true] {
             let mut answers = into_stopped_answers();
             answers.retain(|(records, ..)| {
@@ -19224,10 +19222,10 @@ mod tests {
                             "{case}: counted twice, or not at all"
                         );
                         let rows = wait_for_rows(&telemetry.store, 1);
-                        assert_eq!(rows[0].source, state::telemetry::Source::Blocked, "{case}");
+                        assert_eq!(rows[0].source, query_log::Source::Blocked, "{case}");
                         assert_eq!(
                             rows[0].block_origin,
-                            Some(state::telemetry::Origin::Source),
+                            Some(query_log::Origin::Source),
                             "{case}"
                         );
                         let (name, chain) = match names {
@@ -20280,10 +20278,10 @@ mod tests {
         .await;
 
         let rows = wait_for_rows(&telemetry.store, 1);
-        assert_eq!(rows[0].source, state::telemetry::Source::Local);
+        assert_eq!(rows[0].source, query_log::Source::Local);
         assert_eq!(rows[0].block_list, None);
         assert_eq!(rows[0].block_rule, None);
-        assert_eq!(rows[0].policy, state::telemetry::Policy::Bypassed);
+        assert_eq!(rows[0].policy, query_log::Policy::Bypassed);
     }
 
     /// A bypassed client reads `bypassed` even where the file names no source and no entry at
@@ -20302,7 +20300,7 @@ mod tests {
         .await;
 
         let rows = wait_for_rows(&telemetry.store, 1);
-        assert_eq!(rows[0].policy, state::telemetry::Policy::Bypassed);
+        assert_eq!(rows[0].policy, query_log::Policy::Bypassed);
     }
 
     /// The decision that a client is bypassed is made before anything is awaited, so a
@@ -20329,7 +20327,7 @@ mod tests {
         assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::SERVFAIL);
 
         let rows = wait_for_rows(&telemetry.store, 1);
-        assert_eq!(rows[0].policy, state::telemetry::Policy::Bypassed);
+        assert_eq!(rows[0].policy, query_log::Policy::Bypassed);
     }
 
     /// `policy` describes the client, not the answer, so it survives a serialization failure
@@ -20354,7 +20352,7 @@ mod tests {
         assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::SERVFAIL);
 
         let rows = wait_for_rows(&telemetry.store, 1);
-        assert_eq!(rows[0].policy, state::telemetry::Policy::Bypassed);
+        assert_eq!(rows[0].policy, query_log::Policy::Bypassed);
     }
 
     /// The switch off answers a name a list otherwise blocks as though nothing was configured at
@@ -20390,12 +20388,12 @@ mod tests {
 
         // Newest first, so the second query's row comes back before the first's.
         let rows = wait_for_rows(&telemetry.store, 2);
-        assert_eq!(rows[0].policy, state::telemetry::Policy::Applied);
+        assert_eq!(rows[0].policy, query_log::Policy::Applied);
         assert_eq!(rows[0].block_list.as_deref(), Some("ours"));
         // The rule as this server spells it, which is not the line the source held: a domain
         // rule covers the name and everything under it, so the row reads `*.ads.example.com`.
         assert_eq!(rows[0].block_rule.as_deref(), Some("*.ads.example.com"));
-        assert_eq!(rows[1].policy, state::telemetry::Policy::Disabled);
+        assert_eq!(rows[1].policy, query_log::Policy::Disabled);
         assert_eq!(rows[1].block_list, None);
         assert_eq!(rows[1].block_rule, None);
     }
@@ -20445,8 +20443,8 @@ mod tests {
 
         // Newest first, so the second query's row comes back before the first's.
         let rows = wait_for_rows(&telemetry.store, 2);
-        assert_eq!(rows[0].policy, state::telemetry::Policy::Applied);
-        assert_eq!(rows[1].policy, state::telemetry::Policy::Disabled);
+        assert_eq!(rows[0].policy, query_log::Policy::Applied);
+        assert_eq!(rows[1].policy, query_log::Policy::Disabled);
     }
 
     /// The switch is read once per query, before anything is awaited, the same guarantee
@@ -20484,7 +20482,7 @@ mod tests {
         );
 
         let rows = wait_for_rows(&telemetry.store, 1);
-        assert_eq!(rows[0].policy, state::telemetry::Policy::Disabled);
+        assert_eq!(rows[0].policy, query_log::Policy::Disabled);
     }
 
     /// The canary domain and the two Private Relay names, in the wire form a query carries them.
@@ -20698,7 +20696,7 @@ mod tests {
 
         let rows = wait_for_rows(&telemetry.store, 1);
         let row = rows.first().expect("one row");
-        assert_eq!(row.policy, state::telemetry::Policy::Disabled);
+        assert_eq!(row.policy, query_log::Policy::Disabled);
         assert_eq!(row.block_origin, None, "nothing blocked this query");
     }
 
@@ -21218,9 +21216,9 @@ mod tests {
         assert_eq!(
             policies,
             [
-                state::telemetry::Policy::Bypassed,
-                state::telemetry::Policy::Applied,
-                state::telemetry::Policy::Disabled,
+                query_log::Policy::Bypassed,
+                query_log::Policy::Applied,
+                query_log::Policy::Disabled,
             ]
         );
     }
@@ -21268,10 +21266,10 @@ mod tests {
 
         // Newest first.
         let rows = wait_for_rows(&telemetry.store, 2);
-        assert_eq!(rows[0].policy, state::telemetry::Policy::Disabled);
+        assert_eq!(rows[0].policy, query_log::Policy::Disabled);
         assert_eq!(rows[0].block_list, None);
         assert_eq!(rows[0].block_rule, None);
-        assert_eq!(rows[1].policy, state::telemetry::Policy::Applied);
+        assert_eq!(rows[1].policy, query_log::Policy::Applied);
         assert_eq!(rows[1].block_list.as_deref(), Some("ours"));
     }
 
@@ -21374,10 +21372,7 @@ mod tests {
         let policies: Vec<_> = rows.iter().map(|row| row.policy).collect();
         assert_eq!(
             policies,
-            [
-                state::telemetry::Policy::Disabled,
-                state::telemetry::Policy::Applied,
-            ]
+            [query_log::Policy::Disabled, query_log::Policy::Applied,]
         );
     }
 
@@ -21410,9 +21405,9 @@ mod tests {
 
         // Newest first.
         let rows = wait_for_rows(&telemetry.store, 2);
-        assert_eq!(rows[0].policy, state::telemetry::Policy::Disabled);
+        assert_eq!(rows[0].policy, query_log::Policy::Disabled);
         assert_eq!(rows[0].block_origin, None, "nothing blocked this query");
-        assert_eq!(rows[1].block_origin, Some(state::telemetry::Origin::Canary));
+        assert_eq!(rows[1].block_origin, Some(query_log::Origin::Canary));
     }
 
     /// The setting off stops the answer of Private Relay for a group that asked for it: both
@@ -21475,10 +21470,7 @@ mod tests {
         let policies: Vec<_> = rows.iter().map(|row| row.policy).collect();
         assert_eq!(
             policies,
-            [
-                state::telemetry::Policy::Disabled,
-                state::telemetry::Policy::Bypassed,
-            ]
+            [query_log::Policy::Disabled, query_log::Policy::Bypassed,]
         );
     }
 
@@ -21778,12 +21770,12 @@ mod tests {
                 .unwrap_or_else(|| panic!("no row for {asked}"))
         };
         for (asked, origin) in [
-            ("use-application-dns.net.", state::telemetry::Origin::Canary),
-            ("mask.icloud.com.", state::telemetry::Origin::PrivateRelay),
+            ("use-application-dns.net.", query_log::Origin::Canary),
+            ("mask.icloud.com.", query_log::Origin::PrivateRelay),
         ] {
             let row = found(asked);
             assert_eq!(row.block_origin, Some(origin), "{asked}");
-            assert_eq!(row.source, state::telemetry::Source::Blocked, "{asked}");
+            assert_eq!(row.source, query_log::Source::Blocked, "{asked}");
             assert_eq!(row.block_list, None, "no list holds {asked}");
             assert_eq!(row.block_rule, None, "nobody wrote a rule for {asked}");
             assert_eq!(
@@ -21793,7 +21785,7 @@ mod tests {
             assert_eq!(row.chain, None, "no alias chain led here: {asked}");
             assert_eq!(
                 row.policy,
-                state::telemetry::Policy::Applied,
+                query_log::Policy::Applied,
                 "nothing bypassed or disabled this query: {asked}"
             );
         }
@@ -21889,7 +21881,7 @@ mod tests {
         assert_eq!(message.rcode(), Rcode::FORMERR);
 
         let rows = wait_for_rows(&telemetry.store, 1);
-        assert_eq!(rows[0].policy, state::telemetry::Policy::Applied);
+        assert_eq!(rows[0].policy, query_log::Policy::Applied);
     }
 
     /// A query the policy ran for, and that no rule matched, has empty block columns for the
@@ -21909,7 +21901,7 @@ mod tests {
 
         let rows = wait_for_rows(&telemetry.store, 1);
         assert_eq!(rows[0].block_list, None);
-        assert_eq!(rows[0].policy, state::telemetry::Policy::Applied);
+        assert_eq!(rows[0].policy, query_log::Policy::Applied);
     }
 
     /// Each of the four modes answers the way `04-blocking-responses.md` says.
@@ -22302,7 +22294,7 @@ mod tests {
         );
 
         let rows = wait_for_rows(&telemetry.store, 1);
-        assert_eq!(rows[0].policy, state::telemetry::Policy::GroupOff);
+        assert_eq!(rows[0].policy, query_log::Policy::GroupOff);
         assert_eq!(
             rows[0].block_group, None,
             "nothing blocked the name, so no group owns the answer"
@@ -22415,7 +22407,7 @@ mod tests {
         let rows = wait_for_rows(&telemetry.store, 2);
         assert!(
             rows.iter()
-                .all(|row| row.source == state::telemetry::Source::Blocked),
+                .all(|row| row.source == query_log::Source::Blocked),
             "the second query was not blocked"
         );
         assert_eq!(
@@ -22495,7 +22487,7 @@ mod tests {
         let rows = wait_for_rows(&telemetry.store, 1);
         assert_eq!(
             rows[0].block_origin,
-            Some(state::telemetry::Origin::Regex),
+            Some(query_log::Origin::Regex),
             "the row does not say a pattern blocked it"
         );
         assert_eq!(rows[0].block_list, None, "a pattern belongs to no list");
@@ -22528,7 +22520,7 @@ mod tests {
         );
         assert!(
             rows.iter()
-                .all(|row| row.block_origin == Some(state::telemetry::Origin::Regex)),
+                .all(|row| row.block_origin == Some(query_log::Origin::Regex)),
             "the origin is not a name, so it stays"
         );
     }
@@ -22828,7 +22820,7 @@ mod tests {
         let rows = wait_for_rows(&telemetry.store, 1);
         assert_eq!(
             rows[0].block_origin,
-            Some(state::telemetry::Origin::Source),
+            Some(query_log::Origin::Source),
             "the pattern took a block the list made"
         );
         assert_eq!(rows[0].block_list.as_deref(), Some("strict"));
@@ -23008,7 +23000,7 @@ mod tests {
             }
         };
         let rule = |list: &str| SearchRule {
-            origin: state::telemetry::Origin::Source,
+            origin: query_log::Origin::Source,
             list: Some(list.to_owned()),
             text: Some(String::from("*.example.test")),
         };
@@ -23165,7 +23157,7 @@ mod tests {
             "a group that tests nothing tested a pattern"
         );
         let rows = wait_for_rows(&telemetry.store, 1);
-        assert_eq!(rows[0].policy, state::telemetry::Policy::GroupOff);
+        assert_eq!(rows[0].policy, query_log::Policy::GroupOff);
 
         // The same group with blocking on, and the client in `bypass` instead.
         let running = settings_of(&service);
@@ -23200,7 +23192,7 @@ mod tests {
         let rows = wait_for_rows(&telemetry.store, 2);
         assert_eq!(
             rows.iter()
-                .filter(|row| row.policy == state::telemetry::Policy::Bypassed)
+                .filter(|row| row.policy == query_log::Policy::Bypassed)
                 .count(),
             1
         );
@@ -23768,7 +23760,7 @@ mod tests {
             "the tracker behind the alias answered for itself"
         );
         let rows = wait_for_rows(&telemetry.store, 1);
-        assert_eq!(rows[0].source, state::telemetry::Source::Blocked);
+        assert_eq!(rows[0].source, query_log::Source::Blocked);
         assert_eq!(
             rows[0].block_name.as_deref(),
             Some("tracker.adtech.test."),
@@ -24074,7 +24066,7 @@ mod tests {
         let rows = wait_for_rows(&telemetry.store, 1);
         assert_eq!(
             rows[0].source,
-            state::telemetry::Source::Forwarded,
+            query_log::Source::Forwarded,
             "a row said blocked with the setting off"
         );
 
@@ -24167,7 +24159,7 @@ mod tests {
             "the tracker behind the alias reached the client: {message:?}"
         );
         let rows = wait_for_rows(&telemetry.store, 1);
-        assert_eq!(rows[0].source, state::telemetry::Source::Blocked);
+        assert_eq!(rows[0].source, query_log::Source::Blocked);
         assert_eq!(rows[0].block_name.as_deref(), Some("tracker.adtech.test."));
     }
 
@@ -24442,7 +24434,7 @@ mod tests {
 
         assert_eq!(text.len(), 1004, "the longest a name prints");
         assert!(
-            text.len() <= state::telemetry::MAX_NAME_TEXT,
+            text.len() <= query_log::MAX_NAME_TEXT,
             "the query log cuts the longest name"
         );
     }
@@ -24785,12 +24777,12 @@ mod tests {
         answer_from(&service, &cloaked_query()).await;
 
         let rows = wait_for_rows(&telemetry.store, 1);
-        assert_eq!(rows[0].source, state::telemetry::Source::Blocked);
+        assert_eq!(rows[0].source, query_log::Source::Blocked);
         assert_eq!(rows[0].block_name, None, "a matched name was written");
         assert_eq!(rows[0].chain, None, "a chain of names was written");
         assert_eq!(
             rows[0].block_origin,
-            Some(state::telemetry::Origin::Source),
+            Some(query_log::Origin::Source),
             "the column under neither switch went with them"
         );
     }
@@ -29266,7 +29258,7 @@ mod tests {
             upstream: Some(String::from("192.0.2.53:53")),
             path: None,
             blocked: None,
-            policy: state::telemetry::Policy::default(),
+            policy: query_log::Policy::default(),
             extended_errors: Vec::new(),
         };
         for (store_names, upstream) in [(true, Some("192.0.2.53:53")), (false, None)] {
@@ -29333,7 +29325,7 @@ mod tests {
                     upstream: None,
                     path: Some(Arc::clone(&path)),
                     blocked: None,
-                    policy: state::telemetry::Policy::default(),
+                    policy: query_log::Policy::default(),
                     extended_errors: Vec::new(),
                 },
                 Duration::ZERO,
@@ -30103,9 +30095,9 @@ mod tests {
         assert_eq!(
             sources,
             [
-                state::telemetry::Source::Cache,
-                state::telemetry::Source::Synthesized,
-                state::telemetry::Source::Forwarded,
+                query_log::Source::Cache,
+                query_log::Source::Synthesized,
+                query_log::Source::Forwarded,
             ]
         );
         assert_eq!(
@@ -34674,7 +34666,7 @@ mod tests {
         assert_eq!(row.qtype, RecordType::A.value());
         assert_eq!(row.rcode, Rcode::NOERROR.value());
         assert_eq!(row.answers, 1);
-        assert_eq!(row.source, state::telemetry::Source::Local);
+        assert_eq!(row.source, query_log::Source::Local);
         assert_eq!(
             row.client.map(|c| c.to_string()).as_deref(),
             Some("192.0.2.1")
@@ -35017,9 +35009,10 @@ mod tests {
     /// commit leaves it. The store opens knowing nothing about the privacy switches,
     /// so a test that does not say what it allows records rows with the sensitive
     /// columns empty.
-    pub(crate) fn query_log(state_root: &std::path::Path) -> state::telemetry::Telemetry {
-        let retention = state::telemetry::Retention::default();
-        let telemetry = state::TelemetryStore::open(state_root, retention).expect("a query log");
+    pub(crate) fn query_log(state_root: &std::path::Path) -> query_log::Telemetry {
+        let retention = query_log::Retention::default();
+        let telemetry =
+            query_log::TelemetryStore::open(state_root, retention).expect("a query log");
         telemetry.store.reload(retention, true, true);
         telemetry
     }
@@ -35177,8 +35170,8 @@ mod tests {
             .iter()
             .find(|row| row.qtype == RecordType::A.value())
             .expect("the blocked question wrote no row");
-        assert_eq!(blocked.source, state::telemetry::Source::Blocked);
-        assert_eq!(blocked.policy, state::telemetry::Policy::Applied);
+        assert_eq!(blocked.source, query_log::Source::Blocked);
+        assert_eq!(blocked.policy, query_log::Policy::Applied);
         assert_eq!(blocked.block_group.as_deref(), Some("default"));
         assert_eq!(blocked.block_list.as_deref(), Some("ours"));
         assert_eq!(blocked.block_rule.as_deref(), Some("*.ads.example.com"));
@@ -35187,7 +35180,7 @@ mod tests {
             .iter()
             .find(|row| row.qtype == RecordType::AXFR.value())
             .expect("the refused transfer wrote no row");
-        assert_eq!(refused.source, state::telemetry::Source::Local);
+        assert_eq!(refused.source, query_log::Source::Local);
         assert_eq!(refused.block_group, None);
         assert_eq!(refused.block_list, None);
         assert_eq!(refused.block_rule, None);
@@ -35195,7 +35188,7 @@ mod tests {
         // With names off, the rule goes and the list and the group stay: neither is a name.
         telemetry
             .store
-            .reload(state::telemetry::Retention::default(), false, true);
+            .reload(query_log::Retention::default(), false, true);
         service.reload(
             2,
             Settings {
@@ -35265,19 +35258,16 @@ mod tests {
 
         assert_eq!(
             found("*.ads.example.com"),
-            (
-                Some(state::telemetry::Origin::Source),
-                Some("strict".to_string())
-            )
+            (Some(query_log::Origin::Source), Some("strict".to_string()))
         );
         assert_eq!(
             found("*.tracker.example.net"),
-            (Some(state::telemetry::Origin::Baseline), None),
+            (Some(query_log::Origin::Baseline), None),
             "the baseline entries are nobody's list"
         );
         assert_eq!(
             found("*.own.example.org"),
-            (Some(state::telemetry::Origin::Group), None),
+            (Some(query_log::Origin::Group), None),
             "a group's own entry is not the source the group names"
         );
         // The caller states the order as well as the word, so a name in two tiers reports the
@@ -35285,7 +35275,7 @@ mod tests {
         // nothing else notices. Found by review.
         assert_eq!(
             found("*.both.example.com"),
-            (Some(state::telemetry::Origin::Group), None),
+            (Some(query_log::Origin::Group), None),
             "the group tier is asked before the baseline one"
         );
     }
@@ -35305,7 +35295,7 @@ mod tests {
         // The writer checks the switches as well as the pipeline, so both have to be told.
         telemetry
             .store
-            .reload(state::telemetry::Retention::default(), false, false);
+            .reload(query_log::Retention::default(), false, false);
         service.reload(
             2,
             Settings {
@@ -35327,11 +35317,11 @@ mod tests {
         assert_eq!(row.client, None);
         assert_eq!(row.block_rule, None, "the rule is a name");
         assert_eq!(row.block_group, None, "a group of one machine is a client");
-        assert_eq!(row.policy, state::telemetry::Policy::Applied);
+        assert_eq!(row.policy, query_log::Policy::Applied);
         assert_eq!(row.block_list.as_deref(), Some("ours"));
         assert_eq!(
             row.block_origin,
-            Some(state::telemetry::Origin::Source),
+            Some(query_log::Origin::Source),
             "the column under neither switch went with them"
         );
     }
@@ -37932,7 +37922,7 @@ mod tests {
     }
 
     /// The rows the log holds, read the way the API reads them.
-    fn read_rows(store: &state::TelemetryStore) -> Vec<state::QueryRow> {
+    fn read_rows(store: &query_log::TelemetryStore) -> Vec<query_log::QueryRow> {
         store
             .reader()
             .expect("a reader")
@@ -37943,9 +37933,9 @@ mod tests {
 
     /// Wait for the writer's batch, which is 500 milliseconds at the outside.
     pub(crate) fn wait_for_rows(
-        store: &state::TelemetryStore,
+        store: &query_log::TelemetryStore,
         want: usize,
-    ) -> Vec<state::QueryRow> {
+    ) -> Vec<query_log::QueryRow> {
         for _ in 0..40 {
             let rows = read_rows(store);
             if rows.len() >= want {
@@ -42101,7 +42091,7 @@ mod tests {
                 let rows = wait_for_rows(&telemetry.store, 2);
                 let stale = rows
                     .iter()
-                    .find(|row| row.source == state::telemetry::Source::Stale)
+                    .find(|row| row.source == query_log::Source::Stale)
                     .expect("a stale row");
                 match holds {
                     true => {
@@ -54275,7 +54265,7 @@ mod tests {
             // The row names the walk of the stub, which the chase took before the zone. Review
             // found it naming the zone alone.
             let rows = wait_for_rows(&telemetry.store, 1);
-            assert_eq!(rows[0].source, state::telemetry::Source::Recursed);
+            assert_eq!(rows[0].source, query_log::Source::Recursed);
         }
 
         /// The rule of the stub at `apex` with its protection off.
@@ -55195,7 +55185,7 @@ mod tests {
             let message = answer_from(&service, &query).await;
             assert_eq!(message.rcode(), Rcode::SERVFAIL);
             let rows = wait_for_rows(&telemetry.store, 1);
-            assert_eq!(rows[0].source, state::telemetry::Source::Local);
+            assert_eq!(rows[0].source, query_log::Source::Local);
         }
 
         /// A tailored answer of the ordinary route whose alias leads under a stub is not stored in
@@ -56064,7 +56054,7 @@ mod tests {
         }
 
         fn rule_of(
-            origin: state::telemetry::Origin,
+            origin: query_log::Origin,
             list: Option<&str>,
             text: Option<&str>,
         ) -> SearchRule {
@@ -56084,7 +56074,7 @@ mod tests {
         /// the group, source and pattern names fail.
         #[tokio::test]
         async fn by_agrees_with_the_query_path_for_every_origin() {
-            use state::telemetry::Origin;
+            use query_log::Origin;
             let dir = tempfile::tempdir().unwrap();
             let telemetry = query_log(dir.path());
             let kids = group("kids");
@@ -56185,7 +56175,7 @@ mod tests {
             let search = search_of(&service, "ads.example.com", kids_at());
             assert_eq!(
                 search.policy,
-                state::telemetry::Policy::Applied,
+                query_log::Policy::Applied,
                 "the disable ended"
             );
             assert!(matches!(**switch.load(), tadoru_core::Switch::OffUntil(_)));
@@ -56199,7 +56189,7 @@ mod tests {
         /// `blocking_off`, which writes the switch back.
         #[test]
         fn a_search_with_the_setting_off_reads_disabled_and_writes_nothing() {
-            use state::telemetry::Policy;
+            use query_log::Policy;
             let switch = Arc::new(ArcSwap::from_pointee(tadoru_core::Switch::OffUntil(
                 std::time::Instant::now(),
             )));
@@ -56212,7 +56202,7 @@ mod tests {
             })
             .with_switch(Arc::clone(&switch));
             let blocked = Decision::Blocked(rule_of(
-                state::telemetry::Origin::Source,
+                query_log::Origin::Source,
                 Some("strict"),
                 Some("*.ads.example.com"),
             ));
@@ -56239,7 +56229,7 @@ mod tests {
         /// Breaks it: read the setting in `search` after the group switch.
         #[test]
         fn a_search_for_a_group_that_is_off_reads_disabled_with_the_setting_off() {
-            use state::telemetry::Policy;
+            use query_log::Policy;
             let service = grouped(&["ads.example.com"], &[], |key| {
                 vec![Group {
                     name: group("off"),
@@ -56269,7 +56259,7 @@ mod tests {
         /// Breaks it: read the setting in `search` after the bypass subnets.
         #[test]
         fn a_search_for_a_bypassed_address_reads_disabled_with_the_setting_off() {
-            use state::telemetry::Policy;
+            use query_log::Policy;
             let service = grouped(&["ads.example.com"], &[], |key| {
                 vec![Group {
                     name: group("kids"),
@@ -56310,7 +56300,7 @@ mod tests {
         /// policy, or read the switch after the group.
         #[test]
         fn a_search_by_name_does_not_test_bypass() {
-            use state::telemetry::Policy;
+            use query_log::Policy;
             let switch = Arc::new(ArcSwap::from_pointee(tadoru_core::Switch::On));
             let service = grouped(&["ads.example.com"], &[], |key| {
                 vec![
@@ -56341,7 +56331,7 @@ mod tests {
             );
             let named = |name: &str| SearchClient::Name(ClientName::new(name).expect("a name"));
             let blocked = Decision::Blocked(rule_of(
-                state::telemetry::Origin::Source,
+                query_log::Origin::Source,
                 Some("strict"),
                 Some("*.ads.example.com"),
             ));
@@ -56443,7 +56433,7 @@ mod tests {
         #[test]
         fn an_allow_pattern_that_decides_leaves_the_block_unused() {
             use blocklist::{Action, Effect};
-            use state::telemetry::Origin;
+            use query_log::Origin;
             let kids = group("kids");
             let service = grouped(&[], &[], |_| {
                 vec![Group {

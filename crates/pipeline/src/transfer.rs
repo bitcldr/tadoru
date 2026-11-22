@@ -16,7 +16,7 @@ use dns_proto::{
     Edns, ExtendedError, InfoCode, Message, Name, Opcode, Question, Record, RecordType,
 };
 use metrics::{counter, histogram};
-use state::telemetry::Source;
+use query_log::Source;
 
 use crate::{
     Answer, Asker, ConnectionGate, DnsService, Entry, Outcome, Policy, QueryContext, Rcode,
@@ -885,7 +885,7 @@ impl DnsService {
                     upstream: None,
                     path: None,
                     blocked: None,
-                    policy: state::telemetry::Policy::Applied,
+                    policy: query_log::Policy::Applied,
                     validation: None,
                     extended_errors: Vec::new(),
                 },

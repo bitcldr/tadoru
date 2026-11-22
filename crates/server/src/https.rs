@@ -2406,11 +2406,10 @@ mod tests {
     async fn a_plain_listener_serves_a_trusted_proxy_alone() {
         let dir = tempfile::tempdir().unwrap();
         let telemetry =
-            state::TelemetryStore::open(dir.path(), state::telemetry::Retention::default())
-                .unwrap();
+            query_log::TelemetryStore::open(dir.path(), query_log::Retention::default()).unwrap();
         telemetry
             .store
-            .reload(state::telemetry::Retention::default(), true, true);
+            .reload(query_log::Retention::default(), true, true);
         let logged = service().with_query_log(telemetry.log.clone());
         let trusted = plain_listening(logged, &["127.0.0.1"]);
 
@@ -3090,7 +3089,10 @@ mod tests {
         }
 
         /// The clients of the rows the query log holds once `want` arrived.
-        fn clients(store: &state::TelemetryStore, want: usize) -> Vec<Option<std::net::IpAddr>> {
+        fn clients(
+            store: &query_log::TelemetryStore,
+            want: usize,
+        ) -> Vec<Option<std::net::IpAddr>> {
             for _ in 0..40 {
                 let rows = store
                     .reader()
@@ -3115,11 +3117,11 @@ mod tests {
         async fn the_http_sender_is_the_source_the_header_named() {
             let dir = tempfile::tempdir().unwrap();
             let telemetry =
-                state::TelemetryStore::open(dir.path(), state::telemetry::Retention::default())
+                query_log::TelemetryStore::open(dir.path(), query_log::Retention::default())
                     .unwrap();
             telemetry
                 .store
-                .reload(state::telemetry::Retention::default(), true, true);
+                .reload(query_log::Retention::default(), true, true);
             let service = listed(service().with_query_log(telemetry.log.clone()));
             let address = listening_trusting(service, &["127.0.0.1", "198.51.100.50"]);
             let mapped = proxy_v1(Header::Proxied {

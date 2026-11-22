@@ -181,7 +181,7 @@ impl UpdateRequest {
 #[derive(Debug)]
 pub(crate) struct Pending {
     /// The query log and the row, where the server keeps a log. `None` once the row is written.
-    row: Option<(state::QueryLog, state::QueryRow)>,
+    row: Option<(query_log::QueryLog, query_log::QueryRow)>,
     /// Whether the update is still to be counted.
     count: bool,
     received_at: std::time::Instant,
@@ -190,7 +190,7 @@ pub(crate) struct Pending {
 impl Pending {
     /// What the row of `update` holds before its answer, from the query that sent it.
     pub(crate) fn new(
-        log: Option<state::QueryLog>,
+        log: Option<query_log::QueryLog>,
         update: &Update<'_>,
         ctx: &crate::QueryContext,
         settings: &crate::Settings,
@@ -827,7 +827,7 @@ pub(crate) fn row(
     answer: &[u8],
     ctx: &crate::QueryContext,
     settings: &crate::Settings,
-) -> state::QueryRow {
+) -> query_log::QueryRow {
     // The answer this server wrote, read back for its code and its codes. A header alone reads
     // as a message with no question, and a header that does not read keeps the low bits.
     let (rcode, extended_errors) = match Message::parse(answer) {
@@ -858,7 +858,7 @@ fn unanswered(
     update: Option<&Update<'_>>,
     ctx: &crate::QueryContext,
     settings: &crate::Settings,
-) -> state::QueryRow {
+) -> query_log::QueryRow {
     let client = settings.store_clients.then(|| {
         let mut delegated = tadoru_core::Delegated::default();
         if let Some(address) = ctx.claimed_address() {
@@ -868,7 +868,7 @@ fn unanswered(
             tadoru_core::Identity::from_observed(ctx.observed()).with_delegated(delegated);
         settings.clients.of_identity(&identity)
     });
-    state::QueryRow {
+    query_log::QueryRow {
         client: settings.store_clients.then(|| ctx.client_ip()),
         client_group: client.map(|client| settings.group_of(client).name.as_str().to_owned()),
         client_name: client.map(|client| {
@@ -885,31 +885,26 @@ fn unanswered(
         name: update
             .filter(|_| settings.store_names)
             .map(|update| update.zone().name.to_string()),
-        kind: state::telemetry::Kind::Update,
+        kind: query_log::Kind::Update,
         // The transport of the update, under `store_clients` as for a question, and no AA bit:
         // the answer to an update carries none.
         transport: settings.store_clients.then_some(ctx.transport),
         authoritative: Some(false),
-        ..state::QueryRow::new(
-            0,
-            RecordType::SOA.value(),
-            0,
-            state::telemetry::Source::Local,
-        )
+        ..query_log::QueryRow::new(0, RecordType::SOA.value(), 0, query_log::Source::Local)
     }
 }
 
 /// `row` with the time from `received_at` to now, and the code and the codes of its answer.
 fn answered(
-    row: state::QueryRow,
+    row: query_log::QueryRow,
     received_at: std::time::Instant,
     rcode: u16,
     extended_errors: Vec<u16>,
-) -> state::QueryRow {
+) -> query_log::QueryRow {
     let waited = received_at.elapsed();
     let arrived =
         crate::unix_millis().saturating_sub(i64::try_from(waited.as_millis()).unwrap_or(0));
-    state::QueryRow {
+    query_log::QueryRow {
         at: arrived,
         rcode,
         elapsed_us: u64::try_from(waited.as_micros()).unwrap_or(u64::MAX),
@@ -2470,7 +2465,7 @@ mod tests {
     }
 
     /// The rows of the query log that `service` wrote, newest first, once there are `want`.
-    fn rows_of(store: &state::TelemetryStore, want: usize) -> Vec<state::QueryRow> {
+    fn rows_of(store: &query_log::TelemetryStore, want: usize) -> Vec<query_log::QueryRow> {
         for _ in 0..40 {
             let rows = store
                 .reader()
@@ -2492,10 +2487,11 @@ mod tests {
     /// the transport it came over, and AA 0.
     #[tokio::test]
     async fn each_update_is_a_row_of_the_query_log() {
-        use state::telemetry::{Kind, Retention, Source};
+        use query_log::{Kind, Retention, Source};
         for names in [true, false] {
             let dir = tempfile::tempdir().unwrap();
-            let telemetry = state::TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+            let telemetry =
+                query_log::TelemetryStore::open(dir.path(), Retention::default()).unwrap();
             telemetry.store.reload(Retention::default(), true, true);
             let service = DnsService::new()
                 .built_with(crate::Settings {
@@ -2583,15 +2579,15 @@ mod tests {
         dir: &std::path::Path,
         settings: crate::Settings,
     ) -> (
-        state::telemetry::Telemetry,
+        query_log::Telemetry,
         DnsService,
         mpsc::UnboundedReceiver<UpdateRequest>,
     ) {
         let telemetry =
-            state::TelemetryStore::open(dir, state::telemetry::Retention::default()).unwrap();
+            query_log::TelemetryStore::open(dir, query_log::Retention::default()).unwrap();
         telemetry
             .store
-            .reload(state::telemetry::Retention::default(), true, true);
+            .reload(query_log::Retention::default(), true, true);
         let (channel, requests) = mpsc::unbounded_channel();
         let service = DnsService::new()
             .built_with(settings)
@@ -2702,7 +2698,7 @@ mod tests {
     /// The rows of `store` once the row of the [`SENTINEL`] is there, and their codes in order.
     /// The writer keeps the order of the rows it is given, so every row given before that one is
     /// there too.
-    fn rows_to_sentinel(store: &state::TelemetryStore) -> (Vec<state::QueryRow>, Vec<u16>) {
+    fn rows_to_sentinel(store: &query_log::TelemetryStore) -> (Vec<query_log::QueryRow>, Vec<u16>) {
         for _ in 0..40 {
             let rows = store
                 .reader()
@@ -2811,11 +2807,10 @@ mod tests {
         let want = [Rcode::SERVFAIL, Rcode::YXRRSET, Rcode::NXRRSET, SENTINEL].map(Rcode::value);
         assert_eq!(codes, want);
         assert!(
-            rows.iter()
-                .all(|row| row.kind == state::telemetry::Kind::Update
-                    && row.name.as_deref() == Some("example.test.")
-                    && row.client == Some("192.0.2.1".parse().unwrap())
-                    && row.extended_errors == Some(Vec::new())),
+            rows.iter().all(|row| row.kind == query_log::Kind::Update
+                && row.name.as_deref() == Some("example.test.")
+                && row.client == Some("192.0.2.1".parse().unwrap())
+                && row.extended_errors == Some(Vec::new())),
             "{rows:?}"
         );
     }
