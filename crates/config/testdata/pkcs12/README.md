@@ -6,7 +6,7 @@ so a new run writes other bytes, and every test still passes.
 
 `key.pem` and `cert.pem` are a test key and its certificate: EC P-256, CN `pkcs12.test`, for 100
 years. They were made for these files and guard nothing. The key is checked in, so a new run of
-`make.sh` packs the same key (decision 642).
+`make.sh` packs the same key.
 
 The OpenSSL versions are 1.1.1w (built from its release source, whose checksum and signature were
 checked), 3.6.5 and 1.0.2k-fips. Every password is `secret`, except where the table says otherwise.
@@ -34,7 +34,7 @@ checked), 3.6.5 and 1.0.2k-fips. Every password is `secret`, except where the ta
 | `openssl10-wide.p12` | 1.0.2k, defaults | `WIDE` | OpenSSL 1.0 takes each byte of UTF-8 as a unit of UTF-16: refused |
 | `bare-empty.p12` | The encoder of the tests, from `openssl3-empty.p12`, with its MAC over no bytes of password | empty | The bare form of the empty password. OpenSSL 1.1.1w and 3.6.5 check it with a NULL password (`make.sh check-bare`) |
 
-Task 12 added these, which `./make.sh task12` writes again alone:
+The files of the decryption of the safes and of the keys, which `./make.sh task12` writes again alone:
 
 | File | Written by | Password | For |
 | --- | --- | --- | --- |
@@ -49,12 +49,11 @@ Task 12 added these, which `./make.sh task12` writes again alone:
 | `bare-pbes1.p12` | `write.c`, PKCS12_create of OpenSSL 3.6.5 with a NULL password | empty | PBES1 with the bare form of the empty password. OpenSSL opens it with `-passin pass:` |
 | `two-passwords.p12` | `write.c`: the safes under `secret`, the MAC under `other` | `other` for the MAC | A MAC that passes and a safe that does not decrypt. `write.c` makes the file again until the first encrypted safe fails its padding under `other`, so the reader refuses it as `Undecrypted` |
 
-Task 11c added these, the seeds of the fuzz target `pkcs12_read`, which `./make.sh task11c` writes
-again alone. Each has 8 iterations in every KDF and in its MAC, so it opens within the bounds of a
+The seeds of the fuzz target `pkcs12_read`, which `./make.sh task11c` writes again alone. Each has 8 iterations in every KDF and in its MAC, so it opens within the bounds of a
 fuzz build. `src/pkcs12/tests/seeds.rs` copies them, with `openssl3-iter-8.p12`, into
 `fuzz/seeds/pkcs12_read/`, and makes the rest of the seeds of them. It also takes the authenticated
-safe of each of them, of `openssl3-iter-8.p12`, and of `openssl3-chain-iter-8.p12` of task 13, for
-the `openssl3-*` seeds of the fuzz target `pkcs12_inside` (task 14), whose sealer gives each a MAC
+safe of each of them, of `openssl3-iter-8.p12`, and of `openssl3-chain-iter-8.p12` of the chains, for
+the `openssl3-*` seeds of the fuzz target `pkcs12_inside`, whose sealer gives each a MAC
 of its own:
 
 | File | Written by | Password | For |
@@ -67,7 +66,7 @@ of its own:
 | `openssl3-other-iter-8.p12` | 3.6.5, `-passout pass:another-password -iter 8` | `another-password` | The third password of the target, which this file alone takes |
 | `openssl3-sha1-iter-8.p12` | 3.6.5, AES-128-CBC for both, `-macalg sha1 -iter 8` | `secret` | AES-128 under a MAC of SHA-1 |
 
-Task 13 added these, which `./make.sh task13` writes again alone:
+The chains, which `./make.sh task13` writes again alone:
 
 | File | Written by | Password | For |
 | --- | --- | --- | --- |

@@ -1,7 +1,7 @@
 # Regressions for `zone_read`
 
 Every input that ever crashed the target goes here. `cargo test` replays each one, so a fixed
-bug cannot come back quietly between fuzz runs (`AGENTS.md`).
+bug cannot come back quietly between fuzz runs.
 
 `tests/regressions.rs` replays them, and a named test there says what each input must do.
 
