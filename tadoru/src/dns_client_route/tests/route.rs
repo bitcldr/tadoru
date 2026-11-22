@@ -284,8 +284,8 @@ fn loopback(
 
 /// A host name whose every address the rule refuses answers `200` with the outcome `refused`, not
 /// `422`: the task took the query before the lookup, so it counts in the 60 of a minute. After it,
-/// 59 more queries are taken and the next one is `429 dns-client-rate` (reviews CR-X-002 and
-/// CR-A-004). Break: refuse a host name before the acceptance.
+/// 59 more queries are taken and the next one is `429 dns-client-rate`. Break: refuse a host name
+/// before the acceptance.
 #[tokio::test]
 async fn a_refused_host_name_answers_200_and_counts() {
     let (control, asks) = DnsClientControl::channel();

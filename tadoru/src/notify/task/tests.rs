@@ -359,11 +359,11 @@ async fn a_target_outside_query_from_gets_no_soa() {
     );
 }
 
-/// A revision that takes the target out of the list of a zone cancels its round: no more copies
-/// go out, and a debug line and the count say so. Control: the round of another zone to the same
-/// secondary runs to its end, 6 sends. The target that the revision puts in its place gets a
-/// start round. The count of datagrams holds the 2 of the cancelled round beside the 6 of each
-/// other round (R-NT13-001). Break: count the datagrams at the end of a round, and it reads 12.
+/// A revision that takes the target out of the list of a zone cancels its round: no more copies go
+/// out, and a debug line and the count say so. Control: the round of another zone to the same
+/// secondary runs to its end, 6 sends. The target that the revision puts in its place gets a start
+/// round. The count of datagrams holds the 2 of the cancelled round beside the 6 of each other
+/// round. Break: count the datagrams at the end of a round, and it reads 12.
 #[tokio::test(start_paused = true)]
 async fn a_revision_that_takes_the_target_out_cancels_its_round() {
     let kept = Kept::default();
@@ -528,9 +528,9 @@ async fn a_secondary_that_answers_writes_no_warning_while_its_zone_changes() {
 }
 
 /// A round that starts at its deadline, as one of a REFRESH of 0 does, sends at once, also where
-/// the clock moved before its work first ran (decision 90, A-001). Control: a sleep that wakes 10
-/// seconds past a deadline of 1 second sends nothing. Break: read the clock after a sleep to a
-/// deadline that is `send_at`, and the first case sends nothing.
+/// the clock moved before its work first ran. Control: a sleep that wakes 10 seconds past a
+/// deadline of 1 second sends nothing. Break: read the clock after a sleep to a deadline that is
+/// `send_at`, and the first case sends nothing.
 #[tokio::test(start_paused = true)]
 async fn a_round_that_starts_at_its_deadline_sends_at_once() {
     for (send_at, deadline, late, sends) in [(0, 0, 1, 6), (500, 1000, 10_000, 0)] {
@@ -556,9 +556,9 @@ async fn a_round_that_starts_at_its_deadline_sends_at_once() {
     }
 }
 
-/// The task ends when the last owner drops the `Live`, and its round in flight goes with it
-/// (R-NT13-002). Control: while the `Live` stays, the task runs on and the round sends its 6
-/// copies. Break: hold the `Live` strongly, and the task never ends.
+/// The task ends when the last owner drops the `Live`, and its round in flight goes with it.
+/// Control: while the `Live` stays, the task runs on and the round sends its 6 copies. Break: hold
+/// the `Live` strongly, and the task never ends.
 #[tokio::test(start_paused = true)]
 async fn the_task_ends_when_its_live_goes() {
     for drops in [true, false] {
@@ -590,10 +590,10 @@ async fn the_task_ends_when_its_live_goes() {
     }
 }
 
-/// A zone turned off and a zone that this build serves itself send nothing, though `[zones]`
-/// names a target (R-NT13-003). Controls: the operator's zone that is on sends, and the zone sends
-/// once it is turned on. Breaks: leave out the check of `enabled`, and the zone turned off sends;
-/// leave out the check of the origin, and the built-in zones send.
+/// A zone turned off and a zone that this build serves itself send nothing, though `[zones]` names
+/// a target. Controls: the operator's zone that is on sends, and the zone sends once it is turned
+/// on. Breaks: leave out the check of `enabled`, and the zone turned off sends; leave out the check
+/// of the origin, and the built-in zones send.
 #[tokio::test(start_paused = true)]
 async fn a_zone_turned_off_and_a_built_in_zone_send_none() {
     let mut secondary = Secondary::new(true).await;
@@ -633,8 +633,8 @@ async fn a_zone_turned_off_and_a_built_in_zone_send_none() {
 }
 
 /// The info line of NOTIMP names a target once: NOTIMP, then a round with no answer, then NOTIMP
-/// again write it once (R-NT13-004). The round between them warns. Break: decide the line by what
-/// the target said last, and the second NOTIMP writes it again.
+/// again write it once. The round between them warns. Break: decide the line by what the target
+/// said last, and the second NOTIMP writes it again.
 #[tokio::test(start_paused = true)]
 async fn notimp_is_named_once_for_a_target() {
     let kept = Kept::default();
@@ -673,11 +673,11 @@ async fn notimp_is_named_once_for_a_target() {
 }
 
 /// The warning of a round that failed names its error, and the warning of a round with no answer
-/// has no `error` field (A-003). Two failures: a source list of IPv6 alone for an IPv4 target, and
-/// a source address that this machine does not hold, as one that went away while the server ran
-/// (NTBIN-P-005). Neither sends a datagram. Breaks: log the error with `?`, and the line of no
-/// answer writes `error=None`; bind as `bind_ephemeral` does, and the round of the address that
-/// went away sends from another one.
+/// has no `error` field. Two failures: a source list of IPv6 alone for an IPv4 target, and a source
+/// address that this machine does not hold, as one that went away while the server ran. Neither
+/// sends a datagram. Breaks: log the error with `?`, and the line of no answer writes `error=None`;
+/// bind as `bind_ephemeral` does, and the round of the address that went away sends from another
+/// one.
 #[tokio::test(start_paused = true)]
 async fn a_failed_round_names_its_error_and_an_unanswered_one_none() {
     let six = std::net::IpAddr::from(std::net::Ipv6Addr::LOCALHOST);
@@ -719,11 +719,10 @@ async fn a_failed_round_names_its_error_and_an_unanswered_one_none() {
 }
 
 /// A round whose work ends just at its cancel reports its own end, and a round still at work is
-/// cancelled (R-NT13-001). The turns run by hand: in the first case the work has ended, not yet
-/// joined, when the revision takes the target out and the abort comes, which is the moment of a
-/// round that ends between the plan and the abort. In the control the work still sleeps. The
-/// join decides each. Break: count the cancel at the abort, and the answered round counts as
-/// cancelled.
+/// cancelled. The turns run by hand: in the first case the work has ended, not yet joined, when the
+/// revision takes the target out and the abort comes, which is the moment of a round that ends
+/// between the plan and the abort. In the control the work still sleeps. The join decides each.
+/// Break: count the cancel at the abort, and the answered round counts as cancelled.
 #[tokio::test(start_paused = true)]
 async fn a_round_that_ended_before_its_cancel_reports_its_own_end() {
     tokio::spawn(async {
@@ -788,13 +787,13 @@ async fn probe(client: &UpstreamClient, target: SocketAddr) -> NotifyOutcome {
         .outcome
 }
 
-/// `Notifier::stop` returns only once every round of the task has ended (NTBIN-P-003). A round to
-/// a secondary that never answers holds the one socket of a shared budget, so an exchange on that
-/// budget fails while the task runs, the control. Right after the stop returns, the same exchange
-/// sends and gets its answer, so the socket of the round was closed before the return, and no copy
-/// of the round goes out after it. Break: a stop that does not wait for the guard, which leaves the
-/// socket held at the return. A task that returns at its stop with no wait for its rounds passes
-/// here, because this runtime drops the rounds that it aborts before it runs the guard, so
+/// `Notifier::stop` returns only once every round of the task has ended. A round to a secondary
+/// that never answers holds the one socket of a shared budget, so an exchange on that budget fails
+/// while the task runs, the control. Right after the stop returns, the same exchange sends and gets
+/// its answer, so the socket of the round was closed before the return, and no copy of the round
+/// goes out after it. Break: a stop that does not wait for the guard, which leaves the socket held
+/// at the return. A task that returns at its stop with no wait for its rounds passes here, because
+/// this runtime drops the rounds that it aborts before it runs the guard, so
 /// [`a_stop_waits_for_the_drop_of_each_round`] holds that wait.
 #[tokio::test(start_paused = true)]
 async fn a_stop_returns_once_every_round_has_ended() {
@@ -836,10 +835,10 @@ async fn a_stop_returns_once_every_round_has_ended() {
 }
 
 /// The guard of the task sets `dns_notify_waiting` to 0 however the task ends, and names a panic
-/// with an error line, once (NTBIN-P-007). A task that the stop ended, one that ended alone, and
-/// one that an abort cancelled write no error line. Each starts with the gauge at 3. Breaks: a
-/// guard with no reset of the gauge; a guard with no line; a guard that names every end that is
-/// no success, the cancel included.
+/// with an error line, once. A task that the stop ended, one that ended alone, and one that an
+/// abort cancelled write no error line. Each starts with the gauge at 3. Breaks: a guard with no
+/// reset of the gauge; a guard with no line; a guard that names every end that is no success, the
+/// cancel included.
 #[tokio::test]
 async fn the_guard_zeroes_the_gauge_and_names_a_panic() {
     for ending in ["panic", "stop", "end", "abort"] {
@@ -882,13 +881,13 @@ fn read_at_once(id: &str) -> Zone {
 }
 
 /// A stop that comes with a change of the zones wins: no turn runs for the change, so no round of
-/// it starts and no datagram of it goes out (review R-NTB-002). On a runtime of two threads, the
-/// task is held inside its turn of revision 2, at the build of its client. Meanwhile revision 3
-/// adds a zone that notifies the fake secondary at once, and the stop is said. So the change and
-/// the stop are both ready when the task reaches its wait, 16 times over. The task never builds a
-/// client for revision 3, and the fake gets nothing. Control: with no stop, revision 3 is read and
-/// its zone notifies. Break: a select that takes any branch that is ready, with no look at the stop
-/// before a turn, and about half the tries read revision 3.
+/// it starts and no datagram of it goes out. On a runtime of two threads, the task is held inside
+/// its turn of revision 2, at the build of its client. Meanwhile revision 3 adds a zone that
+/// notifies the fake secondary at once, and the stop is said. So the change and the stop are both
+/// ready when the task reaches its wait, 16 times over. The task never builds a client for revision
+/// 3, and the fake gets nothing. Control: with no stop, revision 3 is read and its zone notifies.
+/// Break: a select that takes any branch that is ready, with no look at the stop before a turn, and
+/// about half the tries read revision 3.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_that_comes_with_a_change_runs_no_turn() {
     for stops in [true, false] {
@@ -963,11 +962,11 @@ impl Drop for Slow {
     }
 }
 
-/// `Notifier::stop` returns only after each round of the task was dropped whole (review
-/// R-NTB-003). On a runtime of two threads, a round of the task holds a value whose drop takes
-/// 300 milliseconds. The round runs before the stop, and once the stop returns, its drop has
-/// ended. Break: a task that returns at its stop with no wait for its rounds, and the stop returns
-/// while the drop still sleeps on the other thread.
+/// `Notifier::stop` returns only after each round of the task was dropped whole. On a runtime of
+/// two threads, a round of the task holds a value whose drop takes 300 milliseconds. The round runs
+/// before the stop, and once the stop returns, its drop has ended. Break: a task that returns at
+/// its stop with no wait for its rounds, and the stop returns while the drop still sleeps on the
+/// other thread.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_waits_for_the_drop_of_each_round() {
     let live = Arc::new(config::Live::new(snapshot(
@@ -1030,11 +1029,10 @@ fn sourced(source: &str) -> config::Node {
     config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap()
 }
 
-/// The clients of [`clients`] follow `outbound_addresses` of each revision (NTBIN-P-006). The
-/// start round of revision 1 leaves from 127.0.0.2. Revision 2 names 127.0.0.3 and moves the
-/// serial, and its round leaves from 127.0.0.3. Linux alone, where every address of 127.0.0.0/8
-/// binds. Break: keep the client of the first revision for good, and the second round leaves from
-/// 127.0.0.2.
+/// The clients of [`clients`] follow `outbound_addresses` of each revision. The start round of
+/// revision 1 leaves from 127.0.0.2. Revision 2 names 127.0.0.3 and moves the serial, and its round
+/// leaves from 127.0.0.3. Linux alone, where every address of 127.0.0.0/8 binds. Break: keep the
+/// client of the first revision for good, and the second round leaves from 127.0.0.2.
 #[cfg(target_os = "linux")]
 #[tokio::test(start_paused = true)]
 async fn a_revision_moves_the_source_of_the_next_round() {
@@ -1061,12 +1059,12 @@ async fn a_revision_moves_the_source_of_the_next_round() {
     );
 }
 
-/// Every revision of [`clients`] counts against the one socket budget of the run (NTBIN-P-006).
-/// With a budget of one socket, the round of revision 1 to a secondary that never answers holds
-/// it. Revision 2 adds a zone with another secondary: its round fails before any datagram, and the
-/// count says `failed`. Control: once the first round ends, after its 6 copies, a change of the
-/// new zone notifies its secondary. Break: give each revision a budget of its own, and the round
-/// of revision 2 sends at once.
+/// Every revision of [`clients`] counts against the one socket budget of the run. With a budget of
+/// one socket, the round of revision 1 to a secondary that never answers holds it. Revision 2 adds
+/// a zone with another secondary: its round fails before any datagram, and the count says `failed`.
+/// Control: once the first round ends, after its 6 copies, a change of the new zone notifies its
+/// secondary. Break: give each revision a budget of its own, and the round of revision 2 sends at
+/// once.
 #[tokio::test(start_paused = true)]
 async fn the_rounds_of_every_revision_share_the_sockets_of_the_run() {
     beat();

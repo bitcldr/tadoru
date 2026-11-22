@@ -1,8 +1,7 @@
 //! The task against a fake secondary that asks for a zone transfer after each NOTIFY, as a
-//! secondary does over TCP, through `DnsService::handle_stream` (`04-notify.md`, "Pacing, best
-//! effort"). The transfers ask the pipeline directly, below the listeners of the binary, so the
-//! task and the secondary share one service, and the places that the transfers hold are the places
-//! that the plan reads.
+//! secondary does over TCP, through `DnsService::handle_stream`. The transfers ask the pipeline
+//! directly, below the listeners of the binary, so the task and the secondary share one service,
+//! and the places that the transfers hold are the places that the plan reads.
 
 use std::collections::HashSet;
 use std::net::IpAddr;
@@ -244,11 +243,11 @@ async fn beside_them(service: &DnsService, kept: &Kept) {
 /// Three zones change at once, and the secondary holds open each transfer that a NOTIFY leads it
 /// to. Two NOTIFY come, and both transfers stay open past the claim of 30 seconds. At
 /// `NOTIFY_CLAIM` + 2 x `NOTIFY_JITTER` + 1 second and at 90 seconds the third NOTIFY has not come:
-/// the places that the transfers hold keep it back. When one transfer ends, the third comes, and its transfer is
-/// admitted, so each zone transfers in the end (NT1P-004, A-003). A client of another prefix
-/// beside them keeps its 2 places and gets SERVFAIL for a third, so the pacing changes no limit of
-/// a transfer. Break: start rounds with no read of `transfer_places`, and the third NOTIFY comes
-/// once the claims end, before the first check.
+/// the places that the transfers hold keep it back. When one transfer ends, the third comes, and
+/// its transfer is admitted, so each zone transfers in the end. A client of another prefix beside
+/// them keeps its 2 places and gets SERVFAIL for a third, so the pacing changes no limit of a
+/// transfer. Break: start rounds with no read of `transfer_places`, and the third NOTIFY comes once
+/// the claims end, before the first check.
 #[tokio::test(start_paused = true)]
 async fn the_third_notify_waits_for_a_place_that_a_transfer_holds() {
     three_at_once(true).await;
@@ -327,9 +326,9 @@ fn only(asked: Vec<(String, Result<Transfer, Rcode>)>) -> Result<(), Rcode> {
     got.map(|transfer| transfer.end(Ended::Sent))
 }
 
-/// The pacing is best effort (R-NT-001): a secondary whose transfers come from another address
-/// than the target, `127.0.0.2`, which made six starts in the last minute, answers the round, and
-/// its transfer gets SERVFAIL. The round ends `answered`, and the debug line of the transfer names
+/// The pacing is best effort: a secondary whose transfers come from another address than the
+/// target, `127.0.0.2`, which made six starts in the last minute, answers the round, and its
+/// transfer gets SERVFAIL. The round ends `answered`, and the debug line of the transfer names
 /// `127.0.0.2` and the limit `starts`. The plan holds the target for none of it: the next change
 /// notifies again, and the transfer that it leads to, from `127.0.0.3`, is admitted. The control
 /// below makes no prior start. Break: let a reply claim both places of its target, and the NOTIFY

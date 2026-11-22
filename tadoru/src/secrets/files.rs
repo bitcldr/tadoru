@@ -1,6 +1,5 @@
 //! The files of `secrets/node/` under the state root: the checks, the read, the order of a write
-//! and of a clear, and the removal of a write that stopped (`11-console-parity/07-web-service.md`,
-//! "The order of a write", ADR-343).
+//! and of a clear, and the removal of a write that stopped.
 //!
 //! Synchronous, and the one code that touches the directory, so the secret task calls it on a
 //! blocking thread and `tadoru secret set` with the server stopped calls it as it is. Either way
@@ -431,8 +430,8 @@ impl Files {
         self.after(Step::MakeDirectory)
     }
 
-    /// Steps W2 to W5: the leftover removed, the temporary file made with mode 0600, written,
-    /// synced, and its identity read.
+    /// The leftover removed, the temporary file made with mode 0600, written, synced, and its
+    /// identity read.
     fn stage(&self, walk: &Walk, secret: NodeSecret, value: &Secret) -> Result<Staged, Failed> {
         self.remove_leftover(walk, secret)?;
         self.before(Step::Create)?;

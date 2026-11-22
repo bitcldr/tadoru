@@ -7,9 +7,8 @@
 //!
 //! The body of a request is a [`Wiped`] buffer, and so is the body of an answer: an answer can hold
 //! what a process sent back. Where this process lets either go, on an answer, an error or the end
-//! of the time, its bytes are overwritten, and no plain copy of them is made on the way (review
-//! SK-X-002). The copies that `hyper` makes inside its own buffers are not wiped, as decision 608
-//! says for the server.
+//! of the time, its bytes are overwritten, and no plain copy of them is made on the way. The copies
+//! that `hyper` makes inside its own buffers are not wiped, as for the server.
 
 use std::path::{Path, PathBuf};
 

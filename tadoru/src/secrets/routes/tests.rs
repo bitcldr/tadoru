@@ -1,8 +1,7 @@
 //! The routes of the secrets over the socket of the API, with the real secret task behind the task
 //! of this module: each answer of the task, the list, a change held past the wait of its route, a
 //! client that goes away, the stop with a change held, and no value in any answer or line of the
-//! log at `trace` (11.07 task 8d, reviews SR-P-002, SR-P-003, SR-P-007, SR-C-001 and SR-A-001,
-//! SR-A-002 and SR-A-006).
+//! log at `trace`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

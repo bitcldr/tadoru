@@ -487,8 +487,7 @@ impl Deadline {
 }
 
 /// The page of `bytes`, refused where the deadline passed during the parse, whether the parse read
-/// it or failed. The timer cuts an await, and not the parse, so the clock is read after it
-/// (reviews UF-P-004 and UF-003).
+/// it or failed. The timer cuts an await, and not the parse, so the clock is read after it.
 fn parsed(bytes: &[u8], deadline: Deadline) -> Result<Page, Failure> {
     let read = body::page(bytes);
     deadline.check()?;

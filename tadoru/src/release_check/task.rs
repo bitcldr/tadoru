@@ -1,5 +1,4 @@
-//! The task that owns the update check: its schedule, each check and its connection
-//! (`09-update-check.md`, "Who runs the check" and "When it runs", ADR-347 points 7 and 8).
+//! The task that owns the update check: its schedule, each check and its connection.
 //!
 //! [`ReleaseCheck`] starts and stops the task through the handle of the runtime, so a commit can
 //! call it outside the runtime. Each run of the task has an epoch of the slot of `api`. The task

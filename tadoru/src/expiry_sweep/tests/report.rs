@@ -1,5 +1,5 @@
 //! The report of the schedule: the first reason that holds a zone past its time, from the same
-//! facts as its timer, and its retry time (task 22, "What blocks a sweep").
+//! facts as its timer, and its retry time.
 
 use std::time::Duration;
 
@@ -95,7 +95,7 @@ fn the_clock_holds_each_zone_past_its_time() {
         assert_eq!(report.checked_at, after(0));
         let schedule = read_with(clock, future(), base);
         assert_eq!(reason_at(&schedule, base), (None, None), "{clock:?}");
-        // No zone held: the report names no gate and no incoherent sample (review ES22-A-001).
+        // No zone held: the report names no gate and no incoherent sample.
         let report = schedule.report(ExpiryTask::Running, base);
         assert_eq!((report.gate, report.unsampled), (None, false), "{clock:?}");
     }
@@ -149,8 +149,8 @@ fn the_outage_holds_a_group_after_its_limit() {
 }
 
 /// A parked zone gives its state, a listed zone among them, and the state that the writer passed
-/// over gives its state too, until the next publish (review ES22-P-004). A block of the clock that
-/// the writer met, and the read did not, gives `gate` or `clock`. Nothing found gives no reason.
+/// over gives its state too, until the next publish. A block of the clock that the writer met, and
+/// the read did not, gives `gate` or `clock`. Nothing found gives no reason.
 #[test]
 fn a_state_and_what_the_writer_met_give_their_reasons() {
     let base = Instant::now();
@@ -207,7 +207,7 @@ fn a_state_and_what_the_writer_met_give_their_reasons() {
         let mut schedule = read_with(runs, zone_at("example-test", Some(T - 5), None), base);
         schedule.record(&id("example-test"), &outcome, base);
         assert_eq!(reason_at(&schedule, base), (reason, None), "{outcome:?}");
-        // What the writer met reaches the report of the node too (review ES22-002).
+        // What the writer met reaches the report of the node too.
         let report = schedule.report(ExpiryTask::Running, base);
         let gate = matches!(outcome, ExpiryOutcome::Blocked(ClockBlock::Gate(_)))
             .then_some(ExpiryGate::Wrong);
@@ -233,8 +233,8 @@ fn a_state_and_what_the_writer_met_give_their_reasons() {
 
 /// A refusal gives `rule`, or `cross-file`, and a failure `failed`, with the time of the retry,
 /// while the retry waits. Once the retry is past, the zone is due and has no reason. A change of
-/// the records ends the refusal at the next read, though the next due time stays (review
-/// ES22-P-003). Breaks: the retry left out; the refusal kept across a change.
+/// the records ends the refusal at the next read, though the next due time stays. Breaks: the retry
+/// left out; the refusal kept across a change.
 #[test]
 fn a_refusal_and_a_failure_hold_the_zone_until_the_retry() {
     let base = Instant::now();
@@ -298,7 +298,7 @@ fn the_first_reason_wins() {
         Trigger::Timer,
         base,
     );
-    // No retry is said under a state or the gate: nothing is tried at it (review ES22-A-011).
+    // No retry is said under a state or the gate: nothing is tried at it.
     assert_eq!(
         reason_at(&schedule, base),
         (Some(ExpiryBlocked::State(ExpiryState::Frozen)), None)
@@ -349,7 +349,7 @@ fn the_times_of_the_report_follow_the_wall_time_of_the_read() {
 
 /// The times of the report are wall time, from the sample, where the zone clock runs four minutes
 /// apart from the wall clock: `checked_at` and `retry_at` follow the wall, and whether a group is
-/// past follows the zone clock (review ES22-004).
+/// past follows the zone clock.
 #[test]
 fn the_times_of_the_report_are_wall_time_where_the_zone_clock_runs_apart() {
     let base = Instant::now();

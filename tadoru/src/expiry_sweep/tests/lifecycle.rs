@@ -1,6 +1,5 @@
 //! What the task publishes, from its start to its end: the report, the gauge of each zone and the
-//! counter of removed records, and the warnings once a day (task 22, reviews ES22-P-005,
-//! ES22-P-006, ES22-P-010, ES22-P-011).
+//! counter of removed records, and the warnings once a day.
 
 use tadoru_core::{ExpiryBlocked, ExpiryReport, ExpiryTask};
 
@@ -73,8 +72,7 @@ async fn the_report_and_the_gauges_follow_the_task_from_start_to_stop() {
     let report = report_of(&sweeper);
     let running = super::super::start(sweeper);
     assert_eq!(report.load().task, ExpiryTask::Starting);
-    // The first report, waited for by what it says rather than by time (reviews ES22-007,
-    // ES22-A-010).
+    // The first report, waited for by what it says rather than by time.
     until("the first report", || {
         report.load().task == ExpiryTask::Running && reason(&report).is_some()
     })
@@ -126,7 +124,7 @@ async fn the_report_and_the_gauges_follow_the_task_from_start_to_stop() {
 }
 
 /// An abort before the first poll of the task still publishes its end, `Failed`: the watch is made
-/// before the spawn and moves into the task (review ES22-P-006).
+/// before the spawn and moves into the task.
 #[tokio::test(start_paused = true)]
 async fn an_abort_before_the_first_poll_publishes_the_end() {
     let (_dir, manager, live) = serving(&format!("old 60 IN A 192.0.2.10 {}\n", mark(T - 5)));
@@ -140,8 +138,8 @@ async fn an_abort_before_the_first_poll_publishes_the_end() {
     assert!(task.await.unwrap_err().is_cancelled());
     assert_eq!(reads(&counts), 0);
     assert_eq!(report.load().task, ExpiryTask::Failed);
-    // The report holds no zone, and the zone is due all the same: health reads the live zones,
-    // so it says that the task ended, with the restart (review ES22-F-002).
+    // The report holds no zone, and the zone is due all the same: health reads the live zones, so
+    // it says that the task ended, with the restart.
     assert!(report.load().zones.is_empty());
     let timed = api::expiry::timed_zones(live.snapshot().zones.iter());
     let health = api::expiry::health_of(Some(&report.load()), Some(&clock.snapshot()), timed)
@@ -157,8 +155,8 @@ async fn an_abort_before_the_first_poll_publishes_the_end() {
 }
 
 /// An abort after a report leaves `Failed`, and each zone with a group past its time held by the
-/// clock, since no sweep runs in this run (review ES22-P-006). The zone is held by a state first,
-/// so the reason changes at the end.
+/// clock, since no sweep runs in this run. The zone is held by a state first, so the reason changes
+/// at the end.
 #[tokio::test(start_paused = true)]
 async fn an_abort_after_a_report_holds_the_zones_past_their_time() {
     let (_dir, manager, live) = serving(&format!("old 60 IN A 192.0.2.10 {}\n", mark(T - 5)));
@@ -180,7 +178,7 @@ async fn an_abort_after_a_report_holds_the_zones_past_their_time() {
 }
 
 /// A panic of the task publishes `Failed` on its unwind, and a clock that a panic broke ends the
-/// task with `Failed` too, each zone past its time held by the clock (review ES22-P-006).
+/// task with `Failed` too, each zone past its time held by the clock.
 #[tokio::test(start_paused = true)]
 async fn a_panic_and_a_broken_clock_publish_the_end() {
     // A panic of the task itself, at its second look.
@@ -195,8 +193,7 @@ async fn a_panic_and_a_broken_clock_publish_the_end() {
     }));
     let report = report_of(&panicking);
     let (stop, task) = super::super::start(panicking).parts_for_tests();
-    // The first report with its zone, not the count of reads, which moves before the read runs
-    // (review ES22-F-003).
+    // The first report with its zone, not the count of reads, which moves before the read runs.
     until("the first report", || reason(&report).is_some()).await;
     // A tick wakes the task for its second look.
     host.pass(Duration::from_secs(1)).await;
@@ -234,12 +231,11 @@ async fn a_panic_and_a_broken_clock_publish_the_end() {
     ));
     let (mut sweeper, _counts) = sweeper(&manager, &live, &clock, Arc::new(|| false));
     // A slow read before its sample: the count of reads moves before the read runs, so the test
-    // waits for the report, not for the count, before it arms the panic (review ES22-F-003).
+    // waits for the report, not for the count, before it arms the panic.
     sweeper.before_read = Some(Arc::new(|| std::thread::sleep(Duration::from_millis(200))));
     let report = report_of(&sweeper);
     let (stop, task) = super::super::start(sweeper).parts_for_tests();
-    // The first report with its zone, not the count of reads, which moves before the read runs
-    // (review ES22-F-003).
+    // The first report with its zone, not the count of reads, which moves before the read runs.
     until("the first report", || reason(&report).is_some()).await;
     panics.store(true, Ordering::SeqCst);
     let ticked = {
@@ -258,9 +254,9 @@ async fn a_panic_and_a_broken_clock_publish_the_end() {
 }
 
 /// A sweep that fails at each try warns once in the day, though it is tried again many times, and
-/// again after the day; its report says `failed` with the time of the retry (decision 545, review
-/// ES22-P-010). The journal of the zone fails through a hook that a build with debug assertions
-/// alone holds. Break: the limiter left out, and the warning comes at each try.
+/// again after the day; its report says `failed` with the time of the retry. The journal of the
+/// zone fails through a hook that a build with debug assertions alone holds. Break: the limiter
+/// left out, and the warning comes at each try.
 #[cfg(debug_assertions)]
 #[tokio::test(start_paused = true)]
 async fn a_sweep_that_keeps_failing_warns_once_a_day() {
@@ -297,12 +293,12 @@ async fn a_sweep_that_keeps_failing_warns_once_a_day() {
     stopped(running).await;
 }
 
-/// What the route reads is what the scheduler saw (review ES22-P-012): a rule refuses the sweep of
-/// a timed NS whose DS has no time, and the row of the zone, read as the route reads it from the
-/// zone that it serves and its version, gives `rule` with the retry an hour on, the health report
-/// lists the zone, and the gauge of `rule` reads 1. A fix of the zone moves its version, so the row
-/// gives no reason of the zone before, though the task has not looked yet (review ES22-P-003); the
-/// record then leaves, and the gauge of `rule` goes to 0.
+/// What the route reads is what the scheduler saw: a rule refuses the sweep of a timed NS whose DS
+/// has no time, and the row of the zone, read as the route reads it from the zone that it serves
+/// and its version, gives `rule` with the retry an hour on, the health report lists the zone, and
+/// the gauge of `rule` reads 1. A fix of the zone moves its version, so the row gives no reason of
+/// the zone before, though the task has not looked yet; the record then leaves, and the gauge of
+/// `rule` goes to 0.
 #[tokio::test(start_paused = true)]
 async fn the_route_reads_what_the_scheduler_saw() {
     let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
@@ -362,10 +358,10 @@ async fn the_route_reads_what_the_scheduler_saw() {
     stopped(running).await;
 }
 
-/// Each outcome shows before the later zones of the round run (review ES22-P-005, ES22-A-009): a
-/// rule refuses the sweep of `a-test`, and the sweep of `b-test`, due after it, waits at a
-/// rendezvous while the test reads the report. Break: no publish after an outcome, and the report
-/// still says nothing of `a-test` there.
+/// Each outcome shows before the later zones of the round run: a rule refuses the sweep of
+/// `a-test`, and the sweep of `b-test`, due after it, waits at a rendezvous while the test reads
+/// the report. Break: no publish after an outcome, and the report still says nothing of `a-test`
+/// there.
 #[tokio::test(start_paused = true)]
 async fn each_outcome_shows_before_the_next_zone_of_the_round() {
     let cut = format!(
@@ -422,10 +418,10 @@ fn holds_b(live: &config::Live) -> bool {
         .is_some_and(|zone| zone.holds().any(|record| record.name == name))
 }
 
-/// A publish between the read of the zones and the read of their versions leaves the report with
-/// no version, so the route shows no reason of records that the scheduler did not read; the next
-/// look gives the version and the reason again (reviews ES22-001, ES22-A-003). Break: the
-/// versions from a view of another snapshot, and the route shows the reason at once.
+/// A publish between the read of the zones and the read of their versions leaves the report with no
+/// version, so the route shows no reason of records that the scheduler did not read; the next look
+/// gives the version and the reason again. Break: the versions from a view of another snapshot, and
+/// the route shows the reason at once.
 #[tokio::test(start_paused = true)]
 async fn a_publish_between_the_reads_leaves_no_version() {
     let (_dir, manager, live) = serving(&refused_cut());
@@ -479,7 +475,7 @@ async fn a_publish_between_the_reads_leaves_no_version() {
 
 /// A comment alone keeps the serial and the wait of a refusal, and moves the version of the
 /// records: the route gives no reason of the records before the note, until the task looks again,
-/// and then the reason again (reviews ES22-P-003, ES22-A-009).
+/// and then the reason again.
 #[tokio::test(start_paused = true)]
 async fn a_comment_moves_the_version_and_the_reason_follows_it() {
     let (_dir, manager, live) = serving(&refused_cut());
@@ -509,8 +505,8 @@ async fn a_comment_moves_the_version_and_the_reason_follows_it() {
     };
     assert_eq!(row(now).blocked, Some(api::expiry::BlockedReason::Rule));
     // A comment alone keeps the serial and the wait of the refusal, and moves the version: the
-    // route gives no reason of the records before, until the task looks again, and then the
-    // reason again (review ES22-A-009).
+    // route gives no reason of the records before, until the task looks again, and then the reason
+    // again.
     let before = manager
         .zone_view()
         .and_then(|view| view.records_version(&id))
@@ -552,11 +548,11 @@ async fn a_comment_moves_the_version_and_the_reason_follows_it() {
     stopped(running).await;
 }
 
-/// A writer outcome keeps the version of the read only where it judged the records of that read
-/// (review ES22-F-001): at v1 a record is past its time, and right before the writer a hand edit
-/// publishes v2, whose cut a rule refuses. The refusal is of v2, so a route that still serves v1
-/// gets no reason; once the task looks at v2, the route of v2 gets `rule`. Break: the version of
-/// the read kept for the outcome, and the v1 row reads `rule`.
+/// A writer outcome keeps the version of the read only where it judged the records of that read: at
+/// v1 a record is past its time, and right before the writer a hand edit publishes v2, whose cut a
+/// rule refuses. The refusal is of v2, so a route that still serves v1 gets no reason; once the
+/// task looks at v2, the route of v2 gets `rule`. Break: the version of the read kept for the
+/// outcome, and the v1 row reads `rule`.
 #[tokio::test(start_paused = true)]
 async fn a_refusal_of_newer_records_gives_no_reason_to_the_older_version() {
     let (_dir, manager, live) = serving(&format!("old 60 IN A 192.0.2.10 {}\n", mark(T - 5)));

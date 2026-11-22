@@ -132,7 +132,7 @@ pub(super) fn head(
         ));
     }
     // Every value of every field, and each coding of a list, so a second field or a second coding
-    // cannot hide behind a first `identity` (review UF-002).
+    // cannot hide behind a first `identity`.
     let identity = |value: &hyper::header::HeaderValue| {
         value.to_str().is_ok_and(|value| {
             value
@@ -147,9 +147,9 @@ pub(super) fn head(
             "the feed answered 200 with an encoding of its body, and the check asks for none",
         ));
     }
-    // Every value of every field, and each length of a list such as `5000000, 5000000`, which
-    // hyper takes where they agree (review UF-001). A length that does not read is refused too:
-    // hyper refuses one before the head comes here, so that fails safe.
+    // Every value of every field, and each length of a list such as `5000000, 5000000`, which hyper
+    // takes where they agree. A length that does not read is refused too: hyper refuses one before
+    // the head comes here, so that fails safe.
     let fits = |value: &hyper::header::HeaderValue| {
         value.to_str().is_ok_and(|value| {
             value.split(',').map(str::trim).all(|length| {

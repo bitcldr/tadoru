@@ -83,10 +83,10 @@ fn removed(left: usize) -> ExpiryOutcome {
 }
 
 /// With no outage, a record due now is due at the read, and one due two seconds after the read is
-/// due two seconds after it, with no tick and no publish between (review SC21-P-001). In an
-/// outage, a record at or before its limit is due at the read, and one after it gives no timer:
-/// the end of the outage is an event of the clock. A record far ahead gives a timer one day ahead
-/// at the most (Q3). Breaks: no timer for a record ahead; the outage ignored.
+/// due two seconds after it, with no tick and no publish between. In an outage, a record at or
+/// before its limit is due at the read, and one after it gives no timer: the end of the outage is
+/// an event of the clock. A record far ahead gives a timer one day ahead at the most. Breaks: no
+/// timer for a record ahead; the outage ignored.
 #[test]
 fn the_deadline_of_a_zone_follows_its_records_and_the_outage() {
     let base = Instant::now();
@@ -121,9 +121,9 @@ fn the_deadline_of_a_zone_follows_its_records_and_the_outage() {
     assert_eq!(schedule.due(base), Vec::<zone::ZoneId>::new());
 }
 
-/// A zone that is parked gives no timer, its retry included, so a retry that passes while the
-/// zone is frozen, while the clock holds, or while the outage holds makes no loop of wakes (review
-/// SC21-P-002). The control: the same zone unparked is due at the read, its retry past.
+/// A zone that is parked gives no timer, its retry included, so a retry that passes while the zone
+/// is frozen, while the clock holds, or while the outage holds makes no loop of wakes. The control:
+/// the same zone unparked is due at the read, its retry past.
 #[test]
 fn a_parked_zone_gives_neither_its_records_nor_its_retry() {
     let base = Instant::now();
@@ -202,9 +202,9 @@ fn the_due_zones_go_by_their_time_then_by_id() {
     );
 }
 
-/// The waits after failures in a row are 1, 2, 4, 8, 16, 32 and then 60 minutes, and stay at 60
-/// (review SC21-P-003). A sweep that removed records clears the count, `left > 0` included. A
-/// refusal waits an hour. Breaks: a wait computed past its cap; a count that a removal keeps.
+/// The waits after failures in a row are 1, 2, 4, 8, 16, 32 and then 60 minutes, and stay at 60. A
+/// sweep that removed records clears the count, `left > 0` included. A refusal waits an hour.
+/// Breaks: a wait computed past its cap; a count that a removal keeps.
 #[test]
 fn the_waits_after_failures_double_to_an_hour_and_a_removal_clears_them() {
     let base = Instant::now();
@@ -241,8 +241,8 @@ fn the_waits_after_failures_double_to_an_hour_and_a_removal_clears_them() {
 }
 
 /// A due zone gives way to waiting updates, looks at the queue again after a second, and gives way
-/// no longer 10 minutes after it first did, whatever the publishes between (review SC21-P-002).
-/// With no update waiting it does not give way.
+/// no longer 10 minutes after it first did, whatever the publishes between. With no update waiting
+/// it does not give way.
 #[test]
 fn a_due_zone_gives_way_for_ten_minutes_through_publishes() {
     let base = Instant::now();
@@ -271,7 +271,7 @@ fn a_due_zone_gives_way_for_ten_minutes_through_publishes() {
 }
 
 /// A state passed over, nothing found, and a block that the read did not see wait for the next
-/// publish or event of the clock, not for the next timer, so they make no loop (SC21-P-002).
+/// publish or event of the clock, not for the next timer, so they make no loop.
 #[test]
 fn an_outcome_that_waits_ends_at_a_publish_or_a_clock_event() {
     let base = Instant::now();
@@ -305,9 +305,8 @@ fn an_outcome_that_waits_ends_at_a_publish_or_a_clock_event() {
     }
 }
 
-/// One warning of a key a day at most, each key apart, and the time of the last
-/// warning of a key is kept whatever comes between, so reasons that alternate do not repeat a
-/// warning within the day (review ES22-P-010).
+/// One warning of a key a day at most, each key apart, and the time of the last warning of a key is
+/// kept whatever comes between, so reasons that alternate do not repeat a warning within the day.
 #[test]
 fn a_warning_goes_once_a_day_for_a_key() {
     let base = Instant::now();
@@ -326,8 +325,8 @@ fn a_warning_goes_once_a_day_for_a_key() {
 }
 
 /// A backlog that the bound of a sweep cuts gives way to the updates for 10 minutes once, and then
-/// drains, rather than giving way again after each sweep (review SC21-A-005). The control: a sweep
-/// that leaves nothing ends the wait, so the next records give way again.
+/// drains, rather than giving way again after each sweep. The control: a sweep that leaves nothing
+/// ends the wait, so the next records give way again.
 #[test]
 fn a_backlog_gives_way_once_and_then_drains() {
     let base = Instant::now();
@@ -353,8 +352,8 @@ fn a_backlog_gives_way_once_and_then_drains() {
 }
 
 /// A refusal waits an hour, unless the zone changes: a new serial, a new due time or new expiry
-/// times end the wait, so the fix of an operator goes at the next read (reviews SC21-A-006,
-/// SC21-F-002, SC21-G-001). The control: a read of the same zone keeps the wait.
+/// times end the wait, so the fix of an operator goes at the next read. The control: a read of the
+/// same zone keeps the wait.
 #[test]
 fn a_change_of_the_zone_ends_the_wait_of_a_refusal() {
     let base = Instant::now();
@@ -385,7 +384,7 @@ fn a_change_of_the_zone_ends_the_wait_of_a_refusal() {
         (1, T - 1, 7, false),
         (2, T - 1, 7, true),
         (1, T - 2, 7, true),
-        // An expiry time that changes and keeps the serial and the next due time (SC21-F-002).
+        // An expiry time that changes and keeps the serial and the next due time.
         (1, T - 1, 8, true),
     ] {
         schedule.refresh(&read(1, T - 1, 7), Trigger::Start, base);
@@ -401,8 +400,8 @@ fn a_change_of_the_zone_ends_the_wait_of_a_refusal() {
     }
 }
 
-/// A read with no states of the manager keeps the state of the read before, but a freeze, which
-/// the zone itself says (review SC21-A-007).
+/// A read with no states of the manager keeps the state of the read before, but a freeze, which the
+/// zone itself says.
 #[test]
 fn a_read_without_states_keeps_the_states_before() {
     let base = Instant::now();

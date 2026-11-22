@@ -1,7 +1,7 @@
 //! The counters, the gauge and the warning of the ledger with real rounds of the prunes over a real
-//! store (task L2b2b of `10-dynamic-updates-later.md`). The rows of the ledger and the failure of
-//! the store come through a second connection to `control.sqlite`: a trigger that aborts the stamp
-//! rolls the whole batch back, as a full disk does.
+//! store. The rows of the ledger and the failure of the store come through a second connection to
+//! `control.sqlite`: a trigger that aborts the stamp rolls the whole batch back, as a full disk
+//! does.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::path::{Path, PathBuf};
@@ -101,12 +101,12 @@ fn tick(manager: &ConfigManager, warnings: &mut Warnings, at: Instant) -> Vec<St
         .collect()
 }
 
-/// The ledger counts what a batch committed and nothing of a batch that rolled back: the first
-/// tick stamps 5 rows in the start hold, with the gauge at 1; a failure at the stamp inside the
-/// hold moves no count and stamps no row, counts one failure, and the gauge stays 1; the tick
-/// after it stamps the 2 rows that waited; past the hold every row goes, and the gauge reads 0, as
-/// it does at the next tick, which deletes nothing (review L2BA-002). Breaks: the counts of a
-/// batch taken before its commit, and a gauge set from the deletes.
+/// The ledger counts what a batch committed and nothing of a batch that rolled back: the first tick
+/// stamps 5 rows in the start hold, with the gauge at 1; a failure at the stamp inside the hold
+/// moves no count and stamps no row, counts one failure, and the gauge stays 1; the tick after it
+/// stamps the 2 rows that waited; past the hold every row goes, and the gauge reads 0, as it does
+/// at the next tick, which deletes nothing. Breaks: the counts of a batch taken before its commit,
+/// and a gauge set from the deletes.
 #[cfg(debug_assertions)]
 #[test]
 fn real_rounds_count_the_ledger_after_a_commit_alone() {
@@ -200,9 +200,9 @@ fn a_failing_ledger_warns_once_an_hour_and_again_after_a_commit_of_no_rows() {
     assert_eq!(tick(&manager, &mut warnings, at(3_760)).len(), 1);
 }
 
-/// The gauge follows the hold while every batch fails (review L2B-001): a start whose batch fails
-/// reads 1, and a failure past the end of the hold reads 0. The batch that commits after it,
-/// which stamps and deletes nothing, reads 0 too. Break: a failure that leaves the gauge.
+/// The gauge follows the hold while every batch fails: a start whose batch fails reads 1, and a
+/// failure past the end of the hold reads 0. The batch that commits after it, which stamps and
+/// deletes nothing, reads 0 too. Break: a failure that leaves the gauge.
 #[cfg(debug_assertions)]
 #[test]
 fn the_gauge_follows_the_hold_while_the_batches_fail() {
@@ -234,9 +234,8 @@ fn the_gauge_follows_the_hold_while_the_batches_fail() {
 
 /// The gauge reads 1 from the start of the process, before its first batch: the first batch of the
 /// start, the window's, finds it at 1 when it reads its clock under the lock of the applier, and a
-/// start whose applier is closed runs no batch and still says the hold (reviews L2B-001,
-/// L2BF-003). Breaks: a start that does not set the gauge first, and one that sets it after its
-/// batches.
+/// start whose applier is closed runs no batch and still says the hold. Breaks: a start that does
+/// not set the gauge first, and one that sets it after its batches.
 #[test]
 fn the_start_sets_the_gauge_before_its_first_batch() {
     let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();

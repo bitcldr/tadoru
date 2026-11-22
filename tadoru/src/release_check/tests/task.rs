@@ -132,11 +132,11 @@ fn lines(kept: &Kept, level: &str, message: &str) -> usize {
         .count()
 }
 
-/// The race of review UC-C-001. The task stops in a pause after its check and before its publish
-/// takes the lock, on the thread of the runtime, so the abort cannot cut it. A thread outside the
-/// runtime turns the check off and on, and both calls return. The task then runs on to its publish,
-/// which the epoch refuses, and it ends. Nothing of the old epoch shows, up to the first check of
-/// the new task. Break: drop the compare of the epoch in `UpdateSlot::publish`, and `9.9.9` shows.
+/// A race: the task stops in a pause after its check and before its publish takes the lock, on the
+/// thread of the runtime, so the abort cannot cut it. A thread outside the runtime turns the check
+/// off and on, and both calls return. The task then runs on to its publish, which the epoch
+/// refuses, and it ends. Nothing of the old epoch shows, up to the first check of the new task.
+/// Break: drop the compare of the epoch in `UpdateSlot::publish`, and `9.9.9` shows.
 #[tokio::test(start_paused = true)]
 async fn a_task_past_its_last_yield_cannot_publish_after_a_stop() {
     let pause = Pause::at(Point::Publish);

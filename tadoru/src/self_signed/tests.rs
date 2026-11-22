@@ -847,7 +847,7 @@ fn made_b(step: Step) -> Vec<&'static str> {
     }
 }
 
-/// C3 after a power loss: the rename may or may not have lasted, and each pointer serves.
+/// After a power loss: the rename may or may not have lasted, and each pointer serves.
 #[test]
 fn after_a_power_loss_in_the_rename_either_pointer_serves() {
     let key = rcgen::KeyPair::generate().unwrap();
@@ -883,8 +883,8 @@ fn after_a_power_loss_in_the_rename_either_pointer_serves() {
     }
 }
 
-/// C4 and C6: a crash before the prune, or in the middle of it, leaves an old directory, whole or
-/// in part. The start removes it and keeps the two that `current` names, byte for byte.
+/// A crash before the prune, or in the middle of it, leaves an old directory, whole or in part. The
+/// start removes it and keeps the two that `current` names, byte for byte.
 #[test]
 fn after_a_crash_in_the_prune_the_start_keeps_the_two_named_generations() {
     let key = rcgen::KeyPair::generate().unwrap();

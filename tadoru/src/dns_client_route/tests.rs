@@ -197,7 +197,7 @@ async fn ask_when_free(
 
 /// A dispatcher that keeps what is logged at `INFO` and above on this thread, and its reader. A
 /// second dispatcher stays alive for the test binary, so a callsite that another test's thread
-/// meets first is still wanted here (decision 607, `crates/config/src/zones.rs`).
+/// meets first is still wanted here.
 pub(super) fn capture() -> (tracing::subscriber::DefaultGuard, impl Fn() -> String) {
     #[derive(Clone, Default)]
     struct Kept(Arc<Mutex<Vec<u8>>>);
@@ -542,10 +542,10 @@ fn answered_with(query: &ClientQuery, flags: u8) -> Attempt {
     )
 }
 
-/// Each outcome of an attempt through `attempt_of`, and through `unconverted` and `convert`, as
-/// the route answers it, and the retried pair of a UDP answer with TC and a TCP timeout (review
-/// CT-A-004). Break: map one `Unanswered` arm or one `outcome_of` arm to another word, or take the
-/// message of the retry in place of the UDP answer that it did not replace.
+/// Each outcome of an attempt through `attempt_of`, and through `unconverted` and `convert`, as the
+/// route answers it, and the retried pair of a UDP answer with TC and a TCP timeout. Break: map one
+/// `Unanswered` arm or one `outcome_of` arm to another word, or take the message of the retry in
+/// place of the UDP answer that it did not replace.
 #[tokio::test]
 async fn each_outcome_reaches_the_answer_as_its_word() {
     let target = ClientTarget::parse("192.0.2.53", None).unwrap();
@@ -1025,8 +1025,8 @@ async fn a_refused_target_writes_its_warning() {
 }
 
 /// A query that starts with names off writes no name, though a revision turns them on while it
-/// runs: the line reads names as the query started and as the line is written, and names only
-/// for both (Zeus decision 708, review CN-A-001). Break: drop the start from `names_now`.
+/// runs: the line reads names as the query started and as the line is written, and names only for
+/// both. Break: drop the start from `names_now`.
 #[cfg(debug_assertions)]
 #[tokio::test]
 async fn a_line_names_nothing_that_was_asked_while_names_were_off() {
@@ -1067,8 +1067,8 @@ async fn a_line_names_nothing_that_was_asked_while_names_were_off() {
 }
 
 /// Each of the two lines names its question for names on at the start and now alone, of the four
-/// pairs (Zeus decision 708, review CR-P-005). The positive control is the pair of two ons. Break:
-/// read `store_names` of the moment of the line alone.
+/// pairs. The positive control is the pair of two ons. Break: read `store_names` of the moment of
+/// the line alone.
 #[test]
 fn each_line_names_its_question_for_both_ons_alone() {
     let asked = to("192.0.2.53", "pair.test");

@@ -273,11 +273,11 @@ fn a_round_dropped_at_its_refresh_frees_its_prefix_in_the_same_pass() {
     }
 }
 
-/// (R-NT10-001, R-NT11-001) A round may wait as long as REFRESH, and never longer (RFC 1996
-/// section 4.3). A round of a REFRESH of 60 seconds waits from 0 behind a transfer. Where the place
-/// frees at 60 seconds, the round starts then, and a jitter of one second is cut to nothing, so the
-/// first send is at 60 seconds. Where it frees at 59.5 seconds, the jitter is cut to half of the
-/// 500 ms left. Either way the deadline is 60 seconds.
+/// A round may wait as long as REFRESH, and never longer (RFC 1996 section 4.3). A round of a
+/// REFRESH of 60 seconds waits from 0 behind a transfer. Where the place frees at 60 seconds, the
+/// round starts then, and a jitter of one second is cut to nothing, so the first send is at 60
+/// seconds. Where it frees at 59.5 seconds, the jitter is cut to half of the 500 ms left. Either
+/// way the deadline is 60 seconds.
 #[test]
 fn a_round_at_its_refresh_starts_and_the_jitter_keeps_the_deadline() {
     for (free, first) in [(60_000, 60_000), (59_500, 59_750)] {
@@ -296,8 +296,8 @@ fn a_round_at_its_refresh_starts_and_the_jitter_keeps_the_deadline() {
     }
 }
 
-/// (R-NT11-001) A zone whose REFRESH is 0 notifies a free target once, at once. Control: a round
-/// that a transfer holds back at its exact REFRESH of 60 seconds is dropped then.
+/// A zone whose REFRESH is 0 notifies a free target once, at once. Control: a round that a transfer
+/// holds back at its exact REFRESH of 60 seconds is dropped then.
 #[test]
 fn a_refresh_of_zero_sends_at_once_and_a_held_round_is_dropped_at_its_refresh() {
     let t0 = Instant::now();
@@ -325,10 +325,10 @@ fn a_refresh_of_zero_sends_at_once_and_a_held_round_is_dropped_at_its_refresh() 
     );
 }
 
-/// (C-001) A change round that cannot start holds back the start rounds of its address and its
-/// prefix alone. The change round of `z1` at `192.0.2.53` has no start of its address left at 7
-/// seconds, and its prefix has one. A start round to `198.51.100.53` starts. Control: a start round
-/// to `192.0.2.54`, in the prefix of the change round, waits, though its prefix has a start.
+/// A change round that cannot start holds back the start rounds of its address and its prefix
+/// alone. The change round of `z1` at `192.0.2.53` has no start of its address left at 7 seconds,
+/// and its prefix has one. A start round to `198.51.100.53` starts. Control: a start round to
+/// `192.0.2.54`, in the prefix of the change round, waits, though its prefix has a start.
 #[test]
 fn a_held_back_change_round_holds_back_its_own_address_and_prefix_alone() {
     for (other, starts) in [("198.51.100.53:53", vec!["z2"]), ("192.0.2.54:53", vec![])] {
@@ -359,8 +359,8 @@ fn a_held_back_change_round_holds_back_its_own_address_and_prefix_alone() {
     }
 }
 
-/// (A-002) A newer serial leaves the round in flight to its end, and waits behind it. At the end
-/// a round of the newer serial follows, with a new ID.
+/// A newer serial leaves the round in flight to its end, and waits behind it. At the end a round of
+/// the newer serial follows, with a new ID.
 #[test]
 fn a_newer_serial_waits_behind_the_round_in_flight() {
     let t0 = Instant::now();
@@ -396,9 +396,9 @@ fn a_newer_serial_replaces_a_waiting_one() {
     );
 }
 
-/// (A-001) Ten zones change at once for a target that never answers, each round 122 seconds
-/// long. Under a paused clock to 120 seconds, two rounds are in flight, never more. The third
-/// starts when the first ends.
+/// Ten zones change at once for a target that never answers, each round 122 seconds long. Under a
+/// paused clock to 120 seconds, two rounds are in flight, never more. The third starts when the
+/// first ends.
 #[tokio::test(start_paused = true)]
 async fn a_target_that_never_answers_holds_two_rounds_at_most() {
     let mut rounds = Rounds::default();

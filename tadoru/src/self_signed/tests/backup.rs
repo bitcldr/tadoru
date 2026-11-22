@@ -59,11 +59,10 @@ fn held(lock: &Path) -> bool {
 }
 
 #[cfg(debug_assertions)]
-/// The test of task 16a of `11-console-parity/07-web-service.md`: a backup
-/// paused after its listing, while a commit of C runs and its prune would remove A. The commit
-/// waits for the backup, which holds the lock from its listing to its last read. The archive holds
-/// the store as it was, and no lock: a restore of it serves B, keeps A, and the start removes C,
-/// which nothing named, and makes the lock again. Then the commit ends: C serves, and A is gone.
+/// A backup paused after its listing, while a commit of C runs and its prune would remove A. The
+/// commit waits for the backup, which holds the lock from its listing to its last read. The archive
+/// holds the store as it was, and no lock: a restore of it serves B, keeps A, and the start removes
+/// C, which nothing named, and makes the lock again. Then the commit ends: C serves, and A is gone.
 /// Break: no hold, or a hold taken after the listing, or let go before the last read. The commit
 /// then runs in the pause, removes A, and the backup fails to read it, or a probe finds the lock
 /// free.
@@ -196,7 +195,7 @@ fn a_change_that_waited_while_the_lock_was_replaced_waits_for_the_new_one() {
 
 /// A backup of an unresolved store carries the `current` that the disk holds, which names the
 /// generation of the commit that failed, whole. A restore of it serves that generation, with the
-/// one before it kept (review BL-P-007, `manual/server/backup.md`).
+/// one before it kept (`manual/server/backup.md`).
 #[test]
 fn a_backup_of_an_unresolved_store_restores_the_current_on_the_disk() {
     let root = tempfile::tempdir().unwrap();

@@ -201,7 +201,7 @@ async fn the_read_stops_at_the_frame_that_passes_the_bound() {
     assert_eq!(*polled.lock().unwrap(), 6);
     let (body, _) = frames(&[4 * MIB, 1]);
     assert!(read(body).await.is_err());
-    // A length past the bound polls no frame at all (review UF-001).
+    // A length past the bound polls no frame at all.
     let (mut body, polled) = frames(&[10]);
     body.length = Some(5_000_000);
     assert_eq!(read(body).await.unwrap_err().reason(), Reason::Body);
