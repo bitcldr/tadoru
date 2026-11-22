@@ -1,10 +1,10 @@
 name: CI
 
 # The gate. A pull request runs on hosted runners: format, clippy, the Rust tests, the console
-# checks and the workflow lint, and no fuzz (ADR-375). A push to main runs the same on the
-# self-hosted runner, and adds the build and replay of each fuzz target and the image from source.
-# `ci passed` is the one status that a release reads. The search of the fuzzers, a minute or 30 of
-# each target, runs at night in scheduled.yml.
+# checks and the workflow lint, and no fuzz. A push to main runs the same on the self-hosted runner,
+# and adds the build and replay of each fuzz target and the image from source. `ci passed` is the
+# one status that a release reads. The search of the fuzzers, a minute or 30 of each target, runs at
+# night in scheduled.yml.
 on:
   push:
     branches: [main]
@@ -142,15 +142,14 @@ jobs:
       # One crate's tests in release as well, because a release build can behave differently and
       # nothing else here would notice. The zone index was built inside a `debug_assert!` once: a
       # release build evaluated none of it, every lookup answered `None`, and every test passed
-      # because a test build does evaluate it. This step is the guard for that class
-      # (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+      # because a test build does evaluate it. This step is the guard for that class.
       - name: cargo test -p zone --release
         run: cargo test -p zone --release
 
       # A release build of every target, which turns the `test-support` feature of the crates on
-      # through the dev-dependencies. Each test hook of those crates is behind `debug_assertions`
-      # as well, and holds a twin of its name in a build without it, so a hook that lost that
-      # gate fails this build (`03-config-store-and-api/04-command-write-path.md`).
+      # through the dev-dependencies. Each test hook of those crates is behind `debug_assertions` as
+      # well, and holds a twin of its name in a build without it, so a hook that lost that gate
+      # fails this build.
       - name: cargo check --release --all-targets
         run: cargo check --release --all-targets
 
@@ -242,11 +241,11 @@ jobs:
         run: mise exec -- pnpm build
 
   # The fuzz targets of a push: each one builds, and replays its seeds and every input that ever
-  # crashed it, under the sanitizer of the fuzz build. libFuzzer runs each input once
-  # (`-runs=0`) and searches nothing, so a target takes seconds. The search, a minute and 30
-  # minutes of each target, runs at night in scheduled.yml (ADR-375). A pull request runs no fuzz.
-  # One job per fuzz workspace: it builds the crate once (the maintainer, 2026-11-13). The time
-  # limit covers a cold cache: the install of cargo-fuzz and a sanitizer build of up to 18 targets.
+  # crashed it, under the sanitizer of the fuzz build. libFuzzer runs each input once (`-runs=0`)
+  # and searches nothing, so a target takes seconds. The search, a minute and 30 minutes of each
+  # target, runs at night in scheduled.yml. A pull request runs no fuzz. One job per fuzz workspace:
+  # it builds the crate once (the maintainer, 2026-11-13). The time limit covers a cold cache: the
+  # install of cargo-fuzz and a sanitizer build of up to 18 targets.
   fuzz-replay:
     name: fuzz replay ${{ matrix.crate }}
     if: github.event_name != 'pull_request'
@@ -507,7 +506,7 @@ jobs:
   # cannot remove fails this job, and so blocks the release too.
   image-source:
     name: the image builds from source and answers
-    # A push and a run by hand. A pull request builds no image (ADR-375).
+    # A push and a run by hand. A pull request builds no image.
     if: github.event_name != 'pull_request'
     runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-latest' }}
     timeout-minutes: 60

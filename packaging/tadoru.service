@@ -1,8 +1,8 @@
 # The systemd unit. Install it at /etc/systemd/system/tadoru.service, or let
 # packaging/install.sh do it.
 #
-# See docs/04-blocking-and-first-deploy/13-packaging-basics.md for the reasoning behind the
-# privilege lines and the two writable roots.
+# The comment above each line gives the reasoning behind the privilege lines and the two writable
+# roots.
 
 [Unit]
 Description=Tadoru DNS and DHCP server

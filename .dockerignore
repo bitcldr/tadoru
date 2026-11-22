@@ -9,8 +9,8 @@
 .github/
 .remember/
 bench/
-# The web console: only the files that its build reads (ADR-351). The rest stays out, above all
-# console/out/, so the image embeds the build of its own Node stage and never a local one, and
+# The web console: only the files that its build reads. The rest stays out, above all console/out/,
+# so the image embeds the build of its own Node stage and never a local one, and
 # console/node_modules/ and console/.env*. A new top-level entry of console/ stays out until it is
 # named here, and tadoru/tests/packaging.rs fails until it is named here or in the test.
 console/*

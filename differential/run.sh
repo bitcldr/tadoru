@@ -33,8 +33,8 @@
 #                   question is asked.
 #
 # A zone whose records hold an ANAME is never served by BIND: BIND reads no ANAME in a file, and no
-# transfer carries one (ADR-068). As a primary, BIND leaves it out of named.conf. compare.py leaves
-# its names out of the comparison in every mode.
+# transfer carries one. As a primary, BIND leaves it out of named.conf. compare.py leaves its names
+# out of the comparison in every mode.
 
 set -euo pipefail
 

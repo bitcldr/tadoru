@@ -1,5 +1,5 @@
 # The upstream, which holds the fixture zone and answers what the server under test asks for. See
-# docs/04-blocking-and-first-deploy/14-benchmark-harness.md.
+# manual/server/benchmarks.md.
 #
 # For the cached target this instance can be on the same machine. After the prefill pass it answers
 # nothing, so it takes no CPU during the measured window. For the mixed target it belongs on a

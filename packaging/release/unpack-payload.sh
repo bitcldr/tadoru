@@ -1,8 +1,7 @@
 #!/bin/sh
 #
 # Checks a release payload, and unpacks the archive of one architecture for the tests of a release
-# that `.github/workflows/release.yml` runs. See "The tests of the payload" in
-# docs/18-ops-polish/01-packaging-final.md.
+# that `.github/workflows/release.yml` runs.
 #
 #   packaging/release/unpack-payload.sh PAYLOAD SHA ARCH OUT [--emulated]
 #

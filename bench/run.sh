@@ -1,7 +1,7 @@
 #!/bin/bash
 #
-# Run a benchmark, or serve one. See docs/04-blocking-and-first-deploy/14-benchmark-harness.md for
-# what each load measures and what the two targets are.
+# Run a benchmark, or serve one. See manual/server/benchmarks.md for what each load measures and
+# what the two targets are.
 #
 # A real run is two machines, so this has two sides:
 #
@@ -548,8 +548,8 @@ stat_of() {
 	printf '%s\n' "$2" | sed -n "s/^[[:space:]]*$1:[[:space:]]*//p" | head -1
 }
 
-# One block per load, in the shape docs/99-reference/benchmarks.md holds. Copying a run into that
-# file is then a copy rather than a formatting job.
+# One block per load, in the shape that the results of manual/server/benchmarks.md hold. Copying a
+# run into that page is then a copy rather than a formatting job.
 #
 # `dnsperf` reports no percentiles. It gives an average with a minimum and a maximum, and a standard
 # deviation, so those are what a block carries. An earlier version of this claimed a 50th and a 99th

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Read each case of a `(` that opens an entry with this server and with BIND, and print a table of
-# where each reading puts the record (docs/09-authoritative-zones/04-zone-files.md).
+# where each reading puts the record.
 #
 # Writes the cases of layouts/cases.py, reads each one with the example `master_dump` of the zone
 # crate and with `named-checkzone -D` in the image of bind/Dockerfile, and prints the table of

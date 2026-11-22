@@ -1,9 +1,9 @@
 #!/bin/sh
 # Makes the OCI archives of xtask/src/image.rs again: tiny images that BuildKit exports with
-# `--output type=oci`, as the release build exports its image. Each holds one file,
-# /usr/bin/tadoru, whose bytes are a line that names its architecture. `setcap` runs in a stage
-# of the build platform, as in step 5 of "The build" in docs/18-ops-polish/01-packaging-final.md,
-# and the stage of the target platform runs no command.
+# `--output type=oci`, as the release build exports its image. Each holds one file, /usr/bin/tadoru,
+# whose bytes are a line that names its architecture. `setcap` runs in a stage of the build
+# platform, as in packaging/release/Release.Dockerfile, and the stage of the target platform runs no
+# command.
 #
 #   good.tar    linux/amd64 and linux/arm64
 #   one.tar     linux/amd64 alone

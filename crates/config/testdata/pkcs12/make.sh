@@ -5,9 +5,10 @@
 #   OPENSSL_1_1=/path/to/openssl-1.1.1w OPENSSL_3=/path/to/openssl-3 OPENSSL_1_0=/path/to/1.0.2 \
 #     OPENSSL_3_PREFIX=/path/to/openssl-3/prefix CC=cc ./make.sh
 #
-# `./make.sh task12` writes only the files that task 12 added, and `./make.sh task11c` and
-# `./make.sh task13` those of tasks 11c and 13. A whole run writes them too.
-# OPENSSL_3_PREFIX holds the headers and the library that write.c links against.
+# `./make.sh task12` writes only the files of the decryption of the safes and of the keys,
+# `./make.sh task11c` only the seeds of the fuzz target, and `./make.sh task13` only the chains. A
+# whole run writes them too. OPENSSL_3_PREFIX holds the headers and the library that write.c links
+# against.
 #
 # The salts are random, so a new run writes other bytes, and every test still passes. After a run,
 # write the file of the bare empty password again, and check it with the second step:
@@ -59,7 +60,7 @@ export11() { "$OPENSSL_1_1" pkcs12 -export -in cert.pem -inkey key.pem "$@"; }
 export3() { "$OPENSSL_3" pkcs12 -export -in cert.pem -inkey key.pem "$@"; }
 export10() { "$OPENSSL_1_0" pkcs12 -export -in cert.pem -inkey key.pem "$@"; }
 
-# The files of task 12: the decryption of the safes and of the keys.
+# The files of the decryption of the safes and of the keys.
 task12() {
   : "${OPENSSL_3_PREFIX:?the prefix of an openssl of 3, with its headers}"
   # The oracle: the key and the certificate as DER, which every file that opens must give back.
@@ -98,8 +99,8 @@ if [ "${1:-}" = task12 ]; then
   exit 0
 fi
 
-# The files of task 11c: the seeds of the fuzz target pkcs12_read, with 8 iterations each, so they
-# open within the bounds of a fuzz build. `src/pkcs12/tests/seeds.rs` copies them into the seeds.
+# The seeds of the fuzz target pkcs12_read, with 8 iterations each, so they open within the bounds
+# of a fuzz build. `src/pkcs12/tests/seeds.rs` copies them into the seeds.
 task11c() {
   export3 -out openssl3-legacy-iter-8.p12 -passout pass:secret -legacy -iter 8
   export3 -out openssl3-keybag-iter-8.p12 -passout pass:secret -keypbe NONE -iter 8
@@ -119,8 +120,8 @@ task11c() {
   chmod 0644 ./*.p12
 }
 
-# The files of task 13: a chain of three that OpenSSL issued, a root, an intermediate and a leaf for
-# the test key, with the DER of each, which the tests hold the order to. The keys of the root and the
+# The chains: a chain of three that OpenSSL issued, a root, an intermediate and a leaf for the test
+# key, with the DER of each, which the tests hold the order to. The keys of the root and the
 # intermediate are thrown away.
 task13() {
   local dir
