@@ -5,9 +5,9 @@
 //! to one taking 400 milliseconds while a healthy one sits idle. Round-robin is
 //! no better: it spreads the damage evenly instead of avoiding it.
 //!
-//! The failure caching in `03-negative-caching.md` handles an upstream that is
-//! plainly broken. This handles the commoner case, where an upstream still
-//! answers but is now the slowest way to an answer.
+//! The failure caching of the negative cache handles an upstream that is plainly broken. This
+//! handles the commoner case, where an upstream still answers but is now the slowest way to an
+//! answer.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
@@ -96,8 +96,8 @@ pub struct Order {
     pub probe: Option<Probe>,
     /// Whether the first of `upstreams` was chosen to take a sample: a turn of exploration, or an
     /// upstream with no sample yet. A race sends it alone, so no other upstream wins and drops it
-    /// before its sample (`11-console-parity/05-resolver-and-forwarders.md`, "The pair, and fresh
-    /// samples"). Read from the [`Choice`] of the call that chose, never worked out again after it.
+    /// before its sample. Read from the [`Choice`] of the call that chose, never worked out again
+    /// after it.
     pub sampling: bool,
 }
 
@@ -125,7 +125,7 @@ impl Reason {
 
 /// The upstream that [`UpstreamHealth::choose_among`] chose, and why. One call answers both, after
 /// it moved its counters once, so another question that chooses at the same moment cannot change
-/// the reason of this one (review RACE-07).
+/// the reason of this one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Choice {
     pub(crate) index: usize,
@@ -240,7 +240,7 @@ impl UpstreamHealth {
         }
 
         // An upstream with no sample comes before any comparison, a lone open one included, so a
-        // race sends it alone and it gets its sample (review ATH-5B-01). No counter moves.
+        // race sends it alone and it gets its sample. No counter moves.
         if let Some(unknown) =
             (0..self.len()).find(|index| open_at(*index) && self.smoothed(*index).is_none())
         {
@@ -301,9 +301,8 @@ impl UpstreamHealth {
     /// rest is over, the one that waited longest. The probe is the server's own question, which the
     /// resolution sends before the client's, and it is not in [`Order::upstreams`]. The probe goes
     /// out whatever is left of the deadline: its reply ends the rest, and only its silence for a
-    /// whole timeout settles one (R-UFA-002). Where every upstream rests, the route sends that
-    /// probe alone, one at a time, with no attempt after it in this order, and otherwise nothing:
-    /// `None`.
+    /// whole timeout settles one. Where every upstream rests, the route sends that probe alone, one
+    /// at a time, with no attempt after it in this order, and otherwise nothing: `None`.
     pub fn order(
         &self,
         upstreams: &[Upstream],
@@ -316,8 +315,8 @@ impl UpstreamHealth {
 
     /// [`Self::order`] from the rests `seen`, read a moment before. Where the claim of a route at
     /// rest then finds every upstream moved, a reply that cleared a rest among them, the rests are
-    /// read again rather than the question failed (R-UF-006). Split out so a test can put the reply
-    /// between the read and the claim.
+    /// read again rather than the question failed. Split out so a test can put the reply between
+    /// the read and the claim.
     fn order_seen(
         &self,
         upstreams: &[Upstream],
@@ -411,7 +410,7 @@ impl UpstreamHealth {
     /// it, and then the lease of the route, where the probe took one. The level and the suspicion
     /// stay. Without this, a probe that the budget, the sockets or the deadline of one resolution
     /// kept from leaving held the route for a whole lease, and every other question of the route
-    /// failed `resting` meanwhile (R-UF2-001).
+    /// failed `resting` meanwhile.
     ///
     /// Where the upstream no longer holds the claim, nothing goes back. Two leases of the route
     /// taken in one second are the same two numbers, so a probe whose claim moved on would give
@@ -465,10 +464,9 @@ impl UpstreamHealth {
     /// measured one.
     ///
     /// The histogram takes nothing, because there is no measurement to put in it. A REFUSED that
-    /// arrived at once is not a ten second answer, and
-    /// `02-forwarder-and-cache/05-latency-based-selection.md` reads the difference between this
-    /// counter and that histogram as the attempts nobody answered. Found by review, which saw the
-    /// synthetic value going into the histogram and the documented difference always zero.
+    /// arrived at once is not a ten second answer, so the difference between this counter and that
+    /// histogram is the attempts nobody answered. Found by review, which saw the synthetic value
+    /// going into the histogram and the documented difference always zero.
     pub fn record_unanswered(
         &self,
         upstream: usize,
@@ -538,7 +536,7 @@ impl UpstreamHealth {
         let seconds = after.until().saturating_sub(at);
         if before.settled_by(heard) {
             // Every failed probe is counted, the ones at the longest rest as well: a count that
-            // stops at the cap says the upstream recovered when it did not (R-UFA-003).
+            // stops at the cap says the upstream recovered when it did not.
             match before.level() {
                 0 => tracing::warn!(
                     route,
@@ -739,8 +737,7 @@ mod tests {
         Destination::Address(socket(n))
     }
 
-    /// The numbers in `05-latency-based-selection.md`, which the file states as
-    /// the behaviour of an alpha of 0.2 rather than assuming it.
+    /// The numbers of the average at an alpha of 0.2, stated here rather than assumed.
     #[test]
     fn one_sample_moves_the_average_a_long_way() {
         assert_eq!(
@@ -1275,10 +1272,10 @@ mod tests {
 
     /// A probe given back frees its upstream and the lease of its route, so the next order of a
     /// route at rest claims the probe again. A second give-back of the same probe, after another
-    /// resolution claimed it again, frees nothing, the lease of the route included (R-UF2-001).
-    /// Break: skip the lease of the route in `release`, and the next order finds the probe out.
-    /// Break: give the lease of the route back whether or not the claim went back, and the stale
-    /// give-back frees the lease of the new probe.
+    /// resolution claimed it again, frees nothing, the lease of the route included. Break: skip the
+    /// lease of the route in `release`, and the next order finds the probe out. Break: give the
+    /// lease of the route back whether or not the claim went back, and the stale give-back frees
+    /// the lease of the new probe.
     #[test]
     fn a_probe_given_back_frees_its_upstream_and_its_route() {
         let list = upstreams(2);
@@ -1410,11 +1407,11 @@ mod tests {
         assert_eq!(health.choose(&list), 0, "there is nowhere else to go");
     }
 
-    /// Each choice carries the branch that made it (review RACE-07). Two upstreams with samples,
-    /// the second the fastest: over 100 turns from a counter at 0, the first 90 are `Fastest` on
-    /// it and the last 10 are `Explore` on the other. One upstream open is `Only`, and an open
-    /// upstream with no sample is `Unknown`, ahead of any comparison. Break: read the counter again
-    /// after the choice to name the reason, and turn 89 reads 90 and says `Explore` of the fastest.
+    /// Each choice carries the branch that made it. Two upstreams with samples, the second the
+    /// fastest: over 100 turns from a counter at 0, the first 90 are `Fastest` on it and the last
+    /// 10 are `Explore` on the other. One upstream open is `Only`, and an open upstream with no
+    /// sample is `Unknown`, ahead of any comparison. Break: read the counter again after the choice
+    /// to name the reason, and turn 89 reads 90 and says `Explore` of the fastest.
     #[test]
     fn each_choice_carries_the_branch_that_made_it() {
         let list = upstreams(3);
@@ -1540,8 +1537,8 @@ mod tests {
     }
 
     /// A lone open upstream with no sample is `Unknown`, not `Only`, so its order samples and a
-    /// race sends it alone (review ATH-5B-01). No counter moves. Break: return `Only` for one open
-    /// upstream before the check of a sample, as the first version did.
+    /// race sends it alone. No counter moves. Break: return `Only` for one open upstream before the
+    /// check of a sample, as the first version did.
     #[test]
     fn a_lone_open_upstream_with_no_sample_is_a_sample() {
         let list = upstreams(3);
@@ -1562,13 +1559,13 @@ mod tests {
 
     /// The order and its `sampling` for every pattern of rests over three upstreams, at the turns
     /// 0, 89, 90, 99 and 100 of the counter, and how far each order moves the two counters, all
-    /// against literals (review ATH-5B-02). The averages are 10, 20 and 30 ms, so the first open
-    /// upstream by speed is the fastest. A turn of exploration takes the first open upstream that
-    /// is not the fastest, because `explores` starts at 0. Where one upstream is open, nothing is
-    /// compared and no counter moves. Where all three rest, no order may be asked. The last rows
-    /// give upstream 2 no sample: it leads the order, alone open or not, and no counter moves.
-    /// Break: move the `fetch_add` of `choices` above the check of a sample, and the counters of
-    /// the rows of one open upstream and of no sample move.
+    /// against literals. The averages are 10, 20 and 30 ms, so the first open upstream by speed is
+    /// the fastest. A turn of exploration takes the first open upstream that is not the fastest,
+    /// because `explores` starts at 0. Where one upstream is open, nothing is compared and no
+    /// counter moves. Where all three rest, no order may be asked. The last rows give upstream 2 no
+    /// sample: it leads the order, alone open or not, and no counter moves. Break: move the
+    /// `fetch_add` of `choices` above the check of a sample, and the counters of the rows of one
+    /// open upstream and of no sample move.
     #[test]
     fn every_pattern_of_rests_gives_its_order_and_moves_its_counters() {
         // The order, whether it samples, and the moves of `choices` and `explores`.

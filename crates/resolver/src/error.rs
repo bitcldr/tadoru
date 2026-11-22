@@ -123,10 +123,9 @@ pub enum UpstreamError {
     /// The TLS handshake with an encrypted upstream failed for a reason other than its
     /// certificate, such as a version or a cipher that the two sides do not share.
     ///
-    /// The text names the kind of the failure alone, which [`UpstreamError::handshake`] reads
-    /// from the source as the error is made, so a copy keeps it: the source can hold text that the
-    /// peer sent (task 8s, kind K10). The source stays for a caller that matches on it, and no
-    /// form of the error shows it.
+    /// The text names the kind of the failure alone, which [`UpstreamError::handshake`] reads from
+    /// the source as the error is made, so a copy keeps it: the source can hold text that the peer
+    /// sent. The source stays for a caller that matches on it, and no form of the error shows it.
     #[error("the TLS handshake with {address} failed: {category}")]
     Handshake {
         address: Destination,
@@ -137,9 +136,9 @@ pub enum UpstreamError {
     /// The certificate of an encrypted upstream did not pass: another name, an unknown issuer, or
     /// a date out of range. No query went out.
     ///
-    /// The text names the kind of the refusal alone, which [`UpstreamError::certificate`] reads
-    /// as the error is made: the source can hold the names that the certificate of the peer
-    /// presents (task 8s, kind K10). No form of the error shows the source.
+    /// The text names the kind of the refusal alone, which [`UpstreamError::certificate`] reads as
+    /// the error is made: the source can hold the names that the certificate of the peer presents.
+    /// No form of the error shows the source.
     #[error("the certificate of {address} was refused: {category}")]
     Certificate {
         address: Destination,
@@ -207,7 +206,7 @@ pub enum UpstreamError {
 
 /// The error of a library that a variant of [`UpstreamError`] keeps for a caller that matches on
 /// it. Neither its `Display` nor its `Debug` shows it, and it is the end of the chain of sources,
-/// because its text can hold what the peer sent (task 8s, kind K10).
+/// because its text can hold what the peer sent.
 pub struct Withheld<E>(pub E);
 
 impl<E> std::fmt::Debug for Withheld<E> {

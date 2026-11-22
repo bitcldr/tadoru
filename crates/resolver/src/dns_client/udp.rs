@@ -1,5 +1,4 @@
-//! The attempt of the DNS client over UDP (`11-console-parity/03-dns-client.md`, "What a reply must
-//! be", task 6).
+//! The attempt of the DNS client over UDP.
 
 use std::net::SocketAddr;
 
@@ -34,10 +33,10 @@ use crate::client::{MAX_DATAGRAM, bind_ephemeral};
 ///    ICMP refusal reach the attempt. A datagram that came between the bind and the connect can
 ///    still wait in the queue, so the attempt also reads the source of each datagram, and ignores
 ///    one from another address or port without counting it (RFC 5452 section 9.1).
-/// 8. The send, and then each read into 4097 octets, which [`super::Sent::judge`] judges. A datagram
-///    from the server that breaks a rule is dropped and counted, and the attempt reads on. A verdict
-///    counts only where the clock is still before the deadline after it: a late datagram ends the
-///    attempt as its timeout, and a broken one is counted first (review DH10-003).
+/// 8. The send, and then each read into 4097 octets, which [`super::Sent::judge`] judges. A
+///    datagram from the server that breaks a rule is dropped and counted, and the attempt reads on.
+///    A verdict counts only where the clock is still before the deadline after it: a late datagram
+///    ends the attempt as its timeout, and a broken one is counted first.
 ///
 /// An error of the connect or the send ends the attempt: the refusals of the network are
 /// `unreachable`, a timeout of the socket is the timeout of the attempt, and every other kind is
@@ -153,7 +152,7 @@ async fn exchange(
 /// The verdict of one datagram from the target: the answer, or `None` where it broke a rule, which
 /// `heard` counts, and the attempt waits on. The verdict counts only where `clock` still reads
 /// before the deadline after the judge. A late one ends the attempt as its timeout, the rule of a
-/// late datagram counted (decision 515, review DH10-003).
+/// late datagram counted.
 pub(super) fn on_datagram(
     sent: &Sent,
     datagram: &[u8],

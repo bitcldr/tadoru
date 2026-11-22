@@ -1,5 +1,4 @@
-//! What a reply of the DNS client must be (`11-console-parity/03-dns-client.md`, "What a reply must
-//! be", reviews DC-P-009, DC-A-006 and DC-A-007, decisions 493 and 495).
+//! What a reply of the DNS client must be.
 
 use std::fmt;
 
@@ -99,7 +98,7 @@ pub enum Broken {
     /// `Content-Length` that does not match the body. The text is that of h2.
     Http(String),
     /// The connection or the stream of a reply over HTTP/3 broke a rule of HTTP/3 that the client
-    /// found, or passed a bound: a fixed reason, with no text of the peer (decision 679, Q3).
+    /// found, or passed a bound: a fixed reason, with no text of the peer.
     Http3(&'static str),
     /// The stream ended before a whole reply: before the length field, inside it, or inside the
     /// message that it names.

@@ -244,10 +244,10 @@ fn a_retry_that_fails_keeps_the_udp_reply() {
 }
 
 /// On a paused clock that moves only where the test moves it: the UDP server tells the test that it
-/// has the query, the test moves the clock on, and only then does the server send its reply with TC.
-/// With 99 ms left, the retry is a TCP attempt with no time left and no time of its own, and no
+/// has the query, the test moves the clock on, and only then does the server send its reply with
+/// TC. With 99 ms left, the retry is a TCP attempt with no time left and no time of its own, and no
 /// connection opens. With 100 ms left, the control, the retry reads the query on its connection,
-/// still waits 1 ms before its deadline, and ends silent at it (reviews DT-P-005 and DT-001).
+/// still waits 1 ms before its deadline, and ends silent at it.
 #[test]
 fn a_retry_with_less_than_100_ms_left_is_not_made() {
     for (left, made) in [(99u64, false), (100, true)] {
@@ -314,7 +314,7 @@ fn a_retry_with_less_than_100_ms_left_is_not_made() {
 
 /// A UDP reply with TC after 200 ms of a deadline of 500 ms, then a TCP server that reads the query
 /// and says nothing: the 300 ms left in the query end the retry, not a fresh `attempt_time` of 3 s.
-/// The retry still waits at 299 ms, and ends silent at 300 ms (reviews DT-P-002 and DT-001).
+/// The retry still waits at 299 ms, and ends silent at 300 ms.
 #[test]
 fn the_deadline_of_the_query_ends_the_retry() {
     watchdog(10, true, || async {

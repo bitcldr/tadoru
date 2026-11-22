@@ -1,5 +1,4 @@
-//! The guard of the reads of a response of HTTP/3 against a panic of `h3` 0.0.8 (decision 685,
-//! review CH-A-001).
+//! The guard of the reads of a response of HTTP/3 against a panic of `h3` 0.0.8.
 //!
 //! `h3` 0.0.8 panics where a server cuts a DATA frame short. The glue gives octets and the end of a
 //! stream in separate reads (`http3_quic.rs`). Where `h3` reads the end only after it handed out

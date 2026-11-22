@@ -95,11 +95,10 @@ impl Http3 {
     /// Send `query`, a whole DNS message with ID 0, to `address`, and wait for its answer until
     /// `deadline`.
     ///
-    /// The resend rules of DoH hold, with the rule of a rejected request (decision 659, Q3): a query
-    /// that finds its connection closed or going away sent nothing and moves to a new connection
-    /// once, and a query that loses a connection which answered before goes again once on a new
-    /// connection. A query that its server reset or refused, or whose connection was going away,
-    /// fails with no resend.
+    /// The resend rules of DoH hold, with the rule of a rejected request: a query that finds its
+    /// connection closed or going away sent nothing and moves to a new connection once, and a query
+    /// that loses a connection which answered before goes again once on a new connection. A query
+    /// that its server reset or refused, or whose connection was going away, fails with no resend.
     pub(crate) async fn ask(
         &self,
         address: &UpstreamAddress,
@@ -325,9 +324,8 @@ pub(crate) struct H3Connection {
     /// more send of a query at most.
     served: Arc<AtomicBool>,
     /// This client closed the connection for a fault of the server that `h3` does not record: a
-    /// DATA frame cut by the end of its stream. Set before the close, so every other request on
-    /// the connection fails with no resend, whether or not the driver saw the close yet (review
-    /// HP-X-001).
+    /// DATA frame cut by the end of its stream. Set before the close, so every other request on the
+    /// connection fails with no resend, whether or not the driver saw the close yet.
     broke: Arc<AtomicBool>,
     _open: Arc<OpenConnection>,
 }
@@ -351,8 +349,7 @@ impl H3Connection {
     }
 
     /// POST `body` to `uri` on a request stream of this connection, and read the answer of
-    /// `target`. The phases and their outcomes are those of the table of "The outcome of each
-    /// phase" in the design.
+    /// `target`.
     async fn ask(
         &self,
         uri: &str,
@@ -429,7 +426,7 @@ impl H3Connection {
         let age = head(response.status(), response.headers(), target).map_err(Refusal::Failed)?;
         // `h3` 0.0.8 panics in `recv_trailers` where it reads the end of the stream only after it
         // handed out the last octets of a DATA frame that is cut short, so the reads of the body
-        // and the trailers run under the guard (decision 685, `http3_cut.rs`).
+        // and the trailers run under the guard (`http3_cut.rs`).
         let read = http3_cut::guard(async {
             let mut answer = Body::default();
             while let Some(mut chunk) = stream

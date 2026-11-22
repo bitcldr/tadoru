@@ -393,8 +393,8 @@ pub(crate) async fn serve_h3(
 
 /// A server that grants the client exactly three unidirectional streams sends a GOAWAY on its
 /// control stream, and the client reads it. With grease on, the client's fourth stream waits for
-/// credit, `h3` drops the GOAWAY that it just read, and this fails (decision 659, Q4). Break: turn
-/// grease on in `builder`.
+/// credit, `h3` drops the GOAWAY that it just read, and this fails. Break: turn grease on in
+/// `builder`.
 #[tokio::test]
 async fn a_goaway_reaches_a_client_with_three_credits() {
     let mut transport = TransportConfig::default();
@@ -559,9 +559,9 @@ async fn a_request_dropped_before_its_stream_opens_nothing() {
 }
 
 /// A control stream hands exactly 16384 octets to `h3` in its life, and a GOAWAY that ends them
-/// reaches the client. With 16385, the read past the bound closes the connection before the
-/// GOAWAY. The sizes are literals, so a change of `PEER_STREAM_MOST` fails here (reviews
-/// H3C-X-003, H3C-A-006). Break: move the bound by one either way.
+/// reaches the client. With 16385, the read past the bound closes the connection before the GOAWAY.
+/// The sizes are literals, so a change of `PEER_STREAM_MOST` fails here. Break: move the bound by
+/// one either way.
 #[tokio::test]
 async fn a_control_stream_of_exactly_its_bound_keeps_its_connection() {
     for extra in [0, 1] {
@@ -649,9 +649,9 @@ async fn a_request_dropped_in_its_headers_resets_its_stream() {
 }
 
 /// A request dropped while it waits for the head of its response, or in the middle of its body,
-/// stops the response with `H3_REQUEST_CANCELLED`, and nothing panics (review H3C-P-001: the glue
-/// of `h3-quinn` took the stream into the read that waits, and the stop found none). Break: take
-/// the stream out of `RecvStream` while a read waits.
+/// stops the response with `H3_REQUEST_CANCELLED`, and nothing panics (the glue of `h3-quinn` took
+/// the stream into the read that waits, and the stop found none). Break: take the stream out of
+/// `RecvStream` while a read waits.
 #[tokio::test]
 async fn a_request_dropped_in_its_response_stops_it() {
     for part_of_the_body in [false, true] {

@@ -37,8 +37,7 @@ pub(super) async fn within<T>(deadline: Instant, step: impl Future<Output = T>) 
 
 /// The verdict of the judge of a whole reply of `got` octets, which the clock read `now` after the
 /// judge. A verdict at the deadline or after it is late and does not count: the attempt ends as a
-/// timeout with the octets that came, as a step that is ready at the deadline does (decision 515,
-/// review DH10-003).
+/// timeout with the octets that came, as a step that is ready at the deadline does.
 pub(super) fn judged(
     verdict: AttemptOutcome,
     got: usize,
@@ -108,8 +107,7 @@ pub(super) fn socket_failed(kind: ErrorKind, heard: &Heard) -> AttemptOutcome {
 
 /// The outcome of a read of a datagram that failed with `kind`, after the query went out. The error
 /// of a read of a connected UDP socket is an ICMP error that the network sent back, so every kind
-/// is `unreachable`, but a timeout of the socket, which is the timeout of the attempt (review
-/// DU-A-001).
+/// is `unreachable`, but a timeout of the socket, which is the timeout of the attempt.
 pub(super) fn datagram_read_failed(kind: ErrorKind, heard: &Heard) -> AttemptOutcome {
     match kind {
         ErrorKind::TimedOut => heard.timeout(),

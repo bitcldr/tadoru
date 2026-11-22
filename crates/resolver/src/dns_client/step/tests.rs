@@ -7,8 +7,8 @@ use tokio::time::Instant;
 use super::*;
 
 /// A step that is done exactly at the deadline does not count, and one done a millisecond before it
-/// does, the control (review DT-003). Each step is a timer of the paused clock, so it ends at the
-/// instant that the test names.
+/// does, the control. Each step is a timer of the paused clock, so it ends at the instant that the
+/// test names.
 #[tokio::test(start_paused = true)]
 async fn a_step_done_at_the_deadline_is_late() {
     let deadline = Instant::now() + Duration::from_millis(100);
@@ -58,7 +58,7 @@ fn a_connect_that_cannot_bind_is_a_failed_bind() {
 }
 
 /// A verdict that the clock reads at the deadline or after it is late: it gives the octets that
-/// came, or the silence where none came, and one before the deadline stands (review DH10-003).
+/// came, or the silence where none came, and one before the deadline stands.
 #[test]
 fn a_verdict_at_the_deadline_is_late() {
     let heard = Heard::default();

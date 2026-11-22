@@ -130,7 +130,7 @@ async fn a_server_without_h3_fails_the_handshake() {
 }
 
 /// The head of DoH holds: a 404 and a wrong media type fail as `http`, and a 204 with a body
-/// answers (decision 659, Q2). Break: take 200 alone in `doh::head`.
+/// answers. Break: take 200 alone in `doh::head`.
 #[tokio::test]
 async fn the_head_of_doh_holds() {
     for (head, ok) in [
@@ -552,10 +552,10 @@ async fn until(ready: impl Fn() -> bool) {
 }
 
 /// A request in the wait for credit, and then a GOAWAY and new credit, both ready before the next
-/// poll of the request: the GOAWAY wins, and no stream opens on the old connection (review
-/// H3C-X-001). The test polls the request by hand, so both are ready at that poll, and reads the
-/// count of the query, which a stream that opened marks. Break: poll the start before the GOAWAY
-/// in the `select!` of `H3Connection::ask`.
+/// poll of the request: the GOAWAY wins, and no stream opens on the old connection. The test polls
+/// the request by hand, so both are ready at that poll, and reads the count of the query, which a
+/// stream that opened marks. Break: poll the start before the GOAWAY in the `select!` of
+/// `H3Connection::ask`.
 #[tokio::test]
 async fn a_goaway_wins_over_credit_that_comes_with_it() {
     let mut transport = TransportConfig::default();
@@ -741,10 +741,10 @@ async fn a_goaway_that_the_watch_has_not_seen_closes_the_request() {
 
 /// A request in the wait for credit on a connection that never answered, whose connection then
 /// closes while the watch of the driver stands still at `Open`: the error of the start reaches no
-/// arm of `refused`, because nothing left, so the request is `Closed` and moves (reviews H3C-X-002,
-/// H3C-A-002). The still watch takes the branch of the GOAWAY out, so the rule of a start with no
-/// stream holds the case alone. Break: let an error of the start reach `refused` while its stream
-/// is not open, and the request is `Lost` on a connection that never served, which fails it.
+/// arm of `refused`, because nothing left, so the request is `Closed` and moves. The still watch
+/// takes the branch of the GOAWAY out, so the rule of a start with no stream holds the case alone.
+/// Break: let an error of the start reach `refused` while its stream is not open, and the request
+/// is `Lost` on a connection that never served, which fails it.
 #[tokio::test]
 async fn a_close_that_the_watch_has_not_seen_closes_the_request() {
     let mut transport = TransportConfig::default();
@@ -856,9 +856,9 @@ async fn a_goaway_that_only_h3_saw_wins_over_new_credit() {
     held.abort();
 }
 
-/// A stream past its bound of octets, before its head or in its body, on a connection that
-/// answered before: the attempt fails as `protocol`, with no resend and one query counted (review
-/// H3C-A-001). Break: let the internal error of the glue reach the arms of a lost connection.
+/// A stream past its bound of octets, before its head or in its body, on a connection that answered
+/// before: the attempt fails as `protocol`, with no resend and one query counted. Break: let the
+/// internal error of the glue reach the arms of a lost connection.
 #[tokio::test]
 async fn a_stream_past_its_bound_fails_with_no_resend() {
     for in_the_body in [false, true] {
