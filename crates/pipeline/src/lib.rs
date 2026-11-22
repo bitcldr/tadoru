@@ -7,9 +7,8 @@
 //! The stages run as plain sequential code inside `handle`: decode, policy,
 //! route, answer, finalize. They are not a chain of handler objects.
 //!
-//! A later phase adds work to a stage rather than a layer to a stack. Phase 02
-//! puts the cache and the forwarder in `route`. Phase 04 puts blocking in
-//! `policy`.
+//! New work goes into a stage rather than into a layer of a stack. The cache and the forwarder are
+//! in `route`, and blocking is in `policy`.
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
@@ -539,8 +538,7 @@ pub struct Settings {
     /// not become a flood this server aims at itself.
     pub failure_ttl: Ttl,
     /// How long a query with stale data behind it waits for a refresh before the stale answer goes
-    /// out (RFC 8767, `06-advanced-cache/01-serve-stale.md`). The window itself lives on the cache,
-    /// which the sweep reads it from.
+    /// out (RFC 8767). The window itself lives on the cache, which the sweep reads it from.
     pub stale_wait: Duration,
     /// How long a failed refresh with stale data behind it is remembered. While it lives, the
     /// stale answer goes out at once with no refresh, which is the failure recheck timer of RFC
@@ -592,9 +590,8 @@ pub struct Settings {
     /// puts it in the rate table, which every reader of the window reads.
     pub rate_window: rate::Window,
     /// The two prefix lengths that group clients beside their address, from `rate_prefix` in
-    /// `server.toml`: a `/24` and a `/56` by default (`11-console-parity/06-transport-settings.md`,
-    /// "The prefix"). A reload that changes
-    /// it regroups the rate table and the suppression, under the write guard of the table.
+    /// `server.toml`: a `/24` and a `/56` by default. A reload that changes it regroups the rate
+    /// table and the suppression, under the write guard of the table.
     pub rate_prefix: rate::Grouping,
     /// The largest answer over UDP that this server sends, and the size that the OPT record of
     /// each answer offers, from `edns_answer_payload` in `server.toml`. [`DnsService::handle`] and
@@ -659,8 +656,8 @@ pub struct Settings {
     /// zone that names rules of its own carries them in its `Overrides`, and they replace these
     /// whole. No rule by default, so no client can transfer any zone, loopback included.
     pub zone_transfer: zone::TransferRules,
-    /// How an IXFR is answered. `Whole` by
-    /// default, the answers of `02-axfr.md`; a server of one node opens `Incremental`.
+    /// How an IXFR is answered. `Whole` by default, the answers of an AXFR; a server of one node
+    /// opens `Incremental`.
     pub ixfr: Ixfr,
     /// The zones this build serves itself, alone: [`zone::Zones::new`] of no zone, under the
     /// `local_zones` of the revision. [`Settings::zones`] leaves out a built-in zone whose apex a
@@ -668,10 +665,10 @@ pub struct Settings {
     /// this one instead, as it would be where the operator wrote no zone there.
     /// Empty by default.
     pub built_in_zones: Arc<zone::Zones>,
-    /// What answers are validated with, where DNSSEC validation is on.
-    /// `None` leaves it off, and the server works as
-    /// phase 06 did. Its chain store is the ordinary route's. Each `[[forward]]` gets a store of
-    /// its own, because a link one route proved says nothing true about another route's zone.
+    /// What answers are validated with, where DNSSEC validation is on. `None` leaves it off, and
+    /// the server answers without validation. Its chain store is the ordinary route's. Each
+    /// `[[forward]]` gets a store of its own, because a link one route proved says nothing true
+    /// about another route's zone.
     pub dnssec: Option<Arc<resolver::Validator>>,
     /// Every `[[negative_trust_anchor]]` of the file, active or not. The validator reads the active
     /// entries from its own list, which the NTA task publishes. The snapshot load reads this one,
@@ -781,8 +778,8 @@ impl WalkBase {
 /// [`GroupId::DEFAULT`](tadoru_core::GroupId::DEFAULT) name nothing. So the type carries
 /// the invariant instead of a comment asking a builder to keep it.
 ///
-/// `06-client-groups.md` sketched one vector and a `default: GroupId` beside it. That field
-/// is always zero, so it says nothing the constant does not.
+/// A `default: GroupId` field beside the vector would always be zero, so it would say nothing the
+/// constant does not.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Groups {
     default: Group,
@@ -1081,12 +1078,12 @@ impl Policy {
     /// reordered list. `rebind_inside` runs the other way, because it makes the check refuse more
     /// than it did. A prefix that leaves the setting widens what is served and needs no flush, and
     /// this reads the whole list rather than the direction, because one flush on a rare edit costs
-    /// less than a rule that has to be right about which way it went.
-    /// The whole map from suffix to destination is part of that identity, not only the ordinary
-    /// list. Two destinations can answer one name differently, which is what a router answering for
-    /// `home.lan` means, so an answer fetched under the old map is not an answer under the new one.
-    /// A change to one entry therefore moves the generation and the answers cached under the old
-    /// map stop being found, which is the property ADR-004 buys.
+    /// less than a rule that has to be right about which way it went. The whole map from suffix to
+    /// destination is part of that identity, not only the ordinary list. Two destinations can
+    /// answer one name differently, which is what a router answering for `home.lan` means, so an
+    /// answer fetched under the old map is not an answer under the new one. A change to one entry
+    /// therefore moves the generation and the answers cached under the old map stop being found,
+    /// which is the property that the generation gives.
     fn cache_generation_after(running: &Self, settings: &Settings) -> Generation {
         // The settings an answer depends on are one value, `AnswerIdentity`, which a snapshot
         // carries as well, so the live rule and the snapshot read one list. Two rules
@@ -1568,13 +1565,13 @@ impl Policy {
     }
 
     /// Whether the zone `owner` of an operator may hand on what a lookup of one of its ANAME
-    /// targets read, whose chain holds `names`, the target first: the two rules of
-    /// `09-authoritative-zones/03-aname.md` at each lookup. A zone of an operator that the chain
-    /// reaches must answer every client of `owner`: its `query_from` covers that of `owner`. A
-    /// name that a `[[forward]]` or a stub answers must be one that every client of `owner` may
-    /// resolve: the `query_from` of `owner` lies inside `allow_recursion`, and inside
-    /// `encrypted_allow_recursion` where [`Settings::encrypted_listener`] says a listener reads
-    /// it. The upstream route and the zones that this build serves itself answer everybody.
+    /// targets read, whose chain holds `names`, the target first: the two rules of ANAME flattening
+    /// at each lookup. A zone of an operator that the chain reaches must answer every client of
+    /// `owner`: its `query_from` covers that of `owner`. A name that a `[[forward]]` or a stub
+    /// answers must be one that every client of `owner` may resolve: the `query_from` of `owner`
+    /// lies inside `allow_recursion`, and inside `encrypted_allow_recursion` where
+    /// [`Settings::encrypted_listener`] says a listener reads it. The upstream route and the zones
+    /// that this build serves itself answer everybody.
     ///
     /// Each name takes the route of the query path. A name at or below a cut of a zone keeps the
     /// rule of that zone, whose `query_from` refuses an outsider there too,
@@ -1706,7 +1703,7 @@ impl Policy {
             .is_none_or(inside)
     }
 
-    /// What answers this name: the four classes of `12-reverse-forwarding.md`, in their order.
+    /// What answers this name: the four classes of reverse forwarding, in their order.
     ///
     /// One walk and one rule, because two readers need the answer. The routing step needs to know
     /// where to go, and the policy step needs to know whether going there is work done for the
@@ -1742,8 +1739,8 @@ impl Policy {
             // zone this server holds goes to the zone above it, where this server holds that zone
             // too and it holds a cut at the apex. Without a cut, the apex is no name of the zone
             // above at all, which answers NXDOMAIN, and a resolver that follows RFC 8020 then
-            // denies the whole child. So the child answers its own DS question with NODATA, as in
-            // phase 04.
+            // denies the whole child. So the child answers its own DS question with NODATA, as for
+            // any child without a cut.
             //
             // The zones above are walked up to the first that holds the cut, because a zone of this
             // server can sit between the child and the zone that delegates it. Found by review.
@@ -2248,8 +2245,8 @@ fn joined_verdict(
 /// Where one chain question goes ([`Policy::chain_route`]).
 #[derive(Debug)]
 enum ChainRoute<'p> {
-    /// A zone this server holds answers the name. It is unsigned until phase 13, and it takes the
-    /// place of a signed parent, so the zone the question is about reads Insecure.
+    /// A zone this server holds answers the name. It is unsigned, and it takes the place of a
+    /// signed parent, so the zone the question is about reads Insecure.
     Local,
     /// This route answers it.
     Ask(&'p Arc<Forwarder>),
@@ -2269,9 +2266,9 @@ enum Route<'p> {
     Zone(&'p zone::Zone),
     /// A suffix an operator sends somewhere, with the client that spends its destinations.
     ///
-    /// The entry itself is not here. `Policy::forward_for` answers with it, which is what phase 07
-    /// reads `dnssec` and `note` through, and the suffix travels on the [`Forwarder`] because that
-    /// is what names it in a log line.
+    /// The entry itself is not here. `Policy::forward_for` answers with it, which is what the
+    /// validation reads `dnssec` and `note` through, and the suffix travels on the [`Forwarder`]
+    /// because that is what names it in a log line.
     Forwarded(&'p Arc<Forwarder>),
     /// A stub zone an operator wrote, whose servers a walk starts at.
     Stub(&'p StubRoute),
@@ -2472,11 +2469,11 @@ fn forward_epoch(
 /// Where the trust epochs of one build of a policy come from.
 ///
 /// A build takes each new epoch from the cache ([`Cache::next_epoch`]), so two policies over one
-/// cache never share an epoch of one route (FW1-001). Where the cache has no epoch left, the build
-/// notes it, and must not be put in force: its caller builds again `apart`, under a generation
-/// that the cache gives anew. Every part of such a generation is new, so a route keeps the epoch
-/// it had, and no epoch is taken (FW2-002). A cache given to a service built over another one is
-/// built apart too, because the epochs of the service came from the other cache (FW2-001).
+/// cache never share an epoch of one route. Where the cache has no epoch left, the build notes it,
+/// and must not be put in force: its caller builds again `apart`, under a generation that the cache
+/// gives anew. Every part of such a generation is new, so a route keeps the epoch it had, and no
+/// epoch is taken. A cache given to a service built over another one is built apart too, because
+/// the epochs of the service came from the other cache.
 struct Epochs<'c> {
     cache: &'c Cache,
     apart: bool,
@@ -2689,13 +2686,13 @@ fn build_stub_routes(
                     })
                 });
             // The epoch of the stub as it ran, while its chain store and its start stay, and a new
-            // one from the cache where either is new, so two services built from one over the
-            // cache never share one (FW1-001). The servers of a stub that learns them change with no
-            // revision, so the generation of the cache stays, and the epoch alone keeps the
-            // answers of the old servers unread, whether or not the stub validates.
-            // The epoch is the route's, so it keeps rising across a time with no servers to start
-            // at: a stub whose learned servers went and came back never meets the epoch of the
-            // servers before. Review found it starting again at 0.
+            // one from the cache where either is new, so two services built from one over the cache
+            // never share one. The servers of a stub that learns them change with no revision, so
+            // the generation of the cache stays, and the epoch alone keeps the answers of the old
+            // servers unread, whether or not the stub validates. The epoch is the route's, so it
+            // keeps rising across a time with no servers to start at: a stub whose learned servers
+            // went and came back never meets the epoch of the servers before. Review found it
+            // starting again at 0.
             let same = kept.is_some_and(|kept| {
                 same_start
                     && match (&kept.validator, &validator) {
@@ -3531,7 +3528,7 @@ fn joined_chain<'a>(prefix: Answer<'a>, chased: Answer<'a>) -> Answer<'a> {
 
 /// `answer` with `path`, and the upstream that the path names, only where the answer stays the
 /// upstream's, as `Forwarder::forward` gives them: a SERVFAIL that this server wrote, because a
-/// chain question failed or a budget ran out, is no upstream's reply (review RACE-10).
+/// chain question failed or a budget ran out, is no upstream's reply.
 fn traced_answer(answer: Answer<'static>, path: resolver::Path) -> Answer<'static> {
     let upstream = match answer.source {
         Source::Forwarded => upstream_of(Some(&path)),
@@ -4247,8 +4244,8 @@ impl DnsService {
         // stays.
         let renewed = renew_chains(&mut policy, &running, &epochs);
         if epochs.short() {
-            // The cache gave its last epoch: a reload of the same settings builds the routes
-            // under a generation that the cache gives anew (FW2-002).
+            // The cache gave its last epoch: a reload of the same settings builds the routes under
+            // a generation that the cache gives anew.
             let (revision, settings) = (running.revision, running.settings.clone());
             drop(running);
             return self.reload_as(revision, settings, true);
@@ -4275,9 +4272,9 @@ impl DnsService {
     /// Put `policy` in force, then publish its stub routes ([`DnsService::stubs_in_force`]). The
     /// two are two pointers, so a reader between the two stores sees the routes of the policy
     /// before: of another revision, whose revision says so, or of the same revision before a
-    /// refresh of a learned stub, which shows the servers before for that one store. Routes that
-    /// no policy had are never seen. The window was accepted for an admin view: it changes no
-    /// answer of DNS (review ZS2-001).
+    /// refresh of a learned stub, which shows the servers before for that one store. Routes that no
+    /// policy had are never seen. The window was accepted for an admin view: it changes no answer
+    /// of DNS.
     fn put_in_force(&self, policy: Policy) {
         let in_force = stubs_in_force_of(&policy);
         // The lists of differences of the very set that goes in force. Every path that puts a set
@@ -4289,8 +4286,8 @@ impl DnsService {
     }
 
     /// Set the gauges of the lists of differences from the set of zones in force. The binary calls
-    /// it once it installs the recorder of the metrics, which can come after the first publish:
-    /// a gauge set before that goes nowhere (R-IX15-001 of the review).
+    /// it once it installs the recorder of the metrics, which can come after the first publish: a
+    /// gauge set before that goes nowhere.
     pub fn note_differences(&self) {
         note_differences(&self.policy.load().settings.zones);
     }
@@ -4641,22 +4638,22 @@ impl DnsService {
     /// lifts on a policy rather than on a proof. In the recursive mode each server of the zone is
     /// asked. In the forwarding mode the upstream is the only path, so one reply decides.
     ///
-    /// The probe is background work under ADR-039. It takes a place under half the cap, and where
-    /// it finds none it is skipped until the next one. One place covers up to nine questions at
-    /// once in the recursive mode: the walk, and one per server. The NTA task probes one entry at
-    /// a time, so a round stays inside that bound. It reads and writes no answer cache. First it
-    /// drops the links of every chain store at and below the suffix, so a Bogus link that an earlier
-    /// probe stored does not decide this one. While the entry acts, no answer reads those links.
-    /// The drop moves the flush epoch of every chain store of the policy, and marks every store as
-    /// flushing until the last removal ends (`resolver::Chain::flush_all`). So neither the probe
-    /// nor any chase after it uses a chain reply from before it. And no chase stores a link that
-    /// rests on what it read of a chain store before the drop, a reply, a link or a state it kept,
-    /// because each carries the epoch of its store. That holds in every chain store
-    /// of the policy, for names outside the suffix too. A link that rests on evidence read after
-    /// the drop is stored. The count of flushes of the whole server does not move, so the holds of
-    /// chases stand, and the answer cache and the walk keep the writes of the resolutions in
-    /// flight. Each probe that ends moves [`telemetry::NTA_PROBES`] under its outcome. A probe that
-    /// a revision drops before its end counts nothing.
+    /// The probe is background work. It takes a place under half the cap, and where it finds none
+    /// it is skipped until the next one. One place covers up to nine questions at once in the
+    /// recursive mode: the walk, and one per server. The NTA task probes one entry at a time, so a
+    /// round stays inside that bound. It reads and writes no answer cache. First it drops the links
+    /// of every chain store at and below the suffix, so a Bogus link that an earlier probe stored
+    /// does not decide this one. While the entry acts, no answer reads those links. The drop moves
+    /// the flush epoch of every chain store of the policy, and marks every store as flushing until
+    /// the last removal ends (`resolver::Chain::flush_all`). So neither the probe nor any chase
+    /// after it uses a chain reply from before it. And no chase stores a link that rests on what it
+    /// read of a chain store before the drop, a reply, a link or a state it kept, because each
+    /// carries the epoch of its store. That holds in every chain store of the policy, for names
+    /// outside the suffix too. A link that rests on evidence read after the drop is stored. The
+    /// count of flushes of the whole server does not move, so the holds of chases stand, and the
+    /// answer cache and the walk keep the writes of the resolutions in flight. Each probe that ends
+    /// moves [`telemetry::NTA_PROBES`] under its outcome. A probe that a revision drops before its
+    /// end counts nothing.
     ///
     /// A probe whose trust moved while it ran decides nothing, and is Failed. At its start it notes
     /// what it rests on ([`ProbeTrust`]): the route it asks, with its servers, its trust epoch and
@@ -4724,10 +4721,10 @@ impl DnsService {
     /// one here. A lookup whose chain enters a stopped zone answers SERVFAIL too, because that
     /// zone holds no record to tell an owner by.
     ///
-    /// It is background work under ADR-039. A resolution it starts takes a place only where fewer
-    /// than half are in use, and charges no client's budget. Where it finds no place, the lookup
-    /// answers [`Lookup::Skipped`]. A local answer and a cache hit need no place. It holds the
-    /// deadline of a query.
+    /// It is background work. A resolution it starts takes a place only where fewer than half are
+    /// in use, and charges no client's budget. Where it finds no place, the lookup answers
+    /// [`Lookup::Skipped`]. A local answer and a cache hit need no place. It holds the deadline of
+    /// a query.
     pub async fn flatten_lookup(&self, target: &Name<'static>, qtype: RecordType) -> Lookup {
         // With no owner, no rule of an ANAME applies, so no refusal comes back.
         self.lookup_as_server(None, target, qtype)
@@ -4752,14 +4749,13 @@ impl DnsService {
             .min(policy.settings.forwarding.resolution.deadline())
     }
 
-    /// [`DnsService::flatten_lookup`] for an ANAME of the zone `owner`, with the two rules of
-    /// `09-authoritative-zones/03-aname.md` checked again on the chain of this lookup (step 3 of
-    /// the flattening task). Each zone of an operator that the chain reaches must answer every
-    /// client of the zone `owner`, and a name of the chain that a `[[forward]]` or a stub answers
-    /// must be one that every client of that zone may resolve: inside `allow_recursion`, and inside
-    /// `encrypted_allow_recursion` where an encrypted listener reads it. An outside alias can change
-    /// after the check of the set, so a lookup that breaks either rule is the refusal that names
-    /// it, and the task keeps the last good value of the set.
+    /// [`DnsService::flatten_lookup`] for an ANAME of the zone `owner`, with the two rules of ANAME
+    /// flattening checked again on the chain of this lookup. Each zone of an operator that the
+    /// chain reaches must answer every client of the zone `owner`, and a name of the chain that a
+    /// `[[forward]]` or a stub answers must be one that every client of that zone may resolve:
+    /// inside `allow_recursion`, and inside `encrypted_allow_recursion` where an encrypted listener
+    /// reads it. An outside alias can change after the check of the set, so a lookup that breaks
+    /// either rule is the refusal that names it, and the task keeps the last good value of the set.
     pub async fn flatten_lookup_of(
         &self,
         owner: &zone::ZoneId,
@@ -5420,8 +5416,7 @@ impl DnsService {
     /// Whether a line of a resolution that started under `started` may name its question: only
     /// where `store_names` was on as it started and is on in the settings in force as the line is
     /// written. So a reload that turns names off during a resolution keeps them out of its lines,
-    /// and one that turns them on names no question that was asked while they were off (reviews
-    /// CN-P-002 and CN-A-001).
+    /// and one that turns them on names no question that was asked while they were off.
     fn names_at(&self, started: &Policy) -> bool {
         started.settings.store_names && self.policy.load().settings.store_names
     }
@@ -5454,13 +5449,12 @@ impl DnsService {
         let names_epoch = Arc::new(());
         names.replaced(&running, &settings, &names_epoch, Instant::now());
 
-        // Kept when nothing it was measured against changed. The upstream list
-        // and the alpha are two of those. So is the timeout: a sample of an
-        // upstream that did not answer is the timeout itself, so raising the
-        // timeout leaves averages that were taken against a smaller one, and a
-        // silent upstream then looks faster than a healthy one. Found by review.
-        // So is the deadline: a suspicion and a rest count only attempts that had their whole
-        // timeout, and the deadline decides which ones did (R-UFA-002).
+        // Kept when nothing it was measured against changed. The upstream list and the alpha are
+        // two of those. So is the timeout: a sample of an upstream that did not answer is the
+        // timeout itself, so raising the timeout leaves averages that were taken against a smaller
+        // one, and a silent upstream then looks faster than a healthy one. Found by review. So is
+        // the deadline: a suspicion and a rest count only attempts that had their whole timeout,
+        // and the deadline decides which ones did.
         let unchanged = running.forwarder.as_ref().filter(|old| {
             old.upstreams == settings.forwarding.upstreams
                 && running.settings.forwarding.latency_alpha == settings.forwarding.latency_alpha
@@ -5604,9 +5598,9 @@ impl DnsService {
         let epochs = Epochs::of(&self.cache, false);
         let renewed = renew_chains(&mut policy, &running, &epochs);
         if epochs.short() {
-            // The cache gave its last epoch: a reload of the same settings builds the routes
-            // under a generation that the cache gives anew, and takes the lock of the names as a
-            // reload does, once in the life of a cache (FW2-002).
+            // The cache gave its last epoch: a reload of the same settings builds the routes under
+            // a generation that the cache gives anew, and takes the lock of the names as a reload
+            // does, once in the life of a cache.
             let (revision, settings) = (running.revision, policy.settings.clone());
             drop(running);
             return self.reload_as(revision, settings, true);
@@ -5644,11 +5638,11 @@ impl DnsService {
     /// already holds it: the binary reports its size on a timer, and building a
     /// second one here would report the wrong one.
     ///
-    /// The policy is built again under a generation that the new cache gives, so the parts of
-    /// the cache that the service reads are new to it. The generation and the trust epochs of the
+    /// The policy is built again under a generation that the new cache gives, so the parts of the
+    /// cache that the service reads are new to it. The generation and the trust epochs of the
     /// service came from another cache, and a second service built apart and given the same cache
     /// could hold the same ones under other chains of trust. Review found the two reading each
-    /// other's answers (FW2-001).
+    /// other's answers.
     #[must_use]
     pub fn with_cache(mut self, cache: Arc<Cache>) -> Self {
         self.cache = cache;
@@ -6094,8 +6088,7 @@ impl DnsService {
                 }
             }
         }
-        // What the answer's state lets this client read, by its own DO, CD and AD bits: the table of
-        // `07-dnssec-validation/01-chain-of-trust.md`.
+        // What the answer's state lets this client read, by its own DO, CD and AD bits.
         let (mut answer, authentic) = written(
             answer,
             request.questions.first(),
@@ -6757,8 +6750,8 @@ impl DnsService {
                 // `Policy::route`: a `[[forward]]` that covers the name, then a built-in zone that
                 // covers it. Every other name of the zone is refused, and is never asked about
                 // anywhere: the names of a narrowed zone stay inside the network (the choice of the
-                // maintainer, `08-zone-defaults.md`). Review found a REFUSED under `home.arpa`
-                // that told which names held a zone, and then a built-in zone ahead of a forward.
+                // maintainer). Review found a REFUSED under `home.arpa` that told which names held
+                // a zone, and then a built-in zone ahead of a forward.
                 //
                 // A forward is work done for the client, so a client that this server does not
                 // resolve for gets the refusal of `decide` there, as on a server without the zone.
@@ -7039,13 +7032,13 @@ impl DnsService {
     /// Follow a local alias whose target no local zone holds, or an alias that leaves a stub, where
     /// the walk of the stub stopped. `aliased` holds the aliases, and its AA bit stays on the answer.
     ///
-    /// The chase goes through the ordinary path, which is the cache and then the forwarder. So
-    /// it takes what that path takes: the deadline of the request that caused it, because this
-    /// runs inside the caller's timeout, and the forwarder of the revision the query is being
-    /// answered under. The recursion access list of `11-first-deploy-safety.md` applies here for
-    /// the same reason, and so do the forwarded suffixes of `12-reverse-forwarding.md`: the chase is
-    /// an ordinary query and not a path beside one. So the destination is the one the target's own
-    /// suffix names, which is not always the one the question's name would have used.
+    /// The chase goes through the ordinary path, which is the cache and then the forwarder. So it
+    /// takes what that path takes: the deadline of the request that caused it, because this runs
+    /// inside the caller's timeout, and the forwarder of the revision the query is being answered
+    /// under. The recursion access list applies here for the same reason, and so do the forwarded
+    /// suffixes: the chase is an ordinary query and not a path beside one. So the destination is
+    /// the one the target's own suffix names, which is not always the one the question's name would
+    /// have used.
     ///
     /// One query, not a loop. The forwarder returns the whole chain it followed, so there is no
     /// hop to count here. The local hops are bounded where the revision is checked.
@@ -7057,13 +7050,12 @@ impl DnsService {
     /// list here: the question's name is in a zone this server holds, and the aliases are data
     /// rather than work done on somebody's behalf.
     ///
-    /// The row this query logs is the row the chase earned. A query that went out says
-    /// `forwarded`, and a target already remembered says `cache`. Two rows say `local`, and both
-    /// are honest: a chase that nobody answered, because the SERVFAIL was written here, and a
-    /// target the lists block, which carries the blocked policy beside it. A row saying `local`
-    /// for a query that did go out would hide the query. The upstream column stays empty, because
-    /// the resolver returns a message and not the address that gave it (`11-query-log.md` holds
-    /// that task).
+    /// The row this query logs is the row the chase earned. A query that went out says `forwarded`,
+    /// and a target already remembered says `cache`. Two rows say `local`, and both are honest: a
+    /// chase that nobody answered, because the SERVFAIL was written here, and a target the lists
+    /// block, which carries the blocked policy beside it. A row saying `local` for a query that did
+    /// go out would hide the query. The upstream column stays empty, because the resolver returns a
+    /// message and not the address that gave it.
     #[allow(clippy::too_many_arguments)]
     async fn chase_outside<'a>(
         &self,
@@ -7602,8 +7594,8 @@ impl DnsService {
             tadoru_core::Validation::Bogus(fault) => Some(fault),
             _ => None,
         };
-        // A route at rest is a failure of the network the chase met, as a target that timed out
-        // is, though it writes no failure entry of its own question (R-UF-003).
+        // A route at rest is a failure of the network the chase met, as a target that timed out is,
+        // though it writes no failure entry of its own question.
         let failed = (chased.failed || chased.resting || fault.is_some())
             && chased.costly.is_none()
             && !chased.limited
@@ -7683,8 +7675,7 @@ impl DnsService {
     /// already there and says nothing, because the swap failed on a pointer that had moved.
     ///
     /// The line names the switch, and where the setting `enabled` of `blocking` is false, it says
-    /// that the setting keeps blocking off, so nobody reads it as blocking in force (decision 400
-    /// of `11-console-parity/02-allow-and-block-lists.md`).
+    /// that the setting keeps blocking off, so nobody reads it as blocking in force.
     ///
     /// The gauge is not written here. `report_switch` in the binary samples it on its own clock,
     /// the same as the cache and blocklist gauges, because the switch changes while no query
@@ -7712,11 +7703,10 @@ impl DnsService {
 
     /// What the blocklists say about this question, where they say anything.
     ///
-    /// `None` for a client in `bypass`, answered as though no rule matched, the smallest form
-    /// of the client model `05-client-identity.md` builds. Checked
-    /// before either set is read, and before the fast path for a file that names neither: a
-    /// bypassed client reads `bypassed` in the query log whether or not anything else is
-    /// configured.
+    /// `None` for a client in `bypass`, answered as though no rule matched, the smallest form of
+    /// the client model. Checked before either set is read, and before the fast path for a file
+    /// that names neither: a bypassed client reads `bypassed` in the query log whether or not
+    /// anything else is configured.
     ///
     /// The second value is why `blocked` is empty, when it is, for the query log row: a
     /// client the policy never ran for, or simply one no rule matched.
@@ -7724,17 +7714,16 @@ impl DnsService {
     /// One read of the compiled sets and one key, whatever the answer. The key is built once
     /// and passed to every set, so a server with five sources reverses the name once.
     ///
-    /// Steps 2 to 5 of the order `06-client-groups.md` sets. Step 1 is the setting `enabled` and
-    /// the switch, which `decide` reads before this through `blocking_off`: an operator who
-    /// turned blocking off means off for everybody, group by group included.
+    /// Steps 2 to 5 of the order of the client groups. Step 1 is the setting `enabled` and the
+    /// switch, which `decide` reads before this through `blocking_off`: an operator who turned
+    /// blocking off means off for everybody, group by group included.
     ///
     /// The pattern rules are the last step of each half, after the sorted sets, because a binary
-    /// search over a buffer is cheaper than a pattern match. They run here
-    /// rather than inside `blocklist::decide`, which that function's comment expected. `decide`
-    /// takes a key and knows nothing of the text a pattern reads or of the query type, and the
-    /// answer is the same either way: an allow beats a block wherever the two are found, so
-    /// asking the allow patterns after `decide` returns a block gives the order the design
-    /// wants.
+    /// search over a buffer is cheaper than a pattern match. They run here rather than inside
+    /// `blocklist::decide`, which that function's comment expected. `decide` takes a key and knows
+    /// nothing of the text a pattern reads or of the query type, and the answer is the same either
+    /// way: an allow beats a block wherever the two are found, so asking the allow patterns after
+    /// `decide` returns a block gives the order that the groups need.
     fn blocked<'a>(
         &self,
         question: &Question<'a>,
@@ -8130,7 +8119,7 @@ impl DnsService {
                         self.prefetch(forwarder, request, policy, client);
                     }
                     // A client asked for this name in the entry's life, which the late counter of
-                    // `02-prefetch.md` reads. Only here, after a client's hit.
+                    // the prefetch reads. Only here, after a client's hit.
                     if policy.settings.prefetch.is_some() && client.is_some() {
                         let key = tadoru_core::CacheKey::within(
                             request.question.name.clone().into_owned(),
@@ -8285,11 +8274,10 @@ impl DnsService {
                     // The leader ran out of what was left of the budget of its own question: a
                     // later half of a chase of another question, or a candidate of a race after one
                     // that reduced the share. That failure is not this question's: it asks again,
-                    // once, on its own, and runs the race again where its route races (ADR-179
-                    // point 6, decision 346). Review found a client able to hand its spent budget to
-                    // every client that waited.
-                    // It waits for that leader to leave first, or it joins the same flight again
-                    // and reads the same answer. Review found it.
+                    // once, on its own, and runs the race again where its route races. Review found
+                    // a client able to hand its spent budget to every client that waited. It waits
+                    // for that leader to leave first, or it joins the same flight again and reads
+                    // the same answer. Review found it.
                     if waited.spent && !asked_again {
                         asked_again = true;
                         answer.ended().await;
@@ -8348,8 +8336,8 @@ impl DnsService {
         .increment(1);
     }
 
-    /// A query with stale data behind it: a refresh started or joined, and a wait of
-    /// `stale_wait` for it (RFC 8767 section 5, `06-advanced-cache/01-serve-stale.md`).
+    /// A query with stale data behind it: a refresh started or joined, and a wait of `stale_wait`
+    /// for it (RFC 8767 section 5).
     ///
     /// Three outcomes. A refresh that answers inside the wait answers the client, and `fetch`
     /// already wrote it to the cache. A refresh that fails inside the wait sends the stale answer
@@ -8472,9 +8460,9 @@ impl DnsService {
     /// The stale answer for `request` from the plain cache, where serve-stale is on and the cache
     /// holds one.
     ///
-    /// The plain cache alone. The network-aware store of `05-recursive-resolver/08-ecs.md` keeps no
-    /// stale window, so a stale answer covers every client and goes out with SCOPE 0. An answer
-    /// whose every link is fresh is not stale, so it is `None` here: the fresh reads own it.
+    /// The plain cache alone. The network-aware store of ECS keeps no stale window, so a stale
+    /// answer covers every client and goes out with SCOPE 0. An answer whose every link is fresh is
+    /// not stale, so it is `None` here: the fresh reads own it.
     fn stale(
         &self,
         request: &Request<'_>,
@@ -8850,7 +8838,7 @@ impl DnsService {
         // private address in it is what says this upstream is hostile. A refusal for the whole
         // answer beats a quiet drop of the record that earned it. So the scrub below runs after
         // this and not before it. A race read it for each candidate, logged each refusal, and gives
-        // the one of its reply. One refusal counts here, for the reply that goes out (R7C-04).
+        // the one of its reply. One refusal counts here, for the reply that goes out.
         match rebound {
             Rebound::Ordinary => {}
             // The source, the upstream and the verdict stay, so the query log reads a fresh refusal
@@ -8932,14 +8920,13 @@ impl DnsService {
         let tailored_answer = tailored.is_some();
         if let Some((stored, matches)) = tailored {
             // The bounds the plain cache puts on every answer, applied here because this store
-            // holds its answers apart from it. The first version stored them as they arrived, so
-            // a tailored answer with a lifetime of a week lived a week. Found while designing
-            // `06-advanced-cache/02-prefetch.md`. A set with a lifetime of zero keeps the whole
-            // answer out, which is RFC 2181 section 8, and a chain with a set left out is not an
-            // answer.
-            // `with_ttl` keeps the signatures of each set, which the rebuild from its records
-            // dropped. The state of each set bounds it as it bounds the plain cache, and a Bogus
-            // answer is not stored here either.
+            // holds its answers apart from it. The first version stored them as they arrived, so a
+            // tailored answer with a lifetime of a week lived a week. Found while designing the
+            // prefetch. A set with a lifetime of zero keeps the whole answer out, which is RFC 2181
+            // section 8, and a chain with a set left out is not an answer. `with_ttl` keeps the
+            // signatures of each set, which the rebuild from its records dropped. The state of each
+            // set bounds it as it bounds the plain cache, and a Bogus answer is not stored here
+            // either.
             let limits = self.cache.limits();
             let bounded: Option<Vec<RecordSet>> = answer
                 .cacheable
@@ -9046,9 +9033,9 @@ impl DnsService {
         // With stale data behind the question, a failed refresh writes the failure recheck entry of
         // RFC 8767 section 5 instead, for `stale_reset_ttl`. While it lives, the stale answer goes
         // out at once. That covers a walk that spent a budget or its deadline on this question,
-        // which phase 05 does not cache, because the entry sends no client SERVFAIL, it sends them
-        // the stale answer. A failure of the machine is left to the prefix, because the entry is
-        // shared, and one client that spent the socket budget would otherwise stop every refresh
+        // which the resolver does not cache, because the entry sends no client SERVFAIL, it sends
+        // them the stale answer. A failure of the machine is left to the prefix, because the entry
+        // is shared, and one client that spent the socket budget would otherwise stop every refresh
         // it touched, for everybody.
         //
         // A failed prefetch writes the stale rule above and nothing else.
@@ -9117,9 +9104,8 @@ impl DnsService {
         answer
     }
 
-    /// The race of a forwarded question that a client waits for (`11-console-parity/05-resolver-and-
-    /// forwarders.md`, "Concurrent forwarding", ADR-341). Answers the reply that goes out, with
-    /// its path, and what rebinding protection said of it.
+    /// The race of a forwarded question that a client waits for. Answers the reply that goes out,
+    /// with its path, and what rebinding protection said of it.
     ///
     /// The race gives each candidate in the order of arrival, and the candidates are judged one at
     /// a time, with the one [`Judging`] and the one [`Spend`] of the question, so validation stays
@@ -9129,15 +9115,14 @@ impl DnsService {
     /// waits in a queue. A candidate passes where its judgement gave no failure and rebinding
     /// protection says `Ordinary` or `Allowed`; the first that passes wins, and `Race::settle`
     /// drops the rest. A candidate after another, whose share was reduced before its judgement,
-    /// fails alone where it runs out (`alone`, decision 346, review RACE-15). Where none passes,
-    /// [`fallback`] picks the reply. The loop ends where the race can give no more
-    /// candidates, no judgement runs and none waits (review RACE-14).
+    /// fails alone where it runs out (`alone`). Where none passes, [`fallback`] picks the reply.
+    /// The loop ends where the race can give no more candidates, no judgement runs and none waits.
     ///
     /// `dns_forward_races_total` counts the question where two of its exchanges went out at once:
     /// `first` where the first candidate to arrive passed the checks, `later` where it failed them
-    /// and a later one passed, `none` where none passed (the maintainer, Q4 (a)). A candidate is a
-    /// usable reply: the schedule keeps a failure code and a timeout back, so neither is first
-    /// (review R7C-05).
+    /// and a later one passed, `none` where none passed (the choice of the maintainer). A candidate
+    /// is a usable reply: the schedule keeps a failure code and a timeout back, so neither is
+    /// first.
     async fn race_forward(
         &self,
         forwarder: &Forwarder,
@@ -9159,8 +9144,8 @@ impl DnsService {
             true => resolver::Path::new(),
             false => resolver::Path::off(),
         };
-        // The verdict of rebinding protection on one reply, with its refusal logged. A refusal of
-        // a candidate that does not go out is logged and not counted (review R7C-04).
+        // The verdict of rebinding protection on one reply, with its refusal logged. A refusal of a
+        // candidate that does not go out is logged and not counted.
         let verdict = |answer: &Answer<'_>| {
             let rebound = self.rebound(request, answer, policy, forwarder);
             if let Rebound::Refused(refusal) = &rebound {
@@ -9296,7 +9281,7 @@ impl DnsService {
                 aged,
             } = failed.swap_remove(at);
             race.join(Some(entrant), paths, &mut path);
-            // It waited after its judgement for the rest of the race (review 7C-01).
+            // It waited after its judgement for the rest of the race.
             let answer = traced_answer(aged_to(answer, aged, Instant::now()), path);
             // A refused candidate was read once; any other is read now, as one reply is today.
             let rebound = match failure {
@@ -9341,9 +9326,9 @@ impl DnsService {
     /// The refusal carries no records and is remembered nowhere, so the next query reaches a
     /// corrected upstream. The cost of the rule is one forwarded query per client that asks.
     ///
-    /// A verdict and nothing else: the caller logs and counts a refusal with [`RebindRefusal::log`] and
-    /// [`RebindRefusal::count`], so a race that reads each candidate counts the reply that goes out alone
-    /// (review R7C-04).
+    /// A verdict and nothing else: the caller logs and counts a refusal with [`RebindRefusal::log`]
+    /// and [`RebindRefusal::count`], so a race that reads each candidate counts the reply that goes
+    /// out alone.
     fn rebound(
         &self,
         request: &Request<'_>,
@@ -9627,7 +9612,7 @@ impl Forwarder {
 
     /// The race of `request` over the upstreams of this route, with the one [`Judging`] of the
     /// question, which comes back whatever the race answers, so the error of a race that could not
-    /// start is read with it (review RACE-13). Its probe, where a rest is due, goes into `path`.
+    /// start is read with it. Its probe, where a rest is due, goes into `path`.
     async fn race<'a>(
         &'a self,
         request: &'a Request<'a>,
@@ -9653,7 +9638,7 @@ impl Forwarder {
     /// What one forwarded question fixes at its start, for the resolution and for the judgement of
     /// each reply: its deadlines, its `until`, its offer, and whether a budget that runs out fails
     /// it alone. A race judges each candidate with the same one, so no candidate gets a fresh
-    /// deadline (review RACE-04).
+    /// deadline.
     ///
     /// `waited` says whether a client waits on the question, which its offer then carries.
     fn judging(&self, spend: Option<&Spend>, waited: bool) -> Judging {
@@ -9680,14 +9665,14 @@ impl Forwarder {
     }
 
     /// Judge `reply`, which arrived at `arrived`, as the answer of `request`: the exit of an alias
-    /// chain that leaves the route, the chase of validation where this route validates,
-    /// what the cache can keep, and the ageing of the records by the time since `arrived`. A reply
-    /// that waited while another was judged is aged for that wait too (review RACE-04).
+    /// chain that leaves the route, the chase of validation where this route validates, what the
+    /// cache can keep, and the ageing of the records by the time since `arrived`. A reply that
+    /// waited while another was judged is aged for that wait too.
     ///
     /// `alone` says that a budget that runs out in this chase fails this question alone, with
     /// `spent()`: a later half whose share was reduced, and in a race a candidate after another
-    /// whose share was reduced (decision 346, review RACE-15). The answer comes with why it fails,
-    /// where it does, for the rank of a race where no candidate passes.
+    /// whose share was reduced. The answer comes with why it fails, where it does, for the rank of
+    /// a race where no candidate passes.
     #[allow(clippy::too_many_arguments)]
     async fn judge(
         &self,
@@ -9930,7 +9915,7 @@ struct Judging {
 }
 
 /// A judged reply: the answer, and why it fails where it does ([`Forwarder::judge`]). Named apart
-/// from the `Judged` of blocking (review RACE-17).
+/// from the `Judged` of blocking.
 #[derive(Debug)]
 struct ForwardJudged {
     answer: Answer<'static>,
@@ -9954,8 +9939,7 @@ impl ForwardJudged {
 /// `answer`, whose judgement took `aged` whole seconds off each time to live, aged to `now`: the
 /// whole seconds since it arrived, less those taken off already, in the answer and the authority
 /// sections. So a reply that waited after its judgement loses that wait, and no second is taken
-/// twice or kept (reviews 7C-01, 7C-V2-01). An answer with no moment of arrival is this server's,
-/// and stays as it is.
+/// twice or kept. An answer with no moment of arrival is this server's, and stays as it is.
 fn aged_to(answer: Answer<'static>, aged: u32, now: Instant) -> Answer<'static> {
     let Some(arrived) = answer.arrived else {
         return answer;
@@ -9980,7 +9964,7 @@ struct Failed {
 }
 
 /// Why a judged reply fails, so the rank of a race where no candidate passes reads the cause and
-/// not the code of the answer, which is SERVFAIL for most of them (review RACE-09).
+/// not the code of the answer, which is SERVFAIL for most of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Failure {
     /// A share of the budget that an earlier half or candidate reduced ran out: `spent()`.
@@ -10011,9 +9995,9 @@ impl Failure {
     }
 }
 
-/// Which reply goes out of a race where no candidate passed (the maintainer, 2026-11-09, Q3 (a)):
-/// the place in `failed`, the candidates that failed in the order they were judged, of the one
-/// whose answer goes out, or `None` where the route's own answer goes out, which
+/// Which reply goes out of a race where no candidate passed (the choice of the maintainer,
+/// 2026-11-09): the place in `failed`, the candidates that failed in the order they were judged, of
+/// the one whose answer goes out, or `None` where the route's own answer goes out, which
 /// `Race::unanswered` gives: the failure reply of the schedule, else its error.
 ///
 /// The rank, the best first:
@@ -10026,7 +10010,7 @@ impl Failure {
 /// 5. the failure reply of the route, then its error.
 ///
 /// Two of one rank go to the earlier. The rank reads the cause and not the code, so two SERVFAIL
-/// answers of different causes rank apart (review RACE-09).
+/// answers of different causes rank apart.
 fn fallback(failed: &[Failure]) -> Option<usize> {
     failed
         .iter()
@@ -10229,10 +10213,9 @@ impl Forwarder {
                 }
             };
             unheard_in_time = false;
-            // A zone this server holds answers no chain question. It is unsigned until phase 13,
-            // and it takes the place of a signed parent, so the zone the question is about reads
-            // Insecure rather than unresolvable. A
-            // route with nobody to ask leaves the chain unbuilt.
+            // A zone this server holds answers no chain question. It is unsigned, and it takes the
+            // place of a signed parent, so the zone the question is about reads Insecure rather
+            // than unresolvable. A route with nobody to ask leaves the chain unbuilt.
             let route = match policy.chain_route(&question) {
                 ChainRoute::Ask(route) => route,
                 ChainRoute::Local => {
@@ -10621,8 +10604,7 @@ impl Forwarder {
     /// rules it reads any other reply by. A failure the network caused is marked failed, so the
     /// failure cache remembers it. A failure this server caused is not: a spent budget, a deadline,
     /// a full socket budget and a root that could not be primed say nothing about the name, and
-    /// caching one denies a name that works (RFC 9520 section 3,
-    /// `05-recursive-resolver/01-iterative-resolution.md`).
+    /// caching one denies a name that works (RFC 9520 section 3).
     ///
     /// `spend` and `until` are those of [`Forwarder::forward_for`]: the walk ends at `until` at the
     /// latest, and the chase of a stub's reply spends from `spend`.
@@ -10891,8 +10873,8 @@ enum Refresh {
 
 /// Why a resolution was wanted, and who pays for it.
 ///
-/// The client lives inside the variants that have one. A resolution no client asked for then has
-/// no client to invent, which is the auto prefetch of `02-prefetch.md`.
+/// The client lives inside the variants that have one. A resolution no client asked for then has no
+/// client to invent, which is the auto prefetch.
 #[derive(Debug, Clone, Copy)]
 enum Trigger {
     /// A client asked, and waits with no bound.
@@ -11000,10 +10982,10 @@ fn counted_hit(found: resolver::CachedAnswer) -> resolver::CachedAnswer {
 /// Insecure entry is what the upstream returned, and a Bogus one is the failure entry that holds
 /// the data.
 ///
-/// Where the route does not validate, the two bits of phase 02 still bypass it. A query with
-/// checking disabled asks the upstream for data it would otherwise refuse, and storing that would
-/// serve it to the next client. A query with DO wants signatures that nothing stores, and a cached
-/// answer would hand a validating client an unsigned copy of a signed name. A `[[forward]]` with
+/// Where the route does not validate, the CD and DO bits still bypass it. A query with checking
+/// disabled asks the upstream for data it would otherwise refuse, and storing that would serve it
+/// to the next client. A query with DO wants signatures that nothing stores, and a cached answer
+/// would hand a validating client an unsigned copy of a signed name. A `[[forward]]` with
 /// `dnssec = "insecure"` is such a route on a server that validates.
 fn bypassed(request: &Request<'_>, forwarder: &Forwarder) -> bool {
     forwarder.validator.is_none() && (request.checking_disabled || request.dnssec_ok)
@@ -11078,7 +11060,7 @@ fn with_held(mut answer: Answer<'_>, asked: Asked) -> Answer<'_> {
 ///
 /// A client with CD set asked for the data, so it gets it whatever the clock says. `Indeterminate`
 /// for another reason, such as a trust point that was deleted, is not this file's: it stays the
-/// data with AD clear, and `04-trust-anchors.md` owns it.
+/// data with AD clear, and the trust anchor code owns it.
 fn graced(answer: &mut Answer<'_>, question: Option<&Name<'_>>, asked: Asked, policy: &Policy) {
     // A client with CD set is not validated, so the gate does not touch it and counts nothing.
     let Some(validator) = policy
@@ -11396,8 +11378,8 @@ fn proofs_of(verdict: &resolver::Verdict, source: Source) -> Proofs<'_> {
 }
 
 /// Whether the clock alone left this verdict undecided, with no set of another `Indeterminate`
-/// reason among its sets. A trust point that was deleted is `04-trust-anchors.md`'s, and it stays
-/// the data with AD clear. The gate acts on this verdict alone, and its codes say so.
+/// reason among its sets. A trust point that was deleted belongs to the trust anchor code, and it
+/// stays the data with AD clear. The gate acts on this verdict alone, and its codes say so.
 fn clock_alone(verdict: &resolver::Verdict) -> bool {
     let of = |state: tadoru_core::Validation| match state {
         tadoru_core::Validation::Indeterminate(reason) => Some(reason),
@@ -11622,10 +11604,9 @@ enum Unjudged {
     /// with nobody to ask, or a chain that could not be built.
     Unknown,
     /// Nothing answered the chain questions of the chase in time: its deadline passed before it
-    /// reached a verdict, or a chain question that it asked ran out of
-    /// time on its own attempt or deadline, and the chase gave no verdict without that reply (task
-    /// 15d, review CR-Y-001). Its answer says so in `timed_out`, so the lookup of the server reads
-    /// it as a timeout.
+    /// reached a verdict, or a chain question that it asked ran out of time on its own attempt or
+    /// deadline, and the chase gave no verdict without that reply. Its answer says so in
+    /// `timed_out`, so the lookup of the server reads it as a timeout.
     Late,
     /// The route of a chain question is the walk of a learned stub past its expire, whose servers
     /// can be gone.
@@ -11764,8 +11745,7 @@ fn from_cache(found: resolver::CachedAnswer, source: Source) -> Answer<'static> 
     }
 }
 
-/// Whether an answer refreshes the question it answers (RFC 8767 section 4,
-/// `06-advanced-cache/01-serve-stale.md`).
+/// Whether an answer refreshes the question it answers (RFC 8767 section 4).
 ///
 /// NOERROR or NXDOMAIN, and not a failure, a costly failure, a refusal by a limit or an answer
 /// that failed validation. Whether the
@@ -12325,9 +12305,9 @@ fn row_for(
         // are cleared with the rule above, and both are empty for a block on the name asked for.
         block_name: blocked.as_ref().and_then(|blocked| blocked.name.clone()),
         chain: blocked.as_ref().and_then(|blocked| blocked.chain.clone()),
-        // Whose policy blocked it. It follows `store_clients` rather
-        // than `store_names`: a group of one machine is that machine's name, which is the
-        // reason `05-client-identity.md` gives for the address and the client name.
+        // Whose policy blocked it. It follows `store_clients` rather than `store_names`: a group of
+        // one machine is that machine's name, which is why the address and the client name follow
+        // `store_clients` too.
         block_group: blocked
             .as_ref()
             .filter(|_| settings.store_clients)
@@ -12470,9 +12450,8 @@ struct Answer<'a> {
     /// again on its own.
     spent: bool,
     /// Every upstream of the route rests, so nothing was asked (`UpstreamError::Resting`). Not a
-    /// failure of the question, so no failure entry and no prefix hold, but a failure of the network
-    /// that the hold of a chase across routes keeps, as it keeps a target that timed out
-    /// (ADR-179, R-UF-003).
+    /// failure of the question, so no failure entry and no prefix hold, but a failure of the
+    /// network that the hold of a chase across routes keeps, as it keeps a target that timed out.
     resting: bool,
     /// Whether the resolution failed because nothing answered in time: the last attempt of a
     /// forward timed out, its deadline or that of its question was spent, or a walk ran out of its
@@ -12564,10 +12543,10 @@ const fn origin_of(origin: blocklist::Origin<'_>) -> query_log::Origin {
 
 /// What a group's rules say about one name.
 ///
-/// The name-by-name half of the order `06-client-groups.md` fixes, which the two tests of one
-/// request share: the question, before the lookup, and every target of the answer's alias chain
-/// afterward. One function for both, because a rule about a name means
-/// the same thing wherever the name came from.
+/// The name-by-name half of the order of the client groups, which the two tests of one request
+/// share: the question, before the lookup, and every target of the answer's alias chain afterward.
+/// One function for both, because a rule about a name means the same thing wherever the name came
+/// from.
 ///
 /// The guards that answer without testing anything are not here. The switch, the bypass list and
 /// a group that tests nothing are about the client rather than the name, so they run once per
@@ -12767,10 +12746,10 @@ impl BuiltIn {
 /// off reads the canary as an ordinary name, which is the only way to turn either answer off.
 ///
 /// The names are compiled in as wire bytes and parsed where they are compared, which allocates
-/// nothing: `Name::parse` borrows the slice it reads, and `Name` compares case-insensitively. The
-/// design said to build a `blocklist::Key` for each. A key exists to binary-search a compiled set,
-/// and there is no set here, so three name comparisons are the cheaper shape and the one the local
-/// zone already uses.
+/// nothing: `Name::parse` borrows the slice it reads, and `Name` compares case-insensitively. A
+/// `blocklist::Key` for each name is the other choice. A key exists to binary-search a compiled
+/// set, and there is no set here, so three name comparisons are the cheaper shape and the one the
+/// local zone already uses.
 fn built_in(name: &Name<'_>, group: &Group) -> Option<BuiltIn> {
     /// `use-application-dns.net`, which Firefox asks for before it turns on its own resolver.
     const CANARY: &[u8] = b"\x13use-application-dns\x03net\x00";
@@ -12795,11 +12774,10 @@ const UNWALKABLE_TEXT: &str = "an upstream answer whose alias chain cannot be re
 
 /// The most hops of an alias chain this server tests.
 ///
-/// Sixteen, which is the bound `resolver::cacheable` walks a chain under. A chain that goes past
-/// it is not walked further, and [`DnsService::cloaked`] refuses the answer rather than sending
-/// it. The first draft of the design said the resolver's bound covered this, and review was right
-/// that it does not: a forwarded answer arrives whole from somebody else, so a walk over an answer
-/// needs a number of its own.
+/// Sixteen, which is the bound `resolver::cacheable` walks a chain under. A chain that goes past it
+/// is not walked further, and [`DnsService::cloaked`] refuses the answer rather than sending it.
+/// The resolver's bound does not cover this, which review found: a forwarded answer arrives whole
+/// from somebody else, so a walk over an answer needs a number of its own.
 const MAX_CHAIN: usize = 16;
 
 /// The alias chain inside an answer, from the question's name forward.
@@ -13643,8 +13621,8 @@ fn dname_rewrite(rdata: &RData<'_>) -> Option<Name<'static>> {
 
 /// The type a signature covers (RFC 4034 section 3.1.1), or `None` for a record that is not one.
 ///
-/// A signature is `RData::Rrsig`, typed since phase 07, and never `RData::Unknown`: the parser
-/// types every record of the type, and `UnknownRdata::new` refuses it.
+/// A signature is `RData::Rrsig`, typed, and never `RData::Unknown`: the parser types every record
+/// of the type, and `UnknownRdata::new` refuses it.
 fn type_covered(rdata: &RData<'_>) -> Option<RecordType> {
     match rdata {
         RData::Rrsig(signature) => Some(signature.type_covered()),
@@ -14835,8 +14813,7 @@ mod tests {
 
     /// The zone the tests answer from: `example.test`.
     ///
-    /// A real zone, read from a master file the way a revision reads one. Phase 01 held two
-    /// compiled-in names here instead, because there was no zone to read them out of.
+    /// A real zone, read from a master file the way a revision reads one.
     ///
     /// It holds what the tests need. The apex has one address. `big` has enough of them that
     /// the answer does not fit a UDP datagram, which is what the truncation tests are about.
@@ -15903,7 +15880,7 @@ mod tests {
     }
 
     /// A type that this build does not know goes in a zone in the generic form, and is served with
-    /// the bytes it was written with (RFC 3597 section 5, `02-record-catalog.md`).
+    /// the bytes it was written with (RFC 3597 section 5).
     #[tokio::test]
     async fn an_unknown_type_is_served_as_it_was_written() {
         let zones = zones_from(&[(
@@ -18888,7 +18865,7 @@ mod tests {
     }
 
     /// Two zones with no cut between them: the child answers its own DS question with NODATA, as
-    /// in phase 04, because the parent holds no name at the child's apex.
+    /// for any child without a cut, because the parent holds no name at the child's apex.
     #[tokio::test]
     async fn a_ds_question_at_a_child_apex_without_a_cut_stays_with_the_child() {
         let parent = "$TTL 300\n\
@@ -19163,7 +19140,7 @@ mod tests {
     /// row names the target and the chain from the question's name. Nothing reaches the upstream.
     /// With `store_names` off the row keeps the kind of rule and no name. For a NOERROR mode the
     /// answer-side test once blocked the same target again, counted it twice and lost the alias.
-    /// Found by the review of `07-dnssec-validation/06-extended-dns-errors.md`.
+    /// Found by review.
     #[test]
     fn a_local_alias_to_a_blocked_target_is_blocked_once() {
         let tally = browsing::Tally::default();
@@ -20677,8 +20654,8 @@ mod tests {
     ///
     /// The half of the reorder a rcode cannot show. A built-in answer ahead of the switch wrote
     /// `applied` while blocking was off, which is a log an operator cannot read. Found by Codex
-    /// review, with ADR-032: the switch is the narrow form of a bypass of everything, and both
-    /// have to mean the same thing.
+    /// review: the switch is the narrow form of a bypass of everything, and both have to mean the
+    /// same thing.
     #[tokio::test]
     async fn the_switch_writes_disabled_for_the_canary_too() {
         let dir = tempfile::tempdir().unwrap();
@@ -21447,9 +21424,9 @@ mod tests {
         }
     }
 
-    /// A client in `bypass` reads `disabled` with the setting off, because the setting comes
-    /// before the bypass subnets, as the switch does (step 1 of `06-client-groups.md`). With the
-    /// setting on, the same client reads `bypassed`.
+    /// A client in `bypass` reads `disabled` with the setting off, because the setting comes before
+    /// the bypass subnets, as the switch does. With the setting on, the same client reads
+    /// `bypassed`.
     ///
     /// Breaks it: read the setting inside `blocked`, after the bypass subnets.
     #[tokio::test]
@@ -21904,7 +21881,7 @@ mod tests {
         assert_eq!(rows[0].policy, query_log::Policy::Applied);
     }
 
-    /// Each of the four modes answers the way `04-blocking-responses.md` says.
+    /// Each of the four blocking modes answers its own way.
     ///
     /// `Answer::blocked` is a pure function of its arguments, so this holds it to the per-type
     /// table directly rather than through the whole pipeline. A transfer is not in the table,
@@ -22228,8 +22205,8 @@ mod tests {
 
     /// Two groups answer one name in two ways, in the same second, out of one revision.
     ///
-    /// This is the exit criterion of phase 04: the group of the client
-    /// that asked decides, and nothing else changed between the two queries.
+    /// The group of the client that asked decides, and nothing else changed between the two
+    /// queries.
     #[tokio::test]
     async fn two_groups_answer_one_name_differently() {
         let service = grouped(&["example.test"], &[], |key| {
@@ -22626,8 +22603,7 @@ mod tests {
         );
     }
 
-    /// An inverted rule blocks every name the pattern does not match, which is the walled garden
-    /// `07-regex-rules.md` describes.
+    /// An inverted rule blocks every name the pattern does not match, which is the walled garden.
     #[tokio::test]
     async fn an_inverted_pattern_blocks_what_it_does_not_match() {
         let kids = group("kids");
@@ -22708,11 +22684,10 @@ mod tests {
     /// A dot inside a label is escaped, so a pattern that spells a dot cannot match across two
     /// labels.
     ///
-    /// One label can hold a dot, and a name written without the escape reads as two labels.
-    /// Without the escape, `ads.example` as one label and `ads` plus `example` as two produce one
-    /// text, and one pattern then answers for both. The escape is `%2e`, because a pattern
-    /// engine walks characters and can start a match after a backslash
-    /// (`blocklist::escaped_text_of`, `07-regex-rules.md`).
+    /// One label can hold a dot, and a name written without the escape reads as two labels. Without
+    /// the escape, `ads.example` as one label and `ads` plus `example` as two produce one text, and
+    /// one pattern then answers for both. The escape is `%2e`, because a pattern engine walks
+    /// characters and can start a match after a backslash (`blocklist::escaped_text_of`).
     #[tokio::test]
     async fn a_dot_inside_a_label_does_not_match_across_labels() {
         let kids = group("kids");
@@ -23699,7 +23674,7 @@ mod tests {
         )
     }
 
-    /// The chain the design's own example uses, and the address it ends at.
+    /// The chain of a cloaked answer, and the address it ends at.
     fn cloaked_chain() -> Vec<Record<'static>> {
         vec![
             alias("metrics.example.com", "cdn.example.net"),
@@ -23736,7 +23711,7 @@ mod tests {
         service
     }
 
-    /// A query for the name the design's example starts at.
+    /// A query for the name that the cloaked chain starts at.
     fn cloaked_query() -> Vec<u8> {
         query_for(&wire_of("metrics.example.com"), RecordType::A)
     }
@@ -23981,9 +23956,8 @@ mod tests {
     /// An answer with no alias in it is sent as it is, which is nearly every answer. The walk
     /// ends at the first hop.
     ///
-    /// What it costs is not measured here. The claim that the walk allocates nothing belongs to
-    /// the code and to `benchmarks.md`, and review was right that this test cannot see an
-    /// allocation.
+    /// What it costs is not measured here. The claim that the walk allocates nothing belongs to the
+    /// code and to the benchmarks, and this test cannot see an allocation.
     #[tokio::test]
     async fn an_answer_with_no_alias_is_sent_as_it_is() {
         let (upstream, _) =
@@ -24449,7 +24423,7 @@ mod tests {
     /// Review found the first version of the test, which read whether a container was empty.
     /// Allow-only rules, a named source the server does not hold, a held source of exceptions only
     /// and a block pattern for another query type are all full containers that block nothing. The
-    /// second round found the third shape named in the design and missing from here.
+    /// second round of review found the third shape missing from here.
     #[tokio::test]
     async fn a_rule_that_cannot_block_leaves_an_answer_alone() {
         // A chain to a target that a group that can block blocks.
@@ -24478,8 +24452,8 @@ mod tests {
             ),
             (
                 // A list of exceptions, which is a compiled set this server holds and reads and
-                // which blocks nothing. The design names this shape, and the first version of
-                // this test left it out. Found by review.
+                // which blocks nothing. The first version of this test left it out. Found by
+                // review.
                 "a held source whose compiled set holds exceptions only",
                 Group {
                     sources: vec![cloaking_key()],
@@ -25765,16 +25739,16 @@ mod tests {
     }
 
     /// A lookup of the server whose forward answers a signed reply at once, while a chain question
-    /// of its chase times out on its own attempt of 200 ms, with no retry and a resolution
-    /// deadline of 5 s, answers SERVFAIL with `timed_out`, long before that deadline (11.03 task
-    /// 15d, review CR-Y-001). First every chain question goes to the upstream of the answer. Then
-    /// the answer comes from a `[[forward]]` for `example`, which answers the keys of `example`
-    /// too, and the questions that time out are the DS of `example` and the keys of the root,
-    /// which go through the ordinary forward. The controls, attempts of 2 s whose chain questions
-    /// are answered at once with SERVFAIL or, over TCP, with bytes that do not parse, give no
-    /// verdict either and say nothing of time. Breaks: map a timeout of the upstreams to
-    /// `Unjudged::Unknown` in `ask_unjudged`; end an unresolvable chase `Unjudged::Unknown`
-    /// whatever its chain questions heard; map every failure of the upstreams to `Unjudged::Late`.
+    /// of its chase times out on its own attempt of 200 ms, with no retry and a resolution deadline
+    /// of 5 s, answers SERVFAIL with `timed_out`, long before that deadline. First every chain
+    /// question goes to the upstream of the answer. Then the answer comes from a `[[forward]]` for
+    /// `example`, which answers the keys of `example` too, and the questions that time out are the
+    /// DS of `example` and the keys of the root, which go through the ordinary forward. The
+    /// controls, attempts of 2 s whose chain questions are answered at once with SERVFAIL or, over
+    /// TCP, with bytes that do not parse, give no verdict either and say nothing of time. Breaks:
+    /// map a timeout of the upstreams to `Unjudged::Unknown` in `ask_unjudged`; end an unresolvable
+    /// chase `Unjudged::Unknown` whatever its chain questions heard; map every failure of the
+    /// upstreams to `Unjudged::Late`.
     #[tokio::test]
     async fn a_chain_question_that_times_out_on_its_own_says_so() {
         let root = resolver::testing::Signed::around_now(".");
@@ -25914,11 +25888,11 @@ mod tests {
         );
     }
 
-    /// The rank of the reply where no candidate of a race passed (task 7b, Q3 (a)), against
-    /// literals: each rank beats every rank after it in either order, two of one rank go to the
-    /// earlier, a failure code goes to the route, and two SERVFAIL answers of different causes,
-    /// `Spent` and `Unjudged`, rank apart. Breaks: swap two ranks of `Failure::rank`; take the
-    /// later of a tie (`max` in place of `min`); rank a failure code with the candidates.
+    /// The rank of the reply where no candidate of a race passed, against literals: each rank beats
+    /// every rank after it in either order, two of one rank go to the earlier, a failure code goes
+    /// to the route, and two SERVFAIL answers of different causes, `Spent` and `Unjudged`, rank
+    /// apart. Breaks: swap two ranks of `Failure::rank`; take the later of a tie (`max` in place of
+    /// `min`); rank a failure code with the candidates.
     #[test]
     fn the_reply_where_no_candidate_passed_follows_its_rank() {
         use Failure::{Bogus, Code, Refused, Spent, Unjudged as Kind};
@@ -26407,18 +26381,18 @@ mod tests {
         })
     }
 
-    /// One budget for the question across the candidates of a race (A341-001, RACE-04, RACE-15). A
-    /// fast reply spends 15 of the 16 failed crypto calls on bad signatures and ends Bogus. The slow
-    /// Secure reply needs two failed calls before its true signature, gets only what is left, runs
-    /// out, and fails alone: SERVFAIL, spent and not failed, so no failure entry holds the name and
-    /// no prefix of the client is held off. The next question of the same client, with the fast
-    /// server silent, gets the Secure answer on a whole budget. It holds for a plain query and for
-    /// one with DNSSEC OK, which this validating route caches as any other (the bypass and the
-    /// recheck entry are the two tests below); through `fetch` with no Spend of the
-    /// caller, with a fresh one, and with the Spend of a later half whose share is reduced, where
-    /// the spent answer names no upstream. Breaks: `alone` from `judging.inherited` alone (the slow
-    /// reply ends Bogus, its failure entry answers the next question SERVFAIL); a race that makes no
-    /// Spend of its own (each candidate gets a whole budget, and the slow one wins).
+    /// One budget for the question across the candidates of a race. A fast reply spends 15 of the
+    /// 16 failed crypto calls on bad signatures and ends Bogus. The slow Secure reply needs two
+    /// failed calls before its true signature, gets only what is left, runs out, and fails alone:
+    /// SERVFAIL, spent and not failed, so no failure entry holds the name and no prefix of the
+    /// client is held off. The next question of the same client, with the fast server silent, gets
+    /// the Secure answer on a whole budget. It holds for a plain query and for one with DNSSEC OK,
+    /// which this validating route caches as any other (the bypass and the recheck entry are the
+    /// two tests below); through `fetch` with no Spend of the caller, with a fresh one, and with
+    /// the Spend of a later half whose share is reduced, where the spent answer names no upstream.
+    /// Breaks: `alone` from `judging.inherited` alone (the slow reply ends Bogus, its failure entry
+    /// answers the next question SERVFAIL); a race that makes no Spend of its own (each candidate
+    /// gets a whole budget, and the slow one wins).
     #[tokio::test]
     async fn a_candidate_after_another_gets_what_the_first_left_of_the_budget() {
         let root = resolver::testing::Signed::around_now(".");
@@ -26530,17 +26504,17 @@ mod tests {
         }
     }
 
-    /// A candidate that waits while another is judged keeps its own moment of arrival, and the
-    /// race goes on to its end while a judgement runs (RACE-04, RACE-14). The DS question of the
-    /// first candidate's chase is held until 2.5 seconds after the second server sent its reply, a
-    /// Secure one with a lifetime of three seconds, so the second waits in the queue and the race
-    /// has no more to give while the first is judged. The first ends Bogus, and the second goes
-    /// out with exactly one second left: it was aged from its arrival (review 7C-V2-03). The race
-    /// counts `later`. Where the first is Secure, the hold ends 200 ms after the second sent its
-    /// reply, and the first wins after the second completed: the answer names the first upstream,
-    /// the second's step is lost, and its time is the time to its reply, not to the end of the
-    /// race, so it completed and was not dropped. The race counts `first`. Break: judge a candidate
-    /// with `Instant::now()` as its arrival (the answer keeps three seconds).
+    /// A candidate that waits while another is judged keeps its own moment of arrival, and the race
+    /// goes on to its end while a judgement runs. The DS question of the first candidate's chase is
+    /// held until 2.5 seconds after the second server sent its reply, a Secure one with a lifetime
+    /// of three seconds, so the second waits in the queue and the race has no more to give while
+    /// the first is judged. The first ends Bogus, and the second goes out with exactly one second
+    /// left: it was aged from its arrival. The race counts `later`. Where the first is Secure, the
+    /// hold ends 200 ms after the second sent its reply, and the first wins after the second
+    /// completed: the answer names the first upstream, the second's step is lost, and its time is
+    /// the time to its reply, not to the end of the race, so it completed and was not dropped. The
+    /// race counts `first`. Break: judge a candidate with `Instant::now()` as its arrival (the
+    /// answer keeps three seconds).
     #[tokio::test]
     async fn a_queued_candidate_ages_from_its_arrival_while_another_is_judged() {
         let tally = browsing::Tally::default();
@@ -26682,13 +26656,13 @@ mod tests {
         assert_eq!(races(&tally, "first"), 1);
     }
 
-    /// Rebinding protection reads each candidate on its own (RACE-05, R7C-04). A fast private
-    /// address and a slow public one: the public one goes out, and `dns_refused_total` counts no
-    /// refusal, because none went out. Two private addresses: SERVFAIL with the source, the upstream
-    /// and the verdict of the first, counted once. A fast alias into a zone of this server and a
-    /// slow clean answer: the clean one. A fast private address that `rebind_allow` covers: it goes
-    /// out, and stays out of the cache, so the next question asks again. Break: read every
-    /// candidate as `Rebound::Ordinary` (the private address goes out).
+    /// Rebinding protection reads each candidate on its own. A fast private address and a slow
+    /// public one: the public one goes out, and `dns_refused_total` counts no refusal, because none
+    /// went out. Two private addresses: SERVFAIL with the source, the upstream and the verdict of
+    /// the first, counted once. A fast alias into a zone of this server and a slow clean answer:
+    /// the clean one. A fast private address that `rebind_allow` covers: it goes out, and stays out
+    /// of the cache, so the next question asks again. Break: read every candidate as
+    /// `Rebound::Ordinary` (the private address goes out).
     #[tokio::test]
     async fn rebinding_protection_reads_each_candidate() {
         let tally = browsing::Tally::default();
@@ -26937,10 +26911,10 @@ mod tests {
         );
     }
 
-    /// `dns_forward_races_total` counts a question where two exchanges went out, and no other
-    /// (the maintainer, Q4 (a)). With no sample, the first turn goes alone, and where it answers,
+    /// `dns_forward_races_total` counts a question where two exchanges went out, and no other (the
+    /// choice of the maintainer). With no sample, the first turn goes alone, and where it answers,
     /// nothing counts. Where the upstream with no sample fails, the pair of the other two races,
-    /// and counts once. Break: count every race, whether two went out or not (N4).
+    /// and counts once. Break: count every race, whether two went out or not.
     #[tokio::test]
     async fn a_turn_alone_is_no_race() {
         let tally = browsing::Tally::default();
@@ -26986,10 +26960,10 @@ mod tests {
         assert_eq!(all(&tally), 1, "the pair after it");
     }
 
-    /// The reply that goes out where no candidate passes is aged for its wait after its judgement
-    /// (review 7C-01). A Bogus candidate with a lifetime of three seconds is judged at once, and the
-    /// other exchange fails after 2.1 seconds. A client with CD gets the Bogus data with exactly one
-    /// second left. Break: send the reply of `fallback` as it was judged (three seconds).
+    /// The reply that goes out where no candidate passes is aged for its wait after its judgement.
+    /// A Bogus candidate with a lifetime of three seconds is judged at once, and the other exchange
+    /// fails after 2.1 seconds. A client with CD gets the Bogus data with exactly one second left.
+    /// Break: send the reply of `fallback` as it was judged (three seconds).
     #[tokio::test]
     async fn a_fallback_reply_is_aged_for_its_wait() {
         let root = resolver::testing::Signed::around_now(".");
@@ -27085,14 +27059,14 @@ mod tests {
     }
 
     /// The reply that goes out where no candidate passes is aged to the moment it goes out: the
-    /// whole seconds since its arrival, less the seconds its judgement took off already (reviews
-    /// 7C-01, 7C-V2-01, 7C-V2-04). With the moments set by hand: a lifetime of one second judged
-    /// at 0.6 s and sent at 1.2 s leaves with none; one of five judged at 1.7 s (one second off)
-    /// and sent at 2.2 s leaves with three; judged at 1.4 s and sent at 1.9 s it keeps four; a
-    /// lifetime of zero stays zero; an authority record of ten sent at 3.5 s has seven; and an
-    /// answer of this server, with no moment of arrival, stays as it is. Breaks: subtract the wait
-    /// since the judgement alone (the first case keeps one second); subtract the whole time since
-    /// the arrival again (the second leaves with two).
+    /// whole seconds since its arrival, less the seconds its judgement took off already. With the
+    /// moments set by hand: a lifetime of one second judged at 0.6 s and sent at 1.2 s leaves with
+    /// none; one of five judged at 1.7 s (one second off) and sent at 2.2 s leaves with three;
+    /// judged at 1.4 s and sent at 1.9 s it keeps four; a lifetime of zero stays zero; an authority
+    /// record of ten sent at 3.5 s has seven; and an answer of this server, with no moment of
+    /// arrival, stays as it is. Breaks: subtract the wait since the judgement alone (the first case
+    /// keeps one second); subtract the whole time since the arrival again (the second leaves with
+    /// two).
     #[test]
     fn a_fallback_reply_ages_by_whole_seconds_since_its_arrival() {
         let arrived = Instant::now();
@@ -27141,10 +27115,10 @@ mod tests {
 
     /// Behind stale data, a race whose second candidate ran out of the share that the first left
     /// writes no recheck entry: its answer is spent, a failure of this question and not of the
-    /// name, so the stale answer stays and nothing holds the name (A341-001, review 7C-V2-02). A
-    /// seed question puts a Secure answer of one second in the cache, which is stale a moment
-    /// later, and then the fast server spends 15 of the 16 failed crypto calls. Break: write the
-    /// recheck entry for a spent answer behind stale data.
+    /// name, so the stale answer stays and nothing holds the name. A seed question puts a Secure
+    /// answer of one second in the cache, which is stale a moment later, and then the fast server
+    /// spends 15 of the 16 failed crypto calls. Break: write the recheck entry for a spent answer
+    /// behind stale data.
     #[tokio::test]
     async fn a_spent_race_writes_no_recheck_entry_behind_stale_data() {
         let root = resolver::testing::Signed::around_now(".");
@@ -27226,13 +27200,13 @@ mod tests {
         assert!(!holds_failure(&service, &www_request()), "no recheck entry");
     }
 
-    /// Where the route does not validate, a race takes the two paths of today after it ends
-    /// (review 7C-V2-02). Behind stale data, every member silent writes the recheck entry of RFC
-    /// 8767 section 5. A query with DNSSEC OK bypasses the cache on such a route: every member
-    /// silent writes no entry, the failure is costly for the question, and the next question of
-    /// the same client is held off, so nobody hears it; a later half past its deadline is spent
-    /// and costly for the machine, which holds nobody off. Breaks: no recheck entry where the
-    /// refresh failed; no cost of the question on the bypass path.
+    /// Where the route does not validate, a race takes the two paths of today after it ends. Behind
+    /// stale data, every member silent writes the recheck entry of RFC 8767 section 5. A query with
+    /// DNSSEC OK bypasses the cache on such a route: every member silent writes no entry, the
+    /// failure is costly for the question, and the next question of the same client is held off, so
+    /// nobody hears it; a later half past its deadline is spent and costly for the machine, which
+    /// holds nobody off. Breaks: no recheck entry where the refresh failed; no cost of the question
+    /// on the bypass path.
     #[tokio::test]
     async fn a_race_on_a_route_that_does_not_validate_keeps_the_cache_rules() {
         let short = Record {
@@ -27367,16 +27341,15 @@ mod tests {
             .unwrap()
     }
 
-    /// `Forwarder::judge` types each way a reply fails, and ages a reply from when it arrived
-    /// (task 7a, reviews RACE-04, RACE-09, RACE-15). On a validating forward:
+    /// `Forwarder::judge` types each way a reply fails, and ages a reply from when it arrived. On a
+    /// validating forward:
     ///
     /// - a Secure reply passes, and a reply that arrived 30 s before its judgement has its TTL of
     ///   300 aged to 270 or 269, against 299 or 300 for one judged at once, and each answer keeps
     ///   the arrival it was given;
     /// - a reply with a changed record is `Bogus`, and one with SERVFAIL is `Code`;
     /// - a chase with its deadline spent gives no verdict, `Unjudged(Late)`, whose answer says that
-    ///   nothing answered in time, and the same with `alone` is `Spent`, which says so too (11.03
-    ///   task 15c, review CR-X-001);
+    ///   nothing answered in time, and the same with `alone` is `Spent`, which says so too;
     /// - a chase whose share of the budget is spent is Bogus by the budget, `Bogus`, and the same
     ///   with `alone` is `Spent`, with the answer of `spent()`.
     ///
@@ -27419,8 +27392,8 @@ mod tests {
         let ttl = |judged: &ForwardJudged| judged.answer.records[0].ttl.seconds();
         let reply = upstream_reply(&service, &request).await;
 
-        // Bounds rather than one value, because a second of the clock can pass during a judgement
-        // (review 7A-03), and the arrival as given (review 7A-02).
+        // Bounds rather than one value, because a second of the clock can pass during a judgement,
+        // and the arrival as given.
         let at = Instant::now();
         let now = judge(
             reply.clone(),
@@ -27814,7 +27787,7 @@ mod tests {
 
     /// The steps that [`hold_steps`] held. Its drop lets them go and removes its entry, on every
     /// way out of the test, a failed assertion that unwinds included, so no blocked job keeps the
-    /// runtime from shutting down (review CR-C2-002).
+    /// runtime from shutting down.
     struct StepsHeld {
         key: usize,
         hold: StepHold,
@@ -28226,14 +28199,13 @@ mod tests {
         );
     }
 
-    /// The probe of a negative trust anchor fences the chain replies of before its flush (11.05
-    /// task 4c, CR-P2-003 and CR-A-001). Chase A starts and asks `example. DS`, whose reply is
-    /// wrong; while it waits, the probe of `example` starts, flushes the links below `example`, and
-    /// the upstream comes to give the right set. The probe waits on A's flight, does not use A's
-    /// reply, asks alone, and finds the chain Fixed. A reads Bogus and stores nothing, because the
-    /// flush moved the epoch of the store after A began to ask. The store holds the link the probe
-    /// proved. Break: let `Chain::flush` leave the epoch, and A stores its Bogus link, which the
-    /// probe then reads: Broken.
+    /// The probe of a negative trust anchor fences the chain replies of before its flush. Chase A
+    /// starts and asks `example. DS`, whose reply is wrong; while it waits, the probe of `example`
+    /// starts, flushes the links below `example`, and the upstream comes to give the right set. The
+    /// probe waits on A's flight, does not use A's reply, asks alone, and finds the chain Fixed. A
+    /// reads Bogus and stores nothing, because the flush moved the epoch of the store after A began
+    /// to ask. The store holds the link the probe proved. Break: let `Chain::flush` leave the
+    /// epoch, and A stores its Bogus link, which the probe then reads: Broken.
     ///
     /// The reply to the probe's own `example. DS` waits until A ended. A stores the root keys,
     /// which it asked after the flush, so without that wait the probe can skip the root question,
@@ -28317,9 +28289,9 @@ mod tests {
     }
 
     /// The probe of a negative trust anchor fences the chain stores alone, so a chase hold written
-    /// before it still stands after it, and the count of flushes of the server does not move (11.05
-    /// task 4g, CR-A-001). Control: a flush of the cache then ends the hold. Break: move the count
-    /// around the probe's flush again, as decision 387 did, and the hold ends at the probe.
+    /// before it still stands after it, and the count of flushes of the server does not move.
+    /// Control: a flush of the cache then ends the hold. Break: move the process-wide count of
+    /// flushes around the probe's flush, and the hold ends at the probe.
     #[tokio::test]
     async fn a_probe_leaves_the_chase_holds() {
         let (service, _, _, _, _, _, _) = flushed_forwarding(1).await;
@@ -28365,9 +28337,9 @@ mod tests {
         }
     }
 
-    /// The forwarding world of the open flights of 11.05 task 4d: a signed root and `example`, the
-    /// A set of `www.example`, an upstream whose first reply to `held` waits, and a validator whose
-    /// chain store charges its kept replies to a budget of its own.
+    /// The forwarding world of the open flights: a signed root and `example`, the A set of
+    /// `www.example`, an upstream whose first reply to `held` waits, and a validator whose chain
+    /// store charges its kept replies to a budget of its own.
     struct OpenWorld {
         service: DnsService,
         settings: Settings,
@@ -28468,13 +28440,12 @@ mod tests {
         }
     }
 
-    /// The case of the DS set that 4b cannot close. Chase B is held
-    /// before its join of `example. DS`. Chase A leads it, answers, keeps it open, and waits until
-    /// B joined. The link of `example` is not stored yet, because A stores it only after the
-    /// DNSKEY set, so the second read of 4b finds nothing. B joins as a waiter, reads the open
-    /// flight, and the upstream hears each chain question once. Every kept byte goes back when
-    /// both chases end. Break: finish the flight in place of keeping it open, and B leads the DS
-    /// question again.
+    /// The case of the DS set that 4b cannot close. Chase B is held before its join of
+    /// `example. DS`. Chase A leads it, answers, keeps it open, and waits until B joined. The link
+    /// of `example` is not stored yet, because A stores it only after the DNSKEY set, so the second
+    /// read of the store finds nothing. B joins as a waiter, reads the open flight, and the
+    /// upstream hears each chain question once. Every kept byte goes back when both chases end.
+    /// Break: finish the flight in place of keeping it open, and B leads the DS question again.
     #[tokio::test]
     async fn a_chase_that_joins_late_reads_the_open_flight() {
         let world = OpenWorld::new(("none.", RecordType::A), false, None).await;
@@ -28544,10 +28515,10 @@ mod tests {
         );
     }
 
-    /// A chase cancelled while a flight it answered is open and another it leads still asks
-    /// (11.05 task 4d, CR-P-005 and CR-P2-004). A waiter that read the open reply keeps it, and its
-    /// charge stays counted until it lets it go; a waiter of the flight that was still asking
-    /// reads nothing; both questions are free again, and every byte goes back.
+    /// A chase cancelled while a flight it answered is open and another it leads still asks. A
+    /// waiter that read the open reply keeps it, and its charge stays counted until it lets it go;
+    /// a waiter of the flight that was still asking reads nothing; both questions are free again,
+    /// and every byte goes back.
     #[tokio::test]
     async fn a_cancelled_chase_lets_its_flights_go() {
         let world = OpenWorld::new((".", RecordType::DNSKEY), false, None).await;
@@ -28655,10 +28626,10 @@ mod tests {
         assert_eq!(world.kept.used(), 0, "while the step is still held");
     }
 
-    /// A leader that heard nothing finishes its flight at once, while its chase still runs (11.05
-    /// task 4d, CR-P-005 and CR-C-004). The waiter that joined while it asked reads the empty
-    /// answer. Right after the finish, with the chase held there, another caller leads the
-    /// question. Break: keep an empty flight open, and that caller waits.
+    /// A leader that heard nothing finishes its flight at once, while its chase still runs. The
+    /// waiter that joined while it asked reads the empty answer. Right after the finish, with the
+    /// chase held there, another caller leads the question. Break: keep an empty flight open, and
+    /// that caller waits.
     #[tokio::test]
     async fn a_leader_that_heard_nothing_lets_its_flight_go_at_once() {
         let resolution = Resolution::new(
@@ -28743,12 +28714,11 @@ mod tests {
         assert_eq!(answer.validation(), tadoru_core::Validation::Secure);
     }
 
-    /// A reload while a flight is open (11.05 task 4d, CR-P-005, CR-P2-004 and CR-A-004). Chase A
-    /// keeps its DS flight open, held before its next join until the test lets it go. With the
-    /// chain store kept, chase B of the new policy waits on that flight and asks nothing. With a
-    /// new store, chase C of the newer policy, while A's flight is still open, leads the DS
-    /// question itself. The two stores share one budget, and every byte goes back when every chase
-    /// has ended.
+    /// A reload while a flight is open. Chase A keeps its DS flight open, held before its next join
+    /// until the test lets it go. With the chain store kept, chase B of the new policy waits on
+    /// that flight and asks nothing. With a new store, chase C of the newer policy, while A's
+    /// flight is still open, leads the DS question itself. The two stores share one budget, and
+    /// every byte goes back when every chase has ended.
     #[tokio::test]
     async fn a_reload_keeps_or_leaves_the_open_flights_with_the_store() {
         let world = OpenWorld::new(("none.", RecordType::A), false, None).await;
@@ -28799,13 +28769,12 @@ mod tests {
         assert_eq!(world.kept.used(), 0, "the shared budget is whole again");
     }
 
-    /// The race found at the landing of 11.05 task 4. Chase B's step read the store
-    /// before chase A stored the root keys, and B joins the flight of `. DNSKEY` only after A's
-    /// whole chase ended. Every flight of A is gone then, so B leads again. It reads the store
-    /// first, finds the link, and asks nothing. The upstream hears each chain question once, and
-    /// the chain steps of the two paths are those questions. The two chases meet at the join of
-    /// `example. DS`, so they share it whatever the load. Break: drop the second read of the
-    /// store, and `. DNSKEY` goes out twice.
+    /// A race between two chases. Chase B's step read the store before chase A stored the root
+    /// keys, and B joins the flight of `. DNSKEY` only after A's whole chase ended. Every flight of
+    /// A is gone then, so B leads again. It reads the store first, finds the link, and asks
+    /// nothing. The upstream hears each chain question once, and the chain steps of the two paths
+    /// are those questions. The two chases meet at the join of `example. DS`, so they share it
+    /// whatever the load. Break: drop the second read of the store, and `. DNSKEY` goes out twice.
     #[tokio::test]
     async fn a_chase_held_before_its_join_asks_nothing_the_other_chase_stored() {
         use resolver::path::Purpose::Chain;
@@ -31355,7 +31324,7 @@ mod tests {
         /// it. A file of version 4, which kept those names in the shared part, is refused, and the
         /// public name is validated again. The first version gave the forward the shared part, so
         /// the router's address answered every client, a validating server served it unchecked, and
-        /// a snapshot kept it across a restart. Found by review (CR-001 to CR-003).
+        /// a snapshot kept it across a restart. Found by review.
         #[tokio::test]
         async fn a_routers_answer_never_answers_the_ordinary_route() {
             let (settings, public_log, router_log) = behind_a_router().await;
@@ -31520,11 +31489,11 @@ mod tests {
         }
 
         /// A router's answer for a name of its suffix, with an alias to a public name and an
-        /// address there, an NXDOMAIN there or a NODATA there, answers that name for nobody but
-        /// the forward. A client of the ordinary route that asks for the public name gets the
-        /// answer of the ordinary upstream. The router's own name answers from its part of the
-        /// cache, so the router is asked once. The first version kept the router's sets and
-        /// denials in the shared part. Found by review (CR-003).
+        /// address there, an NXDOMAIN there or a NODATA there, answers that name for nobody but the
+        /// forward. A client of the ordinary route that asks for the public name gets the answer of
+        /// the ordinary upstream. The router's own name answers from its part of the cache, so the
+        /// router is asked once. The first version kept the router's sets and denials in the shared
+        /// part. Found by review.
         #[tokio::test]
         async fn a_routers_alias_answers_the_public_name_for_nobody() {
             let alias_to = |target: &str| alias("x.home.lan", target);
@@ -31594,8 +31563,8 @@ mod tests {
         /// NXDOMAIN there or a NODATA there, answers no question of the forward. A question for
         /// that name goes to the router, which answers it. TXT, because the check of rebinding
         /// refuses such an alias for a question that carries an address. The ordinary route's own
-        /// name answers from its part of the cache. The first version answered the forward from
-        /// the shared part, and the router was never asked. Found by review (CR-003).
+        /// name answers from its part of the cache. The first version answered the forward from the
+        /// shared part, and the router was never asked. Found by review.
         #[tokio::test]
         async fn the_ordinary_routes_alias_answers_no_question_of_a_forward() {
             let alias_in = alias("www.evil.example.net", "printer.home.lan");
@@ -31649,11 +31618,11 @@ mod tests {
             }
         }
 
-        /// A forward and a forward below it are two parts, both at epoch 0. The parent's chain
-        /// into the child's suffix stays in the parent's part, and a question for the child's name
-        /// goes to the child, the longest suffix, which answers it, once. The parent still answers
-        /// the rest of its suffix. Public addresses, because the check of rebinding refuses a
-        /// private one that the parent gives for a name of the child. Found by review (CR-004).
+        /// A forward and a forward below it are two parts, both at epoch 0. The parent's chain into
+        /// the child's suffix stays in the parent's part, and a question for the child's name goes
+        /// to the child, the longest suffix, which answers it, once. The parent still answers the
+        /// rest of its suffix. Public addresses, because the check of rebinding refuses a private
+        /// one that the parent gives for a name of the child. Found by review.
         #[tokio::test]
         async fn a_forward_inside_a_forward_keeps_its_own_part() {
             let (parent, parent_log) = routed(vec![
@@ -31719,9 +31688,9 @@ mod tests {
 
         /// A stale answer of a router serves the forward alone. With serve-stale on and both
         /// upstreams silent, the router's own name gets its stale answer from the part of the
-        /// forward, and the public name its alias led to gets SERVFAIL on the ordinary route,
-        /// which holds nothing for it. The first version served the router's stale address for the
-        /// public name to every client. Found by review (RCRA-004).
+        /// forward, and the public name its alias led to gets SERVFAIL on the ordinary route, which
+        /// holds nothing for it. The first version served the router's stale address for the public
+        /// name to every client. Found by review.
         #[tokio::test]
         async fn a_stale_answer_of_a_router_serves_the_forward_alone() {
             let short = |record: Record<'static>| Record {
@@ -32671,9 +32640,9 @@ mod tests {
     /// A client outside the recursion list is refused for a forwarded name.
     ///
     /// The name is the reverse of a private address, which a zone this build serves covers. Under
-    /// the rule feature 11 wrote, a name a zone covers passes the gate. A forward takes the query
-    /// off this machine, so the gate has to close: asking a router for a stranger is work done for
-    /// them.
+    /// the rule for names that a zone covers, such a name passes the gate. A forward takes the
+    /// query off this machine, so the gate has to close: asking a router for a stranger is work
+    /// done for them.
     #[tokio::test]
     async fn a_client_outside_the_list_is_refused_for_a_forwarded_name() {
         let (router, _keep) = fake_router([198, 51, 100, 42]).await;
@@ -33048,8 +33017,8 @@ mod tests {
 
     /// The DNSSEC policy and the note reach the policy the pipeline runs.
     ///
-    /// Phase 07 reads them where a query is sent, through `Policy::forward_for`. This phase asserts
-    /// the values arrive rather than what validation does with them.
+    /// The validation reads them where a query is sent, through `Policy::forward_for`. This test
+    /// asserts the values arrive rather than what validation does with them.
     #[tokio::test]
     async fn the_dnssec_policy_and_the_note_reach_the_running_policy() {
         let (router, _keep) = fake_router([198, 51, 100, 42]).await;
@@ -35936,12 +35905,11 @@ mod tests {
     }
 
     /// A lookup of the server itself (`flatten_lookup`) names no question in a line of the
-    /// resolver, with names on: the warning of a reply in another case holds no name (11.03 task
-    /// 15a, review CN-X-001). The resolver reads its setting once, as a resolution starts, so a
-    /// lookup of the DNS client keeps its host name out of such a line however the setting moves.
-    /// The control, a client query that writes the name, is
-    /// `a_reply_in_another_case_names_the_question_when_the_policy_stores_names`. Break: pass the
-    /// setting alone to `Request::from_query`.
+    /// resolver, with names on: the warning of a reply in another case holds no name. The resolver
+    /// reads its setting once, as a resolution starts, so a lookup of the DNS client keeps its host
+    /// name out of such a line however the setting moves. The control, a client query that writes
+    /// the name, is `a_reply_in_another_case_names_the_question_when_the_policy_stores_names`.
+    /// Break: pass the setting alone to `Request::from_query`.
     #[tokio::test]
     async fn a_lookup_of_the_server_names_no_question_in_a_line_of_the_resolver() {
         let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
@@ -36547,7 +36515,7 @@ mod tests {
     /// The rest of `0.0.0.0/8` is not the exception, and neither is a carrier range.
     ///
     /// The exception is the one address an upstream filter answers with. Review found the code let
-    /// the whole range through while the design named one address.
+    /// the whole range through while only one address is the exception.
     #[tokio::test]
     async fn a_range_beside_the_zero_exception_is_refused() {
         for inside in [
@@ -38144,8 +38112,8 @@ mod tests {
             );
         }
 
-        /// The bypass list reads the claimed client. The design listed five readers, and this is
-        /// a sixth: it asks the same question of who the client is.
+        /// The bypass list reads the claimed client. Other readers ask who the client is, and this
+        /// is one more.
         #[tokio::test]
         async fn the_bypass_list_reads_the_claimed_client() {
             let service = opened(blocking(&[], &["example.test"], &[], &[CLAIMED]));
@@ -38898,8 +38866,7 @@ mod tests {
     }
 
     /// `edns_answer_payload`: the largest answer over UDP and the size that each answer offers,
-    /// under the cap of 4096 that each listener passes (RFC 6891 section 6.2.5,
-    /// `11-console-parity/06-transport-settings.md`).
+    /// under the cap of 4096 that each listener passes (RFC 6891 section 6.2.5).
     mod answer_payload {
         use super::*;
 
@@ -39231,8 +39198,8 @@ mod tests {
 
         /// A UDP bar of 1 and a bar of 3 on one count: the second query over UDP is dropped, the
         /// next two over TCP are answered, and the third over TCP is refused and closes. So
-        /// `handle` hands the transport of the query to the table (`06-transport-settings.md`,
-        /// decision 313). Break: `limited` passes `Transport::Tcp` in place of `ctx.transport`.
+        /// `handle` hands the transport of the query to the table. Break: `limited` passes
+        /// `Transport::Tcp` in place of `ctx.transport`.
         #[tokio::test]
         async fn each_transport_meets_its_own_bar_on_one_count() {
             let service = DnsService::new().built_with(Settings {
@@ -41563,8 +41530,8 @@ mod tests {
         }
 
         /// A due hit on a tailored answer refreshes it with the client's own request, and the
-        /// refreshed answer then serves that network past the old one's end
-        /// (`06-advanced-cache/02-prefetch.md`, RFC 7871 section 7.1.1).
+        /// refreshed answer then serves that network past the old one's end (RFC 7871 section
+        /// 7.1.1).
         #[tokio::test]
         async fn a_due_tailored_hit_refreshes_with_the_clients_request() {
             let rule = tadoru_core::Prefetch::new(50, Ttl::new(1).unwrap());
@@ -42167,8 +42134,8 @@ mod tests {
 
         /// The longest wait with a short resolution deadline: the refresh ends at its own deadline
         /// and fails, so the stale answer goes out before the query's own deadline, which is the
-        /// resolution deadline plus the allowance of `tadoru/src/main.rs`. The design leans on
-        /// that allowance, and this holds it. Found by review.
+        /// resolution deadline plus the allowance of `tadoru/src/main.rs`. The stale answer leans
+        /// on that allowance, and this holds it. Found by review.
         #[tokio::test]
         async fn the_longest_wait_ends_at_the_resolution_deadline() {
             let (upstream, mode, _) = switchable([192, 0, 2, 7]).await;
@@ -43006,7 +42973,7 @@ mod tests {
         /// from it, and a service with another configuration refuses it. The upstream gives a
         /// lifetime of 300 seconds, because the write and the restore round the time to whole
         /// seconds, and a lifetime of two left the restored answer a second or less on a loaded
-        /// machine (FW1-006).
+        /// machine.
         #[tokio::test]
         async fn a_snapshot_restores_under_the_same_configuration_alone() {
             let (upstream, asked) = counting_upstream([192, 0, 2, 7]).await;
@@ -43353,10 +43320,9 @@ mod tests {
         }
 
         /// A reload that moves the generation during a restore leaves the restored names under the
-        /// old one, where no lookup finds them, as ADR-004 says of any old generation. Found by
-        /// review.
-        /// A flush during the load stops it before the next name, so no name the flush removed comes
-        /// back from the file, and the count says the rest were flushed.
+        /// old one, where no lookup finds them, as for any old generation. Found by review. A flush
+        /// during the load stops it before the next name, so no name the flush removed comes back
+        /// from the file, and the count says the rest were flushed.
         #[tokio::test]
         async fn a_flush_during_a_restore_stops_it() {
             let (upstream, _) = prefetching::counting(usize::MAX).await;
@@ -45388,10 +45354,9 @@ mod tests {
 
         /// The lookup for an ANAME of a zone open to everybody fails where its chain reaches a
         /// narrower zone: a target there, a local alias into it, and an outside alias into it,
-        /// which can change after the check of the set (`09-authoritative-zones/03-aname.md`, step 3
-        /// of the flattening task). The refusal names the narrower zone. The same lookup for an
-        /// owner in the narrow zone passes, and so does a lookup with no owner, which no client
-        /// reads.
+        /// which can change after the check of the set. The refusal names the narrower zone. The
+        /// same lookup for an owner in the narrow zone passes, and so does a lookup with no owner,
+        /// which no client reads.
         #[tokio::test]
         async fn a_lookup_into_a_narrower_zone_fails_for_a_wider_owner() {
             let alias = Record::new(
@@ -46684,9 +46649,8 @@ mod tests {
         }
 
         /// A chain question that the walk of a stub asks for a chase, whose one server stays silent
-        /// past `until`, is no reply because nothing answered in time, `Unjudged::Late` (11.03
-        /// task 15d, review CT-A-004). Break: read the end of a stub walk at its deadline as
-        /// `Unjudged::Unknown` in `ask_unjudged`.
+        /// past `until`, is no reply because nothing answered in time, `Unjudged::Late`. Break:
+        /// read the end of a stub walk at its deadline as `Unjudged::Unknown` in `ask_unjudged`.
         #[tokio::test]
         async fn a_stub_walk_that_runs_out_of_time_says_so() {
             let silent = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
@@ -47194,7 +47158,7 @@ mod tests {
         }
 
         /// A publish of zones without the zone of a server of a stub drops the route that the walk
-        /// of the stub kept, so the old address is not asked again (PR1-002).
+        /// of the stub kept, so the old address is not asked again.
         #[tokio::test]
         async fn a_publish_without_the_zone_of_a_server_drops_its_route() {
             let (server, asked) = dc1().await;
@@ -47215,9 +47179,9 @@ mod tests {
             assert_eq!(asked.load(Ordering::SeqCst), 1, "the old address was asked");
         }
 
-        /// A zone of a server of a stub turned off and on again moves the server between the
-        /// route of the zone and the ordinary route, in both modes. The ordinary forwarders know
-        /// the server, and the walk from the root has nowhere to start (PR1-002).
+        /// A zone of a server of a stub turned off and on again moves the server between the route
+        /// of the zone and the ordinary route, in both modes. The ordinary forwarders know the
+        /// server, and the walk from the root has nowhere to start.
         #[tokio::test]
         async fn a_zone_of_a_server_turned_off_and_on_moves_its_route() {
             for recursive in [false, true] {
@@ -47269,7 +47233,7 @@ mod tests {
 
         /// A server of a stub named below a cut of a zone of the operator takes the stub at the
         /// cut, as the cut step of a question of a client does, rather than the glue of the cut.
-        /// With no stub there, the glue gives its address (PR1-001).
+        /// With no stub there, the glue gives its address.
         #[tokio::test]
         async fn a_server_below_a_cut_takes_the_stub_at_the_cut_before_the_glue() {
             let two = std::net::Ipv4Addr::new(192, 0, 2, 54);
@@ -47329,9 +47293,9 @@ mod tests {
         }
 
         /// A server of a stub named below a cut that delegates a zone of this build, here
-        /// `home.arpa` from a zone `arpa` of the operator, takes the route of that zone rather
-        /// than the glue of the cut. The zone holds no address for it, so it is passed over, and
-        /// the address in the glue is never asked (PR2-001).
+        /// `home.arpa` from a zone `arpa` of the operator, takes the route of that zone rather than
+        /// the glue of the cut. The zone holds no address for it, so it is passed over, and the
+        /// address in the glue is never asked.
         #[tokio::test]
         async fn a_server_below_a_cut_to_a_zone_of_this_build_takes_no_glue() {
             let glue = std::net::Ipv4Addr::new(192, 0, 2, 99);
@@ -47539,7 +47503,7 @@ mod tests {
 
         /// The probe of a negative trust anchor under a learned stub past its expire asks nobody
         /// and decides nothing: `Failed`, as a probe with no reply, and not `Skipped`, which says
-        /// that nothing was there to ask (LS2-003).
+        /// that nothing was there to ask.
         #[tokio::test]
         async fn a_probe_under_an_expired_stub_fails() {
             let (server, asked) = dc1().await;
@@ -47609,10 +47573,10 @@ mod tests {
             assert!(!Arc::ptr_eq(&store, &new), "the store stayed");
         }
 
-        /// Two services built from one over its cache, each with a refresh of its learned stub
-        /// that brings other servers, get two trust epochs of the stub at one generation, so
-        /// neither reads what the servers of the other answered. Review found both given the epoch
-        /// after the one they were built from (FW1-001).
+        /// Two services built from one over its cache, each with a refresh of its learned stub that
+        /// brings other servers, get two trust epochs of the stub at one generation, so neither
+        /// reads what the servers of the other answered. Review found both given the epoch after
+        /// the one they were built from.
         #[tokio::test]
         async fn two_builders_over_one_cache_share_no_epoch_of_a_stub() {
             let (server, _) = dc1().await;
@@ -47647,8 +47611,7 @@ mod tests {
 
         /// Two services built apart, each with the stub `corp.example` at the same generation and
         /// epoch and its own server, and then given one cache, read none of each other's answers:
-        /// the cache gives each one a generation of its own. Review found the two sharing one part
-        /// (FW2-001).
+        /// the cache gives each one a generation of its own. Review found the two sharing one part.
         #[tokio::test]
         async fn two_stub_services_built_apart_share_no_part_of_one_cache() {
             let (one, one_asked) = dc1().await;
@@ -47700,8 +47663,7 @@ mod tests {
         }
 
         /// A refresh of a learned stub that brings other servers, over a cache with no trust epoch
-        /// left, moves the generation instead, so the answers of the servers before are not read
-        /// (FW2-002).
+        /// left, moves the generation instead, so the answers of the servers before are not read.
         #[tokio::test]
         async fn a_refresh_of_a_learned_stub_with_no_epoch_left_moves_the_generation() {
             let (server, _) = dc1().await;
@@ -47733,7 +47695,7 @@ mod tests {
         /// The epoch of a learned stub keeps rising across a time with no servers to start at, so
         /// an answer of the servers before is not read when the same servers come back. The table
         /// of questions in flight is new where an epoch moved, and kept where none did, so no
-        /// question joins a flight to the servers before (LSN1-4, LS1-006).
+        /// question joins a flight to the servers before.
         #[tokio::test]
         async fn a_learned_stub_keeps_its_epoch_rising_across_no_servers() {
             let (server, asked) = dc1().await;
@@ -48466,11 +48428,10 @@ mod tests {
             }
 
             /// A prefetch and the work of the server send no group, the chain questions of their
-            /// chase included (decision 305, review RP10-P-001). The
-            /// stub `corp` walks with `Three` and no hedge. Its first exchange for the question is
-            /// one query for a prefetch and for work of the server. The keys of `corp`, a chain
-            /// question of the answer of the stub, are asked of one server for those two, and of
-            /// all three at once for a question that a client waits for. Breaks:
+            /// chase included. The stub `corp` walks with `Three` and no hedge. Its first exchange
+            /// for the question is one query for a prefetch and for work of the server. The keys of
+            /// `corp`, a chain question of the answer of the stub, are asked of one server for
+            /// those two, and of all three at once for a question that a client waits for. Breaks:
             /// pass `true` for `waited` in `fetch` (the prefetch asks three), or build the offer of
             /// the judgement without `waited` (the chain question asks three).
             #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -48518,8 +48479,8 @@ mod tests {
 
             /// A prefetch of a `[[forward]]` that validates asks the DS of its zone of the stub
             /// above it, with `Three`, of one server, and a question that a client waits for asks
-            /// all three (review RP10-P-001). Break: build the offer of the judgement without
-            /// `waited` (the prefetch asks three).
+            /// all three. Break: build the offer of the judgement without `waited` (the prefetch
+            /// asks three).
             #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
             async fn a_chain_question_of_a_forward_prefetch_asks_one_server() {
                 let client = std::net::IpAddr::from([192, 0, 2, 9]);
@@ -48599,14 +48560,14 @@ mod tests {
             }
 
             /// A race of forwarders whose candidate's chain question goes to a walk with a group
-            /// holds four sockets at once (review RP10-003, "The bounds"). The `[[forward]]`
-            /// `lab.corp` races its two forwarders. The first answers, and the chase of its
-            /// candidate asks the DS of `lab.corp` of the stub `corp`, whose walk asks its three
-            /// servers at once, while the second forwarder still holds the question. With a shared
-            /// budget of four sockets, the second forwarder and the three servers of the stub all
-            /// hold a query at once. With a budget of three, the group gets the two sockets that
-            /// are left, the refusal of the third member is local, and the answer still comes,
-            /// Secure. Break: let a group take a socket past the budget (the third member is asked).
+            /// holds four sockets at once. The `[[forward]]` `lab.corp` races its two forwarders.
+            /// The first answers, and the chase of its candidate asks the DS of `lab.corp` of the
+            /// stub `corp`, whose walk asks its three servers at once, while the second forwarder
+            /// still holds the question. With a shared budget of four sockets, the second forwarder
+            /// and the three servers of the stub all hold a query at once. With a budget of three,
+            /// the group gets the two sockets that are left, the refusal of the third member is
+            /// local, and the answer still comes, Secure. Break: let a group take a socket past the
+            /// budget (the third member is asked).
             #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
             async fn a_race_whose_chain_goes_to_a_group_holds_four_sockets() {
                 for (sockets, members) in [(4, 3), (3, 2)] {
@@ -49104,7 +49065,7 @@ mod tests {
 
             /// A chain question to a learned stub past its expire has nobody to ask. A stub inside
             /// it, whose DS question goes to it, answers SERVFAIL with code 22, as the walk of the
-            /// expired stub itself does, and no server of the expired stub is asked (LS2-002).
+            /// expired stub itself does, and no server of the expired stub is asked.
             #[tokio::test]
             async fn a_chain_question_to_an_expired_stub_answers_code_22() {
                 let root = Signed::around_now(".");
@@ -49174,7 +49135,7 @@ mod tests {
 
             /// A forwarded reply whose chain question goes to a learned stub past its expire is
             /// judged `Unjudged(StubExpired)`, SERVFAIL with code 22, with `alone` and without it:
-            /// only `Unknown` becomes `Spent` (review 7A-01). The fixture is the one of
+            /// only `Unknown` becomes `Spent`. The fixture is the one of
             /// `a_chain_question_to_an_expired_stub_answers_code_22`, judged through
             /// `Forwarder::judge` on the ordinary route. Break: make every `Unjudged` with `alone`
             /// `Spent`.
@@ -49619,8 +49580,7 @@ mod tests {
             /// A denial that the old chain store of a stub proves after a reload gave the stub a
             /// new store is read under the old trust epoch alone. Its spans and its answer land
             /// after the reload, and the next name in the gap still goes to the stub and reads
-            /// Insecure, with AD clear. Review found the proof landing after the drop of the spans
-            /// (CK2-002).
+            /// Insecure, with AD clear. Review found the proof landing after the drop of the spans.
             #[tokio::test]
             async fn a_proof_that_lands_after_a_new_chain_answers_nothing() {
                 let root = Signed::around_now(".");
@@ -50015,8 +49975,8 @@ mod tests {
 
             /// The part of a validating forward holds every name of its answers, an alias out of
             /// its suffix and its target included, and a snapshot of it reads back, and loads into
-            /// a new service, which answers from it. Review found the reader refusing such a
-            /// name, which made every start cold while the entry lived (FN1-001).
+            /// a new service, which answers from it. Review found the reader refusing such a name,
+            /// which made every start cold while the entry lived.
             #[tokio::test]
             async fn a_snapshot_keeps_an_alias_of_a_forward_out_of_its_suffix() {
                 let root = Signed::around_now(".");
@@ -50139,9 +50099,9 @@ mod tests {
                 service.reload(revision, settings);
             }
 
-            /// A stale answer of a validating forward is of its trust epoch. With serve-stale on,
-            /// a silent forward gets the stale answer of its epoch, and after a new chain store
-            /// moves the epoch it gets none, because the old store proved it (FW1-005).
+            /// A stale answer of a validating forward is of its trust epoch. With serve-stale on, a
+            /// silent forward gets the stale answer of its epoch, and after a new chain store moves
+            /// the epoch it gets none, because the old store proved it.
             #[tokio::test]
             async fn a_stale_answer_of_a_forward_is_not_served_after_its_epoch_moves() {
                 let (corp, dc, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
@@ -50187,7 +50147,7 @@ mod tests {
 
             /// A failure hold of a validating forward is of its trust epoch. A silent forward is
             /// held for its question at its epoch, so the question waits, and after a new chain
-            /// store moves the epoch the question is asked again (FW1-005).
+            /// store moves the epoch the question is asked again.
             #[tokio::test]
             async fn a_failure_hold_of_a_forward_is_not_read_after_its_epoch_moves() {
                 let (_, dc, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
@@ -50375,7 +50335,7 @@ mod tests {
             /// A builder that puts a zone over the suffix moves the trust epoch of the forward of
             /// the service it makes, over the cache it shares, so the new service reads none of the
             /// answers of the forward, and the service it was cloned from still reads them. Review
-            /// found a builder flushing the shared cache (FE1-005).
+            /// found a builder flushing the shared cache.
             #[tokio::test]
             async fn a_builder_over_a_new_route_above_a_forward_reads_none_of_its_answers() {
                 let (_, dc, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
@@ -50401,8 +50361,8 @@ mod tests {
             /// forward a new chain store and leaves the generation, get two trust epochs: one that
             /// puts a zone over the suffix, and one with another latency alpha. The Insecure answer
             /// that the first stores is no answer of the second, which asks again and reads Secure.
-            /// Review found both given the epoch after the one they were built from (FW1-001), as
-            /// it found both given the generation after it before (FE2-001).
+            /// Review found both given the epoch after the one they were built from, as it found
+            /// both given the generation after it before.
             #[tokio::test]
             async fn two_builders_over_one_cache_share_no_epoch_of_a_forward() {
                 let (_, dc, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
@@ -50446,7 +50406,7 @@ mod tests {
             /// generation and epoch, and then given one cache, read none of each other's answers:
             /// the cache gives each one a generation of its own. One reads the forward Insecure
             /// under a zone over the suffix, and the other asks its own server and reads Secure.
-            /// Review found the two sharing one part (FW2-001).
+            /// Review found the two sharing one part.
             #[tokio::test]
             async fn two_services_built_apart_share_no_part_of_one_cache() {
                 let (_, dc, plain) = corp_forward(tadoru_core::Dnssec::Validate).await;
@@ -50477,7 +50437,7 @@ mod tests {
             /// own instead. Two builders of one service, one with a zone over the suffix and one
             /// with another latency alpha, then share no part, and the second asks again and reads
             /// Secure. A reload and a publish of a cut move the generation too, and no epoch is
-            /// given twice (FW2-002).
+            /// given twice.
             #[tokio::test]
             async fn a_cache_with_no_epoch_left_moves_the_generation() {
                 let (_, dc, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
@@ -50542,9 +50502,9 @@ mod tests {
             }
 
             /// A reload that changes the latency alpha gives the forward a new store, which is no
-            /// store that the reload kept. With a new cut over the suffix in the same revision,
-            /// the answers of the forward still go: the move of the generation reads the route
-            /// above, not whether the store was kept. Review found them kept (FEN1-001).
+            /// store that the reload kept. With a new cut over the suffix in the same revision, the
+            /// answers of the forward still go: the move of the generation reads the route above,
+            /// not whether the store was kept. Review found them kept.
             #[tokio::test]
             async fn a_new_cut_over_a_forward_with_another_alpha_leaves_its_answers_unread() {
                 let (_, dc, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
@@ -50565,7 +50525,7 @@ mod tests {
 
             /// A snapshot written under one route above a validating forward does not load under
             /// another, so a restart after the revision serves none of the old proofs. Under the
-            /// same route it loads (FE1-003).
+            /// same route it loads.
             #[tokio::test]
             async fn a_snapshot_of_another_route_above_a_forward_does_not_load() {
                 let (_, dc, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
@@ -50813,8 +50773,8 @@ mod tests {
 
             /// A refresh of a learned stub that gives it other servers moves the trust epoch of a
             /// validating forward inside it: its answers rest on the DS set of the servers before.
-            /// The cache generation stays, so the rest of the cache stays, which FE2-003 left as a
-            /// cost. The new servers prove the answer again.
+            /// The cache generation stays, so the rest of the cache stays, which is a cost. The new
+            /// servers prove the answer again.
             #[tokio::test]
             async fn a_refresh_of_a_learned_stub_above_a_forward_leaves_its_answers_unread() {
                 let (lab, dc2, held, id, moved, service) = inside_learned_stub(true, false).await;
@@ -50854,11 +50814,11 @@ mod tests {
                 );
             }
 
-            /// A route below a cut of a zone of this server takes the route of the child of the
-            /// cut for its DS question, as the query path sends a name there: here the learned stub
-            /// at the cut. So a refresh of that stub renews a forward below it, and a stub below
-            /// it, and their answers are asked again. Review found both read as the zone, so the
-            /// refresh went unseen (FE1-004).
+            /// A route below a cut of a zone of this server takes the route of the child of the cut
+            /// for its DS question, as the query path sends a name there: here the learned stub at
+            /// the cut. So a refresh of that stub renews a forward below it, and a stub below it,
+            /// and their answers are asked again. Review found both read as the zone, so the
+            /// refresh went unseen.
             #[tokio::test]
             async fn a_route_below_a_cut_follows_the_route_of_the_child() {
                 let (lab, _, held, id, moved, service) = inside_learned_stub(true, true).await;
@@ -50903,7 +50863,7 @@ mod tests {
             /// A forward and a stub below a cut of a zone of this server, on a server with no
             /// ordinary upstream: the route of the child of the cut has nobody to ask, so the
             /// unsigned zone that holds the cut is the boundary, and the answers read Insecure
-            /// rather than SERVFAIL. Review found them SERVFAIL (FE2-002).
+            /// rather than SERVFAIL. Review found them SERVFAIL.
             #[tokio::test]
             async fn a_route_below_a_cut_with_nobody_above_reads_insecure() {
                 for forward in [true, false] {
@@ -51089,9 +51049,8 @@ mod tests {
 
             /// The route of a stub stores no tailored answer, even where a server of the stub gives
             /// a scope nobody asked for. The answer goes to the part of the stub, and after a new
-            /// chain store it is read under the new trust epoch alone (ID1-001). The route sends no
-            /// option to a stub, so the next test reaches the guard with a request that carries
-            /// one.
+            /// chain store it is read under the new trust epoch alone. The route sends no option to
+            /// a stub, so the next test reaches the guard with a request that carries one.
             #[tokio::test]
             async fn a_stub_route_stores_no_tailored_answer() {
                 let (_, _, dc, service) = corp_test(|settings| Settings {
@@ -51116,8 +51075,8 @@ mod tests {
             }
 
             /// The guard itself: a request on the route of a stub that carries a subnet, as no
-            /// route sends it today, stores no tailored answer. The same request on a walk from
-            /// the root does, as the control (ID2-002).
+            /// route sends it today, stores no tailored answer. The same request on a walk from the
+            /// root does, as the control.
             #[tokio::test]
             async fn a_stub_route_stores_no_tailored_answer_for_a_request_with_a_subnet() {
                 let (_, _, dc, service) = corp_test(|settings| Settings {
@@ -51178,7 +51137,7 @@ mod tests {
             }
 
             /// A builder keeps the trust epoch of each stub, so after a reload that moved it the
-            /// answers of the old epoch stay unread (ID1-002).
+            /// answers of the old epoch stay unread.
             #[tokio::test]
             async fn a_builder_keeps_the_epoch_of_a_stub() {
                 let (_, _, dc, service) = corp_test(|settings| settings).await;
@@ -51194,8 +51153,8 @@ mod tests {
             }
 
             /// A builder keeps the chain store of a validating `[[forward]]` over a stub, so the
-            /// stub keeps its trust epoch and its answers: the next question is read from the cache
-            /// (ID2-001).
+            /// stub keeps its trust epoch and its answers: the next question is read from the
+            /// cache.
             #[tokio::test]
             async fn a_builder_keeps_the_epoch_of_a_stub_under_a_forward() {
                 let root = Signed::around_now(".");
@@ -51238,7 +51197,7 @@ mod tests {
 
             /// A builder that puts a zone of this server above a stub, with a cut at it, gives the
             /// stub a new chain store and moves its trust epoch, as a reload does: the DS question
-            /// at its apex went to the ordinary route, and now this server answers it (ID2-003).
+            /// at its apex went to the ordinary route, and now this server answers it.
             #[tokio::test]
             async fn a_builder_that_changes_the_route_above_a_stub_moves_its_epoch() {
                 let (_, _, _, service) = corp_test(|settings| settings).await;
@@ -51254,7 +51213,7 @@ mod tests {
             }
 
             /// A change between a zone of this server above a stub and a route with nobody to ask
-            /// moves the trust epoch of the stub, both ways (ID1-003).
+            /// moves the trust epoch of the stub, both ways.
             #[tokio::test]
             async fn local_and_unreachable_above_a_stub_are_two_states() {
                 let (_, _, _, service) = corp_test(|settings| Settings {
@@ -51311,7 +51270,7 @@ mod tests {
 
             /// A reload that moves a stub to other servers moves the generation, so a span that the
             /// old servers proved answers nothing for the new ones: the name in the old gap goes to
-            /// the new servers. Review found the old span answering (SP1-001).
+            /// the new servers. Review found the old span answering.
             #[tokio::test]
             async fn the_spans_of_old_servers_answer_nothing_after_a_move() {
                 let root = Signed::around_now(".");
@@ -51755,7 +51714,7 @@ mod tests {
                 let before = epoch(&service);
                 assert_eq!(service.probe(&name("corp")).await, Probed::Fixed);
                 // A new set of zones that holds the same address gives the same route of the
-                // server, so the probe stands (NRN2-005).
+                // server, so the probe stands.
                 let kept = probe_across(&service, &one, "corp", |service| {
                     service.reload_zones(lab(&one), None);
                 })
@@ -51825,7 +51784,7 @@ mod tests {
 
             /// The trust of the probe reads the addresses of a server of a stub in one order. So a
             /// new set of zones that holds the same two addresses in the other order gives a trust
-            /// that stands, and one that holds another address gives one that does not (NF-003).
+            /// that stands, and one that holds another address gives one that does not.
             #[tokio::test]
             async fn the_trust_reads_the_addresses_of_a_server_in_one_order() {
                 let root = Signed::around_now(".");
@@ -51884,9 +51843,9 @@ mod tests {
                 );
             }
 
-            /// A stub whose servers named outside it come in another order, as a primary that
-            /// turns its NS set gives them, keeps its start, its epoch and its store, and the
-            /// trust of the probe reads its servers in one order. So the probe stands (NRN2-006).
+            /// A stub whose servers named outside it come in another order, as a primary that turns
+            /// its NS set gives them, keeps its start, its epoch and its store, and the trust of
+            /// the probe reads its servers in one order. So the probe stands.
             #[tokio::test]
             async fn a_probe_across_servers_in_another_order_stands() {
                 let root = Signed::around_now(".");
@@ -51954,7 +51913,7 @@ mod tests {
 
             /// A reply of the upstreams of a `[[forward]]` that holds an alias makes the probe
             /// Failed, as one of a stub does: the chain of its target takes routes that the trust
-            /// of the probe does not note. Review found the target judged (NRN2-001).
+            /// of the probe does not note. Review found the target judged.
             #[tokio::test]
             async fn an_alias_reply_of_a_forward_fails_the_probe() {
                 let root = Signed::around_now(".");
@@ -51986,7 +51945,7 @@ mod tests {
             /// An `insecure` `[[forward]]` inside a learned stub has no chain store, so a refresh
             /// of the stub to other servers moves neither its epoch nor a store. Only the route of
             /// the DS question at its suffix, which goes to the stub, tells the move, and the probe
-            /// is Failed (NRN2-002).
+            /// is Failed.
             #[tokio::test]
             async fn a_probe_under_an_insecure_forward_across_a_refresh_above_decides_nothing() {
                 let (lab, _, held, id, moved, service) = inside_learned_stub(true, false).await;
@@ -52017,8 +51976,7 @@ mod tests {
 
             /// A change of the trust anchors that runs from before a probe to after it reads as no
             /// count at both ends, and the probe is Failed: the links it read can be the ones that
-            /// the flush of the change has yet to drop. Once the change ends, the probe lifts
-            /// (NRN2-003).
+            /// the flush of the change has yet to drop. Once the change ends, the probe lifts.
             #[tokio::test]
             async fn a_probe_inside_a_change_of_the_anchors_decides_nothing() {
                 let (_, _, _, settings) = one_stub(Vec::new()).await;
@@ -52034,7 +51992,7 @@ mod tests {
             /// A server of a stub named under another stub takes the walk of that stub. A move of
             /// that stub to other servers leaves the start, the epoch and the store of the first
             /// stub as they are, and moves the epoch of the route of its server alone. A probe that
-            /// runs across it decides nothing (NRN2-004).
+            /// runs across it decides nothing.
             #[tokio::test]
             async fn a_probe_across_a_move_of_the_stub_of_a_server_decides_nothing() {
                 let root = Signed::around_now(".");
@@ -52824,7 +52782,7 @@ mod tests {
                 /// A target that is Bogus holds the question of the alias off for `failure_ttl`:
                 /// the second question, and a third with CD, send nothing upstream. The first and
                 /// the second carry the same code, and the client with CD reads the alias and the
-                /// target that failed from the entry (ADR-179, RFC 9520 section 3.2).
+                /// target that failed from the entry (RFC 9520 section 3.2).
                 #[tokio::test]
                 async fn a_failed_target_holds_the_question_of_its_alias_off() {
                     let (root, public, dc, corp, example) = two_zones();
@@ -52880,10 +52838,9 @@ mod tests {
 
                 /// An alias of the ordinary route into a forward whose every upstream rests ends
                 /// SERVFAIL, and the chase holds it, so the second question of the alias sends
-                /// nothing upstream. A question for the target itself writes no failure entry:
-                /// once the forward answers again, it resolves (R-UF-003). Break: hold only a
-                /// failure that sets `failed`, and the second alias question asks the ordinary
-                /// route again.
+                /// nothing upstream. A question for the target itself writes no failure entry: once
+                /// the forward answers again, it resolves. Break: hold only a failure that sets
+                /// `failed`, and the second alias question asks the ordinary route again.
                 #[tokio::test]
                 async fn a_target_on_a_route_at_rest_holds_the_question_of_its_alias_off() {
                     let (root, public, dc, corp, example) = two_zones();
@@ -54513,9 +54470,9 @@ mod tests {
             }
         }
 
-        /// A private answer of a stub with its protection off is not served from the cache once
-        /// the stub turns its protection on, or once it is off: the generation moves. Review found
-        /// the cache serving it (BRC1-002).
+        /// A private answer of a stub with its protection off is not served from the cache once the
+        /// stub turns its protection on, or once it is off: the generation moves. Review found the
+        /// cache serving it.
         #[tokio::test]
         async fn a_stub_that_turns_protected_or_off_keeps_no_private_answer() {
             let private = std::net::Ipv4Addr::new(10, 0, 0, 5);
@@ -54562,7 +54519,7 @@ mod tests {
         /// Each stub that is on is in the identity of the answers: its servers, its primaries, its
         /// `rebind_protection` and its `dnssec` word each move it, and so does a stub turned on or
         /// off. The order of the stubs does not, nor does a rule for a stub that is not there.
-        /// Review found every stub left out (CK1-001).
+        /// Review found every stub left out.
         #[test]
         fn each_stub_that_is_on_is_in_the_identity() {
             let server: SocketAddr = "127.0.0.1:53".parse().unwrap();
@@ -54665,7 +54622,7 @@ mod tests {
         }
 
         /// The records of a stub written in another order keep its start: the store of the walk,
-        /// the chain store and the trust epoch stay (ID1-004).
+        /// the chain store and the trust epoch stay.
         #[tokio::test]
         async fn a_stub_written_in_another_order_keeps_its_start() {
             let (server, _) = dc1().await;
@@ -54719,7 +54676,7 @@ mod tests {
 
         /// The set of an ANAME owner whose target is under a stub with its protection off is
         /// dropped once the stub turns its protection on (`dropped_after`). Review found the set
-        /// kept (BRC1-003).
+        /// kept.
         #[tokio::test]
         async fn turning_on_the_protection_of_a_stub_drops_the_flattened_sets() {
             let (server, _) = dc1().await;
@@ -55006,9 +54963,8 @@ mod tests {
 
         /// An answer of the ordinary route that leads into a forward, and an answer of a forward
         /// that leads into another forward, go on at the forward of the name they lead to. Each
-        /// route before says nothing for that name, so nothing of it is in the cache: what is tested
-        /// is the cut, and a forward caches as `12-reverse-forwarding.md` records. Review found the
-        /// forwards crossed uncut.
+        /// route before says nothing for that name, so nothing of it is in the cache: what is
+        /// tested is the cut. Review found the forwards crossed uncut.
         #[tokio::test]
         async fn a_chase_into_a_forward_asks_that_forward() {
             let the_address = RData::A(std::net::Ipv4Addr::new(203, 0, 113, 80));
@@ -55192,7 +55148,7 @@ mod tests {
         /// the scoped store, as the plain cache keeps no set of a stub name for that route, so the
         /// same question walks again. The address itself is served, because an answer of the
         /// ordinary route that leads into a protected stub reads as the outside (07, "Rebinding").
-        /// Review found the scoped store taking the set of the stub name (QC2-04).
+        /// Review found the scoped store taking the set of the stub name.
         #[tokio::test]
         async fn a_tailored_answer_into_a_stub_is_not_stored() {
             let (stub_server, _) = dc1().await;
@@ -55899,7 +55855,7 @@ mod tests {
 
         /// A cached CNAME of the ordinary route that leads under a stub is not served with the set
         /// that the stub put in the cache for its target, because the route of the stub is part of
-        /// the cache key. Review found the two joined under the name alone (QC2-05).
+        /// the cache key. Review found the two joined under the name alone.
         #[tokio::test]
         async fn a_cached_public_alias_is_not_joined_with_a_set_of_a_stub() {
             let (server, _) = dc1().await;
