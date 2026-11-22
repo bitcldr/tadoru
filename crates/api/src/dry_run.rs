@@ -237,7 +237,7 @@ fn answer(state: &ApiState, dry: config::DryRun) -> axum::response::Response {
     } = dry;
     let running = || waits_for_restart(state, &state.live.snapshot().node);
     let answer = match outcome {
-        Ok(config::CheckedChange::Passed { revision, node }) => CheckedChange {
+        Ok(config::CheckedChange::Passed { revision, node, .. }) => CheckedChange {
             revision,
             unchanged: false,
             command: None,

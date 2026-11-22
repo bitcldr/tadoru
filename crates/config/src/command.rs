@@ -296,7 +296,22 @@ pub enum CheckedChange {
     Passed {
         revision: Option<u64>,
         node: Box<crate::Node>,
+        /// What the change gives that only an admin may give, judged against `revision` under the
+        /// same lock ([`crate::grants`]). The caller refuses a role that does not give it.
+        grants: crate::grants::Grants,
     },
+}
+
+/// What [`ConfigManager::grants_of`] judged: what a change gives that only an admin may give, and
+/// the revision it judged against.
+///
+/// A save that follows is pinned to `revision` ([`ConfigManager::submit_on`]), so the change it
+/// applies is the change that was judged. `None` where nothing runs, or where the payload can give
+/// nothing, and then nothing pins the save.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Granting {
+    pub revision: Option<u64>,
+    pub grants: crate::grants::Grants,
 }
 
 /// What [`ConfigManager::check`] answers: the outcome, and whether the save could answer otherwise.
@@ -479,6 +494,9 @@ pub mod export;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod file_limit;
 mod freeze;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod grants_tests;
 pub(crate) mod hand_edit;
 #[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -1951,10 +1969,108 @@ impl ConfigManager {
         let revision = self.control.next_revision()?;
         let judged = self.judge(command, revision, current, &mut next, now, Run::Dry)?;
         self.check_judged(&judged)?;
+        let grants = self.grants_between(current, &judged.snapshot.blocking, &judged.snapshot.node);
         Ok(CheckedChange::Passed {
             revision: current,
             node: Box::new(judged.snapshot.node),
+            grants,
         })
+    }
+
+    /// What `command` gives that only an admin may give ([`crate::grants`]), judged under the lock
+    /// of the applier against the revision that runs, and that revision, so the save of the change
+    /// is pinned to it.
+    ///
+    /// `keyed` says how the save takes the command, as [`ConfigManager::check`] and
+    /// [`ConfigManager::check_without_key`] do: a repeat that the ledger answers gives nothing, and
+    /// without a key a change that writes what runs gives nothing. A hand edit is judged as its dry
+    /// run judges it, and so is a rollback, by the configuration that it makes. A payload that names
+    /// neither `blocking.toml` nor `node.toml`, and is not a rollback, gives nothing and takes no
+    /// lock. A change that the judge refuses gives nothing, pinned to the revision it judged: the
+    /// save refuses it the same way and records the refusal.
+    pub fn grants_of(
+        &self,
+        command: &Command,
+        keyed: bool,
+        now: i64,
+    ) -> Result<Granting, CommandError> {
+        if !may_grant(&command.payload) {
+            return Ok(Granting::default());
+        }
+        let again = match keyed {
+            true => Again::Never,
+            false => Again::Always,
+        };
+        let _applying = self.hold_applying()?;
+        let current = self.generations.current().map_err(CommandError::Invalid)?;
+        let nothing = Granting {
+            revision: current,
+            grants: crate::grants::Grants::default(),
+        };
+        if self.control.answer_of(&command.id, again)?.is_some() {
+            return Ok(nothing);
+        }
+        if !keyed && self.already_running(command)?.is_some() {
+            return Ok(nothing);
+        }
+        // A hand edit and a rollback alike, by the configuration that the change makes: the judge
+        // of a rollback builds the whole target revision, so its routes are the routes it brings.
+        //
+        // A change that the judge refuses gives no grant, pinned to the revision it judged. The save
+        // that follows judges it again, refuses it the same way and records the refusal under its
+        // command, so a retry of the key answers `already-refused` and the row says `failed`.
+        // The refusal is dropped here: the save gives
+        // its own.
+        let Ok(mut next) = self.next_set(command, current, now) else {
+            return Ok(nothing);
+        };
+        let revision = self.control.next_revision()?;
+        let Ok(judged) = self.judge(command, revision, current, &mut next, now, Run::Dry) else {
+            return Ok(nothing);
+        };
+        Ok(Granting {
+            revision: current,
+            grants: self.grants_between(current, &judged.snapshot.blocking, &judged.snapshot.node),
+        })
+    }
+
+    /// The blocking and node settings of revision `current`: the live snapshot where it is of that
+    /// revision, else the record of the revision. `None` where none runs or the record does not
+    /// read.
+    fn running_snapshot(&self, current: Option<u64>) -> Option<RunningSides> {
+        let revision = current?;
+        if let Some(snapshot) = self
+            .live
+            .as_ref()
+            .map(|live| live.snapshot())
+            .filter(|snapshot| snapshot.revision == revision)
+        {
+            return Some(RunningSides {
+                blocking: snapshot.blocking.clone(),
+                node: snapshot.node.clone(),
+            });
+        }
+        self.snapshot_of(revision)
+            .ok()
+            .map(|unserved| RunningSides {
+                blocking: unserved.blocking,
+                node: unserved.node,
+            })
+    }
+
+    /// What the change from revision `current` to `blocking` and `node` gives. A revision that runs
+    /// and does not read counts as none, so every grant is new: that fails closed.
+    fn grants_between(
+        &self,
+        current: Option<u64>,
+        blocking: &crate::Blocking,
+        node: &crate::Node,
+    ) -> crate::grants::Grants {
+        let running = self.running_snapshot(current);
+        crate::grants::needed(
+            running.as_ref().map(|sides| (&sides.blocking, &sides.node)),
+            (blocking, node),
+        )
     }
 
     /// The revision already holding what this command would write, when there is one.
@@ -4407,6 +4523,25 @@ fn validate(
 /// command line and the API, send batches of files alone. A batch that holds a payload of the
 /// server, such as a rollback or an update of a zone, warns of no serial: the warning is about
 /// what a person wrote, and the server moves the serials of its own changes.
+/// The settings of a revision that [`crate::grants`] reads.
+struct RunningSides {
+    blocking: crate::Blocking,
+    node: crate::Node,
+}
+
+/// Whether `payload` can give what only an admin may give: a rollback, or a change that names
+/// `blocking.toml` or `node.toml` ([`crate::grants`]).
+fn may_grant(payload: &Payload) -> bool {
+    if matches!(payload, Payload::Rollback { .. }) {
+        return true;
+    }
+    let mut paths = Vec::new();
+    touched_paths(payload, &mut paths);
+    paths.iter().any(|path| {
+        path == Path::new(crate::blocking::FILE) || path == Path::new(crate::node::FILE)
+    })
+}
+
 fn is_hand_edit(payload: &Payload) -> bool {
     // Every variant is named, so a new one says here whether a person makes it.
     match payload {
