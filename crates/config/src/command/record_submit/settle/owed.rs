@@ -1,7 +1,6 @@
-//! The try of an owed result of a change of records (ADR-095 Decision 6, tasks 7a1a to 7a2b of
-//! `07-zone-types.md`): a settlement that this process decided and the ledger did not take is
-//! written again, where the zone owes it, before a writer of its journal goes on. Each writer
-//! calls it from task 7a3 on.
+//! The try of an owed result of a change of records: a settlement that this process decided and the
+//! ledger did not take is written again, where the zone owes it, before a writer of its journal
+//! goes on. Each writer calls it.
 
 use tadoru_core::{CommandId, CommandState};
 
@@ -116,7 +115,7 @@ fn crashes_after(step: TryStep) -> bool {
 
 /// What a try found in the ledger.
 enum Found {
-    /// The ledger holds the settlement, now or from before, or the audit of ADR-161 took it.
+    /// The ledger holds the settlement, now or from before, or a prune of the audit took it.
     Done,
     /// The ledger holds something else, as the reason says.
     Disagrees(String),
@@ -134,17 +133,17 @@ impl ConfigManager {
     /// not settle are not tried here, and neither is the zone's own result while an entry holds
     /// every zone: that entry holds its head too.
     ///
-    /// A change served with no version known gets its version first, from the files of the
-    /// revision of its row and at the head that the try would put back, with no head set (task
-    /// 7a2b). Where the revision that runs is another, or the zone is stopped, the version is not
-    /// known, and the result stays owed with no call of the ledger and no read of the clock. The
-    /// row of the key is then read and compared, the clock is read, and the settlement `applied`
-    /// is built from the outcomes of the row that the ledger holds.
+    /// A change served with no version known gets its version first, from the files of the revision
+    /// of its row and at the head that the try would put back, with no head set. Where the revision
+    /// that runs is another, or the zone is stopped, the version is not known, and the result stays
+    /// owed with no call of the ledger and no read of the clock. The row of the key is then read
+    /// and compared, the clock is read, and the settlement `applied` is built from the outcomes of
+    /// the row that the ledger holds.
     ///
     /// A result of a zone that no longer holds the journal of the result, because a generation
-    /// deleted the zone, made it again, or serves it at its files, settles the ledger alone (task
-    /// 7a2a): no head goes back, no zone stops, and the entry goes, so it holds no zone made
-    /// again. A disagreement of such a result is logged.
+    /// deleted the zone, made it again, or serves it at its files, settles the ledger alone: no
+    /// head goes back, no zone stops, and the entry goes, so it holds no zone made again. A
+    /// disagreement of such a result is logged.
     pub(in crate::command) fn try_owed(&self, id: &zone::ZoneId, clock: &dyn Fn() -> i64) -> Tried {
         #[cfg(test)]
         TRIED_UNDER_LOCK.with(|under| under.set(Some(self.applying.try_lock().is_err())));
@@ -284,8 +283,8 @@ impl ConfigManager {
                     return Tried::Settled;
                 }
                 self.forget_owed(id, &result.command);
-                // A move of the serial that waited for this result wakes, where its candidate
-                // still stands (W8-003).
+                // A move of the serial that waited for this result wakes, where its candidate still
+                // stands.
                 self.wake_owed_move(id, &result.command, gone);
                 Tried::Settled
             }
@@ -502,13 +501,13 @@ impl ConfigManager {
         self.head(id).map(journal) != Some(journal(result.restore()))
     }
 
-    /// Drop the head of each zone that owes a decided result or a change with no version known
-    /// and that a generation names served at its files (`at_files`): the generation replayed no
-    /// journal of it, and this process holds it not stopped, as after a rollback, or a delete
-    /// and a create of the zone in one generation. The zone then holds no head of the
-    /// journal of the result, so its try settles the ledger alone, and no `Unsettled` head is
-    /// left behind (task 7a2a). A zone held stopped keeps its head, and so does an append that did
-    /// not settle, for task 7b. A zone that the generation no longer holds lost its head already.
+    /// Drop the head of each zone that owes a decided result or a change with no version known and
+    /// that a generation names served at its files (`at_files`): the generation replayed no journal
+    /// of it, and this process holds it not stopped, as after a rollback, or a delete and a create
+    /// of the zone in one generation. The zone then holds no head of the journal of the result, so
+    /// its try settles the ledger alone, and no `Unsettled` head is left behind. A zone held
+    /// stopped keeps its head, and so does an append that did not settle. A zone that the
+    /// generation no longer holds lost its head already.
     pub(in crate::command) fn detach_owed_at_files(&self, at_files: &[zone::ZoneId]) {
         let at_files: Vec<zone::ZoneId> = self
             .owed
@@ -812,9 +811,9 @@ mod tests {
         assert_ne!(Some(row.before.head()), served.map(Served::head));
     }
 
-    /// A try after a generation that replays the zone writes the ledger alone, as ADR-095
-    /// Decision 6 has it: the revision that runs is not the revision of the row, so the head
-    /// stays `Unsettled`, and a start reads the zone again. For each kind of a decided result.
+    /// A try after a generation that replays the zone writes the ledger alone: the revision that
+    /// runs is not the revision of the row, so the head stays `Unsettled`, and a start reads the
+    /// zone again. For each kind of a decided result.
     #[test]
     fn a_try_after_a_generation_writes_the_ledger_alone() {
         for kind in [Kind::Unwitnessed, Kind::Witnessed, Kind::Refused] {
@@ -879,10 +878,10 @@ mod tests {
         );
     }
 
-    /// A zone that a generation serves at its files no longer holds the journal of the result:
-    /// a rollback that lists it unmarked, and a delete and a create of its files in one
-    /// generation. The generation drops its head, so the try settles the ledger alone and leaves
-    /// no `Unsettled` head behind (task 7a2a). For each kind of a decided result.
+    /// A zone that a generation serves at its files no longer holds the journal of the result: a
+    /// rollback that lists it unmarked, and a delete and a create of its files in one generation.
+    /// The generation drops its head, so the try settles the ledger alone and leaves no `Unsettled`
+    /// head behind. For each kind of a decided result.
     #[test]
     fn a_try_of_a_zone_that_a_generation_serves_at_its_files() {
         use crate::Payload;
@@ -966,13 +965,13 @@ mod tests {
         }
     }
 
-    /// A result of a zone that a generation deleted settles the ledger alone: no head goes back,
-    /// no zone stops, and the entry goes (task 7a2a). The restore is bound to the journal of the
-    /// zone, which is its lineage. A zone made again over the journal that the
-    /// generation kept is of that lineage, but the generation lists it unmarked at its files, so
-    /// it holds no head of the journal, and the try puts none back: the zone stays at its files,
-    /// as ADR-079 has it. A zone made again with another journal is another lineage, so the
-    /// result holds it only until the try, and a client update of it then goes on.
+    /// A result of a zone that a generation deleted settles the ledger alone: no head goes back, no
+    /// zone stops, and the entry goes. The restore is bound to the journal of the zone, which is
+    /// its lineage. A zone made again over the journal that the generation kept is of that lineage,
+    /// but the generation lists it unmarked at its files, so it holds no head of the journal, and
+    /// the try puts none back: the zone stays at its files. A zone made again with another journal
+    /// is another lineage, so the result holds it only until the try, and a client update of it
+    /// then goes on.
     #[test]
     fn a_try_of_a_zone_that_a_generation_deleted() {
         use crate::Payload;
@@ -1493,12 +1492,12 @@ mod tests {
             .unwrap()
     }
 
-    /// A change served with no version known settles at a try (task 7a2b). The try reads the
-    /// version at the head that it puts back, and no reader sees it before the ledger takes the
-    /// settlement: the view built and the view published give none at that point. The row then
-    /// holds that version, at the one time that the clock gave, with the body built from its
-    /// outcomes byte for byte, and its outcomes as they were. The head goes back to the change,
-    /// and the view gives the same version.
+    /// A change served with no version known settles at a try. The try reads the version at the
+    /// head that it puts back, and no reader sees it before the ledger takes the settlement: the
+    /// view built and the view published give none at that point. The row then holds that version,
+    /// at the one time that the clock gave, with the body built from its outcomes byte for byte,
+    /// and its outcomes as they were. The head goes back to the change, and the view gives the same
+    /// version.
     #[test]
     fn a_change_with_no_version_known_settles_at_a_try() {
         let (row, served, outcomes) = landing(|served| served);
@@ -1569,8 +1568,8 @@ mod tests {
 
     /// A change with no version known whose version is not known yet stays owed, with no call of
     /// the ledger, no read of the clock and one warning of its own: a zone stopped, a restore of
-    /// another revision, and a generation that replays the zone under another revision (ADR-095
-    /// Decision 6: the version comes from the files of the revision of the row).
+    /// another revision, and a generation that replays the zone under another revision (the
+    /// version comes from the files of the revision of the row).
     #[test]
     fn a_change_with_no_version_known_waits_for_its_revision() {
         for case in ["stopped", "another revision", "generation"] {
@@ -1728,12 +1727,11 @@ mod tests {
         assert_eq!(settled_at(&row), Some(1000));
     }
 
-    /// The row of a change with no version known binds the try (task 7a2c). A row settled
-    /// `applied` before with the same version and body is done, and the head goes back. A pending
-    /// row of another place or of another revision, a row settled `applied` at another place, or
-    /// with another version or another body, a row settled another way, and a row gone while its
-    /// command waits, stop the zone. The clock is read only where the ledger compares a
-    /// settlement.
+    /// The row of a change with no version known binds the try. A row settled `applied` before with
+    /// the same version and body is done, and the head goes back. A pending row of another place or
+    /// of another revision, a row settled `applied` at another place, or with another version or
+    /// another body, a row settled another way, and a row gone while its command waits, stop the
+    /// zone. The clock is read only where the ledger compares a settlement.
     #[cfg(debug_assertions)]
     #[test]
     fn the_row_of_a_change_with_no_version_known_binds_the_try() {
@@ -1843,9 +1841,9 @@ mod tests {
         }
     }
 
-    /// A change with no version known of a zone that a generation deleted, or serves at its
-    /// files after a rollback, settles `applied` with no version, and its answer names none, byte
-    /// for byte: no head of its journal gives one (task 7a2c).
+    /// A change with no version known of a zone that a generation deleted, or serves at its files
+    /// after a rollback, settles `applied` with no version, and its answer names none, byte for
+    /// byte: no head of its journal gives one.
     #[test]
     fn a_change_with_no_version_known_of_a_zone_gone_settles_with_none() {
         use crate::Payload;

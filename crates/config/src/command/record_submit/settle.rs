@@ -1,7 +1,5 @@
-//! The change of records that lands (ADR-095 Decision 5, steps 13 to 17, task 6b4 of
-//! `07-zone-types.md`), the results of a change of records that this process owes, the stop of a
-//! zone whose row and journal disagree, and the one settlement helper (Decision 6, tasks 6b3b to
-//! 6b3d).
+//! The change of records that lands (steps 13 to 17), the results of a change of records that this
+//! process owes, the stop of a zone whose row and journal disagree, and the one settlement helper.
 
 use std::sync::Arc;
 
@@ -29,7 +27,7 @@ pub(in crate::command) struct OwedResult {
     key: state::RecordKey,
     command: CommandId,
     kind: OwedKind,
-    /// Whether a try that left it owed was logged: one warning for each entry (task 7a1b).
+    /// Whether a try that left it owed was logged: one warning for each entry.
     warned: bool,
 }
 
@@ -71,10 +69,9 @@ impl OwedResult {
         }
     }
 
-    /// The head that a try that settles puts back, under the revision of the row (ADR-095
-    /// Decision 6): the change of an `applied` or of a change with no version known, or the
-    /// journal before a refused append or an append that did not settle. Its journal names the
-    /// life of the zone that owes the result (task 7a2a).
+    /// The head that a try that settles puts back, under the revision of the row: the change of an
+    /// `applied` or of a change with no version known, or the journal before a refused append or an
+    /// append that did not settle. Its journal names the life of the zone that owes the result.
     fn restore(&self) -> Head {
         match &self.kind {
             OwedKind::Append { before, .. } | OwedKind::Refused { before, .. } => before.head(),
@@ -134,8 +131,8 @@ impl OwedResult {
 
     /// The head that the zone holds while it owes the result. An append that did not settle holds
     /// it `Unsettled` at the journal before it. A settlement `applied` whose witness landed keeps
-    /// the head at the change, as Decision 5, step 17 says, and one with no witness, like a change
-    /// with no version, holds it `Unsettled` at the change. A refused append keeps the head before.
+    /// the head at the change, as step 17 says, and one with no witness, like a change with no
+    /// version, holds it `Unsettled` at the change. A refused append keeps the head before.
     fn held_head(&self) -> Head {
         match &self.kind {
             OwedKind::Append { before, .. } => Head::Unsettled {
@@ -169,13 +166,12 @@ pub(super) fn owed_answer(command: &CommandId) -> RecordChangeAnswer {
 }
 
 impl ConfigManager {
-    /// Hold the zone of the pending row of `command`, at a place of `journal`, which another
-    /// writer of the ledger started and this process found under the lock, as owing its result: a
-    /// row that this process did not make, so only a start decides it (`Owed::Started`). The zone
-    /// is the one that the ledger gives for the command, where it gives exactly one and the
-    /// journal of the row is of it, as the start decides it (FB-005). Anything else holds every
-    /// zone. A zone that owes a result already keeps it. The head of the zone is then
-    /// `Unsettled` at what it serves.
+    /// Hold the zone of the pending row of `command`, at a place of `journal`, which another writer
+    /// of the ledger started and this process found under the lock, as owing its result: a row that
+    /// this process did not make, so only a start decides it (`Owed::Started`). The zone is the one
+    /// that the ledger gives for the command, where it gives exactly one and the journal of the row
+    /// is of it, as the start decides it. Anything else holds every zone. A zone that owes a result
+    /// already keeps it. The head of the zone is then `Unsettled` at what it serves.
     pub(super) fn hold_pending(&self, command: &CommandId, journal: [u8; 16]) {
         let id = match self.control.zones_of(command).as_deref() {
             Ok([zone]) => zone::ZoneId::new(zone)
@@ -196,8 +192,8 @@ impl ConfigManager {
 
     /// Hold every zone for a row of `record_changes` that a lookup under the lock could not read,
     /// named `row` by the store: nothing says which journal it can change, so no writer of any
-    /// journal passes until a start reads the ledger (task 6b4d). Every head is then `Unsettled`
-    /// at what it serves. An entry for every zone that is there already stays.
+    /// journal passes until a start reads the ledger. Every head is then `Unsettled` at what it
+    /// serves. An entry for every zone that is there already stays.
     pub(super) fn hold_unread(&self, row: &str) {
         self.owed
             .lock()
@@ -363,7 +359,7 @@ thread_local! {
     pub(in crate::command) static CRASH_AFTER: std::cell::Cell<Option<LandStep>> =
         const { std::cell::Cell::new(None) };
     /// Set by a test to make the next landing panic right after a step, as a defect of this build
-    /// would, so the test sees what the catch of the change holds (T10P-001).
+    /// would, so the test sees what the catch of the change holds.
     pub(in crate::command) static PANIC_AFTER: std::cell::Cell<Option<LandStep>> =
         const { std::cell::Cell::new(None) };
     /// What a test runs once after the version of a landing is read and before its settlement,
@@ -395,8 +391,8 @@ pub(in crate::command) enum LandStep {
     /// The settlement did not land, and the highest witness of its place did; the result is not
     /// owed yet.
     Witness,
-    /// The settlement landed, and the landing has not answered: a test panics here, to see that
-    /// the catch of the change holds nothing (review of task 10, R10AA-008).
+    /// The settlement landed, and the landing has not answered: a test panics here, to see that the
+    /// catch of the change holds nothing.
     Settled,
 }
 
@@ -426,9 +422,8 @@ fn fault_error() -> state::StoreError {
 }
 
 /// The settlement of an append that the journal refused after the pending row, for the reason
-/// `reason`: `failed`, with the stored `500` `append-refused`, "The journal took no change" (the
-/// maintainer's decision on ADR-095 Decision 5, step 15). The detail of the answer is fixed. The
-/// reason is the problem of the command.
+/// `reason`: `failed`, with the stored `500` `append-refused`, "The journal took no change". The
+/// detail of the answer is fixed. The reason is the problem of the command.
 pub(super) fn append_refused(
     command: &CommandId,
     reason: &str,
@@ -567,8 +562,7 @@ pub(super) struct Landing<'a> {
 }
 
 impl ConfigManager {
-    /// Land the change of `landing` (ADR-095 Decision 5, steps 13 to 17), under the lock of the
-    /// applier:
+    /// Land the change of `landing` (steps 13 to 17), under the lock of the applier:
     /// - step 13: the journal, made where the zone has none. The start of step 14 can
     ///   refuse after it only where a writer outside the lock of the applier changed the ledger
     ///   since the admission, which no writer of the rows of record changes does. The journal then
@@ -722,7 +716,7 @@ impl ConfigManager {
         {
             super::super::witness::log_moved(id, moved, serials.1);
         }
-        // A zone with no update policy is checkpointed once it is quiet (Decision 1, point 5).
+        // A zone with no update policy is checkpointed once it is quiet.
         if !self.has_policy(id) {
             self.note_quiet(id, landed, std::time::Instant::now());
         }
@@ -766,17 +760,16 @@ impl ConfigManager {
         settled_answer(settled, submission, &command)
     }
 
-    /// Settle the row of `of` as `settlement`, the one way every result of this process settles.
-    /// An `applied` names the change as it is served, which must be the change of the row: at the
+    /// Settle the row of `of` as `settlement`, the one way every result of this process settles. An
+    /// `applied` names the change as it is served, which must be the change of the row: at the
     /// place after the journal before it, under its revision, and the head that the zone serves
-    /// now. Any other is refused before the ledger is asked, and the zone stops. A row that
-    /// settled now or before is done. A row settled otherwise, a key with no row of the command,
-    /// and a place that another command holds mean that the ledger and this process disagree:
-    /// the zone is stopped (the maintainer's decision on B6P-003). Any other error settles once
-    /// more, which the store compares as it compares the first: done where the row holds the
-    /// settlement, a disagreement where it holds another. A second error owes the result. For
-    /// `applied`, the highest sequence of the journal is then written as its witness, as for an
-    /// update. Called under the lock of the applier.
+    /// now. Any other is refused before the ledger is asked, and the zone stops. A row that settled
+    /// now or before is done. A row settled otherwise, a key with no row of the command, and a
+    /// place that another command holds mean that the ledger and this process disagree: the zone is
+    /// stopped. Any other error settles once more, which the store compares as it compares the
+    /// first: done where the row holds the settlement, a disagreement where it holds another. A
+    /// second error owes the result. For `applied`, the highest sequence of the journal is then
+    /// written as its witness, as for an update. Called under the lock of the applier.
     pub(super) fn settle(&self, of: &Settling<'_>, settlement: Settlement, now: i64) -> Settled {
         if let Settlement::Applied { served, .. } = &settlement
             && (served.revision() != of.before.revision()
@@ -1419,10 +1412,9 @@ mod tests {
     }
 
     /// A settlement that the ledger does not take twice is owed, and the row stays pending. An
-    /// `applied` whose witness lands keeps the head at the change, as Decision 5, step 17 says,
-    /// and one whose witness fails too holds the head `Unsettled` at the change. A refused append
-    /// keeps the head before it, and writes no witness. Each meets a client update at the
-    /// barrier.
+    /// `applied` whose witness lands keeps the head at the change, as step 17 says, and one whose
+    /// witness fails too holds the head `Unsettled` at the change. A refused append keeps the head
+    /// before it, and writes no witness. Each meets a client update at the barrier.
     #[test]
     fn a_settlement_that_does_not_land_is_owed() {
         for case in ["witnessed", "unwitnessed", "refused"] {
@@ -2480,8 +2472,8 @@ mod landing {
         }
     }
 
-    /// A zone with no update policy is noted quiet at the place of a change that lands, so the
-    /// tick checkpoints it once it is quiet; a zone with a policy is not (Decision 1, point 5).
+    /// A zone with no update policy is noted quiet at the place of a change that lands, so the tick
+    /// checkpoints it once it is quiet; a zone with a policy is not.
     #[test]
     fn a_change_notes_a_zone_with_no_policy_quiet() {
         for policy in [true, false] {
@@ -2524,7 +2516,7 @@ mod landing {
     /// An append that the journal refuses after the row, whose settlement the ledger does not take
     /// twice, owes the refused result: the row pending, the head as it was, the barrier for the
     /// next writers. A start then finds no frame of the change at its place, and settles the row
-    /// `failed` with `not-in-journal` (task 8a5a), so the zone takes changes again.
+    /// `failed` with `not-in-journal`, so the zone takes changes again.
     #[test]
     fn a_refusal_that_does_not_settle_owes_its_result() {
         let (dir, manager, _live) = serving();

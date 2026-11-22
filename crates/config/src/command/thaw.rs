@@ -234,9 +234,9 @@ impl ConfigManager {
             }
         }
         // The bump rewrites `records.zone` through `zone::Document::apply`, which writes each
-        // backslash right before a CRLF line end as `\013`. So the files that
-        // the operator wrote meet the check of a new text first, as in a thaw without the bump,
-        // and the bump never hides a new such backslash (review ECR-007).
+        // backslash right before a CRLF line end as `\013`. So the files that the operator wrote
+        // meet the check of a new text first, as in a thaw without the bump, and the bump never
+        // hides a new such backslash.
         let serial_mode = serial;
         if serial == ThawSerial::Bump {
             super::escapes::refuse_escapes_of(&changes, &self.roots.config.path)?;
@@ -350,8 +350,8 @@ impl ConfigManager {
             tadoru_core::Again::Never,
             now,
         )?;
-        // The line of a bump past the row, once the generation is active (D8): a crash right
-        // after the flip loses it.
+        // The line of a bump past the row, once the generation is active: a crash right after the
+        // flip loses it.
         if let (
             &ThawJudged::Move {
                 to,
@@ -830,7 +830,7 @@ impl ConfigManager {
     /// generation `generation`. Where it cannot, the zone is stopped in this process, which the
     /// publish that follows keeps. The journal then does not hold the thaw that the running
     /// generation commits, so every later generation is refused until a start appends it
-    /// ([`ConfigManager::waiting_thaw`], `06-freeze-thaw.md`).
+    /// ([`ConfigManager::waiting_thaw`]).
     pub(super) fn finish_thaw(
         &self,
         zone: &zone::ZoneId,
@@ -1038,22 +1038,20 @@ impl ConfigManager {
             }))
     }
 
-    /// The thaws of the record of `revision` in the ledger of this manager that the journals of
-    /// its state root do not hold, for a restore (task 19e of
-    /// `12-zone-replication/01-serial-witness.md`). After its files, the revision that a restore
-    /// puts back is the running one, and a thaw of its record that its journal does not hold
-    /// refuses the revision of the restore ([`ConfigManager::waiting_thaw`]), so the restore checks
-    /// before its mark with a manager over the journals here and the ledger that it puts in place.
+    /// The thaws of the record of `revision` in the ledger of this manager that the journals of its
+    /// state root do not hold, for a restore. After its files, the revision that a restore puts
+    /// back is the running one, and a thaw of its record that its journal does not hold refuses the
+    /// revision of the restore ([`ConfigManager::waiting_thaw`]), so the restore checks before its
+    /// mark with a manager over the journals here and the ledger that it puts in place.
     ///
-    /// A thaw whose zone has no journal file here, as on a new machine, since an archive carries
-    /// no journal, is passed over: the zone starts from its restored files, and the revision of the
-    /// restore passes it ([`ConfigManager::no_waiting_thaw_for`], ADR-321). Each other zone comes
-    /// with the sequence of the freeze that its journal here ends in, where a start of `here`, a
-    /// manager over the same journals and the ledger of this node, appends this very thaw after it
+    /// A thaw whose zone has no journal file here, as on a new machine, since an archive carries no
+    /// journal, is passed over: the zone starts from its restored files, and the revision of the
+    /// restore passes it ([`ConfigManager::no_waiting_thaw_for`]). Each other zone comes with the
+    /// sequence of the freeze that its journal here ends in, where a start of `here`, a manager
+    /// over the same journals and the ledger of this node, appends this very thaw after it
     /// ([`ConfigManager::appends_at_start`]), and `None` where it cannot: another thaw, a damaged
-    /// tail, another journal, or a journal that does not read. The marks before that freeze are
-    /// not read, as the append does not read them. A record that the ledger does not
-    /// hold has no thaw.
+    /// tail, another journal, or a journal that does not read. The marks before that freeze are not
+    /// read, as the append does not read them. A record that the ledger does not hold has no thaw.
     ///
     /// # Errors
     ///
@@ -1097,7 +1095,7 @@ impl ConfigManager {
     /// `reading` reads it, by the rules of [`ConfigManager::append_waiting_thaw`], with nothing
     /// written: the record of the running revision holds this very thaw with these marks, the
     /// journal ends in its freeze with no damaged frame after it (`thaw_pending`), and the ledger
-    /// knows no transaction past the freeze (R-19E-002).
+    /// knows no transaction past the freeze.
     fn appends_at_start(
         &self,
         zone: &zone::ZoneId,
@@ -1393,7 +1391,7 @@ fn behind_problem(
     let witness = witness.unwrap_or(serial);
     let why = match cause {
         // A candidate past the bound names the first serial and the bound, as the refusal of an
-        // edit does (R-W10A-003).
+        // edit does.
         ThawCause::Bound { first } => format!(
             "the thaw would serve serial {serial}, at or past 2^31 from the first serial {first} \
              of {apex}, which served serial {witness}, and such a serial cannot serve"
@@ -1416,13 +1414,12 @@ fn behind_problem(
 
 /// The problem of a thaw of `zone` that no serial moves past the row of its apex in one frame from
 /// the head `head`, for `stop`, with the first serial and the serial of the row, and its way out.
-/// Where a serial one frame ahead of the head and of the row exists
-/// ([`zone::thaw_reaches`]), the bound from the first serial is the cause, and a reset, a start and
-/// the thaw again are the way out. Where none exists, a reset does not help, since it keeps the
-/// serial of the row: the thaw runs with the server stopped, which holds no witness, and the next
-/// start moves the serial past the row in more than one step. `Exhausted` then needs the reset
-/// first, for room. No text names a cut or a remake, which do not drop a standing freeze
-/// (R-W102-005).
+/// Where a serial one frame ahead of the head and of the row exists ([`zone::thaw_reaches`]), the
+/// bound from the first serial is the cause, and a reset, a start and the thaw again are the way
+/// out. Where none exists, a reset does not help, since it keeps the serial of the row: the thaw
+/// runs with the server stopped, which holds no witness, and the next start moves the serial past
+/// the row in more than one step. `Exhausted` then needs the reset first, for room. No text names a
+/// cut or a remake, which do not drop a standing freeze.
 fn thaw_stop_problem(
     zone: &zone::ZoneId,
     candidate: Option<&zone::Zone>,

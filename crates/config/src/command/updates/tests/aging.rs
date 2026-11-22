@@ -1,7 +1,6 @@
-//! The times of aging through the applier: a time carried through a replacement over a
-//! crash and a restart, and a checkpoint after a carry (A1a4 of `10-dynamic-updates-later.md`).
-//! The kept layout and the whole export both write the time of each record of the head, since
-//! A2b-4 and A2b-3.
+//! The times of aging through the applier: a time carried through a replacement over a crash and a
+//! restart, and a checkpoint after a carry. The kept layout and the whole export both write the
+//! time of each record of the head.
 
 use zone::Refreshed;
 
@@ -174,11 +173,11 @@ fn records_of(manager: &ConfigManager, applied: &crate::Applied) -> String {
 
 /// A checkpoint after a carry. The kept layout changes the lifetime of the line of `www` in place
 /// (rule 6 of `Document::apply`), so the line keeps the mark of its file, and `web` keeps its line
-/// and its mark. The whole export writes the mark of each record on its own line (A2b-3), so it
-/// keeps both times too. The zone before the checkpoint, the zone after it and the zone after a
-/// restart hold exactly these times, and no other key. Breaks: change no lifetime in place in
-/// `Document::apply`, so the line of `www` is written anew without its mark, and the kept layout
-/// loses its time; an export that writes no mark, or the mark of one record on another line.
+/// and its mark. The whole export writes the mark of each record on its own line, so it keeps both
+/// times too. The zone before the checkpoint, the zone after it and the zone after a restart hold
+/// exactly these times, and no other key. Breaks: change no lifetime in place in `Document::apply`,
+/// so the line of `www` is written anew without its mark, and the kept layout loses its time; an
+/// export that writes no mark, or the mark of one record on another line.
 #[test]
 fn a_checkpoint_after_a_carry_keeps_the_time_of_the_carry() {
     let marked = vec![
@@ -219,13 +218,13 @@ fn a_checkpoint_after_a_carry_keeps_the_time_of_the_carry() {
     }
 }
 
-/// A delete of `www` and an add of the same record in a second update, then a checkpoint that
-/// keeps the layout. The add is a new record with no time, so the zone at the head serves `www`
-/// static. The checkpoint compares the times (A2b-4): it writes the add alone of `www` with no
-/// time, so the kept line loses its mark, every other byte of the file stays, and the zone after
-/// it and after a restart keep `www` static. Before A2b-4 the kept line kept the mark, and the
-/// record took the time of the mark again (A2N-003). Breaks: `change_between` with no times, and
-/// the kept text keeps the mark; the comparison of the records alone, which takes that text.
+/// A delete of `www` and an add of the same record in a second update, then a checkpoint that keeps
+/// the layout. The add is a new record with no time, so the zone at the head serves `www` static.
+/// The checkpoint compares the times: it writes the add alone of `www` with no time, so the kept
+/// line loses its mark, every other byte of the file stays, and the zone after it and after a
+/// restart keep `www` static. Before the checkpoint compared the times, the kept line kept the
+/// mark, and the record took the time of the mark again. Breaks: `change_between` with no times,
+/// and the kept text keeps the mark; the comparison of the records alone, which takes that text.
 #[test]
 fn a_kept_checkpoint_takes_away_a_mark_whose_time_the_zone_dropped() {
     let (dir, manager, live) = serving_marked(None);
@@ -265,16 +264,15 @@ fn served(live: &Live) -> zone::Zone {
 }
 
 /// A change of times alone that does not grow the bound of the text passes the room of a zone past
-/// a cap by its bound, where its export after still fits. The marked
-/// zone is at a cap of one master file set to its export, below its bound. A new time of `www` and
-/// a clear of it pass, and carry the bound before, or the bound less 32. A set on the static `ns`
-/// grows the bound by 32 and is refused, and so is an update that keeps the length of the export.
-/// The same holds at a cap of the set. At a cap one octet below the export, a new time is refused
-/// too, because its checkpoint would not fit. Review found that a plan passed a refresh past every
-/// cap (A1BP-001, A1BP-002). Breaks: drop the rule of a change of times alone in
-/// `ConfigManager::room_after` (the new time and the clear are refused); take every change of times
-/// alone (the set passes); compare the export with `<` (the new time is refused); drop the check of
-/// the export for it (the last row passes).
+/// a cap by its bound, where its export after still fits. The marked zone is at a cap of one master
+/// file set to its export, below its bound. A new time of `www` and a clear of it pass, and carry
+/// the bound before, or the bound less 32. A set on the static `ns` grows the bound by 32 and is
+/// refused, and so is an update that keeps the length of the export. The same holds at a cap of the
+/// set. At a cap one octet below the export, a new time is refused too, because its checkpoint
+/// would not fit. Review found that a plan passed a refresh past every cap. Breaks: drop the rule
+/// of a change of times alone in `ConfigManager::room_after` (the new time and the clear are
+/// refused); take every change of times alone (the set passes); compare the export with `<` (the
+/// new time is refused); drop the check of the export for it (the last row passes).
 #[test]
 fn a_change_of_times_alone_that_grows_no_text_passes_a_zone_at_its_cap() {
     use crate::command::room::NoRoom;
@@ -302,8 +300,8 @@ fn a_change_of_times_alone_that_grows_no_text_passes_a_zone_at_its_cap() {
             (label, change, after)
         })
         .collect();
-    // A new address of the static `ns`, so the export keeps its length and its marks. A new
-    // address of the marked `www` would lose its mark, and the export would shrink (A2b-3).
+    // A new address of the static `ns`, so the export keeps its length and its marks. A new address
+    // of the marked `www` would lose its mark, and the export would shrink.
     let ns = |class: u16, ttl: u32, last: u8| {
         let mut out = b"\x02ns\x07example\x04test\x00".to_vec();
         out.extend_from_slice(&[0, 1]);
@@ -365,8 +363,8 @@ fn a_change_of_times_alone_that_grows_no_text_passes_a_zone_at_its_cap() {
     let (_, change, after) = &changes[0];
     manager.set_room_for_tests(export - 1, u64::MAX);
     assert!(matches!(room(change, after).1, Some(NoRoom::File(_))));
-    // The same past the set by the export: the export fits one file, and not the set with the
-    // other files. Review found no control of the set (B3C-004).
+    // The same past the set by the export: the export fits one file, and not the set with the other
+    // files. Review found no control of the set.
     manager.set_room_for_tests(u64::MAX, others + export - 1);
     assert!(matches!(room(change, after).1, Some(NoRoom::Set { .. })));
     // A record of another class is no change of times alone, whatever it adds.
@@ -379,10 +377,10 @@ fn a_change_of_times_alone_that_grows_no_text_passes_a_zone_at_its_cap() {
 }
 
 /// A thaw of an edit of marks alone, with the serial as written, keeps the serial and refuses
-/// nothing: the records are those of the freeze, and a thaw compares records alone, never times
-/// (A2BP-001, review B4C-003). The zone after it serves the time of the new mark. Break: compare
-/// the times in the thaw (`same_checkpoint_state` in place of `same_records`), which refuses it as
-/// a change of records whose serial did not move.
+/// nothing: the records are those of the freeze, and a thaw compares records alone, never times.
+/// The zone after it serves the time of the new mark. Break: compare the times in the thaw
+/// (`same_checkpoint_state` in place of `same_records`), which refuses it as a change of records
+/// whose serial did not move.
 #[test]
 fn a_thaw_of_marks_alone_keeps_the_serial() {
     let (dir, manager, live) = serving_marked(None);

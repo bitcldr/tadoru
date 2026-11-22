@@ -1,7 +1,6 @@
 //! What a save writes into the row of its command once, after its checks: the files that its set
-//! changes, and the settings of each (`docs/10-web-console/04-revision-history.md`, "What each
-//! revision changed"). The set is the one that the checks leave, with each serial that the serve
-//! gate moved, or the set that the command asked for where a check refuses it (W9-001).
+//! changes, and the settings of each. The set is the one that the checks leave, with each serial
+//! that the serve gate moved, or the set that the command asked for where a check refuses it.
 //!
 //! A record for a reader, which the configuration does not depend on. So a failure here is logged
 //! and does not fail the command, and a dry run, which never reaches the write, records nothing.
@@ -552,9 +551,9 @@ mod tests {
         manager.control.get(&id("c3")).unwrap().unwrap()
     }
 
-    /// The row takes what the set changes once, after its checks (W9-001). A crash before them
-    /// leaves a row that says nothing. A crash after them, before the flip, leaves the row with
-    /// what it changed, which the recovery keeps when it finishes it.
+    /// The row takes what the set changes once, after its checks. A crash before them leaves a row
+    /// that says nothing. A crash after them, before the flip, leaves the row with what it changed,
+    /// which the recovery keeps when it finishes it.
     #[test]
     fn a_crash_keeps_what_was_written_and_no_more() {
         for at in [CrashBefore::Changes, CrashBefore::Judge] {

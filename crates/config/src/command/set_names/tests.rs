@@ -59,8 +59,7 @@ fn a_held_name_outside_ascii_stays() {
 /// Two paths of the set that differ in ASCII case alone are refused, and the new one is named. A
 /// rename of a path in ASCII that changes the case alone, a delete and a create, leaves one of
 /// them, and is taken. A path outside ASCII has no such rename: `Notes-é.md` is a name that the
-/// running revision does not hold (R-A3-003). Break: fold no case, and `notes.md` beside
-/// `Notes.md` is taken.
+/// running revision does not hold. Break: fold no case, and `notes.md` beside `Notes.md` is taken.
 #[test]
 fn two_paths_that_differ_in_case_alone_are_refused() {
     let (file, problem) = refused(&["notes.md"], &["Notes.md", "notes.md"]);
@@ -78,10 +77,10 @@ fn two_paths_that_differ_in_case_alone_are_refused() {
     assert!(problem.starts_with(OUTSIDE), "{problem}");
 }
 
-/// The fold holds every entry on the way to a file, with its kind (R-A3-001): `Notes/a.md` beside
-/// `notes/b.md` is refused, and so is a file `notes` beside `NOTES/a.md`, each naming the new
-/// spelling. The control: `notes/a.md` beside `notes/b.md`, one directory spelled one way. Break:
-/// fold whole paths alone, and both pairs are taken.
+/// The fold holds every entry on the way to a file, with its kind: `Notes/a.md` beside `notes/b.md`
+/// is refused, and so is a file `notes` beside `NOTES/a.md`, each naming the new spelling. The
+/// control: `notes/a.md` beside `notes/b.md`, one directory spelled one way. Break: fold whole
+/// paths alone, and both pairs are taken.
 #[test]
 fn a_directory_in_another_case_is_refused() {
     let (file, problem) = refused(&["Notes/a.md"], &["Notes/a.md", "notes/b.md"]);
@@ -113,11 +112,11 @@ fn one_spelling_as_a_file_and_a_directory_is_refused_at_the_stage() {
     assert!(!error.to_string().contains("case alone"), "{error}");
 }
 
-/// A pair in another case that the running revision holds whole stays, as decision 106 keeps what
-/// it holds (R-A3-002): the set as it is, or with one of the pair gone, or with a file added below
-/// a held pair of directories in a spelling it holds. A group that gains a spelling is refused,
-/// and so does one whose held file is taken as a directory. Break: refuse every group of two
-/// spellings, and the held pair refuses a change of anything.
+/// A pair in another case that the running revision holds whole stays, as the rule that keeps what
+/// it holds: the set as it is, or with one of the pair gone, or with a file added below a held pair
+/// of directories in a spelling it holds. A group that gains a spelling is refused, and so does one
+/// whose held file is taken as a directory. Break: refuse every group of two spellings, and the
+/// held pair refuses a change of anything.
 #[test]
 fn a_held_pair_in_another_case_stays() {
     let held = ["Notes.md", "notes.md", "server.toml"];
@@ -250,9 +249,9 @@ fn the_write_path_refuses_two_names_that_differ_in_case_alone() {
 
 /// A revision of an older build that holds `Notes.md` and `notes.md`, and the directories `Notes/`
 /// and `notes/`: a change of `server.toml` lands, and so do a delete of one of the files and a new
-/// file in a held spelling of the directory, and a delete of a file in one of the directories
-/// (R-A3-002). The control: a new `NOTES.md`, and a new file in `NOTES/`, are refused. Break:
-/// refuse every group of two spellings, and the change of `server.toml` is refused.
+/// file in a held spelling of the directory, and a delete of a file in one of the directories. The
+/// control: a new `NOTES.md`, and a new file in `NOTES/`, are refused. Break: refuse every group of
+/// two spellings, and the change of `server.toml` is refused.
 #[test]
 fn the_write_path_keeps_a_held_pair_in_another_case() {
     let (_dir, manager) = adopted();
@@ -275,10 +274,10 @@ fn the_write_path_keeps_a_held_pair_in_another_case() {
     lands(&manager, "delete-below", delete("Notes/a.md"));
 }
 
-/// A rename by hand that changes the case of a name alone, in a pass of the config root, lands
-/// in one revision: the pass carries the removal and the addition as one change (A-A3-003). The
-/// reverse rename is the control, and so is a directory renamed with two files in it. Break: one
-/// command per file, and the addition, which sorts first, is refused beside the held name.
+/// A rename by hand that changes the case of a name alone, in a pass of the config root, lands in
+/// one revision: the pass carries the removal and the addition as one change. The reverse rename is
+/// the control, and so is a directory renamed with two files in it. Break: one command per file,
+/// and the addition, which sorts first, is refused beside the held name.
 #[test]
 fn a_rename_by_hand_that_changes_the_case_alone_lands() {
     let (_dir, manager) = adopted();
@@ -312,11 +311,11 @@ fn a_rename_by_hand_that_changes_the_case_alone_lands() {
     }
 }
 
-/// Two renames by hand in one pass that share no entry are two commands (R-A3B-001). A revision of
-/// an older build holds `Notes.md`, `notes.md` and `readme.md`; one pass renames `notes.md` to a
-/// new spelling `NOTES.md`, which is refused, `readme.md` to `README.md` and `docs/` with two files
-/// to `Docs/`. The two others land, each in a command of its own. Break: one command for every
-/// rename of the pass, and the refusal takes the other two with it.
+/// Two renames by hand in one pass that share no entry are two commands. A revision of an older
+/// build holds `Notes.md`, `notes.md` and `readme.md`; one pass renames `notes.md` to a new
+/// spelling `NOTES.md`, which is refused, `readme.md` to `README.md` and `docs/` with two files to
+/// `Docs/`. The two others land, each in a command of its own. Break: one command for every rename
+/// of the pass, and the refusal takes the other two with it.
 #[test]
 fn a_refused_rename_by_hand_holds_up_no_other() {
     let (_dir, manager) = adopted();
@@ -418,10 +417,10 @@ fn a_first_boot_refuses_a_name_outside_ascii() {
 }
 
 /// Where a volume takes two names of a generation for one file, the generation fails its check,
-/// even with the same content: the check walks the directory, and the entry that nothing meets is
-/// a file that is gone. This holds what the feature file says of an older revision with such a
-/// pair. A volume that folds is not at hand here, so the collapse is made by deleting one name, as
-/// such a volume lists one entry for the two. The control: the generation as written verifies.
+/// even with the same content: the check walks the directory, and the entry that nothing meets is a
+/// file that is gone. A volume that folds is not at hand here, so the collapse is made by deleting
+/// one name, as such a volume lists one entry for the two. The control: the generation as written
+/// verifies.
 #[test]
 fn a_generation_whose_two_names_land_on_one_file_fails_its_check() {
     let (_dir, manager) = adopted();

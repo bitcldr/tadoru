@@ -67,8 +67,8 @@ fn an_update_sets_the_row_of_its_record_at_the_time_of_its_frame() {
     );
 }
 
-/// The delete of a record, as the sweep of aging will write it (A6b), deletes its row, and leaves
-/// the row of another record. Break: drop the deletions of a frame.
+/// The delete of a record, as the sweep of aging will write it, deletes its row, and leaves the row
+/// of another record. Break: drop the deletions of a frame.
 #[test]
 fn a_frame_that_deletes_a_record_deletes_its_row() {
     let (_dir, manager, live) = ready();
@@ -140,9 +140,8 @@ fn the_fold_of_one_lock_takes_each_change_in_order() {
     );
 }
 
-/// A freeze keeps every row, writes none, shares the rows, and moves the point (review
-/// R-RT3-003). Breaks: queue nothing for the freeze, and the zone is unrepaired; write every row
-/// again.
+/// A freeze keeps every row, writes none, shares the rows, and moves the point. Breaks: queue
+/// nothing for the freeze, and the zone is unrepaired; write every row again.
 #[test]
 fn a_freeze_keeps_every_row_and_writes_none() {
     // A zone with nothing past its base, so the freeze is a frame alone, with no checkpoint before
@@ -227,8 +226,7 @@ fn a_write_that_fails_sends_the_zone_unrepaired() {
 
 /// A panic in the drain, after it wrote one zone and before the next, stops the times, and the view
 /// published after it holds none; the change it followed stands, and its writer answers as it
-/// would (review RT3-P-004, A-RT3-004). Breaks: let the panic reach the writer; keep the times
-/// going.
+/// would. Breaks: let the panic reach the writer; keep the times going.
 #[test]
 fn a_panic_in_the_drain_stops_the_times_and_the_change_stands() {
     let (dir, manager, _live) = super::view_fixture::two_zones();
@@ -296,8 +294,8 @@ fn a_generation_of_another_zone_keeps_the_times() {
 }
 
 /// Frames whose zone before is a stopped stand-in, which holds none of the records of the zone,
-/// give no rows: the zone is unrepaired, and no record takes the time of the frames (review
-/// R-RT3-001). Break: diff the stand-in, and every record of the zone takes their time.
+/// give no rows: the zone is unrepaired, and no record takes the time of the frames. Break: diff
+/// the stand-in, and every record of the zone takes their time.
 #[test]
 fn frames_from_a_stopped_stand_in_give_no_rows() {
     let (_dir, manager, live) = ready();
@@ -323,7 +321,7 @@ fn frames_from_a_stopped_stand_in_give_no_rows() {
 }
 
 /// An update that writes its rows builds the view once: the drain builds it, and the publish takes
-/// it up (review RT3-R2-001). Break: publish a view built again.
+/// it up. Break: publish a view built again.
 #[test]
 fn an_update_that_writes_its_rows_builds_one_view() {
     let (_dir, manager, live) = ready();

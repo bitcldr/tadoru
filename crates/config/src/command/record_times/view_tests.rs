@@ -66,8 +66,8 @@ fn the_view_gives_the_times_with_their_change() {
     );
 }
 
-/// A change makes a new map for its zone alone: the map of the other zone is the same one (review
-/// RT3-P-007). Break: copy every map at each write.
+/// A change makes a new map for its zone alone: the map of the other zone is the same one. Break:
+/// copy every map at each write.
 #[test]
 fn a_change_makes_a_new_map_for_its_zone_alone() {
     let (_dir, manager, _live) = two_zones();

@@ -1,8 +1,8 @@
-//! The trace of a journal of a primary zone under the id of a stub zone (decisions 14, 130 and 137,
-//! ADR-332). A stub reads no journal, so nothing says what a journal under its id holds, and a
-//! stub with any trace of one takes no change of its files from any writer: the `PATCH` of its
-//! settings, a hand edit, a rollback or a restore. Its deletion always passes. Every writer reads
-//! the trace here, so each one meets the same sources.
+//! The trace of a journal of a primary zone under the id of a stub zone. A stub reads no journal,
+//! so nothing says what a journal under its id holds, and a stub with any trace of one takes no
+//! change of its files from any writer: the `PATCH` of its settings, a hand edit, a rollback or a
+//! restore. Its deletion always passes. Every writer reads the trace here, so each one meets the
+//! same sources.
 
 use super::ConfigManager;
 use super::freeze::Held;
@@ -55,15 +55,14 @@ impl ConfigManager {
     }
 
     /// The fifth source of [`ConfigManager::journal_trace`]: history of a journal that the ledger
-    /// holds with no row that names its zone. A journal tied to this zone is a
-    /// trace. One tied to another zone alone is not, so a statement over a journal that a restore
-    /// kept with an older ledger refuses no other stub. A journal with many places is read whole,
-    /// so a tie past its last places counts (review SR-003, SR-R2-002). One that no row ties is
-    /// read in the headers of the journal files of the state root, before the rule of a row from
-    /// before migration 5, so a header that names this zone is a trace and one that names another
-    /// zone is none (review SR-004). One that nothing ties counts for every stub, unless its row is
-    /// one from before migration 5, which counts for none: a known gap of ADR-332, which the first
-    /// write to the journal closes.
+    /// holds with no row that names its zone. A journal tied to this zone is a trace. One tied to
+    /// another zone alone is not, so a statement over a journal that a restore kept with an older
+    /// ledger refuses no other stub. A journal with many places is read whole, so a tie past its
+    /// last places counts. One that no row ties is read in the headers of the journal files of the
+    /// state root, before the rule of a row from before migration 5, so a header that names this
+    /// zone is a trace and one that names another zone is none. One that nothing ties counts for
+    /// every stub, unless its row is one from before migration 5, which counts for none: a known
+    /// gap of the rule of a stub with a trace, which the first write to the journal closes.
     fn unmatched_trace(&self, id: &zone::ZoneId) -> Option<String> {
         let unmatched = match self.control.unmatched_journals(id.as_str()) {
             Ok(unmatched) => unmatched,

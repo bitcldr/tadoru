@@ -464,7 +464,7 @@ fn journaled() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
 
 /// A merge that a crash stops after its pending row and before its append settles `failed` at the
 /// next start: the row keeps the kind `import` and clears its counts, and a repeat of the key gets
-/// the stored `500` `not-in-journal` (review ZI24-A-002). Break: failed keeping the counts.
+/// the stored `500` `not-in-journal`. Break: failed keeping the counts.
 #[cfg(debug_assertions)]
 #[test]
 fn a_merge_stopped_before_its_append_fails_at_the_next_start() {
@@ -506,10 +506,10 @@ fn a_merge_stopped_before_its_append_fails_at_the_next_start() {
     );
 }
 
-/// A merge whose settlement the ledger refuses twice after its append is owed, and the next
-/// request of the zone settles it with the live recovery, which builds `RecordsImported` from the
-/// counts of the row: a repeat of the key gets that body, with the counts of the merge (review
-/// ZI24-A-004). Break: the live recovery writing the body of a change of lines.
+/// A merge whose settlement the ledger refuses twice after its append is owed, and the next request
+/// of the zone settles it with the live recovery, which builds `RecordsImported` from the counts of
+/// the row: a repeat of the key gets that body, with the counts of the merge. Break: the live
+/// recovery writing the body of a change of lines.
 #[test]
 fn an_owed_merge_settles_at_the_next_request_with_its_counts() {
     let (_dir, manager, live) = journaled();

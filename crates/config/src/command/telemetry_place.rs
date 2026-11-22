@@ -1,9 +1,8 @@
-//! The rule of the place of the telemetry store on the write path (task 14 of
-//! `11-console-parity/04-logs-and-stats.md`, review SP-P-002): the real `judge`, for a save and a
-//! dry run, with the place that a `node.toml` asks for read through
-//! [`ConfigManager::places_for_tests`], as the keys of task 19 will read it. A line
-//! `# telemetry: memory <MiB>` asks for memory, a line `# telemetry: unknown` is a place that does
-//! not read, and a file with neither asks for the disk.
+//! The rule of the place of the telemetry store on the write path: the real `judge`, for a save and
+//! a dry run, with the place that a `node.toml` asks for read through
+//! [`ConfigManager::places_for_tests`], in place of the keys of `node.toml`. A line `# telemetry:
+//! memory <MiB>` asks for memory, a line `# telemetry: unknown` is a place that does not read, and
+//! a file with neither asks for the disk.
 
 use state::telemetry::{Room, Storage};
 use tadoru_core::CommandState;
@@ -268,9 +267,9 @@ fn the_place_of_a_running_node_reads_from_its_toml_alone() {
     assert_eq!(manager.place_asked_by(b"log_level = \"\xff\xfe\"\n"), None);
 }
 
-/// SP-A-004: a value of `telemetry_storage` or `telemetry_memory_mib` that does not validate makes
-/// the place of the running node not known, while the keys that validate name it. Break: read a bad
-/// value of the two as the default.
+/// A value of `telemetry_storage` or `telemetry_memory_mib` that does not validate makes the place
+/// of the running node not known, while the keys that validate name it. Break: read a bad value of
+/// the two as the default.
 #[test]
 fn a_bad_value_of_the_place_makes_the_running_place_not_known() {
     let (_dir, manager) = manager();
