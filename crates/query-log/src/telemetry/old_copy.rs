@@ -647,7 +647,7 @@ struct Unreadable {
 
 /// The read of an old place that a test can fail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Read {
+pub enum Read {
     /// The open of the directory at the name, in the runtime root.
     Open,
     /// A name in the old place: a name of the store in the state root, or an entry in the runtime
@@ -753,7 +753,7 @@ pub(crate) fn kept(looked: &Looked) -> Option<OldCopy> {
 /// a refusal of the system is no absent name.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 #[cfg_attr(not(test), allow(dead_code, reason = "only the tests call it"))]
-pub(crate) mod hook {
+pub mod hook {
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
 
@@ -768,17 +768,17 @@ pub(crate) mod hook {
     }
 
     /// Fail the read of the name `path` in a listing.
-    pub(crate) fn fail_read(path: &Path) {
+    pub fn fail_read(path: &Path) {
         fail_read_at(path, Read::Entry);
     }
 
     /// Fail the read `read` of `path`, until [`clear`].
-    pub(crate) fn fail_read_at(path: &Path, read: Read) {
+    pub fn fail_read_at(path: &Path, read: Read) {
         failed().push((path.to_path_buf(), read));
     }
 
     /// Every read of `path` works again.
-    pub(crate) fn clear(path: &Path) {
+    pub fn clear(path: &Path) {
         failed().retain(|(armed, _)| armed != path);
     }
 

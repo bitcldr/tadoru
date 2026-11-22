@@ -471,7 +471,7 @@ fn a_range_with_no_question_has_no_figure() {
 }
 
 /// What a read of the figures of five and ten years of buckets takes, each with the bands of a
-/// typical hour, in release mode: `cargo test --release -p state --lib -- --ignored
+/// typical hour, in release mode: `cargo test --release -p query-log --lib -- --ignored
 /// the_time_of_a_read_of_years --nocapture`. Recorded in `docs/99-reference/benchmarks.md`.
 #[test]
 #[ignore = "a measure, run by hand in release mode"]

@@ -2057,6 +2057,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "query-log"
+version = "0.1.0"
+dependencies = [
+ "dns-proto",
+ "metrics",
+ "metrics-exporter-prometheus",
+ "rand 0.9.5",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sqlite-base",
+ "tadoru-core",
+ "tempfile",
+ "thiserror",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "quinn"
 version = "0.11.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2708,6 +2728,7 @@ dependencies = [
  "flate2",
  "metrics",
  "metrics-exporter-prometheus",
+ "query-log",
  "rand 0.9.5",
  "ring",
  "rusqlite",

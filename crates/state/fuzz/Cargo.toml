@@ -18,13 +18,6 @@ libfuzzer-sys = "0.4"
 path = ".."
 
 [[bin]]
-name = "bands_decode"
-path = "fuzz_targets/bands_decode.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "archive_head"
 path = "fuzz_targets/archive_head.rs"
 test = false

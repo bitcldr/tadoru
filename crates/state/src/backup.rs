@@ -2589,7 +2589,7 @@ fn reserved(first: &str) -> Option<&'static str> {
     }
     // The marker of a reset of the query log in memory, and the directory of a store in
     // memory. They live in the runtime root, and no backup writes either.
-    if first.starts_with(crate::telemetry::reset::MARKER) || first.starts_with("telemetry-") {
+    if first.starts_with(crate::telemetry::RESET_MARKER) || first.starts_with("telemetry-") {
         return Some("is a file of the query log in memory, which no archive holds");
     }
     None

@@ -422,7 +422,7 @@ fn a_purge_reaches_the_live_read_at_once() {
 
 /// The time of one count of the two clock hours, each with `TADORU_LIVE_ROWS` rows, `LIVE_ROWS`
 /// by default: 2000 names, 50 clients, a fifth of the rows blocked. Ignored, because it measures:
-/// `cargo test --release -p state --lib -- --ignored the_time_of_one_count --nocapture`.
+/// `cargo test --release -p query-log --lib -- --ignored the_time_of_one_count --nocapture`.
 #[test]
 #[ignore = "a measure, run by hand in release mode"]
 fn the_time_of_one_count() {

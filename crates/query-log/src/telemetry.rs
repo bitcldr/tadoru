@@ -130,7 +130,7 @@ mod place_file_start_tests;
 mod place_file_tests;
 #[cfg(test)]
 mod place_tests;
-pub(crate) mod placing;
+pub mod placing;
 mod prune;
 #[cfg(test)]
 mod prune_tests;
@@ -175,7 +175,7 @@ mod tallies_tests;
 mod target_tests;
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(not(test), allow(dead_code, reason = "only the tests call it"))]
-pub(crate) mod test_pages;
+pub mod test_pages;
 #[cfg(all(test, target_os = "linux"))]
 mod unfit_tests;
 mod upkeep;
@@ -258,6 +258,7 @@ pub use old_copy::{Left, LeftFile, OldCopy};
 pub use page::{Cursor, Direction, Logged, MAX_EXAMINED, MAX_PAGE, Order, Page, Position, Sort};
 pub use place::{BadStoreId, Effective, Place, Room, Root, Storage, StoreId, Unfit};
 pub use reset::Emptied;
+pub use reset::MARKER as RESET_MARKER;
 
 /// The file name inside the state root.
 pub const FILE: &str = "telemetry.sqlite";
@@ -5425,9 +5426,9 @@ fn codes_of(text: &str) -> Option<Vec<u16>> {
 }
 
 /// The metric names of the query log. Those of the serial witness live beside its store, in
-/// `crate::witness::names`.
+/// `state::witness::names`.
 ///
-/// Here rather than in `pipeline::telemetry`, because `state` does not depend on
+/// Here rather than in `pipeline::telemetry`, because the query log does not depend on
 /// `pipeline` and must not. They follow the same rule that module states, and the
 /// test below holds them to it.
 pub mod names {
