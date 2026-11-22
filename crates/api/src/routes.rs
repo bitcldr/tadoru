@@ -6993,9 +6993,10 @@ pub struct Revision {
     /// can delete the directory before the rollback, which then answers 422.
     pub restorable: bool,
     /// The files that the revision changed, and the settings of each, by name and with no value.
-    /// A refused change has it too: what it tried to change. Absent for a row recorded by a
-    /// version before 10.04, for a change refused before it built a set of files (such as a stale
-    /// `If-Match`), and where the server could not record it, which it logs as a warning.
+    /// A refused change has it too: what it tried to change. Absent for a row recorded before the
+    /// ledger recorded what a revision changed, for a change refused before it built a set of files
+    /// (such as a stale `If-Match`), and where the server could not record it, which it logs as a
+    /// warning.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub changed: Option<config::changes::Changes>,
