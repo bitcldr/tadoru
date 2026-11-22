@@ -3,10 +3,12 @@
 //!
 //! The text is a subset of TOML, so a person can read it, in one form only. A text reads only where
 //! it is the text that [`Recorded::to_text`] writes for the values it holds, and it ends with
-//! `complete = true`. The one exception is the header above the values: a file with the header
-//! that a server before this one wrote reads too. So a torn file, or one edited into another form, reads as damage. The check
-//! is one of the form, and finds no damage of a value: an edit of a digit that gives another number
-//! in the same form still reads. The form proves no author either: a person can still write another
+//! `complete = true`. The one exception is the first line of the header above the values: a first
+//! line that starts and ends with the words of the one of today, with one note in brackets between
+//! them, reads too. The header that a server before this one wrote has such a note. So a torn file,
+//! or one edited into another form, reads as damage, but for an edit inside that note. The check is
+//! one of the form, and finds no damage of a value: an edit of a digit that gives another number in
+//! the same form still reads. The form proves no author either: a person can still write another
 //! valid id, and the server trusts the state root to its own account.
 //!
 //! Three versions read. Version 2 adds the device and the inode of the runtime root that holds a

@@ -24322,9 +24322,8 @@ mod tests {
 
     /// A chain past the bound is refused where the group blocks nothing too. No rule is read
     /// against it, but the scrub and the cache cannot read it either, so the forwarder takes it
-    /// from no upstream. A chain of sixteen links reaches the client. The
-    /// first version sent the long chain to a group with no rule, and that was the open task of
-    /// the cloaking file.
+    /// from no upstream. A chain of sixteen links reaches the client. The first version sent the
+    /// long chain to a group with no rule.
     #[tokio::test]
     async fn a_long_chain_is_refused_where_the_group_blocks_nothing_too() {
         let (upstream, _) = answering_upstream(long_chain(17)).await;

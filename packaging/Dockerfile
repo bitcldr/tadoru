@@ -95,7 +95,7 @@ USER 65532:65532
 
 # No EXPOSE. The default listener is 127.0.0.1:5300, so `EXPOSE 53` would make `docker run -P`
 # publish a port with nothing behind it. Host networking ignores EXPOSE either way. A line here
-# belongs with the container listener, which is still an open task.
+# belongs with a listener that a container can name, which is not built.
 
 ENTRYPOINT ["/usr/bin/tadoru"]
 CMD ["--data-dir", "/data"]

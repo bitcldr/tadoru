@@ -1381,7 +1381,8 @@ jobs:
 
       # The attestation steps go here once the repository is public. Their provenance must name the
       # planned commit as its source, also where `github.sha` of the run is a newer commit of main,
-      # and their subjects must be the archives and the image digest.
+      # and their subjects must be the archives and the image digest. `publish --stage final` then
+      # runs only where those steps succeeded.
 
       # The publication, the check after it, and pruning. The limit: the first read 300 s, two
       # comparisons of 300 s, the publication (120 + 120 + 60 + 120) and the check 120 s: 1440 s.

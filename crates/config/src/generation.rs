@@ -1525,7 +1525,7 @@ pub(crate) fn stays_inside(path: &Path) -> Result<(), ConfigError> {
     Ok(())
 }
 
-/// Make a directory and every level below `under`, each with the layout's mode.
+/// Make a directory and every level below `under`, each with mode 0750.
 ///
 /// `create_dir_all` then one `set_permissions` was not enough, twice over.
 /// It left every intermediate directory at whatever `create_dir_all` produced,
@@ -3095,7 +3095,7 @@ mod tests {
     /// config root, 0640 and 0750, whatever the umask says.
     #[cfg(unix)]
     #[test]
-    fn a_generation_is_written_with_the_modes_from_the_layout() {
+    fn a_generation_is_written_with_0640_and_0750() {
         use std::os::unix::fs::PermissionsExt;
 
         let (_dir, store) = store();
@@ -3277,8 +3277,8 @@ mod tests {
         assert!(store.stage(1, None, &files("one"), Vec::new()).is_ok());
     }
 
-    /// Every file and every directory a generation is made of gets the mode the
-    /// layout asks for, including the levels in between.
+    /// Every file and every directory a generation is made of gets its mode, 0640
+    /// and 0750, including the levels in between.
     ///
     /// This does not prove independence from the umask, and cannot: a test
     /// cannot change the mask of a process it shares with every other test. The
@@ -3288,7 +3288,7 @@ mod tests {
     /// covers the levels and not the mask. Review pointed that out.
     #[cfg(unix)]
     #[test]
-    fn every_level_of_a_generation_gets_the_mode_from_the_layout() {
+    fn every_level_of_a_generation_gets_its_mode() {
         use std::os::unix::fs::PermissionsExt;
 
         let (dir, store) = store();

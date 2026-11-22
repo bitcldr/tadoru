@@ -15566,7 +15566,7 @@ impl ConfigManager {
 
             // Through held directories, so a directory swapped for a link between the read above
             // and this write takes nothing out of the config root. The mode it already has,
-            // narrowed to what the layout allows, rather than the layout's mode outright. A file
+            // narrowed to 0640, the mode of a config file, rather than 0640 outright. A file
             // somebody made 0600 stays 0600: a rewrite keeps a narrower mode, and writing 0640
             // over one widens it. Found by review.
             write_in_root(root, &entry.path, &contents)?;
@@ -15809,8 +15809,8 @@ fn read_in_root(
     }
 }
 
-/// Write `contents` to `relative` in the config root through held directories, with the mode of
-/// the layout narrowed to the mode the file already has.
+/// Write `contents` to `relative` in the config root through held directories, with 0640, the mode
+/// of a config file, narrowed to the mode the file already has.
 fn write_in_root(
     root: &std::path::Path,
     relative: &std::path::Path,

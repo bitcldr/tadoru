@@ -2001,8 +2001,8 @@ fn the_installer_does_not_start_the_service() {
         script.contains("setup-token"),
         "the installer says where the setup token is, because that is the next thing to read"
     );
-    // Both roots, at mode 0750, and each one only where it is absent. A
-    // version of this test searched for the text `0750` anywhere, which a comment satisfies.
+    // Both roots, at mode 0750, and each one only where it is absent. A version of this test
+    // searched for the text `0750` anywhere, which a comment satisfies.
     assert!(
         commands(&script)
             .iter()
