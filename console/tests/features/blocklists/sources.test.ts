@@ -8,6 +8,7 @@ import {
   GATES,
   groupsNaming,
   isUploaded,
+  privateField,
   shownGroups,
   SOURCE_MEMBERS,
   type SourceKind,
@@ -36,15 +37,10 @@ function typeOf(property: Property): string {
   return types.find((name) => name !== "null") ?? ""
 }
 
-// The properties of BlockingSource that the form does not have yet. The form
-// of a source gets `private` next, and takes it out of this list. Until then,
-// an entry keeps a `private` of the read, because it starts from the entry
-// that the form opened.
-const NOT_YET_MEMBERS = ["private"]
-
 test("each member of a source is a property of BlockingSource, of the same type, and each property a member", () => {
   const properties = schema.properties
-  const keys = Object.keys(properties).filter((key) => !NOT_YET_MEMBERS.includes(key))
+  const keys = Object.keys(properties)
+  assert.ok(keys.includes("private"), "the fixture has no private of a source")
   assert.ok(keys.includes("action"), "the fixture has no action of a source")
   assert.deepEqual(SOURCE_MEMBERS.map((member) => member.key).sort(), keys.sort())
   for (const member of SOURCE_MEMBERS) {
@@ -81,6 +77,7 @@ const READ = {
   action: null,
   url: "https://lists.example/ours.txt",
   path: null,
+  private: null,
   subtree: true,
   exceptions: "source",
   format: "auto",
@@ -370,4 +367,53 @@ test("a list that the draft added at the place of an upload, and a list of anoth
     ok: true,
     entry: { id: "local", path: "lists/other.txt" },
   })
+})
+
+test("a new list at a web address leaves out private while it is off, and sends true when it is on", () => {
+  const inputs = { ...sourceInputs(), id: "nas", origin: "https://nas.home.arpa/block.txt" }
+  assert.equal(sourceInputs().private, false)
+  assert.deepEqual(sourceOf(inputs, []), { ok: true, entry: { id: "nas", url: "https://nas.home.arpa/block.txt" } })
+  assert.deepEqual(sourceOf({ ...inputs, private: true }, []), {
+    ok: true,
+    entry: { id: "nas", url: "https://nas.home.arpa/block.txt", private: true },
+  })
+})
+
+test("a list of the read keeps its null private, sends true when it turns on, and false when it turns off", () => {
+  assert.equal(sourceInputs(READ).private, false)
+  assert.deepEqual(sourceOf(sourceInputs(READ), [], READ), { ok: true, entry: READ })
+  const on = sourceOf({ ...sourceInputs(READ), private: true }, [], READ)
+  assert.ok(on.ok)
+  assert.equal(on.entry.private, true)
+  const marked = { ...READ, private: true }
+  assert.equal(sourceInputs(marked).private, true)
+  const off = sourceOf({ ...sourceInputs(marked), private: false }, [], marked)
+  assert.ok(off.ok)
+  assert.equal(off.entry.private, false)
+})
+
+test("a list that moves to a file of the config root takes no private", () => {
+  const marked = { ...READ, private: true }
+  const moved = sourceOf({ ...sourceInputs(marked), where: "path", origin: "lists/ours.txt" }, [], marked)
+  assert.ok(moved.ok)
+  assert.equal(moved.entry.private, null)
+  assert.equal(moved.entry.path, "lists/ours.txt")
+  const fresh = { ...sourceInputs(), id: "mine", where: "path", origin: "lists/mine.txt", private: true }
+  const added = sourceOf(fresh, [])
+  assert.ok(added.ok)
+  assert.equal(Object.hasOwn(added.entry, "private"), false)
+  // The inputs keep the switch, so a move back to a web address sends it again.
+  const back = sourceOf({ ...fresh, where: "url", origin: "https://nas.home.arpa/block.txt" }, [])
+  assert.ok(back.ok)
+  assert.equal(back.entry.private, true)
+})
+
+test("privateField gives the switch to an admin and the value as text to every other role, for a web address only", () => {
+  assert.equal(privateField("admin", "url"), "switch")
+  assert.equal(privateField("operator", "url"), "text")
+  assert.equal(privateField("viewer", "url"), "text")
+  for (const role of ["admin", "operator", "viewer"] as const) {
+    assert.equal(privateField(role, "path"), null)
+    assert.equal(privateField(role, "upload"), null)
+  }
 })

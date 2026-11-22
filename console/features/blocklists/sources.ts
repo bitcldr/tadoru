@@ -5,6 +5,7 @@
 import type { DevicePolicy } from "../../lib/api/devices.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import type { Entry } from "../../lib/drafts/list-changes.ts"
+import type { Role } from "../../lib/session/store.ts"
 
 // `whole` is a whole number, such as a gate or refresh_hours.
 export type SourceKind = "text" | "choice" | "switch" | "whole"
@@ -32,6 +33,7 @@ export const SOURCE_MEMBERS: readonly SourceMember[] = [
   { key: "id", kind: "text", required: true },
   { key: "url", kind: "text" },
   { key: "path", kind: "text" },
+  { key: "private", kind: "switch", fallback: false },
   { key: "action", kind: "choice", choices: ["block", "allow"], fallback: "block" },
   { key: "subtree", kind: "switch", fallback: true },
   { key: "exceptions", kind: "choice", choices: ["source", "global"], fallback: "source" },
@@ -54,6 +56,15 @@ export type Place = Where | "upload"
 export function placesOf(fromCatalog: boolean, upload = false): readonly Place[] {
   if (fromCatalog) return ["url"]
   return upload ? ["url", "path", "upload"] : ["url", "path"]
+}
+
+// "Reach an address inside your network" (`private`) of a list at a web
+// address: a switch for an admin, and its value as text for every other role,
+// because only an admin may set it. A file in the config root and a file
+// from this computer take no such field, because a path takes no private.
+export function privateField(role: Role, place: Place): "switch" | "text" | null {
+  if (place !== "url") return null
+  return role === "admin" ? "switch" : "text"
 }
 
 // What the list does: it blocks its names, or it allows them.
@@ -169,9 +180,10 @@ export function sourceInputs(entry: Entry = {}, base?: Entry): SourceInputs {
 // not change it, and a new entry leaves it out at the default of the schema.
 // A source that the draft added (`added`) has no read to equal: on each edit
 // it leaves out a switch or a choice at its default, and the origin that the
-// user did not pick. An allow source takes no `exceptions`: null where the
-// entry held the key, and no key for a new entry. The inputs keep the pick,
-// so a switch back to block loses nothing. `base` is the entry of the read,
+// user did not pick. An allow source takes no `exceptions`, and a source
+// with a path takes no `private`: null where the entry held the key, and no
+// key for a new entry. The inputs keep the pick, so a switch back to block
+// or to a web address loses nothing. `base` is the entry of the read,
 // as for sourceInputs: where the inputs of `action` or `exceptions` equal
 // the read, the entry takes the value of the read back, also null or no
 // key. So an edit in a second open that goes back to the read equals the
@@ -202,9 +214,10 @@ export function sourceOf(
     else if (Object.hasOwn(entry, other)) entry[other] = null
   }
   const allow = actionOf(inputs.action) === "allow"
+  const onPath = inputs.where === "path"
   for (const member of SETTABLE) {
     const old = before?.[member.key]
-    if (member.key === "exceptions" && allow) {
+    if ((member.key === "exceptions" && allow) || (member.key === "private" && onPath)) {
       if (!added && Object.hasOwn(entry, member.key)) entry[member.key] = null
       else delete entry[member.key]
       continue

@@ -2657,6 +2657,11 @@
       "path": "A file in the config root",
       "urlLabel": "Web address",
       "pathLabel": "File",
+      "private": "Reach an address inside your network",
+      "privateValue": {
+        "on": "On",
+        "off": "Off"
+      },
       "action": "What the list does",
       "actionOf": {
         "block": "Block these names",
@@ -2699,6 +2704,7 @@
       "help": {
         "id": "Lower case letters, digits and hyphens, 40 at most. The query log names each block by it.",
         "url": "The address of the list. It must start with https://, so that nobody on the way can change the list. For example, https://example.com/lists/ads.txt.",
+        "private": "Turn this on for a list that a machine of your network serves, such as a NAS, or that this server serves. The server can then connect to an address inside your network, at the host and the port of the web address. A redirect to another host still goes only to a public address. Only an admin can change this, because the web address then decides which machine of your network the server connects to.",
         "path": "A file in the config root of the server, such as lists/mine.txt. The config root is the directory that holds the settings files of the server. The file must be there already.",
         "pathUpload": "A file in the config root of the server, such as lists/mine.txt. The config root is the directory that holds the settings files of the server. The file must be there already. \"A file from this computer\" uploads one.",
         "action": "\"Block these names\" blocks each name of the list. \"Allow these names\" answers each name of the list as usual, for each group that uses the list. Another list and your own blocked names do not change that. For example, a list of the names of shops that ads lists break.",
