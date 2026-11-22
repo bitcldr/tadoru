@@ -3,7 +3,7 @@
 //! A map from the apex of a zone to its [`Delegation`], which is step 2 of the walk: find the
 //! closest zone at or above a name whose servers are known. It is apart from the answer cache,
 //! because nothing in it is ever served to a client and it is trusted by rank rather than by
-//! arrival. See `docs/05-recursive-resolver/01-iterative-resolution.md`.
+//! arrival.
 //!
 //! A hostile namespace writes into this store, because any zone can answer with a referral to a
 //! zone below it. So the store has a byte budget and two counts per entry, and a delegation that

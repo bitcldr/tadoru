@@ -1,8 +1,8 @@
 //! What the walk learns about the shape of the namespace.
 //!
-//! A delegation is the set of servers for one zone, with the addresses known for them. It is
-//! kept apart from the answer cache, because it is trusted differently and it is never served to
-//! a client. See `docs/05-recursive-resolver/01-iterative-resolution.md`.
+//! A delegation is the set of servers for one zone, with the addresses known for them. It is kept
+//! apart from the answer cache, because it is trusted differently and it is never served to a
+//! client.
 
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
@@ -26,7 +26,7 @@ pub struct Delegation {
 }
 
 impl Delegation {
-    /// A delegation nobody has looked at for DNSSEC yet, which is every delegation of this phase.
+    /// A delegation nobody has looked at for DNSSEC yet, which `with_signer` fills in later.
     ///
     /// `None` where the parts do not describe one delegation. The NS set has to be owned by the
     /// apex, and each address set has to be an A or AAAA set owned by a server the NS set names,

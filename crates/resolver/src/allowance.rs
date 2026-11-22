@@ -9,9 +9,6 @@
 //! pass the bound. That holds for the stream after a truncated datagram, the retry without an OPT
 //! record, the steps of the case sequence, and the resend after a lost connection. The caller
 //! keeps the allowance of each address and question, and hands the remainder to the next exchange.
-//!
-//! See `docs/02-forwarder-and-cache/01-upstream-client.md` and
-//! `docs/05-recursive-resolver/01-iterative-resolution.md`.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -226,9 +223,8 @@ impl Budget {
 
     /// Take up to `wanted` queries at once, where the bound has room for them. The group of the
     /// walk takes the first query of each of its members this way, before any member runs. So no
-    /// member spends the room of another on a retry (review WG-07). The guard it answers gives
-    /// back, at its drop, each query that no `Sends` took from it
-    /// ([`crate::client::Sends::holding`]).
+    /// member spends the room of another on a retry. The guard it answers gives back, at its drop,
+    /// each query that no `Sends` took from it ([`crate::client::Sends::holding`]).
     pub(crate) fn reserve(&self, wanted: u32) -> Reserved {
         let limit = self.0.limit;
         let mut taken = 0;
@@ -259,7 +255,7 @@ impl Budget {
 /// Queries that a [`Budget`] counted already, for the first queries of the members of a group of
 /// the walk ([`Budget::reserve`]). Each `Sends` of a member takes one
 /// ([`crate::client::Sends::holding`]). The drop gives back each one that no `Sends` took, so no
-/// caller counts them back by hand (review 9D1-02).
+/// caller counts them back by hand.
 #[derive(Debug)]
 #[must_use]
 pub(crate) struct Reserved {

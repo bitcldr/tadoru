@@ -348,8 +348,7 @@ pub enum KeyState {
         first_seen: SystemTime,
         /// The longer of 30 days and the original TTL of the first set that held the key.
         hold_down: Duration,
-        /// How much of the hold-down this server saw pass, from monotonic time. See "The credit" of
-        /// `04-trust-anchors.md`.
+        /// How much of the hold-down this server saw pass, from monotonic time.
         credit: Duration,
         /// The anchors whose signatures validated the sets that held this key (RFC 5011 section
         /// 2.2). Never empty, and 8 at most.
@@ -597,9 +596,9 @@ impl Tracker {
     /// One fetched DNSKEY set of the root, with its signatures, at `now`.
     ///
     /// `elapsed` is the monotonic time since the last validated set of this process, or `None` for
-    /// the first set after a start. `support` is what the configuration treats as supported, as
-    /// for every other set. The five steps of `04-trust-anchors.md` run on a copy, and the copy
-    /// replaces the tracker unless a crypto bound ended a check.
+    /// the first set after a start. `support` is what the configuration treats as supported, as for
+    /// every other set. The five steps of the tracker run on a copy, and the copy replaces the
+    /// tracker unless a crypto bound ended a check.
     pub fn observe(
         &mut self,
         now: SystemTime,
@@ -965,9 +964,9 @@ mod tests {
         bytes.iter().map(|byte| format!("{byte:02X}")).collect()
     }
 
-    /// Each built-in key has the key tag and the SHA-256 DS digest that `root-anchors.xml` gives it,
-    /// written by hand from the table of `04-trust-anchors.md`. An error in copying the base64 fails
-    /// the build.
+    /// Each built-in key has the key tag and the SHA-256 DS digest that `root-anchors.xml` gives
+    /// it, written by hand from the table of the built-in keys. An error in copying the base64
+    /// fails the build.
     #[test]
     fn the_built_in_keys_have_ianas_numbers() {
         let expected = [
@@ -1108,11 +1107,11 @@ mod tests {
         assert_eq!(anchors.changes(), None, "a change that never ends");
     }
 
-    /// A change that begins after the count begun is read, and before the reader has read the
-    /// count ended and begun again, reads as a change that runs. Without the read again, the count
-    /// read is the one before the change, and a probe takes the new anchors for the old ones
-    /// (NR2-001). A change that begins and ends in either window moves the count too: one between
-    /// the first read and the read of the count ended (NF-001), and one after that read.
+    /// A change that begins after the count begun is read, and before the reader has read the count
+    /// ended and begun again, reads as a change that runs. Without the read again, the count read
+    /// is the one before the change, and a probe takes the new anchors for the old ones. A change
+    /// that begins and ends in either window moves the count too: one between the first read and
+    /// the read of the count ended, and one after that read.
     #[test]
     fn a_change_that_begins_while_the_count_is_read_reads_as_one() {
         let anchors = Anchors::new(TrustAnchors::built_in(SystemTime::now()));
@@ -2137,10 +2136,10 @@ mod tracker {
         assert!(tracker.anchors().trusts(&k2.dnskey(KSK)));
     }
 
-    /// The rollover of RFC 5011 section 6, one refresh a day from day 0 to day 81, as "The
-    /// rollover simulation" of `04-trust-anchors.md` lists it. K1 is the anchor, K2 the key that
-    /// replaces it, and Z a zone key that the tracker ignores. A control tracker joins on day 30,
-    /// so K2 is still pending there on day 42, and a set signed by K2 alone does not validate.
+    /// The rollover of RFC 5011 section 6, one refresh a day from day 0 to day 81, as the rollover
+    /// simulation of the tracker lists it. K1 is the anchor, K2 the key that replaces it, and Z a
+    /// zone key that the tracker ignores. A control tracker joins on day 30, so K2 is still pending
+    /// there on day 42, and a set signed by K2 alone does not validate.
     #[test]
     fn a_whole_rollover_passes() {
         let (k1, k2, z) = (Key::new(), Key::new(), Key::new());

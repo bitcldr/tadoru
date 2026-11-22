@@ -3,7 +3,7 @@
 //! Each proxied entry is an address of TEST-NET, of its own test, where no server of this machine
 //! listens. The fake proxy maps every destination to an origin on loopback, so an answer proves the
 //! tunnel. [`dialed`] counts every socket opened for a target, so a direct attempt shows even where
-//! it fails (plan review PR-P-004).
+//! it fails.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -392,8 +392,8 @@ async fn dot_doh_and_tcp_go_through_a_socks5_proxy_with_the_address_sent() {
 /// DoT through a fake HTTP proxy: the request is `CONNECT 192.0.2.21:853`, with `Host` and no
 /// `Proxy-Authorization`, and the answer comes back. The peer of an IPv4-mapped entry stays raw in
 /// the key, `[::ffff:192.0.2.22]:853`, and `outbound` writes it on the wire in its IPv4 form, to
-/// both kinds: `CONNECT 192.0.2.22:853`, and ATYP 1 with its four bytes. Q7 of the plan is B,
-/// because `outbound` already writes the form that the selection reads.
+/// both kinds: `CONNECT 192.0.2.22:853`, and ATYP 1 with its four bytes. This is so because
+/// `outbound` already writes the form that the selection reads.
 #[tokio::test]
 async fn dot_goes_through_an_http_proxy_and_a_mapped_address_goes_in_its_ipv4_form() {
     let origin = Origin::start(Serving::default()).await;
@@ -881,8 +881,8 @@ async fn a_failure_of_the_proxy_sends_nothing_direct() {
 
 /// The resend of a query that a lost connection left unanswered goes through the proxy, on a new
 /// tunnel: the origin answers the first query, reads the second, and closes with no answer, so the
-/// second goes again once (two sends of TLS), and no socket is opened for the destination (review
-/// PR-X-001). Break: try the destination direct before the proxy, in `open_stream`.
+/// second goes again once (two sends of TLS), and no socket is opened for the destination. Break:
+/// try the destination direct before the proxy, in `open_stream`.
 #[tokio::test]
 async fn a_resend_of_an_unanswered_query_goes_through_the_proxy() {
     let origin = Origin::start(Serving {
@@ -1019,10 +1019,10 @@ async fn a_retry_without_edns_goes_through_the_proxy() {
 }
 
 /// A setup past its deadline is `TimedOut`, with the label `timeout`, at both stages: a proxy that
-/// never answers the method offer, and a TLS handshake that stalls after the tunnel opened (review
-/// PR-P-007). The next query finds the key down with the copy of it. No open slot, and the place in
-/// the budget comes back. Each at 30 seconds of a paused clock. Break: map a `Deadline` of the
-/// connector to `UpstreamError::Proxy` in `stream_error` (the first case is `proxy`).
+/// never answers the method offer, and a TLS handshake that stalls after the tunnel opened. The
+/// next query finds the key down with the copy of it. No open slot, and the place in the budget
+/// comes back. Each at 30 seconds of a paused clock. Break: map a `Deadline` of the connector to
+/// `UpstreamError::Proxy` in `stream_error` (the first case is `proxy`).
 #[tokio::test(start_paused = true)]
 async fn a_setup_past_its_deadline_times_out_at_each_stage() {
     let silent = Origin::start(Serving {

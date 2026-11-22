@@ -358,9 +358,9 @@ fn zone_group<'e>(zone: &Name<'_>, evidence: &'e Evidence) -> Vec<&'e RecordSet>
         .collect()
 }
 
-/// The NSEC3 rules of the table in `03-denial-of-existence.md`. Wherever the cover of the next
-/// closer name is opt-out, the reach is `OptOut` (RFC 5155 section 9.2). A matching NSEC3 proves the
-/// types at its owner whatever its flag says (section 6).
+/// The NSEC3 rules of the denial table. Wherever the cover of the next closer name is opt-out, the
+/// reach is `OptOut` (RFC 5155 section 9.2). A matching NSEC3 proves the types at its owner
+/// whatever its flag says (section 6).
 fn nsec3_plan<'e>(
     claim: Claim<'_>,
     chain: &Chain<'e>,

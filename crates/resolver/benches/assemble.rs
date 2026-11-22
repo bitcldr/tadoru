@@ -17,7 +17,7 @@
 //! cargo bench -p resolver --bench assemble
 //! ```
 //!
-//! The record goes in `docs/99-reference/benchmarks.md` with the commit hash.
+//! Record the numbers with the commit hash.
 
 // A benchmark panics where a program would answer, the same as a test.
 #![allow(clippy::expect_used)]

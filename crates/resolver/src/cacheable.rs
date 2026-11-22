@@ -39,10 +39,9 @@ pub struct Cacheable {
 /// that must not be cached, for a reply that is not a plain positive answer,
 /// and for a reply whose records the question never reached.
 ///
-/// Only the answer section is read. The authority section holds the SOA of a
-/// negative answer, which `03-negative-caching.md` stores under a different
-/// rule, and the additional section is a forwarder's least trustworthy input
-/// and answers nothing it was asked.
+/// Only the answer section is read. The authority section holds the SOA of a negative answer, which
+/// the cache stores under a different rule, and the additional section is a forwarder's least
+/// trustworthy input and answers nothing it was asked.
 pub fn cacheable(reply: &Message<'_>, question: &Question<'_>) -> Cacheable {
     // ANY asks for every type at a name, and a cached answer to it cannot say
     // whether it held every type or only the ones we happened to fetch. Serving
@@ -289,9 +288,8 @@ fn denied(
 ///
 /// What this cannot do is prove which zone. The root is above every name, so an SOA owned by the
 /// root passes for any denial, and nothing here holds the delegation chain that would say
-/// otherwise. Phase 07 validates a denial rather than believing it, and until then this refuses
-/// what cannot be the zone rather than proving what is. Review asked for that to be said rather
-/// than implied.
+/// otherwise. A validator checks a denial rather than believing it, and until it does this refuses
+/// what cannot be the zone rather than proving what is.
 ///
 /// `strictly_above` is for NXDOMAIN, where the owner cannot be the denied name itself.
 fn authority_soa(
@@ -318,8 +316,8 @@ fn authority_soa(
 /// Whether `reply`, a NOERROR or an NXDOMAIN for `denied` with nothing of the type asked, is a bare
 /// denial that the cache can keep.
 ///
-/// - The answer section is empty. An alias chain with nothing at its end denies nothing, and ADR-179
-///   chases its target on the route of the target.
+/// - The answer section is empty. An alias chain with nothing at its end denies nothing, and the
+///   chase of its target runs on the route of the target.
 /// - The authority section holds no SOA, of any owner or class. A reply with an SOA that is not the
 ///   zone's is a suspect reply rather than a bare one, so nothing of it is kept.
 /// - A NOERROR holds no NS record. With one, it is a referral (RFC 2308 section 2.2).
@@ -1521,9 +1519,8 @@ mod tests {
         assert!(cacheable(&reply, &question).sets.is_empty());
     }
 
-    /// The authority and additional sections are not read at all. A forwarder
-    /// does not need glue, and the SOA of a negative answer is stored under the
-    /// rules in `03-negative-caching.md`.
+    /// The authority and additional sections are not read at all. A forwarder does not need glue,
+    /// and the SOA of a negative answer is stored under the rules of the negative cache.
     #[test]
     fn the_other_sections_are_ignored() {
         let question = question(WWW, RecordType::A);

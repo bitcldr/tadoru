@@ -2,8 +2,7 @@
 //! question it needs answered next.
 //!
 //! It does no IO. A driver, the walk or the forwarder, asks each question the machine names, with
-//! DO and CD set, and hands the reply back. So every rule is a test with hand-written messages. See
-//! `docs/07-dnssec-validation/01-chain-of-trust.md`.
+//! DO and CD set, and hands the reply back. So every rule is a test with hand-written messages.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -569,8 +568,8 @@ impl Chase {
 
     /// A chain question whose route is a zone that this server holds as primary, which answers no
     /// chain question. The zone it is about reads Insecure rather than unresolvable: the zones of
-    /// this server are unsigned until phase 13, and the operator's zone takes the place of a signed
-    /// parent.
+    /// this server are unsigned until the server signs them, and the operator's zone takes the
+    /// place of a signed parent.
     pub fn hear_local(&mut self, asked: &Question<'_>) {
         let key = (asked.name.clone().into_owned(), asked.qtype);
         if self
@@ -2421,15 +2420,15 @@ mod tests {
     }
 
     /// A child is not stored from a parent state that the chase read before a flush of its store,
-    /// where the flush puts the parent back before the write (11.05 tasks 4c and 4g, decision 387,
-    /// reviews CR-C2-001 and CR-A-001). The store holds `example` Insecure, and the chase reads it
-    /// for the first set of the answer. At the SOA question of the second set, between that read
-    /// and the write of `sub.example`, the test flushes `example` as the probe of a negative trust
-    /// anchor does, and puts `example` back: Insecure, or Secure as a probe that proved it finds it.
-    /// The flush moves the epoch of the store alone, or the count of the server too. The chase
-    /// proves `sub.example` Insecure from the state it kept, and the store holds no link of
-    /// `sub.example`. Control: no flush, and the link is stored. Break: give a state that the chase
-    /// read from the store an empty fence (`kept_of`), and the cases with the epoch alone store it.
+    /// where the flush puts the parent back before the write. The store holds `example` Insecure,
+    /// and the chase reads it for the first set of the answer. At the SOA question of the second
+    /// set, between that read and the write of `sub.example`, the test flushes `example` as the
+    /// probe of a negative trust anchor does, and puts `example` back: Insecure, or Secure as a
+    /// probe that proved it finds it. The flush moves the epoch of the store alone, or the count of
+    /// the server too. The chase proves `sub.example` Insecure from the state it kept, and the
+    /// store holds no link of `sub.example`. Control: no flush, and the link is stored. Break: give
+    /// a state that the chase read from the store an empty fence (`kept_of`), and the cases with
+    /// the epoch alone store it.
     #[test]
     fn a_child_of_a_parent_flushed_and_proved_again_is_not_stored() {
         let now = Instant::now();
@@ -2529,12 +2528,12 @@ mod tests {
     }
 
     /// A Bogus link that DS evidence signed across a cut makes is not stored where the store that
-    /// says the cut is there was flushed between the read of the cut and the write (11.05 task 4g,
-    /// CE-P-002). The cut, `sub.example` Secure, is in a store of its own, and every other link in
-    /// the store of the world. The DS set of `x.sub.example` is signed by `example`, a replay across
-    /// the cut. The chase runs on a thread and pauses before the write of `x.sub.example`. There the
-    /// test flushes the store of the cut and puts the cut back, which leaves the store of the write
-    /// and its epoch as they were. The verdict is Bogus, and the store holds no link of
+    /// says the cut is there was flushed between the read of the cut and the write. The cut,
+    /// `sub.example` Secure, is in a store of its own, and every other link in the store of the
+    /// world. The DS set of `x.sub.example` is signed by `example`, a replay across the cut. The
+    /// chase runs on a thread and pauses before the write of `x.sub.example`. There the test
+    /// flushes the store of the cut and puts the cut back, which leaves the store of the write and
+    /// its epoch as they were. The verdict is Bogus, and the store holds no link of
     /// `x.sub.example`. Control: no flush, and the Bogus link is stored. Break: `cut_at` gives an
     /// empty fence for a link of a store, and the Bogus link is stored after the flush.
     #[test]

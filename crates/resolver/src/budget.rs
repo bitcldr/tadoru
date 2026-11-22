@@ -3,7 +3,7 @@
 //! A socket per query makes the port unpredictable, and it makes sockets a resource a client can
 //! spend. Dnsmasq and Unbound both cap this for the same reason. Past the ceiling a query is
 //! refused rather than queued: a queue here is memory an attacker chooses the size of, and the
-//! coalescing in `04-request-coalescing.md` is what keeps the real number far below it.
+//! coalescing of requests is what keeps the real number far below it.
 //!
 //! An open DoT or DoH connection holds one permit for the life of its socket, and a DoQ endpoint
 //! holds one. A query on an open connection takes none.

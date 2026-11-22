@@ -3,8 +3,7 @@
 //! Every server treats `WwW.eXamPLe.CoM` and `www.example.com` as one name, and every widely used
 //! one copies the question back bit for bit. So the case of each letter carries one bit that an
 //! off-path attacker has to guess, at no cost in queries or bytes. The draft expired in 2008 and
-//! was never adopted. The widely used resolvers do this anyway, and so does this one. See
-//! `docs/05-recursive-resolver/04-case-randomization.md`.
+//! was never adopted. The widely used resolvers do this anyway, and so does this one.
 
 use std::collections::HashMap;
 use std::sync::Mutex;

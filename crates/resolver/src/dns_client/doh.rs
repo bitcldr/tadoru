@@ -1,5 +1,4 @@
-//! The attempt of the DNS client over DNS over HTTPS (`11-console-parity/03-dns-client.md`, "TLS and
-//! the name of the certificate", "The size", task 10a).
+//! The attempt of the DNS client over DNS over HTTPS.
 
 use std::future::Future;
 use std::io;
@@ -41,8 +40,7 @@ pub(super) const MEDIA_TYPE: &str = "application/dns-message";
 pub(super) const MOST_BODY: usize = 65535;
 
 /// The windows of HTTP/2 that the attempt offers, for the stream and for the connection: the body
-/// and one frame more, so a server cannot send much past the bound before the reads stop it
-/// (review DH10-P-004).
+/// and one frame more, so a server cannot send much past the bound before the reads stop it.
 const WINDOW: u32 = 65536 + 16384;
 
 /// The largest frame that the attempt takes, which is the least that HTTP/2 allows.
@@ -78,14 +76,14 @@ type Stream = Noted<TlsStream<TcpStream>>;
 ///    its body is never read. The `Age` header goes with the attempt, and the TTLs stay.
 /// 10. The body, counted frame by frame up to 65535 octets, to its end of stream. A reset of the
 ///     stream before that end is `unreachable`, a reset with no error included, so a reset never
-///     reads as a whole reply (review DH10-001).
+///     reads as a whole reply.
 /// 11. [`super::Sent::judge`], whose verdict counts only where the clock is still before the
-///     deadline after it (review DH10-003).
+///     deadline after it.
 ///
 /// The attempt speaks HTTP/2 with the client of h2, and drives the connection itself, in its own
 /// task. The connection owns the TLS stream, and the stream holds the place of the budget, so the
-/// socket closes and the place goes back when the attempt ends, at every exit and at a cancel
-/// (reviews DH10-P-001 and DH10-A-003). A query never goes on in plain DNS after a failure of TLS.
+/// socket closes and the place goes back when the attempt ends, at every exit and at a cancel. A
+/// query never goes on in plain DNS after a failure of TLS.
 pub(crate) async fn over_doh(
     query: &ClientQuery,
     gate: Gate<'_>,
@@ -230,8 +228,7 @@ async fn exchange(
         Within::Late(_) | Within::Expired => return heard.timeout(),
     };
     let (head, mut body) = response.into_parts();
-    // The head is judged before any read of the body, so a refused body is never polled (review
-    // DH10-P-006).
+    // The head is judged before any read of the body, so a refused body is never polled.
     if let Err(refused) = judge_head(head.status, &head.headers) {
         return refused;
     }
@@ -255,7 +252,7 @@ async fn exchange(
 }
 
 /// The verdict of the whole body of a reply: the judge of 5b, read with `clock` after it, so a
-/// verdict at the deadline or after it is late (review DH10-003).
+/// verdict at the deadline or after it is late.
 pub(super) fn verdict(
     sent: &Sent,
     octets: &[u8],
@@ -274,7 +271,7 @@ pub(super) fn verdict(
 thread_local! {
     /// The octets of the body that the attempt kept so far, for the tests: a test, its attempt and
     /// its fake server run on one thread, so the server and the test wait for the client to have
-    /// kept what was sent before they go on (reviews DH10-F-002 and DH10-F-003).
+    /// kept what was sent before they go on.
     pub(super) static KEPT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -292,8 +289,7 @@ pub(super) enum Frame {
 }
 
 /// One step of the reads of the body, with `octets` of it kept so far. A frame past 65535 octets in
-/// all is `TooLong`. A frame that came at the deadline is late, and its octets do not count (review
-/// DH10-004).
+/// all is `TooLong`. A frame that came at the deadline is late, and its octets do not count.
 pub(super) fn on_frame(
     step: Within<Option<Result<Bytes, h2::Error>>>,
     octets: &mut Vec<u8>,
@@ -396,8 +392,7 @@ impl<'a> Failure<'a> {
     }
 }
 
-/// The outcome of a failure of h2, with the first error of the socket that [`Noted`] saw (reviews
-/// DH10-P-002, DH10-002 and DH10-A-001):
+/// The outcome of a failure of h2, with the first error of the socket that [`Noted`] saw:
 ///
 /// 1. A rule of HTTP/2 that h2 found broken, such as a `Content-Length` that does not match the
 ///    body: `malformed`, whatever the socket did after it.
@@ -447,7 +442,7 @@ fn io_failed(error: &io::Error, heard: &Heard) -> AttemptOutcome {
 struct Link {
     /// The connection future of h2, which owns the TLS stream. It ends after a GOAWAY of the server
     /// too, while the stream of the query still brings its reply, so its end does not end the
-    /// attempt (review DH10-P-003).
+    /// attempt.
     connection: Option<Pin<Box<Connection<Stream, Bytes>>>>,
     /// The error that ended the connection future, where it ended with one.
     failed: Option<h2::Error>,
@@ -489,8 +484,8 @@ impl Link {
 
 /// The outcome of the failure of a step, where the connection ended with `ended`. The failure of
 /// the step comes first. Only where it is a loss that says nothing, such as a stream that the end
-/// of its connection ended, does the error that ended the connection say why. A reset that the
-/// peer sent stays its own outcome, whatever the connection did after it (review DH10-F-001).
+/// of its connection ended, does the error that ended the connection say why. A reset that the peer
+/// sent stays its own outcome, whatever the connection did after it.
 pub(super) fn failure(
     step: Failure<'_>,
     ended: Option<Failure<'_>>,
@@ -512,7 +507,7 @@ pub(super) enum SocketError {
 }
 
 /// The TLS stream of an attempt, which notes its first error before it passes it on, and holds the
-/// place of the budget, so the place goes back only when the stream drops (review DH10-A-003).
+/// place of the budget, so the place goes back only when the stream drops.
 pub(super) struct Noted<S> {
     inner: S,
     first: Arc<Mutex<Option<SocketError>>>,

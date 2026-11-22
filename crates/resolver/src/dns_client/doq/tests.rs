@@ -564,9 +564,9 @@ fn a_reply_with_tcp_keepalive_is_malformed() {
 }
 
 /// A stop of the stream of the query by the server is a protocol error: `malformed` with its code,
-/// and the code 2 (RFC 9250 section 4.3.3, review DQ-P-003). The server lets the stream carry 8
-/// octets, so the query is not whole when its stop comes. quinn drops a stop that comes after the
-/// server acknowledged the whole query, and the attempt then waits for the reply.
+/// and the code 2 (RFC 9250 section 4.3.3). The server lets the stream carry 8 octets, so the query
+/// is not whole when its stop comes. quinn drops a stop that comes after the server acknowledged
+/// the whole query, and the attempt then waits for the reply.
 #[test]
 fn a_stop_of_the_stream_of_the_query_is_malformed() {
     watchdog(10, false, || async {
@@ -601,8 +601,8 @@ fn a_stop_of_the_stream_of_the_query_is_malformed() {
 }
 
 /// A server may give up the stream of a query with any code, such as 1 (DOQ_INTERNAL_ERROR) or one
-/// that RFC 9250 does not name: `unreachable`, and the close is normal, with the code 0 (review
-/// DQ-P-005). A close of the connection by the server after the handshake is `unreachable` too.
+/// that RFC 9250 does not name: `unreachable`, and the close is normal, with the code 0. A close of
+/// the connection by the server after the handshake is `unreachable` too.
 #[test]
 fn a_stream_or_connection_that_the_server_ends_is_unreachable() {
     watchdog(20, false, || async {
@@ -937,17 +937,17 @@ fn a_failed_assert_beside_a_busy_worker_ends_its_runtime() {
 }
 
 /// The cancel of the stream goes out before the close on a runtime of one worker thread, where
-/// tokio runs the task of the close, spawned last, before the driver of the connection. The task
-/// of the close waits until quinn counts the STOP_SENDING sent (reviews DQ-P-004 and DQ9-002).
+/// tokio runs the task of the close, spawned last, before the driver of the connection. The task of
+/// the close waits until quinn counts the STOP_SENDING sent.
 #[test]
 fn the_cancel_goes_out_before_the_close_on_one_worker() {
     assert_eq!(cancel_on_workers(1, false), [3]);
 }
 
 /// The same on two worker threads, one of which a task holds the whole time, so the driver, the
-/// attempt and the task of the close share the other (review DQ9-002). A test cannot hold the pacer
-/// or the congestion window of quinn, so the bound of 50 ms past which the close goes anyway is
-/// not tested here.
+/// attempt and the task of the close share the other. A test cannot hold the pacer or the
+/// congestion window of quinn, so the bound of 50 ms past which the close goes anyway is not tested
+/// here.
 #[test]
 fn the_cancel_goes_out_before_the_close_beside_a_busy_worker() {
     assert_eq!(cancel_on_workers(2, true), [3]);
@@ -1364,7 +1364,7 @@ fn each_error_of_a_connection_has_its_outcome() {
 }
 
 /// A stop that is ready comes before a read that is ready too, so a reply that came with the stop
-/// cannot hide it. With no stop to watch, the step is the read (review DQ9-001).
+/// cannot hide it. With no stop to watch, the step is the read.
 #[test]
 fn a_ready_stop_comes_before_a_ready_read() {
     watchdog(5, false, || async {
@@ -1385,7 +1385,7 @@ fn a_ready_stop_comes_before_a_ready_read() {
 
 /// The verdict of a whole stream counts only where the clock is still before the deadline after the
 /// judge. A clock at the deadline drops it, and the connection closes with the code 0, for a reply
-/// that answers and for one that breaks a rule (review DH10-003).
+/// that answers and for one that breaks a rule.
 #[test]
 fn a_verdict_at_the_deadline_does_not_count() {
     let heard = Heard::default();

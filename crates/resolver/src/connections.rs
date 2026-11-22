@@ -86,8 +86,8 @@ impl Connectors {
 /// so a dead upstream costs no handshake per query.
 pub(crate) const DOWN_FOR: Duration = Duration::from_secs(5);
 
-/// How long an open connection can sit with no query before it closes, the idle timeout of the
-/// listeners of feature 01.
+/// How long an open connection can sit with no query before it closes, the idle timeout of the DNS
+/// listeners.
 pub(crate) const IDLE_LIMIT: Duration = Duration::from_secs(30);
 
 /// How often the task of [`Pool::sweep_every`] looks for idle connections. A connection then
@@ -432,13 +432,12 @@ impl<C: Clone + Send + Sync + 'static> Pool<C> {
     ///
     /// The first query for a key starts `connect` in a task of its own, under the limit of the key
     /// ([`Key::limit`]). The pool takes the deadline of the setup once, before it calls `connect`,
-    /// hands it to `connect`, and runs the task under it. A setup that ends at or after it opens
-    /// no slot, whichever step was ready last, and fails with the timeout (plan review PR-P-002).
-    /// Every query
-    /// for the key waits on that one handshake, each under its own deadline. A handshake that ends
-    /// after the first deadline still serves the next query. `connect` answers the connection with
-    /// the local address of its socket, which the pool checks against the outbound rules before the
-    /// slot opens.
+    /// hands it to `connect`, and runs the task under it. A setup that ends at or after it opens no
+    /// slot, whichever step was ready last, and fails with the timeout. Every query for the key
+    /// waits on that one handshake, each under its own deadline. A handshake that ends after the
+    /// first deadline still serves the next query. `connect` answers the connection with the local
+    /// address of its socket, which the pool checks against the outbound rules before the slot
+    /// opens.
     pub(crate) async fn get<F, Fut>(
         &self,
         key: &Key,
@@ -521,9 +520,9 @@ impl<C: Clone + Send + Sync + 'static> Pool<C> {
         result: Result<Result<(C, SocketAddr), UpstreamError>, tokio::time::error::Elapsed>,
     ) -> Result<Pooled<C>, PoolError> {
         // Taken before the lock, so the wait for the lock never makes a setup late. A setup that
-        // ends at or after its deadline ran out of time, whatever it ended with: a connection, which
-        // drops here and closes, so its socket gives its permit back, or an error, which counts as
-        // the timeout (plan review PR-X-002).
+        // ends at or after its deadline ran out of time, whatever it ended with: a connection,
+        // which drops here and closes, so its socket gives its permit back, or an error, which
+        // counts as the timeout.
         let late = Instant::now() >= until;
         let result = match result {
             Ok(_) if late => Err(()),
@@ -575,9 +574,8 @@ impl<C: Clone + Send + Sync + 'static> Pool<C> {
                 Err(PoolError::Failed(Arc::new(error)))
             }
             Ok(Err(error)) => {
-                // The category that the error stored when it was made: a QUIC refusal holds only the
-                // alert in its source, so the source alone would read as another failure (review
-                // LS3-F-001).
+                // The category that the error stored when it was made: a QUIC refusal holds only
+                // the alert in its source, so the source alone would read as another failure.
                 if let UpstreamError::Certificate { category, .. } = &error {
                     refused(&mut slots.warned, key, category);
                 }
@@ -646,7 +644,7 @@ impl<C: Clone + Send + Sync + 'static> Pool<C> {
 
 /// Why rustls refused a certificate, in this crate's own words. The `Display` of a `rustls` error
 /// can hold the names that the certificate of the peer presents, so a log line names the kind of
-/// the failure and no part of the certificate (task 8s, kind K10).
+/// the failure and no part of the certificate.
 pub(crate) fn certificate_category(reason: &rustls::Error) -> &'static str {
     use rustls::CertificateError;
     match reason {
@@ -667,9 +665,9 @@ pub(crate) fn certificate_category(reason: &rustls::Error) -> &'static str {
 }
 
 /// Why a TLS handshake failed for a reason other than the certificate, in this crate's own words.
-/// The `Display` of a `rustls` error or of a QUIC connection error can hold text that the peer sent,
-/// such as the reason phrase of its close, so an error and a log line name the kind of the failure
-/// and its code alone (task 8s, kind K10).
+/// The `Display` of a `rustls` error or of a QUIC connection error can hold text that the peer
+/// sent, such as the reason phrase of its close, so an error and a log line name the kind of the
+/// failure and its code alone.
 pub(crate) fn handshake_category(error: &std::io::Error) -> String {
     let inner = error.get_ref();
     if let Some(tls) = inner.and_then(|inner| inner.downcast_ref::<rustls::Error>()) {
@@ -750,7 +748,7 @@ fn first_warning(warned: &mut HashSet<Key>, key: &Key) -> bool {
 
 /// Log a refused certificate of `key`: a warning for the first since the last connect that
 /// succeeded, and a debug line for the rest. The warning names the entry and the category of the
-/// refusal that the error stored, never the text of rustls (task 8s, kind K10).
+/// refusal that the error stored, never the text of rustls.
 fn refused(warned: &mut HashSet<Key>, key: &Key, reason: &str) {
     let name = key
         .name
@@ -778,8 +776,7 @@ fn refused(warned: &mut HashSet<Key>, key: &Key, reason: &str) {
 
 /// Log a refusal of the proxy for `key`: a warning for the first since the last connect that
 /// succeeded, and a debug line for the rest, as for a refused certificate. The refusal names the
-/// proxy, the destination and the reason, and nothing of the user or the password (task 6 of
-/// `11-console-parity/08-outbound-proxy.md`).
+/// proxy, the destination and the reason, and nothing of the user or the password.
 fn unreachable_through(unreached: &mut HashSet<Key>, key: &Key, refusal: &outbound::Refusal) {
     if first_warning(unreached, key) {
         tracing::warn!(
@@ -805,9 +802,9 @@ fn unreachable_through(unreached: &mut HashSet<Key>, key: &Key, refusal: &outbou
 ///
 /// A direct failure keeps the error of today: the kind and the code of the system as
 /// [`UpstreamError::Socket`], whose text is the same for an error of the system. A setup past its
-/// deadline is [`UpstreamError::TimedOut`] at every stage, as the deadline of the pool is (plan
-/// review PR-P-007). Every other refusal through a proxy is [`UpstreamError::Proxy`]. Nothing goes
-/// direct where the route says a proxy: `outbound::connect` opens the one socket, to the proxy.
+/// deadline is [`UpstreamError::TimedOut`] at every stage, as the deadline of the pool is. Every
+/// other refusal through a proxy is [`UpstreamError::Proxy`]. Nothing goes direct where the route
+/// says a proxy: `outbound::connect` opens the one socket, to the proxy.
 pub(crate) async fn open_stream(
     way: &Way,
     peer: &Destination,
@@ -1394,8 +1391,8 @@ mod tests {
     }
 
     /// The line of a refused certificate names its category and no name that the certificate
-    /// presents, in the text form and the JSON form, though the error of rustls names it (task 8s,
-    /// kind K10). The line is there, so the capture reads it. Break: the error of rustls logged.
+    /// presents, in the text form and the JSON form, though the error of rustls names it. The line
+    /// is there, so the capture reads it. Break: the error of rustls logged.
     #[test]
     fn a_refused_certificate_is_logged_by_its_category() {
         let reason =
@@ -1435,7 +1432,7 @@ mod tests {
     /// A refused certificate and a failed handshake of an upstream read as a category in the text
     /// of `UpstreamError`, which `forwarding failed` and the walk log, and no text that the peer
     /// sent shows: the names that its certificate presents, nor the reason of its close of a QUIC
-    /// connection (task 8s, kind K10). The sources stay. Breaks: the source printed in the text.
+    /// connection. The sources stay. Breaks: the source printed in the text.
     #[test]
     fn an_upstream_error_shows_no_text_of_the_peer() {
         let address: SocketAddr = "192.0.2.1:853".parse().unwrap();
@@ -1486,7 +1483,7 @@ mod tests {
         );
         assert!(alpn.to_string().ends_with("(ALPN)"), "{alpn}");
         // A copy, which the pool keeps and hands to each waiter, says the same, and no form of
-        // either holds the text of the peer (review LS3-002, LS3-A-008).
+        // either holds the text of the peer.
         for error in [&certificate, &handshake] {
             // The failure as the pool hands it to a waiter while it keeps it for the slot that is
             // down, which copies it (`PoolError::upstream`).
@@ -1531,11 +1528,11 @@ mod tests {
     }
 
     /// A real DoQ upstream whose certificate this client refuses gives the category of the alert
-    /// that the client sent, and no name that the certificate presents: a
-    /// certificate for another name, and one from an authority that the client does not trust.
-    /// The warning of the pool names the same category, in the text and the JSON form (review
-    /// LS3-F-001). Break: every QUIC refusal read as another certificate failure, or the warning
-    /// read from the source in place of the stored category.
+    /// that the client sent, and no name that the certificate presents: a certificate for another
+    /// name, and one from an authority that the client does not trust. The warning of the pool
+    /// names the same category, in the text and the JSON form. Break: every QUIC refusal read as
+    /// another certificate failure, or the warning read from the source in place of the stored
+    /// category.
     #[tokio::test]
     async fn a_refused_certificate_of_doq_names_its_category() {
         use crate::testing::Peer;

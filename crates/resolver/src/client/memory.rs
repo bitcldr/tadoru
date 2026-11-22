@@ -1,7 +1,6 @@
 //! The memory of a server that lost a large datagram, across the questions of one client
-//! ([`PayloadMarks`], task 9f of `11-console-parity/06-transport-settings.md`, decision 433). The
-//! fake servers sit behind a path that drops each datagram larger than it carries
-//! ([`crate::lossy`]).
+//! ([`PayloadMarks`]). The fake servers sit behind a path that drops each datagram larger than it
+//! carries ([`crate::lossy`]).
 
 use std::sync::Arc;
 use std::time::Duration;

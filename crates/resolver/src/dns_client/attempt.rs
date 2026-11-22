@@ -1,5 +1,4 @@
-//! What the attempts of a query of the DNS client gave (`11-console-parity/03-dns-client.md`, "The
-//! outcomes of an attempt", review DC-P-015).
+//! What the attempts of a query of the DNS client gave.
 
 use std::fmt;
 use std::io::ErrorKind;
@@ -32,8 +31,8 @@ pub enum Timeout {
     /// The query had no time left for the attempt, which made no step: the deadline had passed as it
     /// began, or less than 100 ms were left for the retry over TCP.
     NoTimeLeft,
-    /// A part of a reply came on a stream, and the rest did not come in time, or a
-    /// whole reply came whose verdict came at the deadline (review DH10-003).
+    /// A part of a reply came on a stream, and the rest did not come in time, or a whole reply came
+    /// whose verdict came at the deadline.
     Partial {
         /// The octets that came, the length field included where the transport has one.
         got: usize,
@@ -372,8 +371,7 @@ pub struct NotRetried {
 }
 
 /// The sockets of one query that can outlive its attempts: the socket of a QUIC endpoint, which the
-/// driver of quinn keeps until the drain of its connection ends (`11-console-parity/03-dns-client.md`,
-/// "The path of the permit", decision 518).
+/// driver of quinn keeps until the drain of its connection ends.
 ///
 /// The owner of the query makes one and gives it to each attempt. An attempt registers its socket
 /// here as soon as the socket exists, before any wait, so a cancel of the attempt cannot lose it.

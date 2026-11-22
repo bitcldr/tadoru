@@ -1,9 +1,8 @@
 //! Send a query to an upstream resolver and bring back the answer.
 //!
-//! This is the first code in the server that trusts bytes from a machine we did
-//! not choose. The parser in phase 01 assumes every packet is hostile; the job
-//! here is to decide which hostile packet is pretending to be the answer we
-//! asked for.
+//! This is the first code in the server that trusts bytes from a machine we did not choose. The
+//! parser assumes every packet is hostile; the job here is to decide which hostile packet is
+//! pretending to be the answer we asked for.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
@@ -51,9 +50,9 @@ pub(crate) const MAX_DATAGRAM: usize = 4096;
 
 /// What one exchange with one address came back with.
 ///
-/// The reply and the cost travel together, because a walk is bounded by what it spends and a failure
-/// costs as much as an answer. `01-iterative-resolution.md` gives one resolution 64 queries, and the
-/// count here is what it charges against them.
+/// The reply and the cost travel together, because a walk is bounded by what it spends and a
+/// failure costs as much as an answer. One resolution has 64 queries, and the count here is what it
+/// charges against them.
 #[derive(Debug)]
 pub struct Exchange {
     /// How many queries this exchange charges.
@@ -154,7 +153,7 @@ impl Exchange {
 
 /// What one attempt came back with, and whether the query whose reply it holds carried the OPT
 /// record: the stream after a truncated datagram, or the first query. Read when the query was
-/// built, so a mark another request writes while this one waits changes nothing of it (R-UF2-002).
+/// built, so a mark another request writes while this one waits changes nothing of it.
 struct Attempted {
     exchange: Exchange,
     carried: bool,
@@ -216,8 +215,7 @@ pub struct Sends {
     uncut: bool,
     /// A race dropped this exchange at the win of another (`Race::settle`), so a connection that
     /// holds its written query keeps the entry apart from the abandoned ones until the timeout of
-    /// the attempt (`11-console-parity/05-resolver-and-forwarders.md`, "A loser on a shared
-    /// connection").
+    /// the attempt.
     settled: AtomicBool,
     /// The budget counted the first query of the exchange already, when a group of the walk took
     /// it for each of its members ([`Budget::reserve`], [`Sends::holding`]). The first take that
@@ -516,8 +514,7 @@ pub struct Encrypted {
     doq: Doq,
     http3: crate::http3::Http3,
     /// The QUIC endpoint of each address family, which every protocol over QUIC shares, with its
-    /// socket of the budget (`11-console-parity/05-resolver-and-forwarders.md`, "The endpoint and
-    /// the connection").
+    /// socket of the budget.
     endpoints: crate::quic::Endpoints,
 }
 
@@ -585,16 +582,15 @@ impl std::fmt::Debug for Encrypted {
 
 /// Sends queries and decides which replies are answers.
 ///
-/// Concrete, not a trait: there is one implementation, and ADR-006 says a trait
-/// waits for the second.
+/// Concrete, not a trait: there is one implementation, and a trait waits for the second.
 ///
 /// Cloning shares the socket budget, because the budget is about file
 /// descriptors and a clone does not create any.
 #[derive(Debug, Clone)]
 pub struct UpstreamClient {
     timeout: Duration,
-    /// What we tell an upstream we can receive. Ours, not the client's: the
-    /// writer from phase 01 re-fits the answer to the client's budget.
+    /// What we tell an upstream we can receive. Ours, not the client's: the writer re-fits the
+    /// answer to the client's budget.
     payload_size: u16,
     /// False on the one retry against an upstream that did not understand
     /// EDNS.
@@ -632,7 +628,7 @@ pub struct UpstreamClient {
     /// The default holds none.
     password: ProxyPassword,
     /// A gate for tests alone, which each stream after a truncated datagram waits at once it holds
-    /// its permit and its socket, and before it connects (review WG2-07).
+    /// its permit and its socket, and before it connects.
     #[cfg(test)]
     stream_gate: Option<std::sync::Arc<StreamGate>>,
     /// Refusals of sockets for tests alone, at the point where the socket budget refuses one.
@@ -799,8 +795,8 @@ impl UpstreamClient {
     }
 
     /// Offer at most 1232 bytes to a server that lost a datagram that offered more, for a minute
-    /// after the loss, reading and writing `marks` (`11-console-parity/06-transport-settings.md`,
-    /// task 9f). Only a datagram of plain DNS reads or writes them.
+    /// after the loss, reading and writing `marks`. Only a datagram of plain DNS reads or writes
+    /// them.
     #[must_use]
     pub fn with_payload_marks(mut self, marks: std::sync::Arc<PayloadMarks>) -> Self {
         self.payload_marks = Some(marks);
@@ -856,9 +852,9 @@ impl UpstreamClient {
     /// validates, the request asks for DNSSEC, it carries a client subnet option, or the transport
     /// is encrypted and pads inside the record. RFC 6891 section 6.2.2: where DNSSEC or an option
     /// using EDNS is required, no fallback should be performed. One predicate gates the retry
-    /// without the record and every read and write of what an address refused, so no path drops
-    /// the record on its own. The client subnet option was the gap: a query that carried one was
-    /// asked again without it. Found by the plan pass.
+    /// without the record and every read and write of what an address refused, so no path drops the
+    /// record on its own. The client subnet option was the gap: a query that carried one was asked
+    /// again without it.
     pub fn edns_required(&self, request: &Request<'_>, protocol: UpstreamProtocol) -> bool {
         self.dnssec
             || request.dnssec_ok
@@ -1144,12 +1140,11 @@ impl UpstreamClient {
 
     /// One question to one address, answering with the message that arrived.
     ///
-    /// The walk of `05-recursive-resolver/01-iterative-resolution.md` needs the message rather than
-    /// a verdict, because a referral is a reply with no answer records in it and [`resolve_until`]
-    /// reads that as a failure. It also needs `recursion` clear, because a name server is not being
-    /// asked to resolve. Everything else is the same for both callers: the socket budget, the second
-    /// attempt over a stream after a truncated reply, and the retry for a server that refused an OPT
-    /// record.
+    /// The iterative walk needs the message rather than a verdict, because a referral is a reply
+    /// with no answer records in it and [`resolve_until`] reads that as a failure. It also needs
+    /// `recursion` clear, because a name server is not being asked to resolve. Everything else is
+    /// the same for both callers: the socket budget, the second attempt over a stream after a
+    /// truncated reply, and the retry for a server that refused an OPT record.
     ///
     /// No query leaves past `allowance`, which the caller keeps for the address and question.
     ///
@@ -1219,8 +1214,7 @@ impl UpstreamClient {
         let target = address.peer();
         // The sending of the exchange, before any mark. Each leg reads the mark of its own
         // transport from it in `attempt`, so a server that refused the OPT record over one
-        // transport in the last five minutes is asked without one there at once, and only there
-        // (R-UF-004).
+        // transport in the last five minutes is asked without one there at once, and only there.
         let sending = Sending {
             payload_size: self.payload_size,
             edns: self.edns,
@@ -1301,8 +1295,8 @@ impl UpstreamClient {
         // and the transport of the first query otherwise. A leg that a mark already sent without
         // the record refused nothing of it, so nothing falls back. Whether the leg carried the
         // record is what `attempt` sent, not the mark read again: another request can write the
-        // mark while this one waits for its reply, and this one then skipped the retry its
-        // refusal needs (R-UF2-002).
+        // mark while this one waits for its reply, and this one then skipped the retry its refusal
+        // needs.
         let refused_over = match protocol {
             UpstreamProtocol::Udp if sends.used().on(UpstreamProtocol::Tcp) > 0 => {
                 UpstreamProtocol::Tcp
@@ -2523,8 +2517,8 @@ pub(crate) fn direct(address: &UpstreamAddress) -> Result<SocketAddr, UpstreamEr
 }
 
 /// Every target that a socket of this process was opened for, by [`connect`] and
-/// [`bind_ephemeral`], for the tests that a route through a proxy opens no direct socket (plan
-/// review PR-P-004). Each test reads the count of its own targets.
+/// [`bind_ephemeral`], for the tests that a route through a proxy opens no direct socket. Each test
+/// reads the count of its own targets.
 #[cfg(test)]
 pub(crate) mod dialed {
     use std::net::SocketAddr;
@@ -3929,9 +3923,9 @@ mod tests {
     /// with the record, and its refusal waits. The second gets its refusal, answers without the
     /// record and marks the server, and only then does the refusal of the first come back. The
     /// first still sends its retry without the record and gets the answer, because its own query
-    /// carried one. Reading the mark again after the reply said it had not (R-UF2-002). Break:
-    /// read whether the leg carried the record from the mark after the reply, as the first version
-    /// did, and the first request ends with FORMERR.
+    /// carried one. Reading the mark again after the reply said it had not. Break: read whether the
+    /// leg carried the record from the mark after the reply, as the first version did, and the
+    /// first request ends with FORMERR.
     #[tokio::test]
     async fn a_mark_written_while_a_request_waits_leaves_it_its_retry() {
         let upstream = FakeUpstream::bind().await;
@@ -4090,10 +4084,10 @@ mod tests {
         assert!(!marks.refuses(&Destination::Address(shared), UpstreamProtocol::Udp, now));
     }
 
-    /// A mark of the datagram leaves the stream after it its record: the datagram goes without
-    /// the OPT record, comes back truncated, and the stream carries one. Break: mark the stream
-    /// from what the mark of the datagram made of the sending, as the first version did, and the
-    /// stream goes without it too (R-UF-004).
+    /// A mark of the datagram leaves the stream after it its record: the datagram goes without the
+    /// OPT record, comes back truncated, and the stream carries one. Break: mark the stream from
+    /// what the mark of the datagram made of the sending, as the first version did, and the stream
+    /// goes without it too.
     #[tokio::test]
     async fn a_mark_of_the_datagram_leaves_the_stream_its_record() {
         let (datagram, listener) = crate::scripted::one_port().await;
@@ -4384,7 +4378,7 @@ mod tests {
         }
     }
 
-    /// The source addresses of `09-outbound-network.md`.
+    /// The source addresses of the outbound network.
     mod sources {
         use super::*;
 
@@ -5363,8 +5357,7 @@ mod tests {
     }
 }
 
-/// The reservation of the first query of each member of a group of the walk (task 9d1 of
-/// `11-console-parity/05-resolver-and-forwarders.md`, review WG-07).
+/// The reservation of the first query of each member of a group of the walk.
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod reservation {
@@ -5389,10 +5382,9 @@ mod reservation {
         assert_eq!(budget.left(), 3);
     }
 
-    /// A guard of three, of which one `Sends` holds one: the drop of the guard gives back two,
-    /// and the drop of the `Sends` with its query unused the third (review 9D1-02). Breaks: give
-    /// back the whole count at the drop of the guard. Take no query from the guard for the
-    /// `Sends`.
+    /// A guard of three, of which one `Sends` holds one: the drop of the guard gives back two, and
+    /// the drop of the `Sends` with its query unused the third. Breaks: give back the whole count
+    /// at the drop of the guard. Take no query from the guard for the `Sends`.
     #[test]
     fn a_guard_gives_back_what_no_sends_took() {
         let budget = Budget::new(10);
@@ -5466,8 +5458,8 @@ mod reservation {
 
     /// A `Sends` that holds a reserved query, whose first take the allowance refuses, keeps its
     /// reserved query: the budget does not move at the refusal, and the drop gives back exactly
-    /// one (review 9D1-01). Break: use the reserved query before the check of the allowance (it is
-    /// lost, and the drop gives back nothing).
+    /// one. Break: use the reserved query before the check of the allowance (it is lost, and the
+    /// drop gives back nothing).
     #[test]
     fn a_refused_first_take_keeps_its_reserved_query() {
         let budget = Budget::new(5);

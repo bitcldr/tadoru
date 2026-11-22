@@ -10,12 +10,12 @@
 //! It stands in for many keys of one tag, which makes its eight calls on one signed data. So it
 //! costs a little more than that shape.
 //!
-//! `handoff/` times the move of a step to the blocking pool of tokio and back, with `spawn_blocking`.
-//! `handoff/block_on` runs a future that is ready at once, so it never parks the thread that waits.
-//! `handoff/empty` moves nothing but the job. `handoff/rsasha256-2048` moves the check of one set.
-//! ADR-057 keeps the steps on the blocking pool. It opens the question again where every algorithm
-//! and key the check accepts costs under 100 microseconds at the 99th percentile on the Raspberry
-//! Pi. These cases give the numbers that question needs, apart from the 99th percentile.
+//! `handoff/` times the move of a step to the blocking pool of tokio and back, with
+//! `spawn_blocking`. `handoff/block_on` runs a future that is ready at once, so it never parks the
+//! thread that waits. `handoff/empty` moves nothing but the job. `handoff/rsasha256-2048` moves the
+//! check of one set. The steps run on the blocking pool, and that is to be reconsidered where every
+//! algorithm and key the check accepts costs under 100 microseconds at the 99th percentile on the
+//! Raspberry Pi. These cases give the numbers that question needs, apart from the 99th percentile.
 //!
 //! The signatures come from `signature.txt`, which `signature.py` writes with openssl. ring signs
 //! with an RSA key of 2048 bits at the least and with the exponent 65537 alone. This file needs a
@@ -26,7 +26,7 @@
 //! cargo bench -p resolver --bench signature
 //! ```
 //!
-//! The record goes in `docs/99-reference/benchmarks.md` with the commit.
+//! Record the numbers with the commit.
 
 // A benchmark panics where a program would answer, the same as a test: a fixture it cannot build is
 // a run that measures nothing, and the message says which step failed.
