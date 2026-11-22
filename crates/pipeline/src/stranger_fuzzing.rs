@@ -10,6 +10,8 @@
 //! which refuses the stranger. The checks:
 //!
 //! - Each answer keeps the rules of `answer_for_fuzzing`, which the mode of `handle` checks too.
+//! - An answer to ANY with records holds one type at the name of the question, its signatures
+//!   aside, and no record of another name.
 //! - The third answer is past the bar. It is nothing, a REFUSED with no record, or the empty answer
 //!   with TC set, no record and no longer than the query.
 
@@ -126,9 +128,44 @@ pub async fn stranger_for_fuzzing(data: &[u8]) -> Option<Result<(), String>> {
         {
             return Some(Err(failure));
         }
+        if let Err(failure) = one_set_over_udp(query, &out) {
+            return Some(Err(failure));
+        }
         last = (outcome, out);
     }
     Some(past_the_bar(query, &last.0, &last.1))
+}
+
+/// The rule of ANY over plain UDP: an answer with records holds one type at the name of the
+/// question, the signatures of that type aside, and nothing of another name, as no zone of the
+/// fixture holds a DNAME.
+fn one_set_over_udp(query: &[u8], out: &[u8]) -> Result<(), String> {
+    let (Ok(asked), Ok(answer)) = (Message::parse(query), Message::parse(out)) else {
+        return Ok(());
+    };
+    let Some(question) = asked.questions.first() else {
+        return Ok(());
+    };
+    if question.qtype != dns_proto::RecordType::ANY || answer.rcode() != Rcode::NOERROR {
+        return Ok(());
+    }
+    let mut types = Vec::new();
+    for record in &answer.answers {
+        if record.name != question.name {
+            return Err(format!("ANY over UDP kept a record of {}", record.name));
+        }
+        let rtype = match &record.rdata {
+            dns_proto::RData::Rrsig(signature) => signature.type_covered(),
+            _ => record.record_type(),
+        };
+        if !types.contains(&rtype) {
+            types.push(rtype);
+        }
+    }
+    match types.len() {
+        0 | 1 => Ok(()),
+        _ => Err(format!("ANY over UDP kept the types {types:?}")),
+    }
 }
 
 /// The rule of the third answer, which is past the bar.

@@ -3145,9 +3145,10 @@ impl Zone {
             };
         }
 
-        // ANY answers with everything the name holds, including a CNAME. A client that sends
-        // it wants what is there, and answering NODATA for a name with records reads as a
-        // defect. The records are already one slice.
+        // ANY answers with everything the name holds, including a CNAME. A client that sends it
+        // wants what is there, and answering NODATA for a name with records reads as a defect. The
+        // records are already one slice. Over plain UDP the pipeline keeps the smallest set of
+        // them.
         if rtype == RecordType::ANY {
             return Found::Data(&held.records);
         }

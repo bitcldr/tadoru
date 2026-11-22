@@ -29,6 +29,7 @@ The message format, the record types, and the transports of the base protocol.
 | [RFC 9715](https://datatracker.ietf.org/doc/html/rfc9715) | Gives advice on UDP message sizes that avoid IP fragmentation.                                                                | Partial |
 | [RFC 4697](https://datatracker.ietf.org/doc/html/rfc4697) | Describes misbehavior of other DNS servers that a resolver must expect.                                                       | Partial |
 | [RFC 5358](https://datatracker.ietf.org/doc/html/rfc5358) | Says to answer recursive queries only for the clients that you serve, so that an outsider cannot use the server in an attack. | Partial |
+| [RFC 8482](https://datatracker.ietf.org/doc/html/rfc8482) | Says a server can answer a query of type ANY with one record set, so a small query cannot get a large answer.                 | Partial |
 
 ## EDNS
 
