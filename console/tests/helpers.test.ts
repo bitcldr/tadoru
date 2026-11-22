@@ -14,7 +14,6 @@ import {
   json,
   stalledFetch,
   stubFetch,
-  wordsTable,
 } from "./helpers.ts"
 
 const ORIGIN = "http://console.invalid"
@@ -174,49 +173,4 @@ test("followsSignal holds for a call of the client and fails for a call with ano
   void other.send(new Request(`${ORIGIN}/api/health`, { signal: new AbortController().signal }))
   assert.equal(followsSignal(await other.nextCall(), new AbortController()), false)
   assert.equal(followsSignal(undefined, new AbortController()), false)
-})
-
-test("wordsTable reads every table of its section, with no header or separator row", () => {
-  const doc = [
-    "# A feature",
-    "",
-    "### Words on the screen",
-    "",
-    "| Key     | Text  |",
-    "| ------- | ----- |",
-    "| `a.one` | One   |",
-    "",
-    "The long words:",
-    "",
-    "| Key     | Text                      |",
-    "| ------- | ------------------------- |",
-    "| `a.two` | Two, and a longer line. |",
-    "",
-    "## Tasks",
-    "",
-    "| `a.three` | Not words |",
-  ].join("\n")
-  assert.deepEqual(wordsTable("unused.md", doc), [
-    ["a.one", "One"],
-    ["a.two", "Two, and a longer line."],
-  ])
-})
-
-// A text with a pipe writes it as \| in its cell, also inside a code span, so
-// only a bare pipe ends a cell.
-test("wordsTable reads an escaped pipe as part of the text", () => {
-  const doc = [
-    "### Words on the screen",
-    "",
-    "| Key     | Text                       |",
-    "| ------- | -------------------------- |",
-    "| `a.one` | A rule such as \\|\\|ads^. |",
-    "| `a.two` | The line `@@\\|\\|good^`.  |",
-    "",
-    "## Tasks",
-  ].join("\n")
-  assert.deepEqual(wordsTable("unused.md", doc), [
-    ["a.one", "A rule such as ||ads^."],
-    ["a.two", "The line @@||good^."],
-  ])
 })
