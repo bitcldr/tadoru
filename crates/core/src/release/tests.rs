@@ -873,7 +873,7 @@ fn a_name_keeps_the_bounds_of_a_tag() {
 #[test]
 fn a_build_of_main_ranks_against_its_declared_version() {
     // Before a release of a version, and after a release of a pre-release. A change of the form of
-    // the name that breaks either order fails here (F2 of the plan of the release workflow).
+    // the name that breaks either order fails here.
     let main = |declared: &str| tag(&format!("v{}", dev_version(declared, "42").unwrap()));
     assert!(main("0.1.0") < tag("v0.1.0"));
     assert!(tag("v3.0.0-alpha.2") < main("3.0.0-alpha.2"));

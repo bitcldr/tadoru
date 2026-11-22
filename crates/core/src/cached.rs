@@ -80,7 +80,7 @@ pub struct Flushes {
 }
 
 /// The count of [`Flushes`] one resolution started under, and whether a flush ran as it was read.
-/// Two are equal where they read one count in one state, as before task 4h.
+/// Two are equal where they read one count in one state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Seen {
     at: u64,
@@ -564,7 +564,6 @@ mod tests {
 
     /// A count read between the two moves of a flush does not hold, before the second move too, so
     /// a write that rests on it is dropped while the flush runs. One read after the flush holds.
-    /// 11.05 task 4h.
     #[test]
     fn a_read_during_a_flush_does_not_hold() {
         let flushes = Flushes::default();
@@ -612,11 +611,10 @@ mod tests {
     /// it never saw what the flush removed. A count that holds at a check after a flush moved the
     /// count at its begin was read after the removal of that flush too, so a check between the move
     /// and the removal does not hold, and a write it stands for never lands in a store that the
-    /// removal does not reach (11.05 task 4i, the order test of the chain store that this one
-    /// replaced). The first clause catches a begin that does not move the count, which the second
-    /// passes. A removal moves no count, so a break that the second catches fails the first one step
-    /// later: the second names the case of a write before the removal, and fails first. And a count
-    /// read after both flushes end holds.
+    /// removal does not reach. The first clause catches a begin that does not move the count, which
+    /// the second passes. A removal moves no count, so a break that the second catches fails the
+    /// first one step later: the second names the case of a write before the removal, and fails
+    /// first. And a count read after both flushes end holds.
     ///
     /// The steps run on one thread, one after another, so the test holds for the orders that
     /// `SeqCst` allows, and it would not see a weaker order of the atomics.

@@ -1,11 +1,9 @@
 //! Which requests of the server go through the outbound proxy, and which go direct.
 //!
-//! `11-console-parity/08-outbound-proxy.md`, "The pure types", and ADR-346 point 3. One selector,
-//! [`Routes::select`], gives one route for a whole [`Target`]. The check of a revision and each
-//! connection call it on the same target, so the two cannot disagree (plan review OP-P-005). This
-//! module does no IO and looks up no name. The reader of `node.toml` in `config` makes its four
-//! settings into a [`Routes`], with [`Proxy::parse`], [`Bypass::parse`] and
-//! [`ProxyKind::carries_user`].
+//! One selector, [`Routes::select`], gives one route for a whole [`Target`]. The check of a
+//! revision and each connection call it on the same target, so the two cannot disagree. This module
+//! does no IO and looks up no name. The reader of `node.toml` in `config` makes its four settings
+//! into a [`Routes`], with [`Proxy::parse`], [`Bypass::parse`] and [`ProxyKind::carries_user`].
 
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
@@ -36,11 +34,10 @@ impl ProxyKind {
         }
     }
 
-    /// Whether this kind can carry `password` to the proxy (`08-outbound-proxy.md`, "The proxy and
-    /// its user"). This is the check of the wire, not of the store: the store keeps
-    /// [`NodeSecret::check`](crate::NodeSecret::check) on every write. SOCKS5 carries 1 to 255
-    /// bytes (RFC 1929), counted in bytes. Basic carries an empty password, which it sends where
-    /// none is stored, and no control character (RFC 7617 section 2).
+    /// Whether this kind can carry `password` to the proxy. This is the check of the wire, not of
+    /// the store: the store keeps [`NodeSecret::check`](crate::NodeSecret::check) on every write.
+    /// SOCKS5 carries 1 to 255 bytes (RFC 1929), counted in bytes. Basic carries an empty password,
+    /// which it sends where none is stored, and no control character (RFC 7617 section 2).
     pub fn carries_password(self, password: &Secret) -> Result<(), PasswordMisfit> {
         let text = password.expose();
         match self {
@@ -51,10 +48,9 @@ impl ProxyKind {
         }
     }
 
-    /// Whether this kind can carry `user` to the proxy (`08-outbound-proxy.md`, "The proxy and its
-    /// user"). Both kinds carry 1 to 255 bytes, [`user_bounds`], counted in bytes. Basic also
-    /// carries no colon, which ends the user in `user:password`, and no control character (RFC
-    /// 7617 section 2).
+    /// Whether this kind can carry `user` to the proxy. Both kinds carry 1 to 255 bytes,
+    /// [`user_bounds`], counted in bytes. Basic also carries no colon, which ends the user in
+    /// `user:password`, and no control character (RFC 7617 section 2).
     pub fn carries_user(self, user: &str) -> Result<(), UserMisfit> {
         user_bounds(user)?;
         match self {
@@ -116,8 +112,7 @@ pub enum PasswordMisfit {
 /// A proxy: its kind, and the IP address and port to reach it on.
 ///
 /// The fields are private and [`Proxy::new`] is the one way to make one. The address is never a
-/// name, because a lookup of this machine can loop to this server at a cold start (ADR-346 point
-/// 8).
+/// name, because a lookup of this machine can loop to this server at a cold start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Proxy {
     kind: ProxyKind,

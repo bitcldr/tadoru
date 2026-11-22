@@ -247,12 +247,12 @@ impl Rebinding {
     /// record to a query nobody forwarded.
     /// Review found the first draft exempting the whole answer.
     ///
-    /// A predicate rather than the suffix itself, because the answer needs a fact this crate does not
-    /// hold. Two nested forwards can disagree: an unprotected parent for `home.lan` above a protected
-    /// child for `secure.home.lan`. Reading the parent's suffix alone exempted a record under the
-    /// child, which the child would have refused, and the cache kept it. Only a caller that holds the
-    /// forwards can say which one covers a record's own name, and this crate holds none. Review of
-    /// the alias rule in `11-first-deploy-safety.md` found it.
+    /// A predicate rather than the suffix itself, because the answer needs a fact this crate does
+    /// not hold. Two nested forwards can disagree: an unprotected parent for `home.lan` above a
+    /// protected child for `secure.home.lan`. Reading the parent's suffix alone exempted a record
+    /// under the child, which the child would have refused, and the cache kept it. Only a caller
+    /// that holds the forwards can say which one covers a record's own name, and this crate holds
+    /// none.
     #[must_use]
     pub fn refuses<'a>(
         &self,

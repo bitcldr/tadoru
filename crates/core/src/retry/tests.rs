@@ -54,10 +54,10 @@ fn a_date_of_http_reads_as_seconds_since_1970() {
     }
 }
 
-/// The inputs of review UC-C-002. Each is the date `Mon, 01 Jan 2024 00:00:00 GMT`, which reads,
+/// The inputs that once overflowed. Each is the date `Mon, 01 Jan 2024 00:00:00 GMT`, which reads,
 /// with one field changed. The old reader took the first and computed `hour * 3600` past `i64`.
 #[test]
-fn the_dates_of_review_uc_c_002_are_refused_with_no_panic() {
+fn the_dates_that_once_overflowed_are_refused_with_no_panic() {
     assert_eq!(date("Mon, 01 Jan 2024 00:00:00 GMT"), Some(1_704_067_200));
     for text in [
         "Mon, 01 Jan 2024 -9223372036854775808:00:00 GMT",
@@ -359,10 +359,10 @@ fn days_from_civil_counts_from_1970() {
         ((2024, 2, 29), 19_782),
         ((1600, 1, 1), -135_140),
         ((9999, 12, 31), 2_932_896),
-        // A year far out whose count still fits, with an era past `i64` on the way (review
-        // RT-C-001), and the last and the first count of an `i64`. Written by the ordinal of
-        // the date, `365 * (y - 1) + (y - 1) / 4 - (y - 1) / 100 + (y - 1) / 400` and the days
-        // of the months, less 719,163, the ordinal of 1970-01-01.
+        // A year far out whose count still fits, with an era past `i64` on the way, and the last
+        // and the first count of an `i64`. Written by the ordinal of the date, `365 * (y - 1) + (y
+        // - 1) / 4 - (y - 1) / 100 + (y - 1) / 400` and the days of the months, less 719,163, the
+        // ordinal of 1970-01-01.
         ((25_252_734_927_768_521, 1, 1), 9_223_372_036_854_774_504),
         ((25_252_734_927_768_524, 7, 27), i64::MAX),
         ((-25_252_734_927_764_585, 6, 7), i64::MIN),
@@ -1070,8 +1070,8 @@ fn a_retry_after_of_any_size_waits_at_most_a_day() {
 }
 
 /// The date of a count of days, over the whole range of an `i64`, with no overflow, and the inverse
-/// of `days_from_civil` where the date has a count (task 11.04-9, review LF9-P-007). Break: the
-/// arithmetic in `i64`, which overflows at the ends of the range.
+/// of `days_from_civil` where the date has a count. Break: the arithmetic in `i64`, which overflows
+/// at the ends of the range.
 #[test]
 fn the_date_of_each_day() {
     assert_eq!(civil_from_days(0), (1970, 1, 1));

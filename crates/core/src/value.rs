@@ -118,7 +118,7 @@ impl RecordSet {
     /// The TTL of the set falls to the smallest TTL of its signatures. A set and its signatures
     /// expire together, and RFC 4035 section 5.3.3 counts the TTL of the RRSIG in the lifetime of
     /// the set. The signatures replace any the set had. What each one proves is not asked here. The
-    /// check of `07-dnssec-validation/02-signature-validation.md` asks that.
+    /// signature check asks that.
     pub fn with_signatures(self, signatures: Vec<Record<'static>>) -> Option<Self> {
         let mut ttl = self.ttl;
         let mut kept: Vec<Rrsig<'static>> = Vec::with_capacity(signatures.len());
@@ -173,9 +173,8 @@ impl RecordSet {
     /// made, and for signatures that give two counts. The proof is dropped, because it proves the
     /// name that was asked, and not the source.
     ///
-    /// A signature covers the wildcard owner, not the expanded one (RFC 4035 section 5.3.2), so
-    /// the set verifies at the source as it did at the name. See
-    /// `07-dnssec-validation/03-denial-of-existence.md`.
+    /// A signature covers the wildcard owner, not the expanded one (RFC 4035 section 5.3.2), so the
+    /// set verifies at the source as it did at the name.
     pub fn into_source(self) -> Option<Self> {
         let labels = self.signatures.first()?.labels();
         if self.signatures.iter().any(|rrsig| rrsig.labels() != labels) {
@@ -265,8 +264,8 @@ impl RecordSet {
 
     /// The payload of each record, in the order they arrived.
     ///
-    /// The walk of `05-recursive-resolver/01-iterative-resolution.md` reads the targets out of an
-    /// NS set, and `to_records` would copy the owner name once per record to get them.
+    /// The iterative walk reads the targets out of an NS set, and `to_records` would copy the owner
+    /// name once per record to get them.
     pub fn rdata(&self) -> &[RData<'static>] {
         &self.rdata
     }
@@ -401,11 +400,10 @@ impl Value {
 /// refuses one, because only an SOA gives that call a lifetime, and the answer of one carries no
 /// SOA.
 ///
-/// The alias chain that reached this name is **not** here, although the plan in
-/// `03-negative-caching.md` put it here. Two aliases can reach one missing
-/// name, and a direct query for that name must receive neither of their chains.
-/// The chain a query travelled is the one the lookup walked to arrive, so the
-/// lookup already knows it and storing a second copy could only disagree.
+/// The alias chain that reached this name is **not** here, although it was planned to be here. Two
+/// aliases can reach one missing name, and a direct query for that name must receive neither of
+/// their chains. The chain a query travelled is the one the lookup walked to arrive, so the lookup
+/// already knows it and storing a second copy could only disagree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Denial {
     /// The SOA from the authority section of the reply that denied the name, and `None` for a bare
@@ -593,7 +591,8 @@ pub struct Kept {
 }
 
 impl Kept {
-    /// What a server with validation off writes, and what phase 06 wrote everywhere.
+    /// What a server with validation off writes, and what an entry carries where nothing was
+    /// checked.
     pub const UNCHECKED: Self = Self {
         validation: Validation::Unchecked,
         ttl: None,
@@ -747,7 +746,7 @@ pub enum Undecided {
     /// The clock gate does not let a signature time decide.
     Clock,
     /// The trust point above the name was deleted, because the zone revoked every anchor this
-    /// server held (RFC 5011 section 5, `04-trust-anchors.md`).
+    /// server held (RFC 5011 section 5).
     Anchor,
 }
 
@@ -1295,8 +1294,8 @@ mod tests {
             .map(|error| (error.code(), error.text().to_owned()))
     }
 
-    /// Each row of the mapping in `07-dnssec-validation/06-extended-dns-errors.md`, apart from the
-    /// clock rows. A new state fails here until it has a row.
+    /// Each row of the mapping of states to extended DNS errors, apart from the clock rows. A new
+    /// state fails here until it has a row.
     #[test]
     fn each_state_carries_the_code_of_its_row() {
         let limit = "validation stopped at the work limit of this server";

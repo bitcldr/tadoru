@@ -1,8 +1,7 @@
 //! Shared domain types: cache keys, query context pieces, config snapshot types.
 //!
-//! This crate exists to keep dependency arrows pointing one way (for example,
-//! cache keys live here so `resolver` can depend on `cache` and never the
-//! reverse). See docs/00-project/01-architecture.md.
+//! This crate exists to keep dependency arrows pointing one way (for example, cache keys live here
+//! so `resolver` can depend on `cache` and never the reverse).
 pub mod access;
 pub mod account;
 pub mod acme;

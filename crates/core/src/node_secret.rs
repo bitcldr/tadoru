@@ -180,8 +180,8 @@ pub struct SecretProblem {
     pub fault: SecretFault,
 }
 
-/// Why a source of the running revision refused a value that was tried on it before the write.
-/// Task 15 of the feature file makes the first two, and the proxy of feature 08 the last.
+/// Why a source of the running revision refused a value that was tried on it before the write. The
+/// try of the certificate file makes the first two, and the outbound proxy the last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Refusal {
     /// The MAC of the file, or a safe or a key under a second password, refused the value.

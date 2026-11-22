@@ -2,8 +2,7 @@
 //!
 //! In `core` because the binary writes it and the API reads it, and the API does not depend on the
 //! pipeline that holds the sets. A plain value: the flattening task publishes a new one at each
-//! revision that it follows and at each sample of `dns_aname_sets`, with one pointer swap. See
-//! "What the operator sees" in `docs/09-authoritative-zones/03-aname.md`.
+//! revision that it follows and at each sample of `dns_aname_sets`, with one pointer swap.
 
 use std::collections::HashMap;
 use std::time::SystemTime;

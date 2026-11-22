@@ -773,9 +773,9 @@ fn each_kind_carries_its_own_passwords() {
     }
 }
 
-/// The user of each kind, counted in bytes, with the rules of Basic for HTTP alone. Task 13 planned
-/// these cases. Break: count characters in place of bytes, take an empty user, test only the
-/// controls of ASCII, or refuse a colon for SOCKS5.
+/// The user of each kind, counted in bytes, with the rules of Basic for HTTP alone. Break: count
+/// characters in place of bytes, take an empty user, test only the controls of ASCII, or refuse a
+/// colon for SOCKS5.
 #[test]
 fn each_kind_carries_its_own_users() {
     for kind in [ProxyKind::Http, ProxyKind::Socks5] {

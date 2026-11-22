@@ -188,10 +188,10 @@ mod tests {
 
     /// A client is read in its canonical form, so an IPv4-mapped one is the IPv4 client it holds.
     ///
-    /// ADR-342 point 2: the longest prefix decides on the canonical form. So `::ffff:10.1.1.1`
-    /// cannot slip past `!10.1.0.0/16`, and `::ffff:10.2.0.1` is allowed by `10.0.0.0/8`, as
-    /// `10.2.0.1` is. An IPv6 range holds no mapped client: `::/0` alone allows `2001:db8::1`, and
-    /// not `::ffff:203.0.113.5`, which is the IPv4 client `203.0.113.5`.
+    /// The longest prefix decides on the canonical form. So `::ffff:10.1.1.1` cannot slip past
+    /// `!10.1.0.0/16`, and `::ffff:10.2.0.1` is allowed by `10.0.0.0/8`, as `10.2.0.1` is. An IPv6
+    /// range holds no mapped client: `::/0` alone allows `2001:db8::1`, and not
+    /// `::ffff:203.0.113.5`, which is the IPv4 client `203.0.113.5`.
     #[test]
     fn a_mapped_client_is_read_as_the_ipv4_client_it_holds() {
         let recursion = list(&["10.0.0.0/8", "!10.1.0.0/16"]);
@@ -209,8 +209,8 @@ mod tests {
         assert!(!six.allows("::ffff:203.0.113.5".parse().expect("an address")));
     }
 
-    /// A deny entry takes its range out of a wider allow entry, and an allow inside it gives a
-    /// part back. The example of `06-transport-settings.md`, "Deny entries".
+    /// A deny entry takes its range out of a wider allow entry, and an allow inside it gives a part
+    /// back.
     #[test]
     fn the_longest_prefix_decides() {
         let recursion = list(&["10.0.0.0/8", "!10.1.0.0/16", "10.1.2.0/24"]);

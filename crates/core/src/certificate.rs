@@ -1,8 +1,7 @@
 //! What the binary knows about the certificate of the TLS listeners, for the health report.
 //!
-//! In `core` for the reason [`AnchorReport`](crate::AnchorReport) is: the binary writes it and
-//! the API reads it, and the API does not depend on the binary. See "Health and metrics" in
-//! `docs/08-encrypted-transports/01-dot.md` and `06-acme.md`.
+//! In `core` for the reason [`AnchorReport`](crate::AnchorReport) is: the binary writes it and the
+//! API reads it, and the API does not depend on the binary.
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
@@ -20,8 +19,7 @@ pub enum CertificateOrigin {
     Files,
     /// An ACME authority, through the renewal task.
     Acme,
-    /// The server itself, which `tls_self_signed` turns on (`11-console-parity/07-web-service.md`,
-    /// ADR-344).
+    /// The server itself, which `tls_self_signed` turns on.
     SelfSigned,
 }
 

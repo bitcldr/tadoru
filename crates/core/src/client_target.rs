@@ -38,8 +38,7 @@ impl PlainTransport {
 pub enum ClientTransport {
     /// Plain DNS over UDP or TCP.
     Plain(PlainTransport),
-    /// DNS over TLS, HTTPS on either version, or QUIC (every [`Encryption`] is sent since task 21
-    /// of `11-console-parity/05-resolver-and-forwarders.md`).
+    /// DNS over TLS, HTTPS on either version, or QUIC (every [`Encryption`] is sent).
     Encrypted(Encryption),
 }
 
@@ -163,7 +162,7 @@ impl ClientTarget {
     /// is asked over HTTP/3.
     ///
     /// A name under `onion` is refused in every form, with addresses or without, because such a
-    /// name is reached through Tor alone and the DNS client goes direct (ADR-346, RFC 7686).
+    /// name is reached through Tor alone and the DNS client goes direct (RFC 7686).
     pub fn parse(text: &str, transport: Option<Transport>) -> Result<Self, ClientTargetError> {
         let target = match Forwarder::parse(text) {
             Ok(Forwarder::Plain(address)) => match transport {

@@ -24,14 +24,14 @@ const HTTPS_PORT: u16 = 443;
 /// One destination of `forwarders` or of the `to` of a `[[forward]]`.
 ///
 /// An encrypted entry holds its own rules, through its two constructors:
-/// [`EncryptedForwarder::new`] for an entry with its addresses, and [`EncryptedForwarder::by_proxy`]
-/// for one with none, which a SOCKS5 proxy resolves ([`Addresses::ByProxy`]). A plain entry is
-/// the socket address of phase 02, and [`Forwarder::parse`] checks it for the wildcard and port
-/// zero. `config` keeps the check for an address of this machine, because that needs the listeners
-/// of the revision, which `core` does not see.
+/// [`EncryptedForwarder::new`] for an entry with its addresses, and
+/// [`EncryptedForwarder::by_proxy`] for one with none, which a SOCKS5 proxy resolves
+/// ([`Addresses::ByProxy`]). A plain entry is a socket address, and [`Forwarder::parse`] checks it
+/// for the wildcard and port zero. `config` keeps the check for an address of this machine, because
+/// that needs the listeners of the revision, which `core` does not see.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Forwarder {
-    /// Plain UDP, with TCP for an answer that does not fit. The form of phase 02.
+    /// Plain UDP, with TCP for an answer that does not fit. The first form of a forwarder.
     Plain(SocketAddr),
     /// Plain DNS over TCP alone, with no datagram first: `tcp://192.0.2.1` or
     /// `tcp://192.0.2.1:5353`, port 53 by default. It serves a network that blocks UDP to a
@@ -390,7 +390,7 @@ pub enum ForwarderError {
     )]
     PlainPortZero(SocketAddr, u16),
     /// The scheme is not `tcp`, `tls`, `https`, `quic` or `h3`. The text names no part of it: the
-    /// text before `://` can hold a user and a password (review LS1F-002).
+    /// text before `://` can hold a user and a password.
     #[error(
         "has a scheme other than tcp, tls, https, quic and h3. tcp:// asks over plain TCP, which \
          is not encrypted, and tls://, https://, quic:// and h3:// are the encrypted forms"
@@ -639,8 +639,8 @@ impl Scheme {
 }
 
 /// Read an encrypted entry, `scheme://name[:port][/path] (address, address)`. `scheme` and `rest`
-/// are the two sides of `://`. An `h3` entry takes the form and the URI of `https://` (decision
-/// 297), with [`Encryption::Http3`].
+/// are the two sides of `://`. An `h3` entry takes the form and the URI of `https://`, with
+/// [`Encryption::Http3`].
 ///
 /// The checks run in this order, for each scheme: the scheme, the list and each address in it, a
 /// space or nothing where the name goes, the path, the port as text, the name, the port as a
@@ -1439,8 +1439,8 @@ mod tests {
     }
 
     /// A refused entry holds a sentinel in each part that a refusal keeps, and neither the
-    /// `Display` nor the `Debug` of the refusal shows it, though the refusal still compares by it
-    /// (review LS1F of task 8s). Break: `Withheld` with a derived `Debug`.
+    /// `Display` nor the `Debug` of the refusal shows it, though the refusal still compares by it.
+    /// Break: `Withheld` with a derived `Debug`.
     #[test]
     fn a_refusal_shows_no_part_of_its_entry_in_either_form() {
         for (entry, refused) in [

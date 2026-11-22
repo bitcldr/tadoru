@@ -1,11 +1,10 @@
 //! What the scheduler of the expiry sweep last knew of each zone, for `GET /api/zones/{id}`, the
-//! health report and its metrics (task 22 of `11-console-parity/01-zone-editing.md`, "What blocks a
-//! sweep").
+//! health report and its metrics.
 //!
 //! In `core` because the binary writes it and the API reads it, and the API does not depend on the
-//! binary. A plain value with no free text, so no error of the system reaches a reader (review
-//! ES22-P-002): each reason is a word. The task publishes a new one after each read and after each
-//! sweep, with one pointer swap.
+//! binary. A plain value with no free text, so no error of the system reaches a reader: each reason
+//! is a word. The task publishes a new one after each read and after each sweep, with one pointer
+//! swap.
 
 use std::collections::BTreeMap;
 
@@ -17,8 +16,8 @@ pub struct ExpiryReport {
     /// The wall time of the observation of the report, in seconds since 1970. `None` before the
     /// first read.
     pub checked_at: Option<i64>,
-    /// The verdict of the clock gate, where it holds a zone past its time: at the last look, or
-    /// at a sweep since (review ES22-002).
+    /// The verdict of the clock gate, where it holds a zone past its time: at the last look, or at
+    /// a sweep since.
     pub gate: Option<ExpiryGate>,
     /// The clocks of the host gave no coherent reading at the last look, or at a sweep since,
     /// and that holds a zone past its time. The snapshot of the zone clock does not say it.
@@ -27,7 +26,7 @@ pub struct ExpiryReport {
     pub zones: BTreeMap<String, ZoneExpiry>,
 }
 
-/// Where the task of the sweep is (review ES22-P-006).
+/// Where the task of the sweep is.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ExpiryTask {
     /// Made, and not yet read anything.
@@ -55,12 +54,11 @@ pub struct ZoneExpiry {
     pub blocked: Option<ExpiryBlocked>,
     /// When the zone is tried again after a failure or a refusal, in seconds since 1970: an
     /// estimate from the wall clock of the report and the time that the wait had left. Only with
-    /// `Rule`, `CrossFile` or `Failed` (review ES22-A-011).
+    /// `Rule`, `CrossFile` or `Failed`.
     pub retry_at: Option<i64>,
-    /// The version of the records of the zone that the scheduler read, from
-    /// the view of the same snapshot as the records; `None` where the two did not match. A reader
-    /// of another version of the zone, or of none, reads no reason of this one (reviews ES22-P-003,
-    /// ES22-001).
+    /// The version of the records of the zone that the scheduler read, from the view of the same
+    /// snapshot as the records; `None` where the two did not match. A reader of another version of
+    /// the zone, or of none, reads no reason of this one.
     pub version: Option<String>,
 }
 

@@ -3,8 +3,7 @@
 //!
 //! In `core` because the binary writes it and the API reads it, and the API does not depend on the
 //! resolver that tracks the keys. A plain value: the task publishes a new one after each refresh,
-//! with one pointer swap. See "What an operator sees" in
-//! `docs/07-dnssec-validation/04-trust-anchors.md`.
+//! with one pointer swap.
 
 use std::time::SystemTime;
 
