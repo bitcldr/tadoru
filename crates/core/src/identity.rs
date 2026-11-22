@@ -1,10 +1,10 @@
 //! Who asked, and how sure this server is about it.
 //!
-//! An identity has three parts that never mix, because they are three kinds of
-//! evidence. What the socket saw is a fact. What a sender claimed inside the
-//! request is a claim. What another store says about the address is a lookup.
-//! Only the first one exists in phase 04, and the other two are in the type so
-//! that whoever adds one has to say which kind it is.
+//! An identity has three parts that never mix, because they are three kinds of evidence. What the
+//! socket saw is a fact. What a sender claimed inside the request is a claim. What another store
+//! says about the address is a lookup. Only the first one is always present. A trusted sender fills
+//! the second, and the third is empty for now. All three are in the type so that whoever adds a
+//! claim has to say which kind it is.
 
 use std::net::{IpAddr, SocketAddr};
 
@@ -15,9 +15,9 @@ use crate::Transport;
 pub struct Identity {
     /// What the transport saw. Always present.
     pub observed: Observed,
-    /// What a trusted party claimed in the request. Empty in phase 04.
+    /// What a trusted party claimed in the request. Empty unless a trusted sender made a claim.
     pub delegated: Delegated,
-    /// What another store says about the observed address. Empty in phase 04.
+    /// What another store says about the observed address. Empty for now.
     pub derived: Derived,
 }
 
@@ -25,10 +25,9 @@ impl Identity {
     /// The identity of a query this server received, with nothing claimed and
     /// nothing looked up.
     ///
-    /// Nothing in phase 04 claims an identity or looks one up, so every identity
-    /// comes from here. A later phase fills a part rather than replacing this
-    /// constructor, so a reader can tell which part an address came from.
-    /// The same, with what a trusted sender claimed.
+    /// A packet carries no claim and no lookup, so every identity starts here. A later step fills a
+    /// part rather than replacing this constructor, so a reader can tell which part an address came
+    /// from. The same, with what a trusted sender claimed.
     #[must_use]
     pub const fn with_delegated(mut self, delegated: Delegated) -> Self {
         self.delegated = delegated;
@@ -108,14 +107,13 @@ impl std::fmt::Display for PeerAddress {
 
 /// What a sender claimed about the client inside the request.
 ///
-/// Empty in phase 04, and it is the door two later phases come through: the
-/// trusted EDNS Client Subnet option of phase 05, and the PROXY protocol header
-/// of phase 08. A claim is usable only where the sender is trusted to make it,
-/// which is why it never lands in [`Observed`]. RFC 7871 section 11 says why.
+/// Empty unless a trusted sender made a claim: the trusted EDNS Client Subnet option, or the
+/// address that a PROXY protocol header or a trusted HTTP proxy gave. A claim is usable only where
+/// the sender is trusted to make it, which is why it never lands in [`Observed`]. RFC 7871 section
+/// 11 says why.
 ///
-/// Nothing outside this crate can write it as a literal, so the phase that adds a
-/// field adds a constructor beside it. That constructor is where "who claimed
-/// this" gets a name.
+/// Nothing outside this crate can write it as a literal, so the change that adds a field adds a
+/// constructor beside it. That constructor is where "who claimed this" gets a name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub struct Delegated {
@@ -155,14 +153,13 @@ impl Delegated {
 
 /// What another store of this server says about the observed address.
 ///
-/// Empty in phase 04, and it is the door phase 15 comes through with a MAC
-/// address from the lease table. Nobody claimed it in the request, and this
-/// server looked it up, so it is neither observed nor delegated. A lookup also
-/// goes stale, and a lease that ended an hour ago says nothing about the machine
-/// at that address now.
+/// Empty for now, and it is the door that a later feature comes through with a MAC address from the
+/// lease table. Nobody claimed it in the request, and this server looked it up, so it is neither
+/// observed nor delegated. A lookup also goes stale, and a lease that ended an hour ago says
+/// nothing about the machine at that address now.
 ///
-/// Closed to a literal from outside this crate, the same as [`Delegated`], so the
-/// phase that fills it says how stale an answer can be.
+/// Closed to a literal from outside this crate, the same as [`Delegated`], so the change that fills
+/// it says how stale an answer can be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub struct Derived {}
@@ -181,8 +178,8 @@ mod tests {
         }
     }
 
-    /// Nothing in this phase claims an identity or looks one up, so both other
-    /// parts are empty. A phase that fills one has to change this test.
+    /// A packet carries no claim and no lookup, so both other parts are empty. A change that fills
+    /// one for a packet has to change this test.
     #[test]
     fn an_identity_from_a_packet_has_only_the_observed_part() {
         let identity = Identity::from_observed(observed());

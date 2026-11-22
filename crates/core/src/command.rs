@@ -24,13 +24,13 @@ impl CommandId {
 
     /// Take an identifier, or `None` where it is not one.
     ///
-    /// Empty is refused, because an empty identifier makes every command look like a retry of
-    /// every other. An identifier is letters, digits and `-`, `_`, `.` and `:`, so a log line that
-    /// names it holds no space, no control character and no other text. One
-    /// suffix is the exception: `#` followed by digits ends the name of a later attempt of a
-    /// command ([`CommandId::attempt`], ADR-200). So the ledger refuses to record a chosen
-    /// identifier that holds `#`, and [`CommandId::is_attempt_of`] is the one place that reads
-    /// that suffix. This server compares identifiers and parses nothing else in them.
+    /// Empty is refused, because an empty identifier makes every command look like a retry of every
+    /// other. An identifier is letters, digits and `-`, `_`, `.` and `:`, so a log line that names
+    /// it holds no space, no control character and no other text. One suffix is the exception: `#`
+    /// followed by digits ends the name of a later attempt of a command ([`CommandId::attempt`]).
+    /// So the ledger refuses to record a chosen identifier that holds `#`, and
+    /// [`CommandId::is_attempt_of`] is the one place that reads that suffix. This server compares
+    /// identifiers and parses nothing else in them.
     pub fn new(text: impl Into<String>) -> Option<Self> {
         let text = text.into();
         if text.len() > Self::MAX_LEN {
@@ -106,9 +106,8 @@ impl fmt::Display for CommandId {
 
 /// Where a change came from.
 ///
-/// Not decoration. It answers the question an operator asks first when
-/// something changed unexpectedly, and in phase 14 it is what tells a local
-/// edit from a replicated one.
+/// Not decoration. It answers the question an operator asks first when something changed
+/// unexpectedly, and it is what tells a local edit from one that came from another node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChangeOrigin {
     /// Through the management API, by this user.
@@ -286,9 +285,9 @@ mod tests {
         assert!(CommandId::new("x".repeat(CommandId::MAX_LEN + 1)).is_none());
     }
 
-    /// An identifier holds letters, digits and `- _ . :` alone, with one `#` and digits at its
-    /// end for an attempt, so no log line that names one holds a line break or a space (decision
-    /// 490). Every form the server builds passes. Break: the rule of length alone, as it was.
+    /// An identifier holds letters, digits and `- _.:` alone, with one `#` and digits at its end
+    /// for an attempt, so no log line that names one holds a line break or a space. Every form the
+    /// server builds passes. Break: the rule of length alone, as it was.
     #[test]
     fn an_identifier_holds_the_marks_of_its_rule_alone() {
         for kept in [

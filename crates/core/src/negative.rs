@@ -1,10 +1,9 @@
 //! Negative trust anchors (RFC 7646): suffixes an operator took out of DNSSEC validation for a
 //! while, because their signing is broken and their names still have to answer.
 //!
-//! A list of its own rather than a kind of `[[forward]]`. An NTA is what a validator does, not where
-//! a query goes, and its longest match is not the forward's. In `core` for the reason
-//! `Forwards` is: `config` checks it and `pipeline` reads it, and neither depends on the other. See
-//! `docs/07-dnssec-validation/04-trust-anchors.md`.
+//! A list of its own rather than a kind of `[[forward]]`. An NTA is what a validator does, not
+//! where a query goes, and its longest match is not the forward's. In `core` for the reason
+//! `Forwards` is: `config` checks it and `pipeline` reads it, and neither depends on the other.
 
 use std::collections::HashSet;
 use std::time::SystemTime;

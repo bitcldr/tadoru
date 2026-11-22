@@ -29,9 +29,9 @@ pub enum VerifierError {
 
 /// How hard the password hash is to compute.
 ///
-/// The OWASP numbers that `argon2` ships as its own default: 19 MiB of memory,
-/// two passes, one lane. That is about 100 milliseconds on the hardware this
-/// server runs on, which is the target `10-auth-tokens.md` sets.
+/// The OWASP numbers that `argon2` ships as its own default: 19 MiB of memory, two passes, one
+/// lane. That is about 100 milliseconds on the hardware this server runs on, which is the target of
+/// the auth tokens.
 ///
 /// The parameters are written **into** the hash, in the PHC string format. So
 /// raising them later applies to new passwords and every old one keeps working,

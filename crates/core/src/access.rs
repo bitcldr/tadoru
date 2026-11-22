@@ -1,8 +1,7 @@
 //! A list of addresses and subnets that can take some of them away again.
 //!
-//! `11-console-parity/06-transport-settings.md`, "Deny entries", and ADR-342. An entry that starts
-//! with `!` denies its range. For an address, the entry with the longest prefix that holds it
-//! decides, so the order of the entries does not count.
+//! An entry that starts with `!` denies its range. For an address, the entry with the longest
+//! prefix that holds it decides, so the order of the entries does not count.
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};

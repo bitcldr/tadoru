@@ -128,10 +128,9 @@ impl core::fmt::Display for ClientName {
 /// every query and a name is an allocation. The log writer asks the table what the
 /// number means, so the row still carries the word an operator wrote.
 ///
-/// An id belongs to the table it came from. Two revisions can number their clients
-/// differently, so an id is never stored and never sent anywhere: a snapshot holds
-/// the table and the ids together, which is how `07-hot-reload.md` already
-/// publishes a policy.
+/// An id belongs to the table it came from. Two revisions can number their clients differently, so
+/// an id is never stored and never sent anywhere: a snapshot holds the table and the ids together,
+/// as a policy is published already.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ClientId(u16);
 
@@ -465,10 +464,9 @@ impl Clients {
             }
         }
         // The client behind a trusted proxy or a load balancer, after the subnet and before the
-        // socket, as the claim of a sender the operator trusts (`08-encrypted-transports/02-doh.md`,
-        // `07-proxy-protocol.md`). A claimed address the table does not hold leaves the choice to
-        // the peer, which sits closer to the client than the listener does. Then `arrived_on`
-        // and `default`, as `of` reads them.
+        // socket, as the claim of a sender the operator trusts. A claimed address the table does
+        // not hold leaves the choice to the peer, which sits closer to the client than the listener
+        // does. Then `arrived_on` and `default`, as `of` reads them.
         if let Some(address) = identity.delegated.client_address()
             && let Some(id) = self.of_address(address)
         {
@@ -800,10 +798,10 @@ mod tests {
         );
     }
 
-    /// `of_identity` reads each claim in the order of `07-proxy-protocol.md`: a trusted subnet
-    /// claim, the claimed client address by an exact address and then by a subnet, the peer by
-    /// the same two, `arrived_on`, and `default`. Each step removes the entry that answered the
-    /// step before it.
+    /// `of_identity` reads each claim in the order that `of_identity` reads them: a trusted subnet
+    /// claim, the claimed client address by an exact address and then by a subnet, the peer by the
+    /// same two, `arrived_on`, and `default`. Each step removes the entry that answered the step
+    /// before it.
     #[test]
     fn of_identity_reads_the_claims_in_order() {
         let mut table = Clients::default();
@@ -1287,11 +1285,9 @@ mod tests {
         }
     }
 
-    /// For any table, `selectors` answers the selectors each client was given, and each
-    /// one picks its client the way `of` resolves a query. Each kind of shadowing comes
-    /// up, and the more specific client wins it, which is the control of the filters
-    /// below (`05-blocking-and-clients.md`, "The selectors are the ones that pick the
-    /// client").
+    /// For any table, `selectors` answers the selectors each client was given, and each one picks
+    /// its client the way `of` resolves a query. Each kind of shadowing comes up, and the more
+    /// specific client wins it, which is the control of the filters below.
     #[test]
     fn the_selectors_are_the_ones_that_pick_the_client() {
         // Exact over a subnet, exact over arrived_on, a longer subnet over a shorter one,

@@ -1,6 +1,5 @@
-//! The `h3://` form of an entry, which the reader reads by the rules of `https://`,
-//! and which the DNS client
-//! refuses until task 21. Each case states its result in full, and the twin of `https://` is a
+//! The `h3://` form of an entry, which the reader reads by the rules of `https://`, and which the
+//! DNS client refused once. Each case states its result in full, and the twin of `https://` is a
 //! further check on top.
 
 use super::*;
@@ -20,8 +19,8 @@ fn read_h3(rest: &str) -> EncryptedForwarder {
 
 /// An `h3://` entry that passes every rule reads, with the name, the port, the path and the
 /// addresses of the URI of `https`, port 443 where it names none, and the transport of HTTP/3. Port
-/// 53 reads, as for `https://` (decision 626, Q3). It writes back as it reads. Break: read `h3`
-/// as `https`, or with the default port of QUIC.
+/// 53 reads, as for `https://`. It writes back as it reads. Break: read `h3` as `https`, or with
+/// the default port of QUIC.
 #[test]
 fn an_h3_entry_reads_as_its_https_twin_on_http3() {
     let eight = "192.0.2.1, 192.0.2.2, 192.0.2.3, 192.0.2.4, 192.0.2.5, 192.0.2.6, 192.0.2.7, \
@@ -704,9 +703,8 @@ fn the_reader_of_an_h3_entry_follows_https_on_any_text() {
                 other += 1;
             }
         }
-        // The DNS client: the result of the `https://` twin, where a target that reads is the
-        // same target over HTTP/3, and an address with no list names the scheme `h3` (review
-        // H3-K-002).
+        // The DNS client: the result of the `https://` twin, where a target that reads is the same
+        // target over HTTP/3, and an address with no list names the scheme `h3`.
         let client = ClientTarget::parse(&format!("h3://{rest}"), None);
         match ClientTarget::parse(&format!("https://{rest}"), None) {
             Ok(twin) => {
@@ -743,10 +741,10 @@ fn the_reader_of_an_h3_entry_follows_https_on_any_text() {
     );
 }
 
-/// A target that code builds by hand takes every transport with its name, port, path and
-/// addresses, HTTP/3 as `Transport::Http3`, since 11.05 task 21: `Encryption::transport` is total,
-/// and so is every map to a `Transport`. A bounded property over every transport,
-/// a few names, ports and lists. Break: let `Encryption::transport` read `Http3` as `Https`.
+/// A target that code builds by hand takes every transport with its name, port, path and addresses,
+/// HTTP/3 as `Transport::Http3`: `Encryption::transport` is total, and so is every map to a
+/// `Transport`. A bounded property over every transport, a few names, ports and lists. Break: let
+/// `Encryption::transport` read `Http3` as `Https`.
 #[test]
 fn a_target_built_by_hand_keeps_its_transport() {
     let names = ["dns.example", "192.0.2.53", "2001:db8::53"];

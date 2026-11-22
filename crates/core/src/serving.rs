@@ -29,8 +29,7 @@ pub struct Serving {
     pub clock_grace: Duration,
     /// The place of the query log that the start asked for, `None` until it asks: after the
     /// reconcile of the start. A commit keeps it as it is, and never takes it from the revision or
-    /// from where the store runs (`11-console-parity/04-logs-and-stats.md`, task 19d, review
-    /// QP-P-004).
+    /// from where the store runs.
     pub telemetry: Option<TelemetryServed>,
 }
 

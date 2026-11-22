@@ -1,14 +1,13 @@
 //! The version of a release of Tadoru, its order, and the choice of the newest release that the
-//! update check found (`11-console-parity/09-update-check.md`, "The version" and "Which release
-//! counts", ADR-347).
+//! update check found.
 //!
 //! The grammar is the one of Semantic Versioning 2.0.0, with bounds on the length and the digits,
 //! and the order is its section 11. In `core`, with no IO, so the task of the check and its tests
 //! read one rule.
 //!
 //! The version that a build names comes here too: the version of a build of main, and the check of
-//! a release name against the version of Cargo.toml (`18-ops-polish/01-packaging-final.md`, "The
-//! version rules"). The release workflow and the build script of the binary read that one rule.
+//! a release name against the version of Cargo.toml. The release workflow and the build script of
+//! the binary read that one rule.
 
 use std::cmp::Ordering;
 use std::fmt;

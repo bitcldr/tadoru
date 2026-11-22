@@ -12,9 +12,9 @@
 
 /// What somebody is allowed to do.
 ///
-/// Three, and deliberately no more. A finer scheme is easy to add and hard to
-/// remove, and nothing in the plan has needed a fourth: the query log and the
-/// statistics are the two that might, and `Viewer` covers both.
+/// Three, and deliberately no more. A finer scheme is easy to add and hard to remove, and nothing
+/// has needed a fourth: the query log and the statistics are the two that might, and `Viewer`
+/// covers both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Role {
     /// Anything, including changing who exists.

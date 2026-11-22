@@ -1,6 +1,5 @@
 //! When to ask again: the wait that an HTTP answer names in `Retry-After`, the date of HTTP and the
-//! calendar under it, and the schedule of the update check (`11-console-parity/09-update-check.md`,
-//! "When it runs", ADR-347).
+//! calendar under it, and the schedule of the update check.
 //!
 //! The readers came from `acme`, which calls them, so both clients read one rule. They read text
 //! that a server elsewhere wrote, so each field is checked against its grammar and its range, and
@@ -133,7 +132,7 @@ fn century_of(year: i64, date: (i64, i64, i64), now: u64) -> Option<i64> {
 /// The inverse of [`days_from_civil`].
 ///
 /// Every `i64` count has its date: the steps run in `i128`, which none of them can leave, and the
-/// year of an `i64` count of days is far inside an `i64` (task 11.04-9, decision 531).
+/// year of an `i64` count of days is far inside an `i64`.
 #[must_use]
 pub fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let days = i128::from(days) + 719_468;

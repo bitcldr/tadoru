@@ -1,6 +1,5 @@
 //! How text that can hold a credential, such as a URL, shows in an error or a log line. A URL shows
-//! its scheme and its host alone, such as `https://lists.example` (decision 478,
-//! `11-console-parity/04-logs-and-stats.md`, task 8s).
+//! its scheme and its host alone, such as `https://lists.example`.
 //!
 //! A URL can carry a credential in its userinfo, its path or its query, plain or percent-encoded,
 //! and a refused URL has passed no check that rules one out. So a refusal or a failure names the
@@ -63,7 +62,7 @@ fn shown_parts(text: &str) -> Option<String> {
     let (host, port) = match place.strip_prefix('[') {
         Some(literal) => {
             let (inner, after) = literal.split_once(']')?;
-            // An IPv6 address alone, as the standard library reads one (review LS1-004).
+            // An IPv6 address alone, as the standard library reads one.
             let address: std::net::Ipv6Addr = inner.parse().ok()?;
             (format!("[{address}]"), port_of(after)?)
         }
@@ -147,8 +146,8 @@ mod tests {
     }
 
     /// An entry shows the place of its authority, with the userinfo dropped before the list of
-    /// addresses is cut off, so a `(` or a space in a user or a password shows neither (review
-    /// CC-A-001). Break: cut at the last `(` before the userinfo is dropped.
+    /// addresses is cut off, so a `(` or a space in a user or a password shows neither. Break: cut
+    /// at the last `(` before the userinfo is dropped.
     #[test]
     fn an_entry_shows_its_place_before_its_list_of_addresses() {
         let cases = [

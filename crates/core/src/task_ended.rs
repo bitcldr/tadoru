@@ -1,13 +1,12 @@
-//! How a task ended without its result, as an error or a log line names it (task 8s of
-//! `11-console-parity/04-logs-and-stats.md`, kind K5).
+//! How a task ended without its result, as an error or a log line names it.
 //!
 //! The `Display` and the `Debug` of tokio's `JoinError` hold the message of a panic, and that
 //! message is any text that the code or a library put in it, such as a value that a request
-//! carried. The panic hook already writes the message to standard error. So an error, a
-//! log line or a `500` names a task that ended by its id and by whether it panicked or was
-//! cancelled, and never by its message. A caller builds it from `error.is_panic()` and the number
-//! of `error.id()`, with [`TaskEnded::panicked`] or [`TaskEnded::cancelled`]. The id is a number,
-//! so no text of the panic can pass for it (review LS3-005).
+//! carried. The panic hook already writes the message to standard error. So an error, a log line or
+//! a `500` names a task that ended by its id and by whether it panicked or was cancelled, and never
+//! by its message. A caller builds it from `error.is_panic()` and the number of `error.id()`, with
+//! [`TaskEnded::panicked`] or [`TaskEnded::cancelled`]. The id is a number, so no text of the panic
+//! can pass for it.
 
 /// A task that ended without its result: panicked or cancelled, and its id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

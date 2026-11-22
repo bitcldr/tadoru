@@ -1,10 +1,9 @@
 //! One entry of a DNS listen list: an address and port, and the device that it is bound to.
 //!
-//! `11-console-parity/06-transport-settings.md`, "A listener on a device". The six
-//! DNS listen lists of `node.toml` hold this type: `listen`, `tls_listen`, `https_listen`,
-//! `http_listen`, `quic_listen` and `http3_listen`. An entry is written as an address, a port
-//! after it or left to the default of its list, and `@` with the name of a device after that,
-//! such as `192.0.2.1:53@eth0`.
+//! The six DNS listen lists of `node.toml` hold this type: `listen`, `tls_listen`, `https_listen`,
+//! `http_listen`, `quic_listen` and `http3_listen`. An entry is written as an address, a port after
+//! it or left to the default of its list, and `@` with the name of a device after that, such as
+//! `192.0.2.1:53@eth0`.
 //!
 //! The type holds the form of an entry. The rules of a listener, such as no wildcard address and
 //! no port zero, are checks of `config`, which reads the lists.

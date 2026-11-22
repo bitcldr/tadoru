@@ -841,7 +841,7 @@ fn a_path_with_parentheses_is_a_path_and_a_list_written_wrong_is_refused() {
             "https://dns.example/q(192.0.2.1:853)",
             ForwarderError::BadAddress("192.0.2.1:853".into()),
         ),
-        // The same lists with a space or a tab after them (review CT-C2-001).
+        // The same lists with a space or a tab after them.
         (
             "https://dns.example/q(v1,192.0.2.1) ",
             ForwarderError::BadAddress("v1".into()),
@@ -887,8 +887,8 @@ fn a_path_with_parentheses_is_a_path_and_a_list_written_wrong_is_refused() {
 }
 
 /// No refusal shows the text it refused, in its message or in its `Debug`, and no target shows its
-/// path in its `Debug`: the text can hold a user and a password, or a token in a path (reviews
-/// CC-P-001 and CC-P-002). The control: the path still reads through `path`.
+/// path in its `Debug`: the text can hold a user and a password, or a token in a path. The control:
+/// the path still reads through `path`.
 #[test]
 fn no_refusal_and_no_debug_shows_a_secret_of_the_text() {
     let texts = [

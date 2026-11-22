@@ -9,7 +9,7 @@ use dns_proto::{Class, Name};
 /// generation is stale whatever its time to live (TTL) says, and the only way
 /// to make that true without walking the cache is for the lookup to miss.
 ///
-/// Nothing changes it yet. Phase 03 owns the write path that does.
+/// The pipeline moves it where a change of the configuration alters what a cached answer means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Generation(u64);
 
@@ -35,15 +35,12 @@ impl Default for Generation {
 /// What the cache is asked about: one name, in one class, under one
 /// configuration.
 ///
-/// **There is no record type here.** Every type for one name lives in one
-/// value, so a name-wide denial and a per-type answer are written together
-/// under one lock and cannot disagree. `03-negative-caching.md` has the
-/// interleaving that forced it.
+/// **There is no record type here.** Every type for one name lives in one value, so a name-wide
+/// denial and a per-type answer are written together under one lock and cannot disagree.
 ///
-/// The name keeps the case it arrived in. [`Name`] compares and hashes without
-/// regard to ASCII case already, so `EXAMPLE.com` and `example.COM` are one key
-/// without anything being folded. Folding here would throw away the bytes the
-/// 0x20 defense needs in phase 05.
+/// The name keeps the case it arrived in. [`Name`] compares and hashes without regard to ASCII case
+/// already, so `EXAMPLE.com` and `example.COM` are one key without anything being folded. Folding
+/// here would throw away the bytes the 0x20 defense needs.
 ///
 /// The route of a stub is part of the key. A private
 /// `corp.example` behind a stub and a public one are different zones, so the answer of one is no
@@ -238,9 +235,9 @@ mod tests {
         assert_eq!(map.len(), 1, "one name became two entries");
     }
 
-    /// The case that arrived is the case that is stored. Phase 05 sends a query
-    /// with randomized case and checks the reply against what it sent, which is
-    /// impossible if anything on the way in folds the name.
+    /// The case that arrived is the case that is stored. The resolver sends a query with randomized
+    /// case and checks the reply against what it sent, which is impossible if anything on the way
+    /// in folds the name.
     #[test]
     fn the_name_keeps_the_case_it_arrived_in() {
         let mixed = key(b"\x07ExAmPlE\x03CoM\x00", 0);
@@ -248,9 +245,8 @@ mod tests {
         assert_eq!(first, b"ExAmPlE");
     }
 
-    /// ADR-004: an entry from an older generation is stale whatever its TTL
-    /// says, and a lookup under the new generation missing is what makes that
-    /// true without walking the cache.
+    /// An entry from an older generation is stale whatever its TTL says, and a lookup under the new
+    /// generation missing is what makes that true without walking the cache.
     #[test]
     fn a_new_generation_is_a_different_key() {
         assert_ne!(

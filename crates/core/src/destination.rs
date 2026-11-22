@@ -2,15 +2,13 @@
 //!
 //! The rule itself, [`sendable`], lives in `dns-proto` beside `IpNet`, because the recursive walk,
 //! the configuration reader and the static stubs of `zone` hold the same rule, and `zone` depends
-//! on `dns-proto` alone. A second copy of the list is how two of them come to disagree,
-//! and then a hint the reader took is one the walk never asks. This module names it for the
-//! crates that read `core`, and adds the rule of an address that routes on the internet. See
-//! `docs/05-recursive-resolver/01-iterative-resolution.md`.
+//! on `dns-proto` alone. A second copy of the list is how two of them come to disagree, and then a
+//! hint the reader took is one the walk never asks. This module names it for the crates that read
+//! `core`, and adds the rule of an address that routes on the internet.
 //!
 //! It also holds the rule of a target of the DNS client, [`client_allowed`], which `resolver` and
 //! the binary run before each attempt, and the reader of an IPv4 address inside a NAT64 address,
-//! [`embedded_ipv4`], which [`crate::Rebinding`] reads too (`11-console-parity/03-dns-client.md`,
-//! ADR-338).
+//! [`embedded_ipv4`], which [`crate::Rebinding`] reads too.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
@@ -26,14 +24,13 @@ pub use dns_proto::ip_net::sendable;
 /// Whether `address` routes on the internet, which is what an EDNS Client Subnet option can
 /// carry (RFC 7871 sections 10 and 11.3).
 ///
-/// An authoritative server can ignore an address that does not route and answer from the
-/// resolver's own address instead, so sending one tells a stranger about the inside of a network
-/// and changes nothing. Refused: every range [`sendable`] refuses, every entry of the IANA
-/// special-purpose registries that is not globally reachable ([`NOT_GLOBAL_V4`],
-/// [`NOT_GLOBAL_V6`]) outside the entries inside them that are ([`GLOBAL_V4`], [`GLOBAL_V6`]), and
-/// the deprecated site-local prefix `fec0::/10` (RFC 3879). Only the client subnet option reads it:
-/// the check of `ecs_network` and the option a query of the walk carries
-/// (`11-console-parity/05-resolver-and-forwarders.md`, reviews EN-C-001 and EN-C2-001).
+/// An authoritative server can ignore an address that does not route and answer from the resolver's
+/// own address instead, so sending one tells a stranger about the inside of a network and changes
+/// nothing. Refused: every range [`sendable`] refuses, every entry of the IANA special-purpose
+/// registries that is not globally reachable ([`NOT_GLOBAL_V4`], [`NOT_GLOBAL_V6`]) outside the
+/// entries inside them that are ([`GLOBAL_V4`], [`GLOBAL_V6`]), and the deprecated site-local
+/// prefix `fec0::/10` (RFC 3879). Only the client subnet option reads it: the check of
+/// `ecs_network` and the option a query of the walk carries.
 pub fn routes_publicly(address: IpAddr) -> bool {
     if !sendable(address) {
         return false;
@@ -179,7 +176,7 @@ fn is_local_use_nat64(address: Ipv6Addr) -> bool {
 /// The prefix lengths of RFC 6052 that fit inside the local-use prefix `64:ff9b:1::/48`.
 ///
 /// The lengths 32 and 40 are left out. They put the `1` of the prefix into the IPv4 address, so
-/// they read `0.1.x.x` for every address (Zeus decision 280, review DC-C-001).
+/// they read `0.1.x.x` for every address.
 const LOCAL_USE_LAYOUTS: [u8; 4] = [48, 56, 64, 96];
 
 /// One DNS listener that this server holds bound now: its address and port, and its transport.
@@ -358,7 +355,7 @@ pub enum Refusal {
     },
     /// A prefix of `rebind_nat64` holds the address, and RFC 6052 does not allow its length, so the
     /// IPv4 address inside cannot be read. The rule refuses every address of such a prefix, so it
-    /// fails closed (Zeus decision 378, review CT-A-009).
+    /// fails closed.
     UnreadablePrefix(IpNet),
 }
 
@@ -1245,8 +1242,7 @@ mod tests {
 
     /// Over drawn addresses near every form, the rule refuses exactly what the oracle refuses. The
     /// oracle reads each form with shifts and masks from the text of its RFC, so a form that the
-    /// rule leaves out, or a layout that it reads in the wrong place, fails this (reviews CT-C-003
-    /// and CT-A-002).
+    /// rule leaves out, or a layout that it reads in the wrong place, fails this.
     #[test]
     fn the_rule_refuses_what_the_rfcs_of_each_form_refuse() {
         let nat64: Vec<IpNet> = PREFIXES

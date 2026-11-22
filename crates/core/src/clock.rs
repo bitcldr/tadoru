@@ -3,7 +3,7 @@
 //! A signature is judged against the time, and a Raspberry Pi has no clock that survives a power
 //! cut. So the gate reads three things: the floor, a time this binary cannot come before; a grace
 //! window after the start; and a witness that a time client set the clock. It reads no clock
-//! itself, so every rule is a unit test. See `docs/07-dnssec-validation/05-clock-sanity-gate.md`.
+//! itself, so every rule is a unit test.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
