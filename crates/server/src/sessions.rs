@@ -1,5 +1,4 @@
-//! The TLS sessions that a DoT or DoH listener can resume, each for a bounded time (ADR-175,
-//! ADR-305).
+//! The TLS sessions that a DoT or DoH listener can resume, each for a bounded time.
 //!
 //! rustls bounds no age. It keeps its own cache of sessions by count alone, and a TLS 1.2 ticket
 //! that a resumed handshake renews keeps the master secret of the first handshake. So a TLS 1.2
@@ -766,12 +765,12 @@ fn end_order(chain: Moment, serial: u64, now: Moment) -> (Reverse<Duration>, u64
 
 /// The entries of one part by the time their chain began, on each clock on its own.
 ///
-/// An entry ends where either clock says [`LIFETIME`], and the entries that ended by one clock
-/// are the first ones of the set of that clock. Which clock ends an entry first depends on how
-/// far the two clocks stand apart at the time of asking, which a wall clock set back or a sleep
-/// of the machine changes, so no single order holds for every time. Of the entries that have not
-/// ended, the one that ends first is the oldest by one of the clocks, so it is the first of one
-/// of the two sets (R-TLS2-001).
+/// An entry ends where either clock says [`LIFETIME`], and the entries that ended by one clock are
+/// the first ones of the set of that clock. Which clock ends an entry first depends on how far the
+/// two clocks stand apart at the time of asking, which a wall clock set back or a sleep of the
+/// machine changes, so no single order holds for every time. Of the entries that have not ended,
+/// the one that ends first is the oldest by one of the clocks, so it is the first of one of the two
+/// sets.
 #[derive(Default)]
 struct Ends {
     monotonic: BTreeSet<(Instant, u64)>,

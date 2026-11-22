@@ -226,9 +226,9 @@ pub fn crypto(
 ///
 /// Connection migration is off. With it on, quinn moved a connection to the address of any packet
 /// that decrypts, and a stream that started on the old path ended on the new one with the context
-/// of the old, so a path in the IPv4-mapped form got its answer (review RM-002). With it off, quinn
-/// drops a packet of a connection from another address. A client whose address changes, such as a
-/// phone that leaves a network, opens a new connection, which DoQ and HTTP/3 cost one handshake.
+/// of the old, so a path in the IPv4-mapped form got its answer. With it off, quinn drops a packet
+/// of a connection from another address. A client whose address changes, such as a phone that
+/// leaves a network, opens a new connection, which DoQ and HTTP/3 cost one handshake.
 pub fn server_config(
     crypto: Arc<QuicServerConfig>,
     tuning: Tuning,
@@ -266,10 +266,10 @@ fn fixed(mut config: quinn::ServerConfig) -> quinn::ServerConfig {
 /// reach the accept loop that refuses them.
 ///
 /// It never gives the `quinn::Endpoint` out. A caller with the endpoint could `rebind` it to a
-/// socket of both families, or `set_server_config` it to a configuration that allows migration,
-/// and still hand the same `Listening` to [`accept`] (review RMC-001). So it answers its address
-/// and closes, and nothing else, and the configuration stays with [`Live`]. A caller outside this
-/// crate can read the address and close:
+/// socket of both families, or `set_server_config` it to a configuration that allows migration, and
+/// still hand the same `Listening` to [`accept`]. So it answers its address and closes, and nothing
+/// else, and the configuration stays with [`Live`]. A caller outside this crate can read the
+/// address and close:
 ///
 /// ```no_run
 /// fn stop(listening: &server::quic::Listening) -> std::io::Result<std::net::SocketAddr> {

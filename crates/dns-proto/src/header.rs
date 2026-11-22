@@ -13,8 +13,8 @@ use crate::{Flags, MessageKind, Opcode, ProtoError};
 /// records that are not there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Header {
-    /// Chosen by the client, echoed by the server. Part of the anti-spoofing
-    /// story in phase 05.
+    /// Chosen by the client, echoed by the server. Part of the anti-spoofing defense of the
+    /// resolver.
     pub id: u16,
     pub flags: Flags,
     qdcount: u16,

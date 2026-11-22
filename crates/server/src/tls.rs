@@ -171,12 +171,11 @@ pub fn clear_sessions() {
 /// - `dot` as the one application protocol.
 /// - Resumption from a store of its own, [`Sessions`], which keeps each session until 12 hours
 ///   after the full handshake that began its chain, by the wall clock or the monotonic clock,
-///   whichever says 12 hours first (RFC 7858 section 3.4 asks for resumption, RFC 9325 section
-///   3.4 for a bound, ADR-175, ADR-305). No ticket holds its own secret, so a TLS 1.2 client
-///   resumes by session ID, and a TLS 1.3 ticket is an ID in the store that serves once. One
-///   ticket per handshake, so a TLS 1.3 client that resumes takes one and gets one, and holds one
-///   entry of the store. The sessions live in memory alone, so a restart costs every client one
-///   full handshake.
+///   whichever says 12 hours first (RFC 7858 section 3.4 asks for resumption, RFC 9325 section 3.4
+///   for a bound). No ticket holds its own secret, so a TLS 1.2 client resumes by session ID, and a
+///   TLS 1.3 ticket is an ID in the store that serves once. One ticket per handshake, so a TLS 1.3
+///   client that resumes takes one and gets one, and holds one entry of the store. The sessions
+///   live in memory alone, so a restart costs every client one full handshake.
 /// - No early data and no client certificate, which are the rustls defaults. A replayed query
 ///   costs a lookup and tells an observer that a name was asked again, and a connection a phone
 ///   holds for 30 seconds saves little from it.
@@ -215,8 +214,8 @@ pub(crate) fn config_offering(
 
 /// The TLS configuration of a QUIC endpoint, limited to `versions`, with tickets from `ticketer`,
 /// whose keys each seal for 6 hours and open for 12 after they were made, by either clock
-/// (`crate::tickets`, ADR-305). rustls takes early data only from its store of sessions, so these
-/// tickets keep 0-RTT off a second time.
+/// (`crate::tickets`). rustls takes early data only from its store of sessions, so these tickets
+/// keep 0-RTT off a second time.
 pub(crate) fn config_of_versions(
     certified: CertifiedKey,
     alpn: Vec<Vec<u8>>,
@@ -236,8 +235,8 @@ fn base_config(
     alpn: Vec<Vec<u8>>,
     versions: &[&'static rustls::SupportedProtocolVersion],
 ) -> Result<ServerConfig, rustls::Error> {
-    // Named rather than taken from the process, because a provider another crate installed is not
-    // the one ADR-001 names.
+    // Named rather than taken from the process, because a provider another crate installed need not
+    // be ring.
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut config = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(versions)?
@@ -476,7 +475,7 @@ where
     //
     // A handshake of the slot reaches the store of sessions through a view of its own. The view
     // marks the connection once rustls has read the ClientHello, and learns at the end which
-    // ticket, if any, rustls resumed (`sessions.rs`, ADR-305).
+    // ticket, if any, rustls resumed (`sessions.rs`).
     let (configuration, view) = match challenge_for(&started.client_hello(), challenges) {
         Challenge::Not => {
             let (configuration, view) = certificate
@@ -563,8 +562,7 @@ pub(crate) async fn serve_handshaken<S>(
             waits: dot_waits(waits),
             close: close_in_order::<S>,
             // The pipeline refuses a transfer over TLS at either entry, so DNS over TLS calls
-            // `handle` until `06-xfr-over-tls-quic.md` opens transfers here and turns this gate.
-            // The gate chooses the entry point alone: the loop, its drain at a half-close
+            // `handle`. The gate chooses the entry point alone: the loop, its drain at a half-close
             // included, is the same for both.
             transfers: crate::tcp::Transfers::Refused,
         },

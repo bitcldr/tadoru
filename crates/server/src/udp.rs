@@ -42,10 +42,9 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// How many queries one worker will have in flight at once.
 ///
-/// Phase 01 answered every query inline, because nothing waited. Phase 02
-/// forwards, and a forwarded query waits up to three seconds, so answering
-/// inline would let one slow lookup stall every other query on that socket,
-/// including the ones this server answers from its own data.
+/// A forwarded query waits up to three seconds, so answering every query inline would let one slow
+/// lookup stall every other query on that socket, including the ones this server answers from its
+/// own data.
 ///
 /// The bound is what stops that becoming the opposite problem. Without it a
 /// flood spawns a task per datagram, which is memory an attacker chooses the
@@ -276,9 +275,8 @@ pub async fn serve_bound(
     listener_end(running.join_next().await)
 }
 
-/// What the first worker of a listener that ended gives: its own result, or an error that names
-/// the task that ended by its id and how it ended, never by the message of a panic (task 8s, kind
-/// K5).
+/// What the first worker of a listener that ended gives: its own result, or an error that names the
+/// task that ended by its id and how it ended, never by the message of a panic.
 fn listener_end(joined: Option<Result<io::Result<()>, tokio::task::JoinError>>) -> io::Result<()> {
     match joined {
         Some(Ok(result)) => result,
@@ -333,12 +331,11 @@ fn reject_wildcard(address: SocketAddr) -> io::Result<()> {
 /// evenly, which is accepted, because it is a development platform and Linux is
 /// the performance target.
 ///
-/// That option also lets another process on the same host, running as the same
-/// user, join the group and receive some of our traffic. No socket option
-/// prevents it. Two things limit the exposure. The option is asked for only when
-/// more than one worker needs it. Beyond that the protection is at the host: run
-/// the server as its own user and let nothing else run as that user. Phase 04
-/// packaging owns that part.
+/// That option also lets another process on the same host, running as the same user, join the group
+/// and receive some of our traffic. No socket option prevents it. Two things limit the exposure.
+/// The option is asked for only when more than one worker needs it. Beyond that the protection is
+/// at the host: run the server as its own user and let nothing else run as that user. The packaging
+/// owns that part.
 ///
 /// The handle comes before any option of a buffer, so it keeps the buffers that the kernel gave.
 fn bind(
@@ -366,14 +363,11 @@ fn bind(
 
 /// Read, hand the query to a task, and do it again.
 ///
-/// Phase 01 answered inline, because the pipeline did no waiting. Phase 02
-/// forwards, and a forwarded query waits up to three seconds, so one slow
-/// lookup would hold every other query on this socket. Each query now runs in
-/// its own task, at the cost of one copy of the datagram and one task per
-/// query. The number in flight is bounded, and the bound is what keeps a flood
-/// from turning into memory.
-/// The DNS message of one datagram from `client`, and what its PROXY header said, or `None` where
-/// the datagram is dropped.
+/// A forwarded query waits up to three seconds, so one slow lookup would hold every other query on
+/// this socket. Each query now runs in its own task, at the cost of one copy of the datagram and
+/// one task per query. The number in flight is bounded, and the bound is what keeps a flood from
+/// turning into memory. The DNS message of one datagram from `client`, and what its PROXY header
+/// said, or `None` where the datagram is dropped.
 ///
 /// From a listed source the datagram must start with a header, which takes `Carrier::Datagram`:
 /// a version 1 header and a version 2 header for `STREAM` are refused. The answer goes back to the
@@ -838,8 +832,8 @@ mod kernel_drops {
     }
 }
 
-/// A task that ended without its result, by its id and how it ended, and never by the message of
-/// a panic, which the panic hook writes to standard error (task 8s, kind K5).
+/// A task that ended without its result, by its id and how it ended, and never by the message of a
+/// panic, which the panic hook writes to standard error.
 fn ended(error: &tokio::task::JoinError) -> tadoru_core::TaskEnded {
     let id = error.id().to_string().parse().unwrap_or_default();
     match error.is_panic() {
@@ -1381,9 +1375,8 @@ mod tests {
     /// Several sockets can hold the same address, which is what lets one worker
     /// run per core without a shared lock.
     ///
-    /// This proves the sockets bind. It does not prove the kernel spreads
-    /// datagrams evenly across them, which differs between Linux and macOS and
-    /// belongs to the benchmark work in phase 04.
+    /// This proves the sockets bind. It does not prove the kernel spreads datagrams evenly across
+    /// them, which differs between Linux and macOS and belongs to the benchmarks.
     #[tokio::test]
     async fn several_sockets_share_one_address() {
         let (first, ..) = bind(&any_port(), true, Buffers::KERNEL).unwrap();

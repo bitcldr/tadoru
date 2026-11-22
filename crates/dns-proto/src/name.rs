@@ -448,8 +448,8 @@ impl<'a> Name<'a> {
     /// read back on the way. The labels kept keep their case, which is what the answer carries.
     ///
     /// No IO and no record here: only the name arithmetic, which the pipeline's answer scrub, the
-    /// walk of `05-recursive-resolver/01-iterative-resolution.md` and the chain check of `zone`
-    /// need. `RData::Dname` holds the target.
+    /// walk of the iterative resolver and the chain check of `zone` need. `RData::Dname` holds the
+    /// target.
     pub fn rewritten(&self, owner: &Name<'_>, target: &Name<'_>) -> Rewrite {
         // A DNAME rewrites the names strictly below its owner and never the owner itself.
         if self == owner || !self.is_subdomain_of(owner) {
@@ -470,10 +470,10 @@ impl<'a> Name<'a> {
 
     /// Whether these two names hold the same bytes, case included.
     ///
-    /// `PartialEq` is the DNS comparison and folds case (RFC 4343), which is right everywhere
-    /// but here. The case is the carrier for `05-recursive-resolver/04-case-randomization.md`,
-    /// so this one reads the bytes. A name that is `==` another can still differ here, and that
-    /// difference is the whole point of it.
+    /// `PartialEq` is the DNS comparison and folds case (RFC 4343), which is right everywhere but
+    /// here. The case is the carrier for the case randomization of queries, so this one reads the
+    /// bytes. A name that is `==` another can still differ here, and that difference is the whole
+    /// point of it.
     pub fn eq_exact(&self, other: &Name<'_>) -> bool {
         self.bytes.as_ref() == other.bytes.as_ref()
     }
@@ -522,10 +522,10 @@ impl<'a> Iterator for Labels<'a> {
     }
 }
 
-/// Case-insensitive for ASCII letters, as the DNS requires (RFC 4343). The original bytes
-/// are preserved for the 0x20 randomization check in phase 05, so only
-/// comparison folds case, never storage. [`Name::eq_exact`] is the one comparison
-/// that does not fold, and it exists for that check alone.
+/// Case-insensitive for ASCII letters, as the DNS requires (RFC 4343). The original bytes are
+/// preserved for the 0x20 randomization check of the resolver, so only comparison folds case, never
+/// storage. [`Name::eq_exact`] is the one comparison that does not fold, and it exists for that
+/// check alone.
 impl PartialEq for Name<'_> {
     fn eq(&self, other: &Self) -> bool {
         self.bytes.len() == other.bytes.len()
@@ -1016,8 +1016,8 @@ mod tests {
 
     #[test]
     fn storage_preserves_the_original_case() {
-        // Needed for the 0x20 randomization check in phase 05. We must see the
-        // case the peer sent back, even though comparison folds it.
+        // Needed for the 0x20 randomization check of the resolver. We must see the case the peer
+        // sent back, even though comparison folds it.
         let (name, _) = Name::parse(b"\x07ExAmPlE\x03com\x00", 0).unwrap();
         assert_eq!(name.labels().next().unwrap(), b"ExAmPlE");
         assert_eq!(name.to_string(), "ExAmPlE.com.");

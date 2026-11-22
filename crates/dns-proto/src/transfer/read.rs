@@ -1,9 +1,9 @@
-//! [`Reader`]: the reader of the answer to a transfer, one message at a time (RFC 5936 section 2.2,
-//! ADR-196).
+//! [`Reader`]: the reader of the answer to a transfer, one message at a time (RFC 5936 section
+//! 2.2).
 //!
 //! A secondary reads a stream it cannot trust, so the reader checks each message in one fixed
 //! order, and gives the records only once the answer is whole. It holds no rule of a zone: a name
-//! below a cut, or a CNAME beside other data, passes it. `09-secondary-zone-types.md` compiles the
+//! below a cut, or a CNAME beside other data, passes it. The secondary zone code compiles the
 //! records into a zone and decides what such a zone does there.
 //!
 //! The order of the checks of [`Reader::read`], for one message:

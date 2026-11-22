@@ -1,7 +1,7 @@
 //! Fuzz the canonical form of a payload, the bytes a DNSSEC signature covers.
 //!
 //! The first two bytes of each input choose the record type, and the rest is the payload. Checks
-//! the properties of `docs/07-dnssec-validation/02-signature-validation.md`:
+//! these properties:
 //! - writing the canonical form never panics, for any type and any payload;
 //! - the canonical form of a parsed canonical form is the same bytes, so the form is stable;
 //! - two payloads that differ only in the case of a listed name write the same bytes;

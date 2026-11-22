@@ -1,8 +1,8 @@
 //! [`Received`]: the reader of a NOTIFY request that this server gets (RFC 1996 sections 3.7 to
 //! 3.9 and 4.5).
 //!
-//! The pipeline answers a request after `09-secondary-zone-types.md`, and judges its sender and its
-//! zone. This reader holds the request to its profile alone, in this order:
+//! The pipeline answers a request, and judges its sender and its zone. This reader holds the
+//! request to its profile alone, in this order:
 //!
 //! 1. The message reads whole. Else `Malformed`.
 //! 2. QR is 0. A response is `NotARequest`.
@@ -16,7 +16,7 @@
 //!    the zone that the question names. Any other answer section gives no hint, and the
 //!    request still reads (section 3.7).
 //! 7. The authority section is not read (section 3.9). Of the additional section, an OPT record
-//!    reads as in any query, and a TSIG record sets [`Received::signed`], which `05-tsig.md`
+//!    reads as in any query, and a TSIG record sets [`Received::signed`], which the TSIG check
 //!    reads. The rest is not read.
 
 use crate::message::MAX_MESSAGE_LEN;
@@ -104,7 +104,7 @@ impl Received {
         self.edns.as_ref()
     }
 
-    /// Whether the additional section holds a TSIG record, which `05-tsig.md` reads.
+    /// Whether the additional section holds a TSIG record, which the TSIG check reads.
     pub fn signed(&self) -> bool {
         self.signed
     }

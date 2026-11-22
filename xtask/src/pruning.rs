@@ -1,7 +1,6 @@
-//! The choice of pruning, P1 to P3 and P6 of "Pruning" in
-//! `docs/18-ops-polish/01-packaging-final.md`: which dev versions a publish run deletes, after
-//! the check after publication. It is pure: the publish job reads the releases, the tags and the
-//! image versions, and `choose` names the versions to delete, lowest first.
+//! The choice of pruning: which dev versions a publish run deletes, after the check after
+//! publication. It is pure: the publish job reads the releases, the tags and the image versions,
+//! and `choose` names the versions to delete, lowest first.
 //!
 //! A version goes only where its published release is in the list: the deletions start from it,
 //! read again by its ID. A dev tag or an image version with no release stays, and the run names it
@@ -15,7 +14,7 @@ use crate::gate;
 use crate::plan::Plan;
 use crate::publication::{Digest, Release, ReleaseId, TagAt, once_each};
 
-/// The most versions that one run deletes (P6). The next run takes the rest.
+/// The most versions that one run deletes. The next run takes the rest.
 pub const MOST_PER_RUN: usize = 50;
 
 /// The ID of a version of the image package on GitHub.
@@ -38,7 +37,7 @@ pub struct ImageVersion {
     pub tags: Vec<String>,
 }
 
-/// One dev version to delete, in the order of P4: its image, its release, its tag.
+/// One dev version to delete, in the order of deletion: its image, its release, its tag.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Doomed {
     /// The tag of the version, such as `v0.1.0-dev.12`.
@@ -64,13 +63,13 @@ pub struct Choice {
     /// Image tags of dev versions below the floor with no release, on an image version with no
     /// other tag: they stay too.
     pub orphan_images: Vec<String>,
-    /// An image that holds another tag beside the dev tag of a doomed version, or of a version
-    /// with no release below the floor (P5): it stays, with its tags.
+    /// An image that holds another tag beside the dev tag of a doomed version, or of a version with
+    /// no release below the floor: it stays, with its tags.
     pub shared_images: Vec<(Digest, Vec<String>)>,
 }
 
-/// P1 to P3 and P6: the dev versions below the floor that a published release holds, without the
-/// release of `plan`, and what stays below the floor without a release.
+/// The dev versions below the floor that a published release holds, without the release of `plan`,
+/// and what stays below the floor without a release.
 pub fn choose(
     plan: &Plan,
     releases: &[Release],
@@ -105,7 +104,7 @@ pub fn choose(
             shared_images: Vec::new(),
         });
     };
-    // P1: `gate::dev_number` reads the dev pattern, the one that C8 reads.
+    // `gate::dev_number` reads the dev pattern, the one that the floor rule reads.
     let below = |tag: &str| gate::dev_number(tag).filter(|number| *number < floor);
     let held = |tag: &str| releases.iter().any(|release| release.tag_name == tag);
     let mut doomed = Vec::new();
@@ -125,7 +124,7 @@ pub fn choose(
             .filter(|other| other.tag_name == tag)
             .count();
         if named > 1 {
-            // A draft of the tag keeps the whole version (P2).
+            // A draft of the tag keeps the whole version.
             continue;
         }
         let version = &tag[1..];
@@ -162,8 +161,8 @@ pub fn choose(
         .collect();
     orphan_tags.sort();
     // An image of a dev version below the floor with no release stays. With one tag it is an
-    // orphan, for a deletion by hand. With another tag too, a deletion by hand would take that
-    // tag with it, so it is listed as shared (P5).
+    // orphan, for a deletion by hand. With another tag too, a deletion by hand would take that tag
+    // with it, so it is listed as shared.
     let mut orphan_images = Vec::new();
     for image in images {
         let orphan = |t: &&String| {

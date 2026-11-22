@@ -2743,8 +2743,8 @@ mod tests {
     }
 
     /// A query over DoH on this listener counts under the transport `https`, and none under `h3`,
-    /// which DoH on HTTP/3 takes since 11.05 task 21. The control of the test of
-    /// HTTP/3 in `http3.rs`. Break: the context of a query here with `Transport::Http3`.
+    /// which DoH on HTTP/3 takes. The control of the test of HTTP/3 in `http3.rs`. Break: the
+    /// context of a query here with `Transport::Http3`.
     #[test]
     fn a_query_over_doh_here_counts_under_https() {
         let tally = crate::testing::Tally::default();
@@ -3244,7 +3244,7 @@ mod tests {
         /// The `Accept` of the three browsers.
         const BROWSER: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
 
-        /// The policy of every page, written out from the design.
+        /// The policy of every page, written out in full.
         const POLICY: &str = "default-src 'none'; \
             style-src 'sha256-gNfnczNl8Rgsy/Z7/EXX8dU5tdgLpYI5EYPRo3cSGHE='; \
             frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
@@ -3318,10 +3318,10 @@ mod tests {
                 .to_vec()
         }
 
-        /// A browser on a TLS door gets 200 and the page of its port, with the four headers of the
-        /// design and the `Alt-Svc` of its address, over HTTP/1.1 and HTTP/2. A resolver on the
-        /// same connection still gets its answer. Break: the page read before the check of the
-        /// path, or a header dropped.
+        /// A browser on a TLS door gets 200 and the page of its port, with its four headers and the
+        /// `Alt-Svc` of its address, over HTTP/1.1 and HTTP/2. A resolver on the same connection
+        /// still gets its answer. Break: the page read before the check of the path, or a header
+        /// dropped.
         #[tokio::test]
         async fn a_browser_gets_the_page_with_its_headers() {
             let pages = pages(Some("dns.example.net"), &[443, 8443]);

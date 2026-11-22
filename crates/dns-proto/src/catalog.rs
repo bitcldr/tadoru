@@ -1,5 +1,5 @@
-//! The record types of the record catalog of phase 09:
-//! the data that a zone of a real domain holds beyond addresses and aliases.
+//! The record types of the record catalog: the data that a zone of a real domain holds beyond
+//! addresses and aliases.
 
 use core::fmt;
 use std::borrow::Cow;
@@ -529,8 +529,8 @@ impl<'a> Caa<'a> {
     ///
     /// The text reader stores a tag in lower case, the canonical presentation of RFC 8659 section
     /// 4.1.1. So a tag with a capital from upstream, such as `Issue`, read back from its text form
-    /// as another octet string, and a record went into a zone, or came out of its export, changed
-    /// (review of the plan of 11.03 task 11, Q2). The generic form keeps its octets.
+    /// as another octet string, and a record went into a zone, or came out of its export, changed.
+    /// The generic form keeps its octets.
     pub(crate) fn has_text_form(&self) -> bool {
         !self.tag.is_empty()
             && self

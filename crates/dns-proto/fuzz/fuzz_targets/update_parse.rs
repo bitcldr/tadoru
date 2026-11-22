@@ -11,8 +11,6 @@
 //!   the same record, and the additional section and EDNS are the same.
 //! - An update of class IN with no condition, built again by `Update::build` from its changes,
 //!   reads back with the same id, the same zone and the same changes in the same order.
-//!
-//! `docs/09-authoritative-zones/05-dynamic-updates.md` has the rules.
 
 #![no_main]
 

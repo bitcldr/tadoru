@@ -66,9 +66,8 @@ impl Rcode {
         self.0
     }
 
-    // `Message` uses the three accessors below. The tests exercise them here
-    // because the split is easy to get wrong and expensive to get wrong. See
-    // docs/01-wire-format-and-transports/04-edns.md.
+    // `Message` uses the three accessors below. The tests exercise them here because the split is
+    // easy to get wrong and expensive to get wrong.
 
     /// The four bits carried by the header.
     #[allow(dead_code)]

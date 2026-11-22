@@ -60,9 +60,9 @@ fn a_wall_clock_that_goes_back_extends_no_key() {
     }
 }
 
-/// After three quiet days the first call finds no key, so an old ticket opens nothing, and the
-/// next seal makes a new key. The control comes back after 11 hours. Before ADR-305 the ring
-/// ticketer kept its old key across a quiet stretch and opened the ticket.
+/// After three quiet days the first call finds no key, so an old ticket opens nothing, and the next
+/// seal makes a new key. The control comes back after 11 hours. The ring ticketer, which these
+/// tickets replace, kept its old key across a quiet stretch and opened the ticket.
 #[test]
 fn a_quiet_stretch_leaves_no_key_to_open_an_old_ticket() {
     for (at, opens) in [(11 * HOUR, true), (72 * HOUR, false)] {
@@ -359,10 +359,10 @@ impl ProducesTickets for NoTickets {
     }
 }
 
-/// With early data allowed in the configuration, a resumption of DoQ and of DoH3 still takes
-/// none, because the session comes back in a ticket of [`Tickets`]: the second guard of
-/// `03-doq.md`. The control is the same configuration with tickets off, where rustls resumes from
-/// its store and takes the early data. In memory, over TLS alone, which is where rustls decides.
+/// With early data allowed in the configuration, a resumption of DoQ and of DoH3 still takes none,
+/// because the session comes back in a ticket of [`Tickets`]: the second guard against early data.
+/// The control is the same configuration with tickets off, where rustls resumes from its store and
+/// takes the early data. In memory, over TLS alone, which is where rustls decides.
 #[test]
 fn a_ticket_keeps_early_data_off_on_doq_and_doh3() {
     for protocol in [Protocol::Doq, Protocol::Http3] {

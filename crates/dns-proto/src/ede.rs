@@ -1,7 +1,7 @@
 //! The Extended DNS Error option ([RFC 8914](https://datatracker.ietf.org/doc/html/rfc8914)).
 //!
 //! A reason beside the response code, carried in an OPT record: a number from the IANA registry,
-//! and a short text for a person. See `docs/07-dnssec-validation/06-extended-dns-errors.md`.
+//! and a short text for a person.
 
 use std::borrow::Cow;
 use std::fmt;

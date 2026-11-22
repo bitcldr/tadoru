@@ -1,8 +1,8 @@
 //! How long an answer stays fresh in an HTTP cache, read from its octets.
 //!
 //! DNS over HTTPS gives each answer an explicit lifetime (RFC 8484 section 5.1), and the lifetime
-//! must not pass what the records allow. That is a fact about a DNS message rather than about
-//! HTTP, so it lives here. See "The cache lifetime" in `docs/08-encrypted-transports/02-doh.md`.
+//! must not pass what the records allow. That is a fact about a DNS message rather than about HTTP,
+//! so it lives here.
 
 use crate::header::Header;
 use crate::name::label_kind;

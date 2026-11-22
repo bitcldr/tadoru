@@ -8,9 +8,8 @@ use crate::Opcode;
 /// hand-written literals, so a wrong constant cannot hide behind a symmetric
 /// round trip.
 ///
-/// These are private implementation details, not values of `Flags`. That is why
-/// they are a module of integers and not associated constants. See
-/// `docs/00-project/06-rust-style.md`.
+/// These are private implementation details, not values of `Flags`. That is why they are a module
+/// of integers and not associated constants.
 mod wire {
     /// Query or response.
     pub const QR: u16 = 0b1000_0000_0000_0000;

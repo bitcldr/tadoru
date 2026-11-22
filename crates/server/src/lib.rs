@@ -1,5 +1,4 @@
-//! Transport adapters: UDP, TCP, DNS over TLS and DNS over HTTPS now, DNS over QUIC later in
-//! phase 08.
+//! Transport adapters: UDP, TCP, DNS over TLS, DNS over HTTPS, DNS over QUIC and DNS over HTTP/3.
 //!
 //! An adapter reads bytes from a socket, calls `pipeline::DnsService`, and writes
 //! the answer back. No DNS logic lives here. What differs between transports is
@@ -8,9 +7,6 @@
 //!
 //! Every transport shares one rule about a failed read or accept, which
 //! [`Failures`] holds: the listener stays open, whatever the error was.
-//!
-//! See `docs/01-wire-format-and-transports/05-udp-transport.md`,
-//! `06-tcp-transport.md` and `docs/08-encrypted-transports/01-dot.md`.
 
 use std::io;
 use std::time::Duration;
@@ -41,8 +37,7 @@ pub mod udp;
 /// and binds it with [`device::bind`].
 ///
 /// The device comes first, before any other option and before the bind, so the kernel checks the
-/// address of the bind in the routing table of the device (`11-console-parity/06-transport-
-/// settings.md`).
+/// address of the bind in the routing table of the device.
 pub(crate) fn listening_socket(
     entry: &tadoru_core::ListenEntry,
     kind: socket2::Type,
@@ -135,11 +130,10 @@ fn is_peer_error(error: &io::Error) -> bool {
 /// nothing the machine wants, and systemd stops restarting after five tries. So
 /// the loop keeps reading, and this counts how long it has read nothing.
 ///
-/// What that gives up is the one error a retry cannot fix. A closed descriptor
-/// fails every call, and this loop tries for ever rather than reporting it.
-/// Nothing closes the descriptor a loop owns, so the case needs a bug here to
-/// reach. The counter and the warning every 10000 failures are the report until
-/// phase 18 gives a watchdog something to read.
+/// What that gives up is the one error a retry cannot fix. A closed descriptor fails every call,
+/// and this loop tries for ever rather than reporting it. Nothing closes the descriptor a loop
+/// owns, so the case needs a bug here to reach. The counter and the warning every 10000 failures
+/// are the report.
 #[derive(Debug, Default)]
 struct Failures {
     /// Failures since the last success. An error about one peer does not count.

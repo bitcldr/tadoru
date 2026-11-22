@@ -1,6 +1,5 @@
-//! The HTTP side of the ACME HTTP-01 responder, on a plain HTTP address of `acme_http_listen`
-//! (RFC 8555 section 8.3, `11-console-parity/07-web-service.md`, "One port for plain DoH and
-//! HTTP-01").
+//! The HTTP side of the ACME HTTP-01 responder, on a plain HTTP address of `acme_http_listen` (RFC
+//! 8555 section 8.3).
 //!
 //! The table of the pending tokens lives in `acme`, which this crate does not depend on. The
 //! binary hands this module a lookup over it ([`Tokens`]). This module knows the path of the

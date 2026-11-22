@@ -606,8 +606,7 @@ fn one_record(first: &Record<'_>, second: &Record<'_>) -> bool {
 /// number, then a name), PX (a number, then two names), SIG (18 octets, then the signer, then the
 /// signature), NXT (a name, then the bitmap), DNAME (a name) and A6 (RFC 2874 section 3.1). `None`
 /// for another type, or for data that does not follow its layout. A name of more than 255 octets
-/// (`Name::MAX_WIRE`) is no name, so the canonical form keeps such data as it is, and so does this
-/// (R-IX2-001).
+/// (`Name::MAX_WIRE`) is no name, so the canonical form keeps such data as it is, and so does this.
 fn folded(rtype: u16, data: &[u8]) -> Option<Vec<u8>> {
     let mut out = data.to_vec();
     let mut at = 0;
@@ -829,7 +828,7 @@ fn check_done(input: &Input<'_>, fed: &[&[u8]], done: &Transferred) -> Result<()
 
 /// Whether the reader, as the harness saw it, agrees with the model on the frames it fed: the same
 /// outcome to the variant and its fields, the records of a whole answer in their case, which
-/// equality folds, and the same frame at which the answer ended (review R-AXA-001, R-AX-003).
+/// equality folds, and the same frame at which the answer ended.
 fn agrees(input: &Input<'_>, seen: &Seen, fed: &Fed<'_>) -> Result<(), String> {
     let (expected, ended) = model(input, &fed.frames)?;
     if seen.outcome != expected {

@@ -1,9 +1,9 @@
 //! DNS over HTTPS on HTTP/3 (RFC 9114): the DoH requests of `https.rs` over a QUIC connection.
 //!
-//! h3 runs the control and header compression streams of the connection. Each request is read
-//! with the request reader of `https/request.rs`, answered by the pipeline, and sent back with
-//! the response builders of `https.rs`. So the refusals, the status codes and the cache lifetime
-//! are the same on HTTP/1.1, HTTP/2 and HTTP/3. See `docs/08-encrypted-transports/03-doq.md`.
+//! h3 runs the control and header compression streams of the connection. Each request is read with
+//! the request reader of `https/request.rs`, answered by the pipeline, and sent back with the
+//! response builders of `https.rs`. So the refusals, the status codes and the cache lifetime are
+//! the same on HTTP/1.1, HTTP/2 and HTTP/3.
 //!
 //! h3 runs on the glue of `http3-quic`, which bounds what h3 holds of each stream and
 //! connection. The setup of HTTP/3 and the head of each request have a deadline of their own, and
@@ -70,8 +70,7 @@ pub async fn serve(
     waits: Waits,
 ) {
     // Before anything that can wait, so a cancel at any later point, the abort of a reload
-    // included, closes with `H3_NO_ERROR` and never with 0 (task 20c of
-    // `11-console-parity/07-web-service.md`).
+    // included, closes with `H3_NO_ERROR` and never with 0.
     let _closer = Closer(connection.clone());
     let quic = connection.clone();
     let glue =
@@ -166,8 +165,8 @@ pub async fn serve(
                     let Some(taken) = streams.take(stream.send_id()) else {
                         return false;
                     };
-                    // Pseudo-header fields that h3 folded: malformed, before the pipeline
-                    // (RFC 9114 section 4.3, ADR-369).
+                    // Pseudo-header fields that h3 folded: malformed, before the pipeline (RFC 9114
+                    // section 4.3).
                     if taken.progress.malformed_head() {
                         stream.stop_stream(h3::error::Code::H3_MESSAGE_ERROR);
                         stream.stop_sending(h3::error::Code::H3_MESSAGE_ERROR);
@@ -385,8 +384,8 @@ async fn write(stream: &mut Stream, response: Response<Full<Bytes>>) {
         Err(never) => match never {},
     };
     if let Err(error) = stream.send_response(Response::from_parts(parts, ())).await {
-        // The kind of the error alone: its text can hold the reason that the client sent with
-        // its close (task 8s, kind K10).
+        // The kind of the error alone: its text can hold the reason that the client sent with its
+        // close.
         let kind = match &error {
             h3::error::StreamError::RemoteTerminate { .. } => "the client reset the stream",
             h3::error::StreamError::ConnectionError { .. } => "the connection ended",
@@ -582,9 +581,9 @@ mod tests {
     /// Migration is off, so a request that started on the `::1` path and sends its body after the
     /// client moved to a path in the mapped form is never read to its end: the pipeline never sees
     /// its query, and nothing answers it. The endpoint drops each packet of the new path. With
-    /// migration on, the pipeline answered it with the context of the old path (review RM-002). A
-    /// relay carries the client over `::1` and then over 127.0.0.1, which the endpoint of both
-    /// families sees as `::ffff:127.0.0.1`. A request on the `::1` path first is the control.
+    /// migration on, the pipeline answered it with the context of the old path. A relay carries the
+    /// client over `::1` and then over 127.0.0.1, which the endpoint of both families sees as
+    /// `::ffff:127.0.0.1`. A request on the `::1` path first is the control.
     #[test]
     fn a_request_ended_after_a_move_to_the_mapped_form_gets_no_answer() {
         if !testing::ipv6_loopback() {
@@ -1401,7 +1400,7 @@ mod tests {
     }
 
     /// A retired listener with a request in flight closes the connection with `H3_NO_ERROR`. This
-    /// held before task 20c too, because h3 closes with that code when it drops, and the test
+    /// held before the guard too, because h3 closes with that code when it drops, and the test
     /// keeps it so.
     #[tokio::test]
     async fn a_retired_doh3_listener_with_a_request_in_flight_closes_with_no_error() {

@@ -269,7 +269,7 @@ mod tests {
     }
 
     /// An answer whose Extended DNS Error text step 2 cut keeps the cut and the code when padded.
-    /// Step 2 of ADR-055 keeps TC clear.
+    /// The writer keeps TC clear there.
     #[test]
     fn a_cut_error_text_stays_cut_when_padded() {
         let mut answer = answer_of(300, true);

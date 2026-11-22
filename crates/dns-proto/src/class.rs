@@ -20,7 +20,7 @@ impl Class {
     pub const CH: Self = Self(3);
     /// Hesiod.
     pub const HS: Self = Self(4);
-    /// "No class", a dynamic update prerequisite marker (RFC 2136). Phase 09.
+    /// "No class", a dynamic update prerequisite marker (RFC 2136).
     pub const NONE: Self = Self(254);
     /// Any class, valid only in a question (RFC 1035 QCLASS).
     pub const ANY: Self = Self(255);

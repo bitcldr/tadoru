@@ -78,7 +78,7 @@ impl Notify {
     /// `0x2400`. The question is the apex as the caller writes it, type SOA, class IN. The question
     /// and the SOA share one table of compression. There is no OPT record, and nothing in the
     /// authority or additional sections (RFC 1996 section 3.9). `room` is the seam of TSIG: the
-    /// octets that `05-tsig.md` keeps for its record.
+    /// octets that the TSIG record takes.
     ///
     /// The answer section is empty where `soa` is `None`, where the message with it passes the
     /// limit, and where it is no record that a reader takes as the hint: an SOA of class IN at the

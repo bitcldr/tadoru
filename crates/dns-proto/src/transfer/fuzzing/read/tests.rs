@@ -628,9 +628,9 @@ fn the_target_folds_the_names_of_each_opaque_layout() {
 /// case alone, for each layout that folds: AFSDB (TYPE18), RT, SIG, PX, NXT, KX and A6 (RFC 4034
 /// section 6.2, RFC 3597 section 7). Another name in the same layout is another record. The
 /// controls are an NSEC whose next name differs in case, which keeps its case (RFC 6840 section
-/// 5.1), and an opaque type of no such layout, which compares octet for octet (R-AX2-001). Two
-/// copies that differ in the case of an octet outside the names are two records (A-AXG-001).
-/// Breaks: drop the arm of A6 (38) from `folded`; fold the whole data in `one_record`.
+/// 5.1), and an opaque type of no such layout, which compares octet for octet. Two copies that
+/// differ in the case of an octet outside the names are two records. Breaks: drop the arm of A6
+/// (38) from `folded`; fold the whole data in `one_record`.
 #[test]
 fn the_duplicate_check_folds_each_opaque_layout() {
     let wire = |text: &str| {
@@ -648,8 +648,7 @@ fn the_duplicate_check_folds_each_opaque_layout() {
         )
         .into_owned()
     };
-    // Each layout holds a letter outside its names, in capitals, so a fold of the whole data
-    // shows (A-AXG-001).
+    // Each layout holds a letter outside its names, in capitals, so a fold of the whole data shows.
     let a6_head = [64, 0x20, 0x01, 0x0d, 0x41, 0, 0, 0, 1];
     let layouts: [(u16, &[u8], usize, &[u8]); 7] = [
         (18, b"\x00A", 1, b""),
@@ -854,9 +853,9 @@ fn a_reader_that_differs_in_the_case_of_a_difference_is_reported() {
 }
 
 /// A name of more than 255 octets is no name, so the target keeps data that holds one as it is, as
-/// the canonical form of the crate does, in a DNAME and in an A6 (R-IX2-001). Two such payloads that
-/// differ in case alone are then two records. The control is a name of exactly 255 octets, which
-/// folds, and whose copies in another case are one record.
+/// the canonical form of the crate does, in a DNAME and in an A6. Two such payloads that differ in
+/// case alone are then two records. The control is a name of exactly 255 octets, which folds, and
+/// whose copies in another case are one record.
 #[test]
 fn a_name_past_255_octets_does_not_fold() {
     let name_of = |last: usize, letter: u8| {

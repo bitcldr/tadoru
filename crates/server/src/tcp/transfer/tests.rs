@@ -436,9 +436,9 @@ async fn a_terminator_with_no_free_slot_closes_the_connection() {
     }
 }
 
-/// The writer never takes the last message of a transfer past its deadline, nor once its
-/// connection drains: it cancels the line, and the transfer ends early. Before the deadline it takes the message, and the transfer can no
-/// longer end early (review AS-002).
+/// The writer never takes the last message of a transfer past its deadline, nor once its connection
+/// drains: it cancels the line, and the transfer ends early. Before the deadline it takes the
+/// message, and the transfer can no longer end early.
 #[tokio::test(start_paused = true)]
 async fn the_writer_never_takes_a_last_message_past_its_deadline() {
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -492,8 +492,8 @@ async fn the_writer_never_takes_a_last_message_past_its_deadline() {
 
 /// A transfer whose last message waits in the channel when its deadline passes, and which the
 /// writer meets before the task of the transfer runs again, is cut: the writer skips the message,
-/// and the client reads one SERVFAIL. So is one whose connection drains first. The control, a writer that meets the message in time,
-/// writes it whole, and the transfer is sent (review AS-002).
+/// and the client reads one SERVFAIL. So is one whose connection drains first. The control, a
+/// writer that meets the message in time, writes it whole, and the transfer is sent.
 #[tokio::test(start_paused = true)]
 async fn a_last_message_the_writer_meets_past_the_deadline_is_cut() {
     let service = open(&texts(1), &["192.0.2.1"]);
@@ -568,10 +568,10 @@ async fn poll_once<F: Future + Unpin>(future: &mut F) -> Option<F::Output> {
 }
 
 /// The end of a transfer, at its deadline or at a drain, and the take of its last message are one
-/// step, in either order. The task of the transfer and the writer are polled by hand. Where the task
-/// cancels first, the writer skips the message and the client reads one SERVFAIL. Where the
+/// step, in either order. The task of the transfer and the writer are polled by hand. Where the
+/// task cancels first, the writer skips the message and the client reads one SERVFAIL. Where the
 /// writer takes the message first, the cancel of the task at the deadline fails, and the message
-/// goes out whole (review AS-002).
+/// goes out whole.
 #[tokio::test(start_paused = true)]
 async fn the_cancel_and_the_take_are_one_step() {
     let log = crate::testing::logged();
@@ -1103,7 +1103,7 @@ fn a_peer_that_stops_reading_is_closed_with_its_places_back() {
 
 /// The last message of a transfer waits behind 80 answers to a client that reads one message every
 /// 9 seconds. Until the writer takes it, the deadline cuts the transfer, and so does a drain: it
-/// never counts as sent. The control, with 10 answers ahead, is sent (review AS-002).
+/// never counts as sent. The control, with 10 answers ahead, is sent.
 #[tokio::test(start_paused = true)]
 async fn the_last_message_is_cut_while_it_waits_behind_other_answers() {
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1187,7 +1187,7 @@ async fn the_last_message_is_cut_while_it_waits_behind_other_answers() {
     }
 }
 
-/// A drain set before a transfer waits is seen by the wait (review AS-003).
+/// A drain set before a transfer waits is seen by the wait.
 #[tokio::test(start_paused = true)]
 async fn a_drain_set_before_the_wait_is_seen() {
     let streams = Streams::new(
@@ -1267,8 +1267,8 @@ async fn dns_over_tls_refuses_a_transfer_and_goes_on() {
 }
 
 /// A transfer that ended early at its deadline, and waits for a slot for its terminator when the
-/// connection ends, keeps its own reason: `time-limit`. The control, a transfer that the
-/// connection ends while it still streams, takes the reason of the connection (review R-ASA-01).
+/// connection ends, keeps its own reason: `time-limit`. The control, a transfer that the connection
+/// ends while it still streams, takes the reason of the connection.
 #[tokio::test(start_paused = true)]
 async fn a_cut_keeps_its_own_reason_when_the_connection_ends_first() {
     let log = crate::testing::logged();
@@ -1304,10 +1304,9 @@ async fn a_cut_keeps_its_own_reason_when_the_connection_ends_first() {
     assert_eq!(log.cuts(), ["time-limit", "peer-stopped-reading"]);
 }
 
-/// A drain cancels the line of each transfer of its connection by the compare and swap of the
-/// take. So a writer whose check of the drain passed, and whose take comes after the drain, still
-/// loses. The control: a take before the drain wins, and the drain leaves the line to the writer
-/// (review AS-002).
+/// A drain cancels the line of each transfer of its connection by the compare and swap of the take.
+/// So a writer whose check of the drain passed, and whose take comes after the drain, still loses.
+/// The control: a take before the drain wins, and the drain leaves the line to the writer.
 #[test]
 fn a_drain_between_the_check_and_the_take_wins() {
     for drain_first in [true, false] {
@@ -1332,7 +1331,7 @@ fn a_drain_between_the_check_and_the_take_wins() {
 
 /// A transfer keeps the reason of the first cancel of its line. The writer meets the last message
 /// past the deadline and cancels it, a drain follows, and only then the task runs: the cut is
-/// `time-limit`. The control, a drain first, is `drain` (review R-AS2-001).
+/// `time-limit`. The control, a drain first, is `drain`.
 #[tokio::test(start_paused = true)]
 async fn a_cut_keeps_the_reason_of_its_first_cancel() {
     let log = crate::testing::logged();
@@ -1400,8 +1399,7 @@ enum Waits {
 
 /// A revision that withdraws the trust in the load balancer of a connection ends its transfer
 /// within the write timeout, with one SERVFAIL, wherever its reader waits, and gives its place
-/// back. Each case has a control with no revision, whose transfer reads back whole (review
-/// AS-001).
+/// back. Each case has a control with no revision, whose transfer reads back whole.
 #[test]
 fn a_withdrawn_relay_ends_the_transfer_whatever_the_reader_waits_on() {
     use tokio::io::AsyncWriteExt;

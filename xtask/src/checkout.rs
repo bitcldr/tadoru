@@ -1,6 +1,6 @@
-//! The gate rules that need git, run in the checkout of the plan job after `event::source`:
-//! G7 (the checkout is the source commit), the git part of G3 (the tag did not move), and, for
-//! every trigger, that the source commit is on main of origin.
+//! The gate rules that need git, run in the checkout of the plan job after `event::source`: the
+//! checkout is the source commit, the tag did not move, and, for every trigger, that the source
+//! commit is on main of origin.
 //!
 //! The checkout keeps no credential. git reaches GitHub through the credential helper of `gh`,
 //! set on the command line of the fetch alone, so `gh` reads `GH_TOKEN` and this crate reads no
@@ -65,9 +65,9 @@ fn on_main(dir: &Path, sha: &Sha) -> Result<bool, Error> {
     run::answer(dir, "git", &args)
 }
 
-/// G8, the git part: refuses a build of main from the commit of the tag `newest`, the newest dev
-/// release, or from an ancestor of it. It fetches that tag from origin first. A rerun of the run
-/// that made it, `own` at the same commit, goes on: publication completes it (C0).
+/// Refuses a build of main from the commit of the tag `newest`, the newest dev release, or from an
+/// ancestor of it. It fetches that tag from origin first. A rerun of the run that made it, `own` at
+/// the same commit, goes on: publication completes it.
 pub fn not_older(dir: &Path, sha: &Sha, newest: &str, own: &str) -> Result<(), Error> {
     fetch(dir, &[tag_spec(newest)]).map_err(|error| match error {
         Error::Fetch { stderr } => Error::DevTagMissing {
@@ -110,7 +110,7 @@ fn tag_spec(tag: &str) -> String {
 }
 
 /// The version that Cargo.toml of the checkout declares for the package `tadoru`. Run it after
-/// `confirm`, so it reads the source commit (G7).
+/// `confirm`, so it reads the source commit.
 pub fn declared_version(dir: &Path) -> Result<String, Error> {
     #[derive(serde::Deserialize)]
     struct Metadata {
@@ -176,8 +176,8 @@ fn rev_parse(dir: &Path, name: &str) -> Result<String, Error> {
     Ok(found.trim_end().to_owned())
 }
 
-/// G3, the pure part: `object` and `commit` are what the tag names after the fetch, before and
-/// after it is peeled. They are the same for a lightweight tag.
+/// The pure part of the check that the tag did not move: `object` and `commit` are what the tag
+/// names after the fetch, before and after it is peeled. They are the same for a lightweight tag.
 fn tag_held(tag: &str, planned: &Sha, object: &str, commit: &str) -> Result<(), Error> {
     if commit == planned.as_str() {
         Ok(())

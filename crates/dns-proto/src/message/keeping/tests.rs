@@ -109,7 +109,7 @@ fn a_ch_a_is_not_an_address() {
 
 /// Each of the eleven types of RFC 1035 that hold names, in class CH, with a pointer to the
 /// question in each name: the names are written out in full, with every octet of each label, and
-/// every other octet stays (reviews MP11-P-001 and MP11-P-003).
+/// every other octet stays.
 #[test]
 fn each_name_of_a_type_of_rfc_1035_is_written_out_in_full() {
     let name = odd_name();
@@ -155,7 +155,7 @@ fn each_name_of_a_type_of_rfc_1035_is_written_out_in_full() {
 /// The cases of the typed types of RFC 3597 section 4 and of RRSIG and DNAME, in class CH: the
 /// type, a payload with a pointer to the question in each name, and the payload with the names
 /// written out in full. A mixed-case name in full, the strings of NAPTR, and the octets around the
-/// signer of RRSIG, `c0 0c` among them, stay as they came (reviews MP11-001 and MP11-A-001).
+/// signer of RRSIG, `c0 0c` among them, stay as they came.
 fn named_cases() -> Vec<(u16, Vec<u8>, Vec<u8>)> {
     let name = odd_name();
     let pointer = [0xc0, 0x0c];
@@ -197,7 +197,7 @@ fn named_cases() -> Vec<(u16, Vec<u8>, Vec<u8>)> {
 
 /// SRV, RP, NAPTR, RRSIG and DNAME of class CH have each name written out in full, and every other
 /// octet kept. The payload is the one that the typed reader gives for the same payload in class IN,
-/// written out (reviews MP11-001 and MP11-A-001).
+/// written out.
 #[test]
 fn each_name_of_the_other_typed_types_is_written_out_in_full() {
     for (rtype, data, expected) in named_cases() {
@@ -214,7 +214,7 @@ fn each_name_of_the_other_typed_types_is_written_out_in_full() {
 
 /// A DNAME of class CH keeps the rule of the typed reader of DNAME: a payload that is not one name
 /// and holds no pointer stays as it came, and one with a pointer that is not one name is refused,
-/// with the error of `Message::parse` (decision of 11b, review MP11-A-001).
+/// with the error of `Message::parse`.
 #[test]
 fn a_dname_outside_in_keeps_the_rule_of_its_typed_reader() {
     let octets = reply(&[record(39, CH, &[5, b'a'])], &[]);
@@ -287,7 +287,7 @@ fn each_section_keeps_the_data_of_other_classes() {
 }
 
 /// A record moved into a message with other offsets holds the same payload: its names hold no
-/// pointer into the message that it came from (review MP11-P-003).
+/// pointer into the message that it came from.
 #[test]
 fn a_record_moved_into_another_message_keeps_its_payload() {
     let mut cases = vec![(2, vec![0xc0, 0x0c], odd_name())];
@@ -313,7 +313,7 @@ fn a_record_moved_into_another_message_keeps_its_payload() {
     }
 }
 
-// The bounds of a name (review MP11-P-001).
+// The bounds of a name.
 
 /// A record of `rtype` CH whose payload is `data`, then a valid CH TXT, so a read past the payload
 /// reads the next record.
@@ -436,12 +436,12 @@ fn a_payload_out_of_its_layout_is_refused() {
     ));
 }
 
-// The canonical form (review MP11-P-002).
+// The canonical form.
 
 /// The canonical form of an opaque NS, MX, SOA, RP, SRV, NAPTR, RRSIG or DNAME of class CH
 /// lowercases its names and keeps every other octet, the strings of NAPTR and the fields and the
 /// signature of RRSIG included. The ordinary writer keeps the case. Each is the canonical form that
-/// the typed writer gives for the same payload in class IN (reviews MP11-P-002 and MP11-002).
+/// the typed writer gives for the same payload in class IN.
 #[test]
 fn the_canonical_form_lowercases_the_names_outside_in() {
     let mixed = wire(&[b"MiXeD", b"ExAmPlE"]);
@@ -561,7 +561,7 @@ fn the_kept_payload_refuses_opt_and_a_question_type_itself() {
     );
 }
 
-// The write (review MP11-P-004).
+// The write.
 
 /// Names written out in full can grow the message past 65535 octets: each CH NS of a pointer of 2
 /// octets to a name of 255 grows by 253. The message reads, and its write gives `MessageTooLong`.
@@ -688,8 +688,8 @@ fn drawn(draws: &mut Draws, in_only: bool) -> Vec<u8> {
 }
 
 /// Where every record that the scan reaches is of class IN, the two readers give the same result,
-/// the error included, for drawn messages of every shape (review MP11-P-006). A drawn change of an
-/// octet can make a class other than IN, so the scan picks the messages to compare.
+/// the error included, for drawn messages of every shape. A drawn change of an octet can make a
+/// class other than IN, so the scan picks the messages to compare.
 #[test]
 fn the_readers_agree_where_every_record_is_in() {
     let mut draws = Draws(0x9e37_79b9_7f4a_7c15);
@@ -731,7 +731,7 @@ fn the_checks_of_the_target_hold_for_drawn_messages() {
     assert!(kept > 1000, "{kept} read");
 }
 
-// The seeds and the replay (review MP11-P-005).
+// The seeds and the replay.
 
 /// The seeds of the target: each layout outside IN, the expansions of the write, the errors of the
 /// structure, and records of class IN beside the others.

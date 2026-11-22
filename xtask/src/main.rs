@@ -148,7 +148,7 @@ enum Release {
         /// The digest of the image, `sha256:<hex>`, that the build job gave as a job output.
         #[arg(long)]
         image_digest: String,
-        /// W4: on attempt 1 of a run by hand, stop the draft stage on purpose after the uploads.
+        /// On attempt 1 of a run by hand, stop the draft stage on purpose after the uploads.
         #[arg(long)]
         stop_after_upload: bool,
     },
@@ -266,8 +266,8 @@ fn plan(out: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-/// W1 and W2: the plan is of this run, and of the checkout of the build job or of the payload and
-/// the helper of the publish job.
+/// The plan is of this run, and of the checkout of the build job or of the payload and the helper
+/// of the publish job.
 fn check_plan(
     path: &Path,
     checkout: Option<&Path>,
@@ -279,7 +279,7 @@ fn check_plan(
     planned.check_event(&variable("GITHUB_EVENT_NAME")?, &variable("GITHUB_REF")?)?;
     planned.check_image(&event::image(&variable("GITHUB_REPOSITORY")?)?)?;
     if let Some(dir) = checkout {
-        // G7: the commit first, before anything reads a file of the tree.
+        // The commit first, before anything reads a file of the tree.
         at_planned_commit(&planned, dir)?;
         checkout::clean(dir)?;
         planned.check_cargo(&checkout::declared_version(dir)?)?;
@@ -311,14 +311,14 @@ fn release_build(path: &Path, out: &Path) -> Result<(), Error> {
     let server = tools::Server::prepare(dir, &top, &release, &mise)?;
     build::console(dir, &mise)?;
     build::binaries(dir, &server)?;
-    // Step 3, before any archive holds the binaries.
+    // Before any archive holds the binaries.
     binary::check(dir, &planned.version, planned.sha.as_str())?;
     build::payload(dir, &planned.version, time, &bytes, out)?;
     println!("payload={}", out.display());
     Ok(())
 }
 
-/// Step 6 of the build, after the checks of check-plan that need no checkout.
+/// After the checks of check-plan that need no checkout.
 fn check_payload(
     path: &Path,
     dir: &Path,
@@ -339,8 +339,8 @@ fn check_payload(
     Ok(())
 }
 
-/// `release publish`: W4 first, then the private copy of the payload and its full check, and
-/// only then the reads and writes of the stage.
+/// `release publish`: the stop on purpose first, then the private copy of the payload and its full
+/// check, and only then the reads and writes of the stage.
 fn release_publish(
     stage: publish::flow::Stage,
     path: &Path,
@@ -441,8 +441,8 @@ fn at_planned_commit(planned: &Plan, dir: &Path) -> Result<(), Error> {
     planned.check_head(&checkout::head(dir)?)
 }
 
-/// G5: a push run of ci.yml for the commit, the run of the event where there is one, passed with
-/// its job `ci passed`. Where none passed, the refusal is of the newest run, which comes first.
+/// A push run of ci.yml for the commit, the run of the event where there is one, passed with its
+/// job `ci passed`. Where none passed, the refusal is of the newest run, which comes first.
 fn check_ci(source: &Source, repository: &str) -> Result<(), Error> {
     let sha = source.sha.as_str();
     let runs: Vec<gate::CiRun> = match source.ci_run {

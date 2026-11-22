@@ -3,9 +3,7 @@
 //!
 //! A priority, a target name, and a list of parameters in key order. [`RData::Svcb`] and
 //! [`RData::Https`] hold it, and this module reads and writes it, in the wire form and in the
-//! presentation form of section 2.1. See
-//! `docs/08-encrypted-transports/08-discovery-of-designated-resolvers.md` and
-//! `docs/09-authoritative-zones/02-record-catalog.md`.
+//! presentation form of section 2.1.
 
 use core::fmt;
 use std::borrow::Cow;
@@ -574,10 +572,9 @@ fn key_of(name: &str) -> Option<(u16, bool)> {
 /// string already read.
 ///
 /// `wire_of` gives the octets that one item takes on the wire, at least one. Each item is counted
-/// as it closes, and the list is refused as soon as its items pass the 65,535 octets of the data
-/// of a record. So a value of commas alone holds at most that many items, and not one for each of
-/// its octets of text (review RL-002). It is refused where a backslash ends the value or escapes
-/// another byte too.
+/// as it closes, and the list is refused as soon as its items pass the 65,535 octets of the data of
+/// a record. So a value of commas alone holds at most that many items, and not one for each of its
+/// octets of text. It is refused where a backslash ends the value or escapes another byte too.
 fn value_list(
     bytes: &[u8],
     wire_of: impl Fn(&[u8]) -> usize,
@@ -673,7 +670,7 @@ fn names_dns(template: &str) -> bool {
 /// 5 times the most data of a record. The bound of the data itself, 65,535 octets, holds after the
 /// read, in [`ServiceBinding::new`], and a list stops at it as it is read ([`value_list`]). A bound
 /// of 65,535 on the text refused a `mandatory` of 10,000 keys, 20,000 octets on the wire, which
-/// `Display` wrote (review of 11.03 task 11).
+/// `Display` wrote.
 const MAX_VALUE_TEXT: usize = 5 * RData::MAX_LEN;
 
 /// One parameter from its word: `key`, `key=value`, or `key="value"` as one paired word.
@@ -943,7 +940,7 @@ mod tests {
 
     /// The sum of the lengths stays inside 65,535, and stops at the first part past it, or at an
     /// addition that wraps. On this 64-bit host the wrap comes from a part of `usize::MAX`; on a
-    /// 32-bit target many values that borrow one large slice reach it (review R-AX-001).
+    /// 32-bit target many values that borrow one large slice reach it.
     #[test]
     fn the_length_of_a_binding_is_bounded_and_never_wraps() {
         assert_eq!(bounded_len(2, [100, 200]), Some(302));
@@ -971,12 +968,11 @@ mod tests {
         assert!(ServiceBinding::new(1, Name::root(), params(10..=10)).is_ok());
     }
 
-    /// The length of each kind of value, counted without building it, by hand: two identifiers of
-    /// 2 and 3 octets take 7, a port 2, two IPv4 hints 8, one IPv6 hint 16, a path its octets,
-    /// and an unknown value its octets. Each is the length of the value that `write` builds. The
-    /// count, the check of a value and `ServiceBinding::new` call `value` not once, and the control,
-    /// `write`, calls it once for each parameter (R-AX2-002). Break: count `self.value().len()` in
-    /// `value_len`.
+    /// The length of each kind of value, counted without building it, by hand: two identifiers of 2
+    /// and 3 octets take 7, a port 2, two IPv4 hints 8, one IPv6 hint 16, a path its octets, and an
+    /// unknown value its octets. Each is the length of the value that `write` builds. The count,
+    /// the check of a value and `ServiceBinding::new` call `value` not once, and the control,
+    /// `write`, calls it once for each parameter. Break: count `self.value().len()` in `value_len`.
     #[test]
     fn the_length_of_each_value_is_counted_without_building_it() {
         let params = [
@@ -1408,7 +1404,7 @@ mod tests {
     /// The text of one value holds 327,675 octets at most: one more is too long, and at the bound
     /// the value is too long for the length of its parameter. A list stops at the 65,535 octets of
     /// the data as it is read, so `alpn` of 327,675 commas is refused before it holds an item for
-    /// each (review RL-002), and so is a `mandatory` of 32,768 keys.
+    /// each, and so is a `mandatory` of 32,768 keys.
     #[test]
     fn a_value_is_bounded_in_its_text_and_a_list_in_its_items() {
         let read = |params: String| {

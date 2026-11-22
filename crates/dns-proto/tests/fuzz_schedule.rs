@@ -203,7 +203,7 @@ fn every_fuzz_target_is_in_each_workflow_list() {
     for gone in ["nightly-fuzz.yml", "extended-checks.yml"] {
         assert!(
             !root().join(".github/workflows").join(gone).exists(),
-            "{gone} is back, and scheduled.yml holds its suites (ADR-375)"
+            "{gone} is back, and scheduled.yml holds its suites"
         );
     }
 
@@ -449,9 +449,9 @@ fn run_with_fakes(dir: &Path, script: &str, vars: &[(&str, &str)]) -> bool {
     out.status.success()
 }
 
-/// CX-4, CX-6: the step that puts back a corpus runs before the size check. It puts back the
-/// merged copy of a swap that a cancel cut, or the old copy where no merged one is there, and then
-/// removes the copies beside a corpus. Where a move fails, it fails and removes nothing.
+/// The step that puts back a corpus runs before the size check. It puts back the merged copy of a
+/// swap that a cancel cut, or the old copy where no merged one is there, and then removes the
+/// copies beside a corpus. Where a move fails, it fails and removes nothing.
 #[cfg(unix)]
 #[test]
 fn a_swap_that_a_cancel_cut_puts_back_a_whole_corpus() {
@@ -498,8 +498,8 @@ fn a_swap_that_a_cancel_cut_puts_back_a_whole_corpus() {
     let _ = std::fs::remove_dir_all(first);
 }
 
-/// CX-4: after a merge, the merged corpus takes the place of the old one. Where a move of the
-/// swap fails, the target records a failure, and both copies stay for the next turn.
+/// After a merge, the merged corpus takes the place of the old one. Where a move of the swap fails,
+/// the target records a failure, and both copies stay for the next turn.
 #[cfg(unix)]
 #[test]
 fn a_swap_that_fails_keeps_both_copies_and_fails_the_target() {

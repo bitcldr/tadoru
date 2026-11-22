@@ -1,10 +1,10 @@
-//! The decision of publication, C0 to C6 and C8 of "Publication" in
-//! `docs/18-ops-polish/01-packaging-final.md`, with V5 and G8 again: what GitHub and the registry
-//! hold for the planned release, and what is still to write. It is pure: the reader of the publish
-//! job fills its inputs from `gh api` and `skopeo`, and calls it again after every write that failed
-//! or whose answer was lost, so it never acts on an old observation. Where G8 needs the relation of
-//! two commits, `decide` gives `Decision::Compare`: the reader reads `compare/{base}...{head}` and
-//! decides again with the answer in `History::ancestry`.
+//! The decision of publication, with the order rule for tags and the rule against an older build of
+//! main checked again: what GitHub and the registry hold for the planned release, and what is still
+//! to write. It is pure: the reader of the publish job fills its inputs from `gh api` and `skopeo`,
+//! and calls it again after every write that failed or whose answer was lost, so it never acts on
+//! an old observation. Where the rule against an older build needs the relation of two commits,
+//! `decide` gives `Decision::Compare`: the reader reads `compare/{base}...{head}` and decides again
+//! with the answer in `History::ancestry`.
 
 use serde::Deserialize;
 use tadoru_core::Version;
@@ -139,8 +139,9 @@ pub struct Ancestry {
     pub relation: Relation,
 }
 
-/// What C8, V5 and G8 read beside the release of the planned tag: every release, drafts included,
-/// and the answer to the last `Decision::Compare`.
+/// What the floor rule, the order rule for tags and the rule against an older build read beside the
+/// release of the planned tag: every release, drafts included, and the answer to the last
+/// `Decision::Compare`.
 #[derive(Debug, Clone, Copy)]
 pub struct History<'a> {
     pub releases: &'a [Release],
@@ -252,12 +253,13 @@ pub enum Step {
     },
 }
 
-/// What publication still needs. An empty list is C0: only the check after publication runs.
+/// What publication still needs. An empty list means that the release is complete: only the check
+/// after publication runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
     Write(Vec<Step>),
-    /// G8 needs the relation of `head`, the planned commit, to `base`, the commit of the newest
-    /// dev release. Read it, and decide again with it.
+    /// The rule against an older build needs the relation of `head`, the planned commit, to `base`,
+    /// the commit of the newest dev release. Read it, and decide again with it.
     Compare {
         base: Sha,
         head: Sha,
@@ -281,9 +283,9 @@ pub fn own_release<'a>(plan: &Plan, releases: &'a [Release]) -> Result<Option<&'
 }
 
 /// Refuses a list of releases that gives one release ID twice. A list that shifts while its pages
-/// are read can repeat an item, and a repeated published dev release raises the floor of C8 and
-/// of pruning. It is refused, never cut to one, so a list that is not one picture of GitHub is
-/// never read as one.
+/// are read can repeat an item, and a repeated published dev release raises the floor that the
+/// floor rule and pruning use. It is refused, never cut to one, so a list that is not one picture
+/// of GitHub is never read as one.
 pub fn once_each(releases: &[Release]) -> Result<(), Error> {
     let twice = releases
         .iter()
@@ -295,8 +297,8 @@ pub fn once_each(releases: &[Release]) -> Result<(), Error> {
     }
 }
 
-/// C0 to C6 and C8, and V5 and G8 again: the writes still missing for the release of `plan`, the
-/// relation that G8 still needs, or the rule that refuses it.
+/// The writes still missing for the release of `plan`, the relation that the rule against an older
+/// build still needs, or the rule that refuses it.
 pub fn decide(
     plan: &Plan,
     expected: &Expected,
@@ -308,7 +310,7 @@ pub fn decide(
     let sha = plan.sha.as_str();
     let marks = marks(plan)?;
     once_each(history.releases)?;
-    // C8, before every other rule: a pruned dev version never comes back.
+    // The floor rule, before every other rule: a pruned dev version never comes back.
     let releases = history
         .releases
         .iter()
@@ -328,7 +330,7 @@ pub fn decide(
             tag: plan.tag.clone(),
         });
     }
-    // C5: a tag never moves.
+    // A tag never moves.
     if let Some(tag) = tag.filter(|tag| tag.commit.sha != plan.sha) {
         return Err(Error::TagElsewhere {
             tag: plan.tag.clone(),
@@ -367,7 +369,8 @@ pub fn decide(
             (On::Release(own.release.id), deletions, kept)
         }
     };
-    // V5 and G8 again, in the group, for a release that is not yet published.
+    // The order rule and the rule against an older build again, in the group, for a release that is
+    // not yet published.
     gate::order(&Version::parse(&plan.version)?, tags)?;
     if let Some(base) = not_older(plan, tags, history)? {
         return Ok(Decision::Compare {
@@ -390,8 +393,9 @@ pub fn decide(
 
 pub const UPLOADED: &str = "uploaded";
 
-/// G8 again, for a build of main: the planned commit is not the commit of the newest dev release,
-/// nor an ancestor of it. Gives the base where the relation is still to read.
+/// The rule against an older build, for a build of main: the planned commit is not the commit of
+/// the newest dev release, nor an ancestor of it. Gives the base where the relation is still to
+/// read.
 fn not_older(plan: &Plan, tags: &[TagAt], history: History<'_>) -> Result<Option<Sha>, Error> {
     if plan.kind == Kind::Tag {
         return Ok(None);
@@ -441,7 +445,7 @@ fn marks(plan: &Plan) -> Result<Marks, Error> {
     })
 }
 
-/// C0 or C1: a published release has its mark, and exactly the assets of this run.
+/// A published release has its mark, and exactly the assets of this run.
 fn published(plan: &Plan, expected: &Expected, own: Own<'_>, marks: Marks) -> Result<(), Error> {
     let release = own.release;
     if release.prerelease != marks.prerelease() {
@@ -499,10 +503,10 @@ fn published(plan: &Plan, expected: &Expected, own: Own<'_>, marks: Marks) -> Re
     Ok(())
 }
 
-/// C6, C2 and C3: a draft of the planned commit whose uploaded assets are of this run. It gives the
-/// deletions of the assets whose upload did not end, and the names of the assets it keeps. Where the
-/// tag exists, GitHub publishes the draft at the tag and ignores its target: a tag run then takes
-/// the draft whatever it targets, after C5 held the tag at the commit. A build of main makes its
+/// A draft of the planned commit whose uploaded assets are of this run. It gives the deletions of
+/// the assets whose upload did not end, and the names of the assets it keeps. Where the tag exists,
+/// GitHub publishes the draft at the tag and ignores its target: a tag run then takes the draft
+/// whatever it targets, after the check that the tag is at the commit. A build of main makes its
 /// tag at publication, so its draft must target the commit.
 fn draft<'a>(
     plan: &Plan,
@@ -559,7 +563,7 @@ fn draft<'a>(
     Ok((steps, kept))
 }
 
-/// C4: the image tag holds the image of this run, or nothing yet, which gives the push.
+/// The image tag holds the image of this run, or nothing yet, which gives the push.
 fn image_step(plan: &Plan, expected: &Expected, image: &ImageTag) -> Result<Option<Step>, Error> {
     match image {
         ImageTag::Missing => Ok(Some(Step::PushImage)),
@@ -1336,7 +1340,7 @@ mod tests {
         assert_eq!(steps(run(&main(), None, &[], &image(Some('e')))).len(), 5);
     }
 
-    // C8, V5 and G8 again.
+    // The floor rule, the order rule and the rule against an older build again.
 
     const THIRD: &str = "00112233445566778899aabbccddeeff00112233";
 
@@ -1368,7 +1372,7 @@ mod tests {
         }
     }
 
-    /// The question of G8 for the planned commit and `base`.
+    /// The question of the rule against an older build for the planned commit and `base`.
     fn compare(base: &str) -> Decision {
         Decision::Compare {
             base: Sha::read("base", base).expect("sha"),
@@ -1432,7 +1436,8 @@ mod tests {
                 "{case}: {found:?}"
             );
         }
-        // The control: with 19 dev releases there is no floor, and the run goes on to G8.
+        // The control: with 19 dev releases there is no floor, and the run goes on to the rule
+        // against an older build.
         let nineteen = devs(31..=49);
         let found = run_in(
             &below,
@@ -1511,7 +1516,7 @@ mod tests {
             matches!(&found, Err(Error::Order { tag, .. }) if tag == "v0.2.0"),
             "{found:?}"
         );
-        // The control: dev versions may go down, since V5 counts tags alone.
+        // The control: dev versions may go down, since the order rule counts tags alone.
         let mut down = plan(Kind::Main, "0.2.0-beta.1.dev.61");
         down.run_number = 61;
         let releases = [release_of("v0.2.0-dev.60", false, true, OTHER)];
@@ -1547,9 +1552,13 @@ mod tests {
             &image(Some('e')),
             history(&releases, None),
         );
-        assert_eq!(steps(found), vec![], "C0 asks no relation and no order");
-        // The controls: where its release is still a draft, the same run is refused by V5, and
-        // without the newer tag it needs the relation to the newer dev release.
+        assert_eq!(
+            steps(found),
+            vec![],
+            "a complete release asks no relation and no order"
+        );
+        // The controls: where its release is still a draft, the same run is refused by the order
+        // rule, and without the newer tag it needs the relation to the newer dev release.
         let draft = release(true, true, SHA);
         let releases = [releases[0].clone(), draft.clone()];
         let untagged = &newer[1..];
@@ -1753,7 +1762,7 @@ mod tests {
             matches!(found, Err(Error::ReleaseIdTwice { id }) if id == ReleaseId(1049)),
             "{found:?}"
         );
-        // The control: the same list without the repeat has no floor, and asks for G8.
+        // The control: the same list without the repeat has no floor, and asks for the relation.
         let found = run_in(
             &dev(30),
             None,

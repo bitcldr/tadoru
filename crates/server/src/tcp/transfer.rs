@@ -93,10 +93,10 @@ impl Streams {
         self.reason.get().copied().unwrap_or(CutReason::PeerClosed)
     }
 
-    /// The connection drains: every transfer of it ends now. The value is kept with no receiver,
-    /// so a transfer that waits later sees it too (review AS-003). Each line of a transfer is
-    /// cancelled here, by the compare and swap that the take of its last message also makes, so
-    /// a last message that the writer has not taken yet never goes out (review AS-002).
+    /// The connection drains: every transfer of it ends now. The value is kept with no receiver, so
+    /// a transfer that waits later sees it too. Each line of a transfer is cancelled here, by the
+    /// compare and swap that the take of its last message also makes, so a last message that the
+    /// writer has not taken yet never goes out.
     pub(super) fn drain(&self) {
         self.draining.send_replace(true);
         let lines = self
@@ -155,10 +155,10 @@ impl Streams {
 /// The state of the messages of one transfer, which its task and the writer share.
 ///
 /// Each change is one compare and swap away from [`LIVE`]: the writer takes the last message to
-/// [`CLOSING`], and an end before it, at the deadline or a drain, cancels the line with its
-/// reason. So the end of a transfer and the take of its last message are one step, and whichever
-/// comes first decides: a take that wins writes the message whole, and a cancel that wins makes
-/// the writer skip it (review AS-002). The first reason stays with the line (review R-AS2-001).
+/// [`CLOSING`], and an end before it, at the deadline or a drain, cancels the line with its reason.
+/// So the end of a transfer and the take of its last message are one step, and whichever comes
+/// first decides: a take that wins writes the message whole, and a cancel that wins makes the
+/// writer skip it. The first reason stays with the line.
 #[derive(Debug, Default)]
 pub(super) struct Line(AtomicU8);
 
@@ -249,10 +249,10 @@ impl Queued {
     /// Whether the writer writes this item. It skips an item of a transfer that ended early.
     ///
     /// The last message it takes by the compare and swap of [`Line`], so the transfer cannot end
-    /// early once its write began, and the writer skips it where the transfer ended first. A
-    /// writer that meets the last message past the deadline, or with a gate that drains before
+    /// early once its write began, and the writer skips it where the transfer ended first. A writer
+    /// that meets the last message past the deadline, or with a gate that drains before
     /// [`Streams::drain`] ran, ends the transfer itself, by the same compare and swap, rather than
-    /// wait for another to do it (review AS-002).
+    /// wait for another to do it.
     pub(super) fn take(&self) -> bool {
         match &self.last {
             Some(last) => {
@@ -304,7 +304,7 @@ impl Drop for Streaming {
     fn drop(&mut self) {
         if let Some(transfer) = self.transfer.take() {
             // A transfer that ended early keeps its own reason, which its line holds, so a drop
-            // during its terminator does not rename it (review R-ASA-01).
+            // during its terminator does not rename it.
             let connection = self.counted.0.reason();
             let reason = self.line.cancel(connection);
             transfer.end(Ended::Cut(reason.unwrap_or(connection)));
@@ -458,15 +458,15 @@ async fn run(
     };
     let reason = match queue {
         // The last message waits behind the answers ahead of it. Until the writer takes it, the
-        // deadline and a drain still cut the transfer (review AS-002). Once the writer took it,
-        // it goes out whole, or the writer fails: the write timeout bounds that wait.
+        // deadline and a drain still cut the transfer. Once the writer took it, it goes out whole,
+        // or the writer fails: the write timeout bounds that wait.
         Queue::Whole(mut heard) => {
             let reason = tokio::select! {
                 biased;
                 written = &mut heard => match (written, line.cancelled()) {
                     (Ok(()), _) => return Ended::Sent,
-                    // The transfer ended first, with the reason its line keeps, and the writer
-                    // left the message (review R-AS2-001).
+                    // The transfer ended first, with the reason its line keeps, and the writer left
+                    // the message.
                     (Err(_), Some(reason)) => reason,
                     (Err(_), None) => return Ended::Cut(streams.reason()),
                 },

@@ -96,7 +96,7 @@ fn a_conforming_request_reads() {
     assert!(!read.signed());
 }
 
-/// Step 4 (C-002, NT1P-007): AA clear, the codes 1, 2 and 15, and TC, RD, RA and Z each set alone.
+/// Step 4: AA clear, the codes 1, 2 and 15, and TC, RD, RA and Z each set alone.
 #[test]
 fn a_request_outside_the_profile_is_refused() {
     for flags in [

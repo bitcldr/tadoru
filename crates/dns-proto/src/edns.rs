@@ -51,9 +51,9 @@ pub struct Edns<'a> {
     pub dnssec_ok: bool,
     /// Options as they arrived, validated to tile exactly.
     options: Cow<'a, [u8]>,
-    /// The kept part of each Extended DNS Error, in the order of the options of code 15. The
-    /// bytes cannot carry it, and step 2 of the writer needs it. Empty for a record read from the
-    /// wire, which keeps nothing of any text.
+    /// The kept part of each Extended DNS Error, in the order of the options of code 15. The bytes
+    /// cannot carry it, and the truncating writer needs it. Empty for a record read from the wire,
+    /// which keeps nothing of any text.
     kept: Vec<u16>,
 }
 
@@ -544,9 +544,9 @@ mod tests {
         assert_eq!(removed.extended_errors().count(), 0);
     }
 
-    /// The kept part of each error comes back out of the record, because step 2 of the writer
-    /// cuts each text to it. Another option set later leaves it alone, and a record read from the
-    /// wire keeps nothing.
+    /// The kept part of each error comes back out of the record, because the truncating writer cuts
+    /// each text to it. Another option set later leaves it alone, and a record read from the wire
+    /// keeps nothing.
     #[test]
     fn the_kept_part_of_each_error_survives_the_record() {
         let errors = [

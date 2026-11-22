@@ -1,7 +1,7 @@
-//! The gate rules that read GitHub: G5 (CI passed for the commit), the choice of G8 (the newest
-//! dev release), V3 and V4 (the version of a tag), V5 (the order of tags) and V6 (where the notes
-//! start), of `docs/18-ops-polish/01-packaging-final.md`. Each takes the parsed answers of
-//! `gh api`, and `checkout.rs` holds the git part of G8. The version rules come from `tadoru_core`.
+//! The gate rules that read GitHub: that CI passed for the commit, the choice of the newest dev
+//! release, the version of a tag, the order of tags and where the notes start. Each takes the
+//! parsed answers of `gh api`, and `checkout.rs` holds the git part of the order rule for dev
+//! releases. The version rules come from `tadoru_core`.
 
 use serde::Deserialize;
 use tadoru_core::Version;
@@ -50,7 +50,7 @@ impl AsRef<str> for Tag {
     }
 }
 
-/// G5: `run` is a passing push run of `ci.yml` for `sha`, and its one job `ci passed` succeeded.
+/// `run` is a passing push run of `ci.yml` for `sha`, and its one job `ci passed` succeeded.
 pub fn ci_passed(sha: &Sha, run: &CiRun, jobs: &[Job]) -> Result<(), Error> {
     if run.path != CI_WORKFLOW {
         return Err(Error::RunOtherWorkflow {
@@ -98,8 +98,8 @@ pub fn ci_passed(sha: &Sha, run: &CiRun, jobs: &[Job]) -> Result<(), Error> {
     }
 }
 
-/// P1: the N of a dev version tag, whose last two pre-release identifiers are `dev` and a number.
-/// Any other tag gives none.
+/// The N of a dev version tag, whose last two pre-release identifiers are `dev` and a number. Any
+/// other tag gives none.
 pub fn dev_number(tag: &str) -> Option<u64> {
     Version::parse_tag(tag).ok()?;
     // No number of `MAJOR.MINOR.PATCH` holds a `-`, so the first one starts the pre-release part.
@@ -112,8 +112,8 @@ pub fn dev_number(tag: &str) -> Option<u64> {
     number.parse().ok()
 }
 
-/// V3 and V4: the version of a tag run. The tag is `v` and the Cargo version, byte for byte, and
-/// is not a dev version.
+/// The version of a tag run. The tag is `v` and the Cargo version, byte for byte, and is not a dev
+/// version.
 pub fn tag_version(tag: &str, declared: &str) -> Result<Version, Error> {
     if tag.strip_prefix('v') != Some(declared) {
         return Err(Error::TagNotCargo {
@@ -129,8 +129,8 @@ pub fn tag_version(tag: &str, declared: &str) -> Result<Version, Error> {
     Ok(Version::parse_tag(tag)?)
 }
 
-/// G8, the choice: the tag of the published dev release with the highest N, of releases given as
-/// their tag and whether they are drafts. A draft does not count.
+/// The choice for the order rule: the tag of the published dev release with the highest N, of
+/// releases given as their tag and whether they are drafts. A draft does not count.
 pub fn newest_dev<'a>(releases: impl IntoIterator<Item = (&'a str, bool)>) -> Option<&'a str> {
     releases
         .into_iter()
@@ -140,12 +140,12 @@ pub fn newest_dev<'a>(releases: impl IntoIterator<Item = (&'a str, bool)>) -> Op
         .map(|(_, tag)| tag)
 }
 
-/// The number of dev releases that pruning keeps (P2).
+/// The number of dev releases that pruning keeps.
 pub const KEPT_DEV_RELEASES: usize = 20;
 
-/// P2, the floor: the lowest N of the 20 published dev releases with the highest N, of releases
-/// given as their tag and whether they are drafts. With fewer than 20 there is none: nothing was
-/// pruned yet.
+/// The floor: the lowest N of the 20 published dev releases with the highest N, of releases given
+/// as their tag and whether they are drafts. With fewer than 20 there is none: nothing was pruned
+/// yet.
 pub fn floor<'a>(releases: impl IntoIterator<Item = (&'a str, bool)>) -> Option<u64> {
     let mut numbers: Vec<u64> = releases
         .into_iter()
@@ -156,8 +156,8 @@ pub fn floor<'a>(releases: impl IntoIterator<Item = (&'a str, bool)>) -> Option<
     numbers.get(KEPT_DEV_RELEASES - 1).copied()
 }
 
-/// V5: `version` ranks above every other tag that is a version and not a dev version, with a
-/// release or without. A dev tag does not count, so a build of main never blocks a tag.
+/// `version` ranks above every other tag that is a version and not a dev version, with a release or
+/// without. A dev tag does not count, so a build of main never blocks a tag.
 pub fn order(version: &Version, tags: &[impl AsRef<str>]) -> Result<(), Error> {
     let own = format!("v{version}");
     for name in tags.iter().map(AsRef::as_ref).filter(|name| *name != own) {
@@ -177,9 +177,9 @@ pub fn order(version: &Version, tags: &[impl AsRef<str>]) -> Result<(), Error> {
     Ok(())
 }
 
-/// V6: the tag of the newest published release below `version`, where the notes start. A stable
-/// version counts stable releases alone, and a pre-release counts any. A release is a pre-release
-/// where its flag or its version says so. None means the whole history.
+/// The tag of the newest published release below `version`, where the notes start. A stable version
+/// counts stable releases alone, and a pre-release counts any. A release is a pre-release where its
+/// flag or its version says so. None means the whole history.
 pub fn notes_base<'a>(version: &Version, releases: &'a [GhRelease]) -> Option<&'a str> {
     releases
         .iter()

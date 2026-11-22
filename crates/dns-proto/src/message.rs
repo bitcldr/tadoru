@@ -83,7 +83,7 @@ pub struct Written {
 /// Whether [`Message::write_within_padded`] padded a message, and why not where it did not.
 ///
 /// A `bool` cannot tell a fuzz target which exit the writer took. The three exits of step 5 are a
-/// deviation from RFC 7830 section 4 that `08-encrypted-transports/05-padding.md` records.
+/// deviation from RFC 7830 section 4.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Padded {
     /// The caller asked for no padding ([`Message::write_within`]).
@@ -1663,9 +1663,8 @@ mod tests {
     /// The response code is stored whole, so dropping the EDNS state cannot
     /// quietly rewrite it.
     ///
-    /// Before ADR-016 this narrowed 0x123 to NXDOMAIN. Worse, it turned BADVERS
-    /// into NOERROR. That is the exact substitution `set_rcode` existed to
-    /// prevent, and ordinary field assignment reached it.
+    /// This once narrowed 0x123 to NXDOMAIN. Worse, it turned BADVERS into NOERROR. That is the
+    /// exact substitution `set_rcode` existed to prevent, and ordinary field assignment reached it.
     #[test]
     fn removing_edns_cannot_rewrite_the_response_code() {
         let bytes = response();

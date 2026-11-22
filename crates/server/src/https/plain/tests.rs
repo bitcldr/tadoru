@@ -1,5 +1,5 @@
-//! The tests of the three modes of a plain HTTP address (`11-console-parity/07-web-service.md`,
-//! task 5). Each runs real sockets on loopback, and each wait has a deadline.
+//! The tests of the three modes of a plain HTTP address. Each runs real sockets on loopback, and
+//! each wait has a deadline.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;

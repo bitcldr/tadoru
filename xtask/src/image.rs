@@ -1,12 +1,10 @@
-//! The image part of `check-payload`, step 6 of "The build" in
-//! `docs/18-ops-polish/01-packaging-final.md`. The payload holds the image as the OCI archive that
-//! BuildKit exports with `--output type=oci`: a tar of an OCI image layout. `index.json` names one
-//! image index, and the digest of that descriptor is the digest that GHCR must report, not the
-//! digest of `index.json`. The image index names the images of linux/amd64 and linux/arm64 alone,
-//! every blob has the digest and the size that its descriptor names, and each layer has the diff ID
-//! that the config names. The last layer of each image holds `/usr/bin/tadoru` alone: the binary
-//! of the archive of its architecture, byte for byte, with `cap_net_bind_service=+ep`
-//! (`layer.rs`).
+//! The image part of `check-payload`. The payload holds the image as the OCI archive that BuildKit
+//! exports with `--output type=oci`: a tar of an OCI image layout. `index.json` names one image
+//! index, and the digest of that descriptor is the digest that GHCR must report, not the digest of
+//! `index.json`. The image index names the images of linux/amd64 and linux/arm64 alone, every blob
+//! has the digest and the size that its descriptor names, and each layer has the diff ID that the
+//! config names. The last layer of each image holds `/usr/bin/tadoru` alone: the binary of the
+//! archive of its architecture, byte for byte, with `cap_net_bind_service=+ep` (`layer.rs`).
 //!
 //! An attestation manifest of BuildKit is refused, not skipped. It is an entry of the image index,
 //! so it is part of the digest that the release publishes, and a release publishes no
