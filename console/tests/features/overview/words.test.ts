@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs"
-// Holds the words of the overview to the table "Words on the screen" of
-// docs/02-monitor/02-overview.md. The parts of the page that are built have
+// Holds the words of the overview to the copy of the table "Words on the screen"
+// of the design page "The Overview". The parts of the page that are built have
 // their keys in common.json, with the text of the table.
 import assert from "node:assert/strict"
 import { test } from "node:test"
@@ -9,7 +9,8 @@ import type { Health } from "../../../lib/api/health.ts"
 import type { Info } from "../../../lib/api/info.ts"
 import { healthProblems, lineProblems, problemHelp } from "../../../features/overview/health.ts"
 import { SERIES } from "../../../features/overview/series.ts"
-import { english, laterWord, wordsTable } from "../../helpers.ts"
+import { OVERVIEW_WORDS } from "../../fixtures/words/overview.ts"
+import { english, laterWord } from "../../helpers.ts"
 
 type CertificateState = NonNullable<Health["certificates"]>[number]["state"]
 type BlockingState = NonNullable<Health["blocking_disabled"]>["state"]
@@ -33,8 +34,6 @@ const SECRET_REASONS: SecretReason[] = [
   "directory_unread",
   "unsettled",
 ]
-
-const FEATURE = "docs/02-monitor/02-overview.md"
 
 // The setting enabled of blocking.toml: on, and off, which gives the problem
 // of the setting (03-blocklists.md task 8).
@@ -65,7 +64,7 @@ const BUILT = [
 ]
 
 test("each key of the built parts has the text of the table", () => {
-  const rows = wordsTable(FEATURE).filter(([key]) => BUILT.some((prefix) => key.startsWith(prefix)))
+  const rows = OVERVIEW_WORDS.filter(([key]) => BUILT.some((prefix) => key.startsWith(prefix)))
   assert.ok(rows.length >= 40, `the table gave only ${rows.length} rows`)
   for (const [key, text] of rows) {
     assert.equal(english(key), text, key)
@@ -126,7 +125,7 @@ test("each key that the helpers give has a text", () => {
   for (const key of new Set(keys)) {
     assert.equal(typeof english(key), "string", key)
   }
-  const table = new Set(wordsTable(FEATURE).map(([key]) => key))
+  const table = new Set(OVERVIEW_WORDS.map(([key]) => key))
   const secrets = keys.filter((key) => key.startsWith("overview.health.secret."))
   assert.equal(new Set(secrets).size, SECRET_REASONS.length + 1)
   for (const key of secrets) assert.ok(table.has(key), `the words table has no ${key}`)
@@ -230,7 +229,7 @@ test("each problem that the helpers give has its line of help", () => {
     assert.ok(helps.has(`overview.health.help.${name}`), name)
   }
   for (const key of helps) assert.equal(typeof english(key), "string", key)
-  const table = new Set(wordsTable(FEATURE).map(([key]) => key))
+  const table = new Set(OVERVIEW_WORDS.map(([key]) => key))
   for (const key of helps) assert.ok(table.has(key), `the words table has no ${key}`)
 })
 
@@ -335,7 +334,7 @@ test("the labels of the values use keys of the table", () => {
   const source = ["features/overview/cards.tsx"]
     .map((path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"))
     .join("\n")
-  const table = new Set(wordsTable(FEATURE).map(([key]) => key))
+  const table = new Set(OVERVIEW_WORDS.map(([key]) => key))
   for (const key of [
     "overview.cards.share",
     "overview.cards.latencySince",

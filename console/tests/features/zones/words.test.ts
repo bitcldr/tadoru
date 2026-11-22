@@ -1,7 +1,8 @@
-// Holds the words of the Zones pages to the tables "Words on the screen" of
-// docs/06-serve/01-zones.md, 02-zone-files-and-stubs.md and 03-record-fields.md, and to the keys of the page
-// of a zone in the table of 04-zone-replication.md. Each key of the table has its text in common.json, and each
-// key that the helpers of features/zones/ can give has a text.
+// Holds the words of the Zones pages to the copies of the tables "Words on the screen" of the
+// design pages "The Zones Pages", "Zone Files and Stub Zones" and "Fields for Each Record Type",
+// and to the keys of the page of a zone in the copy of the table of "Zone Transfers and NOTIFY".
+// Each key of the table has its text in common.json, and each key that the helpers of
+// features/zones/ can give has a text.
 import assert from "node:assert/strict"
 import { readdirSync, readFileSync } from "node:fs"
 import { test } from "node:test"
@@ -16,16 +17,15 @@ import { paramNotes, type SvcKey } from "../../../features/zones/svc-params.ts"
 import { recordsStep } from "../../../features/zones/records-outcome.ts"
 import { zoneRows } from "../../../features/zones/view.ts"
 import { SERIAL_CHOICES } from "../../../features/zones/add.ts"
-import { english, wordsTable } from "../../helpers.ts"
+import { RECORD_FIELDS_WORDS } from "../../fixtures/words/record-fields.ts"
+import { REPLACE_AND_NOTES_WORDS } from "../../fixtures/words/replace-and-notes.ts"
+import { ZONE_FILES_WORDS } from "../../fixtures/words/zone-files.ts"
+import { ZONE_TRANSFERS_WORDS } from "../../fixtures/words/zone-transfers.ts"
+import { ZONES_WORDS } from "../../fixtures/words/zones.ts"
+import { english } from "../../helpers.ts"
 
-const FEATURE = "docs/06-serve/01-zones.md"
-const FILES_FEATURE = "docs/06-serve/02-zone-files-and-stubs.md"
-const FIELDS_FEATURE = "docs/06-serve/03-record-fields.md"
-const REPLICATION_FEATURE = "docs/06-serve/04-zone-replication.md"
-const REPLACE_FEATURE = "docs/06-serve/05-replace-and-notes.md"
-
-// The keys of the table of 05-replace-and-notes.md that the landed tasks use.
-// Each task adds its keys here, so the table can name keys of later tasks.
+// The keys of the table of "Replace the Records, Comments and Expiry Times" that the landed
+// tasks use. Each task adds its keys here, so the table can name keys of later tasks.
 const REPLACE_LANDED = [
   "zones.replaceSet.box",
   "zones.replaceSet.help",
@@ -75,14 +75,14 @@ const REPLACE_LANDED = [
 
 // The rows of the table of zone replication that the page of a zone uses.
 // The other rows are the words of the DNS page and of History.
-function replicationRows(): [string, string][] {
-  return wordsTable(REPLICATION_FEATURE).filter(([key]) => key.startsWith("zones."))
+function replicationRows(): (readonly [string, string])[] {
+  return ZONE_TRANSFERS_WORDS.filter(([key]) => key.startsWith("zones."))
 }
 
 const NOW = Date.UTC(2026, 9, 21, 12, 0, 0)
 
 test("each key of the table has the text of the table", () => {
-  const rows = wordsTable(FEATURE)
+  const rows = ZONES_WORDS
   assert.ok(rows.length >= 90, `the table gave only ${rows.length} rows`)
   for (const [key, text] of rows) {
     assert.equal(english(key), text, key)
@@ -90,7 +90,7 @@ test("each key of the table has the text of the table", () => {
 })
 
 test("each key of the table of zone files and stubs has the text of the table", () => {
-  const rows = wordsTable(FILES_FEATURE)
+  const rows = ZONE_FILES_WORDS
   assert.ok(rows.length >= 30, `the table gave only ${rows.length} rows`)
   for (const [key, text] of rows) {
     assert.equal(english(key), text, key)
@@ -98,7 +98,7 @@ test("each key of the table of zone files and stubs has the text of the table", 
 })
 
 test("each key of the table of record fields has the text of the table", () => {
-  const rows = wordsTable(FIELDS_FEATURE)
+  const rows = RECORD_FIELDS_WORDS
   assert.ok(rows.length >= 25, `the table gave only ${rows.length} rows`)
   for (const [key, text] of rows) {
     assert.equal(english(key), text, key)
@@ -115,7 +115,7 @@ test("each key of the page of a zone in the table of zone replication has the te
 
 test("no key is in two tables", () => {
   const seen = new Set<string>()
-  const rows = [...[FEATURE, FILES_FEATURE, FIELDS_FEATURE].flatMap((path) => wordsTable(path)), ...replicationRows()]
+  const rows = [...ZONES_WORDS, ...ZONE_FILES_WORDS, ...RECORD_FIELDS_WORDS, ...replicationRows()]
   for (const [key] of rows) {
     assert.ok(!seen.has(key), key)
     seen.add(key)
@@ -123,12 +123,7 @@ test("no key is in two tables", () => {
 })
 
 test("no key of the table is both a text and the parent of other keys", () => {
-  const keys = [
-    ...wordsTable(FEATURE),
-    ...wordsTable(FILES_FEATURE),
-    ...wordsTable(FIELDS_FEATURE),
-    ...replicationRows(),
-  ].map(([key]) => key)
+  const keys = [...ZONES_WORDS, ...ZONE_FILES_WORDS, ...RECORD_FIELDS_WORDS, ...replicationRows()].map(([key]) => key)
   for (const key of keys) {
     assert.ok(!keys.some((other) => other.startsWith(`${key}.`)), key)
   }
@@ -645,7 +640,7 @@ test("each problem of PEM text has a text", async () => {
 })
 
 test("each landed key of the table of the replace and the notes has the text of the table", () => {
-  const rows = new Map(wordsTable(REPLACE_FEATURE))
+  const rows = new Map(REPLACE_AND_NOTES_WORDS)
   assert.ok(rows.size >= 30, `the table gave only ${rows.size} rows`)
   for (const key of REPLACE_LANDED) {
     assert.equal(english(key), rows.get(key), key)
