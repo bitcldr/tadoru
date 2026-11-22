@@ -402,29 +402,29 @@ pub(crate) struct Record {
 /// directory and of the runtime root as the checks held them, and the boot of now. A restore into
 /// the state root holds no directory in memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Runs {
-    pub(crate) root: Root,
+pub struct Runs {
+    pub root: Root,
     /// The id of the store that runs.
-    pub(crate) id: StoreId,
-    pub(crate) memory: Option<HeldAt>,
-    pub(crate) boot: Option<BootId>,
+    pub id: StoreId,
+    pub memory: Option<HeldAt>,
+    pub boot: Option<BootId>,
 }
 
 /// The identities of the directory of a store in memory and of its runtime root.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct HeldAt {
+pub struct HeldAt {
     pub(crate) directory: Identity,
     pub(crate) runtime_root: Identity,
 }
 
 /// What a record of the place keeps of the old copies that the file as found names.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Pending {
+pub struct Pending {
     /// The pending record that the new record keeps.
-    pub(crate) cleanup: Option<Cleanup>,
+    pub cleanup: Option<Cleanup>,
     /// An old copy that the record cannot keep, since it keeps one only: its record ends here,
     /// and the server says so, since it reports that copy no more.
-    pub(crate) unkept: Option<Cleanup>,
+    pub unkept: Option<Cleanup>,
     /// The runtime root of the store in memory is not the one that held it in this boot, and the
     /// directory of the store that runs is not the one that the file names.
     pub(crate) replaced: bool,
@@ -487,7 +487,7 @@ impl Runs {
 ///   reported. Where the file keeps an old copy already, that one stays, and the place of
 ///   before is unkept.
 /// - Otherwise the pending record of before, unless it names the store that runs.
-pub(crate) fn pending_record(found: Option<&Recorded>, runs: &Runs) -> Pending {
+pub fn pending_record(found: Option<&Recorded>, runs: &Runs) -> Pending {
     let Some(found) = found else {
         return Pending::default();
     };
@@ -531,7 +531,7 @@ pub(crate) fn pending_record(found: Option<&Recorded>, runs: &Runs) -> Pending {
 /// What a look at the pending record of `recorded` finds, for a report that the writer does not
 /// keep: the plan of a restore, or an old copy that a record cannot keep. `running` is the
 /// directory of the store that runs, where one does. It reads, and writes nothing.
-pub(crate) fn old_copy_of(
+pub fn old_copy_of(
     state_root: &Path,
     runtime_root: &Path,
     recorded: Recorded,
@@ -741,7 +741,7 @@ impl PlaceFile {
     any(not(test), not(debug_assertions)),
     allow(unused_imports, reason = "only the tests of a debug build call it")
 )]
-pub(crate) use super::old_copy::{Read, hook as read_hook};
+pub use super::old_copy::{Read, hook as read_hook};
 
 /// The identity that a test gives a state root in place of the file system's, for the whole
 /// process, as the system can give the identity of a removed directory to a later one (review
@@ -777,7 +777,7 @@ pub(crate) mod identity_for_tests {
 
 /// The boot that a start of the store under `state_root` records: the kernel's, or the one that a
 /// test gives that state root.
-pub(crate) fn boot_at(state_root: &Path) -> Option<BootId> {
+pub fn boot_at(state_root: &Path) -> Option<BootId> {
     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     if let Some(given) = boot_for_tests::get(state_root) {
         return given;
@@ -790,7 +790,7 @@ pub(crate) fn boot_at(state_root: &Path) -> Option<BootId> {
 /// stands for a reboot sets it.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 #[cfg_attr(not(test), allow(dead_code, reason = "only the tests call it"))]
-pub(crate) mod boot_for_tests {
+pub mod boot_for_tests {
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
 
@@ -799,7 +799,7 @@ pub(crate) mod boot_for_tests {
     static GIVEN: Mutex<Vec<(PathBuf, Option<BootId>)>> = Mutex::new(Vec::new());
 
     /// Give the starts under `state_root` the boot `boot`, as after a reboot.
-    pub(crate) fn set(state_root: &Path, boot: Option<BootId>) {
+    pub fn set(state_root: &Path, boot: Option<BootId>) {
         let mut given = GIVEN
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);

@@ -31,7 +31,9 @@ pub mod prune_lock;
 pub mod record_times;
 /// The rewrite of each state store with the server stopped.
 pub mod rewrite;
-pub mod telemetry;
+// The query log has a crate of its own. Its callers move to that crate one at a time, and until the
+// last of them has moved, this name keeps the old path.
+pub use query_log as telemetry;
 pub mod witness;
 
 pub use auth::{

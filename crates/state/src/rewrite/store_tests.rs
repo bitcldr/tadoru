@@ -393,12 +393,13 @@ fn the_files_of_a_start_refuse_their_store() {
     }
 }
 
-/// R14. Every file of the state crate named like a store is a store of the rewrite or is named
-/// left. Break: a new store with neither.
+/// R14. Every file of the crates of the stores, `state` and `query-log`, named like a store is a
+/// store of the rewrite or is named left. Break: a new store with neither.
 #[test]
 fn every_store_is_rewritten_or_named_left() {
     let mut found = BTreeSet::new();
-    let mut walk = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut walk = vec![crate_dir.join("src"), crate_dir.join("../query-log/src")];
     while let Some(directory) = walk.pop() {
         for entry in std::fs::read_dir(&directory).unwrap() {
             let path = entry.unwrap().path();

@@ -14,7 +14,7 @@ use super::scrub::pragma;
     clippy::expect_used,
     reason = "a fixture of the tests, which fail loudly"
 )]
-pub(crate) fn pages_in_use(connection: &Connection) -> BTreeSet<u64> {
+pub fn pages_in_use(connection: &Connection) -> BTreeSet<u64> {
     let mut pages: BTreeSet<u64> = connection
         .prepare("SELECT pageno FROM dbstat")
         .expect("dbstat reads")
@@ -36,7 +36,7 @@ pub(crate) fn pages_in_use(connection: &Connection) -> BTreeSet<u64> {
 }
 
 /// The pages of a file of pages of `page_size` bytes where `marker` starts.
-pub(crate) fn pages_holding(bytes: &[u8], marker: &str, page_size: u64) -> Vec<u64> {
+pub fn pages_holding(bytes: &[u8], marker: &str, page_size: u64) -> Vec<u64> {
     bytes
         .windows(marker.len())
         .enumerate()

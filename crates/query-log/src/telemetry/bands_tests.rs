@@ -226,9 +226,9 @@ fn the_band_of_a_share_holds_the_value_at_its_rank() {
 }
 
 /// The files of the fuzz target, written by the encoder where somebody asks for them:
-/// `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p state seeds`. A binary format cannot have hand-written
-/// seeds. Without the variable, this checks that each seed is what the encoder writes now, and that
-/// each regression input is still refused for its reason.
+/// `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p query-log seeds`. A binary format cannot have
+/// hand-written seeds. Without the variable, this checks that each seed is what the encoder writes
+/// now, and that each regression input is still refused for its reason.
 #[test]
 fn seeds_for_the_decoder() {
     let fuzz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz");

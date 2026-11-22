@@ -4,13 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "The SQLite stores, one concrete type per concern and no shared trait: the command log, the accounts and what proves them, the query log, the serial witness of the zones of this node, and the time that each record of a zone last changed here. The DHCP leases join it in phase 15."
+description = "The SQLite stores of the state root, one concrete type per concern and no shared trait: the command log, the accounts and what proves them, the serial witness of the zones of this node, and the time that each record of a zone last changed here. It also holds the backup, the restore and the rewrite of every store of the state root, the query log included, which has a crate of its own."
 
 # Rule: the SQLite stores, one concrete type per concern. It persists domain
 # types from `tadoru-core` and knows nothing about the shape of a configuration
-# file (`docs/00-project/01-architecture.md`). Of DNS it knows two things: the
-# filter of the query log reads a name with `dns-proto`, to keep a subtree to
-# the boundaries of labels, and the serial witness orders serials by
+# file. Of DNS it knows one thing: the serial witness orders serials by
 # `dns_proto::is_ahead`, the one rule of RFC 1982.
 [dependencies]
 dns-proto.workspace = true
@@ -38,8 +36,11 @@ tadoru-core.workspace = true
 # The open and the migration of a database file, and `StoreError`, which `state` shares with the
 # query log (ADR-378).
 sqlite-base.workspace = true
-# The progress handler of `hooks` lets a fold on a snapshot of its own end inside a statement when
-# the writer cancels it (ADR-325).
+# The backup, the restore and the rewrite of the state root carry `telemetry.sqlite` and read
+# `telemetry.place`, so they reach the query log.
+query-log.workspace = true
+# The progress handler of `hooks`, which the tests of the record changes of the command log use to
+# count the steps of a query.
 rusqlite = { workspace = true, features = ["hooks"] }
 thiserror.workspace = true
 tracing.workspace = true
@@ -58,11 +59,13 @@ rustix.workspace = true
 # `debug_assertions` never reads. Off in an ordinary build of the binary. A build with
 # `--all-targets` turns it on, because it builds the tests of `tadoru` too, and every hook needs
 # debug assertions as well, so no release build holds one.
-test-support = ["sqlite-base/test-support"]
+test-support = ["sqlite-base/test-support", "query-log/test-support"]
 
 [dev-dependencies]
 # The record of each open that `page_tests` reads, and the fixture `open::open`.
 sqlite-base = { workspace = true, features = ["test-support"] }
+# The hooks and the fixtures of the query log that the tests of the backup set.
+query-log = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 # The tests of the metrics of the serial witness read what a write records, as `/metrics` serves it.
 metrics-exporter-prometheus.workspace = true

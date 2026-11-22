@@ -96,7 +96,7 @@ fn insert_rows(
 /// (1,000,000 by default) over 100,000 names; the live read of the two clock hours, each with
 /// `LIVE_ROWS` rows, over 2000 names or, with `TADORU_LIVE_HOSTS=97`, up to 194,000 (30,000 in an
 /// hour); and the size of an hour of counts and of the lists. The old hours hold 1000 clients.
-/// `cargo test --release -p state --lib -- --ignored the_live_read_at_the_size_of_the_log --nocapture`
+/// `cargo test --release -p query-log --lib -- --ignored the_live_read_at_the_size_of_the_log --nocapture`
 #[test]
 #[ignore = "a measure, run by hand in release mode"]
 fn the_live_read_at_the_size_of_the_log() {
@@ -489,7 +489,7 @@ fn watch_rows(
 /// writer loop of a store. It says the longest gap of the commits, the longest wait of a row, the
 /// drops and the peak of the write-ahead log, while the thread reads and the writer publishes.
 /// Then the control: `fold_now` folds the same hour again on the writer, under the same rows.
-/// `cargo test --release -p state --lib -- --ignored the_fold_on_a_snapshot_under_ingestion
+/// `cargo test --release -p query-log --lib -- --ignored the_fold_on_a_snapshot_under_ingestion
 /// --nocapture`
 #[test]
 #[ignore = "a measure, run by hand in release mode"]
@@ -606,7 +606,8 @@ fn the_fold_on_a_snapshot_under_ingestion() {
 /// memory of the process while the thread reads the 24 hours. Each hour holds 1001 names, 1001
 /// blocked names and 1001 clients, each name of 253 bytes, the longest that DNS allows, so each
 /// list holds 1000 keys and `other`. Linux only: it reads `/proc/self/status`.
-/// `cargo test --release -p state --lib -- --ignored the_publication_of_a_full_pass --nocapture`
+/// `cargo test --release -p query-log --lib -- --ignored the_publication_of_a_full_pass
+/// --nocapture`
 #[test]
 #[ignore = "a measure, run by hand in release mode"]
 fn the_publication_of_a_full_pass() {
@@ -699,7 +700,7 @@ fn the_publication_of_a_full_pass() {
 /// by default) from the watermark of 0, after one fold that warms the cache, then times
 /// `bucket_of` alone as many times, and prints the median of each. `docs/99-reference/benchmarks.md`
 /// records five of each:
-/// `TADORU_RUNS=5 cargo test --release -p state --lib -- --ignored the_fold_of_the_busiest_hour --nocapture`
+/// `TADORU_RUNS=5 cargo test --release -p query-log --lib -- --ignored the_fold_of_the_busiest_hour --nocapture`
 #[test]
 #[ignore = "a measure, run by hand in release mode"]
 fn the_fold_of_the_busiest_hour() {

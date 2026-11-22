@@ -282,7 +282,10 @@ jobs:
               snapshot_decode
           - crate: state
             targets: >-
-              bands_decode archive_head
+              archive_head
+          - crate: query-log
+            targets: >-
+              bands_decode
           - crate: outbound
             targets: >-
               proxy_head proxy_reply

@@ -1,0 +1,49 @@
+[package]
+name = "query-log"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The query log and its statistics in telemetry.sqlite. It holds the row of each query and the queue that the query path fills with no wait, the writer thread, the hourly folds and the reads of the console, and telemetry.place, which says where the store runs. It knows nothing of the other stores, the backup or the configuration files."
+
+# Rule: the query log and nothing else. It never depends on `state`: the backup and the rewrite of
+# the state root reach the query log, and not the reverse. Of DNS it knows one thing: the filter
+# of a subtree reads a name with `dns-proto`, to keep it to the boundaries of labels.
+[dependencies]
+dns-proto.workspace = true
+tadoru-core.workspace = true
+# The open and the migration of the file of the store, and `StoreError`, which the query log
+# shares with the other stores.
+sqlite-base.workspace = true
+metrics.workspace = true
+rand.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+# The progress handler of `hooks` lets a fold on a snapshot of its own end inside a statement when
+# the writer cancels it.
+rusqlite = { workspace = true, features = ["hooks"] }
+thiserror.workspace = true
+tracing.workspace = true
+rustix.workspace = true
+
+[features]
+# The gates that hold the open of the query log (`gate`): in process for the tests of other crates,
+# and across processes through the variables `TADORU_TEST_QUERY_LOG_GATE` and
+# `TADORU_TEST_QUERY_LOG_GATE_ROOT` for the tests of the binary, which a build without
+# `debug_assertions` never reads. Also the boot and the failed read that a test gives a start, and
+# the fixtures of the tests, such as the pages of a file and a log of an older build. Off in an
+# ordinary build of the binary, and every hook needs debug assertions as well.
+test-support = ["sqlite-base/test-support"]
+
+[dev-dependencies]
+# The record of each open, and the fixture `open::open` of the tests.
+sqlite-base = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
+# The tests of the metrics read what a write records, as `/metrics` serves it.
+metrics-exporter-prometheus.workspace = true
+# The tests of the lines of the log read what the store logs.
+tracing-subscriber.workspace = true
+rusqlite = { workspace = true, features = ["limits", "hooks"] }
+
+[lints]
+workspace = true

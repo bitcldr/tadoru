@@ -18,7 +18,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use state::telemetry::bands::{BANDS, Band, Bands, LIMIT, Sums, nearest_rank};
+use query_log::bands::{BANDS, Band, Bands, LIMIT, Sums, nearest_rank};
 
 fuzz_target!(|data: &[u8]| {
     let Ok(bands) = Bands::decode(data) else {

@@ -562,7 +562,7 @@ fn a_walk_that_runs_out_of_time_while_it_reads_is_past() {
 /// (65,536 by default), each with a path of `TADORU_PATH_BYTES` bytes (3,000 by default), beside
 /// `TADORU_FOLDED_ROWS` folded rows (100,000): the header, the walk and the probes, from a cold
 /// cache of the file and again warm. A measure, not a bound.
-/// `cargo test --release -p state --lib -- --ignored measure_the_quick_figure_of_a_redaction`
+/// `cargo test --release -p query-log --lib -- --ignored measure_the_quick_figure_of_a_redaction`
 /// with `--nocapture`.
 #[test]
 #[ignore = "a measure, run by hand in release mode"]

@@ -1593,7 +1593,7 @@ const MIB: u64 = 1024 * 1024;
 /// at the last row. For each it prints the time of the redaction (the `UPDATE` and the commit,
 /// with its checkpoint), the size of the write-ahead log after it, the most that the temporary files
 /// of SQLite held, the time of the scrub with its steps, and the file before and after.
-/// `TADORU_QUERIES_MIB=256 cargo test --release -p state --lib -- --ignored
+/// `TADORU_QUERIES_MIB=256 cargo test --release -p query-log --lib -- --ignored
 /// the_cost_of_a_redaction_and_its_scrub --nocapture`.
 #[test]
 #[ignore = "a measure, run by hand: see `99-reference/benchmarks.md`"]
