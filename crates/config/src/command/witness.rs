@@ -843,11 +843,11 @@ impl ConfigManager {
 
     /// Set the gauges of the witness that a publish of the view of `zones` sets: the zones that
     /// it stops ([`crate::telemetry::WITNESS_STOPS`]), and, where this process holds a witness,
-    /// its rows (`state::telemetry::names::WITNESS_ROWS`) from the copy of their serials.
+    /// its rows (`state::witness::names::WITNESS_ROWS`) from the copy of their serials.
     pub(super) fn set_witness_gauges(&self, zones: &zone::Zones) {
         set_stop_gauge(zones);
         if let Some(serials) = self.witness_serials.load().as_ref() {
-            metrics::gauge!(state::telemetry::names::WITNESS_ROWS)
+            metrics::gauge!(state::witness::names::WITNESS_ROWS)
                 .set(f64::from(u32::try_from(serials.len()).unwrap_or(u32::MAX)));
         }
     }

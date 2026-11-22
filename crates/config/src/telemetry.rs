@@ -2,7 +2,7 @@
 //!
 //! Each move of a serial past the serial witness, and the zones that the witness stops
 //! (`docs/12-zone-replication/01-serial-witness.md`, "What an operator sees"). The store records
-//! its own in `state::telemetry::names`. The binary describes each one.
+//! its own in `state::witness::names`. The binary describes each one.
 
 /// Each list of differences that started empty at a publish that landed, by `reason`: `start`,
 /// `served-nothing`, `move`, `apex`, `whole-zone-time`, `bound`, `budget`, `refused` or `digest`

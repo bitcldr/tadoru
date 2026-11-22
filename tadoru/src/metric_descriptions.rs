@@ -11,7 +11,7 @@ use resolver::telemetry as resolver;
 use server::telemetry as server;
 use state::auth::names as auth;
 use state::telemetry::names as querylog;
-use state::telemetry::names as witness;
+use state::witness::names as witness;
 
 use metrics_exporter_prometheus::{BuildError, Matcher, PrometheusBuilder};
 
@@ -320,12 +320,15 @@ mod tests {
     fn every_declared_metric_exports_a_description() {
         let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates");
         let mut names = BTreeSet::new();
-        // The telemetry module of each crate, and the store of the accounts, whose names live
-        // beside it.
+        // The telemetry module of each crate, and the stores of the accounts and of the serial
+        // witness, whose names live beside them.
         let files = std::fs::read_dir(&crates)
             .unwrap()
             .map(|entry| entry.unwrap().path().join("src/telemetry.rs"))
-            .chain([crates.join("state/src/auth.rs")]);
+            .chain([
+                crates.join("state/src/auth.rs"),
+                crates.join("state/src/witness.rs"),
+            ]);
         for path in files {
             let Ok(source) = std::fs::read_to_string(path) else {
                 continue;
@@ -344,8 +347,18 @@ mod tests {
                 }
             }
         }
-        assert!(names.contains("dns_queries_total"));
-        assert!(names.contains("dns_querylog_rows_total"));
+        // Hand-written sentinels, one per file that the scan reads beyond the telemetry modules,
+        // so a scan that misses a file fails rather than checks less.
+        for sentinel in [
+            "dns_queries_total",
+            "dns_querylog_rows_total",
+            "dns_auth_log_cut_pending",
+            "dns_zone_witness_failures_total",
+            "dns_zone_witness_sync_seconds",
+            "dns_zone_witness_rows",
+        ] {
+            assert!(names.contains(sentinel), "the scan found no {sentinel}");
+        }
         let recorder = PrometheusBuilder::new().build_recorder();
         let handle = recorder.handle();
         with_local_recorder(&recorder, || {

@@ -148,20 +148,20 @@ fn no_page_cites_a_decision() {
     }
 }
 
-/// Every metric name that a `telemetry.rs` of the workspace declares, sorted.
+/// Every metric name that the scanned files of the workspace declare, sorted.
 ///
 /// A metric is a `pub const` whose value starts with `dns_`, which is how each crate names the
-/// metrics it records, in its `telemetry.rs`, and the store of the accounts in `auth.rs`. The file
-/// is read as text, because six crates hold the names and none of
-/// them depends on the others.
+/// metrics it records, in its `telemetry.rs`, the store of the accounts in `auth.rs`, and the serial
+/// witness in `witness.rs`. The files are read as text, because eight crates hold the names and
+/// none of them depends on the others.
 fn metric_names() -> Vec<String> {
     let crates = manual()
         .parent()
         .expect("the workspace root is one directory up")
         .join("crates");
     let mut names = Vec::new();
-    // The telemetry module of each crate, and the store of the accounts, whose names live beside
-    // it (ADR-328).
+    // The telemetry module of each crate, and the stores of the accounts (ADR-328) and of the
+    // serial witness, whose names live beside them.
     let files = std::fs::read_dir(&crates)
         .expect("crates/ is there")
         .map(|entry| {
@@ -170,7 +170,10 @@ fn metric_names() -> Vec<String> {
                 .path()
                 .join("src/telemetry.rs")
         })
-        .chain([crates.join("state/src/auth.rs")]);
+        .chain([
+            crates.join("state/src/auth.rs"),
+            crates.join("state/src/witness.rs"),
+        ]);
     for telemetry in files {
         let Ok(text) = std::fs::read_to_string(&telemetry) else {
             continue;
@@ -229,7 +232,7 @@ fn the_page_of_metrics_names_every_metric() {
     for row in &rows {
         assert!(
             names.contains(row),
-            "manual/observability.md has a row for {row}, which no telemetry.rs declares"
+            "manual/observability.md has a row for {row}, which no scanned file declares"
         );
     }
 }

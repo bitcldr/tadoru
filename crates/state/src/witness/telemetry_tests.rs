@@ -3,9 +3,9 @@
 
 use metrics_exporter_prometheus::PrometheusBuilder;
 
+use super::names::{WITNESS_FAILURES, WITNESS_ROWS, WITNESS_SYNC, WITNESS_SYNC_BUCKETS};
 use super::tests::{served, store};
 use super::*;
-use crate::telemetry::names::{WITNESS_FAILURES, WITNESS_ROWS, WITNESS_SYNC};
 
 /// What `run` records, in the text that `/metrics` serves.
 fn rendered(run: impl FnOnce()) -> String {
@@ -79,4 +79,29 @@ fn a_write_that_lands_counts_no_failure() {
     });
     assert_eq!(value(&text, WITNESS_FAILURES), None, "{text}");
     assert_eq!(value(&text, WITNESS_ROWS), Some(1.0), "{text}");
+}
+
+/// The names follow the rule that `pipeline::telemetry` sets, which this crate cannot depend on and
+/// must not contradict. Break: name the counter of the failures without `_total`.
+#[test]
+fn every_metric_name_of_the_witness_follows_the_convention() {
+    for name in [WITNESS_FAILURES, WITNESS_SYNC, WITNESS_ROWS] {
+        assert!(name.starts_with("dns_"), "{name} lacks the prefix");
+        assert!(
+            name.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
+            "{name} is not lowercase with underscores"
+        );
+    }
+    assert!(WITNESS_FAILURES.ends_with("_total"), "a counter says so");
+    assert!(!WITNESS_ROWS.ends_with("_total"), "a gauge does not");
+    assert!(
+        WITNESS_SYNC.ends_with("_seconds"),
+        "a histogram names its unit"
+    );
+    assert!(
+        WITNESS_SYNC_BUCKETS
+            .windows(2)
+            .all(|pair| pair[0] < pair[1]),
+        "the edges rise"
+    );
 }
