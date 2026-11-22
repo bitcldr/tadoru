@@ -1,0 +1,135 @@
+// A copy of the tables "Words on the screen" of the design page "Zone Files and Stub Zones" of the
+// console. The design leaves this repository (decision 918), so the tests read no page of it. A
+// change of the table changes the design page, this copy and common.json together. Each row is a
+// key of common.json and its English text.
+export const ZONE_FILES_WORDS: readonly (readonly [string, string])[] = [
+  ["zones.fromDefaults", "Start with an SOA and an NS record"],
+  ["zones.fromFile", "From a zone file"],
+  ["zones.stub.listed", "Servers that you list"],
+  [
+    "zones.stub.listedHelp",
+    'This server keeps the servers in the files of the zone. The page of the zone then says "{{word}}".',
+  ],
+  [
+    "zones.stub.defaults",
+    "A new stub tests its answers with DNSSEC, and refuses answers with private addresses, such as 10.0.0.53. The console cannot change that yet. Change rebind_protection and dnssec in its zone.toml on the server.",
+  ],
+  ["zones.stub.primariesHelp", "One address on each line, such as 192.168.1.2 or 192.168.1.2:5353. One to eight."],
+  ["zones.stub.server", "Server {{number}}"],
+  ["zones.stub.serverHelp", "The full name, such as dc1.corp.example."],
+  ["zones.stub.serverAddresses", "Addresses"],
+  ["zones.stub.addressesHelp", "One address on each line, such as 10.0.0.53. No port."],
+  ["zones.stub.needsAddress", "{{name}} is inside the zone, so it needs an address."],
+  [
+    "zones.stub.oneLabel",
+    "{{name}} is a name of its own, outside the zone. For a server inside the zone, write {{inside}}.",
+  ],
+  ["zones.stub.addServer", "Add a server"],
+  ["zones.stub.removeServer", "Remove server {{number}}"],
+  ["zones.file.label", "Zone file"],
+  ["zones.file.needed", "Choose a zone file."],
+  ["zones.file.tooLarge", "{{file}} is {{size}}. The server takes a zone file of 16 MiB at most."],
+  ["zones.file.notText", "{{file}} is not UTF-8 text. Save it as UTF-8, then choose it again."],
+  ["zones.file.unread", "The browser cannot read {{file}}. Choose it again."],
+  ["zones.replace", "Replace records from a file"],
+  ["zones.updatesOnServer", "Takes updates: replace its records on the server."],
+  ["zones.replaceTitle", "Replace the records of {{name}}?"],
+  [
+    "zones.replaceDescription",
+    "The server deletes every record of {{name}}, and serves the records of the file in their place. A record that the file does not hold is gone, also a record that is off. The serial comes from the file.",
+  ],
+  ["zones.replaceCopy", "Download the zone file first to keep a copy."],
+  ["zones.replaceAction", "Replace records"],
+  ["zones.replaced", "Records of {{name}} replaced"],
+  [
+    "zones.replaceStale",
+    '{{name}} changed after the page read it. Look at its records, then click "Replace records" again.',
+  ],
+  [
+    "zones.replaceUnknown",
+    'The server did not say whether it replaced the records. Click "Replace records" to ask again. The same request cannot apply twice.',
+  ],
+  ["zones.importRecords.menu", "Import records from a file"],
+  ["zones.importRecords.title", "Import records into {{name}}"],
+  [
+    "zones.importRecords.description",
+    "The server adds the records of a zone file to {{name}}, as one change of its records.",
+  ],
+  [
+    "zones.importRecords.fileHelp",
+    "A text file of records, such as the line nas 300 IN A 192.168.1.10. A name with no final dot is under the zone. 1 MiB and about 10,000 records at most.",
+  ],
+  ["zones.importRecords.tooLarge", "{{file}} is {{size}}. The server imports a file of 1 MiB at most."],
+  ["zones.importRecords.box", "Replace the records of each name and type in the file"],
+  [
+    "zones.importRecords.boxHelp",
+    "Without this box, the import only adds records, and each record of the zone keeps its TTL, comment and expiry time. With it, the zone keeps only the records of the file at each name and type that the file adds to. For example, with the line www 300 IN A 192.0.2.20 in the file, the other addresses of www go. Records that are off stay off.",
+  ],
+  [
+    "zones.importRecords.waitsDraft",
+    "Save or discard your changes to the records first. The import is a change of its own.",
+  ],
+  ["zones.importRecords.waitsSave", "Your changes to the records are being saved. Wait for the save to end."],
+  ["zones.importRecords.waitsRead", "The records are loading. Wait for them to show."],
+  ["zones.importRecords.waitsReadFailed", 'The records did not load, so the import cannot start. Click "Read again".'],
+  [
+    "zones.importRecords.waitsReadFailedReview",
+    'The records did not load, so the import cannot start. Click "Back", then "Read again".',
+  ],
+  ["zones.importRecords.reviewLine", "Import the records of {{file}} into {{name}}"],
+  [
+    "zones.importRecords.reviewLineReplace",
+    "Import the records of {{file}} into {{name}}, and replace each name and type that it holds",
+  ],
+  ["zones.importRecords.file", "File"],
+  ["zones.importRecords.fileValue", "{{file}}, {{size}}"],
+  ["zones.importRecords.same", "Records that the zone has"],
+  ["zones.importRecords.sameKeep", "Stay. The file adds to them."],
+  ["zones.importRecords.sameReplace", "Leave at each name and type that the file adds to."],
+  ["zones.importRecords.recordsNow", "Records in the zone now"],
+  ["zones.importRecords.serialNow", "Serial now"],
+  [
+    "zones.importRecords.reviewHelp",
+    "The server reads the file, and checks each record against the zone. The zone keeps its own SOA record, so the server skips the SOA of the file and each record that is off in it. The serial moves by the serial number scheme of the zone.",
+  ],
+  [
+    "zones.importRecords.keepHelp",
+    "Each record of the file must have the TTL that the zone serves for its name and type. Else the server refuses the file. A record that the zone serves already keeps its comment and expiry time.",
+  ],
+  [
+    "zones.importRecords.replaceHelp",
+    "Each name and type that the file adds to keeps only the records of the file. They take the TTL, the comments and the expiry times of the file. Records that are off stay off. A name and type that the file does not add to keeps its records.",
+  ],
+  ["zones.importRecords.action", "Import records"],
+  ["zones.importRecords.saved", "Records imported into {{name}}, serial {{serial}}"],
+  ["zones.importRecords.savedSameSerial", "Records imported into {{name}}. The serial stays at {{serial}}."],
+  ["zones.importRecords.added", "Added: {{number}}."],
+  ["zones.importRecords.removed", "Removed: {{number}}."],
+  ["zones.importRecords.inEffect", "Already in the zone: {{number}}."],
+  ["zones.importRecords.skipped", "Skipped: {{number}}, each an SOA record or a record that is off."],
+  ["zones.importRecords.unchanged", "{{name}} holds every record of {{file}} already. Nothing changed."],
+  ["zones.importRecords.nothingChanged", "Nothing changed in {{name}}."],
+  ["zones.importRecords.line", "Line"],
+  ["zones.importRecords.excerpt", "Text of the line"],
+  [
+    "zones.importRecords.stale",
+    'The records of {{name}} changed after the page read them. Look at them, then click "Import records" again.',
+  ],
+  [
+    "zones.importRecords.unknown",
+    'The server did not say whether it imported the records. Click "Import records" to ask again. The same request cannot apply twice.',
+  ],
+  [
+    "zones.importRecords.unknownClosed",
+    'The server did not say whether it imported the records. Open "Import records from a file" again, with the same file and box, to ask again.',
+  ],
+  ["zones.importRecords.failedStart", "The console did not send the import. Read the page again, then try again."],
+  [
+    "zones.stub.learnedHelp",
+    "The primaries are the servers that hold the zone, such as the DNS servers of an office domain. This server asks them for the servers of the zone, and asks again at each refresh. For example, when the office adds a DNS server, this server learns it at the next refresh.",
+  ],
+  [
+    "zones.file.help",
+    "A zone file: a text file with every record of the zone, the SOA and NS records too, such as the line nas 300 IN A 192.168.1.10. 16 MiB at most.",
+  ],
+]

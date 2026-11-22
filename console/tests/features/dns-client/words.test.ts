@@ -1,7 +1,7 @@
-// Holds the words of the DNS client to its table "Words on the screen" in the section "DNS client"
-// of docs/07-parity/04-tools.md. Each key of the table has its text in common.json, and each key
-// that the helpers of features/dns-client/ can give has a text and a row. A scan of the source of
-// the feature holds the rules of "What the page never keeps".
+// Holds the words of the DNS client to the copy of its table "Words on the screen" in the section
+// "DNS client" of the design page "The Tools". Each key of the table has its text in common.json,
+// and each key that the helpers of features/dns-client/ can give has a text and a row. A scan of
+// the source of the feature holds the rules of "What the page never keeps".
 import assert from "node:assert/strict"
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
@@ -21,19 +21,11 @@ import { DEFAULT_PORTS, localServers, PUBLIC_SERVERS, serverGroups } from "../..
 import { pickErrors, reasonOf } from "../../../features/dns-client/zone-pick.ts"
 import type { DnsClientAttempt, DnsClientReply } from "../../../lib/api/dns-client.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
-import { english, laterWord, ROOT, wordsTable } from "../../helpers.ts"
+import { DNS_CLIENT_WORDS } from "../../fixtures/words/dns-client.ts"
+import { english, laterWord, ROOT } from "../../helpers.ts"
 
-const FEATURE = "docs/07-parity/04-tools.md"
-
-// The text of the section of the DNS client, so the table of Search lists does not count.
-function section(): string {
-  const text = readFileSync(join(ROOT, FEATURE), "utf8")
-  const start = text.indexOf("\n## DNS client")
-  assert.ok(start >= 0, "the file has no section DNS client")
-  return text.slice(start, text.indexOf("\n## ", start + 1))
-}
-
-const rows = () => wordsTable(FEATURE, section())
+// The rows of the section of the DNS client only, so the table of Search lists does not count.
+const rows = () => DNS_CLIENT_WORDS
 
 test("each key of the table has the text of the table", () => {
   const table = rows()
@@ -242,7 +234,7 @@ function withoutComments(source: string): string {
   return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1")
 }
 
-// What the page never keeps (docs/07-parity/04-tools.md): no toast, no log, no storage, no write
+// What the page never keeps (the design page "The Tools"): no toast, no log, no storage, no write
 // of the address, and no key of the cache. Each pattern has lines that it must catch, so a test
 // shows that the scan can fail.
 const REFUSED: { what: string; pattern: RegExp; caught: string[] }[] = [

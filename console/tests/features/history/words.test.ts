@@ -1,7 +1,7 @@
-// Holds the words of the History page to the table "Words on the screen" of
-// docs/04-server/04-history.md. Each key of the table has its text in
-// common.json, and each key that the helpers of features/history/ can give has
-// a text.
+// Holds the words of the History page to the copy of the table "Words on the
+// screen" of the design page "The History Page". Each key of the table has its
+// text in common.json, and each key that the helpers of features/history/ can
+// give has a text.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
@@ -18,24 +18,23 @@ import {
   stalePhrase,
   stateInfoKey,
 } from "../../../features/history/view.ts"
-import { english, laterWord, wordsTable } from "../../helpers.ts"
-
-const FEATURE = "docs/04-server/04-history.md"
-const ZONE_REPLICATION = "docs/06-serve/04-zone-replication.md"
+import { HISTORY_WORDS } from "../../fixtures/words/history.ts"
+import { ZONE_TRANSFERS_WORDS } from "../../fixtures/words/zone-transfers.ts"
+import { english, laterWord } from "../../helpers.ts"
 
 test("each key of the table has the text of the table", () => {
-  const rows = wordsTable(FEATURE)
+  const rows = HISTORY_WORDS
   assert.ok(rows.length >= 24, `the table gave only ${rows.length} rows`)
   for (const [key, text] of rows) {
     assert.equal(english(key), text, key)
   }
 })
 
-// The table of zone replication gives the words of the origins witness,
-// dynamic-update and acme. Its other rows are the words of the settings and of
-// the page of a zone.
+// The table of zone replication, on the design page "Zone Transfers and NOTIFY",
+// gives the words of the origins witness, dynamic-update and acme. Its other
+// rows are the words of the settings and of the page of a zone.
 test("each key of the History page in the table of zone replication has the text of the table", () => {
-  const rows = wordsTable(ZONE_REPLICATION).filter(([key]) => key.startsWith("revisions."))
+  const rows = ZONE_TRANSFERS_WORDS.filter(([key]) => key.startsWith("revisions."))
   assert.deepEqual(
     rows.map(([key]) => key),
     ["revisions.origin.witness", "revisions.origin.dynamic-update", "revisions.origin.acme"],
@@ -46,7 +45,7 @@ test("each key of the History page in the table of zone replication has the text
 })
 
 test("no key of the table is both a text and the parent of other keys", () => {
-  const keys = wordsTable(FEATURE).map(([key]) => key)
+  const keys = HISTORY_WORDS.map(([key]) => key)
   for (const key of keys) {
     assert.ok(!keys.some((other) => other.startsWith(`${key}.`)), key)
   }

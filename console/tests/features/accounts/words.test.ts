@@ -1,8 +1,8 @@
-// Holds the words of the Accounts page to the table "Words on the screen" of
-// docs/04-server/05-accounts.md. Each key of the table that starts with
-// "accounts." has its text in common.json, and each key that the helpers of
-// features/accounts/ can give has a text. The keys of the tokens follow the same
-// rule, and so do the keys of Your account.
+// Holds the words of the Accounts page to the copy of the table "Words on the
+// screen" of the design page "Accounts and Your Account". Each key of the table
+// that starts with "accounts." has its text in common.json, and each key that
+// the helpers of features/accounts/ can give has a text. The keys of the tokens
+// follow the same rule, and so do the keys of Your account.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
@@ -16,16 +16,15 @@ import {
   rolePhrase,
 } from "../../../features/accounts/view.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
-import { english, laterWord, wordsTable } from "../../helpers.ts"
+import { ACCOUNTS_WORDS } from "../../fixtures/words/accounts.ts"
+import { english, laterWord } from "../../helpers.ts"
 
-const FEATURE = "docs/04-server/05-accounts.md"
-
-function accountRowsOfTable(): [string, string][] {
-  return wordsTable(FEATURE).filter(([key]) => key.startsWith("accounts."))
+function accountRowsOfTable(): (readonly [string, string])[] {
+  return ACCOUNTS_WORDS.filter(([key]) => key.startsWith("accounts."))
 }
 
-function tokenRowsOfTable(): [string, string][] {
-  return wordsTable(FEATURE).filter(([key]) => key.startsWith("tokens."))
+function tokenRowsOfTable(): (readonly [string, string])[] {
+  return ACCOUNTS_WORDS.filter(([key]) => key.startsWith("tokens."))
 }
 
 test("each accounts key of the table has the text of the table", () => {
@@ -45,7 +44,7 @@ test("each tokens key of the table has the text of the table", () => {
 })
 
 test("each yourAccount key of the table has the text of the table", () => {
-  const rows = wordsTable(FEATURE).filter(([key]) => key.startsWith("yourAccount."))
+  const rows = ACCOUNTS_WORDS.filter(([key]) => key.startsWith("yourAccount."))
   assert.ok(rows.length >= 20, `the table gave only ${rows.length} rows`)
   for (const [key, text] of rows) {
     assert.equal(english(key), text, key)
@@ -53,7 +52,7 @@ test("each yourAccount key of the table has the text of the table", () => {
 })
 
 test("no key of the table is both a text and the parent of other keys", () => {
-  const keys = wordsTable(FEATURE).map(([key]) => key)
+  const keys = ACCOUNTS_WORDS.map(([key]) => key)
   for (const key of keys) {
     assert.ok(!keys.some((other) => other.startsWith(`${key}.`)), key)
   }
