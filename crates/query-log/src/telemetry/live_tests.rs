@@ -402,11 +402,11 @@ fn the_work_of_a_read_has_a_bound() {
 }
 
 /// An hour past the bound that the folding has reached reads as folded, though more rows wait in
-/// another hour than one walk of the bound reads (Codex R-LT-001). The hour before the hour of now
-/// holds 11 folded rows with a bound of 10, and 11 rows wait in an older hour: the writer wrote
-/// down that none of them is in the hour. A store that starts again knows none of it, and the hour
-/// answers as one that may wait, which is the control. Break: answer `None` from what the writer
-/// wrote down, and the hour reads `counting`.
+/// another hour than one walk of the bound reads. The hour before the hour of now holds 11 folded
+/// rows with a bound of 10, and 11 rows wait in an older hour: the writer wrote down that none of
+/// them is in the hour. A store that starts again knows none of it, and the hour answers as one
+/// that may wait, which is the control. Break: answer `None` from what the writer wrote down, and
+/// the hour reads `counting`.
 #[test]
 fn an_hour_past_the_bound_that_is_folded_reads_as_folded() {
     let before = HOUR - HOUR_MS;
@@ -508,8 +508,8 @@ fn older(at: i64) -> QueryRow {
 }
 
 /// A row of the hour that the writer wrote down before its commit, which the snapshot does not hold
-/// yet (Codex R-LT2-001). Break: take a run that the writer wrote down past the watermark as a row
-/// that waits, with no look at the snapshot, and the hour reads `counting`.
+/// yet. Break: take a run that the writer wrote down past the watermark as a row that waits, with
+/// no look at the snapshot, and the hour reads `counting`.
 #[test]
 fn a_row_written_down_before_its_commit_is_not_in_the_snapshot() {
     let read = a_folded_hour_with(|log, before| {

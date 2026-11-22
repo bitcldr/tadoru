@@ -1,6 +1,6 @@
 //! The lists and the count tables that the fold of a redaction of `client` writes and frees
-//! (`telemetry/room/redaction.rs`, ADR-333, review RC-R3-002). The tests build old lists and count
-//! tables by SQL where the writer would not write them.
+//! (`telemetry/room/redaction.rs`). The tests build old lists and count tables by SQL where the
+//! writer would not write them.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -84,7 +84,7 @@ fn frames_of_a_redaction(log: &Log) -> u64 {
     sizes(&log.path).1.saturating_sub(before)
 }
 
-/// Codex's witness of RC-R3-002: with both switches off, the fold of hours of updates alone clears
+/// A witness that review found: with both switches off, the fold of hours of updates alone clears
 /// their old lists, and `ON` zeroes their pages. The quick figure counts at least those pages, and
 /// the frames of the redaction stay under it. Control: with a question left in each hour, the fold
 /// frees no list, and its frames stay under the figure too. Break: count the freed lists by the
@@ -329,12 +329,12 @@ fn the_switches_not_known_still_count_the_fold() {
     assert!(frames <= exact.frames(), "{frames} {exact:?}");
 }
 
-/// Lists of one hour whose rows are scattered through the table of a list: 1,000 names of 300
-/// bytes of one hour, written one by one between those of ten other hours, so a delete of that hour
+/// Lists of one hour whose rows are scattered through the table of a list: 1,000 names of 300 bytes
+/// of one hour, written one by one between those of ten other hours, so a delete of that hour
 /// changes about every leaf of the table. An update waits in that hour alone, so the fold clears
 /// its lists. The frames of the redaction stay under both figures, which charge every list page of
 /// the file. Break: charge in the exact figure the lists of each waiting hour by their count and
-/// their longest key, and the frames pass it (review RG-001, decision 226).
+/// their longest key, and the frames pass it.
 #[test]
 fn scattered_lists_of_one_hour_count_in_both_figures() {
     let log = log();

@@ -1,9 +1,8 @@
-//! A start in memory under a runtime root that replaced the one of its store, in one boot (task 17e
-//! of `11-console-parity/04-logs-and-stats.md`, decisions 815 and 825): the record keeps the store
-//! under the old root as its old copy, rather than write the new root over it. The record keeps one
-//! old copy only, and says so where it cannot keep another. Each test checks that
-//! the old store keeps its bytes. The mount is a temporary directory with a fake of its kind and
-//! figures, as for the tests of task 16.
+//! A start in memory under a runtime root that replaced the one of its store, in one boot: the
+//! record keeps the store under the old root as its old copy, rather than write the new root over
+//! it. The record keeps one old copy only, and says so where it cannot keep another. Each test
+//! checks that the old store keeps its bytes. The mount is a temporary directory with a fake of its
+//! kind and figures, as in `place_file_start_tests.rs`.
 //!
 //! The lines of a start come from [`placing::record`], which these tests call on their own thread,
 //! under a subscriber that keeps the log, with the same steps as the writer. The
@@ -172,7 +171,7 @@ fn of(before: &Recorded) -> Cleanup {
 /// comes once, with the name of the directory and that the store starts empty. The health keeps the
 /// old copy as a place that does not read, with no directory. A restart under the new root writes
 /// nothing and keeps the report. Breaks: write the new root over the record, and the cleanup is
-/// none; drop a cleanup in the root that runs at the restart, as before task 17e, and it ends.
+/// none; drop a cleanup in the root that runs at the restart, and it ends.
 #[test]
 fn a_start_under_a_replaced_root_keeps_the_store_of_the_old_one() {
     let roots = roots();
@@ -441,10 +440,10 @@ fn a_reboot_ends_the_record_of_a_replaced_root() {
 
 /// The store that runs has the id of the old store, under the new root. A read that fails at its
 /// directory, before or after the store opens, never names that directory as an old copy: the
-/// report names one only where the look proved it the directory of the record, apart from the
-/// store that runs. The control: the old root back at its path, with the store
-/// that runs elsewhere, names the old directory where a read of an entry in it fails. Break: name
-/// the directory at the name on any failure, as before task 17e.
+/// report names one only where the look proved it the directory of the record, apart from the store
+/// that runs. The control: the old root back at its path, with the store that runs elsewhere, names
+/// the old directory where a read of an entry in it fails. Break: name the directory at the name on
+/// any failure.
 #[test]
 fn a_read_that_fails_never_names_the_store_that_runs() {
     let roots = roots();
@@ -746,8 +745,8 @@ fn the_old_root_back_without_its_copy_keeps_the_store_of_between() {
 }
 
 /// A change to the disk drops an older copy in memory whose directory a person deleted in this
-/// boot: a look finds it gone, so no line of an old copy that the record cannot keep comes (review
-/// RE-A-102). Break: say the line whatever the look finds.
+/// boot: a look finds it gone, so no line of an old copy that the record cannot keep comes. Break:
+/// say the line whatever the look finds.
 #[test]
 fn an_older_copy_that_is_gone_is_not_said() {
     let roots = roots();

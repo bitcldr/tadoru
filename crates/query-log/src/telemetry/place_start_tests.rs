@@ -1,7 +1,6 @@
-//! The start of the store at its place, on the writer thread (task 15 of
-//! `11-console-parity/04-logs-and-stats.md`): the wait for a place, the checks of the held
-//! directory around the open, the reason of a log that is off, and the bound of the data in
-//! memory. The mount is a temporary directory with a fake of its kind and figures. Each wait has
+//! The start of the store at its place, on the writer thread: the wait for a place, the checks of
+//! the held directory around the open, the reason of a log that is off, and the bound of the data
+//! in memory. The mount is a temporary directory with a fake of its kind and figures. Each wait has
 //! an outer limit that only a hung test meets.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -212,10 +211,10 @@ fn made(roots: &Roots, id: StoreId) -> PathBuf {
     store
 }
 
-/// The directory of the store swapped after its checks and right before the open of SQLite: for
-/// a link to another directory, for an empty directory, and for one with a store of its own. The
-/// log is off with `Moved`, and nothing is made or written in what was swapped in (review
-/// SS-P-001). Break: open with a create, or drop the check that SQLite holds the held file.
+/// The directory of the store swapped after its checks and right before the open of SQLite: for a
+/// link to another directory, for an empty directory, and for one with a store of its own. The log
+/// is off with `Moved`, and nothing is made or written in what was swapped in. Break: open with a
+/// create, or drop the check that SQLite holds the held file.
 #[test]
 fn a_directory_swapped_before_the_open_is_refused_and_gets_nothing() {
     for case in ["link", "empty", "foreign"] {
@@ -311,8 +310,8 @@ fn a_read_after_the_directory_was_swapped_is_refused() {
 }
 
 /// A store that fills and a restart on the same mount: the mount has less free than the room, the
-/// store that it kept makes up the rest, telemetry stays on, and the rows are there (review
-/// LG-A-003). Another id with the same free octets is off. Break: leave the store out of the room.
+/// store that it kept makes up the rest, telemetry stays on, and the rows are there. Another id
+/// with the same free octets is off. Break: leave the store out of the room.
 #[test]
 fn a_restart_on_the_same_mount_keeps_telemetry_on_and_its_rows() {
     let roots = roots();

@@ -45,8 +45,8 @@ fn with_runtime_cleanup() -> Recorded {
     }
 }
 
-/// A store in memory with the runtime root that holds it, as a start in memory of task 17d wrote
-/// it: a text of version 2.
+/// A store in memory with the runtime root that holds it, as a start in memory wrote it before
+/// the binding to the state root: a text of version 2.
 fn in_memory() -> Recorded {
     Recorded {
         runtime_root: Some((64_768, 3)),

@@ -1,8 +1,7 @@
-//! The start of the store at the place that `telemetry.place` records (task 16b of
-//! `11-console-parity/04-logs-and-stats.md`): a missing file at an upgrade, a damaged file, a
-//! restart, a reboot, a change each way, and a write of the file that fails or crashes. The mount
-//! is a temporary directory with a fake of its kind and figures. Each wait has an outer limit that
-//! only a hung test meets.
+//! The start of the store at the place that `telemetry.place` records: a missing file at an
+//! upgrade, a damaged file, a restart, a reboot, a change each way, and a write of the file that
+//! fails or crashes. The mount is a temporary directory with a fake of its kind and figures. Each
+//! wait has an outer limit that only a hung test meets.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -382,9 +381,9 @@ fn a_missing_file_that_cannot_be_written_turns_only_memory_off() {
 }
 
 /// A crash in the write of a change, before its rename: the file still names the old place, with a
-/// `.new` beside it, so the log is off at that start and takes no row at the new place (task 18b,
-/// review PB-R-001). The next start removes the `.new`, takes the same steps with the same id, and
-/// records the new place. Break: draw a new id at the next start.
+/// `.new` beside it, so the log is off at that start and takes no row at the new place. The next
+/// start removes the `.new`, takes the same steps with the same id, and records the new place.
+/// Break: draw a new id at the next start.
 #[test]
 fn a_crash_in_the_write_of_a_change_is_finished_by_the_next_start() {
     let roots = roots();
@@ -412,10 +411,10 @@ fn a_crash_in_the_write_of_a_change_is_finished_by_the_next_start() {
     assert!(after.cleanup.is_some());
 }
 
-/// Equal identities in another boot (Zeus decision 672): a copy in memory is left by a change to
-/// the disk in one boot. In another boot the directory keeps its identity, as a new tmpfs can do
-/// after a reboot, and the look takes the boot as the proof that the copy went: no report, the
-/// record ends, and nothing at the old place is touched. Break: compare the identity alone.
+/// Equal identities in another boot: a copy in memory is left by a change to the disk in one boot.
+/// In another boot the directory keeps its identity, as a new tmpfs can do after a reboot, and the
+/// look takes the boot as the proof that the copy went: no report, the record ends, and nothing at
+/// the old place is touched. Break: compare the identity alone.
 #[test]
 fn an_equal_identity_in_another_boot_is_no_proof_of_the_old_directory() {
     let roots = roots();

@@ -1,9 +1,9 @@
-//! The runtime root of an old copy in memory (task 17d of `11-console-parity/04-logs-and-stats.md`,
-//! review PC-Y-002): `telemetry.place` keeps the device and the inode of the runtime root that held
-//! the store, from the start in memory, and carries them into the cleanup of a change. In one boot,
-//! a runtime root that is another directory keeps the record, so a copy under a root renamed aside
-//! stays reported. Each test checks that the old copy keeps its bytes. The mount is a temporary
-//! directory with a fake of its kind and figures, as for the tests of task 16.
+//! The runtime root of an old copy in memory: `telemetry.place` keeps the device and the inode of
+//! the runtime root that held the store, from the start in memory, and carries them into the
+//! cleanup of a change. In one boot, a runtime root that is another directory keeps the record, so
+//! a copy under a root renamed aside stays reported. Each test checks that the old copy keeps its
+//! bytes. The mount is a temporary directory with a fake of its kind and figures, as in
+//! `place_file_start_tests.rs`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -146,7 +146,7 @@ fn a_change_carries_the_runtime_root_and_the_end_drops_it() {
     assert!(!text.contains("runtime_root"), "{text}");
 }
 
-/// The case of review PC-Y-002, turned round: after a change to the disk, the runtime root is
+/// The case of a root renamed aside, turned round: after a change to the disk, the runtime root is
 /// renamed aside and a new empty one is made at its path, in one boot. The look keeps the record
 /// with the reason, and the copy aside keeps its bytes. With the root back at its path, the copy is
 /// reported again, and a deletion by hand ends the record. Break: drop the runtime root from the
@@ -182,11 +182,10 @@ fn a_runtime_root_swapped_after_the_change_keeps_the_record() {
     assert_eq!(recorded(&roots).cleanup, None);
 }
 
-/// The case that only the root of the store in memory catches (option (a) of the plan, review
-/// PI-P-004): the runtime root is swapped while the server is stopped, before the start that
-/// changes the place to the disk. The change keeps the record of the root that held the store, not
-/// of the one there now. Break: take the runtime root of the start of the change, and the record
-/// ends at once.
+/// The case that only the root of the store in memory catches: the runtime root is swapped while
+/// the server is stopped, before the start that changes the place to the disk. The change keeps the
+/// record of the root that held the store, not of the one there now. Break: take the runtime root
+/// of the start of the change, and the record ends at once.
 #[test]
 fn a_runtime_root_swapped_before_the_change_keeps_the_record() {
     let roots = roots();
@@ -211,12 +210,12 @@ fn a_runtime_root_swapped_before_the_change_keeps_the_record() {
 
 /// Another runtime root on the same mount, as a changed `--runtime-dir` gives it, keeps the record,
 /// and so does one where a directory that sits inside the state root has the name of the old one:
-/// its overlap says nothing of the copy under the root that held it. Neither
-/// report names a directory, so none inside the state root is offered to a person to delete (review
-/// PI-A-102). A link to the root that held the copy names the same directory, so the copy is
-/// reported. Break: judge the overlap before the root, so the second start ends
-/// the record; name the directory under the root of now, so the report offers the one inside the
-/// state root; or compare the path of the root, so the link keeps the record as unread.
+/// its overlap says nothing of the copy under the root that held it. Neither report names a
+/// directory, so none inside the state root is offered to a person to delete. A link to the root
+/// that held the copy names the same directory, so the copy is reported. Break: judge the overlap
+/// before the root, so the second start ends the record; name the directory under the root of now,
+/// so the report offers the one inside the state root; or compare the path of the root, so the link
+/// keeps the record as unread.
 #[test]
 fn another_runtime_root_keeps_the_record_and_a_link_to_the_old_one_is_the_same() {
     let roots = roots();
@@ -268,12 +267,11 @@ fn another_runtime_root_keeps_the_record_and_a_link_to_the_old_one_is_the_same()
     assert_eq!(bytes_under(&copy), kept);
 }
 
-/// A record in memory of version 1, which a build before task 17d wrote, holds no runtime root and
-/// no state root. Task 19a replaces the limit of decision 815: such a record is bound to no state
-/// root, so a change to the disk at the first start of this build takes a new id, keeps no pending
-/// record and reports no old copy, and the copy stays byte for byte (review SB-P-001, decision
-/// 820). Break: read a missing state root as bound, and the start reports the copy and keeps its
-/// record.
+/// A record in memory of version 1, which a build before version 2 of the record wrote, holds no
+/// runtime root and no state root. Such a record is bound to no state root, so a change to the disk
+/// at the first start of this build takes a new id, keeps no pending record and reports no old
+/// copy, and the copy stays byte for byte. Break: read a missing state root as bound, and the start
+/// reports the copy and keeps its record.
 #[test]
 fn a_record_of_version_one_is_bound_to_no_state_root() {
     let roots = roots();
@@ -316,13 +314,14 @@ fn a_reboot_ends_the_record_of_a_swapped_root() {
     assert_eq!(bytes_under(&aside), kept);
 }
 
-/// A write in memory that only adds the runtime root, and fails. Since task 19a a
-/// file of version 1 in memory is bound to no state root, so this is a bound file that lacks only
-/// its runtime root. Where the file names the store that runs, by its place, the identity of its
-/// directory and its boot, the store runs: before the rename the file stays as it was, and after
-/// it, where the sync fails, the file holds the runtime root. Where the file names another boot or another
-/// directory, the log is off at that start, before and after the rename. Break: let a write that
-/// fails run the store whatever the file names, or keep the log off for a missing runtime root.
+/// A write in memory that only adds the runtime root, and fails. Since the binding to the state
+/// root, a file of version 1 in memory is bound to no state root, so this is a bound file that
+/// lacks only its runtime root. Where the file names the store that runs, by its place, the
+/// identity of its directory and its boot, the store runs: before the rename the file stays as it
+/// was, and after it, where the sync fails, the file holds the runtime root. Where the file names
+/// another boot or another directory, the log is off at that start, before and after the rename.
+/// Break: let a write that fails run the store whatever the file names, or keep the log off for a
+/// missing runtime root.
 #[test]
 fn an_upgrade_that_fails_runs_the_store_only_where_the_file_names_it() {
     for step in [Step::BeforeRename, Step::SyncDirectory] {

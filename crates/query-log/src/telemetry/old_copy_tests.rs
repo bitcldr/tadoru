@@ -1,9 +1,8 @@
-//! The old copy of the telemetry store after a change of place (task 17 of
-//! `11-console-parity/04-logs-and-stats.md`, ADR-363): the look and its report, the end of the
-//! pending record, and each failure of a read or a write around them. The server never deletes the
-//! old copy, so each test checks that its bytes stay. The mount is a temporary directory with a fake
-//! of its kind and figures, as for the tests of task 16. Each wait has an outer limit that only a
-//! hung test meets.
+//! The old copy of the telemetry store after a change of place: the look and its report, the end of
+//! the pending record, and each failure of a read or a write around them. The server never deletes
+//! the old copy, so each test checks that its bytes stay. The mount is a temporary directory with a
+//! fake of its kind and figures, as in `place_file_start_tests.rs`. Each wait has an outer limit
+//! that only a hung test meets.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -455,8 +454,8 @@ fn only_the_names_of_the_store_are_reported() {
 }
 
 /// A name of the store that does not read in the state root is no absent name: the report is
-/// `Unread`, and the record stays. Once it reads, the copy is reported again (reviews PC-X-004 and
-/// PC-A-007). Break: take any error as an absent name.
+/// `Unread`, and the record stays. Once it reads, the copy is reported again. Break: take any error
+/// as an absent name.
 #[test]
 fn a_name_that_does_not_read_keeps_the_record() {
     let roots = roots();
@@ -588,9 +587,9 @@ fn the_directory_that_runs_is_never_reported() {
 ///
 /// Then a new runtime root on the same mount, at the path of the one that was renamed aside, in one
 /// boot: it is another directory than the root that held the copy, so the record stays, with the
-/// reason, and the copy aside keeps its bytes (review PC-Y-002, task 17d, which turned round the
-/// limit that this test held before). Break: drop the runtime root from the record or from the
-/// look, and the record ends.
+/// reason, and the copy aside keeps its bytes. This turned round the limit that this test held
+/// before the record kept the runtime root. Break: drop the runtime root from the record or from
+/// the look, and the record ends.
 #[test]
 fn a_missing_runtime_root_keeps_the_record() {
     let roots = roots();

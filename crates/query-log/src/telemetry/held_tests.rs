@@ -1,5 +1,5 @@
-//! The held directory of a store in memory: each open is checked against it (task 15a3 of
-//! `11-console-parity/04-logs-and-stats.md`). The roots and the fake come from `mount_tests`.
+//! The held directory of a store in memory: each open is checked against it. The roots and the fake
+//! come from `mount_tests`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

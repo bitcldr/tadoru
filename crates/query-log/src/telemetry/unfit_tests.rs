@@ -1,9 +1,7 @@
-//! A store in memory whose counts no longer fit its room turns off at the next pass of its writer
-//! (task 19b of `11-console-parity/04-logs-and-stats.md`, reviews SP-A-001, QP-P-002, QP-P-003,
-//! QP-P-005, QP-P-006, QP-X-002 to QP-X-004 and QP-A-002 to QP-A-006). The mount is a temporary
-//! directory with a fake of its kind and figures. Each wait, each answer and each thread of a test
-//! has an outer limit that only a hung test meets: a thread answers through a channel that the test
-//! reads with `recv_timeout`, and is never joined with no deadline.
+//! A store in memory whose counts no longer fit its room turns off at the next pass of its writer.
+//! The mount is a temporary directory with a fake of its kind and figures. Each wait, each answer
+//! and each thread of a test has an outer limit that only a hung test meets: a thread answers
+//! through a channel that the test reads with `recv_timeout`, and is never joined with no deadline.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -170,11 +168,11 @@ fn answered<T>(answer: &std::sync::mpsc::Receiver<T>, what: &str) -> T {
         .unwrap_or_else(|_| panic!("no answer of {what} within {OUTER:?}"))
 }
 
-/// SP-A-001: a reload whose days of counts outgrow the room of a store in memory that runs turns
-/// it off at the next pass, with the reason `Unfit` and the days that fit. The rows of the store
-/// stay, a read answers `Off`, the effective place and its room stay, a stall that the store
-/// reported goes, and a reload that fits again does not turn it on before a restart. Break: leave
-/// out the check of `close_pass`.
+/// A reload whose days of counts outgrow the room of a store in memory that runs turns it off at
+/// the next pass, with the reason `Unfit` and the days that fit. The rows of the store stay, a read
+/// answers `Off`, the effective place and its room stay, a stall that the store reported goes, and
+/// a reload that fits again does not turn it on before a restart. Break: leave out the check of
+/// `close_pass`.
 #[test]
 fn counts_that_outgrow_the_room_turn_the_store_off_at_the_next_pass() {
     let roots = Roots::new();
@@ -222,9 +220,9 @@ fn counts_that_outgrow_the_room_turn_the_store_off_at_the_next_pass() {
     assert_eq!(rows_in(&roots.directory().join(FILE)), 12);
 }
 
-/// QP-P-002: a reload after the writer read the bounds of a pass is judged at the next pass. The
-/// pass that read fitting bounds stays on, though the reload that does not fit came before its
-/// judgment; the next pass reads them and turns off. Break: read the bounds again to judge them.
+/// A reload after the writer read the bounds of a pass is judged at the next pass. The pass that
+/// read fitting bounds stays on, though the reload that does not fit came before its judgment; the
+/// next pass reads them and turns off. Break: read the bounds again to judge them.
 #[test]
 fn a_reload_after_the_read_of_the_bounds_waits_for_the_next_pass() {
     let roots = Roots::new();
@@ -245,9 +243,9 @@ fn a_reload_after_the_read_of_the_bounds_waits_for_the_next_pass() {
     assert_eq!(telemetry.store.off(), Some(Off::Unfit(unfit(1826))));
 }
 
-/// QP-P-002 and QP-X-004: bounds that did not fit when the pass read them turn the store off,
-/// though a reload that fits came between the read and the judgment. The pass before is held first,
-/// so the reload comes between two known reads. Break: read the bounds again to judge them.
+/// Bounds that did not fit when the pass read them turn the store off, though a reload that fits
+/// came between the read and the judgment. The pass before is held first, so the reload comes
+/// between two known reads. Break: read the bounds again to judge them.
 #[test]
 fn bounds_read_unfit_turn_the_store_off_whatever_comes_after_the_read() {
     let roots = Roots::new();
@@ -264,10 +262,10 @@ fn bounds_read_unfit_turn_the_store_off_whatever_comes_after_the_read() {
     assert_eq!(telemetry.store.off(), Some(Off::Unfit(unfit(1826))));
 }
 
-/// QP-X-003: the prune of a pass takes the bounds that the pass read. Rows 20 days old, between the
-/// limits of 30 and 10 days: a reload to 10 days after the read of a pass leaves them to that pass,
-/// and the next pass deletes them. The control: a reload before the read, and the first prune
-/// deletes them. Break: read the bounds again for the prune.
+/// The prune of a pass takes the bounds that the pass read. Rows 20 days old, between the limits of
+/// 30 and 10 days: a reload to 10 days after the read of a pass leaves them to that pass, and the
+/// next pass deletes them. The control: a reload before the read, and the first prune deletes them.
+/// Break: read the bounds again for the prune.
 #[test]
 fn the_prune_of_a_pass_takes_the_bounds_that_the_pass_read() {
     let twenty_days_ago = now_ms() - i64::try_from(20 * DAY * 1000).unwrap();
@@ -313,14 +311,14 @@ fn the_prune_of_a_pass_takes_the_bounds_that_the_pass_read() {
     }
 }
 
-/// QP-P-003, QP-X-002 and QP-A-002: the move off in its order. A fold that reads on its own thread
-/// is cancelled and publishes nothing. A reader that was admitted before the move finishes on its
-/// snapshot, and a new read answers `Off`. A redaction and a fold put on the queue behind the move
-/// answer `Off` from the queue, and a request after the move answers `Off` from the check of the
-/// log. Each row is in the store or counted as lost, once, and the record of the drops of the last
-/// pass is in the store. The stop ends within its deadline, and a restart that fits opens the same
-/// rows. Break: go on with the pass after the move, record the drops after the read of the bounds,
-/// or leave the queue with no writer.
+/// The move off in its order. A fold that reads on its own thread is cancelled and publishes
+/// nothing. A reader that was admitted before the move finishes on its snapshot, and a new read
+/// answers `Off`. A redaction and a fold put on the queue behind the move answer `Off` from the
+/// queue, and a request after the move answers `Off` from the check of the log. Each row is in the
+/// store or counted as lost, once, and the record of the drops of the last pass is in the store.
+/// The stop ends within its deadline, and a restart that fits opens the same rows. Break: go on
+/// with the pass after the move, record the drops after the read of the bounds, or leave the queue
+/// with no writer.
 #[test]
 fn the_move_off_ends_the_pass_and_counts_the_queue() {
     let roots = Roots::new();
@@ -430,9 +428,9 @@ fn the_move_off_ends_the_pass_and_counts_the_queue() {
     assert_eq!(again.store.reader().unwrap().count().unwrap(), 10);
 }
 
-/// QP-P-005 and QP-A-006: a store whose directory moves before `Ready`, whose open fails, or whose
-/// record of the place fails, has no effective place. Break: set the effective place where the file
-/// of the store is set.
+/// A store whose directory moves before `Ready`, whose open fails, or whose record of the place
+/// fails, has no effective place. Break: set the effective place where the file of the store is
+/// set.
 #[test]
 fn a_store_that_never_got_ready_has_no_effective_place() {
     // A directory moved before `Ready`.
@@ -521,9 +519,9 @@ fn a_store_that_never_got_ready_has_no_effective_place() {
     assert_eq!(telemetry.store.effective(), None);
 }
 
-/// QP-P-006: in memory, a `telemetry.place` that does not read keeps the log off with
-/// `place_unread`, and reports the place of an older copy as not known, as on the disk. The file and
-/// a store of the runtime root stay byte for byte. Break: report the old copy on the disk alone.
+/// In memory, a `telemetry.place` that does not read keeps the log off with `place_unread`, and
+/// reports the place of an older copy as not known, as on the disk. The file and a store of the
+/// runtime root stay byte for byte. Break: report the old copy on the disk alone.
 #[test]
 fn a_place_file_that_does_not_read_in_memory_reports_the_old_copy_as_not_known() {
     let roots = Roots::new();
@@ -562,10 +560,11 @@ fn free_pages(path: &Path) -> i64 {
         .unwrap()
 }
 
-/// QP-A-003, QP-Y-001 and QP-Y-002: a redaction owes a scrub, and the pass after it turns the
-/// store off. The move runs no step of the scrub and leaves it to the next start with its gauge at
-/// 0, with no reader and with a reader that holds the log across the move. The free pages that the redaction left stay in the file, and the next start gives them
-/// back. Break: run the scrub at the move, and the free pages go before the restart.
+/// A redaction owes a scrub, and the pass after it turns the store off. The move runs no step of
+/// the scrub and leaves it to the next start with its gauge at 0, with no reader and with a reader
+/// that holds the log across the move. The free pages that the redaction left stay in the file, and
+/// the next start gives them back. Break: run the scrub at the move, and the free pages go before
+/// the restart.
 #[test]
 fn the_move_off_leaves_an_owed_scrub_to_the_next_start() {
     for held_open in [false, true] {
@@ -659,15 +658,14 @@ fn the_move_off_leaves_an_owed_scrub_to_the_next_start() {
     }
 }
 
-/// QP-X-101, QP-A-103, QP-Z-001 and QP-Z-002: the reports of a store are one published value.
-/// The writer is held at the gate `move-off`, inside the move with the lock of the stage held, after
-/// `Failed` and its reason are set and before the stall is cleared and the value published: a read
-/// there gives `Ready`, no reason and the stall, with no wait for the lock. Once the move ends, a
-/// read gives `Failed`, the reason and no stall. A stall that changes from full to unmeasured gives
-/// one of the two. Breaks, each shown to fail here: read the lifecycle and the reports live in
-/// place of the published value (the read at the gate gives `Failed` and the reason beside the
-/// stall, or waits for the lock), or clear the stall after the publication (the last read gives a
-/// log that is off and full).
+/// The reports of a store are one published value. The writer is held at the gate `move-off`,
+/// inside the move with the lock of the stage held, after `Failed` and its reason are set and
+/// before the stall is cleared and the value published: a read there gives `Ready`, no reason and
+/// the stall, with no wait for the lock. Once the move ends, a read gives `Failed`, the reason and
+/// no stall. A stall that changes from full to unmeasured gives one of the two. Breaks, each shown
+/// to fail here: read the lifecycle and the reports live in place of the published value (the read
+/// at the gate gives `Failed` and the reason beside the stall, or waits for the lock), or clear the
+/// stall after the publication (the last read gives a log that is off and full).
 #[test]
 fn the_reports_of_a_store_are_one_read() {
     let roots = Roots::new();

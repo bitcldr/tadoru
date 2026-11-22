@@ -190,9 +190,9 @@ fn a_log_that_does_not_open_is_off() {
     assert!(opened.log.redact(Column::Name, false, "tester", 1).is_ok());
 }
 
-/// Every row sent to a log whose database does not open is counted, while senders still send
-/// as the open fails (plan pass QP-02). Break: a writer that empties the queue and drops it when
-/// the open fails, which frees a row sent between the two with no count.
+/// Every row sent to a log whose database does not open is counted, while senders still send as the
+/// open fails. Break: a writer that empties the queue and drops it when the open fails, which frees
+/// a row sent between the two with no count.
 #[test]
 fn every_row_sent_to_a_log_that_is_off_is_counted() {
     const SENDERS: usize = 4;
@@ -288,9 +288,8 @@ fn a_stop_just_before_the_open_ends_writes_the_queue() {
 }
 
 /// A stop that gives up while a step of the migration is held leaves that step uncommitted and
-/// writes no row, once the gate goes: the rows of the start are counted as lost, and a later
-/// start opens the log (review BC-01). Break: no check of the flag before the `COMMIT` of a
-/// step, and the version moves.
+/// writes no row, once the gate goes: the rows of the start are counted as lost, and a later start
+/// opens the log. Break: no check of the flag before the `COMMIT` of a step, and the version moves.
 #[test]
 fn a_stop_that_gives_up_commits_nothing_and_writes_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -336,10 +335,10 @@ fn version_of(state_root: &Path) -> u32 {
 }
 
 /// A stop that gives up while a step commits finds the step committed before it answers, never
-/// after (review SB-01). The gate holds the first step inside its commit, past the check of the
-/// flag. The stop then waits for that commit rather than giving up beside it. Break: the check of
-/// the flag and the `COMMIT` without the lock of the stage, and the stop answers first, with the
-/// step committed after.
+/// after. The gate holds the first step inside its commit, past the check of the flag. The stop
+/// then waits for that commit rather than giving up beside it. Break: the check of the flag and the
+/// `COMMIT` without the lock of the stage, and the stop answers first, with the step committed
+/// after.
 #[test]
 fn a_step_commits_before_the_stop_gives_up_or_not_at_all() {
     let dir = tempfile::tempdir().unwrap();

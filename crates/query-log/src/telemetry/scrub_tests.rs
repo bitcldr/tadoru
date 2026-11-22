@@ -164,9 +164,9 @@ fn marker_pages(bytes: &[u8], page_size: u64) -> BTreeMap<String, Vec<u64>> {
     found
 }
 
-/// What a scrub that ended claims: the write-ahead log is cut, no page is free,
-/// and each copy of a marker of `markers` that the file still holds sits in a page in use, whose
-/// unused space SQLite does not clear (point 6). Gives the number of those copies, which is allowed.
+/// What a scrub that ended claims: the write-ahead log is cut, no page is free, and each copy of a
+/// marker of `markers` that the file still holds sits in a page in use, whose unused space SQLite
+/// does not clear. Gives the number of those copies, which is allowed.
 fn assert_scrubbed(path: &Path, markers: &[String]) -> usize {
     assert_eq!(wal_len(path), 0, "the write-ahead log is not cut");
     let connection = Connection::open(path).unwrap();
@@ -435,7 +435,7 @@ fn a_scrub_gives_back_what_the_prune_left() {
         "the freed overflow page lost the path before the scrub"
     );
 
-    // One step gives back one whole chunk: the pragma is stepped to its end (review CA-02).
+    // One step gives back one whole chunk: the pragma is stepped to its end.
     let free = free_pages(&connection);
     let mut scrub = Scrub::owed_at_start();
     assert_eq!(scrub.step(&connection, &path), Stepped::More);
@@ -475,8 +475,8 @@ fn with_free_pages(path: &Path, deleted: usize) -> Connection {
 
 /// While a reader holds the write-ahead log, the scrub moves no page: each step folds the log
 /// alone, so the log and the free list stay as they were, and the size prune has no frame of the
-/// scrub to count (plan pass SD-P-003). Once the reader ends, the scrub goes on and ends. Break: no
-/// checkpoint before the chunk, and the free list falls.
+/// scrub to count. Once the reader ends, the scrub goes on and ends. Break: no checkpoint before
+/// the chunk, and the free list falls.
 #[test]
 fn a_held_log_moves_no_page() {
     let dir = tempfile::tempdir().unwrap();
@@ -535,7 +535,7 @@ fn a_failed_chunk_keeps_the_debt_and_waits() {
 }
 
 /// A pragma that cannot be read is an error, never 0: a free list read as 0 would end a scrub as
-/// complete (plan pass SD-P-005). Break: an error read as 0.
+/// complete. Break: an error read as 0.
 #[test]
 fn a_pragma_that_cannot_be_read_is_an_error() {
     let connection = Connection::open_in_memory().unwrap();
@@ -736,8 +736,8 @@ fn a_failed_redaction_changes_nothing_and_folds_its_log() {
 }
 
 /// The answer of a redaction comes before its scrub ends: it says that the values are cleared, and
-/// the scrub follows (plan pass SD-P-001). Break: the scrub before the answer, which then waits for
-/// the gate in the scrub.
+/// the scrub follows. Break: the scrub before the answer, which then waits for the gate in the
+/// scrub.
 #[test]
 fn the_answer_comes_before_the_scrub_ends() {
     let dir = tempfile::tempdir().unwrap();
@@ -958,10 +958,10 @@ fn fold_an_hour(connection: &Connection, hour: i64, names: usize) {
     while aggregate(connection, &everything()).unwrap().more {}
 }
 
-/// A scrub that gives back pages across a pointer-map page keeps the count of the pages of the lists:
-/// it moves pages and frees none of a tree, so a list written after it still counts what
-/// `dbstat` reads (plan pass, Codex on lane D). Break: a scrub that runs `VACUUM`, which packs the
-/// trees and leaves the count behind.
+/// A scrub that gives back pages across a pointer-map page keeps the count of the pages of the
+/// lists: it moves pages and frees none of a tree, so a list written after it still counts what
+/// `dbstat` reads. Break: a scrub that runs `VACUUM`, which packs the trees and leaves the count
+/// behind.
 #[test]
 fn a_scrub_across_a_pointer_map_page_keeps_the_count_of_the_lists() {
     let dir = tempfile::tempdir().unwrap();
@@ -1100,12 +1100,13 @@ fn any_mix_of_rows_leaves_no_cleared_byte_in_a_free_page_or_the_log() {
     }
 }
 
-/// The limit of ADR-324 point 6, in the sequence of review R-SD-001: a prune at `FAST` frees the
-/// overflow page of a long row whose client name is a marker; a new row with no client takes that
-/// page for its own overflow and does not fill its tail; a third row has the same client name, and
-/// a redaction of clients clears it. After the scrub, no free page and no frame of the log holds the
-/// name, which is the claim, and no row does. The tail of the reused page can still hold it, in a
-/// page in use, which is allowed: only a rewrite of the file clears it.
+/// The limit of a scrub, the unused space inside a page still in use, in the sequence that review
+/// found: a prune at `FAST` frees the overflow page of a long row whose client name is a marker; a
+/// new row with no client takes that page for its own overflow and does not fill its tail; a third
+/// row has the same client name, and a redaction of clients clears it. After the scrub, no free
+/// page and no frame of the log holds the name, which is the claim, and no row does. The tail of
+/// the reused page can still hold it, in a page in use, which is allowed: only a rewrite of the
+/// file clears it.
 #[test]
 fn a_reused_overflow_page_can_keep_a_cleared_name_only_in_a_page_in_use() {
     let dir = tempfile::tempdir().unwrap();
@@ -1163,8 +1164,8 @@ fn a_reused_overflow_page_can_keep_a_cleared_name_only_in_a_page_in_use() {
 }
 
 /// Thousands of short rows with names of their own, every other one pruned, then a redaction of
-/// names and its scrub (review A-SD-001): the claim holds for every name, and the copies in pages in
-/// use, which the balances of the prune and of the update leave, are allowed and counted.
+/// names and its scrub: the claim holds for every name, and the copies in pages in use, which the
+/// balances of the prune and of the update leave, are allowed and counted.
 #[test]
 fn short_rows_pruned_one_in_two_leave_no_name_in_a_free_page_or_the_log() {
     let dir = tempfile::tempdir().unwrap();
@@ -1216,11 +1217,11 @@ fn short_rows_pruned_one_in_two_leave_no_name_in_a_free_page_or_the_log() {
 }
 
 /// While a reader holds the log, the prune moves no page either: neither the give-back of a file
-/// that is mostly free nor the chunk after a delete by size (review R-SD-002). After the one chunk
-/// that a read on a cut log cannot stop, full passes of the writer, the prune and the scrub, leave
-/// the page count, the free list and the log as they were, so the size prune has no row more to
-/// delete for moved pages. Breaks: no checkpoint before the give-back, and each pass moves a chunk;
-/// no checkpoint before the chunk of the prune by size, and the file shrinks.
+/// that is mostly free nor the chunk after a delete by size. After the one chunk that a read on a
+/// cut log cannot stop, full passes of the writer, the prune and the scrub, leave the page count,
+/// the free list and the log as they were, so the size prune has no row more to delete for moved
+/// pages. Breaks: no checkpoint before the give-back, and each pass moves a chunk; no checkpoint
+/// before the chunk of the prune by size, and the file shrinks.
 #[test]
 fn a_held_log_moves_no_page_in_the_prune_either() {
     let dir = tempfile::tempdir().unwrap();
@@ -1316,11 +1317,10 @@ fn a_held_log_moves_no_page_in_the_prune_either() {
 
 /// A file without auto-vacuum that is mostly free takes a `VACUUM` in the prune, and while a reader
 /// holds the log that rewrite does not run: it writes every page in use to the log, the reader
-/// keeps those frames, and the size prune would delete rows for them (review R-SD2-001). The read
-/// begins on a cut log, so the checkpoint before the forget of the count cannot see it, and the one
-/// after the forget does. Breaks: no check, and the first pass rewrites the file; no check after
-/// the forget, the same; no check before it, and each pass forgets the count again and grows the
-/// log.
+/// keeps those frames, and the size prune would delete rows for them. The read begins on a cut log,
+/// so the checkpoint before the forget of the count cannot see it, and the one after the forget
+/// does. Breaks: no check, and the first pass rewrites the file; no check after the forget, the
+/// same; no check before it, and each pass forgets the count again and grows the log.
 #[test]
 fn a_held_log_takes_no_vacuum_in_a_file_without_auto_vacuum() {
     let dir = tempfile::tempdir().unwrap();
@@ -1390,8 +1390,8 @@ fn a_held_log_takes_no_vacuum_in_a_file_without_auto_vacuum() {
 
 /// A redaction after a scrub that ended sets the gauge to 1 before it answers, and a pass of the
 /// scrub sets it before its steps, so a recorder that missed the debt reads 1 in the middle of a
-/// chunk (review R-SD2-002). Breaks: no gauge in `owe`, and it reads 0 after the second redaction;
-/// no gauge before the steps, and the late recorder reads nothing in the chunk.
+/// chunk. Breaks: no gauge in `owe`, and it reads 0 after the second redaction; no gauge before the
+/// steps, and the late recorder reads nothing in the chunk.
 #[test]
 fn the_gauge_reads_1_from_a_redaction_until_its_scrub_ends() {
     let dir = tempfile::tempdir().unwrap();
@@ -1466,7 +1466,7 @@ fn the_gauge_reads_1_from_a_redaction_until_its_scrub_ends() {
 }
 
 /// A backup whose copy of the log a redaction overtakes starts its copy again, and ends with the
-/// cleared log (review R-SD-003): the archive holds the log as its copy ended, not as it began.
+/// cleared log: the archive holds the log as its copy ended, not as it began.
 #[test]
 fn a_backup_that_a_redaction_overtakes_ends_with_the_cleared_log() {
     let dir = tempfile::tempdir().unwrap();
@@ -1501,8 +1501,8 @@ fn a_backup_that_a_redaction_overtakes_ends_with_the_cleared_log() {
 }
 
 /// The gauge of a scrub is set at each pass, so a recorder installed after the writer started, as
-/// the server installs it, reads 1 while the scrub is owed and 0 once it ended (review A-SD-003).
-/// Break: the gauge set at the start alone, and the late recorder reads nothing.
+/// the server installs it, reads 1 while the scrub is owed and 0 once it ended. Break: the gauge
+/// set at the start alone, and the late recorder reads nothing.
 #[test]
 fn the_gauge_reaches_a_recorder_installed_after_the_start() {
     let dir = tempfile::tempdir().unwrap();
@@ -1533,8 +1533,8 @@ fn the_gauge_reaches_a_recorder_installed_after_the_start() {
 }
 
 /// A read of the free list that fails after a chunk is a failed step: the debt stays, nothing ends,
-/// and the next step waits (review A-SD-005). Break: a failed read taken as an empty free list, and
-/// the scrub ends complete.
+/// and the next step waits. Break: a failed read taken as an empty free list, and the scrub ends
+/// complete.
 #[test]
 fn a_failed_read_of_the_free_list_is_a_failed_step() {
     let dir = tempfile::tempdir().unwrap();
@@ -1585,18 +1585,17 @@ enum Variant {
 
 const MIB: u64 = 1024 * 1024;
 
-/// B1 of the plan pass: what a redaction and its scrub cost on a log of
-/// `TADORU_QUERIES_MIB` MiB (256 by default), in a directory under `TADORU_BENCH_DIR` (the temporary
-/// directory by default). Half the rows carry a path of 200 to 6000 bytes, as a log of a server that
-/// forwards or walks half its queries. Each way of redacting runs on its own copy of the file:
-/// names with the purge under `ON`, the same under `FAST`, clients under `ON`, and names that fail
-/// at the last row. For each it prints the time of the redaction (the `UPDATE` and the commit,
-/// with its checkpoint), the size of the write-ahead log after it, the most that the temporary files
-/// of SQLite held, the time of the scrub with its steps, and the file before and after.
-/// `TADORU_QUERIES_MIB=256 cargo test --release -p query-log --lib -- --ignored
-/// the_cost_of_a_redaction_and_its_scrub --nocapture`.
+/// What a redaction and its scrub cost on a log of `TADORU_QUERIES_MIB` MiB (256 by default), in a
+/// directory under `TADORU_BENCH_DIR` (the temporary directory by default). Half the rows carry a
+/// path of 200 to 6000 bytes, as a log of a server that forwards or walks half its queries. Each
+/// way of redacting runs on its own copy of the file: names with the purge under `ON`, the same
+/// under `FAST`, clients under `ON`, and names that fail at the last row. For each it prints the
+/// time of the redaction (the `UPDATE` and the commit, with its checkpoint), the size of the
+/// write-ahead log after it, the most that the temporary files of SQLite held, the time of the
+/// scrub with its steps, and the file before and after.
+/// `TADORU_QUERIES_MIB=256 cargo test --release -p query-log --lib -- --ignored the_cost_of_a_redaction_and_its_scrub --nocapture`.
 #[test]
-#[ignore = "a measure, run by hand: see `99-reference/benchmarks.md`"]
+#[ignore = "a measure, run by hand"]
 fn the_cost_of_a_redaction_and_its_scrub() {
     let mib: u64 = std::env::var("TADORU_QUERIES_MIB")
         .ok()
@@ -1733,8 +1732,8 @@ fn the_cost_of_a_redaction_and_its_scrub() {
     }
 }
 
-/// QP-Y-001: the move off of a store runs no step of an owed scrub: the free pages stay, and the
-/// gauge reads 0. The move through the writer is in `unfit_tests.rs`. Break: run a step there.
+/// The move off of a store runs no step of an owed scrub: the free pages stay, and the gauge
+/// reads 0. The move through the writer is in `unfit_tests.rs`. Break: run a step there.
 #[test]
 fn a_scrub_left_at_the_move_off_runs_no_step_and_reads_0() {
     let dir = tempfile::tempdir().unwrap();

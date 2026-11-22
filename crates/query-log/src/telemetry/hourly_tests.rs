@@ -1,6 +1,5 @@
-//! The counts of an hour that migration 15 adds (`10-web-console/07-hourly-stats.md`, "The new
-//! counts of an hour"): the sources, `authoritative`, `failures`, the transports and `devices`,
-//! as the folding writes them and `Reader::hourly` reads them back.
+//! The counts of an hour that migration 15 adds: the sources, `authoritative`, `failures`, the
+//! transports and `devices`, as the folding writes them and `Reader::hourly` reads them back.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

@@ -1,6 +1,6 @@
-//! The two halves of the fold of an hour (`10-web-console/07-hourly-stats.md`, "A busy hour does
-//! not stop the writer"): `read_hour` reads, and writes nothing, inside one read transaction with
-//! the `pending` of its pass; `write_folds` writes what was read, and reads no row of the log.
+//! The two halves of the fold of an hour, so a busy hour does not stop the writer: `read_hour`
+//! reads, and writes nothing, inside one read transaction with the `pending` of its pass;
+//! `write_folds` writes what was read, and reads no row of the log.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

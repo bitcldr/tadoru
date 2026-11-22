@@ -1,8 +1,7 @@
-//! The room of a publication of the fold in memory (task 16d2 of
-//! `11-console-parity/04-logs-and-stats.md`, reviews SR-X-004 to SR-X-006 and SR-A-002): its
-//! bound counts the rows that it deletes, a fold of the writer admits that bound, and a pass that
-//! does not fit shrinks to what the room left takes, and waits its interval. The mount is a
-//! temporary directory with a fake of its kind and figures.
+//! The room of a publication of the fold in memory: its bound counts the rows that it deletes, a
+//! fold of the writer admits that bound, and a pass that does not fit shrinks to what the room left
+//! takes, and waits its interval. The mount is a temporary directory with a fake of its kind and
+//! figures.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -118,9 +117,9 @@ fn sink_of<'a>(
     }
 }
 
-/// SR-X-004: a fold of the writer that the room left cannot take, though its bound is more than one
-/// reserve, is refused, and the watermark stays. Once the room is there, it publishes. Break:
-/// admit the reserve in place of the bound of the folds.
+/// A fold of the writer that the room left cannot take, though its bound is more than one reserve,
+/// is refused, and the watermark stays. Once the room is there, it publishes. Break: admit the
+/// reserve in place of the bound of the folds.
 #[test]
 fn a_fold_of_the_writer_admits_the_bound_of_what_it_publishes() {
     let roots = roots();
@@ -161,9 +160,9 @@ fn a_fold_of_the_writer_admits_the_bound_of_what_it_publishes() {
     assert_eq!(folded.hours, 24);
 }
 
-/// SR-L-001: a fold of the writer that the room refuses holds the data lower (Zeus decision 690).
-/// An admitted fold whose write then fails leaves the watermark and that aim as they were; a retry
-/// that commits clears the aim. Break: clear the aim at the admission.
+/// A fold of the writer that the room refuses holds the data lower. An admitted fold whose write
+/// then fails leaves the watermark and that aim as they were; a retry that commits clears the aim.
+/// Break: clear the aim at the admission.
 #[test]
 fn the_aim_of_a_refused_fold_stays_until_a_fold_commits() {
     let roots = roots();
@@ -203,15 +202,15 @@ fn the_aim_of_a_refused_fold_stays_until_a_fold_commits() {
     assert_eq!(admit::writer::data_aim(), None);
 }
 
-/// Zeus decision 690, driven on one thread so that no scheduler decides it (review of the landing
-/// run b28): at the least room, 16 MiB, with the data near its bound of 12 MiB, the publication of a
-/// busy hour of 1,500 names needs more room than the store has left. Each turn does what a pass of
-/// the writer does, in its order: 256 rows, the prune, and the publication of the fold. A refused
-/// publication holds the data lower by what it lacks, the prune frees it, and the next publication
-/// fits. The turns are the same at each run: the rows of one fixed hour, no reader, no timer. Under
-/// that load the last 40 of 130 turns hold no two refusals in a row and at least 15 publications
-/// that wrote hours, no row is lost, written down or waiting, and the prune keeps nine tenths of
-/// the most rows. Break: no aim for a refused fold.
+/// The statistics keep up at every room, driven on one thread so that no scheduler decides it: at
+/// the least room, 16 MiB, with the data near its bound of 12 MiB, the publication of a busy hour
+/// of 1,500 names needs more room than the store has left. Each turn does what a pass of the writer
+/// does, in its order: 256 rows, the prune, and the publication of the fold. A refused publication
+/// holds the data lower by what it lacks, the prune frees it, and the next publication fits. The
+/// turns are the same at each run: the rows of one fixed hour, no reader, no timer. Under that load
+/// the last 40 of 130 turns hold no two refusals in a row and at least 15 publications that wrote
+/// hours, no row is lost, written down or waiting, and the prune keeps nine tenths of the most
+/// rows. Break: no aim for a refused fold.
 #[test]
 fn a_busy_hour_at_the_bound_of_the_least_room_publishes() {
     let roots = roots();
@@ -345,8 +344,8 @@ fn growth_of(connection: &Connection, path: &Path, write: impl FnOnce()) -> u64 
     size(&wal).saturating_sub(32) + logical.saturating_sub(size(path).max(main))
 }
 
-/// SR-X-005: a publication that replaces large old lists with small ones, or with none, writes
-/// the deletes of the old ones, and its bound counts them. Break: count the new rows alone.
+/// A publication that replaces large old lists with small ones, or with none, writes the deletes of
+/// the old ones, and its bound counts them. Break: count the new rows alone.
 #[test]
 fn the_bound_of_a_publication_counts_the_lists_that_it_deletes() {
     let roots = roots();
@@ -401,10 +400,10 @@ fn the_bound_of_a_publication_counts_the_lists_that_it_deletes() {
     }
 }
 
-/// SR-K-001: a publication of the longest names, each escaped to 1,004 octets of text, into
-/// trees that hold nothing yet. Each key spills a page of overflow in the index of its list, and
-/// a parent holds a copy of a key, overflow and all, for each leaf. The growth stays within the
-/// bound. Break: count a key as its octets over half a page, as before.
+/// A publication of the longest names, each escaped to 1,004 octets of text, into trees that hold
+/// nothing yet. Each key spills a page of overflow in the index of its list, and a parent holds a
+/// copy of a key, overflow and all, for each leaf. The growth stays within the bound. Break: count
+/// a key as its octets over half a page, as before.
 #[test]
 fn a_publication_of_the_longest_names_into_new_trees_stays_within_its_bound() {
     let roots = roots();
@@ -437,10 +436,10 @@ fn a_publication_of_the_longest_names_into_new_trees_stays_within_its_bound() {
     assert!(grown <= bound, "grew {grown}, past {bound}");
 }
 
-/// SR-X-006 and SR-A-002, at the least room left: 24 hours wait, and the room left takes about
-/// three hours at a time. A refused pass cuts its hours to what the room left takes and waits its
-/// interval rather than reading again at once, and the fold reaches the newest row within a bound
-/// of turns. Break: halve only past a quarter of the room, and read again at once.
+/// At the least room left: 24 hours wait, and the room left takes about three hours at a time. A
+/// refused pass cuts its hours to what the room left takes and waits its interval rather than
+/// reading again at once, and the fold reaches the newest row within a bound of turns. Break: halve
+/// only past a quarter of the room, and read again at once.
 #[test]
 fn a_fold_that_does_not_fit_shrinks_to_the_room_left_and_goes_on() {
     let roots = roots();

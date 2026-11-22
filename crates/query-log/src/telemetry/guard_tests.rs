@@ -1,7 +1,6 @@
-//! The memory of a store in memory past its files (task 16c of
-//! `11-console-parity/04-logs-and-stats.md`, review SR-P-007): the settings of its connections, the
-//! guard of a statement, and the cap on its readers. The mount is a temporary directory with a fake
-//! of its kind and figures. Each wait has an outer limit that only a hung test meets.
+//! The memory of a store in memory past its files: the settings of its connections, the guard of a
+//! statement, and the cap on its readers. The mount is a temporary directory with a fake of its
+//! kind and figures. Each wait has an outer limit that only a hung test meets.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

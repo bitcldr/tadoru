@@ -1,5 +1,5 @@
-//! The fold of the hours on a snapshot of its own (`telemetry/folding.rs`, ADR-325): the thread
-//! reads, the writer goes on writing rows, and a publication writes only what is still true.
+//! The fold of the hours on a snapshot of its own (`telemetry/folding.rs`): the thread reads, the
+//! writer goes on writing rows, and a publication writes only what is still true.
 //!
 //! The tests turn a [`Folding`] by hand on the connection of a [`Log`], as the writer loop does,
 //! and hold its thread at the points of [`held::Stop`]. One test runs the writer loop itself.
@@ -859,9 +859,9 @@ fn the_log_warns_when_the_passes_of_one_watermark_keep_being_cancelled() {
     assert_eq!(log.watermark(), None);
 }
 
-/// A second cancel keeps the thread of the first, so the writer still waits for it to end
-/// (review R-FS-001). Break: drop what is not a pass that reads at a cancel, and the second
-/// redaction leaves no pass that ends.
+/// A second cancel keeps the thread of the first, so the writer still waits for it to end. Break:
+/// drop what is not a pass that reads at a cancel, and the second redaction leaves no pass that
+/// ends.
 #[test]
 fn a_second_cancel_keeps_the_thread_of_the_first() {
     let log = log();
@@ -882,8 +882,8 @@ fn a_second_cancel_keeps_the_thread_of_the_first() {
 }
 
 /// A stop after a cancel waits for the thread of the cancelled pass, here 300 ms late to see the
-/// cancel (review R-FS-001). Break: the same drop at the cancel of the stop, and the stop returns
-/// while the thread runs.
+/// cancel. Break: the same drop at the cancel of the stop, and the stop returns while the thread
+/// runs.
 #[test]
 fn a_stop_after_a_cancel_waits_for_its_thread() {
     let log = log();
@@ -897,9 +897,9 @@ fn a_stop_after_a_cancel_waits_for_its_thread() {
     assert!(held.ended_now(), "the stop did not wait for the thread");
 }
 
-/// A thread that ends after the wait of the stop outlives it, as ADR-325 says: the stop returns
-/// after its wait, 1 s in the tests, and the thread ends later (review R-FS-003). Break: wait for
-/// the thread with no bound, and the stop takes the 2 s of the thread.
+/// A thread that ends after the wait of the stop outlives it: the stop returns after its wait, 1 s
+/// in the tests, and the thread ends later. Break: wait for the thread with no bound, and the stop
+/// takes the 2 s of the thread.
 #[test]
 fn a_thread_that_ends_after_the_wait_of_the_stop_outlives_it() {
     let log = log();
@@ -924,8 +924,8 @@ fn a_thread_that_ends_after_the_wait_of_the_stop_outlives_it() {
 }
 
 /// No pass starts while a redaction's scrub is owed, so the scrub ends before a new snapshot holds
-/// the log; then the next pass starts (review A-FS-001). Break: start a pass whatever the scrub,
-/// and a pass reads as soon as the cancelled one ended.
+/// the log; then the next pass starts. Break: start a pass whatever the scrub, and a pass reads as
+/// soon as the cancelled one ended.
 #[test]
 fn no_pass_starts_while_a_scrub_is_owed() {
     let log = log();
@@ -960,9 +960,8 @@ fn no_pass_starts_while_a_scrub_is_owed() {
 }
 
 /// The scrub of a start ends before the first pass takes its snapshot, on a file with free pages
-/// and rows that wait, through the writer loop (review A-FS-001). Break: start the pass whatever
-/// the scrub, and the snapshot holds the log of the scrub, which does not end while the pass
-/// reads.
+/// and rows that wait, through the writer loop. Break: start the pass whatever the scrub, and the
+/// snapshot holds the log of the scrub, which does not end while the pass reads.
 #[test]
 fn the_scrub_of_a_start_ends_before_the_first_pass() {
     let dir = tempfile::tempdir().unwrap();
@@ -1002,9 +1001,9 @@ fn the_scrub_of_a_start_ends_before_the_first_pass() {
     drop(telemetry);
 }
 
-/// A pass whose thread has answered is not cancelled for its log: its answer is taken and
-/// written, though the log grew past the allowance after the thread closed its snapshot (review
-/// A-FS-003). Break: no check that the thread ended, and the answer is thrown away.
+/// A pass whose thread has answered is not cancelled for its log: its answer is taken and written,
+/// though the log grew past the allowance after the thread closed its snapshot. Break: no check
+/// that the thread ended, and the answer is thrown away.
 #[test]
 fn a_pass_that_answered_is_not_cancelled() {
     let log = log();
@@ -1030,10 +1029,10 @@ fn a_pass_that_answered_is_not_cancelled() {
     assert_eq!(answered(&mut folding, &log), "written");
 }
 
-/// A cut of the lists moves no page while a pass holds its snapshot, as the prune of the rows
-/// does not: a moved page is a frame that the snapshot keeps (ADR-324, review R-FS-002). The free
-/// pages of the cut stay free, and the count of the lists is what `dbstat` reads. Break: give the
-/// pages back whatever the reader, and the free list is empty after the cut.
+/// A cut of the lists moves no page while a pass holds its snapshot, as the prune of the rows does
+/// not: a moved page is a frame that the snapshot keeps. The free pages of the cut stay free, and
+/// the count of the lists is what `dbstat` reads. Break: give the pages back whatever the reader,
+/// and the free list is empty after the cut.
 #[test]
 fn a_cut_of_the_lists_moves_no_page_under_a_fold_snapshot() {
     let log = log();
@@ -1078,9 +1077,9 @@ fn a_cut_of_the_lists_moves_no_page_under_a_fold_snapshot() {
 }
 
 /// The writer prunes beside the log that its pass holds: a store whose data is under its size and
-/// whose log of the pass takes it over keeps every row, at a prune of the writer loop itself
-/// (review R-FS-004). On the disk the log does not count at all. Break: count the whole log
-/// on the disk, with no discount of the held log, and rows give way.
+/// whose log of the pass takes it over keeps every row, at a prune of the writer loop itself. On
+/// the disk the log does not count at all. Break: count the whole log on the disk, with no discount
+/// of the held log, and rows give way.
 #[test]
 fn the_writer_prunes_beside_the_log_of_its_pass() {
     let dir = tempfile::tempdir().unwrap();
@@ -1178,9 +1177,9 @@ fn a_fold_of_the_writer_counts_as_the_pass_that_is_due() {
 
 /// The latest word on when the next pass is due stands. A pass cancelled by a redaction, then a
 /// fold of the writer that folded all that waited: no pass at the end of the cancel. A pass
-/// cancelled for its time, then a fold of the writer that left rows past its bound: the next
-/// pass at once (review R-FS2-001). Break: let the end of a cancel set the schedule after a fold
-/// of the writer, and both go the other way.
+/// cancelled for its time, then a fold of the writer that left rows past its bound: the next pass
+/// at once. Break: let the end of a cancel set the schedule after a fold of the writer, and both go
+/// the other way.
 #[test]
 fn a_fold_of_the_writer_after_a_cancel_sets_when_the_next_pass_is_due() {
     let fold = |log: &Log, folding: &mut Folding| -> Folded {
@@ -1235,9 +1234,9 @@ fn a_fold_of_the_writer_after_a_cancel_sets_when_the_next_pass_is_due() {
     );
 }
 
-/// An answer that the thread has sent before it ended is written: the check of the bounds keeps
-/// it and does not cancel the pass, though the log grew past the allowance (review R-FS2-002).
-/// Break: no look at the answer in the check of the bounds, and the pass is cancelled.
+/// An answer that the thread has sent before it ended is written: the check of the bounds keeps it
+/// and does not cancel the pass, though the log grew past the allowance. Break: no look at the
+/// answer in the check of the bounds, and the pass is cancelled.
 #[test]
 fn an_answer_sent_before_its_thread_ended_is_written() {
     let log = log();
@@ -1261,11 +1260,11 @@ fn an_answer_sent_before_its_thread_ended_is_written() {
     assert_eq!(answered(&mut folding, &log), "written");
 }
 
-/// The writer cancels a pass past its allowance before its prune: a batch that takes the log of
-/// the pass past the allowance, and the store over its size, while the data stays under it, loses
-/// no row at the prune of that turn (review R-FS2-003). On the disk the log does not count at all,
-/// so the order of the bound and the prune matters in memory alone. Break: count the whole
-/// log on the disk, with no discount of the held log, and the prune removes rows for the log.
+/// The writer cancels a pass past its allowance before its prune: a batch that takes the log of the
+/// pass past the allowance, and the store over its size, while the data stays under it, loses no
+/// row at the prune of that turn. On the disk the log does not count at all, so the order of the
+/// bound and the prune matters in memory alone. Break: count the whole log on the disk, with no
+/// discount of the held log, and the prune removes rows for the log.
 #[test]
 fn the_writer_cancels_a_pass_past_its_allowance_before_its_prune() {
     let dir = tempfile::tempdir().unwrap();

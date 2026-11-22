@@ -1,7 +1,7 @@
-//! The record of the place fails closed (task 18b of `11-console-parity/04-logs-and-stats.md`,
-//! review PB-R-001): a start runs its store only where `telemetry.place` durably names it, so every
-//! store that took rows is at the place that the file names or at its pending record. The mount is
-//! a temporary directory with a fake of its kind and figures, as for the tests of task 16.
+//! The record of the place fails closed: a start runs its store only where `telemetry.place`
+//! durably names it, so every store that took rows is at the place that the file names or at its
+//! pending record. The mount is a temporary directory with a fake of its kind and figures, as in
+//! `place_file_start_tests.rs`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -41,8 +41,7 @@ fn unrecorded(telemetry: &Telemetry) -> bool {
 /// A change each way whose record fails before its rename, or after it at the sync of the state
 /// root: the log is off at that start, and a row that comes is not written at the new place. The
 /// file keeps its old text before the rename, and holds the new one after it. The next start runs.
-/// Break: warn and go on where the write failed, as task 17 did, and the log is
-/// ready.
+/// Break: warn and go on where the write failed, and the log is ready.
 #[test]
 fn a_record_of_a_change_that_is_not_durable_keeps_the_log_off() {
     for (from, to) in [
@@ -183,8 +182,7 @@ fn a_missing_file_whose_sync_fails_keeps_memory_off_and_runs_the_disk() {
             telemetry.store.off()
         );
         if !ready {
-            // The rename took, so the file holds the new id, which is not durable yet (review
-            // PB-A-112).
+            // The rename took, so the file holds the new id, which is not durable yet.
             assert!(
                 matches!(telemetry.store.off(), Some(Off::PlaceUnrecorded { .. })),
                 "{:?}",
@@ -230,10 +228,9 @@ fn on_the_disk_another_identity_of_the_state_root_keeps_the_log_ready() {
     assert!(unrecorded(&telemetry), "{:?}", telemetry.store.off());
 }
 
-/// A new boot alone, with the same identity of the directory in memory, as a new tmpfs can give it
-/// (Zeus decision 672): the record of the new boot that fails keeps the log off, since a command
-/// would take the boot of the file as another boot. Break: compare the identity
-/// alone in memory.
+/// A new boot alone, with the same identity of the directory in memory, as a new tmpfs can give it:
+/// the record of the new boot that fails keeps the log off, since a command would take the boot of
+/// the file as another boot. Break: compare the identity alone in memory.
 #[test]
 fn a_new_boot_alone_that_is_not_durable_keeps_the_log_off() {
     let roots = roots();
