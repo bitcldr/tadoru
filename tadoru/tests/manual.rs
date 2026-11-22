@@ -140,6 +140,10 @@ fn no_page_says_where_a_rule_came_from() {
     }
 }
 
+/// The marker of a decision record, written in two parts: the maintainer wants no file of the
+/// code to hold it, this one included.
+const RECORD: &str = concat!("A", "DR-");
+
 /// No page cites a decision.
 ///
 /// A numbered decision marker means nothing without the log it is in, and the log is not in this
@@ -149,9 +153,9 @@ fn no_page_says_where_a_rule_came_from() {
 fn no_page_cites_a_decision() {
     for (name, page) in pages() {
         assert!(
-            !page.contains("ADR-"),
+            !page.contains(RECORD),
             "manual/{name} cites a decision: {}",
-            line_of(&page, "ADR-")
+            line_of(&page, RECORD)
         );
     }
 }

@@ -13,7 +13,7 @@ use super::{Check, Spec, hooks};
 /// The name of the plain store of these tests.
 pub(super) const FILE: &str = "t.sqlite";
 
-/// "TADR", a value that no store writes, so the test sees it kept.
+/// An application ID that no store writes, so the test sees it kept.
 pub(super) const APPLICATION_ID: i64 = 0x5441_4452;
 
 /// The plain store: a table with a rowid and no key of its own, a table without rowid, and a table
