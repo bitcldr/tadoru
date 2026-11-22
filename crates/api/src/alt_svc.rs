@@ -22,8 +22,8 @@ use std::sync::{Arc, Mutex};
 
 use axum::http::HeaderValue;
 
-/// How long a browser keeps the name, in seconds: a day, as the `Alt-Svc` of DoH. ADR-345 point 6
-/// keeps the UDP port of a door from the DNS listeners for that reason.
+/// How long a browser keeps the name, in seconds: a day, as the `Alt-Svc` of DoH. The UDP port of a
+/// door is kept apart from the DNS listeners for that reason.
 pub const MAX_AGE: u32 = 86_400;
 
 /// The UDP doors of the console that a TCP door can name, by the address of `console_listen` that

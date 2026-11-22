@@ -1,6 +1,5 @@
 //! The `Alt-Svc` of the TCP doors of the console, with real doors on loopback and clients of our
-//! own: which answers carry it, which peers get it, and when a UDP door is named (task 21 of
-//! `11-console-parity/07-web-service.md`).
+//! own: which answers carry it, which peers get it, and when a UDP door is named.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -315,9 +314,9 @@ fn flipping_router(
 
 /// A request whose peer is direct when it arrives, trusted when the guard reads it, and direct
 /// again when it is answered gets no `Alt-Svc`: the guard took it for a proxy, so its answer goes
-/// back through one. The 400 `proxy-header` shows that the guard of the binary
-/// saw the trust. The control publishes nothing and gets the header. Break: the rule of plan v1,
-/// which read the trust before the router and after it, and gave the header here.
+/// back through one. The 400 `proxy-header` shows that the guard of the binary saw the trust. The
+/// control publishes nothing and gets the header. Break: the first rule, which read the trust
+/// before the router and after it, and gave the header here.
 #[tokio::test]
 async fn a_peer_that_the_guard_took_for_a_proxy_gets_none() {
     let (_dir, state, _manager, token) = crate::testing::served();
@@ -526,10 +525,10 @@ static FILES: console_files::Files = match console_files::Files::new(&TABLE, "de
     None => panic!("the table of the tests is out of order"),
 };
 
-/// A UDP door whose certificate is cleared is named no longer, while a TCP connection that was
-/// open before keeps answering, and the restore names it again without a new door (review
-/// AS-P-002). A door that starts with no certificate is named once one is installed. Break:
-/// `Live::install` that leaves the name as it was.
+/// A UDP door whose certificate is cleared is named no longer, while a TCP connection that was open
+/// before keeps answering, and the restore names it again without a new door. A door that starts
+/// with no certificate is named once one is installed. Break: `Live::install` that leaves the name
+/// as it was.
 #[tokio::test]
 async fn the_name_follows_the_certificate_of_the_udp_door() {
     let (_dir, state, _manager, token) = crate::testing::served();
@@ -661,8 +660,8 @@ fn an_old_name_does_not_withdraw_a_newer_one() {
 }
 
 /// A copy of an old name that stays alive changes nothing of a newer name of the same address: it
-/// neither certifies a newer door that has no certificate, nor silences one that has (review
-/// AS-X-104). The newer copy does both. Break: `certify` that does not compare the numbers.
+/// neither certifies a newer door that has no certificate, nor silences one that has. The newer
+/// copy does both. Break: `certify` that does not compare the numbers.
 #[test]
 fn an_old_name_does_not_certify_a_newer_one() {
     let alternatives = Alternatives::default();

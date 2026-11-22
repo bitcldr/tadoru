@@ -1,5 +1,4 @@
-//! What names the command of an upload (`11-console-parity/02-allow-and-block-lists.md`, "The
-//! identity", review AB-P-004).
+//! What names the command of an upload.
 //!
 //! The command is named by what the request asks for, not by the state that it meets, as the zone
 //! import names its own (`zone_import::identity_of`). So a creation and a replacement of one text

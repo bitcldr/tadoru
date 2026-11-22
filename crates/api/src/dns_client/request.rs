@@ -1,5 +1,4 @@
-//! The request of `POST /api/dns-client` and its checks (`11-console-parity/03-dns-client.md`, "The
-//! request").
+//! The request of `POST /api/dns-client` and its checks.
 //!
 //! The body names the question and the target alone. Each field is read here, so a refusal names
 //! its field in `setting`, and the checked [`DnsClientRequest`] holds the types of `core` that the
@@ -338,11 +337,10 @@ fn transport_of(text: &str) -> Result<Transport, QueryRefusal> {
 }
 
 /// The subject of a message that follows the entry. A text of the scheme `tcp`, `tls`, `https`,
-/// `quic` or `h3` shows the scheme and the host of its part before the list of addresses, as `config` shows an
-/// entry of `forwarders` (decision 478, [`config::url::shown_entry`]): never a user, a password, a
-/// path or a query. Any other text shows nothing of itself: the user and the password of
-/// `user:password@host` stand where a scheme would, and so can a prefix such as `secret123://`
-/// (review CC-001).
+/// `quic` or `h3` shows the scheme and the host of its part before the list of addresses, as
+/// `config` shows an entry of `forwarders` ([`config::url::shown_entry`]): never a user, a
+/// password, a path or a query. Any other text shows nothing of itself: the user and the password
+/// of `user:password@host` stand where a scheme would, and so can a prefix such as `secret123://`.
 fn shown(text: &str) -> String {
     match text.trim_start().split_once("://") {
         Some(("tcp" | "tls" | "https" | "quic" | "h3", _)) => config::url::shown_entry(text),
@@ -382,7 +380,7 @@ impl DnsClientQuery {
     ///
     /// The words name a field of [`FIELDS`] or nothing, never a value or a key of the body: the
     /// errors of serde quote the value they refuse, and a value can hold a URL with a token or a
-    /// password (review CC-002). Every other route keeps [`crate::problem::json_of`].
+    /// password. Every other route keeps [`crate::problem::json_of`].
     pub fn read(headers: &axum::http::HeaderMap, body: &[u8]) -> Result<Self, Problem> {
         let value: serde_json::Value = crate::problem::json_of(headers, body)?;
         let unreadable = |detail: String| {

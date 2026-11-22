@@ -8,12 +8,12 @@
 //! are those of the save.
 //!
 //! The dry run reads `Idempotency-Key` as a save reads it, so it answers as the save of the same
-//! request would (DRY-001, 2026-10-24). A key that the save refuses is refused. A key that names a
-//! command answers with that command's outcome. Any other key runs every check, though the change
-//! writes what already runs, as a save with a key makes a revision then. Without a key, a change
-//! that writes what runs is `unchanged`, and a repeat of a change that a save refused, the same
-//! body against the same revision, gets that refusal again, as its save does. The dry run records
-//! nothing, so the key stays free for the save.
+//! request would. A key that the save refuses is refused. A key that names a command answers with
+//! that command's outcome. Any other key runs every check, though the change writes what already
+//! runs, as a save with a key makes a revision then. Without a key, a change that writes what runs
+//! is `unchanged`, and a repeat of a change that a save refused, the same body against the same
+//! revision, gets that refusal again, as its save does. The dry run records nothing, so the key
+//! stays free for the save.
 //!
 //! A check waits for the lock of the write path as a save does, so it takes a place among the
 //! changes that wait. It takes a place of the checks first ([`admit`]), so the checks hold half of
@@ -601,9 +601,9 @@ mod tests {
     }
 
     /// A check whose hook panics answers `500` with the id of its task, and no part of the answer
-    /// holds the message of the panic, which the panic hook writes to standard error (task 8s,
-    /// kind K6). The answer is the one of a task that ended, so the branch is the one of the join.
-    /// Break: the `JoinError` formatted into the detail.
+    /// holds the message of the panic, which the panic hook writes to standard error. The answer is
+    /// the one of a task that ended, so the branch is the one of the join. Break: the `JoinError`
+    /// formatted into the detail.
     #[tokio::test]
     async fn a_check_that_panics_answers_with_its_task_alone() {
         let (_dir, _state, router, _manager, hold) = refusing();
@@ -879,11 +879,11 @@ mod tests {
         assert_eq!((checked, problem(&check)), (saved, problem(&save)));
     }
 
-    /// A dry run with a key answers as the save with that key (DRY-001). A key that names no
-    /// command runs every check, though the change writes what runs, and the save of it makes a
-    /// revision. A key that names an applied change answers with that change, and one that names
-    /// a refused change with that refusal, as the repeat of the save does. A keyed check records
-    /// nothing, so the key stays free for the save.
+    /// A dry run with a key answers as the save with that key. A key that names no command runs
+    /// every check, though the change writes what runs, and the save of it makes a revision. A key
+    /// that names an applied change answers with that change, and one that names a refused change
+    /// with that refusal, as the repeat of the save does. A keyed check records nothing, so the key
+    /// stays free for the save.
     #[tokio::test]
     async fn a_keyed_dry_run_answers_as_the_keyed_save() {
         let (_dir, _state, router, manager, _hold) = refusing();
@@ -1012,8 +1012,8 @@ mod tests {
 
     /// Without a key, the repeat of a change that a save refused is judged again, by the check and
     /// by the save alike, and both give the answer of the change, not `already-refused`: for a
-    /// setting out of its range, for a refusal of the preflight, and for a stale `If-Match`
-    /// (ADR-200, Codex DI-03 and DI-07). Each save of it adds one failed row.
+    /// setting out of its range, for a refusal of the preflight, and for a stale `If-Match`. Each
+    /// save of it adds one failed row.
     #[tokio::test]
     async fn the_dry_run_and_the_save_agree_after_a_refusal() {
         let (_dir, _state, router, manager, _hold) = refusing();
@@ -1087,8 +1087,9 @@ mod tests {
     }
 
     /// A change sent with no key that the machine refused lands when it is sent again once the
-    /// machine takes it, as a new attempt of the same identifier. Before ADR-200 it answered
-    /// `409 already-refused` with the old reason for as long as the revision ran.
+    /// machine takes it, as a new attempt of the same identifier. Before a refused change with no
+    /// key was judged again it answered `409 already-refused` with the old reason for as long as
+    /// the revision ran.
     #[tokio::test]
     async fn a_keyless_change_refused_by_the_machine_lands_once_the_machine_takes_it() {
         let (_dir, _state, router, manager, hold) = refusing();
@@ -1115,8 +1116,8 @@ mod tests {
     }
 
     /// A keyless change with `If-Match` that landed answers its first answer to a retry with the
-    /// same tag, after a refusal of another change and another revision too. Codex DI-02 found a
-    /// name that moved with the refusals of other changes turning that retry into a conflict.
+    /// same tag, after a refusal of another change and another revision too. A name that moved with
+    /// the refusals of other changes would turn that retry into a conflict.
     #[tokio::test]
     async fn a_keyless_if_match_retry_replays_after_a_refusal() {
         let (_dir, _state, router, manager, _hold) = refusing();
@@ -1148,9 +1149,8 @@ mod tests {
         assert_eq!(history(&router).await, before, "the retry recorded a row");
     }
 
-    /// A stale `If-Match` without a key is judged each time it is sent, before and after a
-    /// refusal of another change: `409 stale-revision` each time, with a row each time. Codex
-    /// DI-07.
+    /// A stale `If-Match` without a key is judged each time it is sent, before and after a refusal
+    /// of another change: `409 stale-revision` each time, with a row each time.
     #[tokio::test]
     async fn a_repeated_stale_if_match_is_judged_each_time() {
         let (_dir, _state, router, manager, _hold) = refusing();
@@ -1197,10 +1197,10 @@ mod tests {
     }
 
     /// A keyless rollback whose answer is lost joins the first when it is sent again while the
-    /// first holds the write path, and makes one revision. Codex DI-01. A retry sent after the
-    /// rollback landed names another command, because the revision that runs is in its name, and
-    /// it makes a second rollback, as before ADR-200: a later task gives the command line a key
-    /// for it.
+    /// first holds the write path, and makes one revision. A retry sent after the rollback landed
+    /// names another command, because the revision that runs is in its name, and it makes a second
+    /// rollback, because the command line sends no key for it and the name of the command holds the
+    /// revision that runs.
     #[tokio::test]
     async fn a_lost_keyless_rollback_answer_joins_the_first() {
         let (_dir, state, router, manager, hold) = refusing();
@@ -1243,8 +1243,7 @@ mod tests {
 
     /// Two identical keyless changes sent at once while the machine refuses them: the second waits
     /// behind the first, finds it refused and is judged again, so each is refused on its own with
-    /// `422` and leaves a failed row. Review DI-A05 found the docs saying the second joins the
-    /// first.
+    /// `422` and leaves a failed row. The second does not join the first.
     #[tokio::test]
     async fn a_keyless_retry_behind_a_refusal_is_judged_again() {
         let (_dir, state, router, manager, hold) = refusing();
@@ -1280,7 +1279,7 @@ mod tests {
 
     /// Two keyless writers at once, one refused by the machine, land and refuse on their own. Two
     /// identical resends of the refused one then make one attempt that lands, and the other joins
-    /// it or finds it running. Codex DI-04.
+    /// it or finds it running.
     #[tokio::test]
     async fn two_keyless_writers_with_one_refused() {
         let (_dir, state, router, manager, hold) = refusing();
@@ -1476,11 +1475,11 @@ mod tests {
         assert!(manager.audit(0, 10_000).unwrap().len() <= rows + 1);
     }
 
-    /// The admission of a check (CK-A01): four checks are admitted, each with a place of the
-    /// checks and a place among the changes that wait. A fifth is refused with 503
-    /// `too-many-changes`, and the free places among the changes stay as they were, so the saves
-    /// keep four. Where the saves hold all but two places, two checks are admitted, and the third
-    /// gives its place of the checks back. A check that ends gives both places back.
+    /// The admission of a check: four checks are admitted, each with a place of the checks and a
+    /// place among the changes that wait. A fifth is refused with 503 `too-many-changes`, and the
+    /// free places among the changes stay as they were, so the saves keep four. Where the saves
+    /// hold all but two places, two checks are admitted, and the third gives its place of the
+    /// checks back. A check that ends gives both places back.
     #[test]
     fn four_checks_are_admitted_and_the_saves_keep_four_places() {
         let (_dir, state, _router, _manager, _hold) = refusing();
@@ -1514,10 +1513,9 @@ mod tests {
 
     /// Checks and saves that arrive together, on many threads, while a save holds the write path:
     /// no save answers `too-many-changes`, because the checks never hold more than
-    /// `CHECKING_AT_ONCE` places, not even for a moment (CK-A01). And exactly `CHECKING_AT_ONCE`
-    /// checks are admitted, so no check refuses another while places are free (CK-A02). Each round
-    /// sends more checks than are admitted and as many saves as the places that stay free. Every
-    /// place goes back.
+    /// `CHECKING_AT_ONCE` places, not even for a moment. And exactly `CHECKING_AT_ONCE` checks are
+    /// admitted, so no check refuses another while places are free. Each round sends more checks
+    /// than are admitted and as many saves as the places that stay free. Every place goes back.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn checks_and_saves_at_once_leave_the_saves_their_places() {
         let (_dir, state, router, _manager, hold) = refusing();
@@ -1565,7 +1563,7 @@ mod tests {
                 tokio::time::sleep(std::time::Duration::from_millis(1)).await;
             }
             // Exactly `CHECKING_AT_ONCE` checks were admitted while places stayed free: none
-            // refused another (CK-A02), and the saves took the rest.
+            // refused another, and the saves took the rest.
             let refused = checks.iter().filter(|check| check.is_finished()).count();
             assert_eq!(
                 refused,
@@ -1593,11 +1591,11 @@ mod tests {
         }
     }
 
-    /// Checks that wait for a held write path leave places for the saves (PLAN-K01). A save holds
-    /// the write path, and as many checks as there are places arrive. `CHECKING_AT_ONCE` of them
-    /// are admitted, and the others answer 503 `too-many-changes` at once. A save that comes next
-    /// gets a place, waits, and applies. Before, the checks took every place, and the save was
-    /// refused with nothing written.
+    /// Checks that wait for a held write path leave places for the saves. A save holds the write
+    /// path, and as many checks as there are places arrive. `CHECKING_AT_ONCE` of them are
+    /// admitted, and the others answer 503 `too-many-changes` at once. A save that comes next gets
+    /// a place, waits, and applies. Before, the checks took every place, and the save was refused
+    /// with nothing written.
     #[tokio::test]
     async fn waiting_checks_leave_places_for_the_saves() {
         let (_dir, state, router, manager, hold) = refusing();

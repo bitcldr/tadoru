@@ -698,8 +698,7 @@ pub fn session_id(headers: &HeaderMap) -> Option<String> {
 ///
 /// A TCP door adds `Secure`, so a browser sends the cookie over TLS alone. The socket keeps it
 /// without, for a bridge of plain HTTP on the same machine, where Safari sends no `Secure` cookie.
-/// A TLS proxy in front of the socket adds the flag itself (`manual/server/accounts.md`,
-/// `10-web-console/01-console-listener.md`, "The session cookie on a TCP door").
+/// A TLS proxy in front of the socket adds the flag itself (`manual/server/accounts.md`).
 ///
 /// `value` is a credential this server made, or empty. It holds the octets of a cookie value of
 /// RFC 6265 section 4.1.1 alone, so nothing in it splits the attributes.
@@ -1492,8 +1491,7 @@ mod tests {
     }
 
     /// Ten wrong tries reach the limit, not five: a failure adds nothing to the count that its
-    /// reservation already took. Gap S2 of the admin portal. The numbers are written out, so a
-    /// change of `FAILURES` fails here.
+    /// reservation already took. The numbers are written out, so a change of `FAILURES` fails here.
     #[test]
     fn ten_wrong_tries_and_not_five_reach_the_limit() {
         let attempts = Attempts::default();

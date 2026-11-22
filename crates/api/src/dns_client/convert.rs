@@ -1,6 +1,4 @@
-//! The conversion of the octets of a reply into [`DnsClientMessage`], with its bounds
-//! (`11-console-parity/03-dns-client.md`, "The size", reviews DC-P-007, DC-P-012 and CR-P-001 to
-//! CR-P-003).
+//! The conversion of the octets of a reply into [`DnsClientMessage`], with its bounds.
 //!
 //! The bounds, and what each one holds:
 //!
@@ -11,8 +9,8 @@
 //!   record, so the fixed fields of the JSON stay under 1 MiB.
 //! - At most [`MOST_TEXT`] of text: question names, owners, data, zone lines and the texts of the
 //!   Extended DNS Errors, counted as JSON writes them, escapes included. Each text is counted as it
-//!   is written, so the one that passes the bound is dropped at once: one record holds at most about
-//!   560 KB of text while it is written (review RL-001).
+//!   is written, so the one that passes the bound is dropped at once: one record holds at most
+//!   about 560 KB of text while it is written.
 //!
 //! The clock is read before the parse and after it, whatever the parse gave. It is read after the
 //! walk of the TTLs where one runs, after each 256 entries, before and after a record of 1,024
@@ -111,7 +109,7 @@ pub fn convert_within(
     }
     let read = Header::parse(octets)
         .and_then(|header| Message::parse_keeping_classes(octets).map(|message| (header, message)));
-    // After the parse, whatever it gave, so a parse that ends late stops here (review CR-002).
+    // After the parse, whatever it gave, so a parse that ends late stops here.
     if !time_left() {
         return Converted::Late;
     }
@@ -241,7 +239,7 @@ impl<F: FnMut() -> bool> Writer<'_, F> {
         if entries > MOST_ENTRIES {
             return Err(Stop::Past(Bound::Entries));
         }
-        // Counted with the clock, and only up to one past the bound (review CR-003).
+        // Counted with the clock, and only up to one past the bound.
         if let Some(edns) = &message.edns {
             let mut counted = 0;
             for _ in edns.options().take(MOST_OPTIONS + 1) {

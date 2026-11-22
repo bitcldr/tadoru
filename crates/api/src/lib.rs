@@ -81,8 +81,8 @@ pub struct ApiState {
     pub auth: Arc<state::AuthStore>,
     /// Failed attempts, counted so that guessing a token is slow.
     pub attempts: Arc<auth::Attempts>,
-    /// The places of the reads of `auth` and the budget of one request (`auth::Reads`, ADR-336).
-    /// Every read of the store by a handler goes through `auth::read`, on a blocking thread.
+    /// The places of the reads of `auth` and the budget of one request (`auth::Reads`). Every read
+    /// of the store by a handler goes through `auth::read`, on a blocking thread.
     pub auth_reads: Arc<auth::Reads>,
     /// How many changes may be waiting for the write path at once.
     ///
@@ -346,9 +346,9 @@ pub fn router(state: ApiState, door: Door) -> Router {
         .layer(axum::middleware::map_response(answer_headers))
 }
 
-/// The headers of every answer of every door (`10-web-console/01-console-listener.md`, "What
-/// an answer carries"). The socket gets them too, because a store must not keep a forgery token
-/// whichever door it came through. A JSON answer opened as a page runs nothing.
+/// The headers of every answer of every door. The socket gets them too, because a store must not
+/// keep a forgery token whichever door it came through. A JSON answer opened as a page runs
+/// nothing.
 async fn answer_headers(mut answer: axum::response::Response) -> axum::response::Response {
     door_headers(&mut answer);
     answer
@@ -422,8 +422,8 @@ async fn wrong_method(
 pub const MAX_BODY: usize = 8 * 1024 * 1024;
 
 /// The largest body of the import of a zone: one master file, the bound of a `records.zone`
-/// (`config::zone_import::MAX_IMPORT_BYTES`, ADR-150). Its route alone takes it, and the row of
-/// the route in the guard bounds it, so a body one byte longer is a 413 before any handler.
+/// (`config::zone_import::MAX_IMPORT_BYTES`). Its route alone takes it, and the row of the route in
+/// the guard bounds it, so a body one byte longer is a 413 before any handler.
 pub const IMPORT_BODY: usize = 16 * 1024 * 1024;
 
 /// How long one request may take.
@@ -488,9 +488,8 @@ pub struct Peer {
 
 /// The mode the socket is given.
 ///
-/// The owner and the service group, and nobody else. A management interface that
-/// any local user can call is a management interface with no authentication until
-/// `10-auth-tokens.md` arrives, and the group is what limits it meanwhile.
+/// The owner and the service group, and nobody else. The socket takes the kernel's word for who the
+/// caller is, so the mode is what limits who can call it.
 pub const SOCKET_MODE: u32 = 0o660;
 
 /// How many changes may be waiting for the write path at once.
@@ -501,10 +500,9 @@ pub const SOCKET_MODE: u32 = 0o660;
 pub const WRITING_AT_ONCE: usize = 8;
 
 /// How many checks may wait for the write path at once: half of [`WRITING_AT_ONCE`], so a save
-/// always finds four places that no check can take. A check waits for the lock of the write path
-/// as a save does. Before, eight checks that waited for a held lock took every place, and a save
-/// answered `too-many-changes`. The plan pass and the review of `POST /api/blocking/check` found
-/// it.
+/// always finds four places that no check can take. A check waits for the lock of the write path as
+/// a save does. Before, eight checks that waited for a held lock took every place, and a save
+/// answered `too-many-changes`. Review found it.
 pub const CHECKING_AT_ONCE: usize = WRITING_AT_ONCE / 2;
 
 /// How many reads of the query log that its indexes do not answer alone run at once. On the
@@ -630,7 +628,7 @@ async fn serve_app_on(
     owner: Option<u32>,
 ) -> std::io::Result<()> {
     // No accept error ends the loop: an error about one peer, or a run of too many open files,
-    // would otherwise end the management API with it (gap S5). The rule is the one of the doors.
+    // would otherwise end the management API with it. The rule is the one of the doors.
     let mut failures = tcp::Failures::default();
     loop {
         let (stream, _) = match listener.accept().await {
@@ -691,12 +689,11 @@ async fn serve_app_on(
                         }
                         break;
                     }
-                    // A body that is not taken within its deadline loses its bytes at once, and
-                    // the connection closes after its answer, within the shutdown bound of a
-                    // door. The task holds the connection, so this
-                    // works whatever the client reads. The arm stays live while the connection
-                    // closes, and an expiry shortens a close and never lengthens it (review
-                    // LB1-F-001).
+                    // A body that is not taken within its deadline loses its bytes at once, and the
+                    // connection closes after its answer, within the shutdown bound of a door. The
+                    // task holds the connection, so this works whatever the client reads. The arm
+                    // stays live while the connection closes, and an expiry shortens a close and
+                    // never lengthens it.
                     () = watch.expired() => {
                         let now = tokio::time::Instant::now();
                         let dropped = watch.drop_overdue(now);
@@ -1107,8 +1104,8 @@ pub(crate) mod testing {
 
     /// A server nobody can log into yet, with a setup token written.
     ///
-    /// This is a first boot: the store holds no account, which is the state
-    /// ADR-008's token exists for.
+    /// This is a first boot: the store holds no account, which is the state that the setup token
+    /// exists for.
     pub(crate) fn fresh() -> (tempfile::TempDir, ApiState, Arc<ConfigManager>, Secret) {
         let dir = tempfile::tempdir().unwrap();
         let decided = |name: &str| config::Decided {
@@ -2067,13 +2064,12 @@ mod tests {
         (sender, tokio::spawn(connection))
     }
 
-    /// A body that a client of the socket does not take within its deadline loses its bytes at
-    /// the deadline and not before, and its connection closes within the shutdown bound (task 8b,
-    /// decisions 473, 474 and 521, review LB-P-003). The body is 8 MiB, far past what a Unix
-    /// socket holds in its buffers (on Linux the send buffer of the server bounds it), and the
-    /// client reads no byte, so the server is held back. The rest of the body does not read.
-    /// Another connection answers while the first is held, and after it closed. Break: no wait on
-    /// the watch in the task of a socket connection, and the bytes stay alive.
+    /// A body that a client of the socket does not take within its deadline loses its bytes at the
+    /// deadline and not before, and its connection closes within the shutdown bound. The body is 8
+    /// MiB, far past what a Unix socket holds in its buffers (on Linux the send buffer of the
+    /// server bounds it), and the client reads no byte, so the server is held back. The rest of the
+    /// body does not read. Another connection answers while the first is held, and after it closed.
+    /// Break: no wait on the watch in the task of a socket connection, and the bytes stay alive.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_page_not_taken_in_time_ends_its_socket_connection() {

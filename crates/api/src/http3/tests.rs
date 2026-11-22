@@ -63,13 +63,13 @@ fn certified() -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
     (der, PrivateKeyDer::Pkcs8(key.serialize_der().into()))
 }
 
-/// The provider of every TLS of the tests, the one that ADR-001 names.
+/// The provider of every TLS of the tests, the one that the server uses.
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
 /// The configuration of quinn of a door of a test: TLS 1.3 alone with the ALPN of HTTP/3, 100
-/// request streams and 8 unidirectional ones, and no migration, as task 20 serves it.
+/// request streams and 8 unidirectional ones, and no migration, as the server serves it.
 fn server_config(der: CertificateDer<'static>, key: PrivateKeyDer<'static>) -> quinn::ServerConfig {
     let mut tls = rustls::ServerConfig::builder_with_provider(provider())
         .with_protocol_versions(&[&rustls::version::TLS13])
@@ -745,8 +745,8 @@ async fn a_reset_of_the_body_drops_the_handler() {
 }
 
 /// A client that sent its whole request and then stops the answer alone drops the handler, which
-/// waits after its body ended: the stop of the send half is one arm of the request (review
-/// H3-P-003). The connection answers on.
+/// waits after its body ended: the stop of the send half is one arm of the request. The connection
+/// answers on.
 #[tokio::test]
 async fn a_stop_after_the_request_ended_drops_the_handler() {
     let probe = Probe::default();
@@ -845,8 +845,7 @@ async fn an_answer_before_the_body_ends_stops_the_body_only_after_it() {
 
 /// After a GOAWAY of the client, the last answer still reaches it whole: the stream stays until the
 /// client has the answer, and only then does the connection close. The client takes 64 KiB of the
-/// answer at a time, so most of its 4 MiB waits in the server when the GOAWAY comes (review
-/// H3-X-203).
+/// answer at a time, so most of its 4 MiB waits in the server when the GOAWAY comes.
 #[tokio::test]
 async fn a_goaway_lets_the_last_answer_arrive_whole() {
     let (address, root) = door(Probe::default().router(), Waits::SERVED);
@@ -1256,10 +1255,10 @@ async fn a_body_left_unread_stops_with_no_error_after_the_answer() {
     assert_eq!(stop_of_send(&mut send).await, Some(NO_ERROR));
 }
 
-/// Pseudo-header fields that `h3` folds before the adapter sees them reset with
-/// `H3_MESSAGE_ERROR`, and the router never sees them: two of one, one after a regular field,
-/// `:status` in a request, and one that RFC 9114 does not define (section 4.3, review H3-X-202).
-/// The control, the same head whole and in order, is counted.
+/// Pseudo-header fields that `h3` folds before the adapter sees them reset with `H3_MESSAGE_ERROR`,
+/// and the router never sees them: two of one, one after a regular field, `:status` in a request,
+/// and one that RFC 9114 does not define (section 4.3). The control, the same head whole and in
+/// order, is counted.
 #[tokio::test]
 async fn malformed_pseudo_headers_reset_and_never_reach_the_router() {
     let probe = Probe::default();

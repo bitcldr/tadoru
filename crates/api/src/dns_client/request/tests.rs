@@ -115,9 +115,9 @@ fn a_tcp_server_is_asked_over_tcp_alone() {
     );
 }
 
-/// `tcp://` and a host name, and `h3://` in both forms, are targets of the request since 11.05
-/// task 21, and `h3` is a word of `transport`. A host name with `h3` alone is refused under
-/// `transport`, because an `h3` target is a URL. Break: leave `h3` out of the words.
+/// `tcp://` and a host name, and `h3://` in both forms, are targets of the request, and `h3` is a
+/// word of `transport`. A host name with `h3` alone is refused under `transport`, because an `h3`
+/// target is a URL. Break: leave `h3` out of the words.
 #[test]
 fn the_named_tcp_and_the_h3_forms_are_read() {
     let request = checked(json!({"server": "tcp://dns.example:5353", "transport": "tcp"}));
@@ -420,14 +420,13 @@ fn each_bound_holds_at_its_edges() {
     );
 }
 
-/// A user, a password, a path or a query of `server` never comes back, in the words or in
-/// `Debug`. A host and a port that read come back, and a port that does not read makes the whole
-/// URL "a URL that does not read", as `config` shows an entry (reviews CC-P-001, CC-P-002 and
-/// CC-P-007).
+/// A user, a password, a path or a query of `server` never comes back, in the words or in `Debug`.
+/// A host and a port that read come back, and a port that does not read makes the whole URL "a URL
+/// that does not read", as `config` shows an entry.
 #[test]
 fn a_secret_of_the_server_never_comes_back() {
     let cases = [
-        // A scheme that the DNS client does not take is no scheme to show (review CC-001).
+        // A scheme that the DNS client does not take is no scheme to show.
         (
             "secret123://dns.example",
             "server: the server has a scheme other than tcp, tls, https, quic and h3. tcp:// asks \
@@ -577,8 +576,8 @@ fn json() -> HeaderMap {
 }
 
 /// A value of the wrong JSON type is named by its field alone, and its words repeat no value and no
-/// key of the body: a URL with a token or a password, in a field of each type, never comes back
-/// (review CC-002). The control: serde's own words quote the value.
+/// key of the body: a URL with a token or a password, in a field of each type, never comes back.
+/// The control: serde's own words quote the value.
 #[test]
 fn a_value_of_the_wrong_type_never_comes_back() {
     let cases = [
@@ -669,12 +668,12 @@ fn an_unknown_field_or_a_wrong_type_is_an_unreadable_body() {
     assert_eq!(problem.status, 415);
 }
 
-/// The rule of decision 659 Q1: no type of a target of the DNS client has `Deserialize`, so a value
-/// comes from `ClientTarget::parse`, or from code that wraps an `EncryptedForwarder` that it built,
-/// and its transport always agrees with its entry. By the orphan rule only `core` could give one,
-/// and `core` has no serde. The probe answers at compile time: the inherent constant where the type
-/// is `DeserializeOwned`, and the constant of the trait where it is not. Break: derive
-/// `Deserialize` on `ClientTarget`, and the test does not build.
+/// The rule: no type of a target of the DNS client has `Deserialize`, so a value comes from
+/// `ClientTarget::parse`, or from code that wraps an `EncryptedForwarder` that it built, and its
+/// transport always agrees with its entry. By the orphan rule only `core` could give one, and
+/// `core` has no serde. The probe answers at compile time: the inherent constant where the type is
+/// `DeserializeOwned`, and the constant of the trait where it is not. Break: derive `Deserialize`
+/// on `ClientTarget`, and the test does not build.
 #[test]
 fn no_type_of_a_target_reads_from_serde() {
     struct Probe<T>(std::marker::PhantomData<T>);

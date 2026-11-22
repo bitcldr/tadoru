@@ -1,6 +1,5 @@
 //! The end of a connection of HTTP/3: the GOAWAY and its boundary, the drain, the idle of the
-//! application, the places of the requests, and the peer that leaves `api_trust` (task 20 of
-//! `11-console-parity/07-web-service.md`, reviews HD-P-001 to HD-P-003).
+//! application, the places of the requests, and the peer that leaves `api_trust`.
 
 use std::sync::atomic::AtomicBool;
 
@@ -282,11 +281,10 @@ async fn a_request_that_panics_is_reaped_at_once() {
     assert_eq!(closed_with(&connection).await, NO_ERROR);
 }
 
-/// Past the places of every request, a request resets with `H3_REQUEST_REJECTED` and never
-/// reaches the router. It counts as no abandoned head: 250 refusals on one connection,
-/// past twice its 100 streams, leave it open, and it serves once a place is free. Break: take the
-/// place before the take of the stream, and the connection closes with `H3_EXCESSIVE_LOAD` after
-/// 200 (decision 814, Q1).
+/// Past the places of every request, a request resets with `H3_REQUEST_REJECTED` and never reaches
+/// the router. It counts as no abandoned head: 250 refusals on one connection, past twice its 100
+/// streams, leave it open, and it serves once a place is free. Break: take the place before the
+/// take of the stream, and the connection closes with `H3_EXCESSIVE_LOAD` after 200.
 #[tokio::test]
 async fn a_request_past_every_place_is_rejected_and_abandons_nothing() {
     let probe = Probe::default();

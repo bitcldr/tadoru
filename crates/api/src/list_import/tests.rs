@@ -883,8 +883,8 @@ async fn a_body_of_distinct_names_past_the_bound_is_too_many() {
 }
 
 /// The bytes of a body stay taken while the import holds it: seven imports of 4 MiB fill the 28 MiB
-/// that the bodies of the protected doors share, and an eighth answers `503 busy` (review
-/// IR-C-001). Once they end, the budget is whole again.
+/// that the bodies of the protected doors share, and an eighth answers `503 busy`. Once they end,
+/// the budget is whole again.
 #[tokio::test]
 async fn imports_that_hold_their_bodies_fill_the_budget() {
     let server = server(Role::Operator, HOUSE);

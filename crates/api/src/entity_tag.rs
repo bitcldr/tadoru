@@ -33,9 +33,9 @@ pub(crate) fn header(tag: &RecordTag) -> String {
     text
 }
 
-/// The tag of the opaque bytes of a strong entity tag, without its quotes, or `None` where they
-/// are not the bytes that [`header`] writes for a revision and its record. A strong comparison
-/// compares the bytes, so a revision with a leading zero is another tag (ETC2-002).
+/// The tag of the opaque bytes of a strong entity tag, without its quotes, or `None` where they are
+/// not the bytes that [`header`] writes for a revision and its record. A strong comparison compares
+/// the bytes, so a revision with a leading zero is another tag.
 fn record_tag(opaque: &[u8]) -> Option<RecordTag> {
     let text = std::str::from_utf8(opaque).ok()?;
     let (revision, record) = text.split_once('.')?;
@@ -178,12 +178,12 @@ fn said_of(listed: &Listed) -> String {
     }
 }
 
-/// What the `If-Match` of `headers` asks for: `None` for whatever is current, or the tags that
-/// name a revision and its record, with the words of what was sent. The bytes of every field line
-/// are read, so a tab and obs-text are read as RFC 9110 allows them (ETC2-003). A field that is
-/// not a list of entity tags is a 400. A weak tag and a tag that names no record stay in the
-/// words, and match nothing. A list of no tag matches nothing too. So every route answers it as a
-/// stale tag. The route of the records of a zone does the same.
+/// What the `If-Match` of `headers` asks for: `None` for whatever is current, or the tags that name
+/// a revision and its record, with the words of what was sent. The bytes of every field line are
+/// read, so a tab and obs-text are read as RFC 9110 allows them. A field that is not a list of
+/// entity tags is a 400. A weak tag and a tag that names no record stay in the words, and match
+/// nothing. A list of no tag matches nothing too. So every route answers it as a stale tag. The
+/// route of the records of a zone does the same.
 pub(crate) fn against(headers: &HeaderMap) -> Result<Option<Against>, Problem> {
     let lines: Vec<&[u8]> = headers
         .get_all(header::IF_MATCH)
@@ -232,8 +232,7 @@ pub(crate) async fn tag_of(state: &ApiState, revision: u64) -> Option<RecordTag>
         None => {
             let config = std::sync::Arc::clone(&state.config);
             match tokio::task::spawn_blocking(move || config.record_identity(revision)).await {
-                // The summary of the error, which quotes no text of the record (task 8s, review
-                // LS3-001).
+                // The summary of the error, which quotes no text of the record.
                 Ok(read) => read.map_err(|error| error.logged().to_string()),
                 Err(error) => Err(crate::problem::ended(&error).to_string()),
             }
@@ -276,11 +275,11 @@ pub(crate) fn tag_of_for_tests(manager: &config::ConfigManager, revision: u64) -
 mod tests {
     use super::*;
 
-    /// A record of a revision whose TOML does not read is logged by the summary of the error,
-    /// in the text form and the JSON form, and never by the message of the parser, which quotes
-    /// the value of the record (review LS3-001). The note of the last revision that did not read
-    /// is cleared before each form, because the log says it once for each revision. The line is
-    /// there, so the capture reads it. Break: the `CommandError` formatted whole.
+    /// A record of a revision whose TOML does not read is logged by the summary of the error, in
+    /// the text form and the JSON form, and never by the message of the parser, which quotes the
+    /// value of the record. The note of the last revision that did not read is cleared before each
+    /// form, because the log says it once for each revision. The line is there, so the capture
+    /// reads it. Break: the `CommandError` formatted whole.
     #[cfg(debug_assertions)]
     #[tokio::test(flavor = "current_thread")]
     async fn a_record_that_does_not_read_is_logged_by_its_summary() {
@@ -398,7 +397,7 @@ mod tests {
     }
 
     /// A bare `*` is whatever is current, alone or as one field line of its own. `"*"` is a tag
-    /// like any other, which names no record, so it is stale rather than a wildcard (ET1-003).
+    /// like any other, which names no record, so it is stale rather than a wildcard.
     #[test]
     fn a_bare_star_is_whatever_is_current_and_a_quoted_one_is_a_tag() {
         assert_eq!(of(&[]).unwrap(), None);
@@ -418,8 +417,7 @@ mod tests {
     }
 
     /// Every field line counts, in either order, and a list matches where one of its tags does. A
-    /// weak tag, a revision alone and a tag of another server stay in the words and match
-    /// nothing (ET1-003).
+    /// weak tag, a revision alone and a tag of another server stay in the words and match nothing.
     #[test]
     fn every_line_and_every_tag_of_a_list_counts() {
         let tag = header(&RecordTag::of(12, &identity()));
@@ -442,9 +440,8 @@ mod tests {
         assert!(bare.said.contains("names no record"), "{}", bare.said);
     }
 
-    /// A tab is whitespace between the tags, and obs-text is a byte of a tag, on any field line:
-    /// a tag with obs-text matches nothing, and the tag of the record beside it still counts
-    /// (ETC2-003).
+    /// A tab is whitespace between the tags, and obs-text is a byte of a tag, on any field line: a
+    /// tag with obs-text matches nothing, and the tag of the record beside it still counts.
     #[test]
     fn a_tab_and_obs_text_are_read_as_bytes() {
         let tag = header(&RecordTag::of(12, &identity()));
@@ -479,8 +476,7 @@ mod tests {
             assert!(of(&[&refused]).is_err(), "{refused:?}");
         }
         // A tag of another form is a tag, which matches no record. A revision with a leading zero
-        // is not the tag that this server writes, and a strong comparison compares the bytes
-        // (ETC2-002).
+        // is not the tag that this server writes, and a strong comparison compares the bytes.
         for other in [
             format!("\"12.{}\"", &record[1..]),
             format!("\"12.{}\"", record.to_uppercase()),

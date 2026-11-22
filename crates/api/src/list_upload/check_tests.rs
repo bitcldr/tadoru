@@ -1,6 +1,5 @@
-//! The tests of the check of a list for an upload. Each expected number is worked out by hand in
-//! the plan of task 16 (`/tmp/tadoru-review/upload-check/plan.md`, 3.1), from `line.rs`,
-//! `header.rs` and `gate.rs`.
+//! The tests of the check of a list for an upload. Each expected number is worked out by hand from
+//! `line.rs`, `header.rs` and `gate.rs`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -99,8 +98,8 @@ fn fit(verdict: Verdict) -> Checked {
     }
 }
 
-/// One fixture of the plan: the keys of the file and of the source, the list that serves in
-/// revision 1 where one does, and the body of the upload.
+/// One fixture: the keys of the file and of the source, the list that serves in revision 1 where
+/// one does, and the body of the upload.
 struct Fixture {
     id: &'static str,
     file: &'static str,
@@ -114,7 +113,7 @@ fn bad(n: u32) -> String {
     (0..n).map(|at| format!("bad line{at}\n")).collect()
 }
 
-/// The fixtures of the plan, F1 to F16.
+/// The fixtures of the check.
 fn fixtures() -> Vec<Fixture> {
     let fixture = |id, file, source, current: Option<String>, body: String| Fixture {
         id,
@@ -627,9 +626,9 @@ async fn an_explicit_share_and_drift_hold_the_list() {
     refused(judge(&default, against(held_of(&default, &current)), &two).await);
 }
 
-/// A list that turns a block source into an allow source meets no current set: the block set
-/// serves under the key of the block source, and the new revision names another (review
-/// AB-A-005). The control keeps the source a block source.
+/// A list that turns a block source into an allow source meets no current set: the block set serves
+/// under the key of the block source, and the new revision names another. The control keeps the
+/// source a block source.
 #[tokio::test]
 async fn a_change_of_action_meets_no_current_set() {
     let block = toml_of("a", "", "");
@@ -791,7 +790,7 @@ async fn a_check_past_its_deadline_before_it_starts_spawns_nothing() {
 }
 
 /// A thread that runs after the deadline stops before the read, also where its waiter has not yet
-/// woken to its timeout, so the flag of the waiter is not set (Codex r2 of the plan, UC-P-005).
+/// woken to its timeout, so the flag of the waiter is not set.
 #[tokio::test]
 async fn a_check_that_runs_after_its_deadline_reads_nothing_before_its_waiter_wakes() {
     use std::future::Future as _;
@@ -869,7 +868,7 @@ async fn polled_once(
 }
 
 /// The last gate can cross the deadline while the waiter sleeps. The thread reads the clock after
-/// it, and gives no verdict, so the waiter answers `503 out-of-time` (review UC-16-001).
+/// it, and gives no verdict, so the waiter answers `503 out-of-time`.
 #[tokio::test]
 async fn a_last_gate_that_crosses_the_deadline_gives_no_verdict() {
     let budgets = Arc::new(crate::guard::Budgets::default());
@@ -892,9 +891,9 @@ async fn a_last_gate_that_crosses_the_deadline_gives_no_verdict() {
     assert!(whole(&budgets));
 }
 
-/// A verdict that the thread made before the deadline, and that its waiter takes after it, is
-/// `503 out-of-time` too: the join can win over the expired timer, and the answer reads the clock
-/// (review UC-16-001). Whether the join or the timer comes first here depends on the thread, so
+/// A verdict that the thread made before the deadline, and that its waiter takes after it, is `503
+/// out-of-time` too: the join can win over the expired timer, and the answer reads the clock.
+/// Whether the join or the timer comes first here depends on the thread, so
 /// `the_answer_of_a_thread_that_did_not_judge` holds the rule of the answer itself.
 #[tokio::test]
 async fn a_verdict_taken_past_the_deadline_answers_out_of_time() {
@@ -961,7 +960,7 @@ async fn the_answer_of_a_thread_that_did_not_judge() {
         format!("this build could not read the list: task {task} panicked")
     );
     // A verdict is an answer before the deadline, and out-of-time at it: the join can win over a
-    // timer that expired, so the answer reads the clock (review UC-16-001).
+    // timer that expired, so the answer reads the clock.
     let verdict = || {
         Ok(Some(Ok(Verdict::Fit(Checked {
             counts: blocklist::Counts::default(),
@@ -986,11 +985,11 @@ async fn the_answer_of_a_thread_that_did_not_judge() {
 }
 
 /// After a start that serves no set for a source, the pass compares a list with the set on disk
-/// where it was compiled under the same inputs, and the check does the same (review UC-16-002). A
-/// start serves no stored set where, say, `max_compiled_bytes` went down while the server was
-/// stopped. A fresh refresher with nothing published stands for that start. The check with the
-/// continuity gate skipped lets the same list through, and another `subtree` is other inputs, so
-/// the set on disk is no baseline for it.
+/// where it was compiled under the same inputs, and the check does the same. A start serves no
+/// stored set where, say, `max_compiled_bytes` went down while the server was stopped. A fresh
+/// refresher with nothing published stands for that start. The check with the continuity gate
+/// skipped lets the same list through, and another `subtree` is other inputs, so the set on disk is
+/// no baseline for it.
 #[tokio::test]
 async fn a_set_on_disk_that_nothing_serves_is_the_baseline_of_both() {
     let first = running();
@@ -1049,8 +1048,7 @@ async fn a_set_on_disk_that_nothing_serves_is_the_baseline_of_both() {
 }
 
 /// The read of a set on disk is bounded by bytes and not by time. Where the deadline passes during
-/// it, the thread gives no verdict, and the gates of the compiled set never start (review
-/// UC-16-005).
+/// it, the thread gives no verdict, and the gates of the compiled set never start.
 #[tokio::test]
 async fn a_deadline_that_passes_while_the_set_on_disk_is_read_gives_no_verdict() {
     let first = running();

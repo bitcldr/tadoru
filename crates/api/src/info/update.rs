@@ -1,6 +1,5 @@
 //! The report of the update check, and the slot that holds it with the epoch of the task that
-//! writes it (`11-console-parity/09-update-check.md`, "Who runs the check" and "What the console
-//! reads", ADR-347).
+//! writes it.
 //!
 //! The binary owns the task of the check, and only the binary writes the slot. `GET /api/info`
 //! reads it. The epoch of the task and what its checks found are one value under one mutex. So a

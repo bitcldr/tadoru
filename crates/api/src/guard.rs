@@ -244,10 +244,9 @@ pub struct Route {
     pub path: &'static str,
     /// What the caller needs.
     pub needs: Needs,
-    /// Whether the kernel's word on the socket counts for this route: ADR-025, ADR-031, ADR-032,
-    /// ADR-041, ADR-087, ADR-095, ADR-098, ADR-150, ADR-334 and ADR-343, and ADR-093, whose eight
-    /// routes of `blocking.toml` and `clients.toml` land one by one. Over TCP only the role
-    /// counts. A row changes with the check of its handler, in the same commit.
+    /// Whether the kernel's word on the socket counts for this route. It counts only on a route
+    /// that a command of the command line needs. Over TCP only the role counts. A row changes with
+    /// the check of its handler, in the same commit.
     pub socket: bool,
     /// The most body, in bytes, that the route reads. Zero for a route that reads none.
     pub body: usize,
@@ -583,10 +582,10 @@ pub const ROUTES: &[Route] = &[
         false,
         SMALL_BODY,
     ),
-    // The secrets of the node. The socket's word counts for all three (ADR-343
-    // point 10): its two uids can write `secrets/node/` on the disk already. They are the only
-    // rows of an admin that take it, and a test holds the table to that. A `DELETE` keeps a
-    // limit, and the guard reads and drops what it sends.
+    // The secrets of the node. The socket's word counts for all three: its two uids can write
+    // `secrets/node/` on the disk already. They are the only rows of an admin that take it, and a
+    // test holds the table to that. A `DELETE` keeps a limit, and the guard reads and drops what it
+    // sends.
     read("/api/node/secrets", Needs::Operator, true),
     change(
         Method::PUT,
@@ -677,12 +676,13 @@ pub struct Arrived(pub tokio::time::Instant);
 
 /// The guard of the role.
 ///
-/// A `route_layer`, so it runs after a route matched and before the extractors of its handler,
-/// and it reads no body. It finds the row of the matched template and method. An open row passes.
-/// For a protected row, it proves the caller from the headers and checks the role of the row: no
-/// credential, or one that proves nobody, is 401, too many failures are 429, and a role too low
-/// is 403. On the socket, the kernel's word counts for a row that takes it, where no credential
-/// arrived, as ADR-025 says: a credential that arrives wins. The handler keeps its own check.
+/// A `route_layer`, so it runs after a route matched and before the extractors of its handler, and
+/// it reads no body. It finds the row of the matched template and method. An open row passes. For a
+/// protected row, it proves the caller from the headers and checks the role of the row: no
+/// credential, or one that proves nobody, is 401, too many failures are 429, and a role too low is
+/// 403. On the socket, the kernel's word counts for a row that takes it, where no credential
+/// arrived, as a rule of the guard: a credential that arrives wins. The handler keeps its own
+/// check.
 pub async fn role(
     axum::extract::State(state): axum::extract::State<crate::ApiState>,
     mut request: axum::extract::Request,
@@ -746,7 +746,7 @@ impl Asked {
         match (self.needs, self.changes) {
             (Needs::Open | Needs::Viewer | Needs::Own, _) => Ok(()),
             // A read that needs an operator changes nothing, so its refusal says so: the check is
-            // the same as that of a change (task 8b, review Q2 of the plan).
+            // the same as that of a change.
             (Needs::Operator, crate::auth::Changes::No) => caller.may_read_as_operator(),
             (Needs::Operator, crate::auth::Changes::Yes) => caller.may_write(),
             (Needs::Admin, _) => caller.may_act_as_admin(),
@@ -778,10 +778,10 @@ fn admit(request: &axum::extract::Request) -> Result<Admission, Problem> {
         && extensions.get::<crate::Local>().is_some()
         && !crate::auth::presented(headers)
     {
-        // The kernel's word stands for an operator, so it serves a row that needs a
-        // viewer or an operator. It serves a row of an admin only where ADR-343 point 10 grants
-        // it: the two changes of a secret of the node, which a test holds the table to. Never a
-        // row of one's own credentials, which has no account behind the word.
+        // The kernel's word stands for an operator, so it serves a row that needs a viewer or an
+        // operator. It serves a row of an admin only for the two changes of a secret of the node,
+        // which a test holds the table to. Never a row of one's own credentials, which has no
+        // account behind the word.
         return Ok(Admission::Open);
     }
     let changes = if matches!(*request.method(), Method::GET | Method::HEAD) {
@@ -868,10 +868,9 @@ impl Budgets {
         self.large.available_permits() == 1
     }
 
-    /// The place of the large bodies for a large answer, the read of a list file of 16 MiB
-    /// (`11-console-parity/02-allow-and-block-lists.md`, "The list file of a source: read and
-    /// delete", review LD-P-001). It waits 1 second at most, and never past `deadline`, as a large
-    /// body does, and then answers `503 busy`.
+    /// The place of the large bodies for a large answer, the read of a list file of 16 MiB. It
+    /// waits 1 second at most, and never past `deadline`, as a large body does, and then answers
+    /// `503 busy`.
     ///
     /// The answer takes no bytes of a budget, which count the bodies of requests. Its bound is the
     /// place: one large body or large answer is in flight at a time. The caller hands the charge to
@@ -967,8 +966,8 @@ pub async fn body(
         return no_route_row().into_response();
     };
     // The upload of a list counts the 10 seconds of its body from the head, before the proof of the
-    // caller, as its one deadline does (review UR-002). So does the DNS client, whose budget of 30
-    // seconds holds the body in its 10. Every other route counts them from here.
+    // caller, as its one deadline does. So does the DNS client, whose budget of 30 seconds holds
+    // the body in its 10. Every other route counts them from here.
     let from_head = match (matched.as_deref(), request.extensions().get::<Arrived>()) {
         (Some(crate::list_upload::route::PATH | crate::dns_client::PATH), Some(Arrived(head))) => {
             Some(*head)
@@ -1304,7 +1303,7 @@ impl utoipa::Modify for TheGuardAnswers {
 /// Add `reason` to the answer `status`: a new answer where the handler declared none, and one more
 /// reason after those of the handler where it did. The content is a problem document either way:
 /// the one that the handler declared as `application/problem+json`, which a route can give more
-/// members than the shared one, or else the shared `Problem` (review of task 10, R10B-2).
+/// members than the shared one, or else the shared `Problem`.
 fn add(responses: &mut utoipa::openapi::Responses, status: &str, reason: &str) {
     use utoipa::openapi::{Content, Ref, RefOr, ResponseBuilder};
     let answer = responses
@@ -1797,10 +1796,11 @@ mod tests {
         );
     }
 
-    /// The routes of ADR-093 that refuse the socket's word have the flag false: two of the blocking,
-    /// and the DNS client. Break: set `socket` to true on the row of one.
+    /// The routes that refuse the socket's word have the flag false: two of the blocking, and the
+    /// DNS client. No command of the command line uses those routes, and the socket's word is
+    /// extended per command, not per route. Break: set `socket` to true on the row of one.
     #[test]
-    fn the_adr_093_routes_refuse_the_socket() {
+    fn the_routes_that_refuse_the_socket_have_the_flag_false() {
         for (method, path) in [
             (Method::POST, "/api/blocking/refresh"),
             (Method::GET, "/api/blocking/search"),
@@ -2541,7 +2541,7 @@ mod tests {
     }
 
     /// The socket's word counts for a route that needs a viewer or an operator, and for the two
-    /// rows of an admin that ADR-343 point 10 names, never for an open route or for one of an
+    /// rows of an admin that change a secret of the node, never for an open route or for one of an
     /// account's own credentials. Break: give `POST /api/accounts` the socket.
     #[test]
     fn the_socket_counts_for_viewer_and_operator_rows_and_the_secret_changes() {

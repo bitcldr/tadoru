@@ -1,6 +1,4 @@
-//! The answer of `POST /api/dns-client`, and the conversion of its reply on a blocking thread
-//! (`11-console-parity/03-dns-client.md`, "The answer" and "The size", reviews DC-C-003 and
-//! CR-P-004).
+//! The answer of `POST /api/dns-client`, and the conversion of its reply on a blocking thread.
 
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -215,7 +213,7 @@ enum Ran {
 
 /// The permit of a conversion, which the conversion takes as it starts and the cancel takes where
 /// the conversion has not. Whoever takes it first owns it, so a conversion that waits for a thread
-/// holds no permit once its caller has gone (review CR-001).
+/// holds no permit once its caller has gone.
 struct Slot<P>(Mutex<Option<P>>);
 
 impl<P> Slot<P> {
@@ -227,7 +225,7 @@ impl<P> Slot<P> {
 
 /// The cancel of a conversion, when the future that waits for it goes away or `deadline` passes
 /// first. It sets the flag that the clock of a running conversion reads, and takes the permit of a
-/// conversion that has not started, so the permit drops at once (reviews CR-P-004 and CR-001).
+/// conversion that has not started, so the permit drops at once.
 struct Cancel<P> {
     flag: Arc<AtomicBool>,
     slot: Arc<Slot<P>>,

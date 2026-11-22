@@ -1,7 +1,7 @@
-//! The layers of the router over HTTP/3 (task 19.2): the forgery token of a write, the keys of a
-//! failed login and of a guessed credential, and the rules of a proxy of `api_trust`, each as a
-//! TCP door has them. The peer of each request is the address of its QUIC connection, 127.0.0.1,
-//! which the adapter puts in. No layer of a test does.
+//! The layers of the router over HTTP/3: the forgery token of a write, the keys of a failed login
+//! and of a guessed credential, and the rules of a proxy of `api_trust`, each as a TCP door has
+//! them. The peer of each request is the address of its QUIC connection, 127.0.0.1, which the
+//! adapter puts in. No layer of a test does.
 
 use super::*;
 

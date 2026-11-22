@@ -4,7 +4,7 @@
 //! The scheduler of the binary publishes an [`ExpiryReport`]; these read it with the zone that the
 //! route serves and the snapshot of the zone clock. No free text of the system reaches a reader:
 //! each reason is a word, and the way out of a failed write of `aging.clock` is a sentence of this
-//! server (review ES22-P-002).
+//! server.
 
 use serde::Serialize;
 use tadoru_core::{ExpiryBlocked, ExpiryGate, ExpiryReport, ExpiryState, ExpiryTask};
@@ -103,8 +103,8 @@ fn seconds(expiry: zone::Expiry) -> Option<i64> {
     i64::try_from(expiry.get()).ok()
 }
 
-/// The `expiry` of `zone`, whose records are at `version`, from `report`, at the wall time `now`
-/// in seconds since 1970 (review ES22-P-003, ES22-P-009).
+/// The `expiry` of `zone`, whose records are at `version`, from `report`, at the wall time `now` in
+/// seconds since 1970.
 ///
 /// The reason of the report counts only where the report read the zone at the same version, so a
 /// zone that changed since shows no reason of the zone before. With no report, as in a state built
@@ -136,7 +136,7 @@ pub fn row_of(
         return row;
     };
     // Both versions are known and the same, so the records are those that the scheduler read; a
-    // version that one side lacks matches nothing (review ES22-001).
+    // version that one side lacks matches nothing.
     if entry.version.is_none() || entry.version.as_deref() != version {
         return row;
     }
@@ -250,15 +250,14 @@ pub struct ExpiryZoneHealth {
 /// The `expiry` of the full health report from `report` and the snapshot `clock` of the zone
 /// clock, or `None` where nothing is to say.
 ///
-/// The clock shows where it holds a zone of the report, where it broke, where the task ended with
-/// a zone to sweep, or where a write of `aging.clock` failed. An outage that holds no zone is not
-/// said, since every start after a stop opens one (review ES22-A-001). A terminal state comes
-/// first, so its way out says to restart, and a failed write adds its own way out beside it
-/// (reviews ES22-003, ES22-A-002).
+/// The clock shows where it holds a zone of the report, where it broke, where the task ended with a
+/// zone to sweep, or where a write of `aging.clock` failed. An outage that holds no zone is not
+/// said, since every start after a stop opens one. A terminal state comes first, so its way out
+/// says to restart, and a failed write adds its own way out beside it.
 ///
 /// `timed` says whether a zone that the server serves now holds a record with an expiry time
-/// ([`timed_zones`]), read from the live zones rather than from the report: a task that died
-/// before its first report left no zone in it (review ES22-F-002).
+/// ([`timed_zones`]), read from the live zones rather than from the report: a task that died before
+/// its first report left no zone in it.
 pub fn health_of(
     report: Option<&ExpiryReport>,
     clock: Option<&config::zone_clock::ClockSnapshot>,

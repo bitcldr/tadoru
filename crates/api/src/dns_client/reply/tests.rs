@@ -194,8 +194,7 @@ async fn a_conversion_that_finds_no_time_left_answers_timeout() {
 
 /// The handler answers at the deadline while the conversion still runs. The conversion keeps the
 /// permit until it ends, and its flag is set, so its clock now says no. The clock of the runtime is
-/// paused, and moves only when the test moves it, after the conversion said that it started
-/// (review CR-004).
+/// paused, and moves only when the test moves it, after the conversion said that it started.
 #[tokio::test(start_paused = true)]
 async fn the_permit_stays_with_a_running_conversion_until_it_ends() {
     let permit = Arc::new(());
@@ -255,8 +254,7 @@ async fn queue_drained() {
 }
 
 /// The future goes away while its conversion waits for the thread: the permit drops at once, while
-/// the thread is still held, and the conversion never runs (reviews CR-P-004 and CR-001). The
-/// control keeps the future.
+/// the thread is still held, and the conversion never runs. The control keeps the future.
 #[test]
 fn a_conversion_whose_future_went_away_frees_its_permit_and_never_runs() {
     for keep in [false, true] {
@@ -309,7 +307,7 @@ fn a_conversion_whose_future_went_away_frees_its_permit_and_never_runs() {
 }
 
 /// The deadline passes while the conversion waits for the held thread: the handler answers
-/// `timeout`, and the permit drops at once, while the thread is still held (review CR-001).
+/// `timeout`, and the permit drops at once, while the thread is still held.
 #[test]
 fn a_deadline_that_passes_in_the_queue_frees_the_permit_at_once() {
     one_thread(true).block_on(async {

@@ -67,8 +67,7 @@ fn running(manager: &config::ConfigManager) -> u64 {
 
 /// Each list exports its own names, sorted, each note as `# ` lines above its name, and nothing
 /// else of the file: no name of the other list, no pattern, no source. A viewer reads it, as text,
-/// with the tag of the revision. An edit of the config root that waits is not read (review
-/// IR-P-005).
+/// with the tag of the revision. An edit of the config root that waits is not read.
 #[tokio::test]
 async fn each_list_exports_its_own_names_of_the_running_revision() {
     let (dir, state, manager, _token) = crate::testing::served_as(Role::Viewer);

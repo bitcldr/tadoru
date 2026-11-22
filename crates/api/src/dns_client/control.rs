@@ -182,9 +182,8 @@ pub struct DnsClientAsk {
 /// takes it to decide, and the handler takes it when it stops waiting for the decision. Whoever
 /// takes it first owns it, so the task cannot accept a query that the handler answered
 /// `NotAccepted`, and a task that never reads its asks holds no permit past the wait of the
-/// handler. The claim also holds the end of that wait, which
-/// `accept` reads under the lock, so an ask that is overdue is never charged, even where the
-/// handler has not yet run its own timer (review CC-C-001, Zeus decision 585).
+/// handler. The claim also holds the end of that wait, which `accept` reads under the lock, so an
+/// ask that is overdue is never charged, even where the handler has not yet run its own timer.
 #[derive(Debug)]
 struct Claim {
     held: Mutex<Option<Admitted>>,
