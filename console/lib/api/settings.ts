@@ -2,8 +2,8 @@
 // that run, and change some of them. POST /api/server/check, /api/node/check
 // and /api/blocking/check run the checks of the save on the same body, and
 // change nothing (the dry run). The server builds /api/blocking/check later,
-// and until then it answers 404 (ADR-036.6, ADR-040). Each read gives the tag of its revision in its ETag,
-// and each change sends that tag back in If-Match as it came.
+// and until then it answers 404. Each read gives the tag of its revision in
+// its ETag, and each change sends that tag back in If-Match as it came.
 // Tests give their own fetch as the last parameter.
 import type { QueryFunctionContext } from "@tanstack/query-core"
 

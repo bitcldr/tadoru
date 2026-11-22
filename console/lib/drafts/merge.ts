@@ -1,7 +1,6 @@
 // The merge of the edits of the user with a newer read of the same file. It
 // runs after a 409 stale-revision, and on "Read again" while the draft has
-// edits. The design is in docs/04-server/01-forms.md, under "The merge after
-// a conflict".
+// edits.
 
 import type { Notice } from "../feedback/toast.ts"
 import { editDraft, newDraft, withoutLayoutEdits } from "./draft.ts"

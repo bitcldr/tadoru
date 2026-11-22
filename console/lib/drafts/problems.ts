@@ -6,8 +6,7 @@
 // name is unique in the list. A rule of the server names the member
 // alone, such as url, or the list alone, such as source. Those give null
 // here, and the screen shows them above the list with the words of the
-// server (ADR-040.6). The design is in docs/03-filter/02-blocklists.md, under
-// "Change the sources", and in docs/03-filter/03-devices.md.
+// server.
 
 import type { Problem } from "../api/problem.ts"
 import type { Keyed } from "./list-changes.ts"

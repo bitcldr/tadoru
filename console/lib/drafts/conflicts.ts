@@ -1,7 +1,6 @@
 // The settings in conflict after a merge, and the pick of the user for each
 // one. A field in conflict shows "Your value" and "Value of revision 43",
-// and the save waits until each conflict has a pick. The design is in
-// docs/04-server/01-forms.md, under "The merge after a conflict".
+// and the save waits until each conflict has a pick.
 
 import type { Phrase } from "../phrase.ts"
 import { type Draft, editDraft } from "./draft.ts"

@@ -3,9 +3,8 @@
 // entry with the longest prefix decides, so the order has no meaning. The
 // form shows each entry as a row with "Allow" or "Deny", and the console
 // writes the `!` of a deny row: the user never types it. The input of the
-// draft is the JSON text of the rows, so a row with no address stays as the
-// user left it. The design is in docs/07-parity/01-new-settings.md, under
-// "The access list".
+// draft is the JSON text of the rows, so a row with no address stays as
+// the user left it.
 
 import type { Phrase } from "../phrase.ts"
 

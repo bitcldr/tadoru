@@ -27,8 +27,7 @@ type SettingOffProps = {
 // switch is off too, it says until when, and a writer can turn the switch on,
 // so blocking runs as soon as the setting turns on. A viewer sees the same
 // popover with no button. At 360 px the words are only for screen readers, as
-// the words of the switch are. The design is in
-// docs/07-parity/03-blocklists.md, "The setting Blocking and the top bar".
+// the words of the switch are.
 export function SwitchSettingOff({ shown, stale, writer, busy, trigger, onChange }: SettingOffProps) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
@@ -54,7 +53,7 @@ export function SwitchSettingOff({ shown, stale, writer, busy, trigger, onChange
       <Popover open={open} onOpenChange={onOpenChange}>
         <PopoverTrigger render={<Button ref={trigger} variant="ghost" size="sm" />}>
           {/* Under 640 px the words are gone, so the icon differs from the
-              shield of "on" in its shape too (03-design-system.md, "Color"). */}
+              shield of "on" in its shape too. */}
           <RiShieldCrossLine aria-hidden="true" className="text-ochre size-4 shrink-0" />
           <span className="text-ochre max-sm:sr-only">{t("blocking.off")}</span>
           <span className="text-muted-foreground text-xs max-sm:sr-only">{t("blocking.settingOff")}</span>

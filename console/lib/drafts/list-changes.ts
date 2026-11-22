@@ -3,8 +3,7 @@
 // removal. The key is set at the read or at the add and never goes to the
 // server. The review matches the entries of the read and of the draft by it,
 // so a removal of the first entry does not read as a change of each entry
-// after it (ADR-040.3, ADR-041). The design is in docs/03-filter/02-blocklists.md,
-// under "Change the sources".
+// after it.
 
 export type Entry = Readonly<Record<string, unknown>>
 

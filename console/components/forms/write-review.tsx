@@ -45,9 +45,9 @@ export type WriteNotice = { phrase: Phrase; onReadAgain?: () => void }
 // drawer of the form. The page gives that drawer the title "Review your
 // changes" while the review shows. The review gives onBack to its footer, so
 // "Back", Escape, a click outside, the close button and a swipe go back to
-// the form, which keeps its inputs (ADR-070.3). The review loses nothing that
-// the user typed, so it gives no backLoses. The review of a delete has no
-// form, so it opens a drawer of its own, and "Back" and each close close it.
+// the form, which keeps its inputs. The review loses nothing that the user
+// typed, so it gives no backLoses. The review of a delete has no form, so it
+// opens a drawer of its own, and "Back" and each close close it.
 export type WriteFrom =
   | { kind: "form"; open: boolean; onBack: () => void }
   | {
@@ -80,17 +80,15 @@ type WriteReviewProps = {
 }
 
 // The review before a write of its own route: an upload, the delete of an
-// uploaded list or an import (ADR-069.2). It has the order of ListsReview, so
-// it reads like the review of a draft: a refusal that names no field, the
-// line of an unknown outcome or of a stale read in ochre, then the change as
-// one item of a bordered list, with its facts under it. A refusal that names
-// a field shows under the line of the change. The focus moves to a refusal
-// and to the line of an unknown outcome as they come. No route of these has
-// a dry run, so the review shows no line about a check (ADR-036.6). While
-// the write sends, its button says "Saving", "Back" is off, and nothing
-// closes the drawer. A refusal keeps the button on, so a fix of the cause can
-// send again. The design is in docs/07-parity/03-blocklists.md, under "The
-// review of a write".
+// uploaded list or an import. It has the order of ListsReview, so it reads
+// like the review of a draft: a refusal that names no field, the line of an
+// unknown outcome or of a stale read in ochre, then the change as one item
+// of a bordered list, with its facts under it. A refusal that names a field
+// shows under the line of the change. The focus moves to a refusal and to
+// the line of an unknown outcome as they come. No route of these has a dry
+// run, so the review shows no line about a check. While the write sends, its
+// button says "Saving", "Back" is off, and nothing closes the drawer. A
+// refusal keeps the button on, so a fix of the cause can send again.
 export function WriteReview({ from, ...props }: WriteReviewProps) {
   const { t } = useTranslation()
   const review = {

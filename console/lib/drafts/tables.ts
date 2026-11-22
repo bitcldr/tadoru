@@ -4,9 +4,7 @@
 // [[zones.transfer.allow]]. A PATCH sends the whole list, and a read sent
 // back as it came is no change (C3). The form edits one entry at a time in a
 // dialog. A test holds the members to the schemas Forward,
-// NegativeTrustAnchor and TransferAllow of tests/fixtures/openapi.json. The
-// design is in docs/04-server/02-dns.md, under "Lists of tables", and in
-// docs/06-serve/04-zone-replication.md, under "The DNS page".
+// NegativeTrustAnchor and TransferAllow of tests/fixtures/openapi.json.
 
 import { inputsEdited } from "../form-close.ts"
 import { formatHourOfDate } from "../format.ts"

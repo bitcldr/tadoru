@@ -1,5 +1,6 @@
-// Who can change a zone and its records. The Zones page and the DNS client both read these rules,
-// and a feature imports no other feature (ADR-048.3), so they live in the core.
+// Who can change a zone and its records. The Zones page and the DNS client both
+// read these rules, and a feature imports no other feature, so they live in the
+// core.
 import type { ZoneRow } from "./api/zones.ts"
 import { canWrite, type Role } from "./session/store.ts"
 

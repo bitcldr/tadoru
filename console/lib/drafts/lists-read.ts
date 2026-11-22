@@ -35,10 +35,10 @@ export function landsRead({ landed, droppedAt, saving }: Landing, result: ReadRe
   return result.dataUpdatedAt !== landed && result.dataUpdatedAt > droppedAt
 }
 
-// A read that started before a save or a pick drops its answer, so an old read never swaps the tag
-// and the base under a shown answer (ADR-036.9). The query stops the read in flight and keeps the
-// data before it. The hook keeps the dataUpdatedAt that this gives as `droppedAt`, so an answer
-// that the cache already held never lands either. A save that reads again starts a new read after
+// A read that started before a save or a pick drops its answer, so an old read never swaps the
+// tag and the base under a shown answer. The query stops the read in flight and keeps the data
+// before it. The hook keeps the dataUpdatedAt that this gives as `droppedAt`, so an answer that
+// the cache already held never lands either. A save that reads again starts a new read after
 // this.
 export function dropListsRead(client: QueryClient, file: ListsFileName): number {
   const key = keys.settings(file)

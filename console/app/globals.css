@@ -32,18 +32,18 @@
   --crimson: #b0263b;
 
   /*
-   * The parts of the chart of queries (ADR-018). Cached and answered are two steps of gray, the
+   * The parts of the chart of queries. Cached and answered are two steps of gray, the
    * normal mass. Blocked and failed are two steps of crimson, and failed is the full color.
    */
   --series-cached: var(--muted-foreground);
   --series-answered: #b0b0b0;
   --series-blocked: #d9707f;
   --series-failed: var(--crimson);
-  /* The one series of the chart of devices, a gray of its own (ADR-057). */
+  /* The one series of the chart of devices, a gray of its own. */
   --series-devices: #525252;
   /*
-   * Neutral shades for the categories of record types, transports and answer sources (ADR-060).
-   * Only the transports take the sixth shade (ADR-078).
+   * Neutral shades for the categories of record types, transports and answer sources.
+   * Only the transports take the sixth shade.
    * Each category keeps its shade and place on the ring. Labels and counts name every part.
    */
   --category-1: #333333;
@@ -223,19 +223,18 @@
 }
 
 /* The backdrop of a form drawer dims the page a little and does not blur it, so the table
-   beside the form stays readable (ADR-049). The search box dims the page in the same way
-   (decision 264). The rule is outside the layers, so it wins over the blur of the shadcn
-   parts, which the console does not edit. */
+   beside the form stays readable. The search box dims the page in the same way. The rule is
+   outside the layers, so it wins over the blur of the shadcn parts, which the console does not
+   edit. */
 [data-slot="drawer-overlay"],
 [data-slot="dialog-overlay"] {
   backdrop-filter: none;
 }
 
-/* The mark of a setting that the search box opens (docs/01-foundation/09-search.md). Its
-   background starts in accent and fades out in 1.6 s, the time of MARK_MILLISECONDS in
-   features/settings/find.ts. Under reduced motion, the background stays with no fade for the
-   same time. The rules are outside the layers, so the motion rule of the base layer, which
-   cuts each animation short, does not cut the still mark. */
+/* The mark of a setting that the search box opens. Its background starts in accent and fades out
+   in 1.6 s, the time of MARK_MILLISECONDS in features/settings/find.ts. Under reduced motion, the
+   background stays with no fade for the same time. The rules are outside the layers, so the
+   motion rule of the base layer, which cuts each animation short, does not cut the still mark. */
 [data-found] {
   animation: found-fade 1.6s ease-out;
 }
@@ -254,10 +253,10 @@
   }
 }
 
-/* The ring of "Read now" in the poll bar drains from full to empty over one interval
-   (docs/02-monitor/01-polling.md). The arc has a path length of 1, so an offset of 1 empties
-   it. The bar sets the duration and a negative delay through the DOM, from the time left. Under
-   reduced motion, the arc does not show (motion-reduce:hidden). */
+/* The ring of "Read now" in the poll bar drains from full to empty over one interval. The arc has
+   a path length of 1, so an offset of 1 empties it. The bar sets the duration and a negative
+   delay through the DOM, from the time left. Under reduced motion, the arc does not show
+   (motion-reduce:hidden). */
 @keyframes poll-ring {
   from {
     stroke-dashoffset: 0;

@@ -46,7 +46,7 @@ const FIRST_FIELD =
 
 // What the drawer needs of its form as a close comes: whether the form holds
 // a change, whether it sends, what drops the action that it waits to run,
-// and the back of a view that shows second, with what runs it (ADR-070.3).
+// and the back of a view that shows second, with what runs it.
 // FormDrawerFooter writes it, and the drawer reads it only on a close, so a
 // change draws nothing again.
 type FormLink = {
@@ -106,20 +106,19 @@ type FormDrawerProps = {
 // second click does. Escape, a click outside, the close button and a swipe
 // arm it too, and move the focus to it. A second click or a second Escape
 // discards and closes. The armed state ends when the focus moves to another
-// control, such as a field (afterBlur), and when the Cancel goes, such as when
-// a review takes the place of the form (afterGone, ADR-052). A form with two
+// control, such as a field (afterBlur), and when the Cancel goes, such as
+// when a review takes the place of the form (afterGone). A form with two
 // views must mount a new Cancel at each change of view: give each view its
 // own key, so that the old Cancel goes. A view that shows second, such as a
 // picker over the form that it fills, gives `onBack` to its footer: there,
 // Cancel and each close by the user go back to the first view and hold the
-// drawer (ADR-070.3). On a wide screen, the
-// first field takes the focus as the drawer opens. On a phone, the drawer
-// takes it, so the keyboard does not cover the form before the user picks a
-// field. The focus goes back to the button that opened the drawer as it
-// closes. While the form sends, nothing closes it, and Cancel is off. Each
-// open starts a new form, also an open while the drawer slides out. A form
-// that opens from a panel shows alone: the panel hides until `onClosed`
-// (features/query-log/path-view.ts).
+// drawer. On a wide screen, the first field takes the focus as the drawer
+// opens. On a phone, the drawer takes it, so the keyboard does not cover
+// the form before the user picks a field. The focus goes back to the button
+// that opened the drawer as it closes. While the form sends, nothing closes
+// it, and Cancel is off. Each open starts a new form, also an open while
+// the drawer slides out. A form that opens from a panel shows alone: the
+// panel hides until `onClosed` (features/query-log/path-view.ts).
 export function FormDrawer({ open, title, description, onClosed, onClose, finalFocus, children }: FormDrawerProps) {
   const { t } = useTranslation()
   const mobile = useIsMobile()
@@ -257,14 +256,14 @@ type FooterProps = {
 // destructive action. `onCloseAsked` drops an action that the form waits to
 // run, as the user asks to close. `armed` gives the words of the armed
 // Cancel and of its line, where a close loses something of its own, such as
-// a new token. Without it, they are "Discard changes" and its line.
-// `onBack` makes the view a second view of the drawer (ADR-070.3): Cancel,
-// which then says "Back" (`word="back"`), and each close by the user run it
-// and hold the drawer, with or without a change. `backLoses` says that the
-// back loses what the user typed in the view: where the view holds a change,
-// the first close arms the button, and the second goes back. Such a view
-// gives its own `armed` words, such as "Discard and go back", because the
-// armed button goes back and does not close.
+// a new token. Without it, they are "Discard changes" and its line. `onBack`
+// makes the view a second view of the drawer: Cancel, which then says "Back"
+// (`word="back"`), and each close by the user run it and hold the drawer,
+// with or without a change. `backLoses` says that the back loses what the
+// user typed in the view: where the view holds a change, the first close arms
+// the button, and the second goes back. Such a view gives its own `armed`
+// words, such as "Discard and go back", because the armed button goes back
+// and does not close.
 export function FormDrawerFooter({
   edited,
   sending = false,

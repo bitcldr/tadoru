@@ -1,6 +1,5 @@
-// The shortcut of the search box: Cmd+K on an Apple computer, and Ctrl+K on
-// any other (decision 253 of the maintainer). The design is in
-// docs/01-foundation/09-search.md, under "The button and the shortcut".
+// The shortcut of the search box: Cmd+K on an Apple computer, and Ctrl+K on any
+// other.
 
 // The parts of a KeyboardEvent that the rule reads, so a test passes a plain
 // object.

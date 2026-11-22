@@ -15,6 +15,6 @@
   root.classList.remove("light", "dark")
   root.classList.add(theme)
   // Set through the DOM, which the policy allows, and not as a style
-  // attribute (ADR-017).
+  // attribute, which the content security policy refuses.
   root.style.colorScheme = theme
 })()

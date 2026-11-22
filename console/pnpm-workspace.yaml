@@ -1,6 +1,6 @@
 # The resolver of TypeScript for the lint needs unrs-resolver. Its install script only checks
 # its native binding, and pnpm stops an install with a script that this file does not allow or
-# refuse. So the script does not run (08-feature-folders.md).
+# refuse. So the script does not run.
 allowBuilds:
   unrs-resolver: false
 

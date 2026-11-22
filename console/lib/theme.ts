@@ -1,7 +1,8 @@
 // The rules of the theme. A user chooses light, dark or system, and the
-// console keeps the choice in the key "theme" of localStorage. The theme is a
-// preference, not a secret, so ADR-003 allows it there. public/theme.js
-// follows the same rules before the first paint, and themeStore after it.
+// console keeps the choice in the key "theme" of localStorage. The theme
+// is a preference, not a secret, so it can go to web storage.
+// public/theme.js follows the same rules before the first paint, and
+// themeStore after it.
 
 export type Theme = "light" | "dark" | "system"
 
@@ -45,8 +46,8 @@ export type ThemeStore = {
 }
 
 // The only code of the console that touches web storage, and only the key
-// "theme" (ADR-045.6). A browser can refuse web storage. Then the choice
-// stays in memory until a reload, and a page that loads follows the system.
+// "theme". A browser can refuse web storage. Then the choice stays in
+// memory until a reload, and a page that loads follows the system.
 export function themeStore(win: ThemeWindow): ThemeStore {
   const listeners = new Set<() => void>()
   let unkept: Theme | null = null

@@ -1,8 +1,8 @@
 // The rules of a text file that the user chooses in a file field: its bound,
 // its text and its size on the screen. The zone import uses them, and the
-// upload and the import of the blocking lists will too (ADR-048.3). The
-// caller gives the bound, because each route of the server has its own. The
-// file API and TextDecoder are in Node too, so tests run them as they are.
+// upload and the import of the blocking lists will too. The caller gives the
+// bound, because each route of the server has its own. The file API and
+// TextDecoder are in Node too, so tests run them as they are.
 
 // What the file field can refuse. `needed` is no file. `tooLarge` is a file
 // over the bound. `notText` is a file that is not UTF-8. `unread` is a file

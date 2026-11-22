@@ -1,8 +1,7 @@
 // A blocked or allowed name of blocking.toml, as its dialog takes it: the
 // inputs, the entry that the dialog gives back, and the line about the other
 // list. The Rules page and the path panel of the query log both use the
-// dialog (components/forms/name-dialog.tsx, ADR-048). The design is in
-// docs/03-filter/04-rules.md.
+// dialog (components/forms/name-dialog.tsx).
 
 import type { Entry } from "../drafts/list-changes.ts"
 import type { Phrase } from "../phrase.ts"

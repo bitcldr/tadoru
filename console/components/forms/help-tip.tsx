@@ -23,10 +23,10 @@ type HelpTipProps = {
 // its title. The popup is 24rem wide, as the popup of a donut legend is, and
 // never wider than the screen. On a phone, it always opens above the button,
 // so it does not cover the input under the label: it never flips below, and a
-// help taller than the room above scrolls inside (03-design-system.md,
-// "Words"). PopoverContent of components/ui/ passes no collisionAvoidance to
-// its positioner, so the popup is built here from the parts of Base UI, with
-// the classes of that file. The settings pages and the DNS client use it.
+// help taller than the room above scrolls inside. PopoverContent of
+// components/ui/ passes no collisionAvoidance to its positioner, so the popup
+// is built here from the parts of Base UI, with the classes of that file. The
+// settings pages and the DNS client use it.
 // The help keeps its side on a phone, and only moves along it to fit.
 const ABOVE = { side: "none", align: "shift", fallbackAxisSide: "none" } as const
 

@@ -1,7 +1,6 @@
 // The pages of a list that the console holds whole, such as the devices or
-// the loaded records of a zone, as pure functions. Each feature keeps its own
-// sizes, its rows and the words of its pager. The designs are in
-// docs/03-filter/03-devices.md and docs/06-serve/01-zones.md.
+// the loaded records of a zone, as pure functions. Each feature keeps its
+// own sizes, its rows and the words of its pager.
 
 // The page that the table shows. `start` is the index of its first item,
 // and `end` is one past its last.

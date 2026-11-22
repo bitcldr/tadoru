@@ -20,8 +20,8 @@ export const SERVER_LOG_RANGE_MS: Readonly<Record<ServerLogRange, number | null>
   all: null,
 }
 
-// The counts of lines on one page that the user can pick (ADR-073.1). The
-// server gives 200 by default.
+// The counts of lines on one page that the user can pick. The server
+// gives 200 by default.
 export const SERVER_LOG_SIZES = [100, 200, 500] as const
 export type ServerLogSize = (typeof SERVER_LOG_SIZES)[number]
 

@@ -9,8 +9,8 @@ const MARKS: Record<TabMark, { icon: RemixiconComponentType; color: string }> = 
   changed: { icon: RiPencilFill, color: "text-primary" },
 }
 
-// The mark of a tab: an icon in its color, with its words for a screen
-// reader. A color alone fails a reader who cannot see it (ADR-024.5).
+// The mark of a tab: an icon in its color, with its words for a screen reader.
+// A color alone fails a reader who cannot see it.
 export function TabMarkIcon({ mark }: { mark: TabMark | undefined }) {
   const { t } = useTranslation()
   if (mark === undefined) return null

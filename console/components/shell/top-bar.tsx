@@ -27,7 +27,7 @@ import { type TopCrumb, topCrumbs } from "@/lib/navigation"
 // right end the name of the node, the button "Search" and the blocking switch.
 // On the page of one object, such as a zone, the name of the page is a link
 // back to its list, and the name of the object follows it. The node selector
-// arrives in phase 05, in the place of the name.
+// arrives with clustering, in the place of the name.
 export function TopBar() {
   const { t } = useTranslation()
   const { isMobile, open, openMobile, toggleSidebar } = useSidebar()

@@ -9,10 +9,10 @@ type CodeTipProps = {
   className?: string
 }
 
-// A code with its plain description in a small popup (03-design-system.md,
-// "Words"). A tap, a click, Enter or Space opens it, and so does a pointer
-// that rests on it. A dotted line under the code says that it opens. A screen
-// reader hears the popup by the code, with the description as its text.
+// A code with its plain description in a small popup. A tap, a click, Enter
+// or Space opens it, and so does a pointer that rests on it. A dotted line
+// under the code says that it opens. A screen reader hears the popup by the
+// code, with the description as its text.
 export function CodeTip({ children, info, className }: CodeTipProps) {
   if (info === null) return <span className={className}>{children}</span>
   return (

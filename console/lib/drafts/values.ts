@@ -1,8 +1,7 @@
 // The rules of one value of a settings form: the flat copy of the answer, the
 // text of an input, the value of that text, and the test of two values. The
 // console checks the shape of a value only. The server checks the range,
-// because its rules decide and a copy can drift. The design is in
-// docs/04-server/01-forms.md, under "The values of a field".
+// because its rules decide and a copy can drift.
 
 import type { SettingValue } from "../api/settings.ts"
 import type { Phrase } from "../phrase.ts"

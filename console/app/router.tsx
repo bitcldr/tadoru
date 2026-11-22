@@ -97,7 +97,7 @@ const blocklists = createRoute({ ...inFrame, path: "blocklists", component: Bloc
 const rules = createRoute({ ...inFrame, path: "rules", validateSearch: tabSearch, component: Rules })
 const devices = createRoute({ ...inFrame, path: "devices", validateSearch: devicesSearch, component: Devices })
 const zones = createRoute({ ...inFrame, path: "zones", component: Zones })
-// Search lists keeps its view in the query string, because a DNS name holds dots (ADR-047.2).
+// Search lists keeps its view in the query string, because a DNS name holds dots.
 const searchLists = createRoute({
   ...inFrame,
   path: "tools/search-lists",
@@ -178,8 +178,9 @@ export function makeRouter(queryClient: QueryClient) {
     routeTree,
     context: { queryClient },
     trailingSlash: "always",
-    // Back and Forward bring a page back to where it was. The router keeps the positions in
-    // sessionStorage. A position is no secret, so ADR-003 allows it.
+    // Back and Forward bring a page back to where it was. The router keeps the
+    // positions in sessionStorage. A position is no secret, so it can go to web
+    // storage.
     scrollRestoration: true,
     parseSearch,
     stringifySearch,

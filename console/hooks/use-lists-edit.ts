@@ -23,8 +23,8 @@ import { panelOf } from "@/lib/polling/panel"
 // watches the query of the file, and runs their effects: the toasts, the save
 // and the dry run as mutations. A saved save marks the file and what depends
 // on it stale (listsSave), so the page reads them again. A read that started
-// before a save or a pick drops its answer, so an old read never swaps the tag
-// and the base under a shown answer (ADR-036.9).
+// before a save or a pick drops its answer, so an old read never swaps the
+// tag and the base under a shown answer.
 export function useListsEdit(specs: readonly ListSpec[], keys: string, file: ListsFile) {
   const { t } = useTranslation()
   const alive = useUnmountSignal()
@@ -107,8 +107,8 @@ export function useListsEdit(specs: readonly ListSpec[], keys: string, file: Lis
   // An edit of the user gives the page nothing back.
   const change = (action: ListsAction): void => void step(action)
 
-  // The review closed. A refusal of the check that names an entry goes to
-  // the row of that entry (ADR-040.6). It gives the key of that row, or null.
+  // The review closed. A refusal of the check that names an entry goes to the
+  // row of that entry. It gives the key of that row, or null.
   function closeCheck(): string | null {
     checking.current?.abort()
     checking.current = null

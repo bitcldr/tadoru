@@ -1,7 +1,7 @@
 // The save and the dry run of the lists of a file, blocking.toml or clients.toml, as mutations.
-// The hook of the Blocklists, Rules and devices pages runs them. They follow
-// the save of a settings form in features/settings/reads.ts: the resends of ADR-023, the session of
-// the start, and the step of the page first. Tests give their own fetch as the last parameter.
+// The hook of the Blocklists, Rules and devices pages runs them. They follow the save of a
+// settings form in features/settings/reads.ts: the resends of sendGuarded, the session of the
+// start, and the step of the page first. Tests give their own fetch as the last parameter.
 import type { MutationFunctionContext, QueryFunctionContext, QueryKey } from "@tanstack/query-core"
 
 import type { Result } from "../api/client.ts"

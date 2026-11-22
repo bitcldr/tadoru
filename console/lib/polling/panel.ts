@@ -1,8 +1,7 @@
 // The state of one panel of a page that polls. Each route of a poll cycle
 // fills its own panel, so a failed route fails only its panel. A failed poll
-// keeps the last data on the screen, and the poll bar names the failure. Only
-// a panel that has no data yet shows its own error state (docs/02-monitor/
-// 01-polling.md).
+// keeps the last data on the screen, and the poll bar names the failure.
+// Only a panel that has no data yet shows its own error state.
 import type { Problem } from "../api/problem.ts"
 
 // `data` is the last data that a read gave, or null before the first one
