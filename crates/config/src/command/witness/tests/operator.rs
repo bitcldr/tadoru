@@ -378,13 +378,13 @@ fn the_gauges_reach_a_recorder_that_comes_after_the_witness_is_read() {
         replay(&manager, &live, true).unwrap();
     });
     assert_eq!(
-        value(&metrics, state::telemetry::names::WITNESS_ROWS),
+        value(&metrics, state::witness::names::WITNESS_ROWS),
         Some(2.0),
         "{metrics}"
     );
     assert_eq!(stops(&metrics, STOP_FENCED), Some(0.0), "{metrics}");
     assert!(
-        !metrics.contains(state::telemetry::names::WITNESS_SYNC),
+        !metrics.contains(state::witness::names::WITNESS_SYNC),
         "{metrics}"
     );
 }

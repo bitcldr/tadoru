@@ -30,7 +30,6 @@ use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
 use crate::error::StoreError;
 use crate::open::{Durability, Freed, Migration, open_versioned};
-use crate::telemetry::names;
 
 mod applied;
 mod audit;
@@ -41,6 +40,25 @@ mod quarantine;
 mod restore;
 mod start;
 mod uncovered;
+
+/// The names of the metrics of this store, `serials.sqlite`
+/// (`docs/12-zone-replication/01-serial-witness.md`, "What an operator sees"). They follow the rule
+/// that `pipeline::telemetry` sets, and `telemetry_tests.rs` holds them to it.
+pub mod names {
+    /// Each write of the serial witness that failed: a batch of a writer or of an audited command
+    /// that did not commit, or that gave an error after its commit.
+    pub const WITNESS_FAILURES: &str = "dns_zone_witness_failures_total";
+    /// The time of each write of the serial witness that reaches its commit, in seconds, from the
+    /// start of its transaction to the end of its commit, the sync included.
+    pub const WITNESS_SYNC: &str = "dns_zone_witness_sync_seconds";
+    /// The bucket edges of [`WITNESS_SYNC`], in seconds: a sync of a flash disk takes about a
+    /// millisecond, and one of a busy disk or an SD card can take seconds.
+    pub const WITNESS_SYNC_BUCKETS: &[f64] = &[
+        0.000_5, 0.001, 0.002_5, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0,
+    ];
+    /// The rows of the serial witness, past the bound included, at its last read or write.
+    pub const WITNESS_ROWS: &str = "dns_zone_witness_rows";
+}
 
 pub use intent::{
     IntendedQuarantine, IntendedRow, IntentVersion, QuarantineContent, WitnessCommandKind,
