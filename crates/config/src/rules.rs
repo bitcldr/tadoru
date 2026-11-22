@@ -1184,9 +1184,9 @@ mod tests {
             }
         }
         assert_eq!(
-            defaults, 10,
-            "dnssec, rebind_protection, probe, action and subtree, exceptions and format of a \
-             source, action and invert of a pattern, and blocking have defaults"
+            defaults, 11,
+            "dnssec, rebind_protection, probe, private, action and subtree, exceptions and format \
+             of a source, action and invert of a pattern, and blocking have defaults"
         );
     }
 

@@ -20,6 +20,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
+use blocklist::record::Unreached;
 use blocklist::{Compiled, Compiler, Counts, Rules, Sources, artifact, gate, record};
 use config::blocking::{Origin, Source};
 use config::{Live, Roots};
@@ -117,8 +118,9 @@ pub enum Outcome {
         /// refusal from before the body was whole.
         expires: Option<u32>,
     },
-    /// The source could not be reached at all.
-    Unreachable(String),
+    /// The source could not be reached at all, with the kind that a role below admin reads in place
+    /// of the text.
+    Unreachable(Unreached, String),
     /// The list file of a source with a `path` is not in the revision that runs, or does not read
     /// as the revision recorded it.
     ///
@@ -168,7 +170,7 @@ fn declared_expiry(outcome: &Outcome) -> Option<u32> {
         Outcome::Read { expires, .. } => *expires,
         Outcome::Unchanged { expires, .. } => *expires,
         Outcome::Refused { expires, .. } => *expires,
-        Outcome::Unreachable(_) | Outcome::NoFile(_) | Outcome::Failed(_) => None,
+        Outcome::Unreachable(..) | Outcome::NoFile(_) | Outcome::Failed(_) => None,
     }
 }
 
@@ -372,7 +374,7 @@ fn checkout_file(root: &std::path::Path, path: &std::path::Path) -> InCheckout {
             blake3: blocklist::Checksum::new(*blake3::hash(&bytes).as_bytes()),
             sha256: sha2::Sha256::digest(&bytes).into(),
         },
-        Err(Problem::TooLarge { .. } | Problem::Unreachable(_)) => InCheckout::Unusable,
+        Err(Problem::TooLarge { .. } | Problem::Unreachable(..)) => InCheckout::Unusable,
     }
 }
 
@@ -1078,7 +1080,8 @@ impl Refresher {
             .find(|source| source.id() == id)?
             .clone();
         let limits = snapshot.blocking.limits_for(&source);
-        let way = Way::new(snapshot.node.routes().clone(), self.password.clone());
+        let way = Way::new(snapshot.node.routes().clone(), self.password.clone())
+            .with_rebinding(snapshot.server.rebinding().clone());
         Some((source, limits, snapshot.revision, way))
     }
 
@@ -1277,9 +1280,10 @@ impl Refresher {
                 })
                 .await
                 .unwrap_or_else(|_| {
-                    Some(Err(Problem::Unreachable(String::from(
-                        "the write of the pair of the accept did not end",
-                    ))))
+                    Some(Err(Problem::Unreachable(
+                        Unreached::Defect,
+                        String::from("the write of the pair of the accept did not end"),
+                    )))
                 })
             }
         };
@@ -1403,6 +1407,9 @@ struct NextRead {
     origin: Origin,
     /// The numbers a body of this source has to pass.
     limits: gate::Limits,
+    /// Whether the source was `private`. A change of it makes the source due now, so an admin who
+    /// sets it on a list that was refused sees it read at once.
+    private: bool,
     /// The digest of the list file of the revision it was set under. A revision with another file
     /// makes the source due now, so an upload is read by the pass that its revision wakes.
     list_digest: Option<[u8; 32]>,
@@ -1419,6 +1426,7 @@ impl NextRead {
         self.inputs == source.inputs()
             && &self.origin == source.origin()
             && self.limits == limits
+            && self.private == source.private()
             && self.list_digest == source.list_digest()
     }
 }
@@ -1545,7 +1553,8 @@ pub async fn keep_current(
         let blocking = snapshot.blocking.clone();
         // How the fetches of the sweep leave this machine: the routes of the same revision, with
         // the password of now, which each hop reads again.
-        let way = Way::new(snapshot.node.routes().clone(), password.clone());
+        let way = Way::new(snapshot.node.routes().clone(), password.clone())
+            .with_rebinding(snapshot.server.rebinding().clone());
         drop(snapshot);
         let sources: Vec<Source> = blocking.sources().to_vec();
         // A deadline set after a list file that did not read stands for its revision alone, so
@@ -1690,6 +1699,7 @@ pub async fn keep_current(
                         inputs: source.inputs(),
                         origin: source.origin().clone(),
                         limits,
+                        private: source.private(),
                         list_digest: source.list_digest(),
                         unread_in: None,
                     },
@@ -1723,7 +1733,11 @@ pub async fn keep_current(
             // refused body could hold this server at 30-second requests. Found by review. A list
             // file that the revision lacks or holds damaged waits the interval too: the revision
             // does not change in half a minute.
-            let every = match matches!(outcome, Outcome::Unreachable(_)) {
+            // A hop that the classifier refused is a rule of the configuration rather than a host
+            // that is down, so it waits the interval too, and a change of `private` makes the
+            // source due at once.
+            let every = match matches!(outcome, Outcome::Unreachable(kind, _) if !lasting_kind(kind))
+            {
                 true => RETRY,
                 false => interval_for(source, &blocking, declared_expiry(&outcome)),
             };
@@ -1735,6 +1749,7 @@ pub async fn keep_current(
                     inputs: source.inputs(),
                     origin: source.origin().clone(),
                     limits,
+                    private: source.private(),
                     list_digest: source.list_digest(),
                     unread_in: matches!(outcome, Outcome::NoFile(_)).then_some(running),
                 },
@@ -1987,7 +2002,7 @@ fn same_body(
         Outcome::Read { body, .. } => *body,
         Outcome::Unchanged { body, .. } => (*body)?,
         Outcome::Refused { .. }
-        | Outcome::Unreachable(_)
+        | Outcome::Unreachable(..)
         | Outcome::NoFile(_)
         | Outcome::Failed(_) => return None,
     };
@@ -2038,11 +2053,25 @@ fn attempt_of(
         Outcome::Refused { why, body, .. } => {
             record::Attempt::refused(source.id().clone(), now, why.clone(), *body)
         }
-        Outcome::Unreachable(why) | Outcome::NoFile(why) => {
-            record::Attempt::unreachable(source.id().clone(), now, why.clone())
+        Outcome::Unreachable(kind, why) => {
+            let mut attempt = record::Attempt::unreachable(source.id().clone(), now, why.clone());
+            attempt.unreached = Some(*kind);
+            attempt
+        }
+        Outcome::NoFile(why) => {
+            let mut attempt = record::Attempt::unreachable(source.id().clone(), now, why.clone());
+            attempt.unreached = Some(Unreached::File);
+            attempt
         }
         Outcome::Failed(why) => {
-            record::Attempt::gave_up(source.id().clone(), now, record::State::Failed, why.clone())
+            let mut attempt = record::Attempt::gave_up(
+                source.id().clone(),
+                now,
+                record::State::Failed,
+                why.clone(),
+            );
+            attempt.unreached = Some(Unreached::Defect);
+            attempt
         }
     }
     .after(before);
@@ -2065,7 +2094,7 @@ fn attempt_of(
         Outcome::Read { fetched, .. } => Some(*fetched),
         Outcome::Unchanged { fetched, .. } => (*fetched).or(attempt.content_at),
         Outcome::Refused { .. }
-        | Outcome::Unreachable(_)
+        | Outcome::Unreachable(..)
         | Outcome::NoFile(_)
         | Outcome::Failed(_) => attempt.content_at,
     };
@@ -2144,7 +2173,7 @@ fn kept(
         Ok(passed) => Some(passed),
         Err(Unread { why, lasting }) if live.revision() == revision => match lasting {
             true => Some((Outcome::NoFile(why.to_string()), None)),
-            false => Some((Outcome::Unreachable(why.to_string()), None)),
+            false => Some((Outcome::Unreachable(Unreached::File, why.to_string()), None)),
         },
         Err(Unread { .. }) => None,
     }
@@ -2164,6 +2193,7 @@ fn names_as_read(snapshot: &config::Snapshot, source: &Source, limits: gate::Lim
         named.id() == source.id()
             && named.inputs() == source.inputs()
             && named.origin() == source.origin()
+            && named.private() == source.private()
             && snapshot.blocking.limits_for(named) == limits
             && named.list_digest() == source.list_digest()
     })
@@ -2292,10 +2322,13 @@ pub(crate) async fn pass_over(
         Origin::Url(url) => {
             let Some(fetcher) = fetcher else {
                 return Ok((
-                    Outcome::Unreachable(String::from(
-                        "this machine has no certificate store this build can use, so nothing \
-                         is fetched over https",
-                    )),
+                    Outcome::Unreachable(
+                        Unreached::Defect,
+                        String::from(
+                            "this machine has no certificate store this build can use, so nothing \
+                             is fetched over https",
+                        ),
+                    ),
                     None,
                 ));
             };
@@ -2305,6 +2338,7 @@ pub(crate) async fn pass_over(
                 modified: validators.and_then(|record| record.modified.clone()),
                 limit: limits.bytes,
                 timeout: FETCH_TIMEOUT,
+                private: source.private(),
             };
             #[cfg(test)]
             tests::after_the_artifact(source.id());
@@ -2391,7 +2425,9 @@ pub(crate) async fn pass_over(
                         None,
                     ));
                 }
-                Err(Problem::Unreachable(said)) => return Ok((Outcome::Unreachable(said), None)),
+                Err(Problem::Unreachable(kind, said)) => {
+                    return Ok((Outcome::Unreachable(kind, said), None));
+                }
             }
         }
         Origin::Path(written) => {
@@ -2784,7 +2820,7 @@ fn open_inside(root: &std::path::Path, inside: &std::path::Path) -> Result<std::
     use rustix::fs::{Mode, OFlags};
 
     let refused = |what: &std::path::Path, why: &str| {
-        Problem::Unreachable(format!("{}: {why}", what.display()))
+        Problem::Unreachable(Unreached::File, format!("{}: {why}", what.display()))
     };
 
     // A directory, and not one reached through a link. Every step below is relative to this.
@@ -2873,31 +2909,40 @@ fn open_inside(root: &std::path::Path, inside: &std::path::Path) -> Result<std::
     let mut walked = root.to_path_buf();
     for part in inside.components() {
         let std::path::Component::Normal(name) = part else {
-            return Err(Problem::Unreachable(format!(
-                "{} holds a step that is not a name",
-                inside.display()
-            )));
+            return Err(Problem::Unreachable(
+                Unreached::File,
+                format!("{} holds a step that is not a name", inside.display()),
+            ));
         };
         walked.push(name);
         let found = std::fs::symlink_metadata(&walked).map_err(|error| {
-            Problem::Unreachable(format!("{} does not read: {error}", walked.display()))
+            Problem::Unreachable(
+                Unreached::File,
+                format!("{} does not read: {error}", walked.display()),
+            )
         })?;
         if found.file_type().is_symlink() {
-            return Err(Problem::Unreachable(format!(
-                "{} is a symbolic link, and a source file is a file inside the config root",
-                walked.display()
-            )));
+            return Err(Problem::Unreachable(
+                Unreached::File,
+                format!(
+                    "{} is a symbolic link, and a source file is a file inside the config root",
+                    walked.display()
+                ),
+            ));
         }
     }
     let file = std::fs::File::open(&walked).map_err(|error| {
-        Problem::Unreachable(format!("{} does not read: {error}", walked.display()))
+        Problem::Unreachable(
+            Unreached::File,
+            format!("{} does not read: {error}", walked.display()),
+        )
     })?;
     match file.metadata().map(|found| found.is_file()) {
         Ok(true) => Ok(file),
-        _ => Err(Problem::Unreachable(format!(
-            "{} is not a regular file",
-            walked.display()
-        ))),
+        _ => Err(Problem::Unreachable(
+            Unreached::File,
+            format!("{} is not a regular file", walked.display()),
+        )),
     }
 }
 
@@ -2909,7 +2954,10 @@ fn read_open(file: std::fs::File, path: &std::path::Path, limit: u64) -> Result<
     file.take(limit.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|error| {
-            Problem::Unreachable(format!("{} does not read: {error}", path.display()))
+            Problem::Unreachable(
+                Unreached::File,
+                format!("{} does not read: {error}", path.display()),
+            )
         })?;
     if bytes.len() as u64 > limit {
         return Err(Problem::TooLarge {
@@ -2998,11 +3046,23 @@ impl Warned {
     }
 }
 
+/// Whether a failure of this kind holds until the configuration or the name changes: a hop that the
+/// classifier refused. It waits the interval of the source rather than the half minute of a host
+/// that is down, and it warns once.
+fn lasting_kind(kind: Unreached) -> bool {
+    matches!(
+        kind,
+        Unreached::Inside | Unreached::RedirectedInside | Unreached::Forbidden
+    )
+}
+
 /// One line per source, at the level its outcome deserves. A list file that the revision lacks or
 /// holds damaged warns once, as `warned` keeps it.
 fn say(source: &Source, outcome: &Outcome, warned: &Warned) {
     let id = source.id().as_str();
-    if !matches!(outcome, Outcome::NoFile(_)) {
+    if !matches!(outcome, Outcome::NoFile(_))
+        && !matches!(outcome, Outcome::Unreachable(kind, _) if lasting_kind(*kind))
+    {
         warned.forget(source.id());
     }
     match outcome {
@@ -3027,9 +3087,22 @@ fn say(source: &Source, outcome: &Outcome, warned: &Warned) {
             reason = %why,
             "a blocklist source was refused, so it keeps the content it had"
         ),
-        Outcome::Unreachable(why) => tracing::warn!(
+        // The kind alone, never the text: `GET /api/logs` serves an operator, and the text can name
+        // addresses and ports of the house. The record keeps the
+        // text for an admin.
+        Outcome::Unreachable(kind, why) if lasting_kind(*kind) => {
+            if warned.news(source.id(), why) {
+                tracing::warn!(
+                    source = id,
+                    reason = kind.coarse(),
+                    "a blocklist source was not read, so it keeps the content it had and is read \
+                     again at its interval. The log says so again only when that changes"
+                );
+            }
+        }
+        Outcome::Unreachable(kind, _) => tracing::warn!(
             source = id,
-            reason = why.as_str(),
+            reason = kind.coarse(),
             "a blocklist source could not be reached, so it keeps the content it had"
         ),
         Outcome::NoFile(why) if warned.news(source.id(), why) => tracing::warn!(
@@ -3251,16 +3324,18 @@ mod tests {
                 gate::Limits::published(),
             )
             .await;
-            let Outcome::Unreachable(why) = &outcome else {
+            let Outcome::Unreachable(kind, why) = &outcome else {
                 panic!("{said}: {outcome:?}");
             };
             assert!(why.contains(said), "{why}");
+            // The line holds the kind and no text of the failure: an operator reads the log.
             for json in [false, true] {
                 let logged = crate::store::tests::logged_as(json, || {
                     say(&source, &outcome, &Warned::default())
                 });
                 assert!(logged.contains("could not be reached"), "{json}: {logged}");
-                assert!(logged.contains(said), "{json}: {logged}");
+                assert!(logged.contains(kind.coarse()), "{json}: {logged}");
+                assert!(!logged.contains(said), "{json}: {logged}");
                 assert!(!logged.contains("hunter2"), "{json}: {logged}");
             }
         }
@@ -4616,6 +4691,7 @@ mod tests {
             inputs: before.inputs(),
             origin: before.origin().clone(),
             limits: gate::Limits::published(),
+            private: before.private(),
             list_digest: before.list_digest(),
             unread_in: None,
         };
@@ -5633,6 +5709,7 @@ mod tests {
                 inputs: source.inputs(),
                 origin: source.origin().clone(),
                 limits: blocking.limits_for(source),
+                private: source.private(),
                 list_digest: source.list_digest(),
                 unread_in: None,
             };
@@ -6044,6 +6121,109 @@ mod tests {
         }
     }
 
+    /// The upgrade to the rule of every hop: a source on a host of the house that was read
+    /// while it was `private` and then is not, as a source read by an older build is after the
+    /// upgrade, keeps serving its stored body, from memory and after a start, while each pass is
+    /// refused as `inside`. Such a pass waits the interval of the source rather than the half minute
+    /// of a host that is down, and the line of the log names no address. Marking it `private` again
+    /// makes it due at once. Break: retry it in half a minute, drop the content, leave `private` out
+    /// of the deadline, or log the text.
+    #[tokio::test]
+    async fn a_list_of_the_house_without_private_keeps_its_body_and_waits() {
+        use crate::fetch::tests::fakes::Lookups;
+        let origin = crate::fetch::tests::Origin::start_named(
+            "lists.lan",
+            vec![
+                crate::fetch::tests::Canned::ok(&names("a", 200)),
+                crate::fetch::tests::Canned::ok(&names("a", 200)),
+            ],
+        )
+        .await;
+        let fixture = Lookups::new(&[("lists.lan", std::net::IpAddr::from([127, 0, 0, 1]))]);
+        let plain = format!(
+            "[[source]]\nid = \"ours\"\nurl = \"{}\"\n",
+            origin.url_at("lists.lan", "/l")
+        );
+        let marked = format!("{plain}private = true\n");
+        let bench = Bench::new(&marked, Some(origin.strict().with_net(fixture.net())));
+        let id = Bench::id("ours");
+        assert!(matches!(
+            bench.refresher.one(&id, None).await,
+            Refreshed::Ran(_)
+        ));
+        assert_eq!(bench.recorded("ours").await.state, record::State::Read);
+        assert!(bench.blocks("ours", "a7.example.com"));
+
+        bench.publish(&plain);
+        let (kept, logging) = crate::store::tests::logging();
+        assert!(matches!(
+            bench.refresher.one(&id, None).await,
+            Refreshed::Ran(_)
+        ));
+        drop(logging);
+        let logged = kept.text();
+        assert!(logged.contains("was not read"), "{logged}");
+        let attempt = bench.reported.load().get(&id).cloned().expect("a record");
+        assert_eq!(attempt.state, record::State::Unreachable);
+        assert_eq!(attempt.unreached, Some(record::Unreached::Inside));
+        assert!(
+            attempt
+                .unreachable
+                .as_deref()
+                .is_some_and(|why| why.contains("127.0.0.1")),
+            "{attempt:?}"
+        );
+        assert!(bench.blocks("ours", "a7.example.com"), "the content went");
+        assert!(!logged.contains("127.0.0.1"), "{logged}");
+        assert_eq!(
+            fixture.opened(),
+            [origin.address()],
+            "the refused pass opened a socket"
+        );
+
+        // A start serves the stored body of the source while its refresh is refused.
+        let fresh = Arc::new(ArcSwap::from_pointee(Sources::empty()));
+        let snapshot = bench.live.snapshot();
+        load(
+            &bench.manager,
+            snapshot.revision,
+            &snapshot.blocking,
+            &fresh,
+        )
+        .await;
+        assert!(
+            fresh.load().sets().any(|set| set.id == id),
+            "a start serves nothing for the source"
+        );
+
+        // The sweep waits the interval, not the half minute.
+        let before = unix_time();
+        let sweeping = tokio::spawn(keep_current(
+            Arc::clone(&bench.refresher),
+            std::collections::BTreeMap::new(),
+        ));
+        let waited = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(at) = bench.next_at("ours") {
+                    return at;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("no deadline");
+        let retry = i64::try_from(RETRY.as_secs()).unwrap();
+        assert!(waited > before + retry * 10, "{waited} from {before}");
+        // Marking it again makes it due at once, so the next read is no longer the one set.
+        bench.publish(&marked);
+        assert_eq!(
+            bench.next_at("ours"),
+            None,
+            "the deadline stands for a change of private"
+        );
+        sweeping.abort();
+    }
+
     /// A proxy that is down: the source keeps its body on disk and its set, its record names the
     /// proxy and holds no byte of the credential, the sweep makes one attempt and sets the retry
     /// of half a minute, with no socket before it and one when it is due, under a paused clock, and
@@ -6139,11 +6319,16 @@ mod tests {
             let logged = crate::store::tests::logged_as(json, || {
                 say(
                     &source,
-                    &Outcome::Unreachable(why.clone()),
+                    &Outcome::Unreachable(Unreached::Unconnected, why.clone()),
                     &Warned::default(),
                 )
             });
-            assert!(logged.contains("socks5://"), "{json}: {logged}");
+            // The kind alone: the proxy and the address are in the record, for an admin.
+            assert!(!logged.contains("socks5://"), "{json}: {logged}");
+            assert!(
+                logged.contains(Unreached::Unconnected.coarse()),
+                "{json}: {logged}"
+            );
             assert!(!logged.contains("MARKER"), "{json}: {logged}");
         }
         let retry = i64::try_from(RETRY.as_secs()).unwrap();

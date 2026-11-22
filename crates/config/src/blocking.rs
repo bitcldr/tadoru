@@ -87,6 +87,9 @@ pub struct Source {
     action: Action,
     refresh: Option<Duration>,
     thresholds: Thresholds,
+    /// Whether the fetch of its `url` may reach an address inside this network on the host and the
+    /// port that the `url` names. Always false for a `path` source.
+    private: bool,
     /// The SHA-256 of the list file of a `path` source, as the set of the revision holds it, or
     /// `None` where the set holds no file at [`Source::list_path`]. The check of a generation
     /// records it ([`Blocking::record_list_digests`]), so a text read alone has none.
@@ -120,6 +123,14 @@ impl Source {
     /// Not in [`Source::inputs`]: the set of the old file serves until the new one is compiled.
     pub fn list_digest(&self) -> Option<[u8; 32]> {
         self.list_digest
+    }
+
+    /// Whether the fetch of its `url` may reach an address inside this network, as the key
+    /// `private` says: on the host and the port that the `url` names, and never on a redirect to
+    /// another (`blocklist-sources`). Not in [`Source::inputs`]: the compiled bytes do
+    /// not depend on where the body came from.
+    pub fn private(&self) -> bool {
+        self.private
     }
 
     /// Whether a plain name in it covers the names under it.
@@ -1209,6 +1220,21 @@ fn source_of(
         (None, Some(path)) => Origin::Path(path_of(&path, file, &id, root, held)?),
     };
 
+    // A file of the config root is what somebody wrote on this machine, and no fetch reads it, so
+    // the key has nothing to allow there. Refused rather than ignored, as `exceptions` on an allow
+    // source, so the file says what it does.
+    let private = raw.private.unwrap_or(false);
+    if private && matches!(origin, Origin::Path(_)) {
+        return Err(ConfigError::invalid(
+            file,
+            "private",
+            format!(
+                "{id} reads a file, and `private` is for a source with a `url`: it lets the fetch \
+                 reach an address inside this network. Take the key out"
+            ),
+        ));
+    }
+
     // Each word of `FORMATS`, `ACTIONS` and `EXCEPTIONS` has its arm here, so a word added there
     // needs one.
     let format = match raw.format.as_deref() {
@@ -1286,6 +1312,7 @@ fn source_of(
         action,
         refresh,
         thresholds,
+        private,
         list_digest: None,
     })
 }
@@ -1902,6 +1929,11 @@ impl raw::Source {
                 Limit::Bytes(MAX_PATH_BYTES),
             ],
         ),
+        // Left out at `false`, as `action` at `block`, so a file that a route writes back keeps no
+        // key that an older build refuses.
+        Rule::of("private", &[])
+            .with_default("false")
+            .left_out_at_default(),
         // Left out at `block` even where the file wrote it, so a file that a route writes back
         // keeps no key that an older build refuses (`11-console-parity/02-allow-and-block-lists.md`,
         // "A downgrade").
@@ -2001,6 +2033,9 @@ impl From<&Blocking> for raw::Blocking {
                     Origin::Path(path) => Some(path.display().to_string()),
                     Origin::Url(_) => None,
                 },
+                // `true` alone, as `action` writes `allow` alone: a source written back keeps no
+                // key that an older build refuses.
+                private: source.private.then_some(true),
                 // `allow` alone. A block source writes no key, as before the key came, so a file
                 // that a route writes back stays one that an older build reads.
                 action: match source.action {

@@ -1507,6 +1507,23 @@ impl Server {
                             ),
                         ));
                     }
+                    // 6to4 (`2002::/16`) and `2001::/23`, which holds Teredo, carry an address of
+                    // their own already, so a NAT64 prefix there gives one address two readings.
+                    // The fetch of a list takes the worse of the two, and a prefix there is a
+                    // prefix no translator uses.
+                    if let Some(carrier) = CARRIERS
+                        .iter()
+                        .filter_map(|text| dns_proto::IpNet::parse(text))
+                        .find(|carrier| overlapping(&range, carrier))
+                    {
+                        return Err(ConfigError::invalid(
+                            file,
+                            "rebind_nat64",
+                            format!(
+                                "{range} is inside {carrier}, whose addresses carry an IPv4 address of their own (6to4 or Teredo), so it is not a prefix a translator uses"
+                            ),
+                        ));
+                    }
                     // Two prefixes that overlap read the address out of different octets, so the
                     // answer would depend on which entry came first in the file. Review found the
                     // order deciding whether a translated address was public or private.
@@ -2416,6 +2433,10 @@ const GLOBAL_UNICAST: &str = "2000::/3";
 /// Written as what is allowed. The other way round is a list of what IPv6 keeps for something else,
 /// and a range left off that list becomes a way to serve an address the rebinding check refuses,
 /// because the NAT64 rule is read first.
+/// The ranges of IPv6 whose addresses carry an IPv4 address of their own: 6to4 (RFC 3056), and
+/// `2001::/23`, which holds Teredo (RFC 4380). A NAT64 prefix there is refused.
+const CARRIERS: [&str; 2] = ["2002::/16", "2001::/23"];
+
 fn nat64_space(range: &dns_proto::IpNet) -> bool {
     [WELL_KNOWN_NAT64, LOCAL_USE_NAT64, GLOBAL_UNICAST]
         .iter()
@@ -3641,6 +3662,13 @@ mod tests {
             (r#"rebind_nat64 = ["fe80::/64"]"#, "translator can have"),
             (r#"rebind_nat64 = ["fc00::/32"]"#, "translator can have"),
             (r#"rebind_nat64 = ["::/96"]"#, "translator can have"),
+            // Prefixes whose addresses carry an IPv4 address already.
+            (
+                r#"rebind_nat64 = ["2002:a9fe:a9fe::/96"]"#,
+                "6to4 or Teredo",
+            ),
+            (r#"rebind_nat64 = ["2001::/32"]"#, "6to4 or Teredo"),
+            (r#"rebind_nat64 = ["2001:2::/48"]"#, "6to4 or Teredo"),
             // Two that nest, where the answer would follow the file order. Both ways round, because
             // the check reads the list as it grows.
             (

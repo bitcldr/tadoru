@@ -31,6 +31,12 @@ pub(crate) struct Lookups {
     count: tokio::sync::watch::Sender<usize>,
     /// The addresses whose socket is refused at once, with no IO, as by a host that is down.
     refused: Mutex<Vec<SocketAddr>>,
+    /// Answers of a host that come before its answer of `table`, one per lookup, so a name can
+    /// answer one address and then another (rebinding over time).
+    queued: Mutex<HashMap<String, std::collections::VecDeque<Vec<IpAddr>>>>,
+    /// Addresses whose socket opens to another one, so a hop to a public address reaches an
+    /// origin on loopback while the rule of the hop sees the public address.
+    stand_ins: Mutex<HashMap<IpAddr, SocketAddr>>,
 }
 
 impl Lookups {
@@ -48,7 +54,25 @@ impl Lookups {
             opened: Mutex::default(),
             count: tokio::sync::watch::Sender::new(0),
             refused: Mutex::default(),
+            queued: Mutex::default(),
+            stand_ins: Mutex::default(),
         })
+    }
+
+    /// Answer `addresses` at the next lookup of `host` that no earlier queued answer takes.
+    pub(crate) fn then_answer(&self, host: &str, addresses: &[IpAddr]) {
+        self.queued
+            .lock()
+            .unwrap()
+            .entry(host.to_ascii_lowercase())
+            .or_default()
+            .push_back(addresses.to_vec());
+    }
+
+    /// Open each socket to `address` at `to` in its place. The socket is recorded as one to
+    /// `address`.
+    pub(crate) fn stand_in(&self, address: IpAddr, to: SocketAddr) {
+        self.stand_ins.lock().unwrap().insert(address, to);
     }
 
     /// Refuse each socket to `address` from now on, at once and with no IO, so a test under a
@@ -67,6 +91,18 @@ impl Lookups {
         self.asked.lock().unwrap().push(String::from(host));
         if let Ok(address) = host.parse::<IpAddr>() {
             return Ok(vec![SocketAddr::new(address, port)]);
+        }
+        let queued = self
+            .queued
+            .lock()
+            .unwrap()
+            .get_mut(&host.to_ascii_lowercase())
+            .and_then(std::collections::VecDeque::pop_front);
+        if let Some(found) = queued {
+            return Ok(found
+                .iter()
+                .map(|address| SocketAddr::new(*address, port))
+                .collect());
         }
         self.table
             .get(&host.to_ascii_lowercase())
@@ -89,7 +125,8 @@ impl Lookups {
         if self.refused.lock().unwrap().contains(&address) {
             return Err(io::Error::from(io::ErrorKind::ConnectionRefused));
         }
-        TcpStream::connect(address).await
+        let to = self.stand_ins.lock().unwrap().get(&address.ip()).copied();
+        TcpStream::connect(to.unwrap_or(address)).await
     }
 
     /// Each host that a fetch looked up, in order.

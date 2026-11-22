@@ -313,11 +313,17 @@ file gives the whole reason. For a refusal that does not come from the file, suc
 `https://lists.example`, never its path, its query or a user and a password.
 
 A fetch that is refused is a different thing. The file is fine, so the configuration keeps
-running, and the log line says which source and why:
+running. The record of the source says why, in `GET /api/blocking/sources` and in
+`tadoru blocklist status`. The log carries a short phrase of its kind instead, which names no
+address, host or port:
 
-| The log says                            | What happened                                                                                                       |
+| The record says                         | What happened                                                                                                       |
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `leaves this network or it ends`        | The publisher redirected the fetch to an address in your house. A URL you write can name one, and a redirect cannot |
+| `an address inside this network`        | The host of the URL answered only addresses of your network. Set `private = true` on the source, below    |
+| `reaches a public address alone`        | The publisher redirected the fetch to an address in your house. `private = true` covers the host of the URL alone   |
+| `an address that no source reaches`     | The host answered the unspecified address, a link-local one such as `169.254.169.254`, multicast or broadcast       |
+| `names a host that only this network answers` | Through the proxy, a host such as `nas` or `box.local`. Set `private = true` on the source |
+| `reads as a number in another form`    | The URL or a redirect names a host such as `0xa9fea9fe` or `169.254`. No source reaches one: write the address as four decimal numbers, or a name |
 | `holds no file at`                      | The running revision has no file at the `path` of the source. Add the file, and the watcher takes it as a revision  |
 | `of revision ... does not read`         | The list file in the generation of the running revision is not what the revision recorded. Roll back to a revision that verifies, or restore from a backup |
 | `passed the ... bytes one source holds` | The body passed the limit while it was read, so the read stopped                                                    |
@@ -338,6 +344,24 @@ Where the server prunes the generation that a long pass read from, the pass keep
 source and reads it again under the revision that runs. With the server stopped and no revision
 yet, `tadoru blocklist refresh` of a source with a `path` says `no revision runs yet`. Start the
 server once: the first start takes the files of the config root as a revision, and reads the list.
+
+### A list on your network that stopped updating after the upgrade
+
+Every hop of the fetch of a list reaches a public address or the fetch ends, the first one
+included. A build before this one let the URL you wrote name a machine of your network. So a list
+served by a machine of the house, or by this one, is refused at its first pass after the upgrade,
+and its record says `an address inside this network, and a source reaches one only with private =
+true`. The list keeps serving the content it had, after a restart too, and it is read again at its
+interval rather than every half minute.
+
+Mark the source in `blocking.toml`, and the source is read at once:
+
+```toml
+[[source]]
+id = "house"
+url = "https://nas.lan/blocklist.txt"
+private = true
+```
 
 A source that is refused keeps whatever it held, and the server keeps answering. That includes
 what it held before a restart, because a compiled list is written to disk when it passes. So a

@@ -41,10 +41,43 @@ says what to do with one. A file under
 file under `blocklists/` that did not change. A file at another place stays a copy in each, and so
 does a file where the server cannot make a hard link.
 
-A URL you write can name a machine on your own network. A redirect cannot: a publisher who
-answers with `location:` pointing at an address in your house gets the fetch stopped, and the
-log says which address. That request would be one this server makes for somebody else, with
-the reply going nowhere they can read it.
+Every hop of a fetch reaches a public address or the fetch ends, the first one included. A list
+served by a machine of your network, or by this one, needs `private = true` on its source
+([Configuration](configuration.md#blocklist-sources-on-your-network)). It covers the
+host and the port that the URL names. A redirect to another host still reaches a public address
+alone: a publisher who answers with `location:` pointing at an address in your house gets the
+fetch stopped. Without the rule, whoever can name a URL could make this server knock on the
+machines of the house, and a publisher who points its name inside later would reach them at each
+refresh.
+
+The rule is a filter of special addresses, not a firewall. It puts each address in one of three
+classes, and an address that carries another one, in an IPv6 form, a NAT64 prefix, 6to4 or Teredo,
+takes the worse class of the two:
+
+- A public address passes, on every hop.
+- An address inside your network passes only on the host and the port of the URL of a source with
+  `private = true`: loopback, the private ranges, carrier-grade NAT, unique-local IPv6, the
+  documentation ranges, every IPv6 address outside `2000::/3`, and the prefixes of `rebind_inside`.
+  An address in a prefix of `rebind_nat64` is judged by the IPv4 address that it carries.
+- An address that no source reaches is always refused: the unspecified address, link-local such as
+  `169.254.169.254`, multicast and broadcast. So is a host that reads as a number in another form
+  than four decimal parts, such as `0xa9fea9fe` or `169.254`, because a resolver or a proxy can
+  read it as any address.
+
+What it does not do:
+
+- A global address of your house that no prefix of `rebind_inside` names passes, and so does an
+  address of a translation prefix that nobody declared. An operator can change both lists in
+  `server.toml`, so they hold a publisher to the rule, and not an operator.
+- Through the outbound proxy, the proxy looks the name up, so this server sees no address. An
+  address in the URL meets the three classes above. A name of one label, `localhost`, a name under
+  `local`, `home.arpa` or `internal` goes to the proxy only from a source with `private = true`. Any
+  other name goes to the proxy, and the proxy decides where it connects.
+- The time a refresh takes can still tell a refused connection from a silent one. The rule does not
+  hide that.
+
+The record of a refused fetch names the address. The log carries a short phrase of its kind, which
+names no address.
 
 A pass reads the list file of a `path` from the running revision, not from the config root. So a
 pass serves the bytes that the revision recorded, and a hand edit of the file serves only once the

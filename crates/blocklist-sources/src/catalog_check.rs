@@ -139,6 +139,7 @@ async fn check(fetcher: Fetcher, list: &'static KnownList) -> Result<String, Str
         modified: None,
         limit: limits.bytes,
         timeout: FETCH_TIMEOUT,
+        private: false,
     };
     let mut tried = 1;
     let bytes = loop {
