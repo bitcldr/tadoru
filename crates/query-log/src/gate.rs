@@ -347,7 +347,7 @@ pub(crate) fn reported(path: &Path) -> Option<std::io::Result<u64>> {
 /// the log, whatever the disks of the host are.
 #[cfg(test)]
 #[derive(Debug)]
-pub(in crate::telemetry) struct TempApart {
+pub(crate) struct TempApart {
     file: PathBuf,
 }
 
@@ -359,11 +359,7 @@ static APART: Mutex<Vec<(PathBuf, super::room::redaction::TempDisk)>> = Mutex::n
 impl TempApart {
     /// Say that SQLite's temporary directory of the query log under `state_root` is `directory`,
     /// on a file system of its own with `free` bytes free, or one whose free space cannot be read.
-    pub(in crate::telemetry) fn report(
-        state_root: &Path,
-        directory: &Path,
-        free: Option<u64>,
-    ) -> Self {
+    pub(crate) fn report(state_root: &Path, directory: &Path, free: Option<u64>) -> Self {
         let file = crate::open::resolved(&state_root.join(super::FILE)).unwrap_or_default();
         let disk = match free {
             Some(free) => super::room::redaction::TempDisk::Apart {
@@ -392,7 +388,7 @@ impl Drop for TempApart {
 
 /// The temporary directory that a test gives the database at `path`.
 #[cfg(test)]
-pub(in crate::telemetry) fn reported_temp(path: &Path) -> Option<super::room::redaction::TempDisk> {
+pub(crate) fn reported_temp(path: &Path) -> Option<super::room::redaction::TempDisk> {
     let file = crate::open::resolved(path).ok()?;
     APART
         .lock()
@@ -426,7 +422,7 @@ pub fn version(state_root: &Path) -> Result<u32, StoreError> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::telemetry::{Retention, Telemetry, TelemetryStore};
+    use crate::{Retention, Telemetry, TelemetryStore};
 
     /// How long a test waits for a signal. Only a hung test meets it.
     const OUTER: Duration = Duration::from_secs(60);
@@ -574,7 +570,7 @@ mod tests {
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "telemetry::gate::tests::a_child_opens_the_query_logs_its_parent_names",
+                "gate::tests::a_child_opens_the_query_logs_its_parent_names",
                 "--test-threads=1",
             ])
             .env(VARIABLE, format!("before-open:{}", file.display()))

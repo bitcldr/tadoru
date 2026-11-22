@@ -46,7 +46,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
-use query_log::{FILE, QueryRow, Retention, Source, Telemetry, TelemetryStore, names};
+use query_log::{FILE, QueryRow, Retention, Source, Telemetry, TelemetryStore, telemetry};
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
 
 /// How long the bench waits for the queue to empty after a trial.
@@ -117,7 +117,10 @@ fn counter(text: &str, name: &str) -> u64 {
 /// The rows written and the rows dropped, as the recorder counts them now.
 fn counts(handle: &PrometheusHandle) -> (u64, u64) {
     let text = handle.render();
-    (counter(&text, names::ROWS), counter(&text, names::DROPPED))
+    (
+        counter(&text, telemetry::ROWS),
+        counter(&text, telemetry::DROPPED),
+    )
 }
 
 /// One row of the fixed mix: a name of 20 to 40 bytes, an IPv4 or IPv6 client, and a source in the

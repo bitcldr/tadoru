@@ -40,7 +40,7 @@ pub(super) mod in_a_chunk {
             .retain(|(of, _)| of != path);
     }
 
-    pub(in crate::telemetry) fn run(path: &Path) {
+    pub(crate) fn run(path: &Path) {
         let hooks: Vec<Hook> = HOOKS
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

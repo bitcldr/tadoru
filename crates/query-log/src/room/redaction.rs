@@ -20,7 +20,7 @@ use rusqlite::{Connection, params};
 
 use super::{FRAME_HEADER, ROOM_MARGIN, free_bytes};
 use crate::error::StoreError;
-use crate::telemetry::{
+use crate::{
     Column, HOUR_MS, HOURS_PER_PASS, MAX_NAME_TEXT, TOP_PER_HOUR, hour_end, hour_of, pages, scrub,
 };
 
@@ -29,7 +29,7 @@ use crate::telemetry::{
 const TARGET: &str = "state::telemetry::room::redaction";
 
 /// How long the exact measure may hold the writer.
-pub(in crate::telemetry) const BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
+pub(crate) const BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The trees of the counts that a rebuild of an hour writes or deletes in: `stats_hourly`,
 /// `stats_kept`, `stats_qtypes` and `stats_rcodes`.
@@ -44,14 +44,14 @@ const KEPT_ROW_BYTES: u64 = 64;
 /// The temporary bytes of one row that a statement of a redaction can hold: the set of the rows
 /// that its `UPDATE` reads before it writes, about 30 bytes a row where measured; or, past the key,
 /// a record of the sort that a fold of an hour groups its rows by.
-pub(in crate::telemetry) const TEMP_ROW_BYTES: u64 = 64;
+pub(crate) const TEMP_ROW_BYTES: u64 = 64;
 
 /// The bytes of the `-shm` for each 4096 frames of the write-ahead log.
 const SHM_PER_4096_FRAMES: u64 = 32 * 1024;
 
 /// How the figure was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::telemetry) enum Found {
+pub(crate) enum Found {
     /// From the header and a few seeks of the indexes.
     Quick,
     /// From the pages of the trees that the redaction writes, and from the waiting hours.
@@ -64,39 +64,39 @@ pub(in crate::telemetry) enum Found {
 
 /// What a redaction can write, by part, in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(in crate::telemetry) struct Figure {
+pub(crate) struct Figure {
     /// The frames of the table, the index and their new pages in the write-ahead log.
-    pub(in crate::telemetry) wal: u64,
+    pub(crate) wal: u64,
     /// The frames of the pages of the lists that a purge frees and zeroes.
-    pub(in crate::telemetry) purge: u64,
+    pub(crate) purge: u64,
     /// The frames of the rows of `stats_kept` (`client`).
-    pub(in crate::telemetry) kept: u64,
+    pub(crate) kept: u64,
     /// The frames of the fold of the waiting hours (`client`): the lists and the counts that it
     /// writes, and the pages of the lists that it frees and zeroes.
-    pub(in crate::telemetry) fold: u64,
+    pub(crate) fold: u64,
     /// The pointer-map pages and the `-shm` that the frames above take.
-    pub(in crate::telemetry) meta: u64,
+    pub(crate) meta: u64,
     /// The pages that the checkpoint adds to the file, past its free pages.
-    pub(in crate::telemetry) growth: u64,
+    pub(crate) growth: u64,
     /// One chunk of the scrub after it.
-    pub(in crate::telemetry) scrub: u64,
+    pub(crate) scrub: u64,
     /// The record, the count of the pages of the lists, and rounding.
-    pub(in crate::telemetry) margin: u64,
+    pub(crate) margin: u64,
     /// The temporary files of its statements, the largest of them, on the file system of
     /// SQLite's temporary directory.
-    pub(in crate::telemetry) temp: u64,
+    pub(crate) temp: u64,
 }
 
 impl Figure {
     /// The frames that the redaction writes to the write-ahead log before its commit.
-    pub(in crate::telemetry) fn frames(&self) -> u64 {
+    pub(crate) fn frames(&self) -> u64 {
         [self.wal, self.purge, self.kept, self.fold, self.meta]
             .iter()
             .fold(0u64, |sum, part| sum.saturating_add(*part))
     }
 
     /// What the redaction needs on the file system of the query log, without the temporary files.
-    pub(in crate::telemetry) fn needed(&self) -> u64 {
+    pub(crate) fn needed(&self) -> u64 {
         [self.frames(), self.growth, self.scrub, self.margin]
             .iter()
             .fold(0u64, |sum, part| sum.saturating_add(*part))
@@ -105,7 +105,7 @@ impl Figure {
 
 /// What the redaction needs on the file system of the query log: the temporary files count there
 /// where SQLite's temporary directory is on it.
-pub(in crate::telemetry) fn needed(figure: &Figure, temp_here: bool) -> u64 {
+pub(crate) fn needed(figure: &Figure, temp_here: bool) -> u64 {
     figure.needed().saturating_add(match temp_here {
         true => figure.temp,
         false => 0,
@@ -114,7 +114,7 @@ pub(in crate::telemetry) fn needed(figure: &Figure, temp_here: bool) -> u64 {
 
 /// The pages of the file, as its header says, and the bounds of its rows, from seeks.
 #[derive(Debug, Clone, Copy)]
-pub(in crate::telemetry) struct Shape {
+pub(crate) struct Shape {
     page_size: u64,
     count: u64,
     live: u64,
@@ -144,9 +144,9 @@ struct Fold {
 
 /// The size of a measure in a redaction.
 #[derive(Debug, Clone, Copy)]
-pub(in crate::telemetry) struct Measured {
-    pub(in crate::telemetry) figure: Figure,
-    pub(in crate::telemetry) found: Found,
+pub(crate) struct Measured {
+    pub(crate) figure: Figure,
+    pub(crate) found: Found,
 }
 
 /// Measure what a redaction of `column` can write, inside its transaction and before its first
@@ -157,7 +157,7 @@ pub(in crate::telemetry) struct Measured {
 /// its passes. A reload of the switches does not wait for the writer, so it can land after the
 /// measure, between two passes, or as the first reload before the fold. So the fold is counted
 /// whatever the switches, known or not, with every list that a rebuild can write.
-pub(in crate::telemetry) fn measure(
+pub(crate) fn measure(
     connection: &Connection,
     column: Column,
     purge: bool,
@@ -204,7 +204,7 @@ pub(in crate::telemetry) fn measure(
 
 /// Whether the exact measure is worth its time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::telemetry) enum Narrow {
+pub(crate) enum Narrow {
     /// The quick figure decides: it fits, or the exact one could not make it fit.
     No,
     /// The quick figure does not fit, and the exact one can be smaller.
@@ -214,7 +214,7 @@ pub(in crate::telemetry) enum Narrow {
 /// The pages of the file and the bounds of its rows, from the header and five seeks: each `MIN` and
 /// `MAX` is a query of its own, which SQLite answers from one end of an index. One statement with
 /// four aggregates walks the whole table instead.
-pub(in crate::telemetry) fn shape(connection: &Connection) -> Result<Shape, StoreError> {
+pub(crate) fn shape(connection: &Connection) -> Result<Shape, StoreError> {
     let failed = |error: rusqlite::Error| StoreError::failed("measuring a redaction", &error);
     let number =
         |name: &str| -> Result<u64, StoreError> { pages::number(connection, name).map_err(failed) };
@@ -260,7 +260,7 @@ pub(in crate::telemetry) fn shape(connection: &Connection) -> Result<Shape, Stor
 }
 
 /// The statement of [`shape`]: five seeks, each a query of its own.
-pub(in crate::telemetry) const SHAPE: &str =
+pub(crate) const SHAPE: &str =
     "SELECT (SELECT MIN(id) FROM queries), (SELECT MAX(id) FROM queries),
             (SELECT MIN(at) FROM queries), (SELECT MAX(at) FROM queries),
             (SELECT folded_rowid FROM stats_watermark WHERE id = 1)";
@@ -307,13 +307,13 @@ fn quick_walk(connection: &Connection) -> Result<Waiting, StoreError> {
 /// The statement that reads the time of each waiting row, in the order of the key and at most `?1`
 /// rows: a walk of the rows past the watermark with no sort, so the measure writes no temporary
 /// file. `at` is the second column, so no overflow page is read.
-pub(in crate::telemetry) const WAITING_AT: &str = "SELECT at FROM queries
+pub(crate) const WAITING_AT: &str = "SELECT at FROM queries
   WHERE id > COALESCE((SELECT folded_rowid FROM stats_watermark WHERE id = 1), 0)
   ORDER BY id LIMIT ?1";
 
 /// The rows that wait for the fold, as a walk of them in the order of their identifiers finds them.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::telemetry) enum Waiting {
+pub(crate) enum Waiting {
     /// Every waiting row was read: how many, and how many times the fold rebuilds each hour.
     Walked {
         rows: u64,
@@ -325,10 +325,10 @@ pub(in crate::telemetry) enum Waiting {
 
 /// Walk the waiting rows, at most `limit` of them, and follow the passes of the fold over them: a
 /// pass holds at most [`HOURS_PER_PASS`] hours, and the first row of one more hour starts the next,
-/// as [`crate::telemetry::pending`] cuts them. Each hour of each pass is a rebuild. `stopped` is
+/// as [`crate::pending`] cuts them. Each hour of each pass is a rebuild. `stopped` is
 /// asked after each read, the last one included, so a walk that ran past its time never answers
 /// [`Waiting::Walked`]; a read that blocks is not cut short.
-pub(in crate::telemetry) fn walk(
+pub(crate) fn walk(
     connection: &Connection,
     limit: Option<u64>,
     stopped: &dyn Fn() -> bool,
@@ -382,11 +382,11 @@ pub(in crate::telemetry) fn walk(
 /// What the quick figure takes of the waiting rows: the rebuilds of the fold, the hours rebuilt,
 /// the rows of the largest of them, and a bound of the waiting rows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(in crate::telemetry) struct Backlog {
-    pub(in crate::telemetry) rebuilds: u64,
-    pub(in crate::telemetry) hours: u64,
-    pub(in crate::telemetry) hour_rows: u64,
-    pub(in crate::telemetry) rows: u64,
+pub(crate) struct Backlog {
+    pub(crate) rebuilds: u64,
+    pub(crate) hours: u64,
+    pub(crate) hour_rows: u64,
+    pub(crate) rows: u64,
 }
 
 /// The most rows that the quick figure counts in one hour before it takes every row of the log.
@@ -396,7 +396,7 @@ const PROBE_ROWS: u64 = 200_000;
 const PROBE_HOURS: u64 = 24;
 
 /// The statement that counts the rows of one hour, at most [`PROBE_ROWS`].
-pub(in crate::telemetry) const HOUR_ROWS: &str =
+pub(crate) const HOUR_ROWS: &str =
     "SELECT COUNT(*) FROM (SELECT 1 FROM queries WHERE at >= ?1 AND at < ?2 LIMIT ?3)";
 
 /// The backlog of a walk. Where every waiting row was read, each hour that the fold rebuilds is
@@ -404,7 +404,7 @@ pub(in crate::telemetry) const HOUR_ROWS: &str =
 /// past [`PROBE_HOURS`] hours, or an hour of [`PROBE_ROWS`], every row of the log. Past the bound
 /// of the walk, every hour of the log, each waiting row as a rebuild, and every row of the log in
 /// one hour.
-pub(in crate::telemetry) fn backlog(
+pub(crate) fn backlog(
     connection: &Connection,
     shape: &Shape,
     waiting: &Waiting,
@@ -688,7 +688,7 @@ fn exact(
     );
     connection.progress_handler(1000, None::<fn() -> bool>);
     // The guard of the writer's memory back, where its store is in memory.
-    if let Some(watch) = crate::telemetry::guard::writer::get() {
+    if let Some(watch) = crate::guard::writer::get() {
         watch.install(connection);
     }
     match measured {
@@ -753,8 +753,7 @@ fn measured(
 
 /// The statement that reads the rows of one hour that the fold counts, and their longest keys,
 /// with no sort.
-pub(in crate::telemetry) const HOUR_KEYS: &str =
-    "SELECT COUNT(*), COALESCE(MAX(length(CAST(name AS BLOB))), 0),
+pub(crate) const HOUR_KEYS: &str = "SELECT COUNT(*), COALESCE(MAX(length(CAST(name AS BLOB))), 0),
             COALESCE(MAX(length(CAST(client AS BLOB))), 0)
        FROM queries WHERE at >= ?1 AND at < ?2 AND kind = 'query'";
 
@@ -886,23 +885,18 @@ fn tree_bytes(
 ///
 /// In memory it is the smaller of the free room of the mount and the room less what the store
 /// takes now, and a measure that fails refuses the redaction.
-pub(in crate::telemetry) fn free_space(
+pub(crate) fn free_space(
     connection: &Connection,
     path: &Path,
     stage: &str,
 ) -> Result<Option<u64>, StoreError> {
-    if let Some(room) = crate::telemetry::admit::writer::room() {
-        return crate::telemetry::admit::free_for_a_step(
-            connection,
-            path,
-            room,
-            free_bytes(path).ok(),
-        )
-        .map(Some)
-        .map_err(|unmeasured| StoreError::Failed {
-            operation: "measuring the room of a redaction of the query log in memory",
-            problem: unmeasured.to_string(),
-        });
+    if let Some(room) = crate::admit::writer::room() {
+        return crate::admit::free_for_a_step(connection, path, room, free_bytes(path).ok())
+            .map(Some)
+            .map_err(|unmeasured| StoreError::Failed {
+                operation: "measuring the room of a redaction of the query log in memory",
+                problem: unmeasured.to_string(),
+            });
     }
     Ok(match free_bytes(path) {
         Ok(free) => Some(free),
@@ -920,7 +914,7 @@ pub(in crate::telemetry) fn free_space(
 
 /// Where SQLite's temporary directory is, against the disk of the query log.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::telemetry) enum TempDisk {
+pub(crate) enum TempDisk {
     /// On the same file system: the temporary files count with the log.
     Same,
     /// On another, with its free space.
@@ -935,7 +929,7 @@ pub(in crate::telemetry) enum TempDisk {
 /// The directory where SQLite puts its temporary files, in the order of its unix file system: the
 /// first of `SQLITE_TMPDIR`, `TMPDIR`, `/var/tmp`, `/usr/tmp`, `/tmp` and `.` that is a directory
 /// this process can write and search.
-pub(in crate::telemetry) fn temp_directory() -> Option<PathBuf> {
+pub(crate) fn temp_directory() -> Option<PathBuf> {
     let mut asked: Vec<PathBuf> = ["SQLITE_TMPDIR", "TMPDIR"]
         .iter()
         .filter_map(std::env::var_os)
@@ -954,14 +948,14 @@ pub(in crate::telemetry) fn temp_directory() -> Option<PathBuf> {
 
 /// Whether `directory` is on the file system of the query log at `path`, and its free space where
 /// it is not. A test gives its own answer, so the disk of the host does not decide.
-pub(in crate::telemetry) fn temp_disk(path: &Path) -> TempDisk {
+pub(crate) fn temp_disk(path: &Path) -> TempDisk {
     // A store in memory sorts with `temp_store = MEMORY`, so no temporary file goes to a directory.
     // The redaction runs on the writer's thread, which holds the guard of a store in memory.
-    if crate::telemetry::guard::writer::get().is_some() {
+    if crate::guard::writer::get().is_some() {
         return TempDisk::InMemory;
     }
     #[cfg(test)]
-    return crate::telemetry::gate::reported_temp(path).unwrap_or(TempDisk::Same);
+    return crate::gate::reported_temp(path).unwrap_or(TempDisk::Same);
     #[cfg(not(test))]
     match temp_directory() {
         Some(directory) => disk_of(path, directory),
@@ -976,7 +970,7 @@ pub(in crate::telemetry) fn temp_disk(path: &Path) -> TempDisk {
 }
 
 /// Where `directory` is, against the disk of the query log at `path`.
-pub(in crate::telemetry) fn disk_of(path: &Path, directory: PathBuf) -> TempDisk {
+pub(crate) fn disk_of(path: &Path, directory: PathBuf) -> TempDisk {
     let unknown = |error: &dyn std::fmt::Display| {
         tracing::warn!(target: TARGET,
             %error,
@@ -1011,18 +1005,18 @@ pub(in crate::telemetry) fn disk_of(path: &Path, directory: PathBuf) -> TempDisk
 
 /// What a redaction can write, and what the disks hold, at the moment of the decision.
 #[derive(Debug, Clone)]
-pub(in crate::telemetry) struct Room {
-    pub(in crate::telemetry) measured: Measured,
+pub(crate) struct Room {
+    pub(crate) measured: Measured,
     /// The free space of the disk of the query log, or `None` where it could not be read.
-    pub(in crate::telemetry) free: Option<u64>,
-    pub(in crate::telemetry) temp: TempDisk,
+    pub(crate) free: Option<u64>,
+    pub(crate) temp: TempDisk,
 }
 
 /// Measure the room of a redaction of `column`, inside its transaction and before its first write.
 /// The free space is read before the measure, which decides whether the exact one runs, and again
 /// just before the answer: the other stores of the disk write meanwhile. A second reading that
 /// fails leaves the first.
-pub(in crate::telemetry) fn room_of(
+pub(crate) fn room_of(
     connection: &Connection,
     path: &Path,
     column: Column,
@@ -1042,7 +1036,7 @@ pub(in crate::telemetry) fn room_of(
     };
     let measured = measure(connection, column, purge, &fits)?;
     #[cfg(test)]
-    crate::telemetry::redaction_steps::run(crate::telemetry::redaction_steps::Step::Decision);
+    crate::redaction_steps::run(crate::redaction_steps::Step::Decision);
     // Read again whatever the first reading gave, and judge each disk on its own.
     let free = free_space(connection, path, "before the decision")?.or(first);
     let temp = temp_disk(path);
@@ -1070,7 +1064,7 @@ pub(in crate::telemetry) fn room_of(
 impl Room {
     /// The refusal where a disk does not hold the redaction, or `None` where it does or where its
     /// free space could not be read.
-    pub(in crate::telemetry) fn refusal(&self, path: &Path, column: Column) -> Option<StoreError> {
+    pub(crate) fn refusal(&self, path: &Path, column: Column) -> Option<StoreError> {
         let figure = &self.measured.figure;
         let needed = needed(figure, self.temp == TempDisk::Same);
         if let Some(free) = self.free
@@ -1100,7 +1094,7 @@ impl Room {
 
 /// What tests set and read of the figure.
 #[cfg(test)]
-pub(in crate::telemetry) mod tests {
+pub(crate) mod tests {
     use std::cell::Cell;
     use std::time::Duration;
 
@@ -1108,21 +1102,21 @@ pub(in crate::telemetry) mod tests {
 
     thread_local! {
         /// The time of the exact measure on this thread, in place of [`BUDGET`].
-        pub(in crate::telemetry) static BUDGET: Cell<Option<Duration>> = const { Cell::new(None) };
+        pub(crate) static BUDGET: Cell<Option<Duration>> = const { Cell::new(None) };
         /// The bound of the walk of the quick figure on this thread, in place of [`WALK_ROWS`].
-        pub(in crate::telemetry) static WALK_ROWS: Cell<Option<u64>> = const { Cell::new(None) };
+        pub(crate) static WALK_ROWS: Cell<Option<u64>> = const { Cell::new(None) };
         /// The time of the walk of the quick figure on this thread, in place of [`WALK_BUDGET`].
-        pub(in crate::telemetry) static WALK_BUDGET: Cell<Option<Duration>> =
+        pub(crate) static WALK_BUDGET: Cell<Option<Duration>> =
             const { Cell::new(None) };
     }
 
     /// The walk of the quick figure, at its bound and in its time.
-    pub(in crate::telemetry) fn waiting_of(connection: &Connection) -> Waiting {
+    pub(crate) fn waiting_of(connection: &Connection) -> Waiting {
         quick_walk(connection).unwrap_or_else(|error| panic!("{error}"))
     }
 
     /// The backlog that the quick figure of a redaction of `client` takes.
-    pub(in crate::telemetry) fn backlog_of(connection: &Connection) -> Backlog {
+    pub(crate) fn backlog_of(connection: &Connection) -> Backlog {
         let shape = shape(connection).unwrap_or_else(|error| panic!("{error}"));
         backlog(connection, &shape, &waiting_of(connection))
             .unwrap_or_else(|error| panic!("{error}"))
@@ -1135,11 +1129,7 @@ pub(in crate::telemetry) mod tests {
 
     /// The quick figure of a redaction of `column`. No switch changes it: the figure counts every
     /// switch that a reload can turn on.
-    pub(in crate::telemetry) fn quick_figure(
-        connection: &Connection,
-        column: Column,
-        purge: bool,
-    ) -> Figure {
+    pub(crate) fn quick_figure(connection: &Connection, column: Column, purge: bool) -> Figure {
         let shape = shape(connection).unwrap_or_else(|error| panic!("{error}"));
         let folds = folds(column);
         let backlog = match folds {
@@ -1151,7 +1141,7 @@ pub(in crate::telemetry) mod tests {
 
     /// The exact figure of a redaction of `column`, with no time limit. No switch changes it, as
     /// for [`quick_figure`].
-    pub(in crate::telemetry) fn exact_figure(
+    pub(crate) fn exact_figure(
         connection: &Connection,
         column: Column,
         purge: bool,
@@ -1170,14 +1160,14 @@ pub(in crate::telemetry) mod tests {
     }
 
     /// The pages of one list, for a test of its bound.
-    pub(in crate::telemetry) fn pages_of_a_list(entries: u64, key: u64, page_size: u64) -> u64 {
+    pub(crate) fn pages_of_a_list(entries: u64, key: u64, page_size: u64) -> u64 {
         list_pages(entries, key, page_size)
     }
 
     /// The quick figure of a log of the shape given, whose waiting rows are in one hour of
     /// `hour_rows` rows, for a test of a size no test writes.
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::telemetry) fn quick_of(
+    pub(crate) fn quick_of(
         page_size: u64,
         live: u64,
         rows: u64,

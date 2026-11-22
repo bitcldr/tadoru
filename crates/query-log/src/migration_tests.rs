@@ -1792,7 +1792,7 @@ fn a_crash_inside_the_copy_leaves_version_9_and_a_retry_upgrades() {
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "telemetry::migration_tests::child_opens_the_log",
+            "migration_tests::child_opens_the_log",
             "--ignored",
             "--test-threads=1",
         ])
@@ -2067,7 +2067,7 @@ fn killed_inside_a_step(state_root: &Path) {
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "telemetry::migration_tests::child_opens_the_log",
+            "migration_tests::child_opens_the_log",
             "--ignored",
             "--test-threads=1",
         ])

@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use rusqlite::Connection;
 
 use super::room::{self, Checkpointed};
-use super::{StoreError, gate, names};
+use super::{StoreError, gate, telemetry};
 
 /// The target of the events here. It is fixed, so that a move of the module keeps the target that
 /// `manual/server/observability.md` names.
@@ -174,7 +174,7 @@ impl Scrub {
 
     /// Set the gauge to whether a scrub is owed.
     fn publish(&self) {
-        metrics::gauge!(names::SCRUB_PENDING).set(if self.owed { 1.0 } else { 0.0 });
+        metrics::gauge!(telemetry::SCRUB_PENDING).set(if self.owed { 1.0 } else { 0.0 });
     }
 
     /// One step: a checkpoint, and a chunk of free pages and a checkpoint where the first cut the
@@ -266,7 +266,7 @@ impl Scrub {
         self.owed = false;
         self.told_held = false;
         self.publish();
-        metrics::counter!(names::SCRUBS, names::OUTCOME => ended.label()).increment(1);
+        metrics::counter!(telemetry::SCRUBS, telemetry::OUTCOME => ended.label()).increment(1);
         match ended {
             Ended::Complete => tracing::info!(target: TARGET,
                 "the query log gave back its free pages and cut its write-ahead log, so no free \

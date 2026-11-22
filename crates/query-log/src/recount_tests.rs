@@ -474,7 +474,7 @@ pub(super) mod held {
         }
     }
 
-    pub(in crate::telemetry) fn pair() -> (Held, Points) {
+    pub(crate) fn pair() -> (Held, Points) {
         let (read, read_point) = channel();
         let (taken_point, taken) = channel();
         let (scan, scan_point) = channel();
@@ -505,7 +505,7 @@ pub(super) mod held {
         )
     }
 
-    pub(in crate::telemetry) fn before_the_read(points: Option<&Points>) -> Result<(), StoreError> {
+    pub(crate) fn before_the_read(points: Option<&Points>) -> Result<(), StoreError> {
         match points {
             Some(points) => points.read.recv().map_err(|_| stopped()),
             None => Ok(()),
@@ -513,7 +513,7 @@ pub(super) mod held {
     }
 
     /// Say that the snapshot is taken, and wait to read the pages.
-    pub(in crate::telemetry) fn after_the_read(points: Option<&Points>) -> Result<(), StoreError> {
+    pub(crate) fn after_the_read(points: Option<&Points>) -> Result<(), StoreError> {
         match points {
             Some(points) => {
                 let _ = points.taken.send(());
@@ -523,7 +523,7 @@ pub(super) mod held {
         }
     }
 
-    pub(in crate::telemetry) fn checked(points: Option<&Points>) {
+    pub(crate) fn checked(points: Option<&Points>) {
         if let Some(points) = points {
             points
                 .checks
@@ -550,7 +550,7 @@ pub(crate) mod before_a_vacuum {
         HOOK.with(|slot| *slot.borrow_mut() = None);
     }
 
-    pub(in crate::telemetry) fn run() {
+    pub(crate) fn run() {
         HOOK.with(|slot| {
             if let Some(hook) = slot.borrow().as_ref() {
                 hook();

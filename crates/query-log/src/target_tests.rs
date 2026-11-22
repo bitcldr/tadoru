@@ -15,11 +15,10 @@ fn src() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
 }
 
-/// `src/telemetry.rs` and every Rust file under `src/telemetry/`.
+/// Every Rust file under `src/`.
 fn files() -> Vec<PathBuf> {
-    let src = src();
-    let mut found = vec![src.join("telemetry.rs")];
-    let mut walk = vec![src.join("telemetry")];
+    let mut found = Vec::new();
+    let mut walk = vec![src()];
     while let Some(directory) = walk.pop() {
         for entry in std::fs::read_dir(&directory).unwrap() {
             let path = entry.unwrap().path();
@@ -34,7 +33,7 @@ fn files() -> Vec<PathBuf> {
     found
 }
 
-/// The part of `path` after its last directory `src`, such as `telemetry/placing.rs`.
+/// The part of `path` after its last directory `src`, such as `room/redaction.rs`.
 fn under_src(path: &Path) -> PathBuf {
     let parts: Vec<_> = path.components().collect();
     match parts.iter().rposition(|part| part.as_os_str() == "src") {
@@ -53,16 +52,20 @@ fn only_tests(path: &Path) -> bool {
         || inside.components().any(|part| part.as_os_str() == "tests")
 }
 
-/// The target of the events of a file: `state::` and its path under `src/`, its directories joined
-/// by `::`, such as `state::telemetry::room::redaction`. That is the module path of the file in
-/// `state`, which the move of the module keeps as its target.
+/// The target of the events of a file: `state::telemetry` for `src/lib.rs`, and else
+/// `state::telemetry::` and its path under `src/`, its directories joined by `::`, such as
+/// `state::telemetry::room::redaction`. That is the module path that the file had in `state`, which
+/// the moves of the module keep as its target, and not its module path in this crate.
 fn target_of(path: &Path) -> String {
     let module = under_src(path).with_extension("");
+    if module == Path::new("lib") {
+        return "state::telemetry".to_owned();
+    }
     let parts: Vec<_> = module
         .components()
         .map(|part| part.as_os_str().to_string_lossy().into_owned())
         .collect();
-    format!("state::{}", parts.join("::"))
+    format!("state::telemetry::{}", parts.join("::"))
 }
 
 /// The byte after the bracket that closes the one at `open`, or the end of `text`.
@@ -218,15 +221,19 @@ fn the_scan_tells_an_event_of_production_from_one_of_a_test() {
     assert_eq!(events(text, true), Vec::new());
     assert_eq!(targets(text), vec!["state::telemetry::x".to_owned()]);
     let src = src();
-    assert!(only_tests(&src.join("telemetry/live_tests.rs")));
-    assert!(only_tests(&src.join("telemetry/page/tests.rs")));
-    assert!(!only_tests(&src.join("telemetry/placing.rs")));
-    let elsewhere = Path::new("/home/tests/tadoru/crates/state/src/telemetry/placing.rs");
+    assert!(only_tests(&src.join("live_tests.rs")));
+    assert!(only_tests(&src.join("page/tests.rs")));
+    assert!(!only_tests(&src.join("placing.rs")));
+    let elsewhere = Path::new("/home/tests/tadoru/crates/query-log/src/placing.rs");
     assert!(!only_tests(elsewhere), "a directory above src/ named tests");
     assert_eq!(target_of(elsewhere), "state::telemetry::placing");
-    assert_eq!(target_of(&src.join("telemetry.rs")), "state::telemetry");
     assert_eq!(
-        target_of(&src.join("telemetry/room/redaction.rs")),
+        target_of(&src.join("placing.rs")),
+        "state::telemetry::placing"
+    );
+    assert_eq!(target_of(&src.join("lib.rs")), "state::telemetry");
+    assert_eq!(
+        target_of(&src.join("room/redaction.rs")),
         "state::telemetry::room::redaction"
     );
 }
