@@ -403,9 +403,9 @@ fn a_fault_at_each_step_of_the_first_start_leaves_a_store_that_the_next_start_re
         };
         assert_eq!(witness.found, expected, "{fault:?}");
         assert_eq!(stop_in(&live, "other-test"), Some(None), "{fault:?}");
-        // A kept row moves the zone that the edit puts behind it: the generation of the edit
-        // moves its serial in its text to serial 2, the next of the row, before it serves
-        // (RW7-001, task 9c). A zone with no row is seeded, and serves at 0.
+        // A kept row moves the zone that the edit puts behind it: the generation of the edit moves
+        // its serial in its text to serial 2, the next of the row, before it serves. A zone with no
+        // row is seeded, and serves at 0.
         assert_eq!(stop_in(&live, "lab-test"), Some(None), "{fault:?}");
         assert_eq!(manager.run_serial_moves(NOW + 100), [], "{fault:?}");
         assert_eq!(stop_in(&live, "lab-test"), Some(None), "{fault:?}");
@@ -432,8 +432,7 @@ fn a_fault_at_each_step_of_the_first_start_leaves_a_store_that_the_next_start_re
                 );
             }
         }
-        // A marked store takes no seed: the serve gate writes that row, as the seed does
-        // (RW7-001).
+        // A marked store takes no seed: the serve gate writes that row, as the seed does.
         assert_eq!(
             row(&after, "other.test").map(|row| (row.first, row.serial)),
             Some((9, 9)),
@@ -785,11 +784,10 @@ fn the_start_prunes_the_entries_that_settled_long_ago() {
 }
 
 /// The start prunes each quarantine row whose deadline passed and whose apex has no witness row,
-/// beside the prune of `applied`, so no such row holds a place of the quarantine (R5AA-001,
-/// ADR-322 point 5). A raise writes the row with the EXPIRE of the zone, 604,800 seconds. A row
-/// whose witness row stands stays past its deadline (IX14B-P-002); with that witness row deleted
-/// by hand, the next start prunes it. The control: a row whose deadline is still ahead stays
-/// either way.
+/// beside the prune of `applied`, so no such row holds a place of the quarantine. A raise writes
+/// the row with the EXPIRE of the zone, 604,800 seconds. A row whose witness row stands stays past
+/// its deadline; with that witness row deleted by hand, the next start prunes it. The control: a
+/// row whose deadline is still ahead stays either way.
 #[test]
 fn the_start_prunes_the_quarantine_rows_whose_deadline_passed() {
     let day = 86_400;
@@ -1015,8 +1013,7 @@ mod waits;
 mod writers;
 
 /// The rows that the manager holds keep the mark of a spent history where W stays, as the store
-/// keeps it, and drop it where W moves (ADR-308, WG-A02). The control: the row without a mark
-/// takes none.
+/// keeps it, and drop it where W moves. The control: the row without a mark takes none.
 #[test]
 fn a_held_row_keeps_its_mark_where_its_serial_stays() {
     let (dir, manager, _live) = serving();

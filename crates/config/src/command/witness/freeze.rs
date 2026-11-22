@@ -1,5 +1,4 @@
-//! `freeze-uncertain` (ADR-194 Decision 9, ADR-309, `docs/12-zone-replication/01-serial-witness.md`,
-//! "The freeze").
+//! `freeze-uncertain`.
 //!
 //! The journal is the only record of a freeze, and a frame of it can be gone. Each start finds,
 //! for each zone of the operator, whether its freeze state is in doubt: its journal does not read,
@@ -127,12 +126,12 @@ impl FreezeDoubt {
 }
 
 impl ConfigManager {
-    /// Keep `doubts`, what the reading of each zone of `read` found, for the whole
-    /// process: the start gives every zone that it read, and a generation each zone that it brings
-    /// to serve under an id that this process did not read. A doubt that the process holds stays,
-    /// so a zone deleted and made again under its id stays in doubt. Each new doubt logs its line:
-    /// an error where the process holds the witness, which stops the zone, and else a line at
-    /// debug, since the zone then serves as phase 09 serves it.
+    /// Keep `doubts`, what the reading of each zone of `read` found, for the whole process: the
+    /// start gives every zone that it read, and a generation each zone that it brings to serve
+    /// under an id that this process did not read. A doubt that the process holds stays, so a zone
+    /// deleted and made again under its id stays in doubt. Each new doubt logs its line: an error
+    /// where the process holds the witness, which stops the zone, and else a line at debug, since
+    /// with no witness a doubt stops no zone.
     pub(in crate::command) fn note_freeze_doubts(
         &self,
         read: impl IntoIterator<Item = zone::ZoneId>,
@@ -171,13 +170,14 @@ impl ConfigManager {
     }
 
     /// The doubt that the ledger gives the journal `current` of zone `id`, which reads it whole:
-    /// back from `current` over each cut, to the journal that began its numbering, a
-    /// first journal or a remake. A cut or a remake whose writer did not record `read` or `held`
-    /// is a doubt, and so is one of an older build, which recorded nothing, a journal that the
-    /// ledger does not hold, a row that names another zone, and a read of the ledger that fails.
-    /// A row from before migration 5 names no zone. The caller read the header of `current`, which
-    /// names the zone, so its row may name none. A row behind it that names none is a doubt, since
-    /// nothing says whose history it holds (R-W122-001). A first journal holds its own history whole, so it ends the walk with no doubt.
+    /// back from `current` over each cut, to the journal that began its numbering, a first journal
+    /// or a remake. A cut or a remake whose writer did not record `read` or `held` is a doubt, and
+    /// so is one of an older build, which recorded nothing, a journal that the ledger does not
+    /// hold, a row that names another zone, and a read of the ledger that fails. A row from before
+    /// migration 5 names no zone. The caller read the header of `current`, which names the zone, so
+    /// its row may name none. A row behind it that names none is a doubt, since nothing says whose
+    /// history it holds. A first journal holds its own history whole, so it ends the walk with no
+    /// doubt.
     pub(in crate::command) fn replacement_doubt(
         &self,
         id: &zone::ZoneId,
@@ -213,8 +213,8 @@ impl ConfigManager {
                 Ok(None) => return unknown(journal, String::from("the ledger holds no row of it")),
                 Err(error) => return unknown(journal, error.to_string()),
             };
-            // A row of another zone holds nothing of the history of this one (R-W12-002), and a
-            // row behind the current journal that names no zone may be one (R-W122-001).
+            // A row of another zone holds nothing of the history of this one, and a row behind the
+            // current journal that names no zone may be one.
             match row.zone.as_deref() {
                 Some(zone) if zone != id.as_str() => {
                     return unknown(
@@ -409,8 +409,9 @@ impl ConfigManager {
     }
 
     /// The reason of the doubt of the freeze state of zone `id` that this process holds, where it
-    /// holds the serial witness: the files of the zone wait for a statement and a start (task
-    /// 12h). `None` where the process holds no witness, as phase 09 takes such an edit.
+    /// holds the serial witness: the files of the zone wait for a statement and a start. `None`
+    /// where the process holds no witness: with none, a doubt stops no zone, so such an edit
+    /// passes.
     pub(in crate::command) fn doubt_held(&self, id: &zone::ZoneId) -> Option<String> {
         if !self.holds_witness() {
             return None;

@@ -1,8 +1,8 @@
-//! A change of the settings of a stub zone, as `PATCH /api/zones/{id}` makes it (review ZRP-P-001,
-//! decisions 14 and 130). A stub with no trace of a journal under its id takes it. A stub with any
-//! trace takes no change of its settings, and its deletion always lands; the zone made again over
-//! a journal that ends in a freeze is published frozen. A hand edit of a stub's files, and a
-//! rollback over a stub, keep the checks that they had before.
+//! A change of the settings of a stub zone, as `PATCH /api/zones/{id}` makes it. A stub with no
+//! trace of a journal under its id takes it. A stub with any trace takes no change of its settings,
+//! and its deletion always lands; the zone made again over a journal that ends in a freeze is
+//! published frozen. A hand edit of a stub's files, and a rollback over a stub, keep the checks
+//! that they had before.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
@@ -156,7 +156,7 @@ pub(super) enum Trace {
     /// A statement of its freeze state, with no file and no journal row.
     Statement,
     /// A statement of its freeze state whose command row is gone, as a ledger damaged by hand with
-    /// its foreign keys off leaves one (review R-SN-002).
+    /// its foreign keys off leaves one.
     OrphanStatement,
     /// A place of its journal that cannot be looked at: its directory in the state root is a file.
     Look,
@@ -166,12 +166,12 @@ pub(super) enum Trace {
     /// A highest sequence of a journal that `journals` does not hold, which no row ties to a zone,
     /// as a ledger damaged by hand leaves it. It counts for every stub.
     Stray,
-    /// History of a journal with no row whose first place names this zone and whose 64 later
-    /// places name another: more places than the first look reads, so the journal is read whole,
-    /// and the first place ties it here (review SR-003, SR-R2-002).
+    /// History of a journal with no row whose first place names this zone and whose 64 later places
+    /// name another: more places than the first look reads, so the journal is read whole, and the
+    /// first place ties it here.
     Truncated,
     /// A row from before migration 5 that names no zone, whose journal file sits under another
-    /// directory with a header that names this zone (review SR-004).
+    /// directory with a header that names this zone.
     LegacyHeader,
 }
 
@@ -207,8 +207,7 @@ pub(super) enum Untraced {
     Header,
     /// A row of `journals` from before migration 5, which names no zone, with no file: a known gap.
     Legacy,
-    /// The same row, of a busy journal of another zone: 65 places, each of a command of that zone
-    /// (review SR-R2-002).
+    /// The same row, of a busy journal of another zone: 65 places, each of a command of that zone.
     Busy,
 }
 
@@ -564,11 +563,11 @@ fn hand_edits() -> Vec<Payload> {
     ]
 }
 
-/// A hand edit of a stub's files is refused, and writes nothing:
-/// with no trace of a journal, with the ways a stub changes; with a trace, with the words of
-/// decision 14. Each set of files reads, so only the rule of a stub refuses it. Control: the `Set`
-/// alone of the same stub lands. Breaks: the pass of a change of settings taken for any change of
-/// a stub, which lands each hand edit; the refusal of a stub left to the check of a zone with
+/// A hand edit of a stub's files is refused, and writes nothing: with no trace of a journal, with
+/// the ways a stub changes; with a trace, with the words that name the deletion of the stub as the
+/// way out. Each set of files reads, so only the rule of a stub refuses it. Control: the `Set`
+/// alone of the same stub lands. Breaks: the pass of a change of settings taken for any change of a
+/// stub, which lands each hand edit; the refusal of a stub left to the check of a zone with
 /// records, which gives the words of a revision that does not read.
 #[test]
 fn a_hand_edit_of_a_stub_keeps_its_refusal() {
@@ -609,10 +608,11 @@ fn a_hand_edit_of_a_stub_keeps_its_refusal() {
     }
 }
 
-/// A hand edit of a stub over a frozen journal gets the words of decision 14 in the process, before
-/// the replay of a start, where the freeze is read from the file, and after it, where the process
-/// holds no freeze of a stub: the same refusal each time, with no thaw, which takes no stub.
-/// Break: the rule of a stub after the freeze state, which names the thaw before the replay.
+/// A hand edit of a stub over a frozen journal gets the words that name the deletion of the stub as
+/// the way out in the process, before the replay of a start, where the freeze is read from the
+/// file, and after it, where the process holds no freeze of a stub: the same refusal each time,
+/// with no thaw, which takes no stub. Break: the rule of a stub after the freeze state, which names
+/// the thaw before the replay.
 #[test]
 fn a_hand_edit_of_a_frozen_stub_names_no_thaw() {
     for when in [When::InProcess, When::BeforeReplay, When::AfterReplay] {
@@ -655,10 +655,9 @@ fn a_rollback_of_a_stub_with_no_journal_lands() {
 }
 
 /// A restore over a stub over a frozen journal reads it as a stub, which no thaw takes
-/// (`HeldStub`, ADR-332 point 7), not as a frozen zone that a thaw takes (R-STB4-005). Once the
-/// stub is deleted, the journal is an orphan, which the restore names with a warning. Breaks: a
-/// frozen stub read as a held zone, whose refusal names a thaw; a deletion of a stub that takes
-/// its journal with it.
+/// (`HeldStub`), not as a frozen zone that a thaw takes. Once the stub is deleted, the journal is
+/// an orphan, which the restore names with a warning. Breaks: a frozen stub read as a held zone,
+/// whose refusal names a thaw; a deletion of a stub that takes its journal with it.
 #[test]
 fn a_restore_over_a_frozen_stub_reads_it_as_a_stub() {
     let (_dir, manager, _live) = frozen_stub();
@@ -681,8 +680,8 @@ fn a_restore_over_a_frozen_stub_reads_it_as_a_stub() {
 /// A change of the settings of a stub that equals the files that run, an equal `Set` or an `Unset`
 /// of a key that the file does not hold, meets the traces of a journal too, with a key and without
 /// one: with a trace it is refused, as a change that changes something is, and with none it is the
-/// answer of no change (review R-SN-001). Break: the answer of no change given before the traces,
-/// which answers 200 to the refused change.
+/// answer of no change. Break: the answer of no change given before the traces, which answers 200
+/// to the refused change.
 #[test]
 fn an_equal_change_of_a_stub_meets_the_traces_of_a_journal() {
     for trace in [
@@ -777,10 +776,9 @@ fn a_stub_made_again_over_a_journal_still_takes_no_change() {
 
 /// A stub whose one trace is the freeze state that this process holds for its id, with no journal
 /// file, no journal row and no statement: here the process notes the freeze of a frozen stub, as a
-/// replay notes one, and the stub then loses its journal file and, through a connection of its
-/// own, its rows in `journals`. A change of its settings and
-/// an equal one are each refused, and the revision and the file stay (review R-SN2-001). Break:
-/// the freeze state left out of the traces.
+/// replay notes one, and the stub then loses its journal file and, through a connection of its own,
+/// its rows in `journals`. A change of its settings and an equal one are each refused, and the
+/// revision and the file stay. Break: the freeze state left out of the traces.
 #[test]
 fn a_stub_held_frozen_by_the_process_alone_takes_no_change() {
     let (dir, manager, _live) = frozen_stub();
@@ -917,12 +915,12 @@ fn a_stub_meets_the_history_that_the_ledger_holds_without_its_row() {
     assert!(text.unwrap().contains("enabled = false"));
 }
 
-/// Decision 190: a journal that the ledger holds no row of, as a restore that
-/// keeps a journal and puts back an older ledger leaves it, takes its row with the zone of its
-/// header at the first write of an update. So once the prune of the ledger drops the places and the
-/// zones of the commands, and a restore elsewhere carries no journal file, its history is still
-/// tied to its zone, and a stub of another id takes a change of its settings. Break: the record of
-/// the row left out of the writer, which leaves the history untied and refuses every stub.
+/// A journal that the ledger holds no row of, as a restore that keeps a journal and puts back an
+/// older ledger leaves it, takes its row with the zone of its header at the first write of an
+/// update. So once the prune of the ledger drops the places and the zones of the commands, and a
+/// restore elsewhere carries no journal file, its history is still tied to its zone, and a stub of
+/// another id takes a change of its settings. Break: the record of the row left out of the writer,
+/// which leaves the history untied and refuses every stub.
 #[test]
 fn the_first_write_to_a_journal_with_no_row_ties_its_history_to_its_zone() {
     let (dir, manager, _live) = empty();

@@ -1,5 +1,4 @@
-//! `Payload::SerialMove`, the eighth writer of a journal (ADR-194, ADR-198,
-//! `docs/12-zone-replication/01-serial-witness.md`, "How a serial moves", tasks 8c and 8d).
+//! `Payload::SerialMove`, the eighth writer of a journal.
 //!
 //! A zone that the serve gate judged `MovePast` waits, stopped, for its move. The move runs as any
 //! writer of a journal, under one hold of the lock of the applier: the owed result first, the stop
@@ -41,8 +40,8 @@ pub enum MoveOutcome {
     Waits(String),
     /// The zone stopped for another reason, which holds it until the process ends.
     Stopped(String),
-    /// A check refused the move before any write of its source, and the zone stays stopped until
-    /// a change of the configuration, which moves it again (R-W8-004).
+    /// A check refused the move before any write of its source, and the zone stays stopped until a
+    /// change of the configuration, which moves it again.
     Refused(String),
     /// A write whose outcome is not clear failed, and the zone stays stopped until a restart.
     Failed(String),
@@ -53,9 +52,9 @@ const OWED: &str = ", and it waits for the result of a change of records: ";
 
 impl ConfigManager {
     /// Run each move that waits, one zone after the other, each under its own hold of the lock of
-    /// the applier, at `now`. The start runs it right after its replay, and the binary at each
-    /// tick of the checkpoints, never from inside the lock (Q6 of the plan pass). It gives the
-    /// outcome of each. A wait of another kind than `Move` takes no work here.
+    /// the applier, at `now`. The start runs it right after its replay, and the binary at each tick
+    /// of the checkpoints, never from inside the lock. It gives the outcome of each. A wait of
+    /// another kind than `Move` takes no work here.
     pub fn run_serial_moves(&self, now: i64) -> Vec<(zone::ZoneId, MoveOutcome)> {
         let queued: Vec<zone::ZoneId> = self
             .witness_lock()
@@ -93,8 +92,8 @@ impl ConfigManager {
         match self.tried_barrier(id, &|| self.wall_now()) {
             Barrier::Open => {}
             // A result that a try of this process settles holds the move until it settles. A row
-            // that a start left for a later start never settles in this process, so the zone
-            // stops with the reason of the row and its way out (R-W8A-004).
+            // that a start left for a later start never settles in this process, so the zone stops
+            // with the reason of the row and its way out.
             Barrier::Owed { command, reason } if self.owed_settles_here(id) => {
                 let reason = format!("{}{OWED}{reason}", wait.reason);
                 self.set_wait(id, WaitKind::Owed { command }, &reason);
@@ -110,12 +109,12 @@ impl ConfigManager {
             return MoveOutcome::Failed(String::from("no configuration is published"));
         };
         // The checks before the repair, so a zone that another stop holds gets no journal made
-        // again, and after it, since the repair can stop the zone (R-W8A-002).
+        // again, and after it, since the repair can stop the zone.
         if let Some(outcome) = self.held_otherwise(id, &live.snapshot()) {
             return outcome;
         }
-        // A missing journal that is not lost is made again before the candidate is read
-        // (W8-002), as every writer makes it before its row.
+        // A missing journal that is not lost is made again before the candidate is read, as every
+        // writer makes it before its row.
         if let Err(failure) = self.remake_missing(&applying, Writing::SerialMove, id) {
             return self.lasting(id, &failure.to_string());
         }
@@ -125,7 +124,7 @@ impl ConfigManager {
         }
         // The candidate as the wait holds it, where the head and the revision are still its own.
         // Else the zone as its files and its journal give it now, after the repair and the owed
-        // result, under this one hold of the lock (Q8 of the plan pass).
+        // result, under this one hold of the lock.
         let kept = (self.head(id) == wait.head && published.revision == wait.revision)
             .then(|| wait.candidate(id).cloned())
             .flatten();
@@ -162,7 +161,7 @@ impl ConfigManager {
                 let written = served_row(&candidate, row.as_ref(), at);
                 self.lift(id, &live, candidate, Some(written))
             }
-            // The stop of the gate, with its way out (R-W8A-006).
+            // The stop of the gate, with its way out.
             Judgment::Stop(stop) => {
                 let reason = self
                     .witness_lock()
@@ -179,13 +178,13 @@ impl ConfigManager {
         }
     }
 
-    /// Wake the move of zone `id` that waits for the owed result of `command`, which a try of
-    /// the barrier settled (R-W8-003). It wakes where the wait names that command, the zone is
-    /// not `gone`, and the wait holds the revision that runs: the move then reads the zone again
-    /// where its head moved, and judges it again (Q8). Else the zone that the move judged is gone
-    /// or no longer known, and the wait turns into a stop that lasts until the process ends, so
-    /// no publish serves the zone unjudged. The queue runs the move at its next turn, never from
-    /// inside the lock that the try holds.
+    /// Wake the move of zone `id` that waits for the owed result of `command`, which a try of the
+    /// barrier settled. It wakes where the wait names that command, the zone is not `gone`, and the
+    /// wait holds the revision that runs: the move then reads the zone again where its head moved,
+    /// and judges it again. Else the zone that the move judged is gone or no longer known, and the
+    /// wait turns into a stop that lasts until the process ends, so no publish serves the zone
+    /// unjudged. The queue runs the move at its next turn, never from inside the lock that the try
+    /// holds.
     pub(in crate::command) fn wake_owed_move(
         &self,
         id: &zone::ZoneId,
@@ -208,8 +207,7 @@ impl ConfigManager {
         }
         let running = self.live.as_ref().map(|live| live.revision());
         // A stop that holds the zone until the process ends, such as one for its journal that a
-        // generation found, keeps its own reason: the wait goes, and that reason stays published
-        // (R-W9-003).
+        // generation found, keeps its own reason: the wait goes, and that reason stays published.
         let lasting = self
             .stopped
             .lock()
@@ -241,9 +239,9 @@ impl ConfigManager {
                 }
                 Arc::clone(&wait.reason)
             });
-        // The stop that the zone publishes is the reason of its wait, which the checks of the
-        // move read as the move's own, so the new reason is published, once the lock of the
-        // witness is let go (R-W82-002).
+        // The stop that the zone publishes is the reason of its wait, which the checks of the move
+        // read as the move's own, so the new reason is published, once the lock of the witness is
+        // let go.
         if let (Some(reason), Some(live)) = (woken, &self.live) {
             let published = live.snapshot();
             live.publish_zones(
@@ -260,7 +258,7 @@ impl ConfigManager {
 
     /// Keep, in the wait of each zone, the head that `replayed` gives it, where its head stays
     /// `Unsettled`, and nothing elsewhere: the evidence of the last generation's replay of a zone
-    /// that owes a result (ADR-300, W9-005).
+    /// that owes a result.
     pub(in crate::command) fn note_replayed_heads(
         &self,
         replayed: &dyn Fn(&zone::ZoneId) -> Option<Head>,
@@ -288,14 +286,13 @@ impl ConfigManager {
     }
 
     /// Give the head of zone `id` back after the result of `command` settled with `restore`, the
-    /// head that the result names, where the zone waits for its move and a generation ran since
-    /// (ADR-300, which amends ADR-095 Decision 6 for this case alone). It comes back only where
-    /// everything agrees: the wait names that command or waits for its move with no command, the
-    /// head is still `Unsettled` at the place of `restore`, and the replay of the generation that
-    /// runs gave the zone that place, in the same journal, with the same history. That generation
-    /// read the journal to its end under the lock of the applier, and the barrier held every writer
-    /// of the journal since, so the zone that serves holds the journal up to that place. Else the
-    /// head stays, and the move stops the zone until a start, as before.
+    /// head that the result names, where the zone waits for its move and a generation ran since. It
+    /// comes back only where everything agrees: the wait names that command or waits for its move
+    /// with no command, the head is still `Unsettled` at the place of `restore`, and the replay of
+    /// the generation that runs gave the zone that place, in the same journal, with the same
+    /// history. That generation read the journal to its end under the lock of the applier, and the
+    /// barrier held every writer of the journal since, so the zone that serves holds the journal up
+    /// to that place. Else the head stays, and the move stops the zone until a start, as before.
     pub(in crate::command) fn reconcile_waiting_head(
         &self,
         id: &zone::ZoneId,
@@ -404,8 +401,7 @@ impl ConfigManager {
                 self.drop_wait(id);
                 return Some(MoveOutcome::Nothing);
             }
-            // The queue does no work for a zone turned off, until a generation turns it on
-            // (R-W8-005).
+            // The queue does no work for a zone turned off, until a generation turns it on.
             Some(zone) if !zone.enabled() => {
                 if let Some(wait) = self
                     .witness_lock()
@@ -541,9 +537,8 @@ impl ConfigManager {
         }
     }
 
-    /// A check refused the move of zone `id` for `reason`, before any write of its source: the
-    /// zone keeps its wait, of the kind `Refused`, which a generation turns back into `Move`
-    /// (R-W8-004).
+    /// A check refused the move of zone `id` for `reason`, before any write of its source: the zone
+    /// keeps its wait, of the kind `Refused`, which a generation turns back into `Move`.
     fn refused(&self, id: &zone::ZoneId, reason: &str) -> MoveOutcome {
         let text = format!(
             "{STOP_WAITS}: the move of the serial of zone {id} is refused, and the zone serves \
@@ -555,7 +550,7 @@ impl ConfigManager {
     }
 
     /// A write of the move of zone `id` whose outcome is not clear failed for `reason`: the zone
-    /// keeps its wait, of the kind `Failed`, until a restart (Q4 of the plan pass).
+    /// keeps its wait, of the kind `Failed`, until a restart.
     fn failed(&self, id: &zone::ZoneId, reason: &str) -> MoveOutcome {
         let text = format!(
             "{STOP_WAITS}: the move of the serial of zone {id} failed, and the zone serves again \

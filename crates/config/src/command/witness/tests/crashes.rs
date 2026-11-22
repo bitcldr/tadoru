@@ -75,9 +75,9 @@ fn lab_journal(dir: &std::path::Path) -> std::path::PathBuf {
 /// The wall clock of the moves of three steps, K.
 const CLOCK: i64 = 2_000_000_000;
 
-/// A start of `lab.test` that waits for a move of two steps (R-W8A-001): its row holds
-/// F = W = 1000, the zone serves C = 2^31 + 1000, exactly 2^31 from W, and the move by
-/// `increment` goes to N = 1001 through 999.
+/// A start of `lab.test` that waits for a move of two steps: its row holds F = W = 1000, the zone
+/// serves C = 2^31 + 1000, exactly 2^31 from W, and the move by `increment` goes to N = 1001
+/// through 999.
 #[cfg(debug_assertions)]
 fn two_steps() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     waiting_at(2_147_484_648, "increment", 1000, None)
@@ -285,9 +285,9 @@ fn a_stop_of_every_zone_holds_the_move() {
 /// A damaged tail stops the zone for its journal. A cut of the journal to its base, and a remake,
 /// with the server stopped, each bring the zone back to its files, behind its row. Neither read
 /// what the damage hid, so the next two starts stop the zone with `freeze-uncertain`, and neither
-/// moves it nor writes a frame or a row: no `SerialMove` and no cut lifts the
-/// doubt. Task 16 brings back the move of task 8e, after a statement of the freeze state. The
-/// control is the start before the damage, which judges `Same`.
+/// moves it nor writes a frame or a row: no `SerialMove` and no cut lifts the doubt. A statement of
+/// the freeze state brings the move back. The control is the start before the damage, which judges
+/// `Same`.
 #[test]
 fn a_cut_and_a_remake_before_the_start_each_stop_the_zone_freeze_uncertain() {
     for remake in [false, true] {
@@ -355,10 +355,10 @@ fn a_cut_and_a_remake_before_the_start_each_stop_the_zone_freeze_uncertain() {
     }
 }
 
-/// The move of task 8e after a statement: a damaged tail, then a cut of the
-/// journal to its base or a remake, with the server stopped, then `--not-frozen`. The next start
-/// moves the zone past its row once, and a second start moves nothing. The control is the test
-/// above: with no statement, each start stops the zone with `freeze-uncertain`.
+/// The move after a statement: a damaged tail, then a cut of the journal to its base or a remake,
+/// with the server stopped, then `--not-frozen`. The next start moves the zone past its row once,
+/// and a second start moves nothing. The control is the test above: with no statement, each start
+/// stops the zone with `freeze-uncertain`.
 #[test]
 fn a_cut_and_a_remake_each_followed_by_a_statement_lead_to_one_move() {
     for remake in [false, true] {
@@ -426,10 +426,10 @@ fn a_cut_and_a_remake_each_followed_by_a_statement_lead_to_one_move() {
 /// A change of records that the zone owes holds its move: the try of the move finds the ledger
 /// failing, the move waits with the reason that names the change, and writes nothing. The zone
 /// stays stopped at each point, so no answer comes from its candidate before the move. Once a try
-/// settles the result, the move wakes and lands, also where a generation came between, which
-/// gave the wait its own candidate and revision (R-W8-003), and left the head of the zone
-/// unsettled, which comes back from the replay of that generation. The control: the same
-/// move with no owed result lands at the first run.
+/// settles the result, the move wakes and lands, also where a generation came between, which gave
+/// the wait its own candidate and revision, and left the head of the zone unsettled, which comes
+/// back from the replay of that generation. The control: the same move with no owed result lands at
+/// the first run.
 #[test]
 fn an_owed_result_holds_the_move_until_it_settles() {
     for (owes, between) in [(true, false), (true, true), (false, false)] {
@@ -485,9 +485,9 @@ fn an_owed_result_holds_the_move_until_it_settles() {
             }
             assert!(stopped(&live), "the wake moves nothing by itself");
         }
-        // The wake queues the move, which judges the zone again (R-W8-003). Where a generation
-        // came between, the zone takes its head back from the replay of that generation, so the
-        // move lands in this process too (ADR-300, R-W82-001).
+        // The wake queues the move, which judges the zone again. Where a generation came between,
+        // the zone takes its head back from the replay of that generation, so the move lands in
+        // this process too.
         let moved = manager.run_serial_moves(NOW + 170);
         assert!(
             matches!(moved[0].1, MoveOutcome::Moved { steps: 1, .. }),
@@ -519,8 +519,8 @@ fn owing_example_cut(cut: bool) -> (tempfile::TempDir, ConfigManager, Arc<Live>,
     if cut {
         // A checkpoint by hand with the server stopped: the files then hold every transaction of
         // the journal, which holds no frame past them. A cut to the base left the same journal
-        // until task 12e, which reads a cut that did not read what it dropped as a doubt of the
-        // freeze state of the zone, so the start would stop the zone.
+        // until a cut that did not read what it dropped was read as a doubt of the freeze state of
+        // the zone, so the start would stop the zone.
         let manager = ConfigManager::open(&roots_of(&dir))
             .unwrap()
             .with_live(Arc::new(Live::starting()));
@@ -549,8 +549,8 @@ fn owing_example_cut(cut: bool) -> (tempfile::TempDir, ConfigManager, Arc<Live>,
 }
 
 /// The wake of a move that waited for an owed result publishes the reason of the move again, which
-/// the checks of the move read as its own stop (R-W82-002). The control: before the wake, the
-/// published stop names the result that the move waits for.
+/// the checks of the move read as its own stop. The control: before the wake, the published stop
+/// names the result that the move waits for.
 #[test]
 fn the_wake_of_an_owed_move_publishes_its_reason() {
     let (_dir, manager, live, _) = owing_example();
@@ -573,8 +573,8 @@ fn the_wake_of_an_owed_move_publishes_its_reason() {
 }
 
 /// A generation that runs while a zone waits `Move` and owes a result, before any move tries that
-/// result, leaves the head of the zone unsettled. The first move then settles the result in its
-/// own try, and takes the head back from the replay of that generation, so it lands (W9-005).
+/// result, leaves the head of the zone unsettled. The first move then settles the result in its own
+/// try, and takes the head back from the replay of that generation, so it lands.
 #[test]
 fn a_generation_before_the_first_move_keeps_the_evidence_of_its_replay() {
     let (_dir, manager, live, moved_to) = owing_example();
@@ -592,7 +592,7 @@ fn a_generation_before_the_first_move_keeps_the_evidence_of_its_replay() {
 
 /// The head comes back only where the replay of the generation agrees with the result: a replay
 /// whose history differs, as a journal written beside this process would give, leaves the head
-/// unsettled, and the move stops the zone until a start, as ADR-095 Decision 6 has it.
+/// unsettled, and the move stops the zone until a start.
 #[test]
 fn a_head_comes_back_only_where_the_history_agrees() {
     let (_dir, manager, live, _) = owing_example();
@@ -626,8 +626,8 @@ fn a_head_comes_back_only_where_the_history_agrees() {
 
 /// A generation that finds the journal of a zone damaged while the move of that zone waits for an
 /// owed result stops the zone for its journal, and publishes that reason, not the reason of the
-/// wait. The settle of the result later keeps it: the zone stays stopped for its journal, and
-/// its wait goes (R-W9-003). The control: before the damage, the zone publishes its wait.
+/// wait. The settle of the result later keeps it: the zone stays stopped for its journal, and its
+/// wait goes. The control: before the damage, the zone publishes its wait.
 #[test]
 fn a_stop_for_the_journal_outlives_the_owed_wake() {
     let (dir, manager, live, _) = owing_example();
@@ -656,10 +656,10 @@ fn a_stop_for_the_journal_outlives_the_owed_wake() {
     assert!(manager.witness_wait_of(&super::waits::example()).is_none());
 }
 
-/// After the wake of an owed move, the replays of the move read its published stop as its own
-/// (R-W9A-010): they replay another zone that this process holds stopped, and the move lands. The
-/// control: before the wake the stop and the wait agree too. The repair of a missing journal reads
-/// the stop the same way, in `a_woken_move_makes_its_missing_journal_again`.
+/// After the wake of an owed move, the replays of the move read its published stop as its own: they
+/// replay another zone that this process holds stopped, and the move lands. The control: before the
+/// wake the stop and the wait agree too. The repair of a missing journal reads the stop the same
+/// way, in `a_woken_move_makes_its_missing_journal_again`.
 #[test]
 fn the_replays_of_a_woken_move_read_its_stop_as_their_own() {
     let (_dir, manager, live, moved_to) = owing_example();
@@ -722,11 +722,11 @@ fn example_journal(dir: &tempfile::TempDir) -> std::path::PathBuf {
 }
 
 /// After the wake of an owed move, the repair of a missing journal reads the published stop of the
-/// move as its own, and makes the journal again (R-W9A-010, R-W92-004), and the move lands in it:
-/// the remake moves the head that the wake gave back to the new journal. The zone is one
-/// whose journal a cut left with no frame, so a missing journal of it is not lost: a zone whose
-/// journal holds a frame past its files reads as lost, and nothing is made again. The control: a
-/// zone that a test stops for another reason gets no journal made again, and does not move.
+/// move as its own, and makes the journal again, and the move lands in it: the remake moves the
+/// head that the wake gave back to the new journal. The zone is one whose journal a cut left with
+/// no frame, so a missing journal of it is not lost: a zone whose journal holds a frame past its
+/// files reads as lost, and nothing is made again. The control: a zone that a test stops for
+/// another reason gets no journal made again, and does not move.
 #[test]
 fn a_woken_move_makes_its_missing_journal_again() {
     for other in [false, true] {

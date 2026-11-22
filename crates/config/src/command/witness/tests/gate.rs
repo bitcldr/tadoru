@@ -252,8 +252,8 @@ fn a_zone_that_another_stop_holds_is_not_judged() {
     }
 }
 
-/// A freeze takes no zone that waits for its move, and names the wait (W8-004). The control: a
-/// zone of the same start with no wait takes its freeze.
+/// A freeze takes no zone that waits for its move, and names the wait. The control: a zone of the
+/// same start with no wait takes its freeze.
 #[test]
 fn a_freeze_refuses_a_zone_that_waits() {
     let dir = seeded();
@@ -302,9 +302,9 @@ fn a_generation_keeps_a_zone_that_waits_stopped() {
 }
 
 /// The prune of a journal leaves a zone that waits for its move held, in each check of its plans,
-/// so the head of the wait stays the head of the file (W8-004). The zone has a journal that is due
-/// for a prune, and its row is moved ahead of it by hand, so the start makes it wait. The control:
-/// the same zone with its row as the start wrote it does not wait, and its prune is due.
+/// so the head of the wait stays the head of the file. The zone has a journal that is due for a
+/// prune, and its row is moved ahead of it by hand, so the start makes it wait. The control: the
+/// same zone with its row as the start wrote it does not wait, and its prune is due.
 #[test]
 fn the_prune_of_a_journal_leaves_a_waiting_zone_held() {
     for waits in [true, false] {

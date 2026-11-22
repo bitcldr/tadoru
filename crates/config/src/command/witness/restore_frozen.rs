@@ -1,15 +1,14 @@
-//! The frozen journals of a restore (task 18a of `docs/12-zone-replication/01-serial-witness.md`,
-//! ADR-194 Decision 7, W17P-004).
+//! The frozen journals of a restore.
 //!
-//! An archive carries no journal, so each journal of the state root stays over a restore. A
-//! journal that ends in a freeze that stands keeps its zone frozen at its head H, and a thaw from
-//! H must move past the row of the apex in one frame (SWD-004, SWF-005). The merge of a restore can
-//! raise that row past the reach of every thaw frame. The revision of the restore would then stop
-//! the zone, after the files are replaced. So the restore asks here before its mark, while nothing
-//! is replaced: [`frozen_past_restore`] gives each journal that the rows of the preflight leave out
-//! of reach, and each journal that does not say whether its zone is frozen. It reads the files,
-//! so a state root whose manager does not open is checked too, and the ledger where the manager
-//! opens, which says whether a cut or a remake left the freeze state of a journal in doubt.
+//! An archive carries no journal, so each journal of the state root stays over a restore. A journal
+//! that ends in a freeze that stands keeps its zone frozen at its head H, and a thaw from H must
+//! move past the row of the apex in one frame. The merge of a restore can raise that row past the
+//! reach of every thaw frame. The revision of the restore would then stop the zone, after the files
+//! are replaced. So the restore asks here before its mark, while nothing is replaced:
+//! [`frozen_past_restore`] gives each journal that the rows of the preflight leave out of reach,
+//! and each journal that does not say whether its zone is frozen. It reads the files, so a state
+//! root whose manager does not open is checked too, and the ledger where the manager opens, which
+//! says whether a cut or a remake left the freeze state of a journal in doubt.
 
 use std::path::Path;
 
@@ -59,7 +58,7 @@ impl std::fmt::Display for FrozenPastRestore {
                  Where this server holds no zone {zone}, restore an archive that does not hold it"
             ),
             // The start stops a zone whose journal holds a damaged frame after its freeze, so the
-            // thaw refuses it until the cut (A-002).
+            // thaw refuses it until the cut.
             Self::PastReach {
                 zone,
                 apex,
@@ -90,9 +89,9 @@ impl std::fmt::Display for FrozenPastRestore {
     }
 }
 
-/// Where the zone of a frozen journal stands in the running revision, for the way out of a refusal
-/// (ADR-332 point 9, plan pass SR-P-003): a thaw, a cut, a remake and a statement of a freeze
-/// state take a primary zone of the running revision alone.
+/// Where the zone of a frozen journal stands in the running revision, for the way out of a refusal:
+/// a thaw, a cut, a remake and a statement of a freeze state take a primary zone of the running
+/// revision alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunningKind {
     Primary,
@@ -195,17 +194,17 @@ impl ConfigManager {
 /// rows `preflight` gives: a journal of a zone of the operator in `restored`, by its id, whose apex
 /// in `restored` has a row after the restore, and that ends in a freeze whose head that row leaves
 /// out of reach of a thaw frame, or that does not say whether it ends in one. A row behind the head
-/// needs nothing of the thaw, since any serial ahead of the head is ahead of it (R-W9A-004). A
-/// journal of a zone id that `restored` does not hold is not checked: a later revision that makes
-/// the zone over it judges it. A row past the bound counts as a row: the zone stops
-/// `witness-bound` after the restore, and its reset keeps that serial, which a thaw from the head
-/// must still pass (R-BAT1-002). Nothing where no witness stands after the restore.
+/// needs nothing of the thaw, since any serial ahead of the head is ahead of it. A journal of a
+/// zone id that `restored` does not hold is not checked: a later revision that makes the zone over
+/// it judges it. A row past the bound counts as a row: the zone stops `witness-bound` after the
+/// restore, and its reset keeps that serial, which a thaw from the head must still pass. Nothing
+/// where no witness stands after the restore.
 ///
 /// A journal whose whole frames read thawed and whose last frame is damaged can have lost a freeze
-/// there, so it does not say (A-003). A whole thawed journal that a cut or a remake made without
-/// reading what it replaced does not say either, as the start reads it from the ledger of
-/// `manager` (C-A001). Where no manager opens, nothing reads the ledger, so every whole thawed
-/// journal does not say: that fails safe.
+/// there, so it does not say. A whole thawed journal that a cut or a remake made without reading
+/// what it replaced does not say either, as the start reads it from the ledger of `manager`. Where
+/// no manager opens, nothing reads the ledger, so every whole thawed journal does not say: that
+/// fails safe.
 pub fn frozen_past_restore(
     state_root: &Path,
     restored: &crate::Unserved,
@@ -284,7 +283,7 @@ pub fn frozen_past_restore(
                 let journal = reading.header.id.octets();
                 // Only the ledger says whether a cut or a remake made the journal without reading
                 // what it replaced. Where the manager does not open, nothing says, so the journal
-                // refuses: that fails safe (A-003).
+                // refuses: that fails safe.
                 let doubted = match manager {
                     None => Some(format!(
                         "the ledger of this state root does not open, so nothing says whether a \

@@ -1,5 +1,4 @@
-//! The serve gate of a generation (ADR-194, `docs/12-zone-replication/01-serial-witness.md`, "The
-//! serve gate" and "How a serial moves", task 9).
+//! The serve gate of a generation.
 //!
 //! A generation judges each zone that it brings to serving with new content against the row of
 //! its apex, inside its checks and before anything is staged. `Same` serves as it is built.
@@ -36,10 +35,9 @@ pub(in crate::command) enum Class {
     /// (`witness/thaw.rs`). A checkpoint writes the head of its journal into its file, and a zone
     /// whose head is behind its row waits for its `SerialMove`. A move is refused.
     JournalBound,
-    /// A zone of a change of the files or of a thaw that does not change its files, such as a
-    /// zone that the reconcile of a start meets beside an edit of `server.toml`. Nothing of it is
-    /// refused and no text of it is written: it waits for its move or stops, as at a start
-    /// (R-W9A-005).
+    /// A zone of a change of the files or of a thaw that does not change its files, such as a zone
+    /// that the reconcile of a start meets beside an edit of `server.toml`. Nothing of it is
+    /// refused and no text of it is written: it waits for its move or stops, as at a start.
     Bystander,
 }
 
@@ -70,8 +68,8 @@ pub(in crate::command) fn class_of(payload: &Payload) -> Class {
 /// generation builds it as `zone` with the serial and the digest of `before`, the zone that the
 /// live snapshot served. Unchanged files are no unchanged content: a zone that served from a head
 /// of its journal can serve at its files, as a rollback that lists it can make it, so the pair of
-/// the serial and the digest is compared, as the row keys them (R-W9A-001, R-W92-001). The digest
-/// is read only where the files and the serial are the same.
+/// the serial and the digest is compared, as the row keys them. The digest is read only where the
+/// files and the serial are the same.
 pub(in crate::command) fn keeps_its_row(
     unchanged: bool,
     before: Option<&zone::Zone>,
@@ -118,13 +116,12 @@ pub(in crate::command) struct GenerationGate {
     pub(in crate::command) lines: Vec<MovedLine>,
     /// Every zone that the gate judged, moved or not.
     pub(in crate::command) judged: Vec<zone::ZoneId>,
-    /// Each zone whose wait for its move ends, since the generation serves it (D3).
+    /// Each zone whose wait for its move ends, since the generation serves it.
     pub(in crate::command) ended: Vec<zone::ZoneId>,
     /// The line of each stop of `stops` at the bound.
     pub(in crate::command) bound: Vec<BoundLine>,
-    /// Each zone that the generation read under an id that the process had not read, and the
-    /// doubt of the freeze state of each in doubt, which the process keeps once it flips (task
-    /// 12g, ADR-309).
+    /// Each zone that the generation read under an id that the process had not read, and the doubt
+    /// of the freeze state of each in doubt, which the process keeps once it flips.
     pub(in crate::command) read: Vec<zone::ZoneId>,
     pub(in crate::command) doubts: Vec<(zone::ZoneId, FreezeDoubt)>,
 }
@@ -179,7 +176,7 @@ struct Moved {
 
 /// The size of the set of a generation, as its moves so far leave it: each move takes the size of
 /// the text that it replaced off and adds the size of its own, so a move that shrinks a text leaves
-/// room for a later one (R-W92-003).
+/// room for a later one.
 struct Grown {
     total: u64,
 }
@@ -288,12 +285,11 @@ impl ConfigManager {
                 .into_iter()
                 .map(|(id, _)| id),
         );
-        // The zones whose freeze state is in doubt: those that this process holds, and
-        // each that this generation brings under an id that the process had not read, with the
-        // doubt that its reading found. The process keeps the reading of every such
-        // zone, turned off, stopped or held back too, and with no witness held, so a zone turned on
-        // later keeps its doubt, and the command applier knows the freeze state of the others
-        // (R-W12-001).
+        // The zones whose freeze state is in doubt: those that this process holds, and each that
+        // this generation brings under an id that the process had not read, with the doubt that its
+        // reading found. The process keeps the reading of every such zone, turned off, stopped or
+        // held back too, and with no witness held, so a zone turned on later keeps its doubt, and
+        // the command applier knows the freeze state of the others.
         let fresh: Vec<(zone::ZoneId, FreezeDoubt)> = replay
             .fresh
             .iter()
@@ -325,8 +321,7 @@ impl ConfigManager {
             ..GenerationGate::default()
         };
         let mut texts: Vec<(std::path::PathBuf, String)> = Vec::new();
-        // The size of the set as the moves of this generation leave it, for the bound of the set
-        // (R-W9-002).
+        // The size of the set as the moves of this generation leave it, for the bound of the set.
         let mut grown = Grown {
             total: files
                 .values()
@@ -339,15 +334,13 @@ impl ConfigManager {
             if zone.stopped().is_some() || held_back.contains(id) {
                 continue;
             }
-            // A zone that waits for its move is judged where the generation serves the text that
-            // it stages for it, changed or turned on: where that serves, the wait ends (D3). A
-            // zone that waits frozen is judged by its own thaw, which chose its serial past the
-            // row, so the wait ends with it. A wait for an owed result or a restart
-            // stays.
-            // A zone that the rollback stops is judged whatever its wait for a move, so a stronger
-            // stop of the gate wins over the rollback's (W10-003). A wait for a thaw, an owed
-            // result or a restart keeps its own way out, which a restart does not change
-            // (R-W10-004).
+            // A zone that waits for its move is judged where the generation serves the text that it
+            // stages for it, changed or turned on: where that serves, the wait ends. A zone that
+            // waits frozen is judged by its own thaw, which chose its serial past the row, so the
+            // wait ends with it. A wait for an owed result or a restart stays. A zone that the
+            // rollback stops is judged whatever its wait for a move, so a stronger stop of the gate
+            // wins over the rollback's. A wait for a thaw, an owed result or a restart keeps its
+            // own way out, which a restart does not change.
             let put = put_back
                 .iter()
                 .find(|(stopped, _)| stopped == id)
@@ -395,7 +388,7 @@ impl ConfigManager {
                 continue;
             }
             // A zone that served on with the same files, at the same serial and with the same
-            // content, keeps the row it has (R-W9A-001, R-W92-001).
+            // content, keeps the row it has.
             let before = live.as_ref().and_then(|live| {
                 live.zones.iter().find(|before| {
                     before.origin() == zone::Origin::Operator
@@ -424,20 +417,19 @@ impl ConfigManager {
             let scheme = zone.overrides().serial().unwrap_or(defaults);
             let freeze = replay.frozen_of(id);
             let frozen = freeze.is_some();
-            // A frozen zone that this generation makes or brings back, as over a kept journal
-            // that ends in a freeze, needs a thaw from its head H to move past its row in one step
-            // (SWD-004, SWF-005). A zone that served frozen keeps its files until its thaw, so the
-            // gate meets it only where the generation makes it or brings it back, and every write
-            // of its row since held its bound.
-            // A row behind H needs nothing of the thaw: any serial ahead of H is ahead of it
-            // (R-W9A-004).
+            // A frozen zone that this generation makes or brings back, as over a kept journal that
+            // ends in a freeze, needs a thaw from its head H to move past its row in one step. A
+            // zone that served frozen keeps its files until its thaw, so the gate meets it only
+            // where the generation makes it or brings it back, and every write of its row since
+            // held its bound. A row behind H needs nothing of the thaw: any serial ahead of H is
+            // ahead of it.
             if let (Some(freeze), Some(row)) = (freeze, row)
                 && !zone::is_ahead(freeze.serial, row.serial)
                 && !zone::thaws_past(freeze.serial, row.serial)
             {
                 // Where W plus 1 passes the bound from F, the history has no room for the move of
-                // the start, so the reset comes after the zone is made and before the thaw: a
-                // reset before the zone exists would delete the row (R-W13-C3).
+                // the start, so the reset comes after the zone is made and before the thaw: a reset
+                // before the zone exists would delete the row.
                 let way = match zone::is_inside_bound(row.serial.wrapping_add(1), row.first) {
                     true => format!(
                         "Make the zone under another id, which has no journal yet. Or make it \
@@ -502,7 +494,7 @@ impl ConfigManager {
                     // A checkpoint writes the zone that serves into its files, and changes no
                     // content. Where the row lies ahead of that zone, as a write of a journal
                     // writer that committed and failed leaves it, nothing served the serial of the
-                    // row, so the row stays ahead and the checkpoint lands (D14 of task 11).
+                    // row, so the row stays ahead and the checkpoint lands.
                     if matches!(payload, Payload::Checkpoint { .. })
                         && reason == MoveReason::Behind
                         && before.is_some_and(|before| {
@@ -538,8 +530,8 @@ impl ConfigManager {
                         return Err(refused(self, id, problem));
                     }
                     // Only a zone that the replay serves at its files moves in its text: its
-                    // candidate is that text (W9-002).
-                    // A bystander keeps its text, and waits for a `SerialMove` (R-W9A-005).
+                    // candidate is that text. A bystander keeps its text, and waits for a
+                    // `SerialMove`.
                     let movable = !frozen
                         && replay.serves_files_of(id)
                         && matches!(class, Class::Edit | Class::PutBack);
@@ -658,7 +650,7 @@ impl ConfigManager {
     /// restore, a text that cannot take the serial in place is the export of the zone with the
     /// moved serial (`rollback::moved_text`), as a rollback writes it. Else the reason that the
     /// text cannot take it, with the way out: in place, inside the bound of a file, or inside the
-    /// bound of the set, which `grown` counts over the moves of the generation (R-W9-002).
+    /// bound of the set, which `grown` counts over the moves of the generation.
     fn moved_text(
         &self,
         files: &FileSet,
@@ -787,7 +779,7 @@ impl ConfigManager {
                     "a zone serves nothing: its serial cannot move past the serial it served"
                 ),
             }
-            // A stop that the process holds already keeps its reason, and its way out (W10-003).
+            // A stop that the process holds already keeps its reason, and its way out.
             self.stopped
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)

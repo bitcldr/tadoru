@@ -1,8 +1,7 @@
-//! The key `record_expiry` judged at the head of its zone, the files with the journal replayed
-//! (ADR-334 point 2, task 10 of `11-console-parity/01-zone-editing.md`, reviews ZE-A-001 and
-//! ZE-A-002). Most tests write a frame of notes alone into the journal by hand with
-//! `Transaction::change`, as `notes_chains` does. The tests of task 14 at the end write their notes
-//! through the change of records of config.
+//! The key `record_expiry` judged at the head of its zone, the files with the journal replayed.
+//! Most tests write a frame of notes alone into the journal by hand with `Transaction::change`, as
+//! `notes_chains` does. The tests at the end write their notes through the change of records of
+//! config.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::aging_chains::{checkpointed_text, files, frames_of, host};
@@ -298,8 +297,8 @@ fn a_rollback_that_turns_the_key_on_over_a_time_that_has_passed_is_refused() {
 
 /// A `PATCH` that turns the key off, with `false` or with `null`, over an expiry time that a frame
 /// of the journal gave `www`, is refused, and the key and the time stay: no expiry time of the
-/// journal waits in a zone without the key, after a restart too (review RE-C2-001). Break: take
-/// the check of a turn off out of `judge_expiry_turns`.
+/// journal waits in a zone without the key, after a restart too. Break: take the check of a turn
+/// off out of `judge_expiry_turns`.
 #[cfg(debug_assertions)]
 #[test]
 fn a_turn_off_over_a_time_of_the_journal_leaves_no_time_in_a_zone_without_the_key() {
@@ -932,7 +931,7 @@ fn a_note_of_the_route_holds_the_key_on() {
 /// A note sets a time, a note clears it, the key turns off, and on again after the old time has
 /// passed: each is taken, and the sweep of the zone at a time past the old one removes nothing,
 /// because `www` has no time left. The control: the same with no clear, where the key cannot turn
-/// off, and the sweep at that time removes `www` (review RL14-P-006).
+/// off, and the sweep at that time removes `www`.
 #[test]
 fn a_cleared_time_lets_the_key_turn_off_and_on_and_nothing_goes() {
     let past = 1_850_000_000;
@@ -992,8 +991,8 @@ fn stored_of(
 
 /// A note that sets a time at or before the time read under the lock is the stored `422`
 /// `expiry-time`, with the title written out, its list `notes`, its index and its excerpt, which
-/// quotes no comment, and a repeat of the key gets the same bytes (review RL14-P-005). The
-/// control: a time one second later lands.
+/// quotes no comment, and a repeat of the key gets the same bytes. The control: a time one second
+/// later lands.
 #[test]
 fn a_note_with_a_time_that_has_passed_is_a_stored_expiry_time() {
     let (_dir, manager, live) = keyed_zone();

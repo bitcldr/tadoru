@@ -26,19 +26,18 @@ pub(in crate::command) enum WaitKind {
     /// It is frozen, and a freeze holds every writer: `tadoru zone thaw --serial-bump` moves it
     /// in the frame of the thaw, whose generation ends the wait. No move is queued.
     Frozen,
-    /// Its move waits for the result of a change of records that the zone owes (ADR-095 Decision
-    /// 6), the command where it is known. The settle of that result wakes it (W8-003).
+    /// Its move waits for the result of a change of records that the zone owes, the command where
+    /// it is known. The settle of that result wakes it.
     Owed { command: Option<CommandId> },
     /// The zone is turned off, so the queue does no work for it. A generation that turns it on
-    /// makes the wait `Move` again (R-W8-005).
+    /// makes the wait `Move` again.
     Off,
     /// The move was refused before any write of its source, by a check that a change of the
     /// configuration can pass: the room, the checks across the zones, a candidate that does not
-    /// replay. A generation makes the wait `Move` again (R-W8-004).
+    /// replay. A generation makes the wait `Move` again.
     Refused,
-    /// A write whose outcome is not clear failed: the row of the ledger, the first journal, or
-    /// the row of the witness. It waits for a restart, so a store that refuses is not tried in a
-    /// loop (Q4 of the plan pass).
+    /// A write whose outcome is not clear failed: the row of the ledger, the first journal, or the
+    /// row of the witness. It waits for a restart, so a store that refuses is not tried in a loop.
     Failed,
 }
 
@@ -195,10 +194,9 @@ enum Gated {
     Stop(String, Option<BoundLine>),
 }
 
-/// The line that a stop at the bound logs, with its fields (task 12a of `01-serial-witness.md`,
-/// "What an operator sees"): the zone, its apex, the first serial of the apex, and the serial that
-/// reaches the bound. The start, a rollback, a journal writer and a `SerialMove` that stop a zone
-/// at the bound each log it, beside the line that every stop logs.
+/// The line that a stop at the bound logs, with its fields: the zone, its apex, the first serial of
+/// the apex, and the serial that reaches the bound. The start, a rollback, a journal writer and a
+/// `SerialMove` that stop a zone at the bound each log it, beside the line that every stop logs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::command) struct BoundLine {
     pub(in crate::command) zone: zone::ZoneId,
@@ -279,7 +277,7 @@ pub(in crate::command) fn judged_stop_reason(
 
 impl Held {
     /// The reason of a stop `stop` that the judgment of `zone` against `row` gives, with its way
-    /// out: the gate and the move share it (R-W8A-006).
+    /// out: the gate and the move share it.
     pub(in crate::command) fn stop_text(
         &self,
         zone: &zone::Zone,
@@ -339,12 +337,12 @@ impl Held {
 }
 
 impl ConfigManager {
-    /// The judgment of the serve gate for each zone that the start serves (G1 of the plan), from
-    /// `snapshot` as the replay leaves it, before any stop takes its records. A zone that another
-    /// stop holds, `held_back` or its own, is not judged: it does not go to serving (W8-006). A
-    /// zone with no row while the seed of a first start is owed is the seed's. `frozen` names the
-    /// zones whose journal ends in a freeze, and `head_of` gives the head that the replay gives a
-    /// zone. Nothing is written. Nothing where the process holds no witness.
+    /// The judgment of the serve gate for each zone that the start serves, from `snapshot` as the
+    /// replay leaves it, before any stop takes its records. A zone that another stop holds,
+    /// `held_back` or its own, is not judged: it does not go to serving. A zone with no row while
+    /// the seed of a first start is owed is the seed's. `frozen` names the zones whose journal ends
+    /// in a freeze, and `head_of` gives the head that the replay gives a zone. Nothing is written.
+    /// Nothing where the process holds no witness.
     pub(in crate::command) fn judge_start(
         &self,
         snapshot: &crate::live::Snapshot,
@@ -399,8 +397,8 @@ impl ConfigManager {
 
     /// Write the rows of `gate` in one transaction and one sync, and hold its waits, once the
     /// checks of the start pass and before its publish (step 3 before step 5). A failed write
-    /// refuses the start: nothing is published, and the next start judges again (Q2 of the plan
-    /// pass). Each wait and each stop gets its log line.
+    /// refuses the start: nothing is published, and the next start judges again. Each wait and each
+    /// stop gets its log line.
     ///
     /// # Errors
     ///
@@ -466,7 +464,7 @@ impl ConfigManager {
     }
 
     /// The reason that zone `id` waits for the witness, or `None`. A freeze and the prune of a
-    /// journal refuse such a zone (W8-004).
+    /// journal refuse such a zone.
     pub(in crate::command) fn witness_wait_of(&self, id: &zone::ZoneId) -> Option<Arc<str>> {
         self.witness_lock()
             .as_ref()
@@ -480,10 +478,10 @@ impl ConfigManager {
     /// [`ConfigManager::forget_gone_waits`]. The head of a wait moves only with the publish, so it
     /// goes, and the move reads the zone again.
     ///
-    /// The kind follows what the generation changed. A zone turned off waits `Off`, which the
-    /// queue skips, and turned on it waits `Move` again (R-W8-005). A wait `Refused` waits `Move`
-    /// again, since the generation can have made room or mended the zone (R-W8-004). `Frozen`,
-    /// `Owed` and `Failed` stay: a thaw, a settle and a restart end them.
+    /// The kind follows what the generation changed. A zone turned off waits `Off`, which the queue
+    /// skips, and turned on it waits `Move` again. A wait `Refused` waits `Move` again, since the
+    /// generation can have made room or mended the zone. `Frozen`, `Owed` and `Failed` stay: a
+    /// thaw, a settle and a restart end them.
     pub(in crate::command) fn refresh_waits(&self, snapshot: &crate::live::Snapshot) {
         let mut held = self.witness_lock();
         let Some(held) = held.as_mut() else {

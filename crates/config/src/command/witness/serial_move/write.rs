@@ -86,7 +86,7 @@ impl ConfigManager {
             Err(failure) => return self.lasting(id, &failure.to_string()),
         };
         // The held zones of the checks replay as for any writer: the stop of the wait of the zone
-        // is the move's own (R-W8A-003).
+        // is the move's own.
         let held = match self.held_replays(applying, Writing::SerialMove, id) {
             Ok(held) => held,
             Err(failure) => return self.refused(id, &failure.to_string()),
@@ -122,7 +122,7 @@ impl ConfigManager {
                 .control
                 .set_state(&command.id, CommandState::Failed, Some(reason), now);
         };
-        // A zone with no journal gets its first one after the row of the ledger (W8-002).
+        // A zone with no journal gets its first one after the row of the ledger.
         let mut journal = match bound {
             Bound::Journal(journal) => journal,
             Bound::None => match self.made_journal(id, revision) {
@@ -135,8 +135,7 @@ impl ConfigManager {
         };
         let steps = candidate.serial_steps(&plan);
         let digest = super::super::super::updates::command_digest(&command.id);
-        // Every frame of the group is checked and encoded before anything of it is written
-        // (W8-005).
+        // Every frame of the group is checked and encoded before anything of it is written.
         let (transactions, encoded) = match journal.encode_steps(digest, &steps, at) {
             Ok(group) => group,
             Err(Append::Refused(reason) | Append::Io { reason, .. }) => {
@@ -169,7 +168,7 @@ impl ConfigManager {
             fresh: zone::Fresh::Move,
         };
         let (zones, emptied) = self.listed(zones, fresh);
-        // The room counts the change from C to N, which the steps make together (R-W8-002).
+        // The room counts the change from C to N, which the steps make together.
         let mut change = zone::Change::default();
         change.removed = steps
             .first()

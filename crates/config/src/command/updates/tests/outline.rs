@@ -1,7 +1,6 @@
-//! The memory and the time of the readers of a journal at an update and at a start (review
-//! JFFP-007, task "The outline, 7 of 7" of `10-dynamic-updates-later.md`). An update reads the
-//! outline of its journal, which keeps no record. The replay of a start keeps every record of the
-//! journal that it replays, and reads the journal once for it.
+//! The memory and the time of the readers of a journal at an update and at a start. An update reads
+//! the outline of its journal, which keeps no record. The replay of a start keeps every record of
+//! the journal that it replays, and reads the journal once for it.
 //!
 //! The file uses only what a build before the outline holds, so the measure runs on that build too:
 //! `cargo test --release -p config --lib -- --ignored measure_a_start_and_an_update --nocapture`.
@@ -168,7 +167,7 @@ fn frames_in(dir: &tempfile::TempDir) -> usize {
 }
 
 /// The peak and the time of a start, and the time of an update over a long journal, for
-/// `docs/99-reference/benchmarks.md`. It prints them. Each child runs the start over the state
+/// the benchmarks. It prints them. Each child runs the start over the state
 /// root that the parent made, in a fresh process, as the test of the update above.
 ///
 /// - `past`: 50 updates of 1,000 addresses each, 50,000 records past the base of the zone. The
@@ -179,7 +178,7 @@ fn frames_in(dir: &tempfile::TempDir) -> usize {
 ///   trigger of 1,000. Each sample starts from a journal of its own, made the same way.
 ///
 /// Each time covers the step alone: the start, or the update. It leaves out what the sample makes
-/// before the step and drops after it (review RAV-001).
+/// before the step and drops after it.
 #[test]
 #[ignore = "a measure for the benchmark page, run by hand in a release build"]
 fn measure_a_start_and_an_update() {
