@@ -1,7 +1,6 @@
-// Holds the words of the History page to the copy of the table "Words on the
-// screen" of the design page "The History Page". Each key of the table has its
-// text in common.json, and each key that the helpers of features/history/ can
-// give has a text.
+// Holds the words of the History page to HISTORY_WORDS, its table of words.
+// Each key of the table has its text in common.json, and each key that the
+// helpers of features/history/ can give has a text.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
@@ -30,9 +29,8 @@ test("each key of the table has the text of the table", () => {
   }
 })
 
-// The table of zone replication, on the design page "Zone Transfers and NOTIFY",
-// gives the words of the origins witness, dynamic-update and acme. Its other
-// rows are the words of the settings and of the page of a zone.
+// ZONE_TRANSFERS_WORDS, the table of zone replication, gives the words of the origins witness,
+// dynamic-update and acme. Its other rows are the words of the settings and of the page of a zone.
 test("each key of the History page in the table of zone replication has the text of the table", () => {
   const rows = ZONE_TRANSFERS_WORDS.filter(([key]) => key.startsWith("revisions."))
   assert.deepEqual(

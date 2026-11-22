@@ -1,7 +1,5 @@
-// A copy of the tables "Words on the screen" of the design page "The Cache" of the console. The
-// design leaves this repository, so the tests read no page of it. A change of the
-// table changes the design page, this copy and common.json together. Each row is a key of
-// common.json and its English text.
+// The words of the Cache page. Each row is a key of common.json and its English text. A change of a
+// word changes this table and common.json together.
 export const CACHE_WORDS: readonly (readonly [string, string])[] = [
   ["cache.title", "Cache"],
   ["cache.totals", "{{count, number}} names"],

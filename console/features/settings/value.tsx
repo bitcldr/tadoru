@@ -13,7 +13,7 @@ import { type Input, valueOf, valueShape, type ValueShape } from "@/lib/drafts/v
 // it. A set gives the words of each pick, one on each line, and an empty set
 // says "None picked.". Each part is a span, so it fits inside a label too. `sent` marks a
 // value that a save sends: there a null puts the setting back to its
-// default (C6), so it says "The default".
+// default, so it says "The default".
 // A shape that the caller made, such as the rows of "Your value" in a
 // conflict, takes the place of the shape of the value. `entry` is a class for
 // each entry of a list, which the review gives a hanging indent.

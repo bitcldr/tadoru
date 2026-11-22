@@ -56,7 +56,7 @@ export function newDraft(base: Readonly<Record<string, unknown>>, etag: string |
 
 // The draft after one input of the user. An input that gives the value of
 // base again is no change. An empty input on a null value is no change too:
-// only "Use the default" sends a null (C6), and a null value has nothing to
+// only "Use the default" sends a null, and a null value has nothing to
 // put back. A key with no editable
 // field takes no edit. When no edit is left, the pending save goes too.
 export function editDraft(draft: Draft, key: string, input: Input): Draft {

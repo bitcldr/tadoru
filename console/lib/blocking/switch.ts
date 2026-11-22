@@ -21,7 +21,7 @@ export type Switch = InnerSwitch | { kind: "setting-off"; inner: InnerSwitch }
 // One item of the menu that turns blocking off.
 export type SwitchChoice = { label: Phrase; change: BlockingChange }
 
-// The choices, in the order of the page map.
+// The choices, in the order that the menu shows them.
 export const CHOICES: readonly SwitchChoice[] = [
   { label: { key: "blocking.choice.fiveMinutes", values: {} }, change: { kind: "off", seconds: 300 } },
   { label: { key: "blocking.choice.thirtyMinutes", values: {} }, change: { kind: "off", seconds: 1800 } },

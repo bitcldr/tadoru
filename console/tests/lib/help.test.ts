@@ -1,14 +1,11 @@
-// Holds the words of the help link of the sidebar to the table of words of the design page "The
-// Shell" of the console.
+// Holds the words of the help link of the sidebar to SHELL_WORDS, its table of words.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { english } from "../helpers.ts"
 
-// Rows of the table "Words on the screen" of the design page "The Shell" of the console: a key of
-// common.json and its English text. The tests read no page of the design, so the
-// rows are copied here. A change of the table changes the design page, this copy and common.json
-// together.
+// The words of the shell that this test uses. Each row is a key of common.json and its English
+// text. A change of a word changes this table and common.json together.
 const SHELL_WORDS: readonly (readonly [string, string])[] = [
   ["shell.help", "Help"],
   ["shell.newTab", "(opens in a new tab)"],

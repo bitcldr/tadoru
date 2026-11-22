@@ -152,7 +152,7 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
   const how = useMemo(() => howAnswered(hoursData?.hours), [hoursData])
   const howNote = how.note === null ? undefined : t(how.note.key, how.note.values)
   // Where the line counts every failure, it links to the query log with the result Failed over
-  // the same choice of range. The log can hold fewer rows, as the design says.
+  // the same choice of range. The log can hold fewer rows than the line counts.
   const failedLink = how.failedLink ? (
     <NavLink
       {...logHref({ range, device: null, result: "failed" })}

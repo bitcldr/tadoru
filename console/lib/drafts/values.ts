@@ -14,7 +14,7 @@ import { entriesOf, entryName } from "./tables.ts"
 export type Answer = Readonly<Record<string, unknown>>
 
 // The input of a field: a boolean for a switch, and text for the others.
-// null puts the setting back to its default (C6).
+// null puts the setting back to its default.
 export type Input = string | boolean | null
 
 export type Parsed = { ok: true; value: SettingValue } | { ok: false; problem: Phrase }
@@ -52,7 +52,7 @@ function transferKeys(transfer: unknown): Record<string, unknown> {
 
 // The input of a value. A list joins its entries with a line break. A null
 // gives an empty input, or an off switch. A table, a list of tables, keeps
-// its entries as JSON text, and the dialog of an entry writes it (C3). An
+// its entries as JSON text, and the dialog of an entry writes it. An
 // access list keeps its rows as JSON text too. A set joins its words in the
 // order of the schema.
 export function inputOf(field: Field, value: unknown): string | boolean {

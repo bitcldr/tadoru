@@ -1,8 +1,8 @@
 // The focus of the Rules page of features/rules/page.tsx, rendered: after an add, an edit,
-// a removal and its question, and after "Undo", the focus lands where the design of the
-// page says. The page and its list find the rows through useFocusTarget, and the dialogs
-// and the question come from useEntryDialog. The address of the router is a store that
-// moves in a later task, as a navigation does. The server is a stub of fetch.
+// a removal and its question, and after "Undo", the focus lands on the place that each test
+// names. The page and its list find the rows through useFocusTarget, and the dialogs and
+// the question come from useEntryDialog. The address of the router is a store that moves in
+// a later task, as a navigation does. The server is a stub of fetch.
 import assert from "node:assert/strict"
 
 import { QueryClientProvider } from "@tanstack/react-query"

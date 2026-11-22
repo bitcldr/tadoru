@@ -1,6 +1,5 @@
-// Holds the words of the search box to the table "Words on the screen" of the design page "Search"
-// of the console. The tests read no page of the design, so the table is copied
-// here. A change of the table changes the design page, this copy and common.json together.
+// Holds the words of the search box to SEARCH_WORDS, its table of words. A change of a word changes
+// this table and common.json together.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
@@ -35,18 +34,19 @@ test("each key of the table has the text of the table", () => {
   }
 })
 
-// The feature file cannot write the Command sign: the docs use no character
-// that a keyboard cannot type.
+// SEARCH_WORDS holds no row for the shortcut on a Mac, the Command sign and K,
+// so this test checks it alone.
 test("the keys of the shortcut on a Mac are the Command sign and K", () => {
   assert.equal(english("searchBox.keysMac"), "⌘K")
 })
 
-// A table cell cannot hold a text that ends in a space.
+// SEARCH_WORDS holds no text that ends in a space, so this test checks the
+// separator of a trail alone.
 test("the screen reader hears a comma between the parts of a trail", () => {
   assert.equal(english("searchBox.trailSeparator"), ", ")
 })
 
-// The two keys that the table cannot hold, which the tests above check.
+// The two keys outside the table, which the tests above check.
 const OUTSIDE_TABLE = ["searchBox.keysMac", "searchBox.trailSeparator"]
 
 test("each key of searchBox is in the table, or is one of the two outside it", () => {

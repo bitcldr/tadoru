@@ -1,13 +1,12 @@
-// Holds the words of the login and setup pages to WORDS, the table "Words on the screen" of their
-// design. Each key of the table has its text in common.json.
+// Holds the words of the login and setup pages to WORDS, their table of words. Each key of the
+// table has its text in common.json.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { english } from "../../helpers.ts"
 
-// A copy of the table "Words on the screen" of the design page "The Session" of the console. The
-// design leaves this repository, so the test reads no page of it. A change of the
-// table changes the design page, this copy and common.json together.
+// The words of the login and setup pages. Each row is a key of common.json and its English text. A
+// change of a word changes this table and common.json together.
 const WORDS: readonly (readonly [string, string])[] = [
   ["login.title", "Log in to Tadoru"],
   ["login.description", "Use your account on this server."],

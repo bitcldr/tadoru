@@ -118,7 +118,7 @@ test("endPhrase gives the end time in the local time of the browser", () => {
   })
 })
 
-test("the four choices are in the order of the page map, with their words", () => {
+test("the four choices are in the order of the menu, with their words", () => {
   assert.deepEqual(
     CHOICES.map((choice) => [choice.label.key, choice.change]),
     [
@@ -130,7 +130,7 @@ test("the four choices are in the order of the page map, with their words", () =
   )
 })
 
-test("each choice sends the body of the page map", async () => {
+test("each choice sends the body of its change", async () => {
   const bodies: unknown[] = []
   for (const choice of CHOICES) {
     const { calls, send } = stubFetch(() => json({ state: "off" }))

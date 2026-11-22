@@ -1,7 +1,6 @@
-// A copy of the tables "Words on the screen" of the design page "Replace the Records, Comments and
-// Expiry Times" of the console. The design leaves this repository, so the tests read
-// no page of it. A change of the table changes the design page, this copy and common.json together.
-// Each row is a key of common.json and its English text.
+// The words of the zones pages that replace the records of a name and type, and that keep the
+// comments and the expiry times of records. Each row is a key of common.json and its English text.
+// A change of a word changes this table and common.json together.
 export const REPLACE_AND_NOTES_WORDS: readonly (readonly [string, string])[] = [
   ["zones.replaceSet.box", "Replace the records of this name and type"],
   [

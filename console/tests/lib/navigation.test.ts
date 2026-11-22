@@ -23,11 +23,10 @@ const ROLES: Role[] = ["admin", "operator", "viewer"]
 
 type Row = { group: string; page: string; path: string }
 
-// A copy of the table under "The sidebar" of the design page "Page Map" of the console. The design
-// leaves this repository, so the test reads no page of it. A change of the table
-// changes the design page, this copy and navigation together. The table is the source of truth for
-// the sidebar: its groups, its pages and their paths, in order.
-const PAGE_MAP_ROWS: readonly Row[] = [
+// The table of the sidebar: its groups, its pages and their paths, in order. It is the source of
+// truth for the sidebar, and a change of the sidebar changes this table and lib/navigation.ts
+// together.
+const SIDEBAR_ROWS: readonly Row[] = [
   { group: "Monitor", page: "Overview", path: "/" },
   { group: "Monitor", page: "Query log", path: "/queries/" },
   { group: "Monitor", page: "Cache", path: "/cache/" },
@@ -65,8 +64,8 @@ function flatten(groups: readonly NavigationGroup[]): Row[] {
   )
 }
 
-test("navigation holds the groups, pages and paths of the page map, in order", () => {
-  const rows = PAGE_MAP_ROWS
+test("navigation holds the groups, pages and paths of the table of the sidebar, in order", () => {
+  const rows = SIDEBAR_ROWS
   assert.equal(rows.length, 15)
   assert.deepEqual(flatten(navigation), rows)
 })
@@ -90,7 +89,7 @@ test("visibleNavigation shows Accounts to an administrator only", () => {
   assert.ok(paths("admin").includes("/settings/accounts/"))
   assert.deepEqual(
     paths("admin"),
-    PAGE_MAP_ROWS.map((row) => row.path),
+    SIDEBAR_ROWS.map((row) => row.path),
   )
   for (const role of ROLES.filter((r) => r !== "admin")) {
     assert.ok(!paths(role).includes("/settings/accounts/"), role)
@@ -99,8 +98,7 @@ test("visibleNavigation shows Accounts to an administrator only", () => {
   assert.equal(paths("viewer").length, 12)
 })
 
-// The route of the DNS client takes an operator and an administrator alone (the design page "The
-// Tools" of the console).
+// The route of the DNS client takes an operator and an administrator alone.
 test("visibleNavigation and canOpen give the DNS client to an operator and an administrator only", () => {
   const paths = (role: Role) => flatten(visibleNavigation(role)).map((row) => row.path)
   assert.equal(DNS_CLIENT_PATH, "/tools/dns-client/")
@@ -113,8 +111,7 @@ test("visibleNavigation and canOpen give the DNS client to an operator and an ad
   assert.equal(canOpen("admin", DNS_CLIENT_PATH), true)
 })
 
-// A line of the log can name an account, the address of a device and the path of a file (the
-// design page "Server Log" of the console).
+// A line of the log can name an account, the address of a device and the path of a file.
 test("visibleNavigation and canOpen give the Server log to an operator and an administrator only", () => {
   const paths = (role: Role) => flatten(visibleNavigation(role)).map((row) => row.path)
   assert.ok(paths("admin").includes("/logs/"))

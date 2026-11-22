@@ -171,7 +171,7 @@ export function Setting(props: SettingProps) {
 }
 
 // "Use the default" under the input, when the value differs from the
-// default of the server (C6). After a click, the input shows the default, and
+// default of the server. After a click, the input shows the default, and
 // a line says that the save puts the setting back, or that a field with no
 // default goes back to not set. "Keep the value" undoes the click. A new
 // input of the user replaces it.

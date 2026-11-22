@@ -2,7 +2,6 @@
 // parts. The words of the button of the top bar, the shortcut of the search
 // box that Ctrl+B must not match, and the read of the cookie of the primitive.
 // The rendered tests of the fold are in tests/components/shell/sidebar.test.tsx.
-// The design is the design page "The Shell" of the console.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
@@ -10,10 +9,8 @@ import { opensSearch } from "../../lib/places/shortcut.ts"
 import { SIDEBAR_COOKIE_NAME, sidebarOpenFromCookie } from "../../lib/sidebar-state.ts"
 import { english } from "../helpers.ts"
 
-// Rows of the table "Words on the screen" of the design page "The Shell" of the console: a key of
-// common.json and its English text. The tests read no page of the design, so the
-// rows are copied here. A change of the table changes the design page, this copy and common.json
-// together.
+// The words of the shell that this test uses. Each row is a key of common.json and its English
+// text. A change of a word changes this table and common.json together.
 const SHELL_WORDS: readonly (readonly [string, string])[] = [["shell.toggleSidebar", "Sidebar"]]
 
 // The name says what the button is for, and aria-expanded says its state.

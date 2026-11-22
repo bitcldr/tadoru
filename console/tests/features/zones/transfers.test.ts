@@ -137,7 +137,7 @@ test("dnsView names a first read that failed, and keeps the old entries of a lat
   })
 })
 
-test("each label and each word of a choice is a row of the words of the design", () => {
+test("each label and each word of a choice is a row of ZONE_TRANSFERS_WORDS", () => {
   const keys = new Set(ZONE_TRANSFERS_WORDS.map(([key]) => key))
   const words = [
     ...Object.values(ROW_LABELS),
@@ -217,7 +217,7 @@ test("a zone at its files, an unsettled zone and a zone that serves as usual giv
   assert.equal(transfersNote(zone({ anames: [] })), null)
 })
 
-test("each key that transfersNote gives is a row of the words of the design", () => {
+test("each key that transfersNote gives is a row of ZONE_TRANSFERS_WORDS", () => {
   const keys = new Set(ZONE_TRANSFERS_WORDS.map(([key]) => key))
   const notes = [zone({ serving: "off" }), zone({ serving: "stopped" }), zone({ anames: ANAMES })].map(transfersNote)
   for (const note of notes) {

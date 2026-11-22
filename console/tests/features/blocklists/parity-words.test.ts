@@ -1,6 +1,6 @@
-// Holds common.json to PARITY_BLOCKLISTS_WORDS, the tables "Words on the screen" of the design of
-// the blocklists. Each row names the group of rows that adds or changes its key, and only the rows
-// of a group that landed count. A group that lands adds its name to LANDED.
+// Holds common.json to PARITY_BLOCKLISTS_WORDS, the table of the words of the blocklists. Each row
+// names the group of rows that adds or changes its key, and only the rows of a group that landed
+// count. A group that lands adds its name to LANDED.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 

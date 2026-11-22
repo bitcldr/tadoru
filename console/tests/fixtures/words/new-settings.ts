@@ -1,7 +1,7 @@
-// A copy of the tables "Words on the screen" of the design page "The New Settings" of the console.
-// The design leaves this repository, so the tests read no page of it and share this
-// copy. A change of the table changes the design page, this copy and common.json together. Each row
-// gives a key, its English text and the last cell of its row. Most keys are keys of common.json, and
+// The words of the settings forms for units, inherited values, access lists, limits, secrets and
+// the outbound proxy, with the labels and short texts of fields of server.toml and node.toml.
+// Several tests read this table. A change of a word changes this table and common.json together.
+// Each row gives a key, its English text and a last cell. Most keys are keys of common.json, and
 // the last cell is then the text again. Two groups are not:
 // - A key such as "server.forwarder_timeout_ms" or "node.tcp_backlog" is the short form of a field
 //   of settingsFields, such as settingsFields.server.forwarder_timeout_ms. Its text is the label of

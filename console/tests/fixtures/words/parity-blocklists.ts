@@ -1,6 +1,6 @@
-// A copy of the tables "Words on the screen" of the design page of the blocklists of the console.
-// The design leaves this repository, so the tests read no page of it and share this copy. A change
-// of the table changes the design page, this copy and common.json together. Each row is a key of
+// The words of the blocklists: on the Blocklists page, and in the parts of the Rules page, the
+// Overview, the blocking switch and the search that deal with lists. Several tests read this table.
+// A change of a word changes this table and common.json together. Each row is a key of
 // common.json, its English text and the group of rows that adds or changes the key, such as
 // "setting-off" for the words of the setting that turns blocking off.
 export const PARITY_BLOCKLISTS_WORDS: readonly (readonly [string, string, string])[] = [

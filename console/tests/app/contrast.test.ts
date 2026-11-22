@@ -169,7 +169,7 @@ test("the math gives the known ratios of WCAG", () => {
   assert.equal(contrast(parseColor("oklch(1 0 0)"), parseColor("#ffffff")), 1)
   // #767676 is the lightest gray that passes on white, at 4.54:1.
   assert.equal(contrast(parseColor("#767676"), parseColor("#ffffff")).toFixed(2), "4.54")
-  // The light ochre of the first design, 4.24:1 on white, which failed the floor.
+  // The light ochre that the console had first, 4.24:1 on white, which failed the floor.
   assert.equal(contrast(parseColor("#a86f12"), parseColor("#ffffff")).toFixed(2), "4.24")
   // oklch(0.97 0 0), the light muted, is the gray #f5f5f5.
   assert.deepEqual(

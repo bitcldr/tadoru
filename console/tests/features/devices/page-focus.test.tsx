@@ -1,6 +1,6 @@
 // The focus of the devices page of features/devices/page.tsx, rendered: after an add, an edit, a
-// removal and its question, after "Undo", and after a move to another page, the focus lands where
-// the design of the page says. An open menu of a row of the devices table and of the groups table
+// removal and its question, after "Undo", and after a move to another page, the focus lands on the
+// place that each test names. An open menu of a row of the devices table and of the groups table
 // stays open while the page renders again. The page finds its rows through useFocusTarget, and the
 // conflict line is the ConflictLine of the core. The address of the router is a store that moves in
 // a later task, as a navigation does. The server is a stub of fetch.

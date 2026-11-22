@@ -1,6 +1,5 @@
-// Holds the words of the devices page to WORDS, the table "Words on the screen" of its design. Each
-// key of the table has its text in common.json, and each key that the helpers of features/devices/
-// can give has a text.
+// Holds the words of the devices page to WORDS, its table of words. Each key of the table has its
+// text in common.json, and each key that the helpers of features/devices/ can give has a text.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
@@ -16,9 +15,8 @@ import { listsOfRead } from "../../../lib/drafts/lists-read.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
 import { english } from "../../helpers.ts"
 
-// A copy of the table "Words on the screen" of the design page "The Devices" of the console. The
-// design leaves this repository, so the test reads no page of it. A change of the
-// table changes the design page, this copy and common.json together.
+// The words of the Devices page. Each row is a key of common.json and its English text. A change of
+// a word changes this table and common.json together.
 const WORDS: readonly (readonly [string, string])[] = [
   ["devices.title", "Devices"],
   ["devices.intro", "The devices that the server names, and the policy of each group."],

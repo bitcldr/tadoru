@@ -217,11 +217,11 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
   },
 }
 
-// The settings of the fixture whose entry comes with a later task, each with
-// that task. The fixture of a task comes from the server commit of its server
-// task, and that commit can sit on the server task of a later console task.
-// Until its entry lands, the page shows the setting read-only in "Other
-// settings". The task that adds the entry takes its key out.
+// The settings of the fixture whose form entry is not built yet, each with a
+// reason in plain words, such as "its form entry is not built yet".
+// The fixture comes from a server that can hold a setting with no form entry
+// in the console. Until its entry lands, the page shows the setting read-only
+// in "Other settings". The change that adds the entry takes its key out.
 const WAITING: Record<SettingsFile, Record<string, string>> = {
   server: {},
   node: {},
@@ -235,10 +235,10 @@ for (const file of FILES) {
     assert.deepEqual(missing, [])
   })
 
-  test(`each ${file} setting that waits for its task is in the schema and has no entry yet`, () => {
+  test(`each ${file} setting that waits for its entry is in the schema and has no entry yet`, () => {
     const keys = new Set(keysOf(file))
     for (const name of Object.keys(WAITING[file])) {
-      assert.ok(name in SCHEMAS[file], `${name} waits for ${WAITING[file][name]}, but the schema has no such property`)
+      assert.ok(name in SCHEMAS[file], `${name} waits (${WAITING[file][name]}), but the schema has no such property`)
       assert.ok(!keys.has(name), `${name} has its entry, so it waits no more`)
     }
   })

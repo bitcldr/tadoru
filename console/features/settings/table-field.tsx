@@ -48,7 +48,7 @@ type TableFieldProps = {
   onInput: (key: string, input: string) => void
 }
 
-// A list of tables, such as the forwards of a suffix (C3). Each entry is a
+// A list of tables, such as the forwards of a suffix. Each entry is a
 // row with its name in the mono face and one line that says what it does. A
 // rule of who can transfer a zone is one line, "From" and its networks. A
 // writer edits an entry in the form drawer, removes it, or adds one. The

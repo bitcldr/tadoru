@@ -1,8 +1,7 @@
-// Holds the words of the Zones pages to the copies of the tables "Words on the screen" of the
-// design pages "The Zones Pages", "Zone Files and Stub Zones" and "Fields for Each Record Type",
-// and to the keys of the page of a zone in the copy of the table of "Zone Transfers and NOTIFY".
-// Each key of the table has its text in common.json, and each key that the helpers of
-// features/zones/ can give has a text.
+// Holds the words of the Zones pages to their tables of words: ZONES_WORDS, ZONE_FILES_WORDS and
+// RECORD_FIELDS_WORDS, and to the keys of the page of a zone in ZONE_TRANSFERS_WORDS. Each key of
+// the table has its text in common.json, and each key that the helpers of features/zones/ can give
+// has a text.
 import assert from "node:assert/strict"
 import { readdirSync, readFileSync } from "node:fs"
 import { test } from "node:test"
@@ -24,8 +23,8 @@ import { ZONE_TRANSFERS_WORDS } from "../../fixtures/words/zone-transfers.ts"
 import { ZONES_WORDS } from "../../fixtures/words/zones.ts"
 import { english } from "../../helpers.ts"
 
-// The keys of the table of "Replace the Records, Comments and Expiry Times" that the landed
-// tasks use. Each task adds its keys here, so the table can name keys of later tasks.
+// The keys of REPLACE_AND_NOTES_WORDS that the zones pages use. A change that uses more keys of the
+// table adds them here, so the table can name keys that no page uses yet.
 const REPLACE_LANDED = [
   "zones.replaceSet.box",
   "zones.replaceSet.help",

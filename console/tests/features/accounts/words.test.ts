@@ -1,7 +1,7 @@
-// Holds the words of the Accounts page to the copy of the table "Words on the
-// screen" of the design page "Accounts and Your Account". Each key of the table
-// that starts with "accounts." has its text in common.json, and each key that
-// the helpers of features/accounts/ can give has a text. The keys of the tokens
+// Holds the words of the Accounts page to ACCOUNTS_WORDS, the table of the
+// words of the pages Accounts and Your account. Each key of the table that
+// starts with "accounts." has its text in common.json, and each key that the
+// helpers of features/accounts/ can give has a text. The keys of the tokens
 // follow the same rule, and so do the keys of Your account.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"

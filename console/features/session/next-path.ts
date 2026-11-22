@@ -1,5 +1,5 @@
 // Reads next from the address of the login page, and gives the page to open
-// after login. Only a page of the page map is kept: the paths of the
+// after login. Only a page of the console is kept: the paths of the
 // navigation and of their child pages, such as the page of one zone, and Your
 // account. The query string of the page stays, so a
 // link to a range, a filter or a cache name opens the same view after login.

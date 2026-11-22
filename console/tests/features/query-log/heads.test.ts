@@ -97,7 +97,7 @@ test("each row names its response code in the column Code", () => {
     /helper\.display\(\{\s*id: "code" satisfies ColumnId,\s*header: t\("queries\.code"\),\s*cell: \(\{ row \}\) => rcodeName\(row\.original\.rcode\),\s*\}\)/,
   )
   assert.match(table, /code: \{ head: "w-28", cell: "font-mono" \}/)
-  // Code stands after Result and before Time taken, as the head of the page map shows.
+  // Code stands after Result and before Time taken.
   const columns = table.slice(table.indexOf("helper.columns(["))
   const at = (id: string) => columns.indexOf(`id: "${id}" satisfies ColumnId`)
   assert.ok(at("result") > 0 && at("result") < at("code") && at("code") < at("elapsed"))

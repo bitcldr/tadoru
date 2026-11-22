@@ -37,7 +37,7 @@ test("nextPath refuses a path that starts with two slashes", () => {
   }
 })
 
-test("nextPath refuses a path outside the page map", () => {
+test("nextPath refuses a path outside the pages of the console", () => {
   for (const value of ["/login/", "/setup/", "/nothing/", "/queries/../login/", "/login/?next=/queries/"]) {
     assert.equal(nextPath(value), "/", value)
   }

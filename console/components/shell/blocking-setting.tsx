@@ -40,7 +40,7 @@ export function SwitchSettingOff({ shown, stale, writer, busy, trigger, onChange
     setOpen(next)
   }
   const inner = innerPhrase(shown.inner)
-  // Only a switch that is off too gets the button, as the design names.
+  // Only a writer gets the button, and only where the switch is off too.
   const canTurnOn = writer && shown.inner.kind === "off"
   // After the change works, the popover closes, and the focus goes back to
   // its trigger, because the button is gone.

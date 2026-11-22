@@ -127,7 +127,7 @@ export default defineConfig([
       ],
     },
   },
-  // The shadcn CLI owns components/ui/, and nobody edits it (AGENTS.md), so the rules of
+  // The shadcn CLI owns components/ui/, and nobody edits it by hand, so the rules of
   // accessibility do not read it. A use of its Button, Input or Textarea is checked as the
   // element (the setting above); the other parts are checked only as far as the rule sees them.
   {

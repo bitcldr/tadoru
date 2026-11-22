@@ -2,7 +2,7 @@
 // a suffix, [[forward]], the negative trust anchors,
 // [[negative_trust_anchor]], and the rules of who can transfer a zone,
 // [[zones.transfer.allow]]. A PATCH sends the whole list, and a read sent
-// back as it came is no change (C3). The form edits one entry at a time in a
+// back as it came is no change. The form edits one entry at a time in a
 // dialog. A test holds the members to the schemas Forward,
 // NegativeTrustAnchor and TransferAllow of tests/fixtures/openapi.json.
 

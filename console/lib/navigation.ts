@@ -1,7 +1,7 @@
-// The sidebar of the console, as data. It follows the table of the
-// sidebar in the page map of the design, and a test holds the two
-// together. Labels are i18next keys, not English text. Each path ends in
-// "/", because the router uses trailingSlash.
+// The sidebar of the console, as data. A test holds its groups, its pages and
+// their paths to the table of the sidebar in tests/lib/navigation.test.ts.
+// Labels are i18next keys, not English text. Each path ends in "/", because the
+// router uses trailingSlash.
 
 import type { Role } from "./session/store.ts"
 
