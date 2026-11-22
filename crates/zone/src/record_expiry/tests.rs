@@ -331,8 +331,8 @@ fn every_timed_ns_of_the_apex_can_go_and_the_untimed_one_stays() {
 /// 999 records at T-10 and a cut with its NS, its DS and its glue at T: the delegation goes whole
 /// or waits. The first sweep takes the 999 and leaves the 3, and the second takes the delegation.
 /// Split, the 1,000th record is the NS and the DS stays at a name with no cut, which `DsPlace`
-/// refuses. Control: with 997 records first, one sweep takes all. Break: `delegations`
-/// gives no delegation and the shrink of decision 503 is off.
+/// refuses. Control: with 997 records first, one sweep takes all. Break: `delegations` gives no
+/// delegation and the shrink is off.
 #[test]
 fn a_delegation_with_its_ds_goes_whole_across_the_bound() {
     let cut = "lab NS ns.lab{t}\n\
@@ -368,8 +368,8 @@ fn a_delegation_with_its_ds_goes_whole_across_the_bound() {
 
 /// A cut with two NS records, each with its own glue, all at T, after 999 records at T-10. Split
 /// between the two NS records, the glue of the first sits below the cut with no NS that names it,
-/// which `BelowCut` refuses. Whole, the four wait for the next sweep, which takes them.
-/// Break: `delegations` gives no delegation and the shrink of decision 503 is off.
+/// which `BelowCut` refuses. Whole, the four wait for the next sweep, which takes them. Break:
+/// `delegations` gives no delegation and the shrink is off.
 #[test]
 fn two_ns_records_of_a_cut_and_their_glue_go_together() {
     let mut lines: String = (0..999)
@@ -494,8 +494,8 @@ fn a_zone_that_no_sweep_takes_is_refused() {
     assert_eq!(removed(&keyed, T), ["a.home.arpa. TXT"]);
 }
 
-/// A replay of a frame of a sweep is refused as the sweep is, so the writer of task 20 can trust
-/// either. Here the change of a refused sweep, replayed, breaks the same rule.
+/// A replay of a frame of a sweep is refused as the sweep is, so the writer can trust either. Here
+/// the change of a refused sweep, replayed, breaks the same rule.
 #[test]
 fn the_replay_of_a_refused_change_breaks_the_same_rule() {
     let before =
@@ -540,11 +540,11 @@ fn a_refused_prefix_shrinks_to_one_that_passes() {
     assert_eq!(swept.left, 0);
 }
 
-/// Two cuts whose servers sit below each other with no glue: `b` names `ns.z` and a server
-/// outside the zone, which is due at T, and `z` names `ns.b`, due at T too. After 999 records at
-/// T-10, the bound takes the outside server of `b` and leaves `z`, so `b` and `z` reach each other
-/// alone (`NoGlue`). The sweep takes the 999 alone, and the next sweep takes both NS records
-/// (review ZE-001). Control: after 998 records, one sweep takes all. Break: no shrink.
+/// Two cuts whose servers sit below each other with no glue: `b` names `ns.z` and a server outside
+/// the zone, which is due at T, and `z` names `ns.b`, due at T too. After 999 records at T-10, the
+/// bound takes the outside server of `b` and leaves `z`, so `b` and `z` reach each other alone
+/// (`NoGlue`). The sweep takes the 999 alone, and the next sweep takes both NS records. Control:
+/// after 998 records, one sweep takes all. Break: no shrink.
 #[test]
 fn sibling_cuts_with_no_glue_shrink_across_the_bound() {
     let tail = "b NS ns.z\nb NS ns.example.net.{t}\nz NS ns.b{t}\n";
@@ -697,8 +697,8 @@ fn seeds_for_the_record_expiry_target() {
     // The label, the scheme, the limit, the time of the serial, then the count, the pattern and
     // the key.
     type Seed<'a> = (&'a str, u8, u32, u32, [u8; 3], &'a str);
-    // The cases of the reviews of task 19: each is due on 2026-09-02, and the two across the bound
-    // come after 999 records due on 2026-09-01.
+    // These cases are each due on 2026-09-02, and the two across the bound come after 999 records
+    // due on 2026-09-01.
     let head = "$TTL 300\n@ SOA ns admin 1 3600 600 604800 300\n@ NS ns\nns A 192.0.2.53\n";
     let (first, second) = (
         " ;expires=2026-09-01T00:00:00Z",
@@ -721,7 +721,7 @@ fn seeds_for_the_record_expiry_target() {
     let mx_wildcard = format!(
         "{head}{ahead}mail A 192.0.2.25{second}\nzz MX 10 mail{second}\n* CNAME elsewhere.example.\n"
     );
-    // The case of review ZE-F-001: a prefix that passes between two that fail, at rising times.
+    // A prefix that passes between two that fail, at rising times.
     let at = |group: u64| {
         format!(
             " ;expires={}",

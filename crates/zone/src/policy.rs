@@ -16,7 +16,7 @@ use crate::Zone;
 #[cfg(test)]
 thread_local! {
     /// The rules that [`Zone::rules_cover`] read on this thread, which a test of the cost of a
-    /// refresh bounds (A3F-001).
+    /// refresh bounds.
     pub(crate) static RULE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -60,8 +60,8 @@ impl Zone {
 
     /// The rules of this zone of `sender`, over UDP where `udp` says so, the rules of an update of
     /// that sender as [`Zone::allows`] reads them: none for a zone without a policy. A refresh of
-    /// aging takes them once for its update. Review found a refresh that read every rule
-    /// for each record that it moved (A3F-001).
+    /// aging takes them once for its update. Review found a refresh that read every rule for each
+    /// record that it moved.
     pub(crate) fn rules_of(&self, sender: IpAddr, udp: bool) -> Vec<&UpdateRule> {
         self.policy
             .as_ref()
@@ -219,9 +219,9 @@ impl Aging {
     }
 }
 
-/// One reading of the clock of aging, for one update. The applier reads it once,
-/// under its lock, for a client update of a zone with `[update.aging]`, and hands it to
-/// [`Zone::update_aged`]. The clock that gives it is A6a's.
+/// One reading of the clock of aging, for one update. The applier reads it once, under its lock,
+/// for a client update of a zone with `[update.aging]`, and hands it to [`Zone::update_aged`]. The
+/// clock that gives it is outside this crate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgingNow {
     /// The clock runs: a new record takes this time, and an open gate moves times to it.

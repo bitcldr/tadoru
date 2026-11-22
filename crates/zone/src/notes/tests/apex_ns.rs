@@ -1,6 +1,5 @@
-//! The rule of the NS record of the apex with no expiry time in the read of files, the replay of
-//! a frame and the fold of a run (ADR-334 point 5, task 11 of
-//! `11-console-parity/01-zone-editing.md`, reviews NE-P-003 and Q4 of its plan pass).
+//! The rule of the NS record of the apex with no expiry time in the read of files, the replay of a
+//! frame and the fold of a run.
 
 use crate::journal::{Noted, Transaction};
 use crate::{Change, Expiry, Files, Notes, ReplayError, Zone, ZoneError, ZoneId};

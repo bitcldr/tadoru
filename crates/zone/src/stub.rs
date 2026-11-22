@@ -616,7 +616,7 @@ mod tests {
         assert!(mended.warnings().is_empty(), "{:?}", mended.warnings());
         assert_eq!(read.servers(), mended.servers());
         assert_eq!(read.servers()[0].addresses(), [address("10.0.0.53")]);
-        // Two such lines are one warning, with the first line and the count (review REC-004).
+        // Two such lines are one warning, with the first line and the count.
         let two = "$TTL 300\r\n@ IN NS ns\\\r\n@ IN NS ns2\\\r\nns\\013 IN A 10.0.0.53\r\n\
                    ns2\\013 IN A 10.0.0.54\r\n";
         let read = StubServers::read(&name("corp.example"), two).expect("it loads");
@@ -659,7 +659,7 @@ mod tests {
 
     /// An address that the walk never asks is refused at its line, by the rule of the walk: this
     /// machine, no address, link-local and multicast, in both families. A private address is a
-    /// server on the network of the operator, and reads (ST1-002).
+    /// server on the network of the operator, and reads.
     #[test]
     fn an_address_that_the_walk_never_asks_is_refused() {
         for bad in [

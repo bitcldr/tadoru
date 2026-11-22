@@ -1,18 +1,17 @@
-//! The frames of aging, as this build replays them (A1a1 and A1a3 of
-//! `09-authoritative-zones/10-dynamic-updates-later.md`).
+//! The frames of aging, as this build replays them.
 //!
 //! The writer of this build writes a time only where a change carries one (`Change.times`), which
-//! is a carry through a replacement since A1a4. The frames of [`written`] come from that writer and
-//! changes that carry no time, from a zone whose file marks a record. The frames of aging that no
-//! writer of this build writes are made by hand: a time on an add, a change of times alone at an
-//! equal serial, a time on a turn on, an add off, the SOA and a record held off.
+//! is a carry through a replacement. The frames of [`written`] come from that writer and changes
+//! that carry no time, from a zone whose file marks a record. The frames of aging that no writer of
+//! this build writes are made by hand: a time on an add, a change of times alone at an equal
+//! serial, a time on a turn on, an add off, the SOA and a record held off.
 //!
-//! A build before A1a3 stopped a zone at each frame of aging, by point 4 of ADR-156, and A1a1 held
-//! it: a time set alone, a time set and one cleared, a change with a time set, and a time on a turn
-//! on, an add off, the SOA, a record held off or out of range gave `Refreshed`. A time cleared
-//! alone and a removal at an equal serial gave `SerialNotAhead`, and a change that clears the time
-//! of a kept record gave `Held`. This build replays each by the rules of aging, and the expected
-//! times of each case are written out as literal lists, never computed by the code under test.
+//! An earlier build stopped a zone at each frame of aging, and held it: a time set alone, a time
+//! set and one cleared, a change with a time set, and a time on a turn on, an add off, the SOA, a
+//! record held off or out of range gave `Refreshed`. A time cleared alone and a removal at an equal
+//! serial gave `SerialNotAhead`, and a change that clears the time of a kept record gave `Held`.
+//! This build replays each by the rules of aging, and the expected times of each case are written
+//! out as literal lists, never computed by the code under test.
 
 use std::num::NonZeroU64;
 
@@ -102,8 +101,8 @@ enum Want {
 /// for each way a record changes, each with the times after it. A removal, a turn off, a new
 /// lifetime, another case of the owner, another case of a name in the data and a delete and an add
 /// of the same record each remove a marked record and add none with a time, so its time goes. A
-/// frame of a build before A1a4 is such a frame, and it replays as static. A turn on, an add off
-/// and the SOA alone keep the times.
+/// frame of an earlier build is such a frame, and it replays as static. A turn on, an add off and
+/// the SOA alone keep the times.
 fn written() -> Vec<(&'static str, Transaction, Vec<String>)> {
     let zone = marked();
     let (www, old) = (
@@ -443,7 +442,7 @@ fn by_hand() -> Vec<(&'static str, Transaction, Want)> {
         Want::Times(vec![alias_at(MARKED_AT), www_at(MARKED_AT)]),
     ));
     // A key that the same frame turns on, then adds with a time, and a record that the frame adds
-    // twice (A1N-001).
+    // twice.
     let mut on_then_time = moving(
         &zone,
         Change {
@@ -523,8 +522,8 @@ fn by_hand() -> Vec<(&'static str, Transaction, Want)> {
             }),
         ));
     }
-    // A second time change of one record in a frame is refused, as a second add is (B1C-003): two
-    // sets, two clears, and a set and a clear.
+    // A second time change of one record in a frame is refused, as a second add is: two sets, two
+    // clears, and a set and a clear.
     for (label, first, second) in [
         (
             "two sets of one record",
@@ -569,7 +568,7 @@ fn the_frames_of_aging_replay_by_their_rules() {
                 assert_eq!(times(&one), want, "{label}");
                 assert_eq!(fold.as_ref(), Ok(&one), "{label}: the fold");
                 // The fold itself took the frame, rather than the replay one by one after it gave
-                // way (A1N-003).
+                // way.
                 assert_eq!(
                     zone.folded(std::iter::once(&frame)).as_ref(),
                     Some(&one),
@@ -684,7 +683,7 @@ fn seeds_of_aging_for_the_replay_fold_target() {
 /// `Zone::onto` holds the range of a time on its own, for a caller that skips `Zone::alone`: a time
 /// past the last moment of a mark, on a time change of a served record and on a new record, is
 /// refused with `TimeRange`, and the sets keep no such time. Break: the refused set of the time
-/// thrown away, which loses the time in silence (review B2N-008).
+/// thrown away, which loses the time in silence.
 #[test]
 fn the_replay_onto_the_sets_refuses_a_time_past_the_range() {
     let zone = marked();
@@ -715,11 +714,11 @@ fn the_replay_onto_the_sets_refuses_a_time_past_the_range() {
 }
 
 /// The seeds of the fuzz target `replay_fold` for its check of the bound of the text: frames whose
-/// change the target reads in order, by identity, as the replay does (B1C-002, B1N-001). A record
-/// beside a line turned off of its owner and type, a removal of a line turned off and an add of it,
-/// a turn on in another case and at another lifetime, an add of a record held off and then a new
-/// record, a turn off and then an add of the same record, and an add off and then an add of it.
-/// Each replays, so the target checks its bound.
+/// change the target reads in order, by identity, as the replay does. A record beside a line turned
+/// off of its owner and type, a removal of a line turned off and an add of it, a turn on in another
+/// case and at another lifetime, an add of a record held off and then a new record, a turn off and
+/// then an add of the same record, and an add off and then an add of it. Each replays, so the
+/// target checks its bound.
 #[test]
 fn seeds_of_the_bound_for_the_replay_fold_target() {
     let zone = marked();

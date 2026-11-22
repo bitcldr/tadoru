@@ -1,5 +1,4 @@
-//! What a change does to the time that each record of a zone last changed (ADR-307,
-//! `09-authoritative-zones/07-zone-types.md`, "The time a record last changed").
+//! What a change does to the time that each record of a zone last changed.
 //!
 //! A record is its identity: its owner in any case, its type and its canonical data, as
 //! [`record_key`] gives it, or an ANAME line by its owner and its target. Its time moves where it

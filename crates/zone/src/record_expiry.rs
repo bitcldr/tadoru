@@ -1,9 +1,8 @@
-//! The expiry sweep (ADR-334, "The expiry sweep" of `11-console-parity/01-zone-editing.md`): which
-//! records of a zone are past their expiry time, and the bounded change of one sweep that removes
-//! them ([`Zone::remove_expired`]).
+//! The expiry sweep: which records of a zone are past their expiry time, and the bounded change of
+//! one sweep that removes them ([`Zone::remove_expired`]).
 //!
 //! Pure: the zone, a limit and the time of the serial in, the change of one sweep out. The zone
-//! clock, the writer of the sweep and its scheduler are tasks 16 to 21.
+//! clock, the writer of the sweep and its scheduler are elsewhere.
 
 use std::collections::{BTreeMap, HashMap, hash_map::Entry};
 use std::time::SystemTime;
@@ -96,10 +95,9 @@ fn join(parent: &mut [usize], one: usize, other: usize) {
 }
 
 impl Zone {
-    /// One expiry sweep of this zone: the records, served or turned off, whose expiry time is at
-    /// or before `limit`, within the bound of one sweep (ADR-334, the bound of ADR-156 point 8).
-    /// The caller gives now, or the last time of the zone clock while the outage rule holds the
-    /// records after it.
+    /// One expiry sweep of this zone: the records, served or turned off, whose expiry time is at or
+    /// before `limit`, within the bound of one sweep. The caller gives now, or the last time of the
+    /// zone clock while the outage rule holds the records after it.
     ///
     /// The records go in groups, and a group goes whole or waits. The timed records
     /// of one delegation are one group: the NS and DS records of its cuts and their glue
@@ -115,10 +113,10 @@ impl Zone {
     /// taken (`off_removed`), each in the order of the zone, so the frame does not depend on the
     /// times. It holds no note and no time: a record that leaves loses both. Where the zone after
     /// breaks a rule of a zone and the bound left groups, a rule can tie a group taken to one left,
-    /// so the longest shorter prefix of the groups that passes goes in its place (decisions 503 and
-    /// 507), and `left` counts the groups that it gives back. Where no prefix passes, or where
-    /// every due group fits, the sweep removes nothing ([`SweepOutcome::Refused`]), with the change
-    /// and the error of the whole prefix. The check across files is the writer's.
+    /// so the longest shorter prefix of the groups that passes goes in its place, and `left` counts
+    /// the groups that it gives back. Where no prefix passes, or where every due group fits, the
+    /// sweep removes nothing ([`SweepOutcome::Refused`]), with the change and the error of the
+    /// whole prefix. The check across files is the writer's.
     pub fn remove_expired(
         &self,
         limit: Expiry,
@@ -199,12 +197,12 @@ impl Zone {
             },
             // Every due group fits: the zone as the operator timed it breaks the rule.
             Err(error) if left == 0 => SweepOutcome::Refused { error, change },
-            // The bound left groups, and a rule can tie a group taken to one left (decisions 503
-            // and 507). The sweep scans the shorter prefixes of its groups, the longest first, and
-            // takes the first that passes every rule of a zone in the rebuild. Whether a prefix
-            // passes is not monotone in its length, so a search that skips a prefix can miss every
-            // one that passes. The scan costs up to 999 rebuilds more, once per
-            // try, and only where the bound left groups and the whole prefix breaks a rule.
+            // The bound left groups, and a rule can tie a group taken to one left. The sweep scans
+            // the shorter prefixes of its groups, the longest first, and takes the first that
+            // passes every rule of a zone in the rebuild. Whether a prefix passes is not monotone
+            // in its length, so a search that skips a prefix can miss every one that passes. The
+            // scan costs up to 999 rebuilds more, once per try, and only where the bound left
+            // groups and the whole prefix breaks a rule.
             Err(error) => {
                 let mut found = None;
                 for count in (1..taken.len()).rev() {
@@ -360,10 +358,10 @@ impl Zone {
     /// and each glue record. Two cuts are one delegation where one glue record ties them: their NS
     /// records name it, or it sits below the one and the NS records of the other name it. So a
     /// sweep that takes a delegation whole keeps the rules of a cut that tie it by its records:
-    /// `DsPlace`, `BelowCut` and `NoGlue`. Cuts whose servers sit below each other
-    /// with no glue are not tied here, and neither is the target of an MX: the shrink of decision
-    /// 503 meets those (reviews ZE-001 and ZE-A-001). A delegation is named by the least key of its
-    /// cuts, so the names do not depend on the order of a map.
+    /// `DsPlace`, `BelowCut` and `NoGlue`. Cuts whose servers sit below each other with no glue are
+    /// not tied here, and neither is the target of an MX: the shrink of the sweep meets those. A
+    /// delegation is named by the least key of its cuts, so the names do not depend on the order of
+    /// a map.
     fn delegations(&self) -> HashMap<RecordKey, usize> {
         if self.cuts.is_empty() {
             return HashMap::new();

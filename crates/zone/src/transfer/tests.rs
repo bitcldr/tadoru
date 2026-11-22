@@ -337,8 +337,8 @@ mod order {
         assert_eq!(order(&plain).len() + 5, sent.len());
     }
 
-    /// The forms of a transfer are the transferable part of the digest of `01-serial-witness.md`.
-    /// After one changed address, they are not the part of the zone before.
+    /// The forms of a transfer are the transferable part of the digest of the zone. After one
+    /// changed address, they are not the part of the zone before.
     #[test]
     fn the_records_of_a_transfer_are_the_transferable_part_of_the_digest() {
         let full = zone(BODY);

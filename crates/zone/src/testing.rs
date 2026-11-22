@@ -1,7 +1,6 @@
-//! Helpers of tests: the strict apply of a difference, which the tests of this crate, of
-//! `pipeline` and the fuzz target `zone_differences` share (`docs/12-zone-replication/03-ixfr.md`,
-//! "The strict apply of a test"), and the generators that the tests of more than one module of this
-//! crate share.
+//! Helpers of tests: the strict apply of a difference, which the tests of this crate, of `pipeline`
+//! and the fuzz target `zone_differences` share, and the generators that the tests of more than one
+//! module of this crate share.
 //!
 //! Outside this crate it is behind the feature `test-support`, which a crate turns on in its
 //! `[dev-dependencies]` alone, in a build with debug assertions, as every test hook of the
@@ -211,10 +210,10 @@ mod drawn {
     }
 
     /// A drawn zone with records turned off that a turn on makes aliases of: a CNAME alone at its
-    /// name, a CNAME beside an address, and a DNAME. The fold test keeps its own zones, so its seeds
-    /// stay as they are (RZ2-001). Its SOA has the serial `serial`, so a test of the serial after a
-    /// change reaches serials other than 1 (RZ7-004), and `extra` is put after the drawn lines as it
-    /// is, such as an ANAME that a change must keep (RZ7-005).
+    /// name, a CNAME beside an address, and a DNAME. The fold test keeps its own zones, so its
+    /// seeds stay as they are. Its SOA has the serial `serial`, so a test of the serial after a
+    /// change reaches serials other than 1, and `extra` is put after the drawn lines as it is, such
+    /// as an ANAME that a change must keep.
     pub(crate) fn drawn_zone_with_aliases(draw: &mut Draw, serial: u32, extra: &str) -> Zone {
         let (_, text) = drawn_zone(draw);
         let mut text = text.replacen("admin 1 3600", &format!("admin {serial} 3600"), 1) + extra;

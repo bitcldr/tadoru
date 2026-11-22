@@ -1,11 +1,9 @@
-//! The publish of a set of zones with the list of each zone that it names
-//! (`docs/12-zone-replication/03-ixfr.md`, "One atomic publish", ADR-195 Decisions 2 and 3,
-//! ADR-311).
+//! The publish of a set of zones with the list of each zone that it names.
 //!
 //! The set after is built by any setter of [`Zones`] and checked. [`Zones::with_published`] then
 //! decides the list of each zone that the publish names, from the zone and the list that the set
-//! before holds at its id, by the rules of precedence below, and computes the digest of each
-//! zone after itself rather than take one from its caller (IX2P-001 of the plan pass).
+//! before holds at its id, by the rules of precedence below, and computes the digest of each zone
+//! after itself rather than take one from its caller.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -31,8 +29,7 @@ pub struct Published<'a> {
     pub how: Publish<'a>,
 }
 
-/// How a zone publishes, which `config` names at each publish (`03-ixfr.md`, "Each publish, and
-/// its `Publish`").
+/// How a zone publishes, which `config` names at each publish.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Publish<'a> {
     /// The publish of a journal command onto a zone that serves: an update, a change of records,
@@ -121,7 +118,7 @@ pub enum PublishError {
     #[error("the set holds no zone {0} of an operator to publish")]
     NotHeld(ZoneId),
     /// The publish names this zone twice. Two entries of one zone could let the order of the list
-    /// pass over the precedence of a fresh list (IX2P-002 of the plan pass).
+    /// pass over the precedence of a fresh list.
     #[error("the publish names the zone {0} twice")]
     Twice(ZoneId),
 }

@@ -234,8 +234,8 @@ fn a_file_of_skipped_records_alone_is_unchanged() {
 }
 
 /// Without `replace`, a merge into a set that the zone serves adds to it and takes nothing: the
-/// zone after serves every record that it served and the records of the file, each at its
-/// lifetime, with its notes and its time (review ZI-002).
+/// zone after serves every record that it served and the records of the file, each at its lifetime,
+/// with its notes and its time.
 #[test]
 fn a_merge_without_replace_keeps_every_record_of_a_set() {
     let before = zone(true);

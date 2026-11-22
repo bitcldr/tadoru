@@ -205,7 +205,7 @@ fn each_held_type_gives_a_line_that_reads_back() {
 
 /// The read back holds each part of the record: the owner in its case, the lifetime, the type, and
 /// the octets of the data. A part that differs makes no line, also where the data compares equal
-/// without case, and where the octets are the same under another type (review RL-003).
+/// without case, and where the octets are the same under another type.
 #[test]
 fn a_line_is_the_record_only_where_each_part_is_the_same() {
     let made = record_at(
@@ -253,9 +253,9 @@ fn longest_mandatory() -> Vec<u8> {
     bytes
 }
 
-/// The longest line that a record gives, about 284 KB: an SVCB in AliasMode whose `mandatory`
-/// lists the keys 1 to 32,764, the seven with a name by their name and the rest as `keyNNNNN`. It
-/// reads back (review RL-001).
+/// The longest line that a record gives, about 284 KB: an SVCB in AliasMode whose `mandatory` lists
+/// the keys 1 to 32,764, the seven with a name by their name and the rest as `keyNNNNN`. It reads
+/// back.
 #[test]
 fn the_longest_mandatory_gives_the_longest_line() {
     let wire = longest_mandatory();
@@ -324,7 +324,7 @@ fn minfo_and_an_unknown_type_go_in_the_generic_form() {
         r"x.example. 300 IN TYPE10 \# 1 AB",
     );
     // A CAA whose tag has a capital, which the text form reads in lower case, goes in the generic
-    // form, which keeps its octets (review of the plan, Q2). In lower case, the text form.
+    // form, which keeps its octets. In lower case, the text form.
     gives(
         &record(RecordType::CAA, "000549737375656361"),
         r"x.example. 300 IN CAA \# 9 000549737375656361",
@@ -674,9 +674,8 @@ fn seed(owner: &[u8], rtype: u16, class: u16, data: &[u8]) -> Vec<u8> {
     bytes
 }
 
-/// The data of an SVCB record of 60,007 octets: priority 1, the root, 10,000 empty parameters,
-/// and a `mandatory` that lists them all, which the check of self-consistency walks (review
-/// RL-P-001).
+/// The data of an SVCB record of 60,007 octets: priority 1, the root, 10,000 empty parameters, and
+/// a `mandatory` that lists them all, which the check of self-consistency walks.
 fn long_mandatory() -> Vec<u8> {
     let mut bytes = octets("0001000000");
     bytes.extend_from_slice(&20_000_u16.to_be_bytes());

@@ -1,4 +1,4 @@
-//! The comment of a record, read, kept and exported (ADR-334 points 1 and 5).
+//! The comment of a record, read, kept and exported.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -72,9 +72,9 @@ fn soa(zone: &Zone) -> Record<'static> {
 }
 
 /// The comment after a record, the comment after its mark, and the comment of an `;off` line, as
-/// the feature file writes them. A comment of blanks alone and a mark alone give none. Breaks: take
-/// the comment from its `;` whatever its mark in `master::record_comment`, and `test page` reads
-/// with the mark; push no `off_comments` in the reader, and the `;off` line has none.
+/// the design writes them. A comment of blanks alone and a mark alone give none. Breaks: take the
+/// comment from its `;` whatever its mark in `master::record_comment`, and `test page` reads with
+/// the mark; push no `off_comments` in the reader, and the `;off` line has none.
 #[test]
 fn a_comment_after_a_record_after_its_marks_and_on_an_off_line() {
     let zone = with(
@@ -535,8 +535,8 @@ fn moving(zone: &Zone, mut change: Change) -> Transaction {
 
 /// The fold looks only at the identities with notes. A run of many transactions that move the
 /// serial and remove and add a record with no note leaves nothing to forget, and the removal of the
-/// one record with a note leaves one identity (review CR-003). Break: drop the filter of the notes
-/// in `Zone::left_by`, and each SOA and each `nas` that a transaction removes joins the set.
+/// one record with a note leaves one identity. Break: drop the filter of the notes in
+/// `Zone::left_by`, and each SOA and each `nas` that a transaction removes joins the set.
 #[test]
 fn the_fold_tracks_only_the_identities_with_notes() {
     let zone = with("www IN A 192.0.2.80 ; the web\nnas IN A 192.0.2.10\n");

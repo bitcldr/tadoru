@@ -1,5 +1,4 @@
-//! The notes of a frame of the journal, as this build replays and folds them (ADR-334 point 4,
-//! "The notes in the journal" in `11-console-parity/01-zone-editing.md`).
+//! The notes of a frame of the journal, as this build replays and folds them.
 //!
 //! No writer of this build writes a note yet, so each frame with notes is made by hand. The notes
 //! that each case wants are written out as literal lists, never computed by the code under test.
@@ -413,7 +412,7 @@ fn sealed(fields: &[u8]) -> Vec<u8> {
     bytes
 }
 
-/// A frame of times alone as the writer before ADR-334 wrote it, written out by hand: a change of
+/// A frame of times alone as the writer before notes wrote it, written out by hand: a change of
 /// sequence 1 at serial 1 to 1, at the time 1, of command 0, that removes nothing and adds
 /// `www.home.arpa 60 IN A 192.0.2.80` as new with the time 1,790,000,000, and holds no section of
 /// notes. It reads with no note, and it replays and folds as before: it sets the time of `www`,

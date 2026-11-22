@@ -1,5 +1,4 @@
-//! Who can transfer a zone, and what a transfer of it sends (`docs/12-zone-replication/02-axfr.md`,
-//! ADR-190 and ADR-303).
+//! Who can transfer a zone, and what a transfer of it sends.
 //!
 //! The rules live here rather than in `config` because two crates read them: `config` checks them
 //! as it reads a revision, and `pipeline` asks them for each transfer. Neither depends on the
@@ -37,7 +36,7 @@ impl Requester {
 }
 
 /// One `[[transfer.allow]]` table: the conditions that a client must all match. This build has one
-/// condition, `from`. `05-tsig.md` adds `key`.
+/// condition, `from`. TSIG adds `key`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransferRule {
     networks: Vec<IpNet>,

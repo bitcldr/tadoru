@@ -89,7 +89,7 @@ pub fn addable(rtype: RecordType) -> Result<(), NotAddable> {
 /// once for each origin of the reader. Each read is linear in the line, but for the sort of the
 /// parameters of an SVCB. The line of a record of 65,535 octets of data is at most about 290 KB:
 /// 132 KB in the generic form, 262 KB for a TXT of escapes, and 284 KB for an SVCB in AliasMode
-/// whose `mandatory` lists the keys 1 to 32,764 (review RL-001).
+/// whose `mandatory` lists the keys 1 to 32,764.
 pub fn record_line(record: &Record<'_>) -> Result<String, NotAddable> {
     if record.class != Class::IN {
         return Err(NotAddable::Class);

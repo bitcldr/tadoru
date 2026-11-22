@@ -46,10 +46,10 @@ fn a_line_reads_with_or_without_a_lifetime_and_a_class() {
     assert_eq!(opaque.record_type(), RecordType::new(65000));
 }
 
-/// The check of the bytes outside words is linear: a line takes at most one step for each octet
-/// and one for each word. A line of 2,000 quoted words of ten `;` first, then the lines that made
-/// the old check quadratic: 65,541 such words, and 59,998 words with one quoted word of 900,000 `;`
-/// (review of task 10, R10A-1). Each answers with its record or a refusal of it.
+/// The check of the bytes outside words is linear: a line takes at most one step for each octet and
+/// one for each word. A line of 2,000 quoted words of ten `;` first, then the lines that made the
+/// old check quadratic: 65,541 such words, and 59,998 words with one quoted word of 900,000 `;`.
+/// Each answers with its record or a refusal of it.
 #[test]
 fn the_check_of_a_line_is_linear() {
     let quoted = |count: usize| vec!["\";;;;;;;;;;\""; count].join(" ");
@@ -76,8 +76,7 @@ fn the_check_of_a_line_is_linear() {
 }
 
 /// A backslash at the very end of a line escapes nothing, so the line is refused rather than read
-/// without it, and so is an owner. An escaped backslash is an octet of its word (review of task
-/// 10, R10AA-003).
+/// without it, and so is an owner. An escaped backslash is an octet of its word.
 #[test]
 fn a_dangling_backslash_is_refused() {
     for text in [
@@ -210,7 +209,7 @@ fn a_relative_name_in_the_data_is_refused_for_each_type() {
 
 /// A byte that a backslash escapes stays in its word: `\;`, `\(`, `\)`, `\@` and `\$` in an owner
 /// and in a name of the data read as the bytes of a label, and the line of the record that they
-/// make reads back to the same record (review of the plan of task 10, T10P-005).
+/// make reads back to the same record.
 #[test]
 fn an_escaped_byte_stays_in_its_word() {
     let text = r"a\;b\(c\)\@d\$e.example. 300 IN MX 10 m\;x\$\@\(\).example.";
@@ -258,7 +257,7 @@ fn an_aname_and_a_signer_type_are_named_apart() {
         assert_eq!(read_line(text), Ok(Line::Signed(rtype)), "{text}");
     }
     // The name of the data of a signer type follows the rule of every name: a relative one is a
-    // relative name, not a type that a signer makes (review of task 10, R10A-2).
+    // relative name, not a type that a signer makes.
     for text in [
         "x.example. NSEC next A",
         "x.example. NSEC @ A",
@@ -386,7 +385,7 @@ fn seeds_for_the_edit_line_target() {
         seeds.push((label.to_owned(), text.to_owned()));
     }
     // A long line of quoted `;`, which made the check of the bytes outside words quadratic, so a
-    // campaign takes inputs of its length (review of task 10, R10A-1).
+    // campaign takes inputs of its length.
     seeds.push((
         String::from("long-semicolons"),
         format!("x.example. TXT {}", vec!["\";;;;;;;;;;\""; 8_192].join(" ")),

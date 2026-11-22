@@ -1,6 +1,5 @@
 //! The notes of a record written into the line that holds it: `Document::apply` sets, changes and
-//! clears a comment and a mark of an expiry time in place, and keeps the rest of the line (rule 11
-//! of `09-authoritative-zones/04-zone-files.md`, task 9 of `11-console-parity/01-zone-editing.md`).
+//! clears a comment and a mark of an expiry time in place, and keeps the rest of the line.
 
 use dns_proto::{Class, Name, RData, Record, RecordType, Ttl};
 
@@ -450,9 +449,9 @@ fn the_notes_to_a_zone_name_each_record_whose_notes_differ() {
 /// `Change::with_notes` refuses what the replay refuses: a note of the SOA and one identity twice,
 /// here in two cases of its owner. A change of a note alone is no empty change, and the bound of
 /// the text after it counts the comment and 3 more for `; `, as the zone after it counts. Breaks:
-/// count no notes in `Change::is_empty`; take no note in `Change::text_bound_after`, and the
-/// bound misses 103 octets; take the old notes away with a saturating subtraction, and the bound
-/// of 102 gives `Some(0)` (review NW-001).
+/// count no notes in `Change::is_empty`; take no note in `Change::text_bound_after`, and the bound
+/// misses 103 octets; take the old notes away with a saturating subtraction, and the bound of 102
+/// gives `Some(0)`.
 #[test]
 fn a_change_takes_its_notes_as_the_replay_does() {
     let (zone, _) = read(&format!("{HEAD}www IN A 192.0.2.80\n"), true);
@@ -486,7 +485,7 @@ fn a_change_takes_its_notes_as_the_replay_does() {
     assert_eq!(after.text_bound(), before + 103);
     let cleared = noting(&www, None, None);
     assert_eq!(cleared.text_bound_after(&after, before + 103), Some(before));
-    // A bound that drifted below the notes that a clear takes away is no bound (review NW-001).
+    // A bound that drifted below the notes that a clear takes away is no bound.
     assert_eq!(cleared.text_bound_after(&after, 103), Some(0));
     assert_eq!(cleared.text_bound_after(&after, 102), None);
 }
@@ -497,8 +496,8 @@ const GENERIC_SOA: &str = "@ IN SOA \\# 51 026e7304686f6d650461727061000561646d6
 
 /// A SOA in the generic form has no serial word, so a move of its serial writes its line anew by
 /// rule 3. The new line keeps the comment of the SOA, which the zone carries to each new SOA,
-/// though the serial gives the SOA another identity (review NW-002). Break: key the SOA by its
-/// identity in `carried_key`, and the new line has no comment.
+/// though the serial gives the SOA another identity. Break: key the SOA by its identity in
+/// `carried_key`, and the new line has no comment.
 #[test]
 fn a_soa_written_anew_keeps_its_comment() {
     let text = format!("$TTL 300\n{GENERIC_SOA} ; the authority\n@ IN NS ns\nns IN A 192.0.2.1\n");
@@ -529,8 +528,8 @@ fn a_soa_written_anew_keeps_its_comment() {
 
 /// A note whose comment ends in a backslash, on the last line of a text with no line end, leaves
 /// the text ending in that backslash. The line then takes its line end, so the text keeps the
-/// comment, and a change of nothing gives it back byte for byte rather than `Canonical` (review
-/// NW-A-002). Break: write no line end after such a comment in `Document::apply`.
+/// comment, and a change of nothing gives it back byte for byte rather than `Canonical`. Break:
+/// write no line end after such a comment in `Document::apply`.
 #[test]
 fn a_comment_that_ends_in_a_backslash_ends_its_line() {
     let text = format!("{HEAD}www IN A 192.0.2.80");
