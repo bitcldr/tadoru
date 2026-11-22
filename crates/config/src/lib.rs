@@ -17,6 +17,7 @@ pub mod defaults;
 pub mod error;
 pub mod file_error;
 pub mod generation;
+pub mod grants;
 pub mod journal;
 pub mod learned_stubs;
 pub mod list_import;
@@ -67,9 +68,9 @@ pub use command::fail_journal_step_for_tests;
 pub use command::fail_next_thaw_append_for_tests;
 pub use command::{
     Against, Applied, CheckedChange, Checkpointed, Command, CommandError, CommandOutcome,
-    ConfigManager, Cut, CutDecision, DifferenceLists, DryRun, Freeze, Gone, HandCheckpoint,
-    JournalCommandError, JournalCount, MoveOutcome, NextStart, Overwrite, Payload, Projected,
-    RecordTag, Remake, RemakeDecision, Replayed, SkippedFiles, Stated, Statement,
+    ConfigManager, Cut, CutDecision, DifferenceLists, DryRun, Freeze, Gone, Granting,
+    HandCheckpoint, JournalCommandError, JournalCount, MoveOutcome, NextStart, Overwrite, Payload,
+    Projected, RecordTag, Remake, RemakeDecision, Replayed, SkippedFiles, Stated, Statement,
     StatementDecision, StatementMade, StoppedCheckpoint, StubAtRestore, Thaw, ThawSerial,
     UpdateDone, UpdateFailed, UpdatesWaiting, WitnessAccepted, WitnessCommandDone,
     WitnessCommandError, WitnessListing, ZoneState, check_set_names, command_id,
