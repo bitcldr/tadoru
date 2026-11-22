@@ -11,10 +11,12 @@
 //!   refuses to answer.
 //! - At most three redirects. A loop of two hosts pointing at each other is otherwise a
 //!   fetch that never ends.
-//! - A redirect names a public address or it ends. The first URL is the operator's own, and a
-//!   list on a machine in the house is a normal thing to name. A redirect is the publisher's,
-//!   and following one into the house makes this server a scanner somebody else drives, with
-//!   the answers thrown away.
+//! - Every hop reaches a public address or it ends, the first one included. A list
+//!   on a machine of the house needs `private = true` on its source, which an admin sets, and it
+//!   covers the host and the port of the first URL alone: a redirect to another host reaches a
+//!   public address. Without the check of the first hop, a role below admin that names a URL made
+//!   this server scan the house, and a publisher who moves its name inside reached it at each
+//!   refresh. The classifier, its classes and its limits are in [`reach`].
 //! - The byte limit applies to the **decoded** stream, and the decoder is fed in small
 //!   pieces so a body that expands does not arrive in one allocation. A 2 megabyte gzip
 //!   stream can hold a gigabyte of names.
@@ -28,7 +30,13 @@
 //!   through the proxy sends the name to the proxy, and this machine looks up nothing for it. A
 //!   hop through the proxy to another host or port than the first URL is refused, because no
 //!   lookup here can check where the proxy connects. A hop that goes direct keeps the lookup and
-//!   the public rule above. A request that the proxy cannot carry fails, and never goes direct.
+//!   the rule above. Through the proxy the host is held to what this server can see of it: an
+//!   address to the classifier, and a name to its form (a single label, a special name of the
+//!   house, a name that ends in a number). The control for every other name is that an admin alone
+//!   adds a URL outside the catalog through the proxy (`config::grants`). A request
+//!   that the proxy cannot carry fails, and never goes direct.
+//! - A failure carries a kind beside its text ([`blocklist::record::Unreached`]): a role below
+//!   admin, and the log, read the kind alone.
 //!
 //! The trust roots are the platform's own store. A homelab often has a proxy with a private
 //! root, and a server carrying its own root list cannot see it.
@@ -45,21 +53,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use arc_swap::ArcSwapOption;
+use blocklist::record::Unreached;
 use http_body_util::BodyExt as _;
 use hyper::body::Incoming;
 use outbound::{Credential, Refusal};
 use tadoru_core::{Destination, PeerName, ProxyKind, RequestKind, Route, Routes, Target};
 use tokio::time::Instant;
+
+mod reach;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::pki_types::ServerName;
-
-// The classifier of the address of a hop. Nothing reads it yet: the rule of every hop that uses it
-// is the next commit of audit task 47.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the next commit of task 47 reads it")
-)]
-mod reach;
 
 /// How many redirects one fetch follows.
 pub const MAX_REDIRECTS: usize = 3;
@@ -87,6 +90,9 @@ pub struct Asking {
     pub limit: u64,
     /// How long the whole fetch may take.
     pub timeout: Duration,
+    /// Whether the hops on the host and the port of `url` may reach an address inside this network:
+    /// the `private` of the source. A redirect to another host never may.
+    pub private: bool,
 }
 
 /// What came back.
@@ -123,8 +129,11 @@ pub enum Problem {
     /// status that is not an answer, a redirect this does not follow, or a timeout. A machine
     /// that trusts no certificate this build can read is this as well: it can reach no origin
     /// at all, and `Fetcher::new` says so before a fetch is tried.
-    #[error("{0}")]
-    Unreachable(String),
+    ///
+    /// The kind beside the text is what a role below admin reads in place of the text, which can
+    /// name addresses and ports.
+    #[error("{1}")]
+    Unreachable(Unreached, String),
 }
 
 /// How the hops of a fetch leave this machine: the routes of the revision, and the password of
@@ -137,13 +146,29 @@ pub enum Problem {
 pub struct Way {
     routes: Routes,
     password: Password,
+    /// The prefixes of `rebind_inside` and `rebind_nat64` of the revision, which the classifier of
+    /// an address reads ([`reach`]).
+    rebinding: tadoru_core::Rebinding,
 }
 
 impl Way {
     /// The routes of a revision, and the handle of the password of the proxy.
     #[must_use]
     pub fn new(routes: Routes, password: Password) -> Self {
-        Self { routes, password }
+        Self {
+            routes,
+            password,
+            rebinding: tadoru_core::Rebinding::default(),
+        }
+    }
+
+    /// This way, with the prefixes of `rebind_inside` and `rebind_nat64` of `rebinding`: an address
+    /// of a declared inside prefix needs `private`, and an address of a declared NAT64 prefix is
+    /// judged by the address it carries.
+    #[must_use]
+    pub fn with_rebinding(mut self, rebinding: tadoru_core::Rebinding) -> Self {
+        self.rebinding = rebinding;
+        self
     }
 
     /// No proxy: every hop goes direct, as before the outbound proxy.
@@ -227,9 +252,10 @@ impl Net {
 /// How one hop leaves this machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Leg {
-    /// Direct: a lookup of this machine, and the public rule where `elsewhere`.
+    /// Direct: a lookup of this machine, and the classifier of each address it gave ([`reach`]).
     Direct {
-        /// A hop after the first to another host or port than the first URL.
+        /// A hop after the first to another host or port than the first URL, which reaches a
+        /// public address alone. The other hops reach inside only where the source is `private`.
         elsewhere: bool,
     },
     /// Through the proxy of `route`, to `destination`, which the proxy resolves where it is a name.
@@ -256,44 +282,99 @@ fn leg(routes: &Routes, first: &Address, hop: &Address, index: usize) -> Result<
         index > 0 && !(hop.host.eq_ignore_ascii_case(&first.host) && hop.port == first.port);
     let Some(peer) = PeerName::parse(&hop.host) else {
         if routes.proxy().is_some() && routes.kinds().contains(&RequestKind::Blocklists) {
-            return Err(Problem::Unreachable(format!(
-                "{} names a host that does not read as a name or an address, so its route \
+            return Err(Problem::Unreachable(
+                Unreached::Unconnected,
+                format!(
+                    "{} names a host that does not read as a name or an address, so its route \
                  through the proxy cannot be chosen, and the fetch goes nowhere",
-                hop.shown()
-            )));
+                    hop.shown()
+                ),
+            ));
         }
         if under_onion(&hop.host) {
-            return Err(Problem::Unreachable(format!(
-                "{} names a host under onion, which is reached through Tor alone, so it cannot go \
+            return Err(Problem::Unreachable(
+                Unreached::Unconnected,
+                format!(
+                    "{} names a host under onion, which is reached through Tor alone, so it cannot go \
                  direct",
-                hop.shown()
-            )));
+                    hop.shown()
+                ),
+            ));
         }
         return Ok(Leg::Direct { elsewhere });
     };
     let destination = Destination::of(&peer, hop.port);
     let route = routes
         .select(RequestKind::Blocklists, &Target::host(peer, hop.port))
-        .map_err(|problem| Problem::Unreachable(problem.to_string()))?;
+        .map_err(|problem| Problem::Unreachable(Unreached::Unconnected, problem.to_string()))?;
     // A refusal of the hop's own target comes before the refusal of a redirect, so it does not
     // depend on the first URL.
     match route {
         Route::Direct => Ok(Leg::Direct { elsewhere }),
         Route::Proxy { proxy, .. } if proxy.kind() == ProxyKind::Http && under_onion(&hop.host) => {
-            Err(Problem::Unreachable(format!(
-                "{} names a host under onion, which is reached through Tor alone, and the proxy \
+            Err(Problem::Unreachable(
+                Unreached::Unconnected,
+                format!(
+                    "{} names a host under onion, which is reached through Tor alone, and the proxy \
                  {proxy} is an HTTP proxy, which can ask the public DNS for it. A name under onion \
                  goes through a SOCKS5 proxy of Tor",
-                hop.shown()
-            )))
+                    hop.shown()
+                ),
+            ))
         }
-        Route::Proxy { proxy, .. } if elsewhere => Err(Problem::Unreachable(format!(
-            "the fetch was redirected to {}, and a redirect through the proxy {proxy} stays on \
+        Route::Proxy { proxy, .. } if elsewhere => Err(Problem::Unreachable(
+            Unreached::Redirects,
+            format!(
+                "the fetch was redirected to {}, and a redirect through the proxy {proxy} stays on \
              the host and the port that the operator named. Name that host as the source to \
              fetch it from there",
-            hop.shown()
-        ))),
+                hop.shown()
+            ),
+        )),
         route @ Route::Proxy { .. } => Ok(Leg::Proxied { route, destination }),
+    }
+}
+
+/// Whether a hop may reach an address inside this network: a hop on the host and the port of the
+/// first URL of a `private` source. The host as written, in any case of letters, and the port, as
+/// [`leg`] compares them.
+fn hop_may_reach_inside(asking: &Asking, first: &Address, hop: &Address) -> bool {
+    asking.private && hop.host.eq_ignore_ascii_case(&first.host) && hop.port == first.port
+}
+
+/// The refusal of a hop whose every address the classifier refused: `named` is the first of them,
+/// and `helps` says whether `private = true` would have allowed one. It names the address for an
+/// admin, and the kind says it without the address to every other role.
+fn refused_inside(address: &Address, named: &str, elsewhere: bool, helps: bool) -> Problem {
+    if elsewhere {
+        return Problem::Unreachable(
+            Unreached::RedirectedInside,
+            format!(
+                "the fetch was redirected to {}, which is {named}, an address inside this \
+                 network, and a redirect to another host reaches a public address alone. \
+                 private = true covers the host and the port that the source names, and no other",
+                address.shown()
+            ),
+        );
+    }
+    match !helps {
+        true => Problem::Unreachable(
+            Unreached::Forbidden,
+            format!(
+                "{} resolved to {named}, an address that no source reaches, private or not: the \
+                 unspecified address, link-local, multicast, broadcast, or a translated address \
+                 that carries one",
+                address.shown()
+            ),
+        ),
+        false => Problem::Unreachable(
+            Unreached::Inside,
+            format!(
+                "{} resolved to {named}, an address inside this network, and a source reaches one \
+                 only with private = true on it, which an admin sets",
+                address.shown()
+            ),
+        ),
     }
 }
 
@@ -308,20 +389,39 @@ fn under_onion(host: &str) -> bool {
 /// step and the proxy.
 fn proxied_refusal(refusal: &Refusal, timeout: Duration) -> Problem {
     match (refusal.problem(), refusal.proxy()) {
-        (outbound::Problem::Deadline { stage }, Some(proxy)) => Problem::Unreachable(format!(
-            "the fetch took longer than {} seconds, during {stage} through the proxy {proxy}",
-            timeout.as_secs()
-        )),
-        _ => Problem::Unreachable(refusal.to_string()),
+        (outbound::Problem::Deadline { stage }, Some(proxy)) => Problem::Unreachable(
+            Unreached::Unconnected,
+            format!(
+                "the fetch took longer than {} seconds, during {stage} through the proxy {proxy}",
+                timeout.as_secs()
+            ),
+        ),
+        (problem, _) => Problem::Unreachable(through_the_proxy(problem), refusal.to_string()),
+    }
+}
+
+/// The kind of a refusal of a hop through the proxy. What the proxy says about the destination, and
+/// a socket that failed or closed while it spoke, is the kind of a connection that did not work,
+/// so a refusal of a closed port and the silence of a filtered one read alike below admin. The rest
+/// is the proxy itself: its login, its protocol, its head.
+fn through_the_proxy(problem: &outbound::Problem) -> Unreached {
+    match problem {
+        outbound::Problem::Refused(_)
+        | outbound::Problem::TunnelRefused { .. }
+        | outbound::Problem::PortRefused
+        | outbound::Problem::Deadline { .. }
+        | outbound::Problem::Io { .. }
+        | outbound::Problem::Closed { .. } => Unreached::Unconnected,
+        _ => Unreached::Proxy,
     }
 }
 
 /// The refusal of a fetch that ran out of its time.
 fn too_long(timeout: Duration) -> Problem {
-    Problem::Unreachable(format!(
-        "the fetch took longer than {} seconds",
-        timeout.as_secs()
-    ))
+    Problem::Unreachable(
+        Unreached::Unconnected,
+        format!("the fetch took longer than {} seconds", timeout.as_secs()),
+    )
 }
 
 /// A client with its trust roots and its crypto, made once and used for every fetch.
@@ -334,94 +434,25 @@ pub struct Fetcher {
     /// What this server calls itself to an origin. A publisher reading their logs can tell
     /// what asked, and a broken client can be blocked by whoever serves the list.
     agent: String,
-    /// Where a redirect can send this fetch.
-    redirects: Redirects,
+    /// Which addresses a hop can reach.
+    addresses: Addresses,
     /// Where its lookups and its sockets come from.
     net: Net,
 }
 
-/// Which addresses a redirect can name.
+/// Which addresses a hop can reach.
 ///
-/// The first URL is the operator's own: a list on a machine in the house is a normal thing to
-/// name, so nothing refuses it. A redirect is the publisher's, and it is a request this server
-/// makes into wherever they point with no reply anybody outside can read. That is the shape of
-/// a scan of somebody's own network, so a redirect leaves the public internet or it ends.
+/// Every hop is checked, the first one included. A list on a machine of the house
+/// needs `private = true` on its source, which an admin sets, and a redirect to another host
+/// reaches a public address alone. Without the check of the first hop, a role below admin that
+/// names a URL could make this server scan the network of the house.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Redirects {
-    /// Every hop after the first has to name a public address.
-    PublicOnly,
-    /// Anywhere, which is what a test on loopback needs.
+enum Addresses {
+    /// The classifier of [`reach`] on each address of each hop.
+    Checked,
+    /// Anywhere, which is what a test on loopback that is not about the rule needs.
     #[cfg(test)]
-    AnyAddress,
-}
-
-/// Whether an address is one on the public internet.
-///
-/// What is refused is every address that names this machine, this network, or a range that
-/// carries no traffic between networks. The list is IANA's special-purpose registries, and the
-/// ranges are named because a reader has to be able to check them: `std` has a method for some
-/// and not for the rest.
-///
-/// The two families are answered differently on purpose. IPv4 is a list of refusals, because
-/// most of the space is ordinary. IPv6 answers the other way round: nothing is public unless it
-/// is inside `2000::/3`, which is the only range assigned to global unicast. That is what keeps
-/// a range nobody here has heard of from being treated as public. It also refuses `64:ff9b::/32`
-/// on its own, which is the range a NAT64 gateway turns back into an IPv4 address, private ones
-/// included. Review found that one, and it is the reason for the allow list.
-///
-/// An IPv4 address written as an IPv6 one is read as the IPv4 address it is, in both spellings,
-/// because `::ffff:192.168.1.1` and `::192.168.1.1` reach the same machine.
-fn public(address: &std::net::IpAddr) -> bool {
-    match address {
-        std::net::IpAddr::V4(address) => {
-            let bytes = address.octets();
-            !(address.is_loopback()
-                || address.is_private()
-                || address.is_link_local()
-                || address.is_broadcast()
-                || address.is_documentation()
-                || address.is_unspecified()
-                || address.is_multicast()
-                // `0.0.0.0/8`, which means "this network".
-                || bytes[0] == 0
-                // `100.64.0.0/10`, between the customers of one provider.
-                || (bytes[0] == 100 && (64..128).contains(&bytes[1]))
-                // `192.0.0.0/24`, which IETF protocol assignments use.
-                || (bytes[0] == 192 && bytes[1] == 0 && bytes[2] == 0)
-                // `192.88.99.0/24`, the 6to4 relay range nobody runs any more.
-                || (bytes[0] == 192 && bytes[1] == 88 && bytes[2] == 99)
-                // `198.18.0.0/15`, which is for measuring a router rather than reaching one.
-                || (bytes[0] == 198 && (bytes[1] == 18 || bytes[1] == 19))
-                // `240.0.0.0/4` and up, which is reserved.
-                || bytes[0] >= 240)
-        }
-        std::net::IpAddr::V6(address) => {
-            // An IPv4 address in an IPv6 coat, in either spelling.
-            if let Some(four) = address.to_ipv4_mapped() {
-                return public(&std::net::IpAddr::V4(four));
-            }
-            if let Some(four) = address.to_ipv4() {
-                return public(&std::net::IpAddr::V4(four));
-            }
-            let bytes = address.octets();
-            let groups = address.segments();
-
-            // Global unicast and nothing else. Loopback, unspecified, multicast, unique local
-            // and link-local are all outside it, so naming them again would add nothing.
-            if bytes[0] & 0xe0 != 0x20 {
-                return false;
-            }
-            // The ranges inside global unicast that go nowhere between networks.
-            !(
-                // `2001:db8::/32`, for documentation.
-                (groups[0] == 0x2001 && groups[1] == 0x0db8)
-                // `2001::/32`, Teredo, which carries an address of its own inside it.
-                || (groups[0] == 0x2001 && groups[1] == 0x0000)
-                // `2002::/16`, 6to4, which carries an IPv4 address inside it.
-                || groups[0] == 0x2002
-            )
-        }
-    }
+    Any,
 }
 
 impl Fetcher {
@@ -436,11 +467,14 @@ impl Fetcher {
             let _ = roots.add(certificate);
         }
         if roots.is_empty() {
-            return Err(Problem::Unreachable(format!(
-                "this machine's certificate store gave no certificates this build can use, \
+            return Err(Problem::Unreachable(
+                Unreached::Defect,
+                format!(
+                    "this machine's certificate store gave no certificates this build can use, \
                  so no blocklist can be fetched over https: {}",
-                why.join("; ")
-            )));
+                    why.join("; ")
+                ),
+            ));
         }
         Ok(Self::with_roots(roots, version))
     }
@@ -452,7 +486,7 @@ impl Fetcher {
     /// compiled in, and a panic at the first fetch is a way to find that out that nobody
     /// wants. ADR-001 names ring for crypto primitives, so ring is what this asks for.
     pub(crate) fn with_roots(roots: tokio_rustls::rustls::RootCertStore, version: &str) -> Self {
-        Self::with_policy(roots, version, Redirects::PublicOnly)
+        Self::with_policy(roots, version, Addresses::Checked)
     }
 
     /// A fetcher whose redirects can reach this network, which only a test wants.
@@ -462,13 +496,13 @@ impl Fetcher {
     /// keeps the strict rule the one every other caller gets.
     #[cfg(test)]
     pub(crate) fn to_anywhere(roots: tokio_rustls::rustls::RootCertStore, version: &str) -> Self {
-        Self::with_policy(roots, version, Redirects::AnyAddress)
+        Self::with_policy(roots, version, Addresses::Any)
     }
 
     fn with_policy(
         roots: tokio_rustls::rustls::RootCertStore,
         version: &str,
-        redirects: Redirects,
+        addresses: Addresses,
     ) -> Self {
         let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
         let config = tokio_rustls::rustls::ClientConfig::builder_with_provider(provider)
@@ -484,7 +518,7 @@ impl Fetcher {
         Self {
             tls: TlsConnector::from(Arc::new(config)),
             agent: format!("tadoru/{version}"),
-            redirects,
+            addresses,
             net: Net::System,
         }
     }
@@ -525,7 +559,30 @@ impl Fetcher {
             // give already, so the address rule does not apply to it. A redirect to another
             // host is the publisher choosing where this server connects. Found by review.
             // Through a proxy, such a redirect is refused here, before anything connects.
+            // A host that reads as a number in another form than four decimal parts goes nowhere,
+            // `private` or not, before any route, lookup or socket: a resolver or a proxy can read
+            // `0xa9fea9fe` as `169.254.169.254`.
+            if reach::ambiguous_number(&address.host) {
+                return Err(Problem::Unreachable(
+                    Unreached::Forbidden,
+                    format!(
+                        "{} names a host that reads as a number in another form than four decimal \
+                         parts, which a resolver or a proxy can read as any address. Write the \
+                         address as four decimal numbers, or a name",
+                        address.shown()
+                    ),
+                ));
+            }
             let leg = leg(&way.routes, &first, &address, hop)?;
+            // Through the proxy this server sees no address, so the host is held to the classifier
+            // where it is an address, and to its form where it is a name.
+            if let Leg::Proxied { .. } = leg {
+                self.proxied_host(
+                    &address,
+                    hop_may_reach_inside(asking, &first, &address),
+                    way,
+                )?;
+            }
             // The validators go to the resource that gave them and to nothing else. A
             // redirect target answering 304 to somebody else's entity tag would say "what you
             // have is current" about a body it has never seen. Found by review.
@@ -550,18 +607,54 @@ impl Fetcher {
                             |_| config::url::shown(&next),
                             |url| config::url::shown(&url),
                         );
-                        return Err(Problem::Unreachable(format!(
-                            "the fetch was redirected more than {MAX_REDIRECTS} times, \
+                        return Err(Problem::Unreachable(
+                            Unreached::Redirects,
+                            format!(
+                                "the fetch was redirected more than {MAX_REDIRECTS} times, \
                              and the last one named {named}"
-                        )));
+                            ),
+                        ));
                     }
                     url = address.beside(&next)?;
                 }
             }
         }
-        Err(Problem::Unreachable(String::from(
-            "the fetch was redirected past its own limit",
-        )))
+        Err(Problem::Unreachable(
+            Unreached::Redirects,
+            String::from("the fetch was redirected past its own limit"),
+        ))
+    }
+
+    /// Hold the host of a hop through the proxy to what this server can see of it: an address to the
+    /// classifier, and a name to its form ([`reach::names_the_house`]). `inside` says whether the hop
+    /// may reach inside. Through the proxy the proxy resolves a name, so an ordinary name is not
+    /// checked here: the grant of an admin is the control for a URL outside the catalog.
+    fn proxied_host(&self, address: &Address, inside: bool, way: &Way) -> Result<(), Problem> {
+        #[cfg(test)]
+        if self.addresses == Addresses::Any {
+            return Ok(());
+        }
+        match PeerName::parse(&address.host) {
+            Some(PeerName::Address(at)) => {
+                let class = reach::class(at, &way.rebinding);
+                if class.allowed(inside) {
+                    return Ok(());
+                }
+                let helps = !inside && class == reach::Class::Inside;
+                Err(refused_inside(address, &at.to_string(), false, helps))
+            }
+            _ if !inside && reach::names_the_house(&address.host) => Err(Problem::Unreachable(
+                Unreached::Inside,
+                format!(
+                    "{} names a host that only this network answers, or that reads as a number, \
+                     and the proxy would resolve it where this server cannot check where it \
+                     leads. A source sends one to the proxy only with private = true on it, which \
+                     an admin sets",
+                    address.shown()
+                ),
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// A connection to this address on its leg: direct, with the redirect rule applied to where
@@ -578,6 +671,7 @@ impl Fetcher {
         way: &Way,
         deadline: Instant,
         timeout: Duration,
+        private: bool,
     ) -> Result<outbound::Stream, Problem> {
         let elsewhere = match leg {
             Leg::Direct { elsewhere } => *elsewhere,
@@ -599,39 +693,45 @@ impl Fetcher {
             .lookup(&address.host, address.port)
             .await
             .map_err(|error| {
-                Problem::Unreachable(format!("{} did not resolve: {error}", address.shown()))
+                Problem::Unreachable(
+                    Unreached::Unresolved,
+                    format!("{} did not resolve: {error}", address.shown()),
+                )
             })?;
         if found.is_empty() {
-            return Err(Problem::Unreachable(format!(
-                "{} resolved to no address",
-                address.shown()
-            )));
+            return Err(Problem::Unreachable(
+                Unreached::Unresolved,
+                format!("{} resolved to no address", address.shown()),
+            ));
         }
 
-        // A redirect to a host the operator did not name has to be one on the public internet.
-        // The addresses that are not are dropped rather than refusing the name outright: a
-        // split-horizon resolver answers with both, and this connects to the address it checked,
-        // so taking the public one is safe. Refusing the whole answer broke that deployment and
-        // closed no race. Found by review.
-        let found = match elsewhere && self.redirects == Redirects::PublicOnly {
-            false => found,
-            true => {
-                let public: Vec<SocketAddr> = found
+        // Every hop reaches the addresses that the classifier allows it ([`reach`]):
+        // public ones, and inside ones on the host and the port of the first URL of a `private`
+        // source. The addresses that fail are dropped rather than refusing the name outright: a
+        // split-horizon resolver answers with both, and this connects to the address it checked, so
+        // taking the allowed one is safe and no second lookup can answer otherwise. Found by review.
+        let found = match self.addresses {
+            #[cfg(test)]
+            Addresses::Any => found,
+            Addresses::Checked => {
+                let inside = private && !elsewhere;
+                let allowed: Vec<SocketAddr> = found
                     .iter()
                     .copied()
-                    .filter(|at| public(&at.ip()))
+                    .filter(|at| reach::class(at.ip(), &way.rebinding).allowed(inside))
                     .collect();
-                if public.is_empty() {
-                    let named = found.first().map(|at| at.ip());
-                    return Err(Problem::Unreachable(format!(
-                        "the fetch was redirected to {}, which is {}, and a redirect leaves \
-                         this network or it ends: a publisher choosing where this server \
-                         connects is a scan of the house with the answers thrown away",
-                        address.shown(),
-                        named.map(|at| at.to_string()).unwrap_or_default()
-                    )));
+                if allowed.is_empty() {
+                    let named = found
+                        .first()
+                        .map(|at| at.ip().to_string())
+                        .unwrap_or_default();
+                    let helps = !inside
+                        && found.iter().any(|at| {
+                            reach::class(at.ip(), &way.rebinding) == reach::Class::Inside
+                        });
+                    return Err(refused_inside(address, &named, elsewhere, helps));
                 }
-                public
+                allowed
             }
         };
 
@@ -652,9 +752,10 @@ impl Fetcher {
                 },
             }
         }
-        Err(Problem::Unreachable(refused.unwrap_or_else(|| {
-            format!("{} did not accept a connection", address.shown())
-        })))
+        Err(Problem::Unreachable(
+            Unreached::Unconnected,
+            refused.unwrap_or_else(|| format!("{} did not accept a connection", address.shown())),
+        ))
     }
 
     /// One request, and what its status means.
@@ -668,29 +769,35 @@ impl Fetcher {
         deadline: Instant,
     ) -> Result<Answer, Problem> {
         let stream = self
-            .connect(address, leg, way, deadline, asking.timeout)
+            .connect(address, leg, way, deadline, asking.timeout, asking.private)
             .await?;
         // Nagle off. A request is one small write, and waiting to coalesce it with nothing
         // adds a round trip to every fetch.
         let _ = stream.set_nodelay(true);
 
         let name = ServerName::try_from(address.host.clone()).map_err(|error| {
-            Problem::Unreachable(format!(
-                "{} is not a name TLS can verify: {error}",
-                address.shown()
-            ))
+            Problem::Unreachable(
+                Unreached::Unconnected,
+                format!("{} is not a name TLS can verify: {error}", address.shown()),
+            )
         })?;
         // The failure by its category alone: a `rustls` error can hold the names of the
         // certificate of the peer (task 8s, kind K10).
         let stream = self.tls.connect(name, stream).await.map_err(|error| {
-            Problem::Unreachable(format!("the TLS handshake failed: {}", tls_failure(&error)))
+            Problem::Unreachable(
+                Unreached::Unconnected,
+                format!("the TLS handshake failed: {}", tls_failure(&error)),
+            )
         })?;
 
         let (mut sender, connection) =
             hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
                 .await
                 .map_err(|error| {
-                    Problem::Unreachable(format!("the HTTP connection failed: {error}"))
+                    Problem::Unreachable(
+                        Unreached::Answer,
+                        format!("the HTTP connection failed: {error}"),
+                    )
                 })?;
         // The connection drives itself while the request is in flight, and it ends when the
         // sender goes. Nothing here outlives the fetch, so nothing is left behind.
@@ -704,10 +811,13 @@ impl Fetcher {
             Ok(answer) => answer,
             Err(error) => {
                 driving.abort();
-                return Err(Problem::Unreachable(format!(
-                    "{} answered nothing that could be read: {error}",
-                    address.shown()
-                )));
+                return Err(Problem::Unreachable(
+                    Unreached::Answer,
+                    format!(
+                        "{} answered nothing that could be read: {error}",
+                        address.shown()
+                    ),
+                ));
             }
         };
 
@@ -738,7 +848,10 @@ impl Fetcher {
             request = request.header(hyper::header::IF_MODIFIED_SINCE, modified);
         }
         request.body(http_body_util::Empty::new()).map_err(|error| {
-            Problem::Unreachable(format!("the request could not be built: {error}"))
+            Problem::Unreachable(
+                Unreached::Defect,
+                format!("the request could not be built: {error}"),
+            )
         })
     }
 
@@ -755,9 +868,12 @@ impl Fetcher {
             // can mean, and treating it as "what you have is current" left a source with no
             // body at all looking up to date. Found by review.
             if asking.etag.is_none() && asking.modified.is_none() {
-                return Err(Problem::Unreachable(String::from(
-                    "the answer was 304, and this request carried no entity tag to answer",
-                )));
+                return Err(Problem::Unreachable(
+                    Unreached::Answer,
+                    String::from(
+                        "the answer was 304, and this request carried no entity tag to answer",
+                    ),
+                ));
             }
             return Ok(Answer::Done(Fetched::NotModified));
         }
@@ -767,14 +883,18 @@ impl Fetcher {
                 .get(hyper::header::LOCATION)
                 .and_then(|value| value.to_str().ok())
             else {
-                return Err(Problem::Unreachable(format!(
-                    "the answer was {status} and named no location to go to"
-                )));
+                return Err(Problem::Unreachable(
+                    Unreached::Redirects,
+                    format!("the answer was {status} and named no location to go to"),
+                ));
             };
             return Ok(Answer::Elsewhere(String::from(location)));
         }
         if !status.is_success() {
-            return Err(Problem::Unreachable(format!("the answer was {status}")));
+            return Err(Problem::Unreachable(
+                Unreached::Status,
+                format!("the answer was {status}"),
+            ));
         }
 
         let gzip = answer
@@ -788,9 +908,12 @@ impl Fetcher {
             Some("gzip" | "x-gzip") => true,
             // The word is the publisher's, so the refusal names none.
             Some(_) => {
-                return Err(Problem::Unreachable(String::from(
-                    "the body has an encoding other than gzip, and this reads gzip or nothing",
-                )));
+                return Err(Problem::Unreachable(
+                    Unreached::Answer,
+                    String::from(
+                        "the body has an encoding other than gzip, and this reads gzip or nothing",
+                    ),
+                ));
             }
         };
 
@@ -830,27 +953,33 @@ impl Address {
     /// Split one URL, and refuse anything that is not https.
     fn of(url: &str) -> Result<Self, Problem> {
         let text = url.trim();
-        let (scheme, rest) = text
-            .split_once("://")
-            .ok_or_else(|| Problem::Unreachable(String::from("the url does not read")))?;
+        let (scheme, rest) = text.split_once("://").ok_or_else(|| {
+            Problem::Unreachable(Unreached::Redirects, String::from("the url does not read"))
+        })?;
         // A URL can come from a redirect, and any part past its host can hold a credential, so
         // each refusal shows it by its scheme and its host alone.
         let shown = config::url::shown(text);
         // A scheme is case-insensitive (RFC 3986 section 3.1).
         if !scheme.eq_ignore_ascii_case("https") {
-            return Err(Problem::Unreachable(format!(
-                "{shown} is not https, and a blocklist is fetched over https only: a list \
+            return Err(Problem::Unreachable(
+                Unreached::Redirects,
+                format!(
+                    "{shown} is not https, and a blocklist is fetched over https only: a list \
                  anybody on the path can edit decides what this server refuses to answer"
-            )));
+                ),
+            ));
         }
         let (authority, target) = match rest.find(['/', '?', '#']) {
             Some(at) => rest.split_at(at),
             None => (rest, "/"),
         };
         if authority.contains('@') {
-            return Err(Problem::Unreachable(format!(
-                "{shown} carries a user or a password, and a blocklist url holds no credential"
-            )));
+            return Err(Problem::Unreachable(
+                Unreached::Redirects,
+                format!(
+                    "{shown} carries a user or a password, and a blocklist url holds no credential"
+                ),
+            ));
         }
 
         // An IPv6 literal keeps its brackets in the header and loses them for the connection
@@ -864,26 +993,45 @@ impl Address {
                 Some((address, after)) => match after.strip_prefix(':') {
                     Some(port) => (address, Some(port)),
                     None => {
-                        return Err(Problem::Unreachable(format!(
-                            "{shown} has more after the address, and a host ends at its bracket"
-                        )));
+                        return Err(Problem::Unreachable(
+                            Unreached::Redirects,
+                            format!(
+                                "{shown} has more after the address, and a host ends at its bracket"
+                            ),
+                        ));
                     }
                 },
-                None => return Err(Problem::Unreachable(format!("{shown} names no host"))),
+                None => {
+                    return Err(Problem::Unreachable(
+                        Unreached::Redirects,
+                        format!("{shown} names no host"),
+                    ));
+                }
             },
             None => match authority.split_once(':') {
                 Some((host, port)) if !port.contains(':') => (host, Some(port)),
-                Some(_) => return Err(Problem::Unreachable(format!("{shown} names no host"))),
+                Some(_) => {
+                    return Err(Problem::Unreachable(
+                        Unreached::Redirects,
+                        format!("{shown} names no host"),
+                    ));
+                }
                 None => (authority, None),
             },
         };
         if host.is_empty() {
-            return Err(Problem::Unreachable(format!("{shown} names no host")));
+            return Err(Problem::Unreachable(
+                Unreached::Redirects,
+                format!("{shown} names no host"),
+            ));
         }
         let port = match port {
             None => Self::HTTPS,
             Some(port) => port.parse().map_err(|_| {
-                Problem::Unreachable(format!("{shown} names a port that does not read"))
+                Problem::Unreachable(
+                    Unreached::Redirects,
+                    format!("{shown} names a port that does not read"),
+                )
             })?,
         };
 
@@ -1049,7 +1197,10 @@ async fn read_bounded(mut body: Incoming, gzip: bool, limit: u64) -> Result<Vec<
 
     while let Some(frame) = body.frame().await {
         let frame = frame.map_err(|error| {
-            Problem::Unreachable(format!("the body stopped part way through: {error}"))
+            Problem::Unreachable(
+                Unreached::Answer,
+                format!("the body stopped part way through: {error}"),
+            )
         })?;
         let Ok(chunk) = frame.into_data() else {
             // A trailer, which a body of names has no use for.
@@ -1070,7 +1221,10 @@ async fn read_bounded(mut body: Incoming, gzip: bool, limit: u64) -> Result<Vec<
                 // rather than after it.
                 for piece in chunk.chunks(PIECE) {
                     decoder.write_all(piece).map_err(|error| {
-                        Problem::Unreachable(format!("the gzip body could not be read: {error}"))
+                        Problem::Unreachable(
+                            Unreached::Answer,
+                            format!("the gzip body could not be read: {error}"),
+                        )
                     })?;
                     if decoder.get_ref().len() as u64 > limit {
                         return Err(too_large(decoder.get_ref().len() as u64, limit));
@@ -1083,7 +1237,10 @@ async fn read_bounded(mut body: Incoming, gzip: bool, limit: u64) -> Result<Vec<
     let bytes = match decoder {
         None => plain,
         Some(decoder) => decoder.finish().map_err(|error| {
-            Problem::Unreachable(format!("the gzip body ended part way through: {error}"))
+            Problem::Unreachable(
+                Unreached::Answer,
+                format!("the gzip body ended part way through: {error}"),
+            )
         })?,
     };
     if bytes.len() as u64 > limit {
@@ -1102,6 +1259,7 @@ pub(crate) mod tests {
     use super::*;
 
     pub(crate) mod fakes;
+    mod hops;
     mod proxied;
 
     /// A canned answer for one request.
@@ -1343,6 +1501,8 @@ pub(crate) mod tests {
             self.port
         }
 
+        /// What to ask the origin, as a `private` source asks it: the origin listens on
+        /// loopback, which every hop reaches only on the host of a `private` source.
         fn asking(&self, path: &str) -> Asking {
             Asking {
                 url: self.url(path),
@@ -1350,6 +1510,7 @@ pub(crate) mod tests {
                 modified: None,
                 limit: 1024 * 1024,
                 timeout: Duration::from_secs(5),
+                private: true,
             }
         }
 
@@ -1584,7 +1745,7 @@ pub(crate) mod tests {
             .expect_err("a redirect to another host on loopback is refused");
         let said = problem.to_string();
         assert!(said.contains("127.0.0.1"), "{said}");
-        assert!(said.contains("leaves this network"), "{said}");
+        assert!(said.contains("reaches a public address alone"), "{said}");
 
         // The redirect was asked for and the target was not, so the refusal happened before the
         // second request rather than after reading it.
@@ -1671,7 +1832,11 @@ pub(crate) mod tests {
             "64:ff9b:1::c0a8:101",
         ] {
             let address: std::net::IpAddr = text.parse().expect(text);
-            assert!(!public(&address), "{text} is not on the public internet");
+            assert_ne!(
+                reach::class(address, &tadoru_core::Rebinding::default()),
+                reach::Class::Public,
+                "{text} is not on the public internet"
+            );
         }
 
         for text in [
@@ -1689,7 +1854,11 @@ pub(crate) mod tests {
             "::ffff:1.1.1.1",
         ] {
             let address: std::net::IpAddr = text.parse().expect(text);
-            assert!(public(&address), "{text} is on the public internet");
+            assert_eq!(
+                reach::class(address, &tadoru_core::Rebinding::default()),
+                reach::Class::Public,
+                "{text} is on the public internet"
+            );
         }
     }
 
@@ -1911,6 +2080,7 @@ pub(crate) mod tests {
             modified: None,
             limit: 64 * 1024 * 1024,
             timeout: Duration::from_secs(60),
+            private: false,
         };
 
         let fetched = fetcher
@@ -2008,6 +2178,8 @@ pub(crate) mod tests {
             modified: None,
             limit: 1024,
             timeout: Duration::from_millis(300),
+            // The host is on loopback, which a `private` source reaches.
+            private: true,
         };
         let problem = Fetcher::with_roots(roots, "test")
             .fetch(&asking, &Way::direct())

@@ -610,7 +610,7 @@ mod tests {
         drop(listener);
         let text = format!(
             "[[source]]\nid = \"a\"\npath = \"blocklists/a.txt\"\n\n\
-             [[source]]\nid = \"down\"\nurl = \"https://localhost:{port}/list.txt\"\n"
+             [[source]]\nid = \"down\"\nurl = \"https://localhost:{port}/list.txt\"\nprivate = true\n"
         );
         // A fetcher with the store of this machine, where it has one. Without it the pass over
         // `down` is unreachable too, with another reason.

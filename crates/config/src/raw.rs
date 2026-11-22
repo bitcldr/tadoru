@@ -1018,6 +1018,13 @@ pub struct Source {
     /// A file to read instead, relative to the config root. One of `url` or `path`, never both. No
     /// leading `/`, no `..`, and no symbolic link anywhere along it. 512 bytes and 8 parts at most.
     pub path: Option<String>,
+    /// Whether the `url` may lead to an address inside this network: `true`, for a list served on a
+    /// machine of the house or on this one. Off by default, so every hop of the fetch reaches a
+    /// public address or the fetch ends. It covers the host and the port that
+    /// the `url` names; a redirect to another host reaches a public address alone. It never reaches
+    /// the unspecified address, link-local, multicast or broadcast. A `path` source takes no
+    /// `private = true`. A read gives `true` or `null`.
+    pub private: Option<bool>,
     /// What the rules of this list do: `block`, which is the default, or `allow`. An allow
     /// source reads every rule of its body as a name to allow, a plain name and a `||name^` line
     /// alike, and cancels every block of the groups that use it. It takes no `exceptions`.
@@ -1364,6 +1371,7 @@ mod tests {
                 id: Some(String::from("id")),
                 url: Some(String::from("url")),
                 path: Some(String::from("path")),
+                private: Some(true),
                 action: Some(String::from("block")),
                 subtree: Some(true),
                 exceptions: Some(String::from("source")),

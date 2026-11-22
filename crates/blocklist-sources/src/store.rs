@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use blocklist::artifact::{self, Artifact, Record};
-use blocklist::record::Attempt;
+use blocklist::record::{Attempt, Unreached};
 use blocklist::{Compiled, SourceId};
 
 use crate::fetch::Problem;
@@ -106,10 +106,13 @@ fn make_directory(state_root: &Path) -> Result<PathBuf, Problem> {
     let directory = state_root.join(DIRECTORY);
     let fresh = !directory.exists();
     std::fs::create_dir_all(&directory).map_err(|error| {
-        Problem::Unreachable(format!(
-            "{} is not a directory this server can make: {error}",
-            directory.display()
-        ))
+        Problem::Unreachable(
+            Unreached::Defect,
+            format!(
+                "{} is not a directory this server can make: {error}",
+                directory.display()
+            ),
+        )
     })?;
     if fresh && let Ok(root) = std::fs::File::open(state_root) {
         // A flush that fails here costs the directory entry after a crash, which costs a fetch. The
@@ -182,7 +185,10 @@ impl Prepared {
     /// drop removes the one that was not reached (review UA2-002).
     pub fn commit(mut self) -> Result<Paths, Problem> {
         let unwritable = |what: &Path, error: &std::io::Error| {
-            Problem::Unreachable(format!("{} does not write: {error}", what.display()))
+            Problem::Unreachable(
+                Unreached::Defect,
+                format!("{} does not write: {error}", what.display()),
+            )
         };
         if let Some(temporary) = self.body.take()
             && let Err(error) = std::fs::rename(&temporary, &self.paths.body)
@@ -698,9 +704,10 @@ pub fn write_attempts(
         source: records.values().cloned().collect(),
     };
     let text = toml::to_string_pretty(&file).map_err(|error| {
-        Problem::Unreachable(format!(
-            "the record of blocklist attempts does not write: {error}"
-        ))
+        Problem::Unreachable(
+            Unreached::Defect,
+            format!("the record of blocklist attempts does not write: {error}"),
+        )
     })?;
     write_durably(&directory.join(ATTEMPTS), text.as_bytes())
 }
@@ -823,7 +830,10 @@ fn open_plainly(path: &Path) -> Result<std::fs::File, Missing> {
 /// it does not have.
 fn write_durably(path: &Path, bytes: &[u8]) -> Result<(), Problem> {
     let unwritable = |what: &Path, error: &std::io::Error| {
-        Problem::Unreachable(format!("{} does not write: {error}", what.display()))
+        Problem::Unreachable(
+            Unreached::Defect,
+            format!("{} does not write: {error}", what.display()),
+        )
     };
     let parent = path.parent().unwrap_or(Path::new("."));
     let temporary = write_temporary(path, bytes)?;
@@ -844,7 +854,10 @@ fn write_temporary(path: &Path, bytes: &[u8]) -> Result<PathBuf, Problem> {
     use std::io::Write as _;
 
     let unwritable = |what: &Path, error: &std::io::Error| {
-        Problem::Unreachable(format!("{} does not write: {error}", what.display()))
+        Problem::Unreachable(
+            Unreached::Defect,
+            format!("{} does not write: {error}", what.display()),
+        )
     };
 
     let parent = path.parent().unwrap_or(Path::new("."));

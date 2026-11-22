@@ -1535,9 +1535,11 @@ network with a translator. An address inside it carries an IPv4 address, whereve
 from. Write this setting for the prefix your own network uses, which nothing can guess.
 
 An entry is an IPv6 prefix of length 32, 40, 48, 56, 64 or 96, which is where the standard puts the
-address. Six entries are refused. Any other length. The
+address. Seven entries are refused. Any other length. The
 `64:ff9b::/96` prefix written at another length. A prefix outside the space a translator can use,
-which leaves the well-known one, `64:ff9b:1::/48`, and your own global addresses. A prefix that sets
+which leaves the well-known one, `64:ff9b:1::/48`, and your own global addresses. A prefix inside
+`2002::/16` (6to4) or `2001::/23`, which holds Teredo, because their addresses carry an IPv4 address
+of their own. A prefix that sets
 the ninth octet, which the standard keeps clear. The same entry twice. And a prefix that holds one you
 named in `rebind_inside`, because this setting is read first and that entry then does nothing. At most
 4 of them.
@@ -2405,6 +2407,7 @@ action = "allow"
 | `id`                      |            | Lower case, digits, `-` | What to call it, 40 bytes at most                                                                   |
 | `url`                     |            | An `https` address      | Where to fetch it. Plain `http` is refused                                                          |
 | `path`                    |            | Inside the config root  | A file to read instead of a URL                                                                     |
+| `private`                 | `false`    | On or off               | Whether the `url` may lead to an address of your network                                            |
 | `action`                  | `"block"`  | `block` or `allow`      | What the rules of the list do                                                                       |
 | `subtree`                 | `true`     | On or off               | Whether a plain name in it covers the names under it                                                |
 | `format`                  | `"auto"`   | `auto` or `abp`         | Which dialect to read it as                                                                         |
@@ -2457,6 +2460,30 @@ trust with the whole policy of those groups, for the same reason. An allow sourc
   10,000 at most. Also remove each other `action` line of a `[[source]]`, such as
   `action = "block"`. Make the change while this build runs, then start the older build on a copy
   of the config root with a new, empty state root, as the bullet on large list files below says.
+
+### Blocklist sources on your network
+
+Every hop of the fetch of a `url` reaches a public address or the fetch ends, the first one
+included. `private = true` lets the fetch reach an address of your network, for a list served by a
+machine of the house or by this one:
+
+```toml
+[[source]]
+id = "house"
+url = "https://nas.lan/blocklist.txt"
+private = true
+```
+
+- It covers the host and the port that the `url` names. A redirect to another host, or to another
+  port, still reaches a public address alone.
+- It allows the private ranges, loopback, carrier-grade NAT, unique-local IPv6 and the prefixes of
+  `rebind_inside`. It never allows the unspecified address, link-local such as `169.254.169.254`,
+  multicast or broadcast, in any form.
+- A `path` source takes no `private = true`.
+- A read of `GET /api/blocking` gives `true` or `null`, and a file written back holds the key only
+  where it is `true`. A build before the key refuses a file that holds it.
+
+[Blocking](blocking.md) says what the rule refuses and where it stops.
 
 Your own entries go in the same file. Your allow entries beat every list, and your blocks beat
 every list but an allow source and an `@@` line of a source with `exceptions = "global"`:

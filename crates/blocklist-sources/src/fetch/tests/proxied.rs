@@ -11,12 +11,12 @@ use tadoru_core::{Bypass, Proxy as ProxyAt, ProxyKind, RequestKind, Secret};
 use super::fakes::{Act, Lookups, Proxy, Stalling};
 use super::*;
 
-const USER: &str = "MARKERUSER";
-const PASSWORD: &str = "MARKERPASS";
+pub(super) const USER: &str = "MARKERUSER";
+pub(super) const PASSWORD: &str = "MARKERPASS";
 /// The base64 of `MARKERUSER:MARKERPASS` and of `MARKERUSER:`, as in the tests of `outbound`.
 const ENCODED: [&str; 2] = ["TUFSS0VSVVNFUjpNQVJLRVJQQVNT", "TUFSS0VSVVNFUjo="];
-const BODY: &[u8] = b"ads.example.com\n";
-const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+pub(super) const BODY: &[u8] = b"ads.example.com\n";
+pub(super) const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
 /// The routes of a proxy of `kind` at `proxy`, for `kinds`, with `bypass` and `user`.
 fn routes(
@@ -39,7 +39,7 @@ fn routes(
 }
 
 /// The routes of the fake `proxy` for lists, with `bypass`, and the marker as its user.
-fn through(kind: ProxyKind, proxy: &Proxy, bypass: &[&str]) -> Routes {
+pub(super) fn through(kind: ProxyKind, proxy: &Proxy, bypass: &[&str]) -> Routes {
     routes(
         kind,
         proxy.address(),
@@ -49,7 +49,7 @@ fn through(kind: ProxyKind, proxy: &Proxy, bypass: &[&str]) -> Routes {
     )
 }
 
-fn password() -> Password {
+pub(super) fn password() -> Password {
     Password::new(Some(Credential::Password(Secret::new(PASSWORD))))
 }
 
@@ -60,6 +60,9 @@ fn asking(url: String) -> Asking {
         modified: None,
         limit: 1024 * 1024,
         timeout: Duration::from_secs(10),
+        // The origins listen on loopback, which the first host of a `private` source reaches. A
+        // redirect to another host still reaches a public address alone.
+        private: true,
     }
 }
 
@@ -213,7 +216,7 @@ async fn a_redirect_from_the_proxy_to_a_bypass_host_keeps_the_public_rule() {
         match strict {
             true => {
                 let said = got.expect_err("loopback is not public").to_string();
-                assert!(said.contains("leaves this network"), "{said}");
+                assert!(said.contains("reaches a public address alone"), "{said}");
                 clean(&said);
                 assert_eq!(fixture.opened(), [proxy.address()]);
             }
@@ -505,13 +508,13 @@ async fn the_fixed_forms_of_a_redirect() {
         (
             "https://10.0.0.1/l",
             &["10.0.0.0/8"],
-            "leaves this network",
+            "reaches a public address alone",
             &["10.0.0.1"],
         ),
         (
             "https://[::ffff:10.0.0.1]/l",
             &["10.0.0.0/8"],
-            "leaves this network",
+            "reaches a public address alone",
             &["::ffff:10.0.0.1"],
         ),
         (
