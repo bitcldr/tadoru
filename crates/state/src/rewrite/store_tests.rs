@@ -177,8 +177,8 @@ fn forgotten(mut rows: Vec<String>) -> Vec<String> {
     rows
 }
 
-/// R1, R12. Each store keeps its rows, each with its rowid or its key, and loses the bytes of what
-/// it deleted. The query log forgets the count of the pages of its lists, with its epoch one higher,
+/// Each store keeps its rows, each with its rowid or its key, and loses the bytes of what it
+/// deleted. The query log forgets the count of the pages of its lists, with its epoch one higher,
 /// and nothing else changes. Breaks: the copy not renamed; the forget left out (the dump of the
 /// query log differs); the forget on another row.
 #[test]
@@ -254,9 +254,9 @@ fn a_rewrite_keeps_the_counts_of_http3() {
     assert_eq!(counts, [(3_600_000, None), (7_200_000, Some(3))]);
 }
 
-/// R4b. A refusal of the query log after its hold leaves the source with its rows and its count of
-/// the lists as they were, known and with its epoch, folded from a log that held frames: the forget
-/// is in the copy alone. Break: the forget on the source.
+/// A refusal of the query log after its hold leaves the source with its rows and its count of the
+/// lists as they were, known and with its epoch, folded from a log that held frames: the forget is
+/// in the copy alone. Break: the forget on the source.
 #[test]
 fn a_refused_query_log_keeps_its_count_of_the_lists() {
     let dir = tempfile::tempdir().unwrap();
@@ -301,9 +301,9 @@ fn a_refused_query_log_keeps_its_count_of_the_lists() {
     assert_eq!(row, (3, 1, 5));
 }
 
-/// R11. A store at an older schema, at a newer one, the prerelease `auth.sqlite`, and a database
-/// that holds the tables but another application id: each refused, with its rows. Breaks: the
-/// version alone (the prerelease file passes); no list of tables; no check of the application id.
+/// A store at an older schema, at a newer one, the prerelease `auth.sqlite`, and a database that
+/// holds the tables but another application id: each refused, with its rows. Breaks: the version
+/// alone (the prerelease file passes); no list of tables; no check of the application id.
 #[test]
 fn a_store_of_another_schema_is_refused() {
     type Change = fn(&Connection);
@@ -367,9 +367,9 @@ fn a_store_of_another_schema_is_refused() {
     }
 }
 
-/// R13. The files of a start that did not finish refuse their store, which stays as it was.
-/// Break: no check of them (the next start would rename its new store over the rewritten one, or
-/// move the wrong file aside).
+/// The files of a start that did not finish refuse their store, which stays as it was. Break: no
+/// check of them (the next start would rename its new store over the rewritten one, or move the
+/// wrong file aside).
 #[test]
 fn the_files_of_a_start_refuse_their_store() {
     for (store, blocker) in [
@@ -392,8 +392,8 @@ fn the_files_of_a_start_refuse_their_store() {
     }
 }
 
-/// R14. Every file of the crates of the stores, `state` and `query-log`, named like a store is a
-/// store of the rewrite or is named left. Break: a new store with neither.
+/// Every file of the crates of the stores, `state` and `query-log`, named like a store is a store
+/// of the rewrite or is named left. Break: a new store with neither.
 #[test]
 fn every_store_is_rewritten_or_named_left() {
     let mut found = BTreeSet::new();

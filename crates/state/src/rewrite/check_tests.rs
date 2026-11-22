@@ -33,9 +33,9 @@ fn a_copy_of_the_same_rows_passes() {
     assert_eq!(checked(&SPEC, ""), Ok(()));
 }
 
-/// R10. Two entries of the copy that swap their values keep every rowid and the count, and fail.
-/// So does a change of a value in a table without rowid, and a row that is missing. Break: compare
-/// the sets of rowids, or the counts.
+/// Two entries of the copy that swap their values keep every rowid and the count, and fail. So does
+/// a change of a value in a table without rowid, and a row that is missing. Break: compare the sets
+/// of rowids, or the counts.
 #[test]
 fn a_copy_with_other_rows_fails() {
     for (change, words) in [
@@ -63,8 +63,8 @@ fn a_copy_with_other_rows_fails() {
     }
 }
 
-/// R2. A copy with another header or another schema fails, whatever its rows. Break: leave that
-/// value out of the check.
+/// A copy with another header or another schema fails, whatever its rows. Break: leave that value
+/// out of the check.
 #[test]
 fn a_copy_with_another_header_or_schema_fails() {
     for (change, words) in [
@@ -83,9 +83,9 @@ fn a_copy_with_another_header_or_schema_fails() {
     }
 }
 
-/// R12. For the query log, the one row that the copy changes is the count of the pages of the
-/// lists: forgotten, with its epoch one higher and its sum kept. The same row unforgotten fails,
-/// and so does another change to it. Break: no check of that row, or a check of it as any other.
+/// For the query log, the one row that the copy changes is the count of the pages of the lists:
+/// forgotten, with its epoch one higher and its sum kept. The same row unforgotten fails, and so
+/// does another change to it. Break: no check of that row, or a check of it as any other.
 #[test]
 fn the_count_of_the_lists_is_held_to_its_forget() {
     let lists = Spec {

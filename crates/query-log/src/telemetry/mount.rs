@@ -81,8 +81,8 @@ impl Asked {
     }
 }
 
-/// Why telemetry is off: no query log and no statistics, while DNS runs. The health of the query
-/// log gives it.
+/// Why telemetry is off: no query log and no statistics, while DNS runs. The field `telemetry` of
+/// the health gives it as `off`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Off {
     /// A store in memory needs the tmpfs of Linux.
@@ -466,12 +466,12 @@ pub(crate) struct Placed {
 
 /// Settle where the store runs, as [`Asked`] says, or why telemetry is off.
 ///
-/// On the disk, the state root, with no check: the start of before a store could live in memory. In
-/// memory, the checks of the memory mount, in order: the system, the id, the counts, both roots
-/// held, the kind and the size limit of the mount, the identities and the trusted path, the
-/// directory of the store and its files, the room, and the directory made last. A refusal before
-/// the make makes nothing. The room is a measure and not a reservation: another writer of the mount
-/// can take it after.
+/// On the disk, the state root, with no check: the start that every build had before a store could
+/// live in memory. In memory, the checks of the memory mount, in order: the system, the id, the
+/// counts, both roots held, the kind and the size limit of the mount, the identities and the
+/// trusted path, the directory of the store and its files, the room, and the directory made last. A
+/// refusal before the make makes nothing. The room is a measure and not a reservation: another
+/// writer of the mount can take it after.
 pub(crate) fn settle(asked: &Asked) -> Result<Placed, Off> {
     match asked.storage {
         Storage::Disk => Ok(Placed {

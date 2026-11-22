@@ -1,5 +1,5 @@
 # The groups of the notes that GitHub writes for a release. Each pull request carries the label of
-# its type, as "Tracking on GitHub" in AGENTS.md says. A change with none of these labels goes last.
+# its type. A change with none of these labels goes last.
 changelog:
   exclude:
     labels: [duplicate, invalid, wontfix]

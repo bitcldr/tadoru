@@ -8,8 +8,8 @@ use super::fixture::{FILE, SPEC, fixture, holds, sides};
 use super::*;
 use crate::error::StoreError;
 
-/// R9. A link at the name of the store is refused by the look, and its target stays. Break: a follow at the
-/// look.
+/// A link at the name of the store is refused by the look, and its target stays. Break: a follow at
+/// the look.
 #[test]
 fn a_link_at_the_store_is_refused() {
     let (dir, path) = fixture("NONE", 4096, true);
@@ -27,9 +27,9 @@ fn a_link_at_the_store_is_refused() {
     assert_eq!(std::fs::read(&target).unwrap(), before);
 }
 
-/// R16. A copy left by a rewrite that stopped, with no store beside it, is deleted by the sweep,
-/// and the look finds no store. A copy of `auth.sqlite` holds verifiers. Break: the return for a
-/// missing store before the sweep.
+/// A copy left by a rewrite that stopped, with no store beside it, is deleted by the sweep, and the
+/// look finds no store. A copy of `auth.sqlite` holds verifiers. Break: the return for a missing
+/// store before the sweep.
 #[test]
 fn a_copy_left_with_no_store_is_deleted() {
     let (dir, path) = fixture("NONE", 4096, true);
@@ -54,8 +54,8 @@ fn a_copy_left_with_no_store_is_deleted() {
     assert_eq!(sides(dir.path()), Vec::<String>::new());
 }
 
-/// R7. The figure of a store counts the fold of its log as well as the copy: a store with a log
-/// far larger than its pages needs at least the log. Break: the fold left out of the figure.
+/// The figure of a store counts the fold of its log as well as the copy: a store with a log far
+/// larger than its pages needs at least the log. Break: the fold left out of the figure.
 #[test]
 fn the_figure_counts_the_fold_of_the_log() {
     let (dir, path) = fixture("NONE", 4096, true);

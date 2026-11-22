@@ -273,8 +273,8 @@ impl Budget {
     }
 }
 
-/// Why the writer of a store in memory writes no row: the health of the query log gives it as
-/// `full`.
+/// Why the writer of a store in memory writes no row: the field `telemetry` of the health gives it
+/// as `full`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Full {
     /// The files of the store, the growth that a checkpoint owes and the write would pass the
@@ -307,8 +307,8 @@ impl std::fmt::Display for Full {
     }
 }
 
-/// A measure of the store that failed: which call, and its error. The health of the query log gives
-/// it as `unmeasured`.
+/// A measure of the store that failed: which call, and its error. The field `telemetry` of the
+/// health gives it as `unmeasured`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unmeasured {
     pub call: &'static str,

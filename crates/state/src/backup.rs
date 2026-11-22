@@ -3186,8 +3186,8 @@ pub fn mark_unfinished(
 /// left the secrets and the credentials that the first run had not reached as they were, and
 /// cleared the mark over that mixture. So every file that this run leaves sealed must have been
 /// sealed in the run that left the mark: a run can restore more than that run, never less. A mark
-/// from a build before this rule names no sealed files, so a run after it must seal none. Found as
-/// a defect older than this rule.
+/// from a build before this rule names no sealed files, so a run after it must seal none. The plan
+/// pass found it, a defect older than this rule.
 pub fn mark_allows(
     root: &PinnedRoot,
     manifest: &Manifest,

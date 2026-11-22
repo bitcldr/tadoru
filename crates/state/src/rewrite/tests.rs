@@ -37,10 +37,10 @@ fn left_of(result: &Result<Rewritten, StoreError>) -> Option<Left> {
     }
 }
 
-/// R1. The rows stay, each with its rowid or its key, and the bytes of what was deleted go, with
-/// no side file left. Breaks: `incremental_vacuum` and a cut of the log for the copy (the stale
-/// bytes stay in pages in use); the copy made and not renamed (they stay); a table left out of the
-/// copy (the dump differs).
+/// The rows stay, each with its rowid or its key, and the bytes of what was deleted go, with no
+/// side file left. Breaks: `incremental_vacuum` and a cut of the log for the copy (the stale bytes
+/// stay in pages in use); the copy made and not renamed (they stay); a table left out of the copy
+/// (the dump differs).
 #[test]
 fn a_store_keeps_its_rows_and_loses_what_it_dropped() {
     let (dir, path) = fixture("NONE", 4096, true);
@@ -58,9 +58,9 @@ fn a_store_keeps_its_rows_and_loses_what_it_dropped() {
     assert_eq!(quick(&path), "ok");
 }
 
-/// R2. Each mode of auto-vacuum becomes `INCREMENTAL`, with no free page, and the page size, the
-/// user version and the application id stay. Breaks: no `PRAGMA auto_vacuum` before the copy
-/// (`NONE` and `FULL` stay); each check of the header in the check of the copy (R2 below).
+/// Each mode of auto-vacuum becomes `INCREMENTAL`, with no free page, and the page size, the user
+/// version and the application id stay. Breaks: no `PRAGMA auto_vacuum` before the copy (`NONE` and
+/// `FULL` stay); each check of the header in the check of the copy (the test of the header below).
 #[test]
 fn each_auto_vacuum_becomes_incremental_and_the_header_stays() {
     for (mode, size, wal) in [
@@ -79,8 +79,8 @@ fn each_auto_vacuum_becomes_incremental_and_the_header_stays() {
     }
 }
 
-/// R2, the check of the header: a copy whose user version a test changes at `copied` is refused,
-/// and the store keeps its rows. Break: leave `user_version` out of the check.
+/// The check of the header: a copy whose user version a test changes at `copied` is refused, and
+/// the store keeps its rows. Break: leave `user_version` out of the check.
 #[test]
 fn a_copy_with_another_header_is_refused() {
     for (pragma, value) in [("user_version", 8), ("application_id", 9)] {
@@ -109,10 +109,10 @@ fn a_copy_with_another_header_is_refused() {
     }
 }
 
-/// R3. The frames that a killed writer left in the log are folded in and kept, and the log goes.
-/// The fixture is the file and its log copied while a writer holds frames in it, which is what a
-/// kill leaves. Breaks: the source opened with `immutable=1` (the rows are lost); the log deleted
-/// before the fold.
+/// The frames that a killed writer left in the log are folded in and kept, and the log goes. The
+/// fixture is the file and its log copied while a writer holds frames in it, which is what a kill
+/// leaves. Breaks: the source opened with `immutable=1` (the rows are lost); the log deleted before
+/// the fold.
 #[test]
 fn the_frames_of_a_killed_writer_are_kept() {
     let (dir, path) = fixture("NONE", 4096, true);
@@ -169,9 +169,9 @@ fn the_frames_of_a_killed_writer_are_kept() {
     assert_eq!(sides(held.path()), Vec::<String>::new());
 }
 
-/// R4b. A refusal after the hold, here for want of room at S5, leaves the old file with the same
-/// rows and no copy, and names both figures. Break: the check of the room left out, and the copy
-/// runs.
+/// A refusal after the hold, here for want of room before the copy, leaves the old file with the
+/// same rows and no copy, and names both figures. Break: the check of the room left out, and the
+/// copy runs.
 #[test]
 fn a_refusal_for_room_after_the_hold_names_the_figures() {
     let (dir, path) = fixture("NONE", 4096, true);
@@ -190,8 +190,8 @@ fn a_refusal_for_room_after_the_hold_names_the_figures() {
     assert_eq!(sides(dir.path()), Vec::<String>::new());
 }
 
-/// R8. The new file has the mode 0600 and the user of the process. Break: let `VACUUM INTO` make
-/// the file (it takes the umask, 0644 under 022).
+/// The new file has the mode 0600 and the user of the process. Break: let `VACUUM INTO` make the
+/// file (it takes the umask, 0644 under 022).
 #[test]
 fn the_new_file_has_the_mode_and_the_user() {
     use std::os::unix::fs::MetadataExt as _;
@@ -203,7 +203,7 @@ fn the_new_file_has_the_mode_and_the_user() {
     assert_eq!(metadata.uid(), rustix::process::geteuid().as_raw());
 }
 
-/// R9. A link at the name of the copy, left there, is removed as a link before the rewrite, and its
+/// A link at the name of the copy, left there, is removed as a link before the rewrite, and its
 /// target stays. Break: a follow at the sweep, or the copy made through it.
 #[test]
 fn a_link_at_the_copy_is_removed_as_a_link() {
@@ -244,7 +244,7 @@ fn swap_the_root(root: &Path) {
     std::os::unix::fs::symlink(parent.join("other-root"), root).unwrap();
 }
 
-/// R9. A swap of the copy, of the store or of the root at a gate is refused before the rename, and
+/// A swap of the copy, of the store or of the root at a gate is refused before the rename, and
 /// nothing is published in either directory. Breaks: no check of the identity of the copy after
 /// `copied` or before the rename; no check of the store after the hold; no check of the root.
 #[test]
@@ -285,8 +285,8 @@ fn a_swap_at_a_gate_is_refused_before_the_rename() {
     }
 }
 
-/// R10. A copy whose two rows swap their values keeps every rowid and every count, and is refused.
-/// A gap in the rowids stays. Break: compare the sets of rowids, or the counts, and not each row.
+/// A copy whose two rows swap their values keeps every rowid and every count, and is refused. A gap
+/// in the rowids stays. Break: compare the sets of rowids, or the counts, and not each row.
 #[test]
 fn a_copy_with_two_rows_swapped_is_refused() {
     let (dir, path) = fixture("NONE", 4096, true);
@@ -360,10 +360,10 @@ fn fragment(path: &Path, table: &str, by: u8) {
     assert!(rows > 0, "the rows still read");
 }
 
-/// R15, R15b. A copy whose page holds a wrong count of fragmented bytes reads row by row, and the
-/// check of the copy refuses it: the integrity check of a small store, and the quick check of the
-/// query log. Breaks: no integrity check, or no quick check (the row comparison passes, and the
-/// copy is published).
+/// A copy whose page holds a wrong count of fragmented bytes reads row by row, and the check of the
+/// copy refuses it: the integrity check of a small store, and the quick check of the query log.
+/// Breaks: no integrity check, or no quick check (the row comparison passes, and the copy is
+/// published).
 #[test]
 fn a_copy_that_fails_its_check_is_deleted() {
     for check in [Check::Integrity, Check::Quick] {
@@ -389,8 +389,8 @@ fn a_copy_that_fails_its_check_is_deleted() {
     }
 }
 
-/// R18. The steps run in the order of their flushes: the fold and the flush of the directory after
-/// it, the copy, its preparation and its check, the flush of the copy, the rename, the flush of the
+/// The steps run in the order of their flushes: the fold and the flush of the directory after it,
+/// the copy, its preparation and its check, the flush of the copy, the rename, the flush of the
 /// directory, the close. Breaks: the flush of the copy after the rename; the flush of the directory
 /// left out.
 #[test]
@@ -415,7 +415,7 @@ fn the_steps_run_in_the_order_of_their_flushes() {
     );
 }
 
-/// R19. A flush of the copy or a rename that fails leaves the old file and no copy. A flush of the
+/// A flush of the copy or a rename that fails leaves the old file and no copy. A flush of the
 /// directory that fails leaves the new file, and says that the old one can come back. Breaks: the
 /// error of a flush ignored; the copy left after a failed rename.
 #[test]
@@ -445,7 +445,7 @@ fn a_failed_flush_or_rename_says_what_it_left() {
     }
 }
 
-/// R2, a source in rollback-journal mode already: the rewrite holds it the same way.
+/// A source in rollback-journal mode already: the rewrite holds it the same way.
 #[test]
 fn a_source_in_rollback_mode_is_rewritten() {
     let (dir, path) = fixture("FULL", 4096, false);
@@ -624,11 +624,11 @@ fn kept_out(path: &Path) -> Vec<String> {
     answers
 }
 
-/// R5a, R5b, R5d. At each gate from the hold to the flush, another process can neither read the
-/// store nor write it, whether the store was in write-ahead logging or in rollback-journal mode, and
-/// none of its rows is in the result. Breaks: `locking_mode = EXCLUSIVE` set after the first read
-/// (the source is held shared, and a writer takes it); no `BEGIN EXCLUSIVE` (a source in rollback
-/// mode is held shared); the check on a second connection (it cannot read the source).
+/// At each gate from the hold to the flush, another process can neither read the store nor write
+/// it, whether the store was in write-ahead logging or in rollback-journal mode, and none of its
+/// rows is in the result. Breaks: `locking_mode = EXCLUSIVE` set after the first read (the source
+/// is held shared, and a writer takes it); no `BEGIN EXCLUSIVE` (a source in rollback mode is held
+/// shared); the check on a second connection (it cannot read the source).
 #[test]
 fn another_process_is_kept_out_at_each_gate() {
     for wal in [true, false] {
@@ -646,9 +646,9 @@ fn another_process_is_kept_out_at_each_gate() {
     }
 }
 
-/// R4a. A store that another process opened and read in write-ahead logging is refused, and its
-/// bytes and its log stay as they were, with no copy. Break: the answer of the switch of the
-/// journal mode not checked.
+/// A store that another process opened and read in write-ahead logging is refused, and its bytes
+/// and its log stay as they were, with no copy. Break: the answer of the switch of the journal mode
+/// not checked.
 #[test]
 fn a_store_that_another_process_reads_is_refused_unchanged() {
     let (dir, path) = fixture("NONE", 4096, true);
@@ -676,8 +676,8 @@ fn waits(tries: i32) -> bool {
     tries < 3000
 }
 
-/// R5c. A writer of another process that waits in `BEGIN IMMEDIATE` across the rename gets an error
-/// at its write, or its row is in the new file: never a commit that answered and a row that is
+/// A writer of another process that waits in `BEGIN IMMEDIATE` across the rename gets an error at
+/// its write, or its row is in the new file: never a commit that answered and a row that is
 /// missing. The child goes on only once the busy handler of the writer ran, so the writer waits on
 /// the old file, for a source in write-ahead logging and one in rollback-journal mode. Break: the
 /// hold released once taken (the writer commits into the old file).
@@ -754,11 +754,11 @@ fn a_writer_of_the_new_file_keeps_its_journal_at_the_close_of_the_old() {
     assert_eq!(quick(&path), "ok");
 }
 
-/// R6. A kill at a gate before the rename leaves the old file whole, with its rows and its stale
-/// bytes, and the next rewrite deletes the copy and runs. A kill after the rename leaves the new
-/// file. The claim is the crash of the process alone: the kernel keeps what was written. Breaks:
-/// the rename before the end of the copy or of its check; the copy not deleted by the next run
-/// (its `O_EXCL` make fails).
+/// A kill at a gate before the rename leaves the old file whole, with its rows and its stale bytes,
+/// and the next rewrite deletes the copy and runs. A kill after the rename leaves the new file. The
+/// claim is the crash of the process alone: the kernel keeps what was written. Breaks: the rename
+/// before the end of the copy or of its check; the copy not deleted by the next run (its `O_EXCL`
+/// make fails).
 #[test]
 fn a_kill_at_a_gate_leaves_one_whole_file() {
     for gate in [

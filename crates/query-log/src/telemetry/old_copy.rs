@@ -55,8 +55,8 @@ pub(crate) fn is_store_name(name: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('-'))
 }
 
-/// Why a copy of the store may be at another place than the one that runs. The health of the query
-/// log gives it as `old_copy`.
+/// Why a copy of the store may be at another place than the one that runs. The field `telemetry` of
+/// the health gives it as `old_copy`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OldCopy {
     /// `telemetry.place` does not read, so where an older copy is cannot be known. Nothing is

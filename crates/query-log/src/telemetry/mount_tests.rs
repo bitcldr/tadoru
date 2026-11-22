@@ -119,8 +119,8 @@ fn a_store_in_memory_settles_in_its_own_directory_of_the_runtime_root() {
 }
 
 /// On the disk the store is the state root, with no check of a mount and no directory held, the
-/// start of before a store could live in memory, even where the runtime root would refuse. Break:
-/// run the checks.
+/// start that every build had before a store could live in memory, even where the runtime root
+/// would refuse. Break: run the checks.
 #[test]
 fn a_store_on_the_disk_is_the_state_root_with_no_check() {
     let roots = roots();

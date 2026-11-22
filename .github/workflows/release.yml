@@ -6,15 +6,16 @@ name: Release
 # bytes on amd64, and `arm64-emulated` the arm64 payload under emulation, on the same runner.
 # `publish` writes the release and the image from those bytes.
 on:
-  # A CI run of a push to main that passed. The run is in the context of the default branch, and
-  # its commit is `workflow_run.head_sha`, never `github.sha` (G2).
+  # A CI run of a push to main that passed. The run is in the context of the default branch, and its
+  # commit is `workflow_run.head_sha`, never `github.sha`, which names the head of the default
+  # branch and not the commit that CI tested.
   workflow_run:
     workflows: [CI]
     types: [completed]
     branches: [main]
   push:
     tags: ["v*"]
-  # A run by hand on main (G4). It publishes only with `publish`.
+  # A run by hand, on main alone. It publishes only with `publish`.
   workflow_dispatch:
     inputs:
       publish:
@@ -22,7 +23,7 @@ on:
         type: boolean
         default: false
       stop_after_upload:
-        description: "W4: on attempt 1, fail on purpose after the uploads (needs publish)"
+        description: "On attempt 1, fail on purpose after the uploads, to rehearse a recovery (needs publish)"
         type: boolean
         default: false
 
@@ -53,8 +54,9 @@ jobs:
     # A run by hand runs on main alone, whether releases are enabled or not. A tag push, and a CI
     # run of a push that passed, run once the maintainer sets RELEASES_ENABLED. A CI run that
     # failed, or that is not of a push, is skipped here rather than refused by the helper, so a red
-    # CI run does not also make a red release run. The helper checks G2 and G4 itself. The group
-    # of the workflow repeats this condition.
+    # CI run does not also make a red release run. The helper checks both events itself: a CI run of
+    # ci.yml, of a push to main, and not from a fork, or a run by hand on main. The group of the
+    # workflow repeats this condition.
     if: >-
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
       || (vars.RELEASES_ENABLED == 'true'
@@ -76,8 +78,8 @@ jobs:
       plan-artifact-id: ${{ steps.upload-plan.outputs.artifact-id }}
       helper-artifact-id: ${{ steps.upload-helper.outputs.artifact-id }}
     steps:
-      # W4 rehearses a recovery of publication, so it means nothing without it: refuse it before
-      # the build rather than pass green.
+      # A failure on purpose rehearses a recovery of publication, so it means nothing without it:
+      # refuse it before the build rather than pass green.
       - name: Check the inputs
         env:
           PUBLISH: ${{ inputs.publish == true }}
@@ -156,10 +158,10 @@ jobs:
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
           RUSTUP_TOOLCHAIN=$channel rustc --version | tee /dev/stderr | grep -qF "rustc $channel "
 
-      # The helper of every later job. `plan` records the digest of the binary that runs it, so
-      # this is the very file that `build` and `publish` run (W2). The build starts from an empty
-      # environment with a short list of variables, so no target, compiler or flag of the runner
-      # reaches cargo. The target is the host that rustc names.
+      # The helper of every later job. `plan` records the digest of the binary that runs it, so this
+      # is the very file that `build` and `publish` run. The build starts from an empty environment
+      # with a short list of variables, so no target, compiler or flag of the runner reaches cargo.
+      # The target is the host that rustc names.
       - name: Build the helper
         id: helper
         env:
@@ -196,7 +198,7 @@ jobs:
             | tee "$RUNNER_TEMP/plan.out"
           grep -E '^(sha|kind|tag|image|version|notes_from)=' "$RUNNER_TEMP/plan.out" >> "$GITHUB_OUTPUT"
 
-      # W1: the later jobs take each file by the ID of its artifact, kept 30 days for a re-run.
+      # The later jobs take each file by the ID of its artifact, kept 30 days for a re-run.
       - name: Upload the plan
         id: upload-plan
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -301,8 +303,8 @@ jobs:
           path: ${{ runner.temp }}/release-helper
           merge-multiple: true
 
-      # W2: the helper runs only with the digest that plan.json records. Plain shell, because the
-      # runner has no jq: the plan is pretty JSON with one field on each line.
+      # The helper runs only with the digest that plan.json records. Plain shell, because the runner
+      # has no jq: the plan is pretty JSON with one field on each line.
       - name: Check the helper
         run: |
           set -euo pipefail
@@ -325,7 +327,7 @@ jobs:
           echo "RUSTUP_TOOLCHAIN=$CHANNEL" >> "$GITHUB_ENV"
           RUSTUP_TOOLCHAIN=$CHANNEL rustc --version | tee /dev/stderr | grep -qF "rustc $CHANNEL "
 
-      # G7: the checkout is the planned commit, clean, before anything reads a file of it.
+      # The checkout is the planned commit, clean, before anything reads a file of it.
       - name: Check the plan
         run: '"$HELPER" release check-plan --plan "$PLAN" --checkout .'
 
@@ -1163,10 +1165,10 @@ jobs:
         if: always()
         run: packaging/runner.sh recover
 
-  # "Publication": the draft, its assets and the image, then the publication and the check, from
-  # the bytes that the tests passed. It checks out nothing and compiles nothing (W2): it runs the
-  # helper of `plan` once its digest matches. Its group is the one writer (W3): one publication at
-  # a time across every ref, up to 100 waiting in order.
+  # "Publication": the draft, its assets and the image, then the publication and the check, from the
+  # bytes that the tests passed. It checks out nothing and compiles nothing: it runs the helper of
+  # `plan` once its digest matches. Its group is the one writer: one publication at a time across
+  # every ref, up to 100 waiting in order.
   publish:
     name: publish
     needs: [plan, build, image, unit, oldest-libc, arm64-emulated]
@@ -1188,7 +1190,7 @@ jobs:
       queue: max
       cancel-in-progress: false
     env:
-      # C7: the reader of skopeo knows the messages of the C locale alone.
+      # The reader of skopeo knows the messages of the C locale alone.
       LC_ALL: C
     steps:
       # REGISTRY_AUTH_FILE is the login of skopeo, for this job alone: in the temporary directory
@@ -1251,10 +1253,10 @@ jobs:
           fi
           echo "$line"
 
-      # C7: skopeo 1.13.3 of the one-time setup of the runner, the version whose message for a
-      # missing tag the helper reads. It is a regular file of root, with no write bit for its group
-      # or others, and the policy of the setup is beside it. Its link in release-bin is the skopeo
-      # of every later step. The helper checks the same line again before its first read of the
+      # skopeo 1.13.3 of the one-time setup of the runner, the version whose message for a missing
+      # tag the helper reads. It is a regular file of root, with no write bit for its group or
+      # others, and the policy of the setup is beside it. Its link in release-bin is the skopeo of
+      # every later step. The helper checks the same line again before its first read of the
       # registry.
       - name: Check skopeo
         timeout-minutes: 2
@@ -1310,7 +1312,7 @@ jobs:
           path: ${{ runner.temp }}/release-payload
           merge-multiple: true
 
-      # W2: the same check as in `build`.
+      # The same check as in `build`.
       - name: Check the helper
         timeout-minutes: 2
         run: |

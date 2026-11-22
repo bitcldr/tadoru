@@ -196,7 +196,7 @@ fn a_failure_at_any_step_or_at_the_commit_writes_nothing() {
 /// Another connection holds the writer lock and commits a terminal row while a batch waits for it:
 /// the batch reads its instant after the lock, so the row's stamp is the frame time of a moment
 /// after its commit. The clock says when it is read, and the test waits for that before it commits,
-/// so a read before the lock is seen at once. Break B4: the instant read before BEGIN IMMEDIATE.
+/// so a read before the lock is seen at once. Break: the instant read before BEGIN IMMEDIATE.
 #[test]
 fn a_batch_reads_its_instant_after_the_writer_lock() {
     let (dir, store) = fresh();
