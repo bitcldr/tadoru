@@ -1264,7 +1264,7 @@ jobs:
           POLICY: /etc/containers/policy.json
         run: |
           set -euo pipefail
-          setup="Set it up as 'The self-hosted runner' in docs/18-ops-polish/01-packaging-final.md says"
+          setup="Set it up as 'The self-hosted runner' in server/18-ops-polish/01-packaging-final.md of bitcldr/tadoru-docs says"
           if [ ! -f "$SKOPEO" ] || [ -L "$SKOPEO" ]; then
             echo "::error::skopeo 1.13.3 is missing at $SKOPEO. $setup"
             exit 1

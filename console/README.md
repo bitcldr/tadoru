@@ -63,6 +63,6 @@ The manual of the server is [The Tadoru Manual](../manual/README.md). Its
 
 ## Contributing
 
-Whoever changes the code reads [Tadoru Console Documentation](docs/README.md) first. It maps the
-design, the decisions and the work order. A change that a user sees ships with its manual page in
+Whoever changes the code reads the design first, in the `console/` folder of
+[bitcldr/tadoru-docs](https://github.com/bitcldr/tadoru-docs). It maps the design, the decisions and the work order. A change that a user sees ships with its manual page in
 the same commit.
