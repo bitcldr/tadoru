@@ -1,6 +1,6 @@
 // The change of the own password on Your account. The server ends every
-// session of the account, this one too, so a change that worked ends the
-// session of the console. The design is in docs/04-server/05-accounts.md.
+// session of the account, this one too, so a change that worked ends
+// the session of the console.
 // The page gives the functions of lib/api/, and a test gives its own.
 import type { NewPassword } from "../../lib/api/accounts.ts"
 import type { Result } from "../../lib/api/client.ts"

@@ -1,8 +1,8 @@
 // The answer of the DNS client as the page shows it: the outcome, the stops of the path, the
-// header, EDNS and the four sections of the message. The design is in docs/07-parity/04-tools.md,
-// under "The result". The component calls `t`, so this file gives keys of common.json and no
-// English. The words of an outcome and of a transport are closed for one version of the server,
-// so a word of a later server gets its `other` key with the word as it came.
+// header, EDNS and the four sections of the message. The component calls `t`, so this file
+// gives keys of common.json and no English. The words of an outcome and of a transport are
+// closed for one version of the server, so a word of a later server gets its `other` key with
+// the word as it came.
 import type {
   DnsClientAttempt,
   DnsClientEdns,

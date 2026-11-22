@@ -1,7 +1,7 @@
-// The form of the DNS client as pure rules: the fields as the user typed them, the body of
-// POST /api/dns-client that they give, and the field that a refusal of the server names. The
-// design is in docs/07-parity/04-tools.md, under "The form of the DNS client". This file gives
-// keys of common.json and no English.
+// The form of the DNS client as pure rules: the fields as the user
+// typed them, the body of POST /api/dns-client that they give, and the
+// field that a refusal of the server names. This file gives keys of
+// common.json and no English.
 import type { DnsClientQuery, DnsClientTransport } from "../../lib/api/dns-client.ts"
 import type { Problem } from "../../lib/api/problem.ts"
 import { toAsciiName } from "../../lib/dns-name.ts"

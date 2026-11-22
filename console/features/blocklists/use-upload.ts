@@ -20,11 +20,11 @@ export type Uploads = {
   send: (request: UploadRequest) => Promise<SentOutcome<ListUploaded> | null>
 }
 
-// The upload of a list file on the Blocklists page (ADR-069.3). The page
-// keeps the pending key, not the drawer, so a close of the drawer keeps it,
-// and the resend of the same request sends the key and the tag of its first
-// try (nextSend), so it gets the first answer. A saved upload
-// gives its toast with "Show in History", also where the drawer has closed.
+// The upload of a list file on the Blocklists page. The page keeps the
+// pending key, not the drawer, so a close of the drawer keeps it, and the
+// resend of the same request sends the key and the tag of its first try
+// (nextSend), so it gets the first answer. A saved upload gives its toast
+// with "Show in History", also where the drawer has closed.
 // A 202 of an accept, whose pass still runs, gives the info toast.
 export function useUpload(etag: string | undefined): Uploads {
   const { t } = useTranslation()

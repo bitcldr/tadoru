@@ -1,8 +1,8 @@
 // The rules of the devices page: the two lists of clients.toml in the draft,
 // the rows of the devices table and of the groups table, whether the draft
 // names any device, and the facts of the questions before a removal. The
-// design is in docs/03-filter/03-devices.md. The component calls
-// `t`, so this file gives keys of common.json and no English.
+// component calls `t`, so this file gives keys of common.json and no
+// English.
 import { addressForm } from "../../lib/address-form.ts"
 import type { DevicePolicy } from "../../lib/api/devices.ts"
 import type { Problem } from "../../lib/api/problem.ts"
@@ -56,8 +56,7 @@ export type AnswerCell = { mode: Phrase; addresses: string[] }
 
 // `key` is the key of the entry in the draft, or null for the built-in group
 // `default`, which the file does not hold. A refusal that names the group by
-// its place or by its name, such as group.kids.sources, marks its row
-// (ADR-062.8).
+// its place or by its name, such as group.kids.sources, marks its row.
 export type GroupRow = {
   name: string
   key: string | null
@@ -77,8 +76,8 @@ export type GroupRow = {
 // `default`, because it is not one device. An address links to its queries
 // only where the read holds it for the device, and the row is not new or
 // changed, because the server does not use the draft before the save. A
-// refusal that names the device by its place in the sent list marks its row
-// (ADR-040.6).
+// refusal that names the device by its place in the sent list marks its
+// row.
 export function deviceRows(state: ListsState, policy: DevicePolicy): DeviceRow[] {
   const rows: DeviceRow[] = rowsOf(state, "client").map((row) => {
     const name = textOf(row.entry.name)

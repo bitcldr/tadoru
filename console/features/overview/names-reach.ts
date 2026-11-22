@@ -1,5 +1,4 @@
-// The notes under a top list that say which hours the list does not name. The rule is in
-// docs/02-monitor/02-overview.md, "How far back a list reaches".
+// The notes under a top list that say which hours the list does not name.
 import type { Hour, Range, TopBlocked, TopRanks } from "../../lib/api/stats.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import type { OverviewRange } from "../../lib/polling/overview-range.ts"

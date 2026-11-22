@@ -112,11 +112,11 @@ function Label({ text }: { text: string }) {
   return <span className="text-muted-foreground mr-2">{text}</span>
 }
 
-// A time left in its two largest units, such as "23 h 56 min" (decision
-// 502): the TTL of an entry, of a denial and of an answer for a client
-// network, and the time left of a zone cut. A record line keeps its TTL as a
-// count of seconds: the same time left, in the form of a line of a zone
-// file, and for a stale value the TTL that goes out with it.
+// A time left in its two largest units, such as "23 h 56 min": the TTL of an
+// entry, of a denial and of an answer for a client network, and the time
+// left of a zone cut. A record line keeps its TTL as a count of seconds: the
+// same time left, in the form of a line of a zone file, and for a stale
+// value the TTL that goes out with it.
 function Span({ seconds }: { seconds: number }) {
   const { t } = useTranslation()
   return <>{spanText(seconds, t)}</>

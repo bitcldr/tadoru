@@ -49,9 +49,8 @@ import { blockedRows, topRows } from "@/lib/top-rows"
 import { type Panel, panelOf, pollFailure } from "@/lib/polling/panel"
 
 // The overview: the title with the status icon, the range control, the poll
-// bar, the cards, the chart, the top lists and the four donuts, two to a row
-// on a wide screen. The design is in
-// docs/02-monitor/02-overview.md.
+// bar, the cards, the chart, the top lists and the four donuts, two to a
+// row on a wide screen.
 export function Overview() {
   return (
     <div className="flex flex-col gap-6 px-4 py-8 md:px-8">

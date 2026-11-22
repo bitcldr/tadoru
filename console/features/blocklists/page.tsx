@@ -69,8 +69,8 @@ type Opened = { list: "source"; key: string; entry?: Entry; version?: true }
 const DRAWERS = ["source"] as const
 
 // The blocklists page: the header line with the totals, "Read again", and
-// the table of the sources of blocking.toml, each with its state. The design
-// is in docs/03-filter/02-blocklists.md. The page does not poll.
+// the table of the sources of blocking.toml, each with its state. The page
+// does not poll.
 // It reads the file and the state on open, on "Read again", and after each
 // save. It reads the state after each refresh or accept. The state is the
 // query of sourcesQuery, and the passes are the changes of
@@ -128,9 +128,9 @@ export function Blocklists() {
   const forms = useEntryDialog<Opened, "source">({ state, focus, drawers: DRAWERS, drawerOf: () => "source" })
   const { open, removing } = forms
   const shown = forms.shownIn("source")
-  // "A file from this computer" of "Add a list" needs a writer. It waits for
-  // the draft, "Refresh all" and a save (ADR-069.4), and the page keeps its
-  // pending key (use-upload.ts).
+  // "A file from this computer" of "Add a list" needs a writer. It
+  // waits for the draft, "Refresh all" and a save, and the page keeps
+  // its pending key (use-upload.ts).
   const uploads = useUpload(state.etag)
   const uploadOf = (from: "add" | "row"): UploadLink | undefined =>
     writer

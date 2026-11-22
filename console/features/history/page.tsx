@@ -26,9 +26,8 @@ import {
 } from "@/features/history/view"
 import { keyFor } from "@/lib/drafts/key"
 
-// The History page: every revision of the settings files, newest first,
-// and "Roll back to this" for an operator and an admin. The design is a
-// draft in docs/04-server/04-history.md. The page does not poll.
+// The History page: every revision of the settings files, newest first, and
+// "Roll back to this" for an operator and an admin. The page does not poll.
 // It reads the first page on open, on "Read again", and after each
 // rollback, each time from the top, with no older page. "Load older
 // revisions" adds the page below. ?revision= marks a row, which the toast of
@@ -77,11 +76,10 @@ export function History() {
 
   // The rollback sends the tag of the running row of the list in If-Match,
   // so the user rolls back from the list that they see. The question gives
-  // that tag only where the preview compared with the same tag (ADR-039,
-  // ADR-029.5). It uses
-  // the resend rule and the outcomes of a save of a form. Leaving
-  // the page stops it, and the key stays for nothing then, because the page
-  // has gone. The mutation reads the list again after the outcome.
+  // that tag only where the preview compared with the same tag. It uses the
+  // resend rule and the outcomes of a save of a form. Leaving the page
+  // stops it, and the key stays for nothing then, because the page has
+  // gone. The mutation reads the list again after the outcome.
   const run = (target: number, tag: string) => {
     const sent = { key: keyFor(pending.current, target), body: target }
     pending.current = sent

@@ -47,8 +47,8 @@ export function Cards({ hours, latency, rules, range, retry }: CardsProps) {
       <Card
         title={t("overview.cards.activity")}
         aside={
-          // The counts are of the range, so the card names it, as Response time does
-          // (decision 185 of the maintainer). Blocklists shows a current count and names none.
+          // The counts are of the range, so the card names it, as Response time
+          // does. Blocklists shows a current count and names none.
           <p id={activityId} className="text-muted-foreground text-sm">
             {t(`overview.cards.last.${range}`)}
           </p>
@@ -84,8 +84,7 @@ export function Cards({ hours, latency, rules, range, retry }: CardsProps) {
       <Card
         title={t("overview.cards.responseTime")}
         aside={
-          // The times are of the whole range, so the card names the range (decision 179 of the
-          // maintainer).
+          // The times are of the whole range, so the card names the range.
           <p id={rangeId} className="text-muted-foreground text-sm">
             {t(`overview.cards.last.${range}`)}
           </p>

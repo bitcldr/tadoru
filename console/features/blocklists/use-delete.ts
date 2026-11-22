@@ -17,12 +17,12 @@ export type Deletes = {
   send: (id: string) => Promise<SentOutcome<Applied> | null>
 }
 
-// The delete of an uploaded list on the Blocklists page (ADR-069.3). As for
-// the upload, the page keeps the pending key, so a close of the review keeps
-// it, and the resend of the same id sends the key and the tag of its first
-// try (nextSend), so it gets the first answer. A read of blocking.toml
-// (`read`, null before the first) that moved from the tag of the key, or that
-// no longer holds the uploaded list of the pending id, drops the key
+// The delete of an uploaded list on the Blocklists page. As for the upload,
+// the page keeps the pending key, so a close of the review keeps it, and the
+// resend of the same id sends the key and the tag of its first try
+// (nextSend), so it gets the first answer. A read of blocking.toml (`read`,
+// null before the first) that moved from the tag of the key, or that no
+// longer holds the uploaded list of the pending id, drops the key
 // (deleteKept).
 export function useDelete(
   etag: string | undefined,

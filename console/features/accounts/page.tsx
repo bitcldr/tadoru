@@ -23,10 +23,9 @@ import { pagesLoaded } from "@/lib/older-pages"
 // The Accounts page of an admin: the accounts table, "New account", and
 // the menu of each row with "Edit", "Set password" and "Remove". Under it
 // are the tokens of every account, with "Revoke", and the history of the
-// accounts. The design is a draft in docs/04-server/05-accounts.md. The page
-// does not poll. It reads the three lists on open, on "Read
-// again", and after each change. "Load older changes" adds the page below
-// the history.
+// accounts. The page does not poll. It reads the three lists on open, on
+// "Read again", and after each change. "Load older changes" adds the page
+// below the history.
 export function Accounts() {
   const { t } = useTranslation()
   const me = useSession()?.identity.id ?? ""

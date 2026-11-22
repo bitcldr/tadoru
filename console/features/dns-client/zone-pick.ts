@@ -1,7 +1,7 @@
-// The rules of "Add to a zone" of the DNS client: the records that the drawer offers, the reason of
-// each other record, the zones that can take them, and the zone that the drawer starts on. The
-// design is in docs/07-parity/04-tools.md, under "Add to a zone". This file gives keys of
-// common.json and no English.
+// The rules of "Add to a zone" of the DNS client: the records that the
+// drawer offers, the reason of each other record, the zones that can
+// take them, and the zone that the drawer starts on. This file gives
+// keys of common.json and no English.
 import type { DnsClientMessage } from "../../lib/api/dns-client.ts"
 import type { ZoneRow } from "../../lib/api/zones.ts"
 import type { Phrase } from "../../lib/phrase.ts"

@@ -1,6 +1,6 @@
-// The list and the rollback of the History page on the cache of queries (07-server-state.md, "What
-// each rule of today becomes"). The list is an infinite query, newest first, with `before` as the
-// page parameter. The rollback is a mutation. Tests give their own fetch as the last parameter.
+// The list and the rollback of the History page on the cache of queries. The list is an
+// infinite query, newest first, with `before` as the page parameter. The rollback is a
+// mutation. Tests give their own fetch as the last parameter.
 import type {
   InfiniteData,
   MutationFunctionContext,

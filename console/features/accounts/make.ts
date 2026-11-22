@@ -1,7 +1,6 @@
 // "New account" takes two requests: the server makes an account with no
-// password, then the console sets its password. The design is in
-// docs/04-server/05-accounts.md. The page gives the two functions of
-// lib/api/accounts.ts, and a test gives its own.
+// password, then the console sets its password. The page gives the two
+// functions of lib/api/accounts.ts, and a test gives its own.
 import type { AccountRow, NewAccount, NewPassword } from "../../lib/api/accounts.ts"
 import type { Result } from "../../lib/api/client.ts"
 import type { Problem } from "../../lib/api/problem.ts"

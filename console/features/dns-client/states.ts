@@ -1,6 +1,5 @@
-// Where the page of the DNS client shows a problem, where the focus goes when an ask ends, and the
-// words of a problem in the result. The design is in docs/07-parity/04-tools.md, under "The
-// states of the DNS client".
+// Where the page of the DNS client shows a problem, where the focus goes when
+// an ask ends, and the words of a problem in the result.
 import type { Problem } from "../../lib/api/problem.ts"
 import type { Translate } from "../../lib/feedback/problem-message.ts"
 import { type AskErrors, type AskField, fieldOf } from "./ask.ts"

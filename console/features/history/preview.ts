@@ -2,10 +2,9 @@
 // by file, with the value that runs and the value that comes back. The
 // question of "Roll back to this" reads it as it opens. The rollback sends
 // the tag of the list in If-Match, and only where the preview has the same
-// tag, so the user rolls back from the list that they see. The design is in
-// docs/04-server/04-history.md. The component calls `t`, so this file gives
-// keys of common.json and no English. A file name, a setting name and a value
-// are data.
+// tag, so the user rolls back from the list that they see. The component
+// calls `t`, so this file gives keys of common.json and no English. A file
+// name, a setting name and a value are data.
 import type { Difference, DifferencePage, FileDifference, Revision } from "../../lib/api/revisions.ts"
 import type { Problem } from "../../lib/api/problem.ts"
 import type { Outcome } from "../../lib/polling/panel.ts"

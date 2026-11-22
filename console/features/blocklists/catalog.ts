@@ -1,7 +1,6 @@
 // The rules of "Add a known list": the rows of the picker with their state,
-// the search, the pick, the facts of a row, and the two views of the drawer.
-// The design is in docs/07-parity/03-blocklists.md, under "Add a known list".
-// catalog-drawer.tsx draws the picker.
+// the search, the pick, the facts of a row, and the two views of the
+// drawer. catalog-drawer.tsx draws the picker.
 
 import type { KnownList } from "../../lib/api/blocklists.ts"
 import type { Translate } from "../../lib/feedback/problem-message.ts"
@@ -76,9 +75,9 @@ export function shownPick(rows: readonly CatalogRow[], picked: string | null): s
   return rows.some((row) => row.list.id === picked && row.state.kind === "free") ? picked : null
 }
 
-// The two views of the drawer (ADR-070.3): the picker shows first, and the
-// form of a new source second. "Use this list" shows the form, and "Done"
-// and a back show the picker. A close of the form by the user is the step
+// The two views of the drawer: the picker shows first, and the form of a
+// new source second. "Use this list" shows the form, and "Done" and a
+// back show the picker. A close of the form by the user is the step
 // `back` of closeStep, and a close of the picker closes the drawer, so
 // neither is an event here.
 export type KnownView = "picker" | "form"
@@ -94,7 +93,7 @@ export function keptPick(event: KnownEvent, picked: string | null): string | nul
 }
 
 // The words of the armed "Back" of the form, which goes back and does not
-// close (ADR-070.3, ADR-054).
+// close.
 export const BACK_WORDS: ArmedWords = { word: "blocklists.known.backArmed", line: "blocklists.known.backAgain" }
 
 // The entry that "Use this list" puts in the form of a new source.

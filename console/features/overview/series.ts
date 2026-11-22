@@ -1,6 +1,6 @@
 // The points of the chart "Queries per hour, by answer". The server answers
-// only the hours that have a bucket, so this file fills the holes with zeros.
-// The rules are in docs/02-monitor/02-overview.md.
+// only the hours that have a bucket, so this file fills the holes with
+// zeros.
 import type { Hour } from "../../lib/api/stats.ts"
 import { formatDay, formatHour } from "../../lib/format.ts"
 import { HOUR_MS } from "../../lib/hours.ts"
@@ -42,9 +42,8 @@ export function hourlySeries(hours: readonly Hour[], from: number, to: number): 
 }
 
 // The oldest hour that the chart draws, from `from` up to and with `to`, whose counts can be a
-// few minutes behind the query log: the server gave only what its last fold counted (`behind`).
-// Null where no such hour is in the range. The chart then names it in a note (decision 212 of
-// the maintainer).
+// few minutes behind the query log: the server gave only what its last fold counted
+// (`behind`). Null where no such hour is in the range. The chart then names it in a note.
 export function behindFrom(hours: readonly Hour[], from: number, to: number): number | null {
   let oldest: number | null = null
   for (const hour of hours) {

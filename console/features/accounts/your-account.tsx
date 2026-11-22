@@ -11,8 +11,7 @@ import { rolePhrase } from "@/features/accounts/view"
 
 // Your account: the name and the role of the user, then two tabs. "Password"
 // holds the form that changes the own password, and "Tokens" holds the
-// tokens of the user. Every role opens it. The design is a draft in
-// docs/04-server/05-accounts.md.
+// tokens of the user. Every role opens it.
 export function YourAccount() {
   const { t } = useTranslation()
   const session = useSession()

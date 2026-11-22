@@ -1,9 +1,8 @@
 // The rules of the cache page: a name that the server wrote, the labels of
 // the breadcrumb, the keys of an entry, the question and the toast of a
 // flush, and the keys of the query string. The A-label of a typed name is
-// toAsciiName of lib/dns-name.ts. The design is in
-// docs/02-monitor/04-cache.md. The component calls `t`, so this file gives
-// keys of common.json and no English.
+// toAsciiName of lib/dns-name.ts. The component calls `t`, so this file
+// gives keys of common.json and no English.
 import type { CacheView, EntryKind, FlushCounts, FlushTarget, ValidationState } from "../../lib/api/cache.ts"
 import type { Problem } from "../../lib/api/problem.ts"
 import type { Translate } from "../../lib/feedback/problem-message.ts"
@@ -120,9 +119,9 @@ export function entryPart(entry: { forward?: string | null }, name: { forward?: 
 }
 
 // The SOA that came with a denial of the whole name, as one master file
-// line, or null where the denial came with none. The server leaves the key
-// out for such a denial (11.05 task 11 of the server). An empty line counts
-// as none, so the page never draws a label over an empty record.
+// line, or null where the denial came with none. The server leaves the
+// key out for such a denial. An empty line counts as none, so the page
+// never draws a label over an empty record.
 export function denialSoa(denial: { soa?: string | null }): string | null {
   return denial.soa || null
 }

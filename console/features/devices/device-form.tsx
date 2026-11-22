@@ -32,9 +32,8 @@ type DeviceFormProps = {
 
 // One [[client]] of clients.toml in the form drawer. "Done" puts
 // it in the draft, and "Save changes" sends it. The server checks each
-// address and each subnet, so the form does not parse them, and the words
-// of the server show on a refusal. The design is in
-// docs/03-filter/03-devices.md, under "The form of a device".
+// address and each subnet, so the form does not parse them, and the
+// words of the server show on a refusal.
 export function DeviceForm({ open, onClose, finalFocus, ...rest }: DeviceFormProps) {
   const { t } = useTranslation()
   const { entry } = rest

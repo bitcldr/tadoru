@@ -1,10 +1,8 @@
 // The rules of the blocklists page: the word and the color of each state, the
 // totals of the header, the lines under a row, the counts of "Details", the
-// question of "Accept this copy" and the toast after a pass. The design is in
-// docs/03-filter/02-blocklists.md, and what a list that allows changes is in
-// docs/07-parity/03-blocklists.md, under "What the list does". The component calls `t`, so this file
-// gives keys of common.json and no English. The server gives each time in
-// seconds since the Unix epoch.
+// question of "Accept this copy" and the toast after a pass. The component
+// calls `t`, so this file gives keys of common.json and no English. The
+// server gives each time in seconds since the Unix epoch.
 import type { WriteFact } from "../../components/forms/write-review.tsx"
 import type { PassAnswer, SourceReport } from "../../lib/api/blocklists.ts"
 import type { Result } from "../../lib/api/client.ts"
@@ -110,11 +108,8 @@ export type RowItem = "edit" | "moveUp" | "moveDown" | "download" | "uploadNew" 
 //   a path in the read. Every role reads it, so a viewer
 //   sees a menu with this item alone.
 // - An uploaded list of the read takes "Upload a new version" and "Delete",
-//   and never "Remove"
-//   (ADR-069.6): a removal through the draft leaves its file in the
+//   and never "Remove": a removal through the draft leaves its file in the
 //   configuration folder.
-// The design is in docs/07-parity/03-blocklists.md, "The row of an uploaded
-// list".
 export function rowMenu(read: Entry | null, place: { up: boolean; down: boolean }, role: Role): RowItem[] {
   const download = read !== null && typeof read.path === "string"
   if (!canWrite(role)) return download ? ["download"] : []
@@ -130,14 +125,14 @@ export function rowMenu(read: Entry | null, place: { up: boolean; down: boolean 
 
 // The pending key of a delete after a read of blocking.toml. The server names
 // the command of a delete by the id alone, so a repeat of the key replays its
-// first answer (ADR-069.3). The key matters only while the read has not
-// moved, so a read whose tag is not the tag of the key drops it. A read that
-// holds no uploaded list of that id drops it too: the delete landed, or
-// another change removed the list, so the outcome is known. So a later delete
-// of a new list of the same name, also one that another session uploaded
-// before this page read again, takes a new key and the new tag, and never
-// gets the old 200. `read` is null before the first read, and a read with no
-// tag yet, while the page reads again, changes nothing.
+// first answer. The key matters only while the read has not moved, so a read
+// whose tag is not the tag of the key drops it. A read that holds no uploaded
+// list of that id drops it too: the delete landed, or another change removed
+// the list, so the outcome is known. So a later delete of a new list of the
+// same name, also one that another session uploaded before this page read
+// again, takes a new key and the new tag, and never gets the old 200. `read`
+// is null before the first read, and a read with no tag yet, while the page
+// reads again, changes nothing.
 export function deleteKept<Pending extends { request: { id: string }; etag: string }>(
   pending: Pending | null,
   read: { entries: readonly Entry[]; etag: string | undefined } | null,
@@ -153,7 +148,7 @@ export type DeleteReview = { line: Phrase; facts: WriteFact[]; notes: Phrase[] }
 // The review of "Delete" of the uploaded list `entry`: the line "Delete ours
 // and its file", the list, what it does and where its file is, then what the
 // delete stops, and the groups that name the list, because the server then
-// refuses the delete (ADR-069.2).
+// refuses the delete.
 export function deleteReview(entry: Entry, groups: readonly string[]): DeleteReview {
   const id = String(entry.id ?? "")
   const action = actionOf(entry.action)
@@ -477,10 +472,8 @@ export function isNotRunning(problem: Problem): boolean {
 }
 
 // True where the setting `enabled = false` of blocking.toml turns blocking
-// off for every device, so the page says that no list blocks now. `null` and
-// an absent key, which a server before 11.02 task 8 gives, are on, as is
-// `true`. The design is in docs/07-parity/03-blocklists.md, "The setting
-// Blocking and the top bar".
+// off for every device, so the page says that no list blocks now. `null`
+// and an absent key, which an older server gives, are on, as is `true`.
 export function settingOffShown(blocking: Pick<BlockingSettings, "enabled">): boolean {
   return blocking.enabled === false
 }

@@ -49,8 +49,6 @@ type GroupFormProps = {
 // change after its add, so only a new group has an input for
 // it. The ids of the lists come from GET /api/blocking as the form opens.
 // The own names of the group are two text areas, one name on each line.
-// The design is in docs/03-filter/03-devices.md, under "The
-// form of a group".
 export function GroupForm({ open, onClose, finalFocus, ...rest }: GroupFormProps) {
   const { t } = useTranslation()
   const { entry } = rest

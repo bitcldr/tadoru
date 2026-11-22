@@ -27,10 +27,9 @@ import { problemMessage, type Translate } from "@/lib/feedback/problem-message"
 import { failed } from "@/lib/feedback/toast"
 import { formatBytes } from "@/lib/format"
 
-// The cache page, in the layout of decision 502: the title with "Read
-// again" and "Flush all", the numbers of the whole cache, then "Browse" with
-// the name field, the breadcrumb, the name with its two flushes, and the
-// tabs of the name. The design is a draft in docs/02-monitor/04-cache.md.
+// The cache page: the title with "Read again" and "Flush all", the numbers of
+// the whole cache, then "Browse" with the name field, the breadcrumb, the
+// name with its two flushes, and the tabs of the name.
 // The page does not poll. It reads on open, on "Read again", for "Show
 // more", and after a flush. The read is the query of features/cache/reads.ts.
 export function CacheBrowser() {

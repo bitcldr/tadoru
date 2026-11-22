@@ -1,6 +1,6 @@
-// The changes of the blocklists page on the cache of queries (07-server-state.md, "What each rule
-// of today becomes"): the pass of one source, "Refresh all", and the upload and the delete of a list file. The list of the sources is the
-// query of sourcesQuery, which the overview reads too. The read of the known lists is here too.
+// The changes of the blocklists page on the cache of queries: the pass of one source, "Refresh
+// all", and the upload and the delete of a list file. The list of the sources is the query of
+// sourcesQuery, which the overview reads too. The read of the known lists is here too.
 // Tests give their own fetch as the last parameter.
 import type { MutationFunctionContext, QueryClient, QueryFunctionContext } from "@tanstack/query-core"
 
@@ -120,7 +120,7 @@ export function runChange(ended: (outcome: RunOutcome) => void, send?: typeof fe
 // that it sends (nextSend). A test gives its own wait between the resends.
 export type Upload = PendingUpload & { wait?: (ms: number) => Promise<void> }
 
-// The upload of a list file, with the resends of ADR-069.3 (sendKeyed), so it never throws. It
+// The upload of a list file, with the resends and the key of sendKeyed, so it never throws. It
 // takes no signal of the page: a write that the server got can land, so it runs to its end, and
 // its toast still says what the server did. It keeps the session of its start (startChange). An
 // upload makes a revision of blocking.toml, so a saved upload runs the actions of the file, and the
@@ -149,10 +149,10 @@ export function uploadChange(send?: typeof fetch) {
 // sends (nextSend). A test gives its own wait between the resends.
 export type Delete = PendingSend<{ id: string }> & { wait?: (ms: number) => Promise<void> }
 
-// The delete of an uploaded list and its file, with the resends and the key rule of the upload
-// (ADR-069.3, ADR-072), and like it with no signal of the page. A delete makes a revision of
-// blocking.toml, so a saved delete runs the actions of the file. A 409 stale-revision marks the
-// file stale, so the page reads it again.
+// The delete of an uploaded list and its file, with the resends and the key rule of the upload,
+// and like it with no signal of the page. A delete makes a revision of blocking.toml, so a
+// saved delete runs the actions of the file. A 409 stale-revision marks the file stale, so the
+// page reads it again.
 export function deleteChange(send?: typeof fetch) {
   return {
     mutationFn: async ({ request, key, etag, wait }: Delete) =>

@@ -1,7 +1,6 @@
 // "Refresh all" of the blocklists page. One request, POST /api/blocking/refresh,
-// reads every source on the server, one after the other. The page
-// gives the refresh and the read, so a test gives stubs. The design is in
-// docs/03-filter/02-blocklists.md.
+// reads every source on the server, one after the other. The page gives the
+// refresh and the read, so a test gives stubs.
 import type { RunAnswer, SourceReport, SourceRun } from "../../lib/api/blocklists.ts"
 import type { Result } from "../../lib/api/client.ts"
 import type { Problem } from "../../lib/api/problem.ts"

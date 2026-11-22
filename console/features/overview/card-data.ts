@@ -1,7 +1,6 @@
 // The summary cards of the overview. This file gives numbers and keys of
-// common.json, and the component formats them with lib/format.ts. A band of
-// time has its own format here, `bandParts`. The rules are in
-// docs/02-monitor/02-overview.md.
+// common.json, and the component formats them with lib/format.ts. A band
+// of time has its own format here, `bandParts`.
 import type { SourceReport } from "../../lib/api/blocklists.ts"
 import type { Problem } from "../../lib/api/problem.ts"
 import type { Hour, LatencyBand } from "../../lib/api/stats.ts"
@@ -52,10 +51,9 @@ export function hourTime(hour: number, range: OverviewRange): string {
   return range === "24h" ? formatHour(hour) : formatHourOfDate(hour)
 }
 
-// The card "Response time", from the answer of GET /api/stats/latency: p50, p95 and p99 of the
-// whole range (decisions 150 and 179 of the maintainer, ADR-063). "empty" is a range with no
-// queries, and "none" a range whose hours keep no times, such as hours that an older build
-// counted.
+// The card "Response time", from the answer of GET /api/stats/latency: p50, p95 and p99 of
+// the whole range. "empty" is a range with no queries, and "none" a range whose hours keep
+// no times, such as hours that an older build counted.
 //
 // `note` says that the server left hours out, where `answers` is less than `queries`. "since"
 // names the hour where the times start, where it is later than the first hour of the range.
@@ -64,9 +62,9 @@ export function hourTime(hour: number, range: OverviewRange): string {
 // gives no note. Every range ends now, so an hour is nearly always still being counted, and
 // `counting` gives no note.
 //
-// `behind` says that an hour of the range gives only what the last fold counted, so the times can
-// be a few minutes behind the query log (decision 212 of the maintainer). It is rare, only in a
-// very busy hour or a short time after a restart, so it has a note of its own, beside `note`.
+// `behind` says that an hour of the range gives only what the last fold counted, so the times
+// can be a few minutes behind the query log. It is rare, only in a very busy hour or a short
+// time after a restart, so it has a note of its own, beside `note`.
 // An empty card and a card with no times carry it too: an hour with no bucket before its first
 // fold counts no query yet, and is behind all the same.
 export type LatencyNote = { kind: "since"; hour: number } | { kind: "some" }

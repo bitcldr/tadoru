@@ -1,7 +1,7 @@
 // The problems of the status icon of the overview. Each part of
 // GET /api/health that can fail gives a problem with a key of common.json,
 // its values and a link. The component calls `t`, so this file gives no
-// words. The rules are in docs/02-monitor/02-overview.md.
+// words.
 import { isSameDay } from "date-fns"
 
 import type { Health } from "../../lib/api/health.ts"
@@ -74,9 +74,9 @@ const CERTIFICATE_STATES = {
 } satisfies Record<Exclude<Certificate["state"], "ok">, true>
 
 // The file by which the health names the certificate that the server makes itself with
-// tls_self_signed (server 11.07 task 18). Its end and its renewal have causes of their own, such
-// as a busy store or a clock that the server does not trust yet, so these three states give a help
-// of their own for it. Its other states keep the help of their key.
+// tls_self_signed. Its end and its renewal have causes of their own, such as a busy store or a
+// clock that the server does not trust yet, so these three states give a help of their own for it.
+// Its other states keep the help of their key.
 const SELF_SIGNED_FILE = "pki/self-signed/current"
 const SELF_SIGNED_STATES = new Set<string>(["expired", "expires_soon", "renewal_failing"])
 
@@ -102,8 +102,8 @@ export function healthProblems(health: Health, now: number, current: Switch | nu
       href: "/blocklists/",
     })
   }
-  // The switch is in the top bar of the same page, so it gets no link
-  // (ADR-020.5). The setting of blocking.toml links to its field.
+  // The switch is in the top bar of the same page, so it gets no link. The
+  // setting of blocking.toml links to its field.
   if (current) {
     const problem = blockingProblem(switchAt(current, now), now)
     if (problem) problems.push(problem)
