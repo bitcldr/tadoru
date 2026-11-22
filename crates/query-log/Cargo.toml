@@ -45,5 +45,10 @@ metrics-exporter-prometheus.workspace = true
 tracing-subscriber.workspace = true
 rusqlite = { workspace = true, features = ["limits", "hooks"] }
 
+# The rate that the writer keeps up with, built without the constants of the tests.
+[[bench]]
+name = "writer"
+harness = false
+
 [lints]
 workspace = true
