@@ -1,8 +1,7 @@
-//! The whole-zone time at run time (`docs/12-zone-replication/03-ixfr.md`, tasks 11a and 11b,
-//! ADR-195 point 6). After `reset`, `accept` or `raise`, each publish of the apex before the
-//! `until` of its quarantine row starts its list empty with the reason `whole-zone-time`, so
-//! `Zones::in_whole_zone_time` holds, which the pipeline reads. The clock of the
-//! publishes is the wall clock of the manager, which each test sets on its own thread.
+//! The whole-zone time at run time. After `reset`, `accept` or `raise`, each publish of the apex
+//! before the `until` of its quarantine row starts its list empty with the reason
+//! `whole-zone-time`, so `Zones::in_whole_zone_time` holds, which the pipeline reads. The clock of
+//! the publishes is the wall clock of the manager, which each test sets on its own thread.
 
 use std::cell::Cell;
 
@@ -211,10 +210,10 @@ fn moved(dir: &tempfile::TempDir) -> (String, Arc<Live>) {
     (logs, live)
 }
 
-/// A `SerialMove` inside the whole-zone time starts its list with `whole-zone-time`, not `move`,
-/// so a client at N, a serial that an old copy can hold, still gets the whole zone (IX5P-001 of
-/// the plan pass). The control: the same move with no reset gives `move`. Break: the `Fresh` of
-/// the caller before the deadline gives `move` in both.
+/// A `SerialMove` inside the whole-zone time starts its list with `whole-zone-time`, not `move`, so
+/// a client at N, a serial that an old copy can hold, still gets the whole zone. The control: the
+/// same move with no reset gives `move`. Break: the `Fresh` of the caller before the deadline gives
+/// `move` in both.
 #[test]
 fn a_move_inside_the_whole_zone_time_keeps_its_reason() {
     let dir = served_once(false);
@@ -250,10 +249,9 @@ fn a_zone_at_another_apex_keeps_its_list() {
 }
 
 /// A publish of another zone leaves a zone that serves inside its whole-zone time as it is: the
-/// same `Arc` keeps its empty list through rule 3, with no new line (R-IX15A-002 of the review).
-/// The control: an update of that zone itself starts its list empty again, with the line. Break:
-/// naming `Fresh(WholeZoneTime)` for every waiting zone at every publish logs the line of
-/// `example-test` at the update of `lab.test`.
+/// same `Arc` keeps its empty list through rule 3, with no new line. The control: an update of that
+/// zone itself starts its list empty again, with the line. Break: naming `Fresh(WholeZoneTime)` for
+/// every waiting zone at every publish logs the line of `example-test` at the update of `lab.test`.
 #[test]
 fn a_publish_of_another_zone_leaves_a_waiting_zone_as_it_is() {
     let dir = served_once(true);
@@ -332,13 +330,12 @@ fn deleted_and_made_again(reset: bool) -> (tempfile::TempDir, Arc<ConfigManager>
     (dir, manager, live)
 }
 
-/// A reset with no zone keeps the quarantine row, so the zone made again at the apex waits for
-/// the deadline of the reset plus the largest EXPIRE that the apex served, 1,209,600 seconds, and
-/// gets a difference after it. The control, at the same time before the deadline, is the same
-/// apex with no quarantine row: the zone deleted and made again with no reset, whose first
-/// change adds a difference at once (IX5P-002 of the plan pass). Break: the start holds the
-/// deadline of an apex only where its witness row stands, and the reset dropped that row, so the
-/// zone gets a difference at once.
+/// A reset with no zone keeps the quarantine row, so the zone made again at the apex waits for the
+/// deadline of the reset plus the largest EXPIRE that the apex served, 1,209,600 seconds, and gets
+/// a difference after it. The control, at the same time before the deadline, is the same apex with
+/// no quarantine row: the zone deleted and made again with no reset, whose first change adds a
+/// difference at once. Break: the start holds the deadline of an apex only where its witness row
+/// stands, and the reset dropped that row, so the zone gets a difference at once.
 #[test]
 fn a_zone_made_again_after_a_reset_with_no_zone_waits_for_the_deadline() {
     let until = NOW + 10 + LONG_EXPIRE;
@@ -408,10 +405,10 @@ fn the_statement_of_accept_sets_the_whole_zone_time() {
 }
 
 /// The first start of the witness seeds the row of each zone that it serves and marks its apex
-/// uncovered, because the zone served serials before it that no row holds (decision 122,
-/// A-14B-001), so a reset after it writes every serial. The control: a zone made after the first
-/// start, in the same process, is served with no mark, and its reset writes its first and last
-/// serial. Break: seed with a plain serve, and the reset of the seed writes 2 to 3.
+/// uncovered, because the zone served serials before it that no row holds, so a reset after it
+/// writes every serial. The control: a zone made after the first start, in the same process, is
+/// served with no mark, and its reset writes its first and last serial. Break: seed with a plain
+/// serve, and the reset of the seed writes 2 to 3.
 #[test]
 fn the_seeds_of_a_first_start_are_uncovered() {
     let (dir, manager, live) = kept();
@@ -495,13 +492,13 @@ fn updates(manager: &ConfigManager, live: &Live, count: u8, now: i64) -> Vec<Vec
         .collect()
 }
 
-/// IX5P-005: an apex served from 100 to 104 is deleted and reset with no zone, which keeps the arc
-/// from 100 to 104, and a zone made again at 101 sends whole zones past `until` too. The changes
-/// from 101 to 105 leave the list empty, so no difference starts at a serial of the arc; the change
-/// from 105 to 106 adds the first one. The change from 104 to 105 is the check of the zone before:
-/// its zone after is ahead of the arc. The control, the same run with the quarantine row deleted by
-/// hand, adds a difference at the first change. Breaks: drop the check of the serials, and the list
-/// holds a difference from 101; check the zone after alone, and it holds one from 104.
+/// An apex served from 100 to 104 is deleted and reset with no zone, which keeps the arc from 100
+/// to 104, and a zone made again at 101 sends whole zones past `until` too. The changes from 101 to
+/// 105 leave the list empty, so no difference starts at a serial of the arc; the change from 105 to
+/// 106 adds the first one. The change from 104 to 105 is the check of the zone before: its zone
+/// after is ahead of the arc. The control, the same run with the quarantine row deleted by hand,
+/// adds a difference at the first change. Breaks: drop the check of the serials, and the list holds
+/// a difference from 101; check the zone after alone, and it holds one from 104.
 #[test]
 fn a_zone_made_again_inside_its_old_serials_waits_until_it_serves_past_them() {
     for kept in [true, false] {
@@ -530,9 +527,9 @@ fn a_zone_made_again_inside_its_old_serials_waits_until_it_serves_past_them() {
     }
 }
 
-/// IX14B-P-001: after a lost witness, `accept` at 100 holds every serial, because a secondary can
-/// hold a serial of the old history, such as 103, that no statement names. The zone serves 101
-/// before `until`, then 102 to 105 after it, and its list stays empty: no difference starts at
+/// After a lost witness, `accept` at 100 holds every serial, because a secondary can hold a serial
+/// of the old history, such as 103, that no statement names. The zone serves 101 before `until`,
+/// then 102 to 105 after it, and its list stays empty: no difference starts at
 /// 103. The control writes the arc from 100 to 103 by hand, as `raise --old-serials 100..103`
 /// states it: the zone passes the arc at 104, and the change from 104 to 105 adds the difference.
 /// Break, in `state`: `accept` writes the one serial that it writes as its arc, and the run adds a
@@ -565,14 +562,14 @@ fn after_accept_no_difference_starts_at_a_serial_that_no_statement_names() {
     }
 }
 
-/// IX14B-P-002: a quarantine row stays through a start after its deadline while a witness row
-/// stands at its apex, so a second reset takes its arc with the next history. The history: 10,
-/// deleted and reset; made again at 2^31 + 20, which a secondary at 10 sees behind its own serial,
-/// so it keeps its old copy; past the deadline, deleted and reset again; made again at 10. The
-/// change from 10 to 11 stays `Fresh`: the shortest arc that holds 10 and 2^31 + 20 runs from
-/// 2^31 + 20 to 10. The control deletes the first quarantine row before the second reset: 10 is
-/// ahead of the arc of 2^31 + 20 alone, and the change adds a difference. Break, in `state`: the
-/// prune by the deadline alone deletes the first row at the start after its deadline.
+/// A quarantine row stays through a start after its deadline while a witness row stands at its
+/// apex, so a second reset takes its arc with the next history. The history: 10, deleted and reset;
+/// made again at 2^31 + 20, which a secondary at 10 sees behind its own serial, so it keeps its old
+/// copy; past the deadline, deleted and reset again; made again at 10. The change from 10 to 11
+/// stays `Fresh`: the shortest arc that holds 10 and 2^31 + 20 runs from 2^31 + 20 to 10. The
+/// control deletes the first quarantine row before the second reset: 10 is ahead of the arc of
+/// 2^31 + 20 alone, and the change adds a difference. Break, in `state`: the prune by the deadline
+/// alone deletes the first row at the start after its deadline.
 #[test]
 fn a_row_past_its_deadline_holds_its_old_serials_for_a_later_reset() {
     let high = (1_u32 << 31) + 20;
@@ -605,11 +602,11 @@ fn a_row_past_its_deadline_holds_its_old_serials_for_a_later_reset() {
     }
 }
 
-/// R-14B-002: a passed quarantine row of every serial whose apex has no witness row goes at the
-/// start, and the start holds the rows that the prune left, so a zone made at the apex in the same
-/// process adds a difference at its first update. The control: before the deadline, the same run
-/// keeps the row, and the zone sends whole zones. Break: hold the rows that the start read before
-/// its prune, and the list after the deadline stays empty.
+/// A passed quarantine row of every serial whose apex has no witness row goes at the start, and the
+/// start holds the rows that the prune left, so a zone made at the apex in the same process adds a
+/// difference at its first update. The control: before the deadline, the same run keeps the row,
+/// and the zone sends whole zones. Break: hold the rows that the start read before its prune, and
+/// the list after the deadline stays empty.
 #[test]
 fn a_row_that_the_start_prunes_holds_no_whole_zone_time() {
     for passed in [true, false] {
@@ -744,9 +741,8 @@ fn each_list_that_starts_empty_counts_once_by_its_reason() {
 }
 
 /// A list that starts empty at a publish that fails after its lists were decided counts nothing,
-/// and the same change once it lands counts once (R-IX9A-004). An update that deletes 20 of the 24
-/// hosts empties the list with `bound`. Break: count where the lists are decided, not where their
-/// line goes out.
+/// and the same change once it lands counts once. An update that deletes 20 of the 24 hosts empties
+/// the list with `bound`. Break: count where the lists are decided, not where their line goes out.
 #[test]
 fn a_publish_that_fails_counts_no_empty_list() {
     let (_dir, manager, live) = kept();
@@ -835,9 +831,8 @@ fn a_new_history_says_once_that_its_apex_sends_whole_zones() {
 }
 
 /// Where no serial passes the arc of old serials, as after a reset that counts every serial, the
-/// line names `tadoru zone witness raise` with `--old-serials`, since no wait ends it alone
-/// (ADR-322 point 7, IX15-P-003). The control is the passable arc of the test above. Break: drop
-/// the way out.
+/// line names `tadoru zone witness raise` with `--old-serials`, since no wait ends it alone. The
+/// control is the passable arc of the test above. Break: drop the way out.
 #[test]
 fn a_new_history_that_no_serial_passes_names_its_way_out() {
     let dir = served_once(false);
@@ -902,10 +897,10 @@ fn example_meta(enabled: bool) -> Payload {
     }
 }
 
-/// A zone turned off inside its whole-zone time sends nothing, so the publish of it says nothing
-/// of a new history and marks nothing; the generation that turns it on, which serves it inside
-/// the time, says it once (R-IX15-003). Break: take the rows of the line from the zones that the
-/// publish names, before the rule that gives a zone turned off no list, and the start says it.
+/// A zone turned off inside its whole-zone time sends nothing, so the publish of it says nothing of
+/// a new history and marks nothing; the generation that turns it on, which serves it inside the
+/// time, says it once. Break: take the rows of the line from the zones that the publish names,
+/// before the rule that gives a zone turned off no list, and the start says it.
 #[test]
 fn a_zone_that_serves_nothing_says_nothing_of_its_new_history() {
     let dir = served_once(false);
@@ -922,8 +917,7 @@ fn a_zone_that_serves_nothing_says_nothing_of_its_new_history() {
 
 /// A publish whose lists are refused still starts the list of each zone that waits empty for its
 /// whole-zone time, so the pipeline sends it whole, a client at its serial included, and every
-/// other zone keeps what the set after holds for it (A-IX15-004). The control: the same update
-/// with no refusal.
+/// other zone keeps what the set after holds for it. The control: the same update with no refusal.
 /// Break: publish the set with no list at all, and the zone leaves its whole-zone time.
 #[test]
 fn a_refused_publish_keeps_each_waiting_zone_in_its_whole_zone_time() {

@@ -1,6 +1,5 @@
 //! The check of a settled change of records against what a start read of the journal of its zone,
-//! before any repair of its command (ADR-095 Decision 6, R8P-001). It reads no file and no
-//! database.
+//! before any repair of its command. It reads no file and no database.
 
 use state::{JournalPlace, PlacedResult};
 use tadoru_core::CommandId;
@@ -39,7 +38,7 @@ impl Settled {
     }
 }
 
-/// What the check of a settled row found (R8P-001).
+/// What the check of a settled row found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Check {
     /// The journal agrees with the row, so a command of it at `received` can be repaired.
@@ -50,12 +49,12 @@ pub(super) enum Check {
     Stop(String),
 }
 
-/// The check of the settled row of `command` at `place`, settled as `settled`, against `reading`
-/// (R8P-001). The frames of the command in the current file must be its place alone, where the
-/// row is `applied`, the chain reads its place and the place is past the base of the file, and
-/// none otherwise. A zone with no chain serves no frame of its journal now, but a later revision
-/// can bind the journal of its file again, so a `failed` or `unknown` row must find no frame of
-/// its command there either (R8B-001). An `applied` row of such a zone agrees.
+/// The check of the settled row of `command` at `place`, settled as `settled`, against `reading`.
+/// The frames of the command in the current file must be its place alone, where the row is
+/// `applied`, the chain reads its place and the place is past the base of the file, and none
+/// otherwise. A zone with no chain serves no frame of its journal now, but a later revision can
+/// bind the journal of its file again, so a `failed` or `unknown` row must find no frame of its
+/// command there either. An `applied` row of such a zone agrees.
 pub(super) fn check(
     command: &CommandId,
     settled: Settled,

@@ -1,6 +1,6 @@
-//! The settlement of the changes of records that the recovery of a start leaves for its replay
-//! (tasks 8b1d and 8b1e): a candidate of a zone that the start does not serve at its journal waits, and a
-//! held zone shows no head while the start settles.
+//! The settlement of the changes of records that the recovery of a start leaves for its replay: a
+//! candidate of a zone that the start does not serve at its journal waits, and a held zone shows no
+//! head while the start settles.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::super::after::AFTER_HEADS;
@@ -18,7 +18,7 @@ use crate::command::updates::tests::{
 /// The zone of a candidate stops at the start, because a settled row of the zone and its journal
 /// disagree: a change that landed `applied`, which the ledger then says failed, by hand. The replay
 /// keeps the stop, so the candidate after it waits for the next start, though its frame is whole
-/// and replays, and its head is there (break B9).
+/// and replays, and its head is there.
 #[cfg(debug_assertions)]
 #[test]
 fn a_candidate_of_a_zone_that_the_start_stops_waits() {
@@ -75,7 +75,7 @@ fn a_candidate_of_a_zone_that_the_start_stops_waits() {
 
 /// A generation between the recovery and the replay that lists the zone, as a rollback makes it,
 /// leaves the zone at its files in the revision that the replay publishes: the candidate waits,
-/// though the revision of its row read its journal (R8Q-004, break B6).
+/// though the revision of its row read its journal.
 #[test]
 fn a_candidate_of_a_zone_that_a_generation_lists_waits() {
     let (dir, manager, _live) = two_zones();
@@ -99,7 +99,7 @@ fn a_candidate_of_a_zone_that_a_generation_lists_waits() {
 
 /// Once the replay sets the heads, a zone that owes a result shows no head `At` and no version
 /// while the start settles the rows that wait for the replay, as a reader of the health report or
-/// of the view would see it then (R8Q-003, break B7). After the settlement, the head is back.
+/// of the view would see it then. After the settlement, the head is back.
 #[test]
 fn a_held_zone_has_no_head_while_the_start_settles() {
     let (dir, manager, _live) = two_zones();
@@ -123,10 +123,10 @@ fn a_held_zone_has_no_head_while_the_start_settles() {
 }
 
 /// A candidate that settles while an entry holds every zone leaves the head of its zone
-/// `Unsettled`: the zone owes a result whose journal is not known, so it shows no version and
-/// takes no writer, as `hold_owed_heads` says (R8BA-001). The entry of every zone is a pending row
-/// whose journal is not of its zone. Where the ledger cannot say which commands rows name, the
-/// candidate is not decided at all, and its zone stays held the same way.
+/// `Unsettled`: the zone owes a result whose journal is not known, so it shows no version and takes
+/// no writer, as `hold_owed_heads` says. The entry of every zone is a pending row whose journal is
+/// not of its zone. Where the ledger cannot say which commands rows name, the candidate is not
+/// decided at all, and its zone stays held the same way.
 #[test]
 fn a_candidate_that_settles_while_every_zone_is_held_keeps_its_head_held() {
     for case in [
@@ -173,8 +173,7 @@ fn a_candidate_that_settles_while_every_zone_is_held_keeps_its_head_held() {
 
 /// A zone that the settlement after the replay stops, because the ledger gives the place of the
 /// candidate to another command once the replay ran, is one of the zones that the replay of the
-/// start stops: the base that a prune raised is not recorded for it, and the caller sees the stop
-/// (R8BA-003).
+/// start stops: the base that a prune raised is not recorded for it, and the caller sees the stop.
 #[cfg(debug_assertions)]
 #[test]
 fn a_zone_that_the_settlement_stops_joins_the_stops_of_the_replay() {
@@ -220,8 +219,7 @@ fn a_zone_that_the_settlement_stops_joins_the_stops_of_the_replay() {
 
 /// A zone that the settlement after the replay stops keeps the base of the ledger, though a prune
 /// raised the base of its file above it and its ledger write did not land: the start records a
-/// raised base only for a zone that it runs, and the stop of the settlement counts (R8BA-003,
-/// R8C-003).
+/// raised base only for a zone that it runs, and the stop of the settlement counts.
 #[cfg(debug_assertions)]
 #[test]
 fn a_zone_that_the_settlement_stops_keeps_the_base_of_the_ledger() {
@@ -279,7 +277,7 @@ fn a_zone_that_the_settlement_stops_keeps_the_base_of_the_ledger() {
 
 /// A torn row of a zone that the start stops after its recovery, as the reconcile of the start can
 /// stop it, settles `failed` once the replay cuts its frame: the cut is synced. Its entry goes, and
-/// the head of the zone stays `Unsettled`, because the zone stops (R8BA-005).
+/// the head of the zone stays `Unsettled`, because the zone stops.
 #[test]
 fn a_torn_row_of_a_zone_that_the_start_stops_settles_and_keeps_its_head_held() {
     let (dir, manager, _live) = two_zones();
@@ -322,8 +320,8 @@ fn a_torn_row_of_a_zone_that_the_start_stops_settles_and_keeps_its_head_held() {
 }
 
 /// A settled row whose repair fails keeps its zone held after a candidate of the same zone settles
-/// after the replay: the start holds the zone for both, and the entry of the candidate gives way
-/// to the command that still waits (R8BA-011).
+/// after the replay: the start holds the zone for both, and the entry of the candidate gives way to
+/// the command that still waits.
 #[cfg(debug_assertions)]
 #[test]
 fn a_repair_that_fails_keeps_its_zone_held_after_a_candidate() {
@@ -373,7 +371,7 @@ fn a_repair_that_fails_keeps_its_zone_held_after_a_candidate() {
 
 /// A settlement after the replay that the ledger does not take twice leaves the row pending, and
 /// its zone waits for the next start, which the barrier says. The next start, whose ledger takes
-/// it, settles the row `applied` (R8BA-002).
+/// it, settles the row `applied`.
 #[test]
 fn a_settlement_after_the_replay_that_fails_twice_waits_for_the_next_start() {
     let (dir, manager, _live) = two_zones();
@@ -407,9 +405,9 @@ fn a_settlement_after_the_replay_that_fails_twice_waits_for_the_next_start() {
     assert!(manager.owed_barrier(&id()).is_none());
 }
 
-/// A read of the record of the revision of the row that fails leaves the row pending, so the
-/// answer names no lost version: the zone stays held. The next start, whose read does not fail,
-/// stores the version and the ETag of the live answer (R8B-003).
+/// A read of the record of the revision of the row that fails leaves the row pending, so the answer
+/// names no lost version: the zone stays held. The next start, whose read does not fail, stores the
+/// version and the ETag of the live answer.
 #[test]
 fn a_record_that_fails_to_read_leaves_the_row_pending() {
     let (dir, manager, _live) = serving();
@@ -521,8 +519,8 @@ fn a_record_that_does_not_read_gives_an_answer_with_no_version() {
 
 /// The version that a start gives a change that it settles after its replay is the version that its
 /// landing named: from the files of the revision of its row, and from the history of its own
-/// journal up to its place (ADR-095 Decision 7, task 8b1c). It holds where a cut at the place gave
-/// the zone a new journal, whose header the version rebuilds from the ledger.
+/// journal up to its place. It holds where a cut at the place gave the zone a new journal, whose
+/// header the version rebuilds from the ledger.
 #[test]
 fn the_version_of_a_settled_change_is_the_version_of_its_landing() {
     for cut in [false, true] {

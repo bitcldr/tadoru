@@ -1,6 +1,5 @@
 //! The rows of changes of records that the recovery of a start leaves for its replay, and their
-//! settlement after the replay publishes the zones (ADR-095 Decision 6 step 2, task 8b, plan 3
-//! section 8).
+//! settlement after the replay publishes the zones.
 
 use state::JournalPlace;
 use tadoru_core::CommandId;
@@ -16,7 +15,7 @@ use crate::journal::chain::{Behind, Chain};
 /// A pending row that the recovery of this start decided as far as it can before the replay: its
 /// key, its command, its zone, the revision of its request, its own place, and what the journal
 /// holds there. `also` keeps the other commands of the zone that the start holds, such as a settled
-/// row whose repair failed, so the zone stays held for them when this row settles (R8BA-011).
+/// row whose repair failed, so the zone stays held for them when this row settles.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::command) struct Recovering {
     key: state::RecordKey,
@@ -74,16 +73,16 @@ impl Recovering {
 
 impl ConfigManager {
     /// Settle each row that the recovery of this start left for the replay, against `replayed`,
-    /// which the replay of `revision` just published, under its lock. Every head of a
-    /// zone that owes is held already (R8Q-003). Each check reads `revision` and its record, never
-    /// the pointer again (R8Q-004). A candidate settles `applied` where the replay serves its
-    /// change ([`unproved`]), with the version of its own revision and journal. A torn row settles
-    /// `failed` with `not-in-journal` only where the replay cut and synced its short frame, right
-    /// after the transaction before its place (R8Q-005, [`cut_its_frame`]). Where a row settles,
-    /// the replayed head of its zone goes back, where the replay serves the zone and no entry holds
-    /// every zone (R8BA-001), and only then its entry goes. A row that does not settle waits for
-    /// the next start ([`Owed::Started`]). Gives the zones that it stops, each with the reason,
-    /// which the start adds to the zones that its replay stops (R8BA-003).
+    /// which the replay of `revision` just published, under its lock. Every head of a zone that
+    /// owes is held already. Each check reads `revision` and its record, never the pointer again. A
+    /// candidate settles `applied` where the replay serves its change ([`unproved`]), with the
+    /// version of its own revision and journal. A torn row settles `failed` with `not-in-journal`
+    /// only where the replay cut and synced its short frame, right after the transaction before its
+    /// place ([`cut_its_frame`]). Where a row settles, the replayed head of its zone goes back,
+    /// where the replay serves the zone and no entry holds every zone, and only then its entry
+    /// goes. A row that does not settle waits for the next start ([`Owed::Started`]). Gives the
+    /// zones that it stops, each with the reason, which the start adds to the zones that its replay
+    /// stops.
     pub(in crate::command) fn settle_recovering(
         &self,
         replayed: &Replayed,
@@ -167,10 +166,10 @@ impl ConfigManager {
     }
 
     /// The settlement `applied` of the candidate `row`, whose frame has `checksum`, at `now`, where
-    /// the replay of `replayed` under `running` serves its change, or why it waits. The version
-    /// is the one that the live answer named ([`ConfigManager::historical_version`]), and the
-    /// body comes from the outcomes of the row that the settlement reads. The witness is the
-    /// row's own place, which `settle_record_change` writes (8b Q2).
+    /// the replay of `replayed` under `running` serves its change, or why it waits. The version is
+    /// the one that the live answer named ([`ConfigManager::historical_version`]), and the body
+    /// comes from the outcomes of the row that the settlement reads. The witness is the row's own
+    /// place, which `settle_record_change` writes.
     fn settle_candidate(
         &self,
         row: &Recovering,
@@ -303,13 +302,13 @@ fn cut_its_frame(row: &Recovering, torn: &[(zone::ZoneId, [u8; 16], u64)]) -> bo
     })
 }
 
-/// Why the replay that published `chain`, the chain of a zone under the revision that it
-/// published, with `file`, the file of its current journal read again, and `head`, the head that
-/// it replayed for the zone, does not serve the frame of `command` at `place` with `checksum`, or
-/// `None` where it does (R8P-008). The chain must read the place through cuts alone, so a remake
-/// that reaches the same sequence again does not count. The head must be in the current journal,
-/// at or past the place, past the floor of the chain, and the frame there must be whole, of kind
-/// change, with the digest of the command and the checksum that the recovery saw.
+/// Why the replay that published `chain`, the chain of a zone under the revision that it published,
+/// with `file`, the file of its current journal read again, and `head`, the head that it replayed
+/// for the zone, does not serve the frame of `command` at `place` with `checksum`, or `None` where
+/// it does. The chain must read the place through cuts alone, so a remake that reaches the same
+/// sequence again does not count. The head must be in the current journal, at or past the place,
+/// past the floor of the chain, and the frame there must be whole, of kind change, with the digest
+/// of the command and the checksum that the recovery saw.
 fn unproved(
     command: &tadoru_core::CommandId,
     place: JournalPlace,

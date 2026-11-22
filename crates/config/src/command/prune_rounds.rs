@@ -1,5 +1,5 @@
 //! The rounds of the prunes of a tick: the window of the record changes, the audit of the record
-//! changes and the ledger of ADR-157, each in batches, under one budget of batches and time.
+//! changes and the ledger, each in batches, under one budget of batches and time.
 //!
 //! A round runs one batch of each arm that is still in, in an order that turns from tick to tick,
 //! so each arm leads in its turn and a slow first batch cannot keep the others out of every tick.
@@ -9,7 +9,7 @@
 //! is spent, an update waits, the applier is closed, or a batch panics.
 //!
 //! An arm takes part only where its batch is built ([`ConfigManager::batch_of`]). Every arm is
-//! built: the ledger since task L2b2b of `10-dynamic-updates-later.md`.
+//! built.
 
 use std::time::{Duration, Instant};
 
@@ -29,7 +29,7 @@ pub enum PruneKind {
     Window,
     /// The commands of the audit of record changes past their age or their bound.
     Audit,
-    /// The finished commands of the ledger of ADR-157.
+    /// The finished commands of the ledger.
     Ledger,
 }
 
@@ -61,7 +61,7 @@ pub enum PruneFailure {
     #[error("{0}")]
     Store(String),
     /// The batch panicked; the lock of the applier went as it unwound. It holds no text of the
-    /// panic, which the panic hook writes to standard error (task 8s, kind K5).
+    /// panic, which the panic hook writes to standard error.
     #[error("the batch panicked; its message is on standard error")]
     Panicked,
 }
@@ -117,7 +117,7 @@ pub enum RoundsEnd {
     Closed,
     /// A batch panicked. A batch that panicked before its store answered has an event of
     /// [`PruneFailure::Panicked`]. One that panicked after it, as the lock went, keeps the event of
-    /// what it committed (review F9-002). Neither holds the text of the panic.
+    /// what it committed. Neither holds the text of the panic.
     Panicked,
 }
 
@@ -129,8 +129,8 @@ pub struct Rounds {
     pub end: RoundsEnd,
 }
 
-/// What a batch of an arm gives: its outcome, its marks, and whether more rows may wait, so a
-/// batch with no more to do is the last of its arm in the tick (review L2K-006).
+/// What a batch of an arm gives: its outcome, its marks, and whether more rows may wait, so a batch
+/// with no more to do is the last of its arm in the tick.
 pub(super) struct Batch {
     pub(super) outcome: Result<usize, PruneFailure>,
     pub(super) marked: Marked,
@@ -253,7 +253,7 @@ impl ConfigManager {
     /// Run `batch` of `kind`: its event with whether more rows may wait, and the end of the rounds
     /// where the applier is closed or the batch panicked. A batch that panicked before its store
     /// answered gives an event of the panic; one that panicked after it keeps the event of what it
-    /// committed. Either way the events before it reach the caller (reviews R9C-003, F9-002).
+    /// committed. Either way the events before it reach the caller.
     fn run_batch(
         &self,
         kind: PruneKind,
@@ -280,8 +280,8 @@ impl ConfigManager {
             },
         );
         // An event of the ledger that has no phase yet, of a batch that panicked before its end,
-        // takes it here by the rule of the batch (review L2BF-001). A timer that panics again
-        // gives the phase of the hold, which keeps rows.
+        // takes it here by the rule of the batch. A timer that panics again gives the phase of the
+        // hold, which keeps rows.
         let phased = |mut event: (PruneEvent, bool)| {
             if kind == PruneKind::Ledger && event.0.marked.hold.is_none() {
                 let phase = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -515,9 +515,9 @@ mod tests {
         assert_eq!(rounds.end, RoundsEnd::Done);
     }
 
-    /// A batch that fails puts its arm out, and the other arms go on. The event keeps the order:
-    /// a commit of the window, then its failure in the same tick, which the warning of the binary
-    /// reads in that order (T9P-012).
+    /// A batch that fails puts its arm out, and the other arms go on. The event keeps the order: a
+    /// commit of the window, then its failure in the same tick, which the warning of the binary
+    /// reads in that order.
     #[test]
     fn a_failed_batch_puts_its_arm_out_and_keeps_the_order_of_the_events() {
         FAILS.with(|fails| fails.set(None));
@@ -551,9 +551,9 @@ mod tests {
         );
     }
 
-    /// A batch that panics ends the rounds with its event, and the events of the batches before
-    /// it reach the caller: a committed window batch, then a panicking audit batch (review
-    /// R9C-003). Break: the events kept in a list that the unwind drops.
+    /// A batch that panics ends the rounds with its event, and the events of the batches before it
+    /// reach the caller: a committed window batch, then a panicking audit batch. Break: the events
+    /// kept in a list that the unwind drops.
     #[test]
     fn a_batch_that_panics_ends_the_rounds_and_keeps_the_events_before_it() {
         PANICS.with(|panics| panics.set(Some(PruneKind::Audit)));
@@ -561,7 +561,7 @@ mod tests {
         assert_eq!(ran, [PruneKind::Window, PruneKind::Audit]);
         assert_eq!(rounds.end, RoundsEnd::Panicked);
         // The event names the panic in words of its own, and none of the message of the panic,
-        // which holds a sentinel (task 8s, review LS3-004).
+        // which holds a sentinel.
         let said: Vec<String> = rounds
             .events
             .iter()
@@ -589,9 +589,9 @@ mod tests {
         );
     }
 
-    /// A batch that panics after its store committed keeps the event of its commit, and the
-    /// rounds end with the panic: the rows count, and no failure stands for them (review F9-002).
-    /// Break: the batch built after the lock goes, which loses the count.
+    /// A batch that panics after its store committed keeps the event of its commit, and the rounds
+    /// end with the panic: the rows count, and no failure stands for them. Break: the batch built
+    /// after the lock goes, which loses the count.
     #[test]
     fn a_panic_after_the_commit_keeps_the_count_of_the_batch() {
         PANICS_AFTER.with(|after| after.set(true));
@@ -613,14 +613,14 @@ mod tests {
             ]
         );
         assert_eq!(rounds.end, RoundsEnd::Panicked);
-        // After the commit, the event is the batch that committed, and no part of the panic,
-        // whose message holds a sentinel, is in the rounds (task 8s, review LS3-004).
+        // After the commit, the event is the batch that committed, and no part of the panic, whose
+        // message holds a sentinel, is in the rounds.
         assert!(!format!("{rounds:?}").contains("hunter2"), "{rounds:?}");
     }
 
-    /// The queue of updates is read before every batch: an update that comes after the second
-    /// batch stops the tick before a third (T9P-005). A tick in which an update waits from the
-    /// start runs no batch, and its end says so. Break: `busy` read once.
+    /// The queue of updates is read before every batch: an update that comes after the second batch
+    /// stops the tick before a third. A tick in which an update waits from the start runs no batch,
+    /// and its end says so. Break: `busy` read once.
     #[test]
     fn an_update_that_waits_stops_the_tick_before_the_next_batch() {
         let calls = Cell::new(0);
@@ -669,9 +669,8 @@ mod tests {
         assert_eq!(rounds.end, RoundsEnd::Budget);
     }
 
-    /// Where every batch takes the whole 50 ms, each arm still runs within three ticks, because
-    /// the order turns (review R9N-006). Break: an order that never turns, which runs the window
-    /// alone.
+    /// Where every batch takes the whole 50 ms, each arm still runs within three ticks, because the
+    /// order turns. Break: an order that never turns, which runs the window alone.
     #[test]
     fn slow_batches_still_run_every_arm_within_three_ticks() {
         let (_dir, manager) = super::super::tests::manager();
@@ -690,9 +689,8 @@ mod tests {
         assert_eq!(ran, PruneKind::ROUND);
     }
 
-    /// Over many ticks with a backlog of each kind and no update waiting, every kind makes
-    /// progress at every tick until its backlog is gone (T9P-010). Break: an arm that takes the
-    /// whole budget.
+    /// Over many ticks with a backlog of each kind and no update waiting, every kind makes progress
+    /// at every tick until its backlog is gone. Break: an arm that takes the whole budget.
     #[test]
     fn every_kind_makes_progress_at_every_tick() {
         let (_dir, manager) = super::super::tests::manager();
@@ -718,9 +716,9 @@ mod tests {
         assert_eq!(before, [0; 3]);
     }
 
-    /// Every arm is built, the ledger too since L2b2b, so the rounds of a manager with no arm of a
-    /// test run the window, the audit and the ledger, and so does the start (review R9N-010,
-    /// ADR-163). Break: the ledger left with no batch.
+    /// Every arm is built, the ledger too, so the rounds of a manager with no arm of a test run the
+    /// window, the audit and the ledger, and so does the start. Break: the ledger left with no
+    /// batch.
     #[test]
     fn every_arm_takes_part() {
         let (_dir, manager) = super::super::tests::manager();
@@ -778,9 +776,9 @@ mod tests {
         });
     }
 
-    /// An arm stays in the tick while its batch says more, though it deleted nothing, and its
-    /// marks reach the events (review L2K-006). Breaks: an arm that stays by its deleted rows, and
-    /// the marks of the batch dropped.
+    /// An arm stays in the tick while its batch says more, though it deleted nothing, and its marks
+    /// reach the events. Breaks: an arm that stays by its deleted rows, and the marks of the batch
+    /// dropped.
     #[test]
     fn an_arm_stays_while_its_batch_says_more() {
         fn marking_alone(kind: PruneKind) -> Option<BatchFn> {

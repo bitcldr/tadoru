@@ -1,8 +1,7 @@
-//! The steps of `recover` for the changes of records (plan 3 of tasks 8a and 8b, section 1): after
-//! the commands with a revision, the running generation is read again, its thaws go into the
-//! journals, a new journal of each zone of a row with a place is finished, and then every row with
-//! a place is read once, checked or decided against the journal of its zone, and its command
-//! repaired or held.
+//! The steps of `recover` for the changes of records: after the commands with a revision, the
+//! running generation is read again, its thaws go into the journals, a new journal of each zone of
+//! a row with a place is finished, and then every row with a place is read once, checked or decided
+//! against the journal of its zone, and its command repaired or held.
 
 use std::collections::BTreeMap;
 use std::io::Read as _;
@@ -41,13 +40,12 @@ impl ConfigManager {
     }
 
     /// Finish the `updates.jnl.new` that a cut or a remake left in each zone of a row of a change
-    /// of records with a place, where the running generation holds the zone (ADR-079,
-    /// `finish_journal`). The next writer of the zone would finish it, but a row that the start
-    /// leaves pending holds every writer back, and the replay of the start finishes no journal.
-    /// So the start finishes it before it reads the rows (R8P-004). The zones come from a first
-    /// read of the rows, and the rows are read again for their decisions after it (R8Q-006). A
-    /// zone of a row that does not read is not known. Gives each zone whose finish failed, with
-    /// the reason, for the recovery of its rows.
+    /// of records with a place, where the running generation holds the zone (`finish_journal`). The
+    /// next writer of the zone would finish it, but a row that the start leaves pending holds every
+    /// writer back, and the replay of the start finishes no journal. So the start finishes it
+    /// before it reads the rows. The zones come from a first read of the rows, and the rows are
+    /// read again for their decisions after it. A zone of a row that does not read is not known.
+    /// Gives each zone whose finish failed, with the reason, for the recovery of its rows.
     fn finish_row_journals(&self) -> BTreeMap<zone::ZoneId, String> {
         let mut failed = BTreeMap::new();
         let Some((revision, record)) = self.running_record() else {
@@ -86,11 +84,10 @@ impl ConfigManager {
 
     /// What the start reads of zone `id` under `running`: the chain, with the header of the file of
     /// its current journal, and that file, synced and read once, by the rules of the start: the
-    /// base, the marks and the floor (`unheld_by_file`), and the lost rule (`known_pairs`,
-    /// `lost`), as the scan of the commands that wait reads it (R8AA-001). A new journal of the
-    /// zone that did not finish (`unfinished`), and a ledger that cannot give the chain, make the
-    /// zone one that the start cannot read. A zone with no chain keeps its file, where it is a
-    /// journal of the zone (R8B-001).
+    /// base, the marks and the floor (`unheld_by_file`), and the lost rule (`known_pairs`, `lost`),
+    /// as the scan of the commands that wait reads it. A new journal of the zone that did not
+    /// finish (`unfinished`), and a ledger that cannot give the chain, make the zone one that the
+    /// start cannot read. A zone with no chain keeps its file, where it is a journal of the zone.
     pub(super) fn read_zone(
         &self,
         id: &zone::ZoneId,
@@ -187,7 +184,7 @@ impl ConfigManager {
             return unread(why, base);
         }
         // The lost rule: a sequence that the ledger, the marks or this process knows past the end
-        // of the file means that the file lost answered transactions (R8AA-001).
+        // of the file means that the file lost answered transactions.
         let pairs = match self.known_pairs(id, &chain, &journals, marks) {
             Ok(pairs) => pairs,
             Err(error) => {

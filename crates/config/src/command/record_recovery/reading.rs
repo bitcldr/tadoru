@@ -1,6 +1,6 @@
 //! What a start reads of the journal of a zone with rows of changes of records, once for every row
-//! of the zone (ADR-095 Decision 6, step 1, as ADR-170 amends it): the chain under the running
-//! revision, and the file of its current journal by sequence and by command.
+//! of the zone: the chain under the running revision, and the file of its current journal by
+//! sequence and by command.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -117,14 +117,14 @@ pub(super) enum Reading {
     /// The running revision gives the zone no chain: it is not in it, it is listed with no anchor,
     /// or nothing anchors it. `file` is what the file of the zone holds, where it is a journal of
     /// the zone, `None` where no file is there, or why it does not read. No revision of this one
-    /// replays it, but a later revision can bind it again (R8B-001).
+    /// replays it, but a later revision can bind it again.
     NoChain {
         file: Result<Option<FileOf>, String>,
     },
     /// The start cannot read the zone, for this reason, and a reading of a generation can serve
     /// what its journal holds: the ledger could not give the chain, or a new journal of the zone
     /// did not finish. A pending row stays pending, and a settled row stops its zone, because its
-    /// check did not run (R8Q-006).
+    /// check did not run.
     Unsure(String),
     /// The chain, and why the file of its current journal does not read as the start reads it:
     /// it is lost, damaged, of another zone, or it does not hold the marks of the revision. `base`

@@ -1,5 +1,4 @@
-//! The lists of differences of each publish of zones (`docs/12-zone-replication/03-ixfr.md`,
-//! "Each publish, and its `Publish`", ADR-195, ADR-311, ADR-316).
+//! The lists of differences of each publish of zones.
 //!
 //! A list changes only with its zone, in [`zone::Zones::with_published`]. Each caller that
 //! publishes zones names what its publish is ([`PublishedAs`]), and
@@ -12,11 +11,10 @@
 //! reads.
 //!
 //! An apex inside its whole-zone time, after `reset`, `accept` or `raise`, publishes
-//! `Fresh(WholeZoneTime)` at every publish, whatever else the publish is (`03-ixfr.md`, "The
-//! whole-zone time", tasks 11a and 14b5). It is inside it until its `until` passed and both the zone
-//! before the publish and the zone after it serve a serial ahead of the arc of old serials of its
-//! quarantine row, so no difference starts or ends at a serial of the arc. The
-//! manager keeps the `until` and the arc of each quarantine row that the start read
+//! `Fresh(WholeZoneTime)` at every publish, whatever else the publish is. It is inside it until its
+//! `until` passed and both the zone before the publish and the zone after it serve a serial ahead
+//! of the arc of old serials of its quarantine row, so no difference starts or ends at a serial of
+//! the arc. The manager keeps the `until` and the arc of each quarantine row that the start read
 //! ([`ConfigManager::hold_whole_zone_times`]). Every writer of the table runs with the server
 //! stopped, so nothing reads it again before the next start.
 
@@ -36,7 +34,7 @@ use super::witness::{apex_shown, hex, utc_text};
 pub(in crate::command) mod tests;
 
 /// Whether a manager keeps the differences of each zone beside it, for the incremental answers of
-/// `03-ixfr.md`. `Off` by default: the binary keeps them where it answers IXFR with them.
+/// IXFR. `Off` by default: the binary keeps them where it answers IXFR with them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DifferenceLists {
     /// No list: every publish keeps the set that its setters built, which holds none.
@@ -61,8 +59,7 @@ pub(in crate::command) enum PublishedAs<'a> {
     /// checkpoint. Every zone takes the difference over every owner. The first publish of a
     /// process, which the reconcile of the start makes, is the start.
     Generation,
-    /// The start: every zone starts its list empty, because the lists are memory alone (ADR-195
-    /// Decision 4).
+    /// The start: every zone starts its list empty, because the lists are memory alone.
     Start,
     /// One fresh zone `id`, whose list starts empty for `fresh`: a `SerialMove` that lands
     /// (`Fresh::Move`), whose middle serials never served, or the lift of a wait
@@ -72,8 +69,8 @@ pub(in crate::command) enum PublishedAs<'a> {
 
 #[cfg(test)]
 thread_local! {
-    /// How many times this thread built the owners of a change for a publish, so a test holds
-    /// that a manager that keeps no list builds none (R-IX9-001 of the review).
+    /// How many times this thread built the owners of a change for a publish, so a test holds that
+    /// a manager that keeps no list builds none.
     pub(super) static OWNERS_BUILT: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
@@ -138,8 +135,7 @@ pub(in crate::command) type Said = Arc<Mutex<BTreeSet<Vec<u8>>>>;
 /// reason, and the quarantine rows of the apexes that the publish puts inside their whole-zone
 /// time. [`EmptiedLists::log`] writes their lines and counts them. The caller calls it once its
 /// publish landed, so a publish that fails after its lists were decided, at the row, the journal,
-/// the append or a hook, says nothing of lists that never served (R-IX9A-004 of the review), and
-/// marks no new history as said.
+/// the append or a hook, says nothing of lists that never served, and marks no new history as said.
 #[derive(Debug, Default)]
 pub(in crate::command) struct EmptiedLists {
     lists: Vec<(ZoneId, Name<'static>, u32, Emptied)>,
@@ -212,7 +208,7 @@ impl EmptiedLists {
 thread_local! {
     /// Whether the next publish of lists on this thread is refused, as `Zones::with_published`
     /// refuses a publish that names a zone twice, so a test reaches the way out of a refused
-    /// publish (A-IX15-004 of the review).
+    /// publish.
     pub(super) static REFUSE_NEXT_PUBLISH: core::cell::Cell<bool> =
         const { core::cell::Cell::new(false) };
 }
@@ -299,10 +295,10 @@ impl ConfigManager {
         // The clock first, which takes the lock of the checkpoints, then the leaf lock of the
         // deadlines. An apex inside its whole-zone time publishes `Fresh(WholeZoneTime)` before
         // every other `Publish`, `Move` included: only that reason sends the whole zone to a client
-        // at the serial of the zone, which a new history can reuse (IX5P-001 of the plan pass). It
-        // is inside it before its `until`, and while the zone after the publish, or the operator's
-        // zone of its id and apex before it, serves a serial that is not ahead of the arc of old
-        // serials. The check is pairwise, so it reads no history.
+        // at the serial of the zone, which a new history can reuse. It is inside it before its
+        // `until`, and while the zone after the publish, or the operator's zone of its id and apex
+        // before it, serves a serial that is not ahead of the arc of old serials. The check is
+        // pairwise, so it reads no history.
         let now = self.wall_now();
         let deadlines = self
             .whole_zone_times
@@ -324,11 +320,11 @@ impl ConfigManager {
                     })
             })
         };
-        // Each zone that waits, for a publish that its lists cannot take (A-IX15-004).
+        // Each zone that waits, for a publish that its lists cannot take.
         let mut waiting = Vec::new();
         // A zone that serves already, the same `Arc`, with its list inside the whole-zone time,
-        // keeps that list through its own `Publish`: rule 3 keeps it with no walk, and no line
-        // says again that it starts empty (R-IX15A-002 of the review).
+        // keeps that list through its own `Publish`: rule 3 keeps it with no walk, and no line says
+        // again that it starts empty.
         let named: Vec<Published<'_>> = after
             .iter()
             .filter(|zone| zone.origin() == Origin::Operator)
@@ -352,8 +348,7 @@ impl ConfigManager {
             // The names come from the set after, each zone once, so no publish is refused. Where
             // one is all the same, the zones that wait still start their lists empty for their
             // whole-zone time, so none of them sends differences, nor the SOA to a client at its
-            // serial, and every other zone keeps what the set after holds for it (A-IX15-004 of
-            // the review).
+            // serial, and every other zone keeps what the set after holds for it.
             Err(error) => {
                 tracing::error!(%error, "the differences of a publish were refused, and its zones publish without them");
                 let named: Vec<Published<'_>> = waiting
@@ -375,8 +370,8 @@ impl ConfigManager {
             }
         };
         // The line of each apex that serves inside its whole-zone time after this publish, read
-        // from the set that it puts in force, where a stopped zone or one turned off holds no
-        // list: such a zone sends nothing, so it says nothing yet (R-IX15-003 of the review).
+        // from the set that it puts in force, where a stopped zone or one turned off holds no list:
+        // such a zone sends nothing, so it says nothing yet.
         let histories = {
             let deadlines = self
                 .whole_zone_times

@@ -1,5 +1,4 @@
-//! The recovery of the changes of records at a start (ADR-095 Decision 6, "The recovery at a
-//! start", as ADR-170 amends it; tasks 8a and 8b of `09-authoritative-zones/07-zone-types.md`).
+//! The recovery of the changes of records at a start.
 //!
 //! The start checks every settled row that names a place against the journal of its zone, before
 //! it repairs any command, and decides every pending row from the same reading: `failed`,

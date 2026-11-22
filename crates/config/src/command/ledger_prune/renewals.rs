@@ -1,6 +1,6 @@
-//! Thirty days of renewals of certificates against the ledger arm (task L2c of
-//! `10-dynamic-updates-later.md`, ADR-166): each day an ACME add and its removal, and a tick of the
-//! real rounds every 3 hours, with a wall clock and an instant of the test that move together.
+//! Thirty days of renewals of certificates against the ledger arm: each day an ACME add and its
+//! removal, and a tick of the real rounds every 3 hours, with a wall clock and an instant of the
+//! test that move together.
 
 #![allow(clippy::unwrap_used)]
 
@@ -53,9 +53,8 @@ fn thirty_days_of_renewals_keep_the_rows_of_the_last_7_days_and_1_hour() {
         seconds += 3 * 3_600;
     }
     // A tick half an hour later, at 30 days and 1,920 s of frame time, inside the hour that the
-    // margin adds, keeps the rows of day 23. A tick at 30 days and 3,721 s, a second past that
-    // hour for them, takes them (review L2CA-003). The rows of day d have the stamp of d days and
-    // 120 s.
+    // margin adds, keeps the rows of day 23. A tick at 30 days and 3,721 s, a second past that hour
+    // for them, takes them. The rows of day d have the stamp of d days and 120 s.
     for last in [30 * DAY + 1_920, 30 * DAY + 3_721] {
         let at = start + Duration::from_secs(last.unsigned_abs());
         manager.prune_rounds(&|| WALL + last, &|| false, &|| at, 0);

@@ -20,7 +20,7 @@ fn head(journal: u8, sequence: u64) -> Option<Head> {
 /// that it published reads the place through cuts alone, its head is in the current journal at or
 /// past the place and past the floor, and the frame there is the one that the recovery read. A
 /// remake whose own numbering reaches sequence 3 again, with a copy of the frame there, does not
-/// count (R8P-008, break B4).
+/// count.
 #[test]
 fn the_replay_serves_a_candidate_through_cuts_alone() {
     let digest = command_digest(&command());
@@ -98,8 +98,8 @@ fn the_replay_serves_a_candidate_through_cuts_alone() {
 }
 
 /// A torn row at sequence 3 of journal 1 settles only where the replay cut a short frame of its
-/// zone, in its journal, right after the transaction before its place: not in another zone, not
-/// in another journal, and not after another transaction (R8BA-005).
+/// zone, in its journal, right after the transaction before its place: not in another zone, not in
+/// another journal, and not after another transaction.
 #[test]
 fn a_torn_row_settles_only_after_the_cut_of_its_frame() {
     let zone = zone::ZoneId::new(ZONE).unwrap();

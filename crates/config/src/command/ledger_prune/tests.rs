@@ -94,8 +94,7 @@ fn held(stamped: usize) -> PruneEvent {
 /// and stamps the rows that finished, whatever their time of finish. Within the start hold no row
 /// goes; past it, a row stamped at the first batch goes. Later wall times play no part: a row that
 /// finishes 60 s later is stamped 60 s after the frame by the instant, though the wall clock reads
-/// 8 days ahead (ADR-166 points 2 and 4). Breaks: a frame set again at each batch, and the stamp
-/// taken from the wall clock.
+/// 8 days ahead. Breaks: a frame set again at each batch, and the stamp taken from the wall clock.
 #[cfg(debug_assertions)]
 #[test]
 fn the_first_batch_sets_the_frame_and_the_hold_keeps_every_row() {
@@ -118,9 +117,9 @@ fn the_first_batch_sets_the_frame_and_the_hold_keeps_every_row() {
     assert_eq!(stamps(&manager), [Some(NOW + 60)]);
 }
 
-/// The clock gate plays no part in the ledger (ADR-166, which drops the gate of plan 2): with no
-/// gate, and with a gate that says `Wrong` or `Synchronized`, a batch stamps, and past the hold
-/// it deletes. Break: a batch that still asks the gate.
+/// The clock gate plays no part in the ledger: with no gate, and with a gate that says `Wrong` or
+/// `Synchronized`, a batch stamps, and past the hold it deletes. Break: a batch that still asks the
+/// gate.
 #[cfg(debug_assertions)]
 #[test]
 fn the_ledger_prunes_whatever_the_gate_says() {
@@ -153,10 +152,10 @@ fn the_ledger_prunes_whatever_the_gate_says() {
     }
 }
 
-/// A failure of the store is an event of the ledger with no marks and no more to do, and it
-/// writes nothing: here the index of the stamps is gone, so the query of the cap fails. It has the
-/// phase of the start hold that the frame gives, inside the hold and past it, for the gauge of the
-/// binary (review L2B-001). Breaks: a failed batch with marks, and a failed batch with no phase.
+/// A failure of the store is an event of the ledger with no marks and no more to do, and it writes
+/// nothing: here the index of the stamps is gone, so the query of the cap fails. It has the phase
+/// of the start hold that the frame gives, inside the hold and past it, for the gauge of the
+/// binary. Breaks: a failed batch with marks, and a failed batch with no phase.
 #[cfg(debug_assertions)]
 #[test]
 fn a_failure_of_the_store_is_an_event_with_no_marks_and_its_phase() {
@@ -188,8 +187,8 @@ thread_local! {
     static POINTS: RefCell<Vec<(LedgerPoint, bool)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The lock of the applier is held right before the store and right after the batch is in its
-/// slot (review LPP-007). Break: the lock dropped before the store.
+/// The lock of the applier is held right before the store and right after the batch is in its slot.
+/// Break: the lock dropped before the store.
 #[cfg(debug_assertions)]
 #[test]
 fn the_lock_is_held_at_each_point_of_a_batch() {
@@ -214,8 +213,8 @@ fn the_lock_is_held_at_each_point_of_a_batch() {
 }
 
 /// A batch that panics after its commit, with the lock still held, keeps the count of its rows in
-/// the event of the rounds, which end with the panic, and the lock is free after the unwind
-/// (review LPP-007). Break: the slot filled after the hook.
+/// the event of the rounds, which end with the panic, and the lock is free after the unwind. Break:
+/// the slot filled after the hook.
 #[cfg(debug_assertions)]
 #[test]
 fn a_panic_after_the_commit_keeps_the_count_of_the_ledger() {
@@ -244,10 +243,10 @@ fn a_panic_after_the_commit_keeps_the_count_of_the_ledger() {
 }
 
 /// A batch of the ledger that panics before its store answers has the phase of the hold at its end,
-/// by the same rule as a batch that answered (reviews L2BF-001, L2BF-002): past the hold it is
-/// `Open`, so the gauge of the binary reads 0 and not the 1 of the last commit. A panic before any
-/// frame, in the wall clock of the first batch, has `Held`, because the hold starts with the first
-/// frame. Breaks: a panic event with no phase, and no frame read as past the hold.
+/// by the same rule as a batch that answered: past the hold it is `Open`, so the gauge of the
+/// binary reads 0 and not the 1 of the last commit. A panic before any frame, in the wall clock of
+/// the first batch, has `Held`, because the hold starts with the first frame. Breaks: a panic event
+/// with no phase, and no frame read as past the hold.
 #[cfg(debug_assertions)]
 #[test]
 fn a_batch_that_panics_before_its_store_has_the_phase_at_its_end() {

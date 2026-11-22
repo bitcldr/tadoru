@@ -1,10 +1,9 @@
-//! Each crash point of a change of records that lands, after a restart (task 6b5 of
-//! `07-zone-types.md`, the matrix of plan 2 of task 6b). A crash is a landing that a test ends right
-//! after one step ([`settle::CRASH_AFTER`]), or a whole state that the test then damages, and a
-//! manager dropped and opened again, whose one start recovers and replays. Every assertion after
-//! the restart reads that one start, and the disk. The start settles a pending row with no frame
-//! of it at its place (task 8a5a), and the replay of the start a row with its frame, whole (task
-//! 8b1d) or torn, once it cuts the torn frame (task 8b1a).
+//! Each crash point of a change of records that lands, after a restart. A crash is a landing that a
+//! test ends right after one step ([`settle::CRASH_AFTER`]), or a whole state that the test then
+//! damages, and a manager dropped and opened again, whose one start recovers and replays. Every
+//! assertion after the restart reads that one start, and the disk. The start settles a pending row
+//! with no frame of it at its place, and the replay of the start a row with its frame, whole or
+//! torn, once it cuts the torn frame.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
@@ -83,10 +82,10 @@ fn served() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
 }
 
 /// After one restart, the pending row of `sent`, whose whole frame is at `sequence` of the journal,
-/// settles `applied` after the replay of that start (task 8b1d): the zone serves the change, its
-/// head is `At` the place, the row names the place and the version that the view of the start
-/// names, its command is `activated` at that place, a repeat of the key gets the stored `200` with
-/// that version as its ETag, and the zone takes the next update.
+/// settles `applied` after the replay of that start: the zone serves the change, its head is `At`
+/// the place, the row names the place and the version that the view of the start names, its command
+/// is `activated` at that place, a repeat of the key gets the stored `200` with that version as its
+/// ETag, and the zone takes the next update.
 fn applied_after_restart(dir: &tempfile::TempDir, sent: &RecordSubmission, sequence: u64) {
     let (manager, live, replayed, recovered) = restarted_recovered(dir);
     assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
@@ -168,8 +167,8 @@ fn a_crash_after_the_journal_leaves_an_empty_journal() {
 }
 
 /// A crash after the pending row and before the append: no frame at its place, so the next start
-/// settles the row `failed` with the stored `500` `not-in-journal`, which a repeat of the key
-/// gets, and the zone takes changes again (task 8a5a).
+/// settles the row `failed` with the stored `500` `not-in-journal`, which a repeat of the key gets,
+/// and the zone takes changes again.
 #[test]
 fn a_crash_after_the_row_settles_it_failed_at_the_next_start() {
     let (dir, manager, _live) = served();
@@ -212,10 +211,10 @@ fn a_crash_after_the_row_settles_it_failed_at_the_next_start() {
     assert_eq!(on_disk(&dir).1, [1, 2], "the next update takes the place");
 }
 
-/// A panic right after the pending row holds its zone before the `500` answers (review of the plan
-/// of task 10, T10P-001): another key makes no row and appends no frame, and an update of the zone
-/// is refused, while the other zone takes changes. The next start settles the row `failed`, and
-/// the other key then lands. A panic before the row holds nothing, and the next key lands.
+/// A panic right after the pending row holds its zone before the `500` answers: another key makes
+/// no row and appends no frame, and an update of the zone is refused, while the other zone takes
+/// changes. The next start settles the row `failed`, and the other key then lands. A panic before
+/// the row holds nothing, and the next key lands.
 #[test]
 fn a_panic_after_the_pending_row_holds_its_zone_until_the_next_start() {
     let internal = |answer: &RecordChangeAnswer| {
@@ -280,7 +279,7 @@ fn a_panic_after_the_pending_row_holds_its_zone_until_the_next_start() {
 /// A panic right after the append, with the frame of the change synced and the zone not published,
 /// holds the zone as well, though its journal holds the frame: another key makes no row, and an
 /// update of the zone is refused. The next start replays the frame and settles the row `applied`,
-/// and a repeat of the key gets its `200` (review of task 10, R10AA-008).
+/// and a repeat of the key gets its `200`.
 #[test]
 fn a_panic_after_the_append_holds_its_zone_until_the_start_settles_it() {
     let (dir, manager, _live) = served();
@@ -317,7 +316,7 @@ fn a_panic_after_the_append_holds_its_zone_until_the_start_settles_it() {
 }
 
 /// A panic after the settlement holds nothing: the change landed and the ledger has its answer,
-/// which a repeat of the key gets, and the zone takes the next change (R10AA-008).
+/// which a repeat of the key gets, and the zone takes the next change.
 #[test]
 fn a_panic_after_the_settlement_holds_nothing() {
     let (dir, manager, _live) = served();
@@ -347,7 +346,7 @@ fn a_panic_after_the_settlement_holds_nothing() {
 }
 
 /// After a panic, a row of the key that does not read holds every zone, because nothing says which
-/// journal its change can change (T10P-001).
+/// journal its change can change.
 #[cfg(debug_assertions)]
 #[test]
 fn a_row_that_does_not_read_after_a_panic_holds_every_zone() {
@@ -383,8 +382,8 @@ fn a_row_that_does_not_read_after_a_panic_holds_every_zone() {
 
 /// A crash in the middle of the write of the frame leaves it torn: the start cuts the torn frame,
 /// serves the zone without the change, and settles the row `failed` with `not-in-journal` once the
-/// cut is synced (task 8b1a). Where the cut fails, the zone stops for its journal, and the row
-/// stays pending, held at sequence 1, until the next start, which cuts it and settles the row.
+/// cut is synced. Where the cut fails, the zone stops for its journal, and the row stays pending,
+/// held at sequence 1, until the next start, which cuts it and settles the row.
 #[test]
 fn a_torn_frame_is_cut_and_its_row_settled() {
     for cut in [true, false] {
@@ -445,8 +444,8 @@ fn a_torn_frame_is_cut_and_its_row_settled() {
             false => {
                 assert!(replayed.stopped.iter().any(|(zone, _)| *zone == id()));
                 assert!(matches!(row.result(), state::RecordResult::Pending { .. }));
-                // A restart of this build clears it, so the wait says so, and the next start
-                // cuts the frame and settles the row (R8BA-002).
+                // A restart of this build clears it, so the wait says so, and the next start cuts
+                // the frame and settles the row.
                 let (_, reason) = manager.owed_barrier(&id()).expect("held");
                 assert!(reason.contains("which the next start decides"), "{reason}");
                 assert!(!reason.contains("later build"), "{reason}");
@@ -542,10 +541,9 @@ fn an_applied_row_with_no_frame_stops_the_zone() {
     manager.submit_update(other_command("o1", 7), 340).unwrap();
 }
 
-/// Every zone held for a row of a change of records that does not read (task 6b4d): the one
-/// entry of every zone, `Owed::Unread`, each head `Unsettled`, no version of the records of either
-/// zone in the view, the barrier of each zone with no command, and a client update to each zone
-/// refused.
+/// Every zone held for a row of a change of records that does not read: the one entry of every
+/// zone, `Owed::Unread`, each head `Unsettled`, no version of the records of either zone in the
+/// view, the barrier of each zone with no command, and a client update to each zone refused.
 fn every_zone_held_unread(manager: &ConfigManager, case: &str) {
     use crate::command::updates::tests::{add, command as update, other_command};
     let owed = manager.owed.lock().unwrap().clone();
@@ -592,8 +590,8 @@ fn every_zone_held_unread(manager: &ConfigManager, case: &str) {
 
 /// A row of the key that turns unreadable after the lookup of step 3, as another writer of the
 /// ledger leaves it, holds every zone where the lock meets it, and the answer is `500`
-/// `row-unread`: at the admission of a row that writes a journal, at the start of a row that
-/// writes none (a refusal of the precondition), and at the start of a pending row (task 6b4d).
+/// `row-unread`: at the admission of a row that writes a journal, at the start of a row that writes
+/// none (a refusal of the precondition), and at the start of a pending row.
 #[cfg(debug_assertions)]
 #[test]
 fn a_row_that_turns_unreadable_under_the_lock_holds_every_zone() {
@@ -657,11 +655,11 @@ fn a_row_that_turns_unreadable_under_the_lock_holds_every_zone() {
 }
 
 /// The zone that a pending row of another writer holds is the one of its journal, as the start
-/// decides it (FB-005): where the ledger gives exactly that zone for its command, that zone
-/// alone, so a request of another zone under the key holds the row's zone and not its own. A
-/// journal of another zone, and a zone that is no zone id, hold every zone. A row whose command has
-/// no zone, or two, does not read in `state` at all: the request answers `500` `row-unread`, and
-/// as nothing says which journal the row can change, every zone is held (task 6b4d).
+/// decides it: where the ledger gives exactly that zone for its command, that zone alone, so a
+/// request of another zone under the key holds the row's zone and not its own. A journal of another
+/// zone, and a zone that is no zone id, hold every zone. A row whose command has no zone, or two,
+/// does not read in `state` at all: the request answers `500` `row-unread`, and as nothing says
+/// which journal the row can change, every zone is held.
 #[cfg(debug_assertions)]
 #[test]
 fn the_zone_that_a_pending_row_holds_is_the_one_of_its_journal() {
@@ -769,10 +767,10 @@ fn the_zone_that_a_pending_row_holds_is_the_one_of_its_journal() {
     }
 }
 
-/// A change of a note alone that a panic stops right after its append is applied at the next
-/// start: the zone keeps its serial, as a frame of notes alone does, it serves the comment of the
-/// note, the row keeps one outcome of the list `notes` (the octet 13), and a repeat of the key gets
-/// the body that the start built from the row, written out here (task 14, review RL14-P-006).
+/// A change of a note alone that a panic stops right after its append is applied at the next start:
+/// the zone keeps its serial, as a frame of notes alone does, it serves the comment of the note,
+/// the row keeps one outcome of the list `notes` (the octet 13), and a repeat of the key gets the
+/// body that the start built from the row, written out here.
 #[test]
 fn a_note_alone_stopped_after_its_append_lands_at_the_next_start() {
     let (dir, manager, live) = served();

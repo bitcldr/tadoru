@@ -1,6 +1,6 @@
-//! The way out of each stop that the recovery of a start makes for a change of records (ADR-170,
-//! R8AA-002): with the server stopped, a cut below the place of the change and a remake of the
-//! journal take the zone, though the replay does not stop it, and the next start serves it.
+//! The way out of each stop that the recovery of a start makes for a change of records: with the
+//! server stopped, a cut below the place of the change and a remake of the journal take the zone,
+//! though the replay does not stop it, and the next start serves it.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use tadoru_core::CommandId;
@@ -109,13 +109,13 @@ fn stopped_for(stop: Stop) -> (tempfile::TempDir, CommandId) {
     (dir, command)
 }
 
-/// Each stop of the recovery of a start for a change of records ends with a cut below its place
-/// and with a remake, as the reason and ADR-170 say. Neither journal command refuses the zone,
-/// though the replay alone does not stop it, and the next start serves the zone with nothing
-/// owed: the pending rows settle `unknown`, and a settled row agrees with the journal. A base
-/// past the place keeps a cut below the place from it, and the refusal names the remake, its way
-/// out. A journal that ends in a freeze with the digest of the change keeps it from both, by the
-/// rule that no journal command drops a freeze: the refusal names the freeze, not the stop.
+/// Each stop of the recovery of a start for a change of records ends with a cut below its place and
+/// with a remake, as the reason says. Neither journal command refuses the zone, though the replay
+/// alone does not stop it, and the next start serves the zone with nothing owed: the pending rows
+/// settle `unknown`, and a settled row agrees with the journal. A base past the place keeps a cut
+/// below the place from it, and the refusal names the remake, its way out. A journal that ends in a
+/// freeze with the digest of the change keeps it from both, by the rule that no journal command
+/// drops a freeze: the refusal names the freeze, not the stop.
 #[cfg(debug_assertions)]
 #[test]
 fn a_cut_or_a_remake_takes_a_zone_that_the_start_stops() {

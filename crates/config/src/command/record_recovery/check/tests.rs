@@ -6,12 +6,12 @@ use super::{Check, Settled, check};
 use crate::command::updates::command_digest;
 use crate::journal::chain::Recorded;
 
-/// Each settled row against the frames of its command in the file: an `applied` row agrees with
-/// its frame at its place alone, where the chain reads the place past the base, and with no frame
-/// of it otherwise; a `failed` or `unknown` row agrees with no frame of it. In a zone with no
-/// chain, an `applied` row agrees, and a `failed` or `unknown` row agrees only where the file of
-/// the zone holds no frame of it, which a later revision can read again (R8B-001). A file that does
-/// not read says nothing, and a zone that the start cannot read stops.
+/// Each settled row against the frames of its command in the file: an `applied` row agrees with its
+/// frame at its place alone, where the chain reads the place past the base, and with no frame of it
+/// otherwise; a `failed` or `unknown` row agrees with no frame of it. In a zone with no chain, an
+/// `applied` row agrees, and a `failed` or `unknown` row agrees only where the file of the zone
+/// holds no frame of it, which a later revision can read again. A file that does not read says
+/// nothing, and a zone that the start cannot read stops.
 #[test]
 fn each_settled_row_is_checked_against_its_frames() {
     let digest = command_digest(&command());
@@ -166,7 +166,7 @@ fn each_settled_row_is_checked_against_its_frames() {
             },
         ),
         (Settled::Applied, read(&one, 0, &with(None), End::Damaged)),
-        // A frame of a settled `failed` row can be past the damage (R8AA-006 f).
+        // A frame of a settled `failed` row can be past the damage.
         (Settled::Failed, read(&one, 0, &with(None), End::Damaged)),
         (
             Settled::Failed,

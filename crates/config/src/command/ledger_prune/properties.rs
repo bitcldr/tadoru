@@ -1,10 +1,9 @@
-//! Property suites of the ledger arm against the real store and the real batch (ADR-166; task L2d5
-//! of `10-dynamic-updates-later.md`, plan 3). A run keeps its own real time, the oracle, and a
-//! monotonic clock of the host that moves within 500 ppm of it or stops for a suspend. Processes
-//! of the server start and stop, or crash, each with a wall clock of its own error and steps.
-//! Terminal rows of the three origins commit at random real times, through another connection of
-//! the file, some are written again, and some ACME adds are held and let go. Batches run at random
-//! moments. After each batch the suites check:
+//! Property suites of the ledger arm against the real store and the real batch. A run keeps its own
+//! real time, the oracle, and a monotonic clock of the host that moves within 500 ppm of it or
+//! stops for a suspend. Processes of the server start and stop, or crash, each with a wall clock of
+//! its own error and steps. Terminal rows of the three origins commit at random real times, through
+//! another connection of the file, some are written again, and some ACME adds are held and let go.
+//! Batches run at random moments. After each batch the suites check:
 //!
 //! - Safety: no row went before 7 days of real time after its last terminal commit.
 //! - Progress: a batch with no more to do left no terminal row of the prune with no stamp.
@@ -94,11 +93,11 @@ struct Run {
     seen: Seen,
 }
 
-/// What a run saw, so a suite that checks nothing is seen (review L2T-003): its batches, its
-/// stamps, caps and deletes, the deletes before its last process, the batches past the start hold
-/// before it, the checks past the hold with a held add below the cutoff, rows written again and
-/// held adds let go after a stamp, reboots, batches that said more, and the least time in seconds
-/// that a deleted row stood past its 7 days.
+/// What a run saw, so a suite that checks nothing is seen: its batches, its stamps, caps and
+/// deletes, the deletes before its last process, the batches past the start hold before it, the
+/// checks past the hold with a held add below the cutoff, rows written again and held adds let go
+/// after a stamp, reboots, batches that said more, and the least time in seconds that a deleted row
+/// stood past its 7 days.
 #[derive(Debug, Default, Clone, Copy)]
 struct Seen {
     batches: usize,
@@ -452,10 +451,10 @@ fn run(seed: u64, steps: usize) -> Seen {
     }
 }
 
-/// The four suites over 8 random runs of 200 steps each. Over the 8, each hard case comes up
-/// often enough to matter, before the last process (review L2T-003). Breaks: B6 and B9 of plan 3
-/// (the cap left out), which fail convergence after a frame ahead; B8 (the stamp left out), which
-/// fails progress; and the start hold left out, which fails safety after a restart.
+/// The four suites over 8 random runs of 200 steps each. Over the 8, each hard case comes up often
+/// enough to matter, before the last process. Breaks: the cap left out, which fails convergence
+/// after a frame ahead; the stamp left out, which fails progress; and the start hold left out,
+/// which fails safety after a restart.
 #[cfg(debug_assertions)]
 #[test]
 fn the_ledger_keeps_safety_progress_convergence_and_deletion() {
@@ -481,12 +480,12 @@ fn the_ledger_keeps_safety_progress_convergence_and_deletion() {
 }
 
 /// The margin of 1 hour covers a monotonic clock 500 ppm fast, the edge of the clock assumption of
-/// ADR-166 point 5: under such a clock, rows that commit 2 days into a process, with a batch right
-/// after the commit and then every 60 s from an hour before their 7 days, no row of the three
-/// origins goes before 7 days of real time, and every row goes before 7 days and 2 hours. The
+/// the prune of the ledger: under such a clock, rows that commit 2 days into a process, with a
+/// batch right after the commit and then every 60 s from an hour before their 7 days, no row of the
+/// three origins goes before 7 days of real time, and every row goes before 7 days and 2 hours. The
 /// cutoff of 7 days and 1 hour of the monotonic clock passes about 3,300 s after 7 days, so the
-/// bound has room for the batches (review L2T-004). Break: the margin left out of the cutoff,
-/// which takes the rows about 5 minutes early.
+/// bound has room for the batches. Break: the margin left out of the cutoff, which takes the rows
+/// about 5 minutes early.
 #[cfg(debug_assertions)]
 #[test]
 fn the_margin_covers_a_monotonic_clock_500_ppm_fast() {
@@ -516,11 +515,11 @@ fn the_margin_covers_a_monotonic_clock_500_ppm_fast() {
     }
 }
 
-/// The margin of the start hold covers a monotonic clock 500 ppm fast (review L2T-002). A process
-/// with a wall clock 10 days behind stamps rows of the three origins and stops at once. The next
-/// one, 30 days ahead, at 1.0005, finds the stamps far below its cutoff, so only its hold keeps
-/// the rows: batches every 60 s from an hour before 7 days take none before 7 days of real time,
-/// and all before 7 days and 2 hours. Break: the hold of 7 days alone, with no margin.
+/// The margin of the start hold covers a monotonic clock 500 ppm fast. A process with a wall clock
+/// 10 days behind stamps rows of the three origins and stops at once. The next one, 30 days ahead,
+/// at 1.0005, finds the stamps far below its cutoff, so only its hold keeps the rows: batches every
+/// 60 s from an hour before 7 days take none before 7 days of real time, and all before 7 days and
+/// 2 hours. Break: the hold of 7 days alone, with no margin.
 #[cfg(debug_assertions)]
 #[test]
 fn the_margin_of_the_hold_covers_a_monotonic_clock_500_ppm_fast() {
