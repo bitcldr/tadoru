@@ -671,6 +671,7 @@ dependencies = [
  "pbkdf2",
  "pkcs12",
  "pkcs5",
+ "query-log",
  "rand 0.9.5",
  "rc2",
  "rusqlite",

@@ -3417,10 +3417,7 @@ impl ConfigManager {
     /// the TOML of `node.toml`, and where `telemetry_storage` and `telemetry_memory_mib` validate.
     /// Another value of the file that does not validate leaves the place known, and one of the two
     /// that does not makes it not known.
-    fn place_asked_by(
-        &self,
-        text: &[u8],
-    ) -> Option<(state::telemetry::Storage, state::telemetry::Room)> {
+    fn place_asked_by(&self, text: &[u8]) -> Option<(query_log::Storage, query_log::Room)> {
         #[cfg(test)]
         if let Some(place) = self.places_for_tests.get() {
             return place(text);
@@ -4273,8 +4270,7 @@ enum BaseNode {
 
 /// What reads the place of the telemetry store from the bytes of a `node.toml`, in a test.
 #[cfg(test)]
-pub(crate) type PlaceOfText =
-    fn(&[u8]) -> Option<(state::telemetry::Storage, state::telemetry::Room)>;
+pub(crate) type PlaceOfText = fn(&[u8]) -> Option<(query_log::Storage, query_log::Room)>;
 
 /// The file set of a command, what a rollback logs of the serials, each zone that it stops, and
 /// the `node.toml` that the set was built on ([`NextSet`]).

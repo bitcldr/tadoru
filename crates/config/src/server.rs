@@ -1931,10 +1931,10 @@ fn statistics_room(
             " days",
         )?,
     };
-    let room = state::telemetry::Retention {
+    let room = query_log::Retention {
         max_bytes: u64::from(mib) * MIB,
         stats_max_age: Duration::from_secs(u64::from(days) * DAY_SECONDS),
-        ..state::telemetry::Retention::default()
+        ..query_log::Retention::default()
     };
     if room.counts_fit() {
         return Ok((mib, days));

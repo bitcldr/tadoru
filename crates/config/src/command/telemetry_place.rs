@@ -4,7 +4,7 @@
 //! memory <MiB>` asks for memory, a line `# telemetry: unknown` is a place that does not read, and
 //! a file with neither asks for the disk.
 
-use state::telemetry::{Room, Storage};
+use query_log::{Room, Storage};
 use tadoru_core::CommandState;
 
 use super::tests::{command, id, manager, replace};

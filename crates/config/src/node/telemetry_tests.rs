@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use state::telemetry::{Room, Storage};
+use query_log::{Room, Storage};
 use tadoru_core::TelemetryServed;
 
 use super::{Node, requested_place};

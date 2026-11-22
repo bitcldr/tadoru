@@ -187,7 +187,7 @@ pub(crate) enum RunningPlace {
     /// A revision runs, and its `node.toml` does not read, so its place is not known.
     Unknown,
     /// The place that the `node.toml` of the running revision asks for.
-    Asked(state::telemetry::Storage, state::telemetry::Room),
+    Asked(query_log::Storage, query_log::Room),
 }
 
 /// The rule for a store in memory, judged on the node.
@@ -198,7 +198,7 @@ pub(crate) enum RunningPlace {
 /// `stats_retention_days` of `server`. A place that the change keeps passes, and so does a running
 /// place that is not known, because a place not known is not a place that changed. A node whose
 /// memory a later `server.toml` outgrew will run with telemetry off, with the reason
-/// that [`state::telemetry::Unfit`] gives, and can still change its other settings.
+/// that [`query_log::Unfit`] gives, and can still change its other settings.
 ///
 /// The check reads the place that the revision asks for, never the place where the store runs, so a
 /// revision that waits for a restart is judged as the next start runs it. It is not part of
@@ -222,12 +222,12 @@ pub(crate) fn telemetry_counts_fit(
     };
     const MIB: u64 = 1024 * 1024;
     const DAY: u64 = 24 * 60 * 60;
-    let retention = state::telemetry::Retention {
+    let retention = query_log::Retention {
         max_bytes: u64::from(server.retention_mib()) * MIB,
         stats_max_age: std::time::Duration::from_secs(
             u64::from(server.stats_retention_days()) * DAY,
         ),
-        ..state::telemetry::Retention::default()
+        ..query_log::Retention::default()
     };
     match retention.at(storage, room) {
         Ok(_) => Ok(()),

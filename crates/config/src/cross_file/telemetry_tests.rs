@@ -1,10 +1,10 @@
 //! The rule for a store in memory, judged on the node ([`super::telemetry_counts_fit`]). The
-//! figures are worked by hand in the tests of `state::telemetry::place`: at 64 MiB, 204 days fit
+//! figures are worked by hand in the tests of `query_log::place`: at 64 MiB, 204 days fit
 //! and 205 do not, and 1826 days need 571 MiB.
 
 use std::path::Path;
 
-use state::telemetry::{Retention, Room, Storage};
+use query_log::{Retention, Room, Storage};
 
 use super::{RunningPlace, telemetry_counts_fit};
 use crate::error::ConfigError;
