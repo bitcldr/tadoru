@@ -14,10 +14,9 @@
 //!
 //! No page moves unless a checkpoint without a wait has just cut the log, here, in the prune, in
 //! the give-back and before the `VACUUM` of a file without auto-vacuum ([`room::held_now`]): a
-//! moved page is a frame that a reader keeps in the log, and the size prune counts the log (plan
-//! pass SD-P-003, reviews R-SD-002 and R-SD2-001). A read that begins on a log that was just cut
-//! does not stop that checkpoint, so one chunk can move; the checkpoint after it is held, and no
-//! page moves after that until the read ends.
+//! moved page is a frame that a reader keeps in the log, and the size prune counts the log. A read
+//! that begins on a log that was just cut does not stop that checkpoint, so one chunk can move; the
+//! checkpoint after it is held, and no page moves after that until the read ends.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -41,9 +40,8 @@ const CHUNK: u64 = SCRUB_PAGES;
 #[cfg(test)]
 pub(super) const CHUNK: u64 = 16;
 
-/// How long a scrub that is owed holds back the start of a fold on a snapshot of its own (ADR-325
-/// point 7). A read of a route that holds the log keeps the scrub owed, and the fold starts after
-/// this all the same.
+/// How long a scrub that is owed holds back the start of a fold on a snapshot of its own. A read of
+/// a route that holds the log keeps the scrub owed, and the fold starts after this all the same.
 const HOLDS_THE_FOLD: Duration = Duration::from_secs(60);
 
 /// How long one pass of the writer spends on the scrub at most. A chunk that runs past it ends the
@@ -129,7 +127,7 @@ impl Scrub {
     /// write-ahead log of the frames that it rolled back.
     ///
     /// The gauge goes to 1 here, before the redaction answers: a scrub that ended set it to 0, and
-    /// the next pass comes after the answer (review R-SD2-002).
+    /// the next pass comes after the answer.
     pub(super) fn owe(&mut self) {
         self.owed_since = Instant::now();
         self.owed = true;
@@ -138,7 +136,7 @@ impl Scrub {
 
     /// Whether the scrub keeps a fold from starting a snapshot: it is owed, it does not wait after
     /// a failed step, and it has been owed for less than [`HOLDS_THE_FOLD`]. A snapshot taken now
-    /// would hold the log that the scrub must cut, for the whole pass (review A-FS-001).
+    /// would hold the log that the scrub must cut, for the whole pass.
     pub(super) fn holds_the_fold(&self) -> bool {
         self.owed && self.retry_at.is_none() && self.owed_since.elapsed() < HOLDS_THE_FOLD
     }
@@ -152,9 +150,8 @@ impl Scrub {
     /// The steps of one pass of the writer: while free pages are left, up to [`SCRUB_BUDGET`].
     ///
     /// The gauge is set at each pass, not once at the start, because the server installs its
-    /// recorder after the writer starts, and a value set before it is lost (review A-SD-003). It is
-    /// set before the steps too, so a recorder that missed the debt reads 1 while they run (review
-    /// R-SD2-002).
+    /// recorder after the writer starts, and a value set before it is lost. It is set before the
+    /// steps too, so a recorder that missed the debt reads 1 while they run.
     pub(super) fn run(&mut self, connection: &Connection, path: &Path) {
         self.publish();
         let began = Instant::now();
@@ -162,10 +159,10 @@ impl Scrub {
         self.publish();
     }
 
-    /// Leave the scrub of a store that turns off at a pass to the next start, which owes a scrub
-    /// in any case, and set the gauge to 0, since nothing scrubs a store that is off (task 19b,
-    /// reviews QP-A-003 and QP-Y-001). No step runs here: a step has no deadline of its own, and
-    /// the writer must let its connection go and answer its queue.
+    /// Leave the scrub of a store that turns off at a pass to the next start, which owes a scrub in
+    /// any case, and set the gauge to 0, since nothing scrubs a store that is off. No step runs
+    /// here: a step has no deadline of its own, and the writer must let its connection go and
+    /// answer its queue.
     pub(super) fn leave_at_off(&mut self, path: &Path) {
         #[cfg(test)]
         left_at_off::record(path, self.owed);
@@ -218,7 +215,7 @@ impl Scrub {
     }
 
     fn try_step(&self, connection: &Connection, path: &Path) -> Result<Stepped, StoreError> {
-        // No page moves unless the log was just cut (plan pass SD-P-003, review R-SD-002).
+        // No page moves unless the log was just cut.
         if !cut(connection, path)? {
             return Ok(Stepped::Held);
         }
@@ -298,7 +295,7 @@ fn cut(connection: &Connection, path: &Path) -> Result<bool, StoreError> {
 }
 
 /// A number from a pragma, or the error. Never 0 for a read that failed: a free list read as empty
-/// would end the scrub as complete (plan pass SD-P-005).
+/// would end the scrub as complete.
 pub(super) fn pragma(connection: &Connection, name: &'static str) -> Result<u64, StoreError> {
     let value: i64 = connection
         .query_row(&format!("PRAGMA {name}"), [], |row| row.get(0))
@@ -315,7 +312,7 @@ fn stays_bytes(connection: &Connection) -> u64 {
 
 /// The settings of the transaction of a redaction, until this is dropped: `secure_delete = ON`, so
 /// the cells that the redaction drops and the pages that it frees are zeroed in its commit, and
-/// `synchronous = FULL`, so its commit is on the disk when it answers (ADR-324 points 1 and 2).
+/// `synchronous = FULL`, so its commit is on the disk when it answers.
 ///
 /// Begun before the `BEGIN`, because SQLite refuses a change of `synchronous` inside a
 /// transaction. The drop sets back the two settings that the connection had before, on every exit,
@@ -457,7 +454,7 @@ mod fail_a_chunk {
 use fail_a_chunk as fail_a_read;
 
 /// The points of a step of the scrub that a test watches: after the cut that begins it, and after
-/// its chunk, before the cut that ends it (ADR-333, the peak of a redaction).
+/// its chunk, before the cut that ends it, the peak of the room that a redaction takes.
 #[cfg(test)]
 pub(crate) mod points {
     use std::cell::RefCell;

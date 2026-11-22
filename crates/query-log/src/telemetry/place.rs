@@ -1,6 +1,5 @@
 //! Where the telemetry store runs: the place that `node.toml` asks for, the place where the store
-//! is, and the bound of its data in memory (ADR-340, `11-console-parity/04-logs-and-stats.md`,
-//! "Statistics in memory").
+//! is, and the bound of its data in memory.
 //!
 //! Values alone. The checks of a mount and the start of the store at its place are in `mount.rs`,
 //! and read these. The file `telemetry.place` is in `place_file.rs`.
@@ -22,7 +21,7 @@ const COUNTS_SHARE_PER_MIB: u64 = MIB / 4 * 3 / 4;
 /// Where `node.toml` asks the store to run: the value of `telemetry_storage`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Storage {
-    /// `telemetry.sqlite` in the state root, as before ADR-340.
+    /// `telemetry.sqlite` in the state root, as before a store could live in memory.
     #[default]
     Disk,
     /// `telemetry.sqlite` in `RUNTIME_ROOT/telemetry-<id>/`, on a memory mount that the start

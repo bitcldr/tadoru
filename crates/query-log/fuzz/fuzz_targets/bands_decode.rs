@@ -12,8 +12,6 @@
 //!   encoder writes, and a blob this build wrote is one it reads.
 //! - Each count of bands that it accepted is under the limit, so the sum of a range cannot reach the
 //!   end of its integer, and the band of each share of them holds the count at its rank.
-//!
-//! `docs/03-config-store-and-api/13-stats.md`, "The bands of time", has the format.
 
 #![no_main]
 

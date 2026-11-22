@@ -1,6 +1,5 @@
 //! The start of the telemetry store at its place: the checks of a memory mount, the directory
-//! `telemetry-<id>`, and the held directory that every open of the store goes through (ADR-340,
-//! `11-console-parity/04-logs-and-stats.md`, "The memory mount", task 15).
+//! `telemetry-<id>`, and the held directory that every open of the store goes through.
 //!
 //! SQLite cannot open a file under a descriptor: its unix VFS rebuilds the text of the path and
 //! reads each link in it itself, and under `SQLITE_OPEN_NOFOLLOW` it refuses one. So the
@@ -68,8 +67,8 @@ pub enum IdFrom {
 }
 
 impl Asked {
-    /// The store on the disk, in `state_root`, as before ADR-340. The disk reads no runtime root,
-    /// so the state root stands in for it.
+    /// The store on the disk, in `state_root`, as before a store could live in memory. The disk
+    /// reads no runtime root, so the state root stands in for it.
     pub fn disk(state_root: &Path, retention: Retention) -> Self {
         Self {
             storage: Storage::Disk,
@@ -82,8 +81,8 @@ impl Asked {
     }
 }
 
-/// Why telemetry is off: no query log and no statistics, while DNS runs. The health of task 19
-/// gives it.
+/// Why telemetry is off: no query log and no statistics, while DNS runs. The health of the query
+/// log gives it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Off {
     /// A store in memory needs the tmpfs of Linux.
@@ -325,7 +324,8 @@ pub(crate) struct StoreFile {
 }
 
 impl StoreFile {
-    /// A store at `path`, with no directory held: on the disk, as before ADR-340.
+    /// A store at `path`, with no directory held: on the disk, as before a store could live in
+    /// memory.
     pub(crate) fn at(path: PathBuf) -> Self {
         Self { path, held: None }
     }
@@ -466,11 +466,12 @@ pub(crate) struct Placed {
 
 /// Settle where the store runs, as [`Asked`] says, or why telemetry is off.
 ///
-/// On the disk, the state root, with no check: the start of before ADR-340. In memory, the checks
-/// of "The memory mount", in order: the system, the id, the counts, both roots held, the kind and
-/// the size limit of the mount, the identities and the trusted path, the directory of the store
-/// and its files, the room, and the directory made last. A refusal before the make makes nothing.
-/// The room is a measure and not a reservation: another writer of the mount can take it after.
+/// On the disk, the state root, with no check: the start of before a store could live in memory. In
+/// memory, the checks of the memory mount, in order: the system, the id, the counts, both roots
+/// held, the kind and the size limit of the mount, the identities and the trusted path, the
+/// directory of the store and its files, the room, and the directory made last. A refusal before
+/// the make makes nothing. The room is a measure and not a reservation: another writer of the mount
+/// can take it after.
 pub(crate) fn settle(asked: &Asked) -> Result<Placed, Off> {
     match asked.storage {
         Storage::Disk => Ok(Placed {

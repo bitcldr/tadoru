@@ -1,6 +1,5 @@
-//! The checks of a store in memory, on Linux alone (`11-console-parity/04-logs-and-stats.md`, "The
-//! memory mount", tasks 15a1 and 15a2). [`settle`] runs them in order and makes `telemetry-<id>`
-//! last.
+//! The checks of a store in memory, on Linux alone. [`settle`] runs them in order and makes
+//! `telemetry-<id>` last.
 
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
@@ -330,10 +329,9 @@ impl Checks<'_> {
     }
 
     /// The directory that this attempt made: opened, checked, and the room measured again. Where
-    /// any of that fails, the directory is left as it is. Nothing proves that what has the name
-    /// now is the directory that was made, so no start removes a directory by its name (decision
-    /// 610, review SS-C-003). An empty `telemetry-<id>` costs no room, and the next start with this
-    /// id takes it.
+    /// any of that fails, the directory is left as it is. Nothing proves that what has the name now
+    /// is the directory that was made, so no start removes a directory by its name. An empty
+    /// `telemetry-<id>` costs no room, and the next start with this id takes it.
     fn made(&self, name: &str) -> Result<Placed, Off> {
         fake::after_make(self.fake, &self.runtime.fd, name)
             .map_err(|problem| self.refused(problem))?;

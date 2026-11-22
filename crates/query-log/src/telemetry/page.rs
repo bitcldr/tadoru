@@ -184,15 +184,14 @@ impl Filter {
     /// | `Before` | either   | never                                                      |
     /// | `After`  | either   | the filter is empty, `from` is 0 or less and `to` the most |
     ///
-    /// The first page along time seeks its range and the key of its index, in both directions.
-    /// A `Before` comes from the caller, and its ceiling is checked on each row, not sought: a
-    /// ceiling far below its place passes over every row above it. The walk by
-    /// duration seeks no filter, and a small range is read whole and sorted. The newer walk seeks
-    /// `id` alone, so it reads every other condition on the rows past `after`, and those can be
-    /// every row: a cursor past the sequence starts again from the first, so its value says
-    /// nothing. Only a damaged file holds a time below 0, so a `from` of 0 or less keeps every
-    /// row. A deep page seeks its place inside the rows of one millisecond too (task 22b of
-    /// `04-logs-and-stats.md`).
+    /// The first page along time seeks its range and the key of its index, in both directions. A
+    /// `Before` comes from the caller, and its ceiling is checked on each row, not sought: a
+    /// ceiling far below its place passes over every row above it. The walk by duration seeks no
+    /// filter, and a small range is read whole and sorted. The newer walk seeks `id` alone, so it
+    /// reads every other condition on the rows past `after`, and those can be every row: a cursor
+    /// past the sequence starts again from the first, so its value says nothing. Only a damaged
+    /// file holds a time below 0, so a `from` of 0 or less keeps every row. A deep page seeks its
+    /// place inside the rows of one millisecond too.
     pub fn scans(&self, from: i64, to: i64, order: Order, cursor: Cursor) -> bool {
         match cursor {
             Cursor::After(_) => *self != Self::default() || from > 0 || to < i64::MAX,

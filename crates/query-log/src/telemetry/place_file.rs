@@ -1,14 +1,12 @@
 //! `STATE_ROOT/telemetry.place`: where the telemetry store of this state root is, the identity of
-//! its directory, and the cleanup of an old place during a change (ADR-340 point 2,
-//! `11-console-parity/04-logs-and-stats.md`, "The requested and the effective place", task 16).
+//! its directory, and the cleanup of an old place during a change.
 //!
-//! The text is a subset of TOML, so a person can read it, in one form only. A text reads only
-//! where it is the text that [`Recorded::to_text`] writes for the values it holds, and it ends with
+//! The text is a subset of TOML, so a person can read it, in one form only. A text reads only where
+//! it is the text that [`Recorded::to_text`] writes for the values it holds, and it ends with
 //! `complete = true`. So a torn file, or one edited into another form, reads as damage. The check
-//! is one of the form, and finds no damage of a value: an edit of a digit that gives another
-//! number in the same form still reads. The form proves no author either: a person can still write
-//! another valid id, and the server trusts the state root to its own account (review SR-P-008,
-//! PI-P-005).
+//! is one of the form, and finds no damage of a value: an edit of a digit that gives another number
+//! in the same form still reads. The form proves no author either: a person can still write another
+//! valid id, and the server trusts the state root to its own account.
 //!
 //! Three versions read. Version 2 adds the device and the inode of the runtime root that holds a
 //! store in memory, for the place and for the cleanup. Version 3 adds, to a place in the
@@ -53,7 +51,7 @@ pub type Identity = (u64, u64);
 
 /// The id of a boot of Linux, from `/proc/sys/kernel/random/boot_id`. A new tmpfs after a reboot
 /// can give a new directory the device and the inode of the old one, so an equal identity proves
-/// the same directory only with an equal boot (Zeus decision 672).
+/// the same directory only with an equal boot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BootId([u8; 16]);
 
@@ -126,8 +124,8 @@ pub struct Recorded {
 }
 
 /// The old place of a change, whose copy of the store is still there: the pending record, with the
-/// identity of its directory and its boot, so the look of task 17 knows that directory again. The
-/// server never deletes the copy.
+/// identity of its directory and its boot, so the look at the old copy knows that directory again.
+/// The server never deletes the copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cleanup {
     pub place: Place,
@@ -142,7 +140,7 @@ pub struct Cleanup {
 /// What a read of the file found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlaceFile {
-    /// No file: the store is in the state root, as before ADR-340.
+    /// No file: the store is in the state root, as before a store could live in memory.
     Missing,
     Read(Recorded),
     /// A file that is there and does not read: the place is not known.
@@ -273,7 +271,7 @@ fn written_root(place: Place, runtime_root: Option<Identity>) -> Option<Identity
 /// resets the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueryLogRoot {
-    /// The file names the state root, or is missing, as before ADR-340.
+    /// The file names the state root, or is missing, as before a store could live in memory.
     State,
     /// The file names the runtime root: the query log is in memory.
     Runtime,

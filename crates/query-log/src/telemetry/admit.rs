@@ -1,6 +1,4 @@
-//! Every write of a store in memory within its room (task 16d of
-//! `11-console-parity/04-logs-and-stats.md`, reviews LG-C-003, SR-P-001, SR-P-002, SR-P-003 and
-//! SR-P-006, Zeus decision 664).
+//! Every write of a store in memory within its room.
 //!
 //! Before a write, the writer measures what the store takes on the mount: the allocated octets of
 //! its file, its `-wal` and its `-shm`, and the growth that the next checkpoint gives the main file,
@@ -65,7 +63,7 @@ pub(crate) const fn delete_row() -> u64 {
     (DELETE_PAGES + 4) * frame()
 }
 
-/// The bound of the reserve that decision 295 set, which the reserve never passes.
+/// The bound of the reserve, which the reserve never passes.
 const RESERVE_MOST: u64 = 4 * MIB;
 
 /// The reserve of `room`: the smaller of 4 MiB and a sixteenth of the room.
@@ -233,11 +231,11 @@ const fn pointer_maps(pages: u64) -> u64 {
 }
 
 /// The bound of a publication of the fold, a whole pass in one transaction: it deletes the rows of
-/// its hours, which take the cells `old`, and writes the new ones, which take `new` (review
-/// SR-K-001). Each page of both is a frame of the log, and each new page grows the main file, with
-/// the pages of the pointer map that it needs. The five pages of a balance on each level of each
-/// tree count once for the pass, as all its hours write into the same trees (reviews SR-X-005 and
-/// SR-A-002), and the `-shm` grows a step for each 4,096 frames. The old pages go to the freelist.
+/// its hours, which take the cells `old`, and writes the new ones, which take `new`. Each page of
+/// both is a frame of the log, and each new page grows the main file, with the pages of the pointer
+/// map that it needs. The five pages of a balance on each level of each tree count once for the
+/// pass, as all its hours write into the same trees, and the `-shm` grows a step for each 4,096
+/// frames. The old pages go to the freelist.
 pub(crate) fn publication_bound(new: Cells, old: Cells) -> u64 {
     let new = new.pages() + pointer_maps(new.pages());
     let frames = new + old.pages() + FOLD_TREES * LEVELS * TOUCHED_PER_TREE;
@@ -256,7 +254,7 @@ pub(crate) struct Budget {
 }
 
 impl Budget {
-    /// The steps of the disk, as before ADR-340.
+    /// The steps of the disk, as before a store could live in memory.
     pub(crate) const DISK: Self = Self {
         rows: super::PRUNE_ROWS,
         pages: 1024,
@@ -275,7 +273,8 @@ impl Budget {
     }
 }
 
-/// Why the writer of a store in memory writes no row: the health of task 19 gives it as `full`.
+/// Why the writer of a store in memory writes no row: the health of the query log gives it as
+/// `full`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Full {
     /// The files of the store, the growth that a checkpoint owes and the write would pass the
@@ -308,8 +307,8 @@ impl std::fmt::Display for Full {
     }
 }
 
-/// A measure of the store that failed: which call, and its error. The health of task 19 gives it
-/// as `unmeasured`.
+/// A measure of the store that failed: which call, and its error. The health of the query log gives
+/// it as `unmeasured`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unmeasured {
     pub call: &'static str,
@@ -557,7 +556,7 @@ pub(crate) mod writer {
     }
 
     /// Hold the data of this thread's store in memory to `aim` octets at most, below its bound,
-    /// until a publication of the fold that the room refused goes (Zeus decision 690).
+    /// until a publication of the fold that the room refused goes.
     pub(crate) fn aim_data_at(aim: u64) {
         AIM.with(|slot| slot.set(Some(slot.get().map_or(aim, |old| old.min(aim)))));
     }
@@ -724,9 +723,9 @@ pub(crate) mod hook {
     }
 }
 
-/// The steps of the writes that give room back, on the writer's thread (reviews SR-X-003 and
-/// SR-A-003): each step of the prune, the cut of the lists and the prune of the hourly buckets is
-/// admitted on its own, with a measure before it, where its store is in memory.
+/// The steps of the writes that give room back, on the writer's thread: each step of the prune, the
+/// cut of the lists and the prune of the hourly buckets is admitted on its own, with a measure
+/// before it, where its store is in memory.
 pub(crate) mod steps {
     use std::cell::RefCell;
     use std::path::Path;

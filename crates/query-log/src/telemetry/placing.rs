@@ -1,8 +1,7 @@
-//! The start of the store at the place that `telemetry.place` records (task 16b of
-//! `11-console-parity/04-logs-and-stats.md`, "The requested and the effective place"): the id of
-//! the directory in memory, a missing file at an upgrade, a damaged file, a reboot, and a change of
-//! place, which records the cleanup of its old place and deletes nothing. The look
-//! at the old copy that a change leaves is in `old_copy.rs`.
+//! The start of the store at the place that `telemetry.place` records, the requested place and the
+//! effective one: the id of the directory in memory, a missing file at an upgrade, a damaged file,
+//! a reboot, and a change of place, which records the cleanup of its old place and deletes nothing.
+//! The look at the old copy that a change leaves is in `old_copy.rs`.
 //!
 //! It all runs on the writer thread, after the gate point `settle`, so no read or write of the file
 //! holds the start. The server holds the lock of the state root for its whole run, so it is the one
@@ -55,13 +54,12 @@ pub(crate) struct Prepared {
 ///   root, and memory is off, since it has no id.
 /// - A file that is not bound to this state root, by the identity of the state root
 ///   ([`Recorded::is_bound_to`]), is read as a missing file: it was written for another state root,
-///   such as the original of a copy, or by a development build before the binding (task 19a,
-///   ADR-371). Nothing of the runtime root that it names is kept, neither its id, nor its store,
-///   nor the pending record of a copy there, so this state root never takes or reports the store
-///   in memory of another, and nothing of that store is touched. Only the new record of the state
-///   root goes on. Where its write fails, memory is off, and so is the disk where the file named
-///   the runtime root, before the rename and after a rename whose sync failed, since the durable
-///   file can still name it.
+///   such as the original of a copy, or by a development build before the binding. Nothing of the
+///   runtime root that it names is kept, neither its id, nor its store, nor the pending record of
+///   a copy there, so this state root never takes or reports the store in memory of another, and
+///   nothing of that store is touched. Only the new record of the state root goes on. Where its
+///   write fails, memory is off, and so is the disk where the file named the runtime root, before
+///   the rename and after a rename whose sync failed, since the durable file can still name it.
 /// - A state root whose device and inode do not read writes nothing: the disk runs in the state
 ///   root with the old copy not known, and memory is off.
 pub(crate) fn prepare(asked: &Asked) -> Result<Prepared, Off> {
@@ -86,10 +84,9 @@ pub(crate) fn prepare(asked: &Asked) -> Result<Prepared, Off> {
     let (id, found) = match place_file::read(state_root) {
         PlaceFile::Read(recorded) => {
             // A write before this start may have taken its rename and not the sync of the state
-            // root, and this start may write nothing, so the state root is synced here once.
-            // A sync that fails leaves the file not durable, and a loss of power
-            // could bring back the one before it, so the log is off at this start (task 18b,
-            // review PB-R-001).
+            // root, and this start may write nothing, so the state root is synced here once. A sync
+            // that fails leaves the file not durable, and a loss of power could bring back the one
+            // before it, so the log is off at this start.
             if let Err(error) = sync_root(state_root) {
                 return Err(Off::PlaceUnrecorded {
                     problem: format!(
@@ -193,7 +190,7 @@ fn identity_unread(asked: &Asked, failure: &str) -> Result<Prepared, Off> {
 /// The line of a file that is not bound to this state root. A warning names the directory of the
 /// store in memory that it leaves, where that is a directory in the runtime root of this start, in
 /// a boot that can be the one of the record: its owner is not known, so a person checks it before a
-/// deletion (Q3 of the plan of task 19a). Otherwise an info line.
+/// deletion. Otherwise an info line.
 fn say_foreign(recorded: &Recorded, asked: &Asked) {
     let boot = boot_at(&asked.state_root);
     let left = [
@@ -250,11 +247,11 @@ fn anew(asked: &Asked, found: Option<Root>) -> Result<(StoreId, Option<Recorded>
             warn_unwritten(&unwritten);
             // On the disk a missing file, or one that names the state root, names the store that
             // runs, so the disk runs whatever the write left, and keeps no record that it did not
-            // write. A file that still names the runtime root of another state root, or could
-            // come back with a loss of power, does not, so the log is off as in memory and no
-            // command reads the store of the state root as the log (ADR-365 point 2, review
-            // SB-A-101). In memory the id of the directory must be durable first: a rename whose
-            // sync failed can go with a loss of power, and a start after it would make a new id.
+            // write. A file that still names the runtime root of another state root, or could come
+            // back with a loss of power, does not, so the log is off as in memory and no command
+            // reads the store of the state root as the log. In memory the id of the directory must
+            // be durable first: a rename whose sync failed can go with a loss of power, and a start
+            // after it would make a new id.
             let disk_runs = asked.storage == Storage::Disk && found != Some(Root::Runtime);
             match (unwritten.renamed, disk_runs) {
                 (true, true) => Ok((
@@ -562,7 +559,7 @@ fn say_pending(
     let root = Root::of(keeping.storage);
     // A reboot shows by the directory that this start made where the file named the runtime root,
     // and by the boot that the file recorded, never by the identity alone: a new tmpfs can give a
-    // new directory the device and the inode of the old one (Zeus decision 672).
+    // new directory the device and the inode of the old one.
     if pending.replaced {
         if held && pending.unkept.is_none() {
             tracing::warn!(target: TARGET,
@@ -615,8 +612,7 @@ const REPLACED: &str = "the runtime root is another directory than the one that 
      runtime root, or went with it. The server reports it as an old copy that it cannot read until \
      a reboot, and never deletes it";
 
-/// The warning of an old copy whose record ends since the record keeps one old copy only (task
-/// 17e, review RE-P-002).
+/// The warning of an old copy whose record ends since the record keeps one old copy only.
 const UNKEPT: &str = "the record of the query log keeps one old copy only, so the \
      server no longer reports this other copy of the query log, which can still be at its old \
      place, such as an old runtime root. Check for its directory there by hand";
@@ -744,8 +740,7 @@ impl PlaceFile {
 pub use super::old_copy::{Read, hook as read_hook};
 
 /// The identity that a test gives a state root in place of the file system's, for the whole
-/// process, as the system can give the identity of a removed directory to a later one (review
-/// SB-P-003).
+/// process, as the system can give the identity of a removed directory to a later one.
 #[cfg(test)]
 pub(crate) mod identity_for_tests {
     use std::path::{Path, PathBuf};

@@ -184,9 +184,8 @@ impl Recount {
     }
 
     /// Give up the measure that runs, where one does. A `VACUUM` repacked the lists that its
-    /// snapshot can hold, and the forget after it can have failed and left the epoch as it was
-    /// (review R-LM2-001). Its answer is never read, and the next pass starts another. The thread
-    /// ends at its next check.
+    /// snapshot can hold, and the forget after it can have failed and left the epoch as it was. Its
+    /// answer is never read, and the next pass starts another. The thread ends at its next check.
     pub(super) fn give_up(&mut self) {
         if let Some(running) = self.running.take() {
             running.cancelled.store(true, Ordering::Release);
@@ -242,7 +241,7 @@ impl Recount {
 impl Drop for Recount {
     /// A writer that stops does not wait for the measure. It cancels it: the thread ends at its
     /// next check, before the next tree or within 1024 pages, and the statement that runs is
-    /// interrupted. An interrupt alone is lost where no statement runs (review R-LM-003).
+    /// interrupted. An interrupt alone is lost where no statement runs.
     fn drop(&mut self) {
         self.give_up();
     }

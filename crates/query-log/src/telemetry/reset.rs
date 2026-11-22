@@ -1,6 +1,4 @@
-//! A store in memory whose migration does not fit its room starts empty (task 16e of
-//! `11-console-parity/04-logs-and-stats.md`, reviews LG-A-004, SR-P-004 and SR-P-005, decision 8 of
-//! the feature).
+//! A store in memory whose migration does not fit its room starts empty.
 //!
 //! The store in memory is volatile, and a migration that never fits is a store that stays off for
 //! good, so a start drops it and starts it empty at the new version. In order:
@@ -16,13 +14,13 @@
 //!    is `Ready`. So a store that reached `Ready` never has a marker, and no row of it is ever
 //!    removed by a reset.
 //!
-//! A start that finds a marker reads what the reset did (task 19c, reviews SR-A-019 and
-//! QP-P-001). A main file beside `removed = false` is the store of before, since the main file
-//! goes first and its replacement is made only after `removed = true`: nothing was removed, so the
-//! marker goes and the open measures the migration again, which keeps the rows where they fit now.
-//! A main file gone, or `removed = true`, is a reset that began: the start finishes it. A marker of
-//! version 1, which says nothing of the removals, or one that does not read, beside a main file,
-//! cannot tell the store from its replacement, so the start finishes that reset too, and says so.
+//! A start that finds a marker reads what the reset did. A main file beside `removed = false` is
+//! the store of before, since the main file goes first and its replacement is made only after
+//! `removed = true`: nothing was removed, so the marker goes and the open measures the migration
+//! again, which keeps the rows where they fit now. A main file gone, or `removed = true`, is a
+//! reset that began: the start finishes it. A marker of version 1, which says nothing of the
+//! removals, or one that does not read, beside a main file, cannot tell the store from its
+//! replacement, so the start finishes that reset too, and says so.
 //!
 //! The disk never resets: a migration that does not fit there turns the log off for the start,
 //! and keeps every row.
@@ -49,7 +47,7 @@ const STORE_FILES: [&str; 4] = [
     "telemetry.sqlite-shm",
 ];
 
-/// Why a store in memory started empty at this start: the health of task 19 gives it.
+/// Why a store in memory started empty at this start: the health of the query log gives it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Emptied {
     /// The migration that did not fit, the octets that it needed, and those that the room had.
@@ -98,7 +96,8 @@ impl Emptied {
         }
     }
 
-    /// The text of version 1, which a build of task 16e wrote, with no word of the removals.
+    /// The text of version 1, which a build before version 2 of the marker wrote, with no word of
+    /// the removals.
     fn to_text_of_version_1(self) -> Option<String> {
         match self {
             Self::Room {

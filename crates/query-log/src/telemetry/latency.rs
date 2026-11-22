@@ -1,5 +1,4 @@
-//! The response time of a range of hours, from the bands of time of its buckets (ADR-329,
-//! `03-config-store-and-api/13-stats.md`, "The bands of time").
+//! The response time of a range of hours, from the bands of time of its buckets.
 
 use rusqlite::params;
 
@@ -76,7 +75,7 @@ impl Reader {
                     live::HourState::Folded => continue,
                     // Rows of the hour wait, and the read did not count them: the hour answers what
                     // was folded of it, or nothing where no fold reached it yet. Either way it is
-                    // still being counted, and behind its rows, with or without a bucket (RP-002).
+                    // still being counted, and behind its rows, with or without a bucket.
                     live::HourState::Uncounted => {
                         counting = true;
                         behind = true;
