@@ -162,13 +162,13 @@ pub struct Issued {
 
 /// Why an order ended without a certificate.
 ///
-/// Its `Display` and its `Debug` give the step and a category alone (task 8s, kind K4). Where the
-/// problem came from is kept in a type that only this crate builds, so no answer of the authority
-/// can pass for a problem of this client (ADR-011, review LS2-001). A problem of this client shows
-/// its own words. A problem document of the authority shows its type where RFC 8555 section 6.7 or
-/// RFC 9773 names it, and "a problem that this server does not know" otherwise: the detail of the
-/// authority and a type that no list names never show, because both are text of the authority. An
-/// answer with no problem document shows the status of the real answer.
+/// Its `Display` and its `Debug` give the step and a category alone. Where the problem came from is
+/// kept in a type that only this crate builds, so no answer of the authority can pass for a problem
+/// of this client. A problem of this client shows its own words. A problem document of the
+/// authority shows its type where RFC 8555 section 6.7 or RFC 9773 names it, and "a problem that
+/// this server does not know" otherwise: the detail of the authority and a type that no list names
+/// never show, because both are text of the authority. An answer with no problem document shows the
+/// status of the real answer.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Problem {
     /// The step the order was at, for the warning in the log.
@@ -899,8 +899,8 @@ impl<'a> Order<'a> {
                     .iter()
                     .find(|challenge| challenge.kind == self.plan.challenge.wire())
                     .and_then(|challenge| challenge.error.clone());
-                // The error of the authority where it sent one, and the words of this client,
-                // with the name of the plan, where it sent none (reviews LS2-001, LS2-A-007).
+                // The error of the authority where it sent one, and the words of this client, with
+                // the name of the plan, where it sent none.
                 Err(match error {
                     Some(error) => Problem::authority("authorization", error, None),
                     None => Problem::client(
@@ -1735,9 +1735,8 @@ mod tests {
 
     /// A problem shows its step and a category alone, in its `Display` and its `Debug`, whatever
     /// the authority sends: the detail of each document holds a sentinel, and the type of this
-    /// client, a status written as a type and a document with no type read as unknown (reviews
-    /// LS2-001, LS2-002, LS2-A-004). Breaks: the arm of a status read from the type; the filter of
-    /// the known types; a derived `Debug`.
+    /// client, a status written as a type and a document with no type read as unknown. Breaks: the
+    /// arm of a status read from the type; the filter of the known types; a derived `Debug`.
     #[test]
     fn a_problem_shows_its_step_and_a_category_alone() {
         let document = |kind: Option<&str>| ProblemDocument {
@@ -1811,8 +1810,8 @@ mod tests {
     }
 
     /// An invalid challenge, authorization or order whose error names no type is a problem of the
-    /// authority, never one of this client, so its detail stays out of both forms (review
-    /// LS2-001). Break: an error with no type read as a problem of this client.
+    /// authority, never one of this client, so its detail stays out of both forms. Break: an error
+    /// with no type read as a problem of this client.
     #[test]
     fn an_error_with_no_type_is_the_authoritys() {
         let (account_key, certificate_key) = keys();

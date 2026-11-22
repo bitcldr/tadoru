@@ -225,8 +225,8 @@ pub struct Attempt {
     pub refused: Option<Checksum>,
     /// The source that already held this body, where two of them hold one list.
     ///
-    /// The design promises the record of the second source names the first, and a log line alone
-    /// does not keep that. Found by review.
+    /// The record of the second source names the first, and a log line alone does not keep that.
+    /// Found by review.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duplicate_of: Option<SourceId>,
     /// The expiry the publisher declared, in minutes, where they declared one.

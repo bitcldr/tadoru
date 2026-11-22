@@ -41,11 +41,10 @@
 //! The trust roots are the platform's own store. A homelab often has a proxy with a private
 //! root, and a server carrying its own root list cannot see it.
 //!
-//! Resolving the host uses the operating system's resolver, which on a machine running this
-//! server can be this server. That works: the query arrives, and it is forwarded like any
-//! other. With no forwarder configured it does not, and the record says the host could not be
-//! resolved. That is the honest answer, and `02-atomic-list-compilation.md` keeps the last
-//! content until it changes.
+//! Resolving the host uses the operating system's resolver, which on a machine running this server
+//! can be this server. That works: the query arrives, and it is forwarded like any other. With no
+//! forwarder configured it does not, and the record says the host could not be resolved. That is
+//! the honest answer, and the last content stays until it changes.
 
 use std::io::Write as _;
 use std::net::SocketAddr;
@@ -271,9 +270,8 @@ enum Leg {
 /// (`Routes::select`). A host that `PeerName` does not read, such as one with `_`, has no target:
 /// it is refused where the routes send a list through a proxy, and it goes direct, as before the
 /// proxy, where they do not. A host under `onion` is refused where its route is direct, in every
-/// form and before any lookup (RFC 7686, review SP-P-001), and where its route is an HTTP proxy,
-/// because `CONNECT` to it can make the proxy ask the public DNS for it. A SOCKS5
-/// proxy takes it as a name.
+/// form and before any lookup (RFC 7686), and where its route is an HTTP proxy, because `CONNECT`
+/// to it can make the proxy ask the public DNS for it. A SOCKS5 proxy takes it as a name.
 ///
 /// Another host or port is the host as written and the port: a case of letters is the same host,
 /// and a final dot or another spelling of one address is another, which fails safe.
@@ -482,9 +480,9 @@ impl Fetcher {
     /// A fetcher trusting exactly these roots, which is what a test gives it.
     ///
     /// The provider is named rather than taken from whatever is installed for the process.
-    /// `ClientConfig::builder` panics where no provider is installed and more than one is
-    /// compiled in, and a panic at the first fetch is a way to find that out that nobody
-    /// wants. ADR-001 names ring for crypto primitives, so ring is what this asks for.
+    /// `ClientConfig::builder` panics where no provider is installed and more than one is compiled
+    /// in, and a panic at the first fetch is a way to find that out that nobody wants. The project
+    /// uses ring for crypto primitives, so ring is what this asks for.
     pub(crate) fn with_roots(roots: tokio_rustls::rustls::RootCertStore, version: &str) -> Self {
         Self::with_policy(roots, version, Addresses::Checked)
     }
@@ -781,8 +779,8 @@ impl Fetcher {
                 format!("{} is not a name TLS can verify: {error}", address.shown()),
             )
         })?;
-        // The failure by its category alone: a `rustls` error can hold the names of the
-        // certificate of the peer (task 8s, kind K10).
+        // The failure by its category alone: a `rustls` error can hold the names of the certificate
+        // of the peer.
         let stream = self.tls.connect(name, stream).await.map_err(|error| {
             Problem::Unreachable(
                 Unreached::Unconnected,
@@ -1042,9 +1040,8 @@ impl Address {
         })
     }
 
-    /// This address as an error or a log line shows it: its scheme and host alone (decision
-    /// 478). A host that came from a redirect is text of the publisher, so it is shown only where
-    /// it reads as a host.
+    /// This address as an error or a log line shows it: its scheme and host alone. A host that came
+    /// from a redirect is text of the publisher, so it is shown only where it reads as a host.
     fn shown(&self) -> String {
         config::url::shown(&format!("https://{}", self.authority()))
     }
@@ -1103,7 +1100,7 @@ impl Address {
 
 /// The category of a failed TLS handshake, in this crate's own words. The `Display` of a `rustls`
 /// error can hold the names of the certificate of the peer, so a refusal names the kind of the
-/// failure and no part of the certificate (task 8s, kind K10).
+/// failure and no part of the certificate.
 fn tls_failure(error: &std::io::Error) -> String {
     use tokio_rustls::rustls::{CertificateError, Error};
     let Some(tls) = error
@@ -2010,9 +2007,9 @@ pub(crate) mod tests {
         );
     }
 
-    /// A certificate for another name ends the fetch with the category of the failure, and no
-    /// name that the certificate presents, though the error of `rustls` names it (task 8s, kind
-    /// K10). Break: the error of `rustls` quoted.
+    /// A certificate for another name ends the fetch with the category of the failure, and no name
+    /// that the certificate presents, though the error of `rustls` names it. Break: the error of
+    /// `rustls` quoted.
     #[tokio::test]
     async fn a_certificate_for_another_name_is_named_by_its_category() {
         let origin = Origin::start_named(

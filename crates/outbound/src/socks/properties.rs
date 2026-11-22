@@ -1,6 +1,6 @@
-//! The properties of [`read`] on any input: the oracle of `08-outbound-proxy.md`, "The oracle of
-//! the tests". The unit tests of `oracle.rs`, the replay of the regressions and the fuzz target
-//! `proxy_reply` hold the same ones, from this file.
+//! The properties of [`read`] on any input: the oracle of the tests. The unit tests of `oracle.rs`,
+//! the replay of the regressions and the fuzz target `proxy_reply` hold the same ones, from this
+//! file.
 //!
 //! It compiles under `cfg(test)` and under `cfg(fuzzing)`, which cargo-fuzz sets, and the replay
 //! of `tests/regressions.rs` includes it by its path. It names its items through `super`, so each

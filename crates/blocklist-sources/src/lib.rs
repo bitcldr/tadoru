@@ -7,8 +7,8 @@
 //! `pipeline` depends on `blocklist` and never on this. The binary wires the two together: it
 //! spawns the task here and hands the query path the pointer the task writes to.
 //!
-//! What is here today is the fetch and the pass that reads what it fetched. The artifact on
-//! disk and the records an operator asks about are `02-atomic-list-compilation.md`.
+//! What is here is the fetch, the refresh task that reads and compiles what it fetched, and the
+//! files of the compiled sets.
 
 #[cfg(test)]
 mod catalog_check;

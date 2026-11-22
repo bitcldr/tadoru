@@ -20,8 +20,6 @@
 //! almost nothing gets past the first check and the fuzzer never reaches a length field. Sealing
 //! is what a file this server wrote with a bug in it looks like, which is the case the structure
 //! checks exist for.
-//!
-//! `docs/04-blocking-and-first-deploy/02-atomic-list-compilation.md` has the format.
 
 #![no_main]
 

@@ -125,7 +125,7 @@ impl BlocklistError {
 
 /// What some tiers of entries and their sources say about one name.
 ///
-/// The order is the one `01-blocklist-engine.md` sets and `06-client-groups.md` extends:
+/// The order is the one that the client groups extend:
 ///
 /// 1. Every allow rule that is not scoped to one source: each tier's own, narrowest tier
 ///    first, and any source whose exceptions are global. A hit here ends the test.
@@ -136,23 +136,21 @@ impl BlocklistError {
 /// So a name blocked by a malware list and allowed by a tier is still answered, and a name
 /// blocked by a malware list and allowed by an advertising list is still blocked.
 ///
-/// `entries` is narrowest first, which is what makes a group allow beat a baseline block:
-/// every allow is read before any block. The first version took one `Rules`, and the group
-/// tier of `06-client-groups.md` is the second one. The switch and the bypass list stay
-/// outside, around the call.
+/// `entries` is narrowest first, which is what makes a group allow beat a baseline block: every
+/// allow is read before any block. The first version took one `Rules`, and the group tier is the
+/// second one. The switch and the bypass list stay outside, around the call.
 ///
 /// Each tier carries its own `Origin`, because a hit has to say which tier answered and the
 /// four sets of a `Rules` cannot. That is the `block_origin` column of the log row,
 /// and it is why the caller states the origin rather than this
 /// function counting positions.
 ///
-/// The patterns of `07-regex-rules.md` stay outside, in `pipeline::DnsService::blocked`. This
-/// comment predicted a pattern tier in here, on the ground that an allow pattern is read before
-/// every block. What that feature found is that the order comes out the same either way: an
-/// allow beats a block wherever the two are found, so the caller asks its allow patterns after
-/// a `Blocked` and answers with the block only if none matched. This function takes a `Key` and
-/// knows nothing of the text a pattern reads or of the query type, and giving it both to keep
-/// the tier here bought nothing.
+/// The pattern rules stay outside, in `pipeline::DnsService::blocked`. This comment predicted a
+/// pattern tier in here, on the ground that an allow pattern is read before every block. What that
+/// feature found is that the order comes out the same either way: an allow beats a block wherever
+/// the two are found, so the caller asks its allow patterns after a `Blocked` and answers with the
+/// block only if none matched. This function takes a `Key` and knows nothing of the text a pattern
+/// reads or of the query type, and giving it both to keep the tier here bought nothing.
 pub fn decide<'a>(
     entries: &[(Origin<'a>, &'a Rules)],
     sources: impl IntoIterator<Item = &'a Compiled>,
@@ -338,9 +336,8 @@ mod tests {
 
     /// The narrowest tier's allow rule beats a wider tier's block rule.
     ///
-    /// The group tier of `06-client-groups.md` against the baseline tier of `blocking.toml`.
-    /// Every allow is read before any block, so the order of the two tiers cannot make a
-    /// block win.
+    /// The group tier against the baseline tier of `blocking.toml`. Every allow is read before any
+    /// block, so the order of the two tiers cannot make a block win.
     #[test]
     fn a_narrow_allow_entry_beats_a_wide_block_entry() {
         let group = manual(&[], &["clicks.example.com"]);
@@ -479,7 +476,7 @@ mod tests {
         }
     }
 
-    /// Each entry as a row of the table in `05-blocking-and-clients.md`.
+    /// Each entry as a row of the table of the blocking search.
     fn table(found: &[Match<'_>]) -> Vec<(Action, Option<String>, String, Effect)> {
         found
             .iter()
@@ -490,10 +487,9 @@ mod tests {
             .collect()
     }
 
-    /// The scoped example of `05-blocking-and-clients.md`: source A allows and blocks the name
-    /// with source scope, and source B blocks it. B decides, A's pair cancels itself, and a
-    /// block of a source read after B is unused. The control makes A's exceptions global, and
-    /// then A's allow decides.
+    /// The scoped example of the blocking search: source A allows and blocks the name with source
+    /// scope, and source B blocks it. B decides, A's pair cancels itself, and a block of a source
+    /// read after B is unused. The control makes A's exceptions global, and then A's allow decides.
     #[test]
     fn a_scoped_exception_is_named_in_the_matches() {
         let name = "clicks.example.com";

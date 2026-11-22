@@ -198,7 +198,7 @@ pub struct Issuance {
 pub enum RunError {
     #[error("the authority could not be reached: {0}")]
     Client(#[from] ClientError),
-    /// The step and a category, never the text of the authority (task 8s, kind K4).
+    /// The step and a category, never the text of the authority.
     #[error("{0}")]
     Problem(Problem),
     #[error("the store failed: {0}")]
@@ -241,8 +241,7 @@ impl Run<'_> {
     /// that read makes the order stale.
     ///
     /// The DNS-01 records that the order submitted are removed after it, whatever its result and
-    /// after a timeout too, within [`DNS01_REMOVAL_LIMIT`] (step 5 of
-    /// `09-authoritative-zones/09-acme-dns01.md`).
+    /// after a timeout too, within [`DNS01_REMOVAL_LIMIT`].
     pub async fn order(&self, generation: u64, plan: Plan) -> Result<Outcome, RunError> {
         self.order_limited(
             generation,
@@ -287,7 +286,7 @@ impl Run<'_> {
         // removes its record.
         let ending = async {
             for running in running {
-                // By its id and how it ended, never the message of a panic (task 8s, kind K5).
+                // By its id and how it ended, never the message of a panic.
                 if let Err(error) = running.await {
                     let ended = ended(&error);
                     tracing::warn!(error = %ended, "a try of the add of a DNS-01 record stopped");
@@ -1033,8 +1032,8 @@ fn unix_now() -> i64 {
         })
 }
 
-/// A task that ended without its result, by its id and how it ended, and never by the message of
-/// a panic, which the panic hook writes to standard error (task 8s, kind K5).
+/// A task that ended without its result, by its id and how it ended, and never by the message of a
+/// panic, which the panic hook writes to standard error.
 fn ended(error: &tokio::task::JoinError) -> tadoru_core::TaskEnded {
     let id = error.id().to_string().parse().unwrap_or_default();
     match error.is_panic() {

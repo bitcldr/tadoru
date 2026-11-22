@@ -3,9 +3,8 @@
 //!
 //! No value here holds a byte or a length of the user or the password. A refusal names the proxy by
 //! its scheme, address and port, and the destination by its host and port, so it holds no path, no
-//! query and no user part. An error of the socket keeps its kind and its code of the
-//! system alone: its text and its sources can come from anywhere, and they drop at once (review
-//! OC-P-001).
+//! query and no user part. An error of the socket keeps its kind and its code of the system alone:
+//! its text and its sources can come from anywhere, and they drop at once.
 
 use std::fmt;
 use std::io;
@@ -185,7 +184,7 @@ pub enum Problem {
     PortRefused,
     /// An HTTP proxy answered a final status that is not 2xx. The refusal uses the status code
     /// alone. It never includes the reason phrase or the body, because a proxy can repeat bytes of
-    /// the request there (review OT-001).
+    /// the request there.
     #[error("the proxy refused the tunnel with status {code}")]
     TunnelRefused {
         /// The status code.

@@ -18,8 +18,6 @@
 //! Half the inputs are sealed with a correct checksum before they are decoded. Without that, almost
 //! nothing gets past the first check. Sealing is what a file this server wrote with a bug in it
 //! looks like, which is the case the structure checks exist for.
-//!
-//! `docs/06-advanced-cache/03-persistent-cache.md` has the format.
 
 #![no_main]
 

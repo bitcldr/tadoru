@@ -8,23 +8,20 @@ description = "Compiles what blocks a name into what the query path tests it aga
 
 [dependencies]
 thiserror.workspace = true
-# Pattern rules match a name against an expression rather than against a list
-# (`docs/04-blocking-and-first-deploy/07-regex-rules.md`). Matching text is not IO, so this
-# crate stays pure.
+# Pattern rules match a name against an expression rather than against a list. Matching text is not
+# IO, so this crate stays pure.
 regex.workspace = true
 # A pattern rule can name the query types it is about, and a query type is this type.
 dns-proto.workspace = true
 # A pattern rule can name the groups it is about and what a blocked answer is, and both names
 # belong to the whole server rather than to blocking.
 tadoru-core.workspace = true
-# The artifact's trailing checksum and the checksum of the body it was compiled from
-# (`docs/04-blocking-and-first-deploy/02-atomic-list-compilation.md`). Hashing bytes keeps this
-# crate pure: no file is opened here.
+# The artifact's trailing checksum and the checksum of the body it was compiled from. Hashing bytes
+# keeps this crate pure: no file is opened here.
 blake3.workspace = true
 
-# The record of a pass is a file an operator reads, so its shape carries the derives that write it
-# (`docs/04-blocking-and-first-deploy/02-atomic-list-compilation.md`). Serializing bytes is not IO,
-# so this crate stays pure: `blocklist-sources` is what opens the file.
+# The record of a pass is a file an operator reads, so its shape carries the derives that write it.
+# Serializing bytes is not IO, so this crate stays pure: `blocklist-sources` is what opens the file.
 serde.workspace = true
 
 [dev-dependencies]
@@ -32,9 +29,8 @@ criterion.workspace = true
 # The record's own round trip through the format it is stored in.
 toml.workspace = true
 
-# The matcher choice is a measurement rather than an argument
-# (`docs/04-blocking-and-first-deploy/01-blocklist-engine.md`). `harness = false` because
-# criterion runs the cases itself.
+# The matcher choice is a measurement rather than an argument. `harness = false` because criterion
+# runs the cases itself.
 [[bench]]
 name = "matcher"
 harness = false

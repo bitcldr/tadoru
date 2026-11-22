@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use outbound::Problem;
 use outbound::http::{LONGEST, Read, read};
 
-/// The oracle of the reader, the one that the unit tests and the fuzz target hold (review
-/// OH-A-005). It names its items through `super`: the imports above.
+/// The oracle of the reader, the one that the unit tests and the fuzz target hold. It names its
+/// items through `super`: the imports above.
 #[path = "../src/http/oracle.rs"]
 mod oracle;
 
@@ -88,8 +88,8 @@ fn a_wrong_byte_before_a_bare_line_feed_is_named_first() {
     assert_eq!(read(&input[..3]), Err(Problem::HeadUnreadable { at: 2 }));
 }
 
-/// Found by the fuzz target: a code of 000, then a byte that is not a space. The code is refused
-/// at its first digit, which is 0, as the first 10 bytes do alone (review OH-001).
+/// Found by the fuzz target: a code of 000, then a byte that is not a space. The code is refused at
+/// its first digit, which is 0, as the first 10 bytes do alone.
 #[test]
 fn a_code_out_of_range_is_named_at_its_first_digit() {
     let input = fixture("a-code-of-000-and-a-wrong-byte-after-it");
@@ -97,8 +97,8 @@ fn a_code_out_of_range_is_named_at_its_first_digit() {
     assert_eq!(read(&input[..10]), Err(Problem::HeadUnreadable { at: 9 }));
 }
 
-/// Found by the fuzz target in the round of review OH-A-001: a CR as the first byte. The CR could
-/// end an empty status line, so it is refused at once, at byte 0, and not at the byte after it.
+/// Found by the fuzz target in a round of review: a CR as the first byte. The CR could end an empty
+/// status line, so it is refused at once, at byte 0, and not at the byte after it.
 #[test]
 fn a_bare_cr_that_starts_the_status_line_is_refused_at_itself() {
     let input = fixture("a-bare-cr-that-starts-the-status-line");
@@ -115,8 +115,7 @@ fn the_obsolete_folding_is_refused() {
     );
 }
 
-/// A status code of 600 is past the codes of HTTP, and is refused at its first digit (review
-/// OH-001).
+/// A status code of 600 is past the codes of HTTP, and is refused at its first digit.
 #[test]
 fn a_status_of_600_is_refused() {
     assert_eq!(

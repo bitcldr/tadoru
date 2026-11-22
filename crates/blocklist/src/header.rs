@@ -4,12 +4,11 @@
 //! HaGeZi writes `# Number of entries: 224572` and oisd writes
 //! `# Entries: 56071`. Both write `# Expires: 8 hours`. Both write a title and a version.
 //!
-//! What each one is for is `02-atomic-list-compilation.md`. The count is a gate: a body that reads
-//! as fewer rules than the publisher counted is a body that lost something on the way, and that is
-//! the shape of a download a proxy cut short. The expiry shortens this source's own interval, so a
-//! list that changes every eight hours is not fetched once a day. The title and the version go in
-//! the record an operator reads, because a question about one bad rule starts with which version
-//! of which list.
+//! The count is a gate: a body that reads as fewer rules than the publisher counted is a body that
+//! lost something on the way, and that is the shape of a download a proxy cut short. The expiry
+//! shortens this source's own interval, so a list that changes every eight hours is not fetched
+//! once a day. The title and the version go in the record an operator reads, because a question
+//! about one bad rule starts with which version of which list.
 //!
 //! Nothing here is a refusal. A header that declares none of it is an ordinary file, and every
 //! field comes back as nothing.

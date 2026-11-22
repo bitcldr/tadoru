@@ -1,15 +1,14 @@
 //! The connector: a stream to a destination, direct or through the proxy of a route.
 //!
-//! It opens no socket of its own and looks up no name. The caller's `open` makes the one socket,
-//! to the proxy or to a direct address. Every check that needs no network runs before `open`, so a
-//! refusal of the credential or of the destination opens no socket at all (review OB-001). The
-//! deadline holds before each step, during it and after it.
+//! It opens no socket of its own and looks up no name. The caller's `open` makes the one socket, to
+//! the proxy or to a direct address. Every check that needs no network runs before `open`, so a
+//! refusal of the credential or of the destination opens no socket at all. The deadline holds
+//! before each step, during it and after it.
 //!
-//! [`connect_gated`] takes a hook of the caller, which each step that sends something polls
-//! inside: the open of the socket on its first poll, and each write to the proxy on each of its
-//! polls. So once the hook stops running steps, no new write that `connect_gated` makes reaches
-//! the socket. What the caller writes on the returned [`Stream`] is not gated (review RC-A-001 of
-//! `09-update-check.md`).
+//! [`connect_gated`] takes a hook of the caller, which each step that sends something polls inside:
+//! the open of the socket on its first poll, and each write to the proxy on each of its polls. So
+//! once the hook stops running steps, no new write that `connect_gated` makes reaches the socket.
+//! What the caller writes on the returned [`Stream`] is not gated.
 
 use std::future::{Future, poll_fn};
 use std::io;
@@ -220,7 +219,7 @@ async fn tunnel(
 }
 
 /// A final status that opens no tunnel. The refusal uses the status code alone. It never includes
-/// the reason phrase or the body (review OT-001).
+/// the reason phrase or the body.
 fn refuse_status(status: http::Status, user: bool) -> Result<(), Problem> {
     match (status.value(), user) {
         (200..=299, _) => Ok(()),
@@ -290,8 +289,7 @@ async fn reply(
 }
 
 /// The socket of `open` to `address`, under `deadline`. The clock is checked before `open` is
-/// called, because a caller's `open` can start its work at the call, before its future is polled
-/// (review OC-001).
+/// called, because a caller's `open` can start its work at the call, before its future is polled.
 async fn open_within<Open, Opening>(
     deadline: Instant,
     open: Open,

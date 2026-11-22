@@ -1,6 +1,6 @@
-//! The proof of ADR-367 point 2 against the real reader of frames of `h3` 0.0.8: with the reads of
-//! [`http3_quic::frames::Reader`], `h3` holds nothing of a stream between two calls, and the glue
-//! holds at most one frame.
+//! The proof that `h3` holds nothing against the real reader of frames of `h3` 0.0.8: with the
+//! reads of [`http3_quic::frames::Reader`], `h3` holds nothing of a stream between two calls, and
+//! the glue holds at most one frame.
 //!
 //! The source of each test has its octets waiting, as a peer that never pauses does, or waits at
 //! every third read, as a peer that sends a frame in pieces does. Each step
@@ -316,7 +316,8 @@ fn a_flood_of_100000_control_frames_leaves_nothing_in_h3() {
 }
 
 /// The same flood, handed as it comes, as a glue with no reader hands it: `h3` keeps a buffer that
-/// grows with the flood. This is the attack of H3-Q-001, and the control of the tests above.
+/// grows with the flood. This is the attack that the reader stops, and the control of the tests
+/// above.
 #[test]
 fn without_the_reader_h3_keeps_the_flood() {
     let input = [0x0d_u8, 0x01, 0x00].repeat(2000);

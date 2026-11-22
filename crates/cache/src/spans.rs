@@ -3,9 +3,8 @@
 //!
 //! A span is one such record: the gap between its owner and its next name, and the types at its
 //! owner. This module holds spans and finds them in order. It does not decide what they prove.
-//! `resolver` runs its denial rules on the spans it reads, the same rules it runs on a reply, so one
-//! copy of those rules and of the NSEC3 hash exists. See
-//! `docs/07-dnssec-validation/03-denial-of-existence.md`.
+//! `resolver` runs its denial rules on the spans it reads, the same rules it runs on a reply, so
+//! one copy of those rules and of the NSEC3 hash exists.
 
 use std::cmp::Ordering;
 use std::collections::hash_map::RandomState;

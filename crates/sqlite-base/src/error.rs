@@ -131,8 +131,8 @@ pub enum StoreError {
     #[error("{problem}")]
     Refused { problem: String },
 
-    /// Each command id that a start of a record change drew names a command already (ADR-095
-    /// Decision 4). The route answers 503 for it by name, because a try again draws new ids.
+    /// Each command id that a start of a record change drew names a command already. The route
+    /// answers 503 for it by name, because a try again draws new ids.
     #[error(
         "each of the {draws} command ids drawn for a change of records names a command already"
     )]
@@ -182,9 +182,9 @@ pub enum StoreError {
         serial: u32,
     },
 
-    /// The start found the serial witness lost, and could not make it again (ADR-194 Decision
-    /// 12). It names the step that failed, and each file that it had moved aside by then, so the
-    /// operator finds the evidence. The next start takes the loss up where this one stopped.
+    /// The start found the serial witness lost, and could not make it again. It names the step that
+    /// failed, and each file that it had moved aside by then, so the operator finds the evidence.
+    /// The next start takes the loss up where this one stopped.
     #[error(
         "the serial witness was lost, and the start could not make it again: {step}: {problem}. \
          {}",
@@ -323,9 +323,9 @@ pub enum StoreError {
 
     /// A name of the serial witness, `serials.sqlite`, its `-wal` or its `-shm`, holds something
     /// other than a regular file of one name: a link, a file of another kind, or a file with a
-    /// second name. An open or a write there would reach a file that is not the state root's
-    /// alone (W17P-003). Nothing was opened or changed. Its caller gives the way out, which
-    /// depends on where the restore stands (A-004).
+    /// second name. An open or a write there would reach a file that is not the state root's alone.
+    /// Nothing was opened or changed. Its caller gives the way out, which depends on where the
+    /// restore stands.
     #[error(
         "{} {why}, so the serial witness there is not the state root's alone, and nothing was \
          changed",
@@ -345,7 +345,7 @@ pub enum StoreError {
     WitnessCopyDamaged { problem: String },
 
     /// The rewrite of a state store with the server stopped refused it, or stopped partway, and
-    /// what it left of the store (ADR-330, `crate::rewrite`).
+    /// what it left of the store (see `crate::rewrite`).
     #[error("{file}: {problem}. {left}")]
     NotRewritten {
         /// The name of the store under the state root.

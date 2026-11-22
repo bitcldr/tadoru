@@ -2,13 +2,13 @@
 //!
 //! `get/hit` is `Cache::get` alone: the read lock of a shard, the lookup, and the copy of the value
 //! that the hit carries. `get/hit-records` adds `RecordSet::to_records`, which makes the `Record`s
-//! of the answer section from the set. The gap of the two is the second copy that the audit finding
-//! PERF-2 names. `get/miss` asks for a type that no name holds. The step of the resolver that
-//! reads the cache for a query is `resolver::assemble`, which has its own bench
+//! of the answer section from the set. The gap of the two is the second copy of the records.
+//! `get/miss` asks for a type that no name holds. The step of the resolver that reads the cache for
+//! a query is `resolver::assemble`, which has its own bench
 //! (`cargo bench -p resolver --bench assemble`). Each case cycles through many names, so the number
 //! is not one entry kept hot in the processor cache.
 //!
-//! The record goes in `docs/99-reference/benchmarks.md` with the commit hash:
+//! The numbers go in the benchmark record with the commit hash:
 //!
 //! ```bash
 //! cargo bench -p cache --bench lookup

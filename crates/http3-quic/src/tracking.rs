@@ -1,6 +1,5 @@
 //! A runtime of quinn that ties a value to the driver of each connection that an endpoint accepts,
-//! so the value drops when quinn lets the connection go (tasks 20a and 20b of
-//! `11-console-parity/07-web-service.md`, reviews HD-Y-101 to HD-Y-103).
+//! so the value drops when quinn lets the connection go.
 //!
 //! quinn 0.11 says nowhere that one connection drained: `Connection::closed` resolves at the close,
 //! and a closed connection stays three probe timeouts more, which a slow peer stretches. What it
@@ -12,8 +11,7 @@
 //! reliance.
 //!
 //! It knows nothing of a door, a listener, a setting or a metric, so the UDP doors of `api` and the
-//! DoQ and DoH3 listeners of `server` both run on it, and neither depends on the other (ADR-088
-//! point 9, ADR-367).
+//! DoQ and DoH3 listeners of `server` both run on it, and neither depends on the other.
 
 use std::fmt;
 use std::future::Future;

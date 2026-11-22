@@ -13,9 +13,9 @@
 //! directory again from the root when it reads it. A path under the root is at most 512 bytes, as
 //! `check` wants it, which bounds the depth.
 //!
-//! Three limits of ADR-030 stay. The path of the root is resolved once, and `O_NOFOLLOW` covers
-//! only its last part, so a link above it points the walk elsewhere. A hard link reads its target,
-//! because it is that file under a second name. A mount under the root redirects the walk.
+//! Three limits stay. The path of the root is resolved once, and `O_NOFOLLOW` covers only its last
+//! part, so a link above it points the walk elsewhere. A hard link reads its target, because it is
+//! that file under a second name. A mount under the root redirects the walk.
 
 use std::ffi::OsString;
 use std::fs;
@@ -417,9 +417,9 @@ mod os {
     }
 }
 
-/// Without the calls of ADR-030 this walk checks each entry by path and then opens it by path, so
-/// a link swapped in between the two is followed. The server is built for Unix, and this says so
-/// rather than pretending.
+/// Without the `rustix` calls of the Unix walk this walk checks each entry by path and then opens
+/// it by path, so a link swapped in between the two is followed. The server is built for Unix, and
+/// this says so rather than pretending.
 #[cfg(not(unix))]
 mod os {
     use std::ffi::{OsStr, OsString};

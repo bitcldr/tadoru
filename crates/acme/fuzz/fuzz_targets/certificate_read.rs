@@ -10,8 +10,6 @@
 //! - A time it reads lies between 1950 and the end of 9999, which are the bounds of the two time
 //!   forms of RFC 5280 section 4.1.2.5.
 //! - A key identifier and a serial number it reads are slices of the input.
-//!
-//! `docs/08-encrypted-transports/06-acme.md` has the fields.
 
 #![no_main]
 

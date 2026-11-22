@@ -1,17 +1,16 @@
 //! The sorted buffer against a hash table over the same buffer, and a whole `decide`.
 //!
-//! `01-blocklist-engine.md` chose the sorted buffer and called the choice a plan rather than
-//! a conclusion. This is the measurement that settles it. Both structures hold the same
-//! encoded names in one buffer, so the comparison is the lookup and not the storage.
+//! The sorted buffer was chosen as a plan rather than a conclusion. This is the measurement that
+//! settles it. Both structures hold the same encoded names in one buffer, so the comparison is the
+//! lookup and not the storage.
 //!
 //! Each case cycles through many keys rather than repeating one, so the number is not one
 //! branch and one cache line kept hot. A miss is the common case: a name nobody listed is
 //! most of the traffic.
 //!
-//! `decide/three-sources` is the honest per-query number: a real `blocklist::decide` over
-//! three sources, which checks the exact and subtree sets of each. The percentages in
-//! `docs/99-reference/benchmarks.md` come from it rather than from one set's search time
-//! multiplied by three.
+//! `decide/three-sources` is the honest per-query number: a real `blocklist::decide` over three
+//! sources, which checks the exact and subtree sets of each. The percentages in the benchmark
+//! record come from it rather than from one set's search time multiplied by three.
 //!
 //! The list is a real one where `TADORU_BENCH_LIST` names a file of names, one per line,
 //! and a generated one of the same size otherwise:
@@ -22,7 +21,7 @@
 //! TADORU_BENCH_LIST=/tmp/pro.txt cargo bench -p blocklist
 //! ```
 //!
-//! The record goes in `docs/99-reference/benchmarks.md` with the commit and the list.
+//! The numbers go in the benchmark record with the commit and the list.
 
 // A benchmark panics where a program would answer, the same as a test: a list it cannot read
 // is a run that measures nothing, and the message says which step failed.
@@ -45,10 +44,10 @@ const KEYS: usize = 4096;
 /// A hash set of the encoded names, borrowing the bytes from the same buffer a sorted set
 /// holds.
 ///
-/// This is the alternative `01-blocklist-engine.md` names: no allocation per name, because
-/// each entry borrows the buffer, and no collision problem, because the key is the bytes and
-/// the table compares them. It is the honest efficient rival, rather than a table keyed by a
-/// hash of the name, which double-hashes and can miss when two hashes collide.
+/// This is the alternative to the sorted buffer: no allocation per name, because each entry borrows
+/// the buffer, and no collision problem, because the key is the bytes and the table compares them.
+/// It is the honest efficient rival, rather than a table keyed by a hash of the name, which
+/// double-hashes and can miss when two hashes collide.
 struct Table<'a> {
     names: &'a Names,
     at: HashSet<&'a [u8]>,

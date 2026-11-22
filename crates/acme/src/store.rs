@@ -52,8 +52,7 @@ pub enum StoreError {
     OtherKey,
     /// The leaf names other names than the order. The variant holds neither list, so neither its
     /// `Display` nor its `Debug` shows one: the names of the leaf come from the authority, and
-    /// those of the order from `order.toml`, a file of the state root (reviews LS1-001 and
-    /// LS1F-001).
+    /// those of the order from `order.toml`, a file of the state root.
     #[error("the leaf names other names than the order")]
     OtherNames,
     /// A file of the tree does not hold what the store wrote.
@@ -354,9 +353,9 @@ impl Store {
             Some(text) => {
                 let record: AccountRecord = read_toml(&dir.join("account.toml"), &text)?;
                 // The directory id is a short digest, so a record of another URL in the same
-                // directory is a collision, and its key belongs to another authority.
-                // Each URL as its scheme and host alone, since the record is a file of the state
-                // root and either can carry a credential (review LS1-001, decision 478).
+                // directory is a collision, and its key belongs to another authority. Each URL as
+                // its scheme and host alone, since the record is a file of the state root and
+                // either can carry a credential.
                 if record.directory != directory {
                     return Err(StoreError::Unreadable {
                         path: dir.join("account.toml"),
@@ -519,8 +518,8 @@ impl Store {
     /// Write the whole directory of a new certificate: its chain, its key and its order. Nothing
     /// serves it until [`Store::make_current`].
     ///
-    /// The leaf is checked first. A leaf issued for another key than `key`, or for other names
-    /// than `order.names`, is never stored (`06-acme.md`, The order).
+    /// The leaf is checked first. A leaf issued for another key than `key`, or for other names than
+    /// `order.names`, is never stored.
     pub fn write_certificate(
         &self,
         chain: &[u8],
@@ -579,8 +578,8 @@ impl Store {
             return Ok(None);
         };
         let serial = text.trim_end_matches('\n');
-        // The pointer is text of the state root, so a pointer at no certificate is named by its
-        // own path, and its text stays out of the error (review LS1-001).
+        // The pointer is text of the state root, so a pointer at no certificate is named by its own
+        // path, and its text stays out of the error.
         if !is_serial(serial) {
             return Err(StoreError::Unreadable {
                 path: pointer,
@@ -833,7 +832,7 @@ mod tests {
     use super::*;
 
     /// A file of the store that does not read names its line, and never a value of it, which the
-    /// task logs whole (review LR-8S-006). Break: the text of the parser in `detail`.
+    /// task logs whole. Break: the text of the parser in `detail`.
     #[test]
     fn a_damaged_file_of_the_store_names_its_line_alone() {
         #[derive(Debug, serde::Deserialize)]

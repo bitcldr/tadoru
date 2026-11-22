@@ -532,7 +532,7 @@ impl Client {
 
 /// The category of a failed TLS handshake, in this crate's own words. The `Display` of a `rustls`
 /// error can hold the names of the certificate of the peer, so the error names the kind of the
-/// failure and no part of the certificate (task 8s, kind K10).
+/// failure and no part of the certificate.
 fn tls_failure(error: &std::io::Error) -> String {
     use tokio_rustls::rustls::{CertificateError, Error};
     let Some(tls) = error
@@ -737,7 +737,7 @@ mod tests {
                 body: None,
             })
             .await;
-        // The failure by its category, with no name of the certificate (task 8s, kind K10).
+        // The failure by its category, with no name of the certificate.
         let Err(ClientError::Tls { detail, .. }) = &refused else {
             panic!("{refused:?}");
         };

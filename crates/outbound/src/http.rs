@@ -4,11 +4,10 @@
 //! [RFC 7617](https://datatracker.ietf.org/doc/html/rfc7617) for the user and the password).
 //!
 //! No IO and no async code, the same rule as [`crate::socks`]. [`Request::new`] checks the user and
-//! the password before any byte exists to write. Decision 483 chose a reader of our
-//! own over the client of `hyper`, for one narrow job: find where the head ends, within 8 KiB, and
-//! give its status. The client reads into a buffer of [`LONGEST`] bytes and never past it, so a
-//! head that does not end there is refused, and the bytes after a head that ends are the
-//! tunnel's.
+//! the password before any byte exists to write. A reader of our own, not the client of `hyper`,
+//! does one narrow job: find where the head ends, within 8 KiB, and give its status. The client
+//! reads into a buffer of [`LONGEST`] bytes and never past it, so a head that does not end there is
+//! refused, and the bytes after a head that ends are the tunnel's.
 //!
 //! The reader is strict. Each line ends with CR LF. The status line is `HTTP/1.0` or `HTTP/1.1`,
 //! a space, three digits from 100 to 599, and a reason phrase after a space where there is one.
@@ -287,7 +286,7 @@ fn head(input: &[u8], start: usize) -> Result<Option<(usize, Status)>, Problem> 
 
 /// The status line `text`, which starts at `at`, and whose CR is at `end` where it has come. Gives
 /// the status once the three digits are there. The first digit is 1 to 5, so a code outside 100 to
-/// 599 is refused at its first digit (review OH-001).
+/// 599 is refused at its first digit.
 fn status_line(text: &[u8], at: usize, end: Option<usize>) -> Result<Option<Status>, Problem> {
     let mut status = None;
     for (place, &byte) in text.iter().enumerate() {

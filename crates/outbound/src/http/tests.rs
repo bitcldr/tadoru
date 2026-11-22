@@ -223,8 +223,8 @@ fn every_input_holds_the_properties_of_the_reader() {
     }
 }
 
-/// Review OH-001: the first digit of a code is 1 to 5, so a code outside 100 to 599 is refused at
-/// that digit, whole or cut, and after an interim head too.
+/// The first digit of a code is 1 to 5, so a code outside 100 to 599 is refused at that digit,
+/// whole or cut, and after an interim head too.
 #[test]
 fn a_code_outside_100_to_599_is_refused_at_its_first_digit() {
     for digit in *b"069" {
@@ -252,8 +252,7 @@ fn a_name_of_every_token_character_reads() {
     assert_eq!(read(head), complete(head.len(), 200));
 }
 
-/// Review OH-002: a value and a reason phrase take the bytes 0x80 and 0xFF, the obs-text of RFC
-/// 9110 section 5.5.
+/// A value and a reason phrase take the bytes 0x80 and 0xFF, the obs-text of RFC 9110 section 5.5.
 #[test]
 fn a_value_and_a_reason_take_obs_text() {
     for byte in [0x80, 0xFF] {

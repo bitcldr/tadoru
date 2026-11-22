@@ -1,8 +1,7 @@
 //! The compiled set as bytes, so a restart does not fetch every source again.
 //!
-//! One file per source holds the four sets, the counts, and what the body it was compiled from
-//! was. The format is in `04-blocking-and-first-deploy/02-atomic-list-compilation.md`, and this
-//! module is the only place that writes or reads it.
+//! One file per source holds the four sets, the counts, and what the body it was compiled from was.
+//! This module is the only place that writes or reads the format.
 //!
 //! Nothing here touches a file. Encoding is bytes in and bytes out, which is what keeps this
 //! crate pure: `blocklist-sources` writes what this produces and hands back what it read.
@@ -138,12 +137,10 @@ pub struct Local {
     pub modified: i64,
 }
 
-/// The shapes inside `unsupported`, for the report `03-abp-syntax.md` needs.
-///
-/// One number called `unsupported` cannot answer "nine modifier rules and 22 regular
-/// expressions", and that is the answer an operator wants when a list stops working. Every one
-/// of these is zero until that feature reads Adblock Plus syntax. The fields are here now
 /// How many lines of each shape a body held, as the artifact writes them.
+///
+/// One number called `unsupported` cannot answer "nine modifier rules and 22 regular expressions",
+/// and that is the answer an operator wants when a list stops working.
 ///
 /// The reader's own tally (`crate::line::UnreadCounts`), under the name this format has used since
 /// version 1. One type rather than two that hold the same seven numbers: the counts an operator reads

@@ -53,9 +53,8 @@ impl Durability {
 /// that stays in use, which only a rewrite of the file clears.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Freed {
-    /// SQLite's default: the bytes stay until the space is reused. No store asks for it since
-    /// ADR-328: [`open`] gives it, for the fixtures of the tests that write a file as an older build
-    /// did.
+    /// SQLite's default: the bytes stay until the space is reused. No store asks for it: [`open`]
+    /// gives it, for the fixtures of the tests that write a file as an older build did.
     #[cfg_attr(
         not(any(test, all(debug_assertions, feature = "test-support"))),
         allow(dead_code)
@@ -112,18 +111,17 @@ pub struct Migration {
 
 /// The flags of every open of a store: those of `Connection::open`, and no link followed at the
 /// name of the database. A link there is refused at the open itself, whatever a caller checked of
-/// the name before, so no store writes, migrates or narrows a file outside its directory through
-/// a link put at its name. Review found the restore following one (RLC-001).
+/// the name before, so no store writes, migrates or narrows a file outside its directory through a
+/// link put at its name. Review found the restore following one.
 pub fn flags() -> OpenFlags {
     OpenFlags::default() | OpenFlags::SQLITE_OPEN_NOFOLLOW
 }
 
-/// The path that an open with [`flags`] takes for `path`: its directory resolved to the path
-/// with no link in it, and the name of the file. SQLite refuses a link in any part of the path
-/// under `SQLITE_OPEN_NOFOLLOW`, and a state root may sit under a directory that is a link,
-/// so the directory is resolved first, and only the name of the file is held to no
-/// link. Messages keep the path that the operator gave. Review found the start refused under a
-/// linked directory (FL-001).
+/// The path that an open with [`flags`] takes for `path`: its directory resolved to the path with
+/// no link in it, and the name of the file. SQLite refuses a link in any part of the path under
+/// `SQLITE_OPEN_NOFOLLOW`, and a state root may sit under a directory that is a link, so the
+/// directory is resolved first, and only the name of the file is held to no link. Messages keep the
+/// path that the operator gave. Review found the start refused under a linked directory.
 pub fn resolved(path: &Path) -> Result<PathBuf, StoreError> {
     let (Some(directory), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(StoreError::Unopenable {
@@ -743,9 +741,9 @@ fn apply_steps(
 /// Narrowing only, the same rule the config root follows: a file somebody made
 /// stricter stays stricter, and one left readable by an unset umask does not.
 ///
-/// Through a descriptor opened with no link followed, so the mode read and the mode set are of
-/// the one file, and a link put at the name after the open of the database is refused rather
-/// than followed (RLC-001).
+/// Through a descriptor opened with no link followed, so the mode read and the mode set are of the
+/// one file, and a link put at the name after the open of the database is refused rather than
+/// followed.
 #[cfg(unix)]
 fn narrow_mode(path: &Path, opened: &Path) -> Result<(), StoreError> {
     use rustix::fs::{Mode, OFlags};
@@ -1076,9 +1074,8 @@ mod tests {
 
     /// The steps run with the page cache of [`MIGRATION_CACHE_KIB`] and the wait of
     /// [`MIGRATION_WAIT`], and the open gives the connection back with the cache and the wait it
-    /// had: after steps that ran, after steps that failed, and where no step was due (reviews
-    /// LPP-004, L1C-003). Breaks: no larger cache or wait, or a cache or a wait left as it was for
-    /// the steps.
+    /// had: after steps that ran, after steps that failed, and where no step was due. Breaks: no
+    /// larger cache or wait, or a cache or a wait left as it was for the steps.
     #[test]
     fn the_steps_run_with_a_larger_cache_and_wait_and_the_open_gives_them_back() {
         const SEEN: &str = "CREATE TABLE seen AS SELECT cache_size FROM pragma_cache_size;
@@ -1152,8 +1149,8 @@ mod tests {
         assert_eq!(settings(&connection), had, "after a step that failed");
     }
 
-    /// A second opener whose steps are due waits for the lock that another connection holds,
-    /// and runs its steps once that connection commits, rather than failing (review L1C-003).
+    /// A second opener whose steps are due waits for the lock that another connection holds, and
+    /// runs its steps once that connection commits, rather than failing.
     #[test]
     fn a_second_opener_waits_for_the_lock_and_then_migrates() {
         let dir = tempfile::tempdir().unwrap();
@@ -1195,8 +1192,8 @@ mod tests {
     }
 
     /// A link at the name of a database is refused at the open, to a database elsewhere and to
-    /// nothing: the target is not made, written, migrated or narrowed. Review found a link
-    /// followed by an open after a check of the name (RLC-001).
+    /// nothing: the target is not made, written, migrated or narrowed. Review found a link followed
+    /// by an open after a check of the name.
     #[cfg(unix)]
     #[test]
     fn a_link_at_the_name_of_a_database_is_refused() {

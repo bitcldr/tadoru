@@ -44,7 +44,7 @@ fn varint(stream: &[u8], at: usize) -> Option<(u64, usize)> {
     Some((value, at + size))
 }
 
-/// The second reader: the units of a whole stream, by the rules of ADR-367.
+/// The second reader: the units of a whole stream, by the rules of the frame reader.
 fn expect(kind: Kind, stream: &[u8]) -> Expected {
     let mut expected = Expected::default();
     let mut at = 0;

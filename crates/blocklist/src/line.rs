@@ -13,7 +13,7 @@
 //! | `*.ads.example.com`         | Block       | Block it and every name under it  |
 //! | `# a comment`               | Ignored     | Also `!`, which Adblock lists use |
 //! | `[Adblock Plus]`            | Ignored     | A header line in square brackets  |
-//! | An Adblock Plus rule        | Unsupported | Read by `03-abp-syntax.md`        |
+//! | An Adblock Plus rule        | Unsupported | Read where the format is `abp`    |
 //! | `local=/ads.example.com/`   | Unsupported | The dnsmasq form, which nothing reads |
 //!
 //! A line is bytes rather than text. A list from the internet holds whatever bytes its
@@ -58,8 +58,8 @@ const OWN: &[&str] = &[
 
 /// The dialect a source is read as.
 ///
-/// One value today. `03-abp-syntax.md` adds `Abp`, which reads only the Adblock Plus forms
-/// and counts everything else, for a source an operator knows the shape of.
+/// `Abp` reads only the Adblock Plus forms and counts everything else, for a source an operator
+/// knows the shape of.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Format {
     /// Classify each line on its own.
@@ -85,9 +85,9 @@ pub enum Unread {
     /// A rule carrying a modifier this build does not read: `$important`, `$dnstype`, `$client`,
     /// `$denyallow`, and every other one but `$badfilter`.
     Modifier,
-    /// A regular expression, which `07-regex-rules.md` reads.
+    /// A regular expression, which this reader does not read as a list rule.
     Regex,
-    /// A pattern with a wildcard in it, which `07-regex-rules.md` reads.
+    /// A pattern with a wildcard in it, which this reader does not read as a list rule.
     Wildcard,
     /// A pattern that starts with a dot, which means the names under a name and not the name. The
     /// four sets have no place for it yet.
@@ -227,8 +227,8 @@ impl core::fmt::Display for Invalid {
 pub enum Line {
     /// Block this name, and every name under it where `subtree`.
     Block { name: Name, subtree: bool },
-    /// Allow this name, whatever a block rule says. `03-abp-syntax.md` reads the `@@` rules
-    /// that produce one from a body, and an operator's own entries arrive as one.
+    /// Allow this name, whatever a block rule says. The `@@` rules of an Adblock list produce one
+    /// from a body, and an operator's own entries arrive as one.
     Allow { name: Name, subtree: bool },
     /// A comment, a header line, a blank line, a real hosts mapping, or one of the
     /// machine's own names.
@@ -239,7 +239,7 @@ pub enum Line {
     /// list holds somewhere else, and reading it as a rule would turn a cancellation into the thing
     /// it was cancelling.
     ///
-    /// `allow` says which side it cancels. The design read only the block form, on the grounds that a
+    /// `allow` says which side it cancels. It first read only the block form, on the grounds that a
     /// modified exception must not be read as an exception. Review pointed out that cancelling an
     /// exception is not reading one: it can only make this server block more, which is the safe
     /// direction, and leaving it out let a publisher's cancelled exception keep allowing a name.

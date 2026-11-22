@@ -1,5 +1,5 @@
-//! The pseudo-header fields of the head of a request, read from its field section before `h3`
-//! folds them (RFC 9114 section 4.3, review H3-X-202).
+//! The pseudo-header fields of the head of a request, read from its field section before `h3` folds
+//! them (RFC 9114 section 4.3).
 //!
 //! `h3` 0.0.8 keeps the last of two equal pseudo-header fields, takes one that comes after a
 //! regular field, and drops `:status` from a request, so its caller cannot see any of them. RFC

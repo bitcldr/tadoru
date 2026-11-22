@@ -13,8 +13,6 @@
 //!
 //! The properties are `outbound::http::oracle::holds`, which the unit tests and the replay of the
 //! regressions hold too. cargo-fuzz sets `cfg(fuzzing)`, which builds that module.
-//!
-//! `docs/11-console-parity/08-outbound-proxy.md`, "HTTP", and decision 483 have the rules.
 
 #![no_main]
 

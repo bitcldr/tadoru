@@ -7,7 +7,7 @@ repository.workspace = true
 description = "Gets and renews the certificate of the encrypted listeners from an ACME authority, such as Let's Encrypt. It speaks HTTPS to the authority, direct or through the outbound proxy by the host of each URL, keeps the tokens and certificates of the challenges that the listeners of the server answer, and writes pki/acme/. Nothing on the query path depends on it."
 
 [dependencies]
-# ECDSA P-256 keys, the ES256 signature and SHA-256 (ADR-001 names ring for crypto primitives).
+# ECDSA P-256 keys, the ES256 signature and SHA-256.
 ring.workspace = true
 # The bodies of the requests and of the answers are JSON (RFC 8555 section 6.2).
 serde.workspace = true
@@ -18,10 +18,10 @@ thiserror.workspace = true
 config.workspace = true
 # `account.toml` and `order.toml`, records an operator can read.
 toml.workspace = true
-# The requests to the authority: HTTP/1.1 through hyper over TLS through rustls with ring (ADR-001).
-# The binary hands over the roots of the trust store, so this crate reads no file.
+# The requests to the authority: HTTP/1.1 through hyper over TLS through rustls with ring. The
+# binary hands over the roots of the trust store, so this crate reads no file.
 tokio.workspace = true
-# The connection of each request, direct or through the proxy of the outbound settings (ADR-346).
+# The connection of each request, direct or through the proxy of the outbound settings.
 outbound.workspace = true
 tokio-rustls.workspace = true
 hyper.workspace = true
@@ -45,8 +45,8 @@ tracing-subscriber.workspace = true
 tempfile.workspace = true
 # The certificate of the canned authority in the tests of the client, so the handshake is real.
 rcgen.workspace = true
-# The reader of X.509 that the server serves with (ADR-061), which reads back each field of the
-# certificate of the node in the tests.
+# The reader of X.509 that the server serves with, which reads back each field of the certificate of
+# the node in the tests.
 x509-parser.workspace = true
 
 [lints]
