@@ -604,6 +604,14 @@ The suspicions of `rust-security.md` (decision 887). S-4 is closed with no task:
       (S-1, `rust-security.md`) [read only]
 - [ ] 63f. A read-only check of S-2: the proofs of DS absence and of an insecure delegation in `resolver`. It becomes a
       task line here only if it finds a defect. (S-2, `rust-security.md`) [read only]
+- [x] 64. Two tests of the stopped-server commands failed now and then in the lanes: the lane sandbox refuses a
+      file made under `/proc/self/fd/5` and `/proc/self/fd/6`, and a stopped command names its state root by that
+      path. In a test build `Held::open` and `fits_the_proxy` move the root to a descriptor of 7 or more; the server
+      build keeps `/proc/self/fd/N`, because a path by the number of the process can name another process in a
+      container. Found while fixing the flakes, not an audit finding. [test only]
+- [ ] 65. `backup_live`: `a_backup_beside_a_server_carries_the_rows_of_its_store_in_the_state_root` read the copy of
+      the query log out of a live backup as corrupt (`DatabaseCorrupt`) in one of three full runs. Find whether a live
+      backup can copy `telemetry.sqlite` corrupt, and fix it with a test that fails before the fix. [investigation]
 
 ARCH-20 needs no task: `01-architecture.md:62-70` gives the reason for each part of `dns-proto` that the report
 names.

@@ -503,6 +503,15 @@ impl Bound {
                 std::io::Error::from(errno)
             ))
         })?;
+        // In a test build the descriptor is a number of 7 or more, as in `Held::open`: the sandbox
+        // of the lanes refuses a file made under `/proc/self/fd/5` and `/proc/self/fd/6`.
+        #[cfg(test)]
+        let held = rustix::io::fcntl_dupfd_cloexec(&held, 7).map_err(|errno| {
+            Stop::failed(format!(
+                "nothing changed: the state root could not be held: {}",
+                std::io::Error::from(errno)
+            ))
+        })?;
         let through = std::path::PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
         let unread = |problem: String| {
             Stop::failed(format!(
