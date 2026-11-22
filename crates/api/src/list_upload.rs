@@ -8,7 +8,7 @@
 //! steps that wait: the text, the tag, the files of the revision, the submit and the record of a
 //! refusal.
 //!
-//! The parts are `pub`, as they were before the route came. Task 19 adds the accept to them.
+//! The parts are `pub`, as they were before the route came.
 
 pub mod batch;
 pub mod check;

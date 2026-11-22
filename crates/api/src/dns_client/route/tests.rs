@@ -346,10 +346,10 @@ async fn an_operator_gets_the_reply_of_the_task() {
 
 /// Each role and each proof gets what the row and the handler say, with the literal type of its
 /// problem. Only the cases of 200 reach the task. The socket's word counts on a row that takes it
-/// (the control, `GET /api/server`) and not here. The guard and the handler each refuse, so a
-/// break of one alone passes here: `the_handler_proves_the_caller_after_the_body` holds the
-/// handler, and `the_adr_093_routes_refuse_the_socket` the row. Break: give the row `Needs::Viewer`
-/// and take `auth::reader` in the handler.
+/// (the control, `GET /api/server`) and not here. The guard and the handler each refuse, so a break
+/// of one alone passes here: `the_handler_proves_the_caller_after_the_body` holds the handler, and
+/// `the_routes_that_refuse_the_socket_have_the_flag_false` the row. Break: give the row
+/// `Needs::Viewer` and take `auth::reader` in the handler.
 #[tokio::test]
 async fn each_role_and_proof_gets_its_status() {
     for (role, want) in [
@@ -517,8 +517,8 @@ async fn the_handler_proves_the_caller_after_the_body() {
     budget_whole(&state).await;
 }
 
-/// A client that goes away while its body waits asks nothing, and gives its bytes back (review
-/// CR-P-007). Break: keep the charge past the end of the request.
+/// A client that goes away while its body waits asks nothing, and gives its bytes back. Break: keep
+/// the charge past the end of the request.
 #[tokio::test]
 async fn a_client_that_goes_away_during_its_body_asks_nothing() {
     let (_dir, state, token, script) = served(Role::Operator);

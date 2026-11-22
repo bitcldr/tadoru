@@ -1,5 +1,5 @@
-//! The adapter of HTTP/3 to the router of the API (`11-console-parity/07-web-service.md`, tasks 19
-//! and 20, ADR-345 and ADR-367). The UDP doors of `console_listen` call it (`crate::quic`).
+//! The adapter of HTTP/3 to the router of the API. The UDP doors of `console_listen` call it
+//! (`crate::quic`).
 //!
 //! `h3` runs on the glue of `http3-quic`, which bounds what it holds. Each request stream becomes an
 //! `http::Request` whose body streams from the stream, with [`DoorPeer`] in it as a TCP door puts
@@ -7,22 +7,21 @@
 //! remote layer reads `api_trust` and the header of a proxy, and then come the role, the forgery
 //! token, the limits of a login and of a body, and the policy of the console files.
 //!
-//! The codes of ADR-367 point 8: a head past its deadline drops its stream, which the glue resets
-//! with `H3_REQUEST_REJECTED`, and the router never sees it. A setup past its deadline closes the
+//! The codes: a head past its deadline drops its stream, which the glue resets with
+//! `H3_REQUEST_REJECTED`, and the router never sees it. A setup past its deadline closes the
 //! connection with `H3_EXCESSIVE_LOAD`. A malformed request resets with `H3_MESSAGE_ERROR`, and a
 //! cancel or a write past its deadline with `H3_REQUEST_CANCELLED`. A client that stops its answer
 //! drops the request at once, as a TCP connection that closes does. So does a client that resets
 //! its request while the router reads the body, or once the body dropped. A router that keeps an
-//! unread body and waits on other work does not see that reset until it reads or drops the body.
-//! A command that a handler already sent to a task of the binary still finishes there.
+//! unread body and waits on other work does not see that reset until it reads or drops the body. A
+//! command that a handler already sent to a task of the binary still finishes there.
 //!
-//! A connection ends with a GOAWAY whose ID is the first request that it did not take, so a
-//! client can send again each request at or past it, and none that ran (RFC 9114 section 5.2,
-//! review HD-P-001). It drains at the stop of its door, when it held no request for
-//! [`Waits::idle`], and when its peer leaves `api_trust`. At the stop of its door, its drain ends
-//! by the deadline of the stop, which the door shares with every connection, so the door aborts
-//! no connection that kept its bounds. This holds too for a connection in its
-//! setup, or one that already drains for another reason.
+//! A connection ends with a GOAWAY whose ID is the first request that it did not take, so a client
+//! can send again each request at or past it, and none that ran (RFC 9114 section 5.2). It drains
+//! at the stop of its door, when it held no request for [`Waits::idle`], and when its peer leaves
+//! `api_trust`. At the stop of its door, its drain ends by the deadline of the stop, which the door
+//! shares with every connection, so the door aborts no connection that kept its bounds. This holds
+//! too for a connection in its setup, or one that already drains for another reason.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -411,8 +410,7 @@ impl Stop {
 
 /// The task of one request, and what it holds of its connection. The fields drop in their order:
 /// the request first, with every stream and all else of the connection that it owns, then what it
-/// holds, so the places of the connection come back only after that (reviews DB-X-101,
-/// DB-Y-101).
+/// holds, so the places of the connection come back only after that.
 struct Holding<F> {
     work: Pin<Box<F>>,
     _kept: Held,

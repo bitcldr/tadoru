@@ -537,7 +537,7 @@ async fn a_task_that_panics_fails_its_query_and_frees_the_permit() {
 }
 
 /// An accepted query, answered, with its two shares of the permit: the handler's share in a real
-/// conversion of task 12, and the cleanup task's share.
+/// conversion, and the cleanup task's share.
 async fn asked(
     control: &DnsClientControl,
     asks: &mut mpsc::Receiver<DnsClientAsk>,
@@ -599,8 +599,8 @@ fn one_thread() -> tokio::runtime::Runtime {
 
 /// A conversion that waits for a held blocking thread keeps the permit until its future goes away
 /// or its deadline passes. Either frees the permit at once, while the thread is still held. The
-/// control: a future that is kept holds the permit until its conversion ends. Task 12 holds that a
-/// conversion that finds no permit never runs (`reply/tests.rs`).
+/// control: a future that is kept holds the permit until its conversion ends. The test in
+/// `reply/tests.rs` holds that a conversion that finds no permit never runs.
 #[test]
 fn a_cancelled_or_expired_conversion_frees_the_permit_at_once() {
     for (way, expected) in [("kept", 0), ("cancelled", 1), ("expired", 1)] {

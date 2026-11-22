@@ -1,6 +1,5 @@
 //! `POST /api/blocking/import`: the import of a file of names or patterns into the operator's own
-//! entries of `blocking.toml` (`11-console-parity/02-allow-and-block-lists.md`, "The import and
-//! the export of the entries (gap C10)"). [`export`] holds `GET /api/blocking/export`.
+//! entries of `blocking.toml`. [`export`] holds `GET /api/blocking/export`.
 //!
 //! The import does the work of `tadoru blocklist import` with the code that the command line uses,
 //! `config::list_import`, against the `blocking.toml` of the revision that runs. It makes one

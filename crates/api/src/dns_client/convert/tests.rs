@@ -503,8 +503,7 @@ fn the_clock_is_read_after_each_256_options() {
 }
 
 /// The count of the options stops at the one past the bound, and reads the clock as it goes: 8,000
-/// options are counted to 4,097, which reads the clock 16 times after the two reads of the parse
-/// (review CR-003).
+/// options are counted to 4,097, which reads the clock 16 times after the two reads of the parse.
 #[test]
 fn the_count_of_the_options_stops_past_the_bound_and_reads_the_clock() {
     let octets = options(8000);
@@ -518,7 +517,7 @@ fn the_count_of_the_options_stops_past_the_bound_and_reads_the_clock() {
     assert_eq!(calls, 3, "the count stops at its first read of the clock");
 }
 
-/// A parse that fails reads the clock after itself too, so a late one gives no error (CR-002).
+/// A parse that fails reads the clock after itself too, so a late one gives no error.
 #[test]
 fn a_parse_that_fails_late_is_late() {
     let mut octets = reply(ANSWER, [&[www()], &[], &[], &[]]);

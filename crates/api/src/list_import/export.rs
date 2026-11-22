@@ -1,7 +1,5 @@
 //! `GET /api/blocking/export`: the operator's own entries of the allow or the block list of the
-//! revision that runs, as the file that `tadoru blocklist export` writes
-//! (`11-console-parity/02-allow-and-block-lists.md`, "The import and the export of the entries
-//! (gap C10)").
+//! revision that runs, as the file that `tadoru blocklist export` writes.
 
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, State};

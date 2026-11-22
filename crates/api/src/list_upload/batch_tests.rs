@@ -215,8 +215,8 @@ fn an_orphan_file_is_replaced_with_its_new_source() {
 }
 
 /// The check of the new file takes a source whose file is not there yet: the config root holds no
-/// `blocklists/` (task 16, O3). A link on the way is the refusal of the applier, which looks at
-/// the same steps, and a directory is not.
+/// `blocklists/`. A link on the way is the refusal of the applier, which looks at the same steps,
+/// and a directory is not.
 #[test]
 fn a_link_on_the_way_is_the_refusal_of_the_applier() {
     let root = tempfile::tempdir().unwrap();

@@ -1,6 +1,5 @@
 //! `GET /api/forwarders/catalog`: the public forwarders that the console offers in "Add a public
-//! forwarder" (`11-console-parity/05-resolver-and-forwarders.md`, "The catalog of public
-//! forwarders").
+//! forwarder".
 //!
 //! The table is built into the server, in [`config::catalog::FORWARDERS`], so the route fetches
 //! nothing and reads no file. The one thing it reads at the request is the running snapshot, to say

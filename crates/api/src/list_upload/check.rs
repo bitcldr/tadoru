@@ -1,5 +1,4 @@
-//! The check of a list for an upload (`11-console-parity/02-allow-and-block-lists.md`, "The check
-//! of the list").
+//! The check of a list for an upload.
 //!
 //! It reads the body with the reading of the source as the new revision names it, and judges it
 //! with the gates and the limits of that source, in the order of the pass
@@ -349,8 +348,7 @@ fn judged(
         Baseline::None => None,
     };
     // The read of the set on disk is bounded by bytes (`blocklist::artifact::MAX_BYTES` for the
-    // set, the bytes of the source for its body), not by time, so the clock is read again after it
-    // (review UC-16-005).
+    // set, the bytes of the source for its body), not by time, so the clock is read again after it.
     reached(Step::Baseline);
     if left() {
         return None;

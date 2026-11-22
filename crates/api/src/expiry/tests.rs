@@ -51,8 +51,8 @@ fn report(blocked: Option<ExpiryBlocked>, retry_at: Option<i64>, version: &str) 
     }
 }
 
-/// Each reason of the report shows with its word and, for a state, its state, where the report
-/// read the zone at the version that the route serves (the task line, review ES22-P-003).
+/// Each reason of the report shows with its word and, for a state, its state, where the report read
+/// the zone at the version that the route serves.
 #[test]
 fn each_reason_shows_with_its_word() {
     let zone = zone_due(PAST);
@@ -93,7 +93,7 @@ fn each_reason_shows_with_its_word() {
 }
 
 /// A report of another version of the zone gives no reason: the zone changed since the server
-/// looked, and it looks again within a second (review ES22-P-003). The control: the same version.
+/// looked, and it looks again within a second. The control: the same version.
 #[test]
 fn a_report_of_another_version_gives_no_reason() {
     let zone = zone_due(PAST);
@@ -105,8 +105,8 @@ fn a_report_of_another_version_gives_no_reason() {
 }
 
 /// With no report, or with a task that ended, a group past its time is held by the clock, and a
-/// zone whose groups are all to come is held by nothing (review ES22-P-009). The control: a
-/// running report with no reason gives none.
+/// zone whose groups are all to come is held by nothing. The control: a running report with no
+/// reason gives none.
 #[test]
 fn a_task_that_ended_holds_only_the_zones_past_their_time() {
     let past = zone_due(PAST);
@@ -140,10 +140,10 @@ fn a_task_that_ended_holds_only_the_zones_past_their_time() {
     );
 }
 
-/// The health report names the zone clock and the gate once, and lists the refused and failed
-/// zones alone; a zone held by a state or the outage is not listed. A failed write
-/// of `aging.clock` gives its step and the way out in the words of this server, with no text of the
-/// system (ZC-A-008, review ES22-P-002). Nothing to say gives no `expiry`.
+/// The health report names the zone clock and the gate once, and lists the refused and failed zones
+/// alone; a zone held by a state or the outage is not listed. A failed write of `aging.clock` gives
+/// its step and the way out in the words of this server, with no text of the system. Nothing to say
+/// gives no `expiry`.
 #[test]
 fn the_health_report_names_the_clock_the_gate_and_the_refused_zones() {
     assert_eq!(health_of(None, None, true), None);
@@ -237,8 +237,8 @@ fn the_health_report_names_the_clock_the_gate_and_the_refused_zones() {
 }
 
 /// An outage that holds no zone says nothing: every start after a stop opens one until a quiet
-/// hour (review ES22-A-001). The same for a hold with no zone past its time. The control: a zone
-/// held by the outage gives `outage`, and a zone held by the clock gives `held`.
+/// hour. The same for a hold with no zone past its time. The control: a zone held by the outage
+/// gives `outage`, and a zone held by the clock gives `held`.
 #[test]
 fn the_clock_shows_only_where_it_holds_a_zone() {
     let outage = ClockSnapshot {
@@ -276,9 +276,9 @@ fn the_clock_shows_only_where_it_holds_a_zone() {
 }
 
 /// A terminal state comes first: a task that ended under a hold or an outage, and a broken clock,
-/// say to restart, and a failed write adds its own way out beside it (reviews ES22-003,
-/// ES22-A-002). An incoherent sample that holds a zone, which no snapshot says, shows as
-/// `unsampled` (review ES22-002), and a stop has a sentence of its own.
+/// say to restart, and a failed write adds its own way out beside it. An incoherent sample that
+/// holds a zone, which no snapshot says, shows as `unsampled`, and a stop has a sentence of its
+/// own.
 #[test]
 fn a_terminal_state_comes_first_and_keeps_the_write_beside_it() {
     let mut ended = report(Some(ExpiryBlocked::Clock), None, "v1");
@@ -341,7 +341,7 @@ fn a_terminal_state_comes_first_and_keeps_the_write_beside_it() {
         clock.way_out
     );
     // A task that died before its first report left no zone: whether the live zones hold a timed
-    // record decides, so health still says to restart (review ES22-F-002).
+    // record decides, so health still says to restart.
     let empty = ExpiryReport {
         task: ExpiryTask::Failed,
         ..ExpiryReport::default()
@@ -395,8 +395,8 @@ fn a_terminal_state_comes_first_and_keeps_the_write_beside_it() {
     assert!(!clock.way_out.is_empty());
 }
 
-/// A report entry with no version, as where the view of its snapshot was not out, gives no
-/// reason, also to a route that has no version either (review ES22-001).
+/// A report entry with no version, as where the view of its snapshot was not out, gives no reason,
+/// also to a route that has no version either.
 #[test]
 fn an_entry_with_no_version_gives_no_reason() {
     let zone = zone_due(PAST);
@@ -475,8 +475,8 @@ async fn get(
 }
 
 /// A TCP door with no credential gives `Liveness` alone, with a report full of zones and reasons,
-/// so no zone, reason or time goes to a caller that proved nobody (review ES22-P-001). A credential
-/// and the socket give `expiry`: the gate once, and the refused zone.
+/// so no zone, reason or time goes to a caller that proved nobody. A credential and the socket give
+/// `expiry`: the gate once, and the refused zone.
 #[tokio::test]
 async fn health_gives_expiry_only_to_a_caller_with_a_credential() {
     let (_dir, state, viewer) = reported();

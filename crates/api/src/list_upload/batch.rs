@@ -1,5 +1,4 @@
-//! The change of an upload, built against the revision that the route read
-//! (`11-console-parity/02-allow-and-block-lists.md`, "The work", step 4).
+//! The change of an upload, built against the revision that the route read.
 //!
 //! Two steps, because the check of the list sits between them and needs the source as the new
 //! revision names it. [`planned`] makes the new `[[source]]` array and checks the source in it.
@@ -94,8 +93,7 @@ pub fn planned(
                 .find(|entry| entry.id.as_deref() == Some(asked.source.as_str()))
                 .ok_or_else(|| internal("the source of the upload is not in its file"))?;
             entry.action = (action == Action::Allow).then(|| String::from(action.word()));
-            // An allow source refuses `exceptions`, so the turn to allow takes it out (review
-            // AB-A-017).
+            // An allow source refuses `exceptions`, so the turn to allow takes it out.
             if action == Action::Allow {
                 entry.exceptions = None;
             }

@@ -231,10 +231,10 @@ fn applied_answer(applied: &config::Applied) -> Response {
         .into_response()
 }
 
-/// The words of a refusal of the check of the configuration or of the binary, first time: they
-/// can name any file of the machine, such as a certificate under `/etc` (review LD-001). The
-/// history of the revisions keeps them with no root, and no log line quotes them.
-/// The `setting` of the answer still says which setting refused it.
+/// The words of a refusal of the check of the configuration or of the binary, first time: they can
+/// name any file of the machine, such as a certificate under `/etc`. The history of the revisions
+/// keeps them with no root, and no log line quotes them. The `setting` of the answer still says
+/// which setting refused it.
 const CHECK_REFUSED: &str = "the check of the configuration refused the configuration without \
                              this list. The setting of this answer names what refused it, and \
                              GET /api/revisions shows why";
@@ -244,16 +244,15 @@ const REFUSED_BEFORE: &str = "a delete with this Idempotency-Key was refused bef
                               GET /api/revisions shows why. Send it again with a new key, or with \
                               none, to read the refusal again";
 
-/// `problem` with no words of the ledger and none of a check (decision 543, reviews LD-P-004,
-/// LD-001, LD-F-003 and LD-G-002/003).
+/// `problem` with no words of the ledger and none of a check.
 ///
 /// - A refusal of the check of the configuration or of the binary, the `422` of the applier, keeps
 ///   its type and its `setting`, and gets [`CHECK_REFUSED`]. Its `file` is inside the config root,
 ///   and `configuration` for the config root itself.
-/// - A keyed repeat (`409 already-refused`) quotes the ledger, which can hold anything that a
-///   check or a build before said. It keeps the words of a refusal that the delete built itself,
-///   such as a list that another source reads, whole and with each field checked ([`own_words`],
-///   review LD-H-001), and gets [`REFUSED_BEFORE`] for every other.
+/// - A keyed repeat (`409 already-refused`) quotes the ledger, which can hold anything that a check
+///   or a build before said. It keeps the words of a refusal that the delete built itself, such as
+///   a list that another source reads, whole and with each field checked ([`own_words`]), and gets
+///   [`REFUSED_BEFORE`] for every other.
 /// - Every other answer is the route's own, with any path under a root made relative.
 fn without_roots(mut problem: Problem, state: &ApiState, id: Option<&SourceId>) -> Problem {
     let roots = state.config.roots();

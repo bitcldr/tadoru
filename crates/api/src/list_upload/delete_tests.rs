@@ -165,7 +165,7 @@ async fn each_case_of_the_table_plans_its_change_or_its_refusal() {
     let dot = members(plan("dot").unwrap());
     assert_eq!(dot[0], file("dot"));
     without(&dot, "dot");
-    // The source of a file that the revision does not hold goes alone (decision of Q2).
+    // The source of a file that the revision does not hold goes alone.
     let missing = members(plan("missing").unwrap());
     assert_eq!(missing.len(), 1, "{missing:?}");
     without(&missing, "missing");
@@ -193,7 +193,7 @@ async fn each_case_of_the_table_plans_its_change_or_its_refusal() {
 }
 
 /// The last source out is an `Unset` of `source`, and the file that lands keeps its other settings
-/// and entries (decision of Q3).
+/// and entries.
 #[tokio::test]
 async fn the_last_source_out_unsets_the_array_and_keeps_the_rest() {
     let text = "# the lists of the house\nmin_rules = 1\n\n[[block]]\nname = \"kept.example.com\"\n\n\
@@ -613,7 +613,7 @@ async fn reconciled_to(server: &Server, after: u64, list: &Path) {
 
 /// A refusal of the check of the server names the config root as its file, and its words can name
 /// any file. The answer, and the answer of its keyed repeat, name neither: the file is
-/// `configuration`, and the words say that the log says why (review LD-001).
+/// `configuration`, and the words say that the log says why.
 #[tokio::test]
 async fn a_refusal_of_the_check_names_no_path_first_or_again() {
     let hold = std::sync::Arc::new(crate::testing::Hold::default());
@@ -673,12 +673,12 @@ async fn a_malformed_if_match_is_400_and_records_nothing() {
     }
 }
 
-/// A keyed repeat never quotes words of the ledger that the delete did not build itself (decision
-/// 543, reviews LD-F-003, LD-G-002 and LD-G-003): rows of an older build, or written under another
-/// root, whatever their shape, answer the safe words of a repeat. Seeded rows: a refusal of the check
-/// under an old root, an old root that the current config root prefixes and whose path has a space,
-/// a refusal with no file whose words name a path, a refusal of a file whose reason names an
-/// absolute path, and the stored words of decision 539. Break: quote the ledger.
+/// A keyed repeat never quotes words of the ledger that the delete did not build itself: rows of an
+/// older build, or written under another root, whatever their shape, answer the safe words of a
+/// repeat. Seeded rows: a refusal of the check under an old root, an old root that the current
+/// config root prefixes and whose path has a space, a refusal with no file whose words name a path,
+/// a refusal of a file whose reason names an absolute path, and the words that the ledger keeps
+/// today, with the roots taken out and a path outside every root left in. Break: quote the ledger.
 #[tokio::test]
 async fn a_stored_refusal_of_the_applier_answers_only_safe_words_on_its_repeat() {
     let server = serving("old-row").await;

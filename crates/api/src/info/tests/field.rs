@@ -1,6 +1,5 @@
-//! The field `update` of `GET /api/info` (`11-console-parity/09-update-check.md`, "What the
-//! console reads"): each state for each role, the examples of the document, and the reads that
-//! meet a commit between the load of the snapshot and the read of the slot.
+//! The field `update` of `GET /api/info`: each state for each role, the examples of the document,
+//! and the reads that meet a commit between the load of the snapshot and the read of the slot.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -77,7 +76,7 @@ fn slot_in(name: &str) -> Arc<UpdateSlot> {
     slot
 }
 
-/// The field of the state `name`, written by hand from the table of the feature file.
+/// The field of the state `name`, written by hand, apart from the code under test.
 fn expected(name: &str) -> Value {
     match name {
         "waiting" => json!({"state": "waiting"}),

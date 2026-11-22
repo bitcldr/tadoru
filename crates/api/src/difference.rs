@@ -277,7 +277,7 @@ fn compare(
         return Err(Problem::invalid(&refused));
     }
     let unread = |error: Option<CommandError>| {
-        // The summary, which quotes no value (task 8s, kind K1).
+        // The summary, which quotes no value.
         tracing::error!(
             error = %error.as_ref().map_or_else(
                 || String::from("no record"),
