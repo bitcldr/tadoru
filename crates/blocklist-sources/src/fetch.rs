@@ -53,6 +53,14 @@ use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::pki_types::ServerName;
 
+// The classifier of the address of a hop. Nothing reads it yet: the rule of every hop that uses it
+// is the next commit of audit task 47.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the next commit of task 47 reads it")
+)]
+mod reach;
+
 /// How many redirects one fetch follows.
 pub const MAX_REDIRECTS: usize = 3;
 

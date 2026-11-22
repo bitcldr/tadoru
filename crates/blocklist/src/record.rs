@@ -88,6 +88,93 @@ impl State {
     }
 }
 
+/// Why a pass reached no body, by kind: what a role below admin reads in place of the text.
+///
+/// The text of a failure names addresses, hosts, ports and the reasons of the operating system, and
+/// a role that can name the URL of a source could read those as a map of the network of the house.
+/// So the record keeps the kind beside the text, and the API gives the text to an admin and the
+/// words of the kind to every other role. The kinds fold together what tells an open port from a
+/// closed or a silent one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Unreached {
+    /// The first host answered only addresses inside this network, and the source is not
+    /// `private`.
+    Inside,
+    /// A redirect led to an address inside this network.
+    RedirectedInside,
+    /// The host answered only addresses that no source reaches, `private` or not: the unspecified
+    /// address, link-local, multicast or broadcast.
+    Forbidden,
+    /// The host did not resolve.
+    Unresolved,
+    /// No connection worked: refused, no TLS handshake, or no answer in time, direct or through the
+    /// proxy.
+    Unconnected,
+    /// The outbound proxy itself failed: its socket, its login or its protocol.
+    Proxy,
+    /// The host answered with a status that is not a list.
+    Status,
+    /// A redirect this server does not follow: too many, to `http`, or to a URL that does not read.
+    Redirects,
+    /// The answer of the host could not be read.
+    Answer,
+    /// The list file of a `path` source did not read from the revision.
+    File,
+    /// A body arrived and this build could not read it.
+    Defect,
+}
+
+impl Unreached {
+    /// The words a role below admin reads, with no address, host or port.
+    #[must_use]
+    pub fn coarse(self) -> &'static str {
+        match self {
+            Self::Inside => {
+                "the list is at an address inside this network, and a source reaches one only with \
+                 private = true, which an admin sets"
+            }
+            Self::RedirectedInside => {
+                "the list redirected to an address inside this network, and a redirect cannot go there"
+            }
+            Self::Forbidden => "the list is at an address that no source reaches, private or not",
+            Self::Unresolved => "the host of the list did not resolve",
+            Self::Unconnected => {
+                "the list could not be reached. No connection worked, no TLS handshake worked, or no answer came in time"
+            }
+            Self::Proxy => "the outbound proxy failed. An admin reads the reason",
+            Self::Status => "the host of the list did not answer with a list",
+            Self::Redirects => "the list redirected in a way this server does not follow",
+            Self::Answer => "the answer of the host could not be read",
+            Self::File => "the list file of the revision did not read",
+            Self::Defect => "this build could not read the body of the list",
+        }
+    }
+
+    /// The words of a record that names no kind: one written before the kinds, or by a build with a
+    /// kind this one does not know.
+    pub const FALLBACK: &'static str =
+        "the last read of the list failed. An admin reads the reason";
+}
+
+/// A kind of a record as this build reads it: a word this build does not know reads as none, so a
+/// record of a later build does not fail the whole file.
+fn lenient<'de, D>(deserializer: D) -> Result<Option<Unreached>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Read {
+        Known(Unreached),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Read::deserialize(deserializer)? {
+        Read::Known(kind) => Some(kind),
+        Read::Other(_) => None,
+    })
+}
+
 /// What every source last did, by id.
 ///
 /// What `attempts.toml` holds, and what the running server keeps in memory for the health line and
@@ -122,6 +209,14 @@ pub struct Attempt {
     /// What could not be reached, where that is what happened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unreachable: Option<String>,
+    /// The kind of `unreachable`, which a role below admin reads in its place. `None` in a record of
+    /// a build before the kinds, and for a kind this build does not know.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub unreached: Option<Unreached>,
     /// The body this server refused, so the same one is recognized next time.
     ///
     /// A source publishing the same refused body every hour is then one line in a report rather
@@ -199,6 +294,7 @@ impl Attempt {
             state,
             problem: None,
             unreachable: None,
+            unreached: None,
             refused: None,
             duplicate_of: None,
             declared_expiry: None,
@@ -220,6 +316,7 @@ impl Attempt {
             succeeded_at: None,
             problem: Some(problem),
             unreachable: None,
+            unreached: None,
             refused: body,
             duplicate_of: None,
             declared_expiry: None,
@@ -248,6 +345,7 @@ impl Attempt {
             succeeded_at: None,
             problem: None,
             unreachable: Some(why),
+            unreached: None,
             refused: None,
             duplicate_of: None,
             declared_expiry: None,
@@ -310,10 +408,14 @@ impl Attempt {
     #[must_use]
     pub fn consistent(&self) -> bool {
         match self.state {
+            // The kind of a failure goes with its text alone, so a record that worked, or that a gate
+            // refused, names none.
             State::Read | State::Unchanged | State::Recompiled => {
-                self.problem.is_none() && self.unreachable.is_none()
+                self.problem.is_none() && self.unreachable.is_none() && self.unreached.is_none()
             }
-            State::Refused => self.problem.is_some() && self.unreachable.is_none(),
+            State::Refused => {
+                self.problem.is_some() && self.unreachable.is_none() && self.unreached.is_none()
+            }
             State::Unreachable | State::Failed => {
                 self.problem.is_none() && self.unreachable.is_some()
             }
@@ -559,5 +661,126 @@ mod tests {
         assert!(text.contains("kept = 40"), "{text}");
         // A file a person reads, so the gate is a phrase rather than a run of letters.
         assert!(text.contains("gate = \"shrank\""), "{text}");
+    }
+
+    /// The kind of a failure round-trips; a record without it reads as none, and a word this build
+    /// does not know reads as none rather than failing the record. Break: drop `lenient`, or the
+    /// default of the field.
+    #[test]
+    fn the_kind_of_a_failure_reads_leniently() {
+        let mut attempt = Attempt::unreachable(id(), 10, String::from("10.0.0.1 refused"));
+        attempt.unreached = Some(Unreached::Inside);
+        let text = toml::to_string(&attempt).unwrap();
+        assert!(text.contains("unreached = \"inside\""), "{text}");
+        assert_eq!(toml::from_str::<Attempt>(&text).unwrap(), attempt);
+
+        let older = text.replace("unreached = \"inside\"\n", "");
+        assert!(!older.contains("unreached"), "{older}");
+        assert_eq!(toml::from_str::<Attempt>(&older).unwrap().unreached, None);
+
+        let later = text.replace("\"inside\"", "\"a-kind-of-later\"");
+        let read: Attempt = toml::from_str(&later).unwrap();
+        assert_eq!(read.unreached, None);
+        assert_eq!(read.unreachable.as_deref(), Some("10.0.0.1 refused"));
+        let table = text.replace("\"inside\"", "{ status = 404 }");
+        assert_eq!(toml::from_str::<Attempt>(&table).unwrap().unreached, None);
+    }
+
+    /// The shape of `Attempt` before the kinds, as `main` had it, reads a record of this build: an
+    /// older build after a downgrade keeps the history. Break: refuse a field it does not know.
+    #[test]
+    fn a_record_with_a_kind_reads_in_the_shape_before_the_kinds() {
+        #[derive(Debug, Deserialize)]
+        #[allow(dead_code)]
+        struct Before {
+            id: SourceId,
+            checked_at: i64,
+            state: State,
+            #[serde(default)]
+            succeeded_at: Option<i64>,
+            #[serde(default)]
+            problem: Option<Refusal>,
+            #[serde(default)]
+            unreachable: Option<String>,
+            #[serde(default)]
+            refused: Option<Checksum>,
+            #[serde(default)]
+            duplicate_of: Option<SourceId>,
+            #[serde(default)]
+            declared_expiry: Option<u32>,
+            #[serde(default)]
+            interval_minutes: Option<u32>,
+            #[serde(default)]
+            content_at: Option<i64>,
+            #[serde(default)]
+            origin: Option<String>,
+            #[serde(default)]
+            inputs: Option<Checksum>,
+            #[serde(default = "yes")]
+            stored: bool,
+        }
+        let mut attempt = Attempt::unreachable(id(), 10, String::from("why"));
+        attempt.unreached = Some(Unreached::Unconnected);
+        let read: Before = toml::from_str(&toml::to_string(&attempt).unwrap()).unwrap();
+        assert_eq!(read.unreachable.as_deref(), Some("why"));
+        assert_eq!(read.state, State::Unreachable);
+    }
+
+    /// No coarse text names an address, a port or a host. Break: put a number or a host in one.
+    #[test]
+    fn the_coarse_words_name_no_address() {
+        let kinds = [
+            Unreached::Inside,
+            Unreached::RedirectedInside,
+            Unreached::Forbidden,
+            Unreached::Unresolved,
+            Unreached::Unconnected,
+            Unreached::Proxy,
+            Unreached::Status,
+            Unreached::Redirects,
+            Unreached::Answer,
+            Unreached::File,
+            Unreached::Defect,
+        ];
+        for words in kinds
+            .iter()
+            .map(|kind| kind.coarse())
+            .chain([Unreached::FALLBACK])
+        {
+            assert!(!words.bytes().any(|byte| byte.is_ascii_digit()), "{words}");
+            assert!(!words.contains(':') && !words.contains('/'), "{words}");
+        }
+    }
+
+    /// A record that worked, or that a gate refused, with a kind of a failure is not consistent; a
+    /// record that could not reach the source keeps its kind. Break: leave `unreached` out of
+    /// `consistent`.
+    #[test]
+    fn the_kind_of_a_failure_goes_with_a_failure_alone() {
+        let mut read = Attempt::worked(id(), State::Read, 1000);
+        read.unreached = Some(Unreached::Inside);
+        assert!(!read.consistent());
+        let mut unchanged = Attempt::worked(id(), State::Unchanged, 1000);
+        unchanged.unreached = Some(Unreached::Unconnected);
+        assert!(!unchanged.consistent());
+        let mut recompiled = Attempt::worked(id(), State::Recompiled, 1000);
+        recompiled.unreached = Some(Unreached::File);
+        assert!(!recompiled.consistent());
+        let mut refused = Attempt::refused(
+            id(),
+            1000,
+            Refusal::TooFew {
+                rules: 3,
+                floor: 100,
+                action: crate::Action::Block,
+            },
+            None,
+        );
+        assert!(refused.consistent());
+        refused.unreached = Some(Unreached::Status);
+        assert!(!refused.consistent());
+        let mut down = Attempt::unreachable(id(), 1000, String::from("down"));
+        down.unreached = Some(Unreached::Unconnected);
+        assert!(down.consistent());
     }
 }
