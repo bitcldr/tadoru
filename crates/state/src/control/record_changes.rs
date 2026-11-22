@@ -294,7 +294,7 @@ pub(super) const MIGRATION_10: &str = "
 /// Migration 11: what the quotas of record changes count, the era of a restore, and the indexes of
 /// the counts, of the prune of the window and of the bound of the audit. Every statement of it is
 /// here, so no later change of the stack edits a migration that a ledger may have recorded. The
-/// queries that read the indexes are in the modules of the quotas, the prune and the audit.
+/// queries that read the indexes are in `insert.rs`, `prune.rs` and `audit.rs`.
 ///
 /// - `counts_shared_quotas` says whether a row counts against the quotas of its zone and of the
 ///   server, as config decides at the start: a caller of the socket and an account with the role

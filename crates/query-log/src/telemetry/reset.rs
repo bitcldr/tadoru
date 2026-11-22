@@ -47,7 +47,8 @@ const STORE_FILES: [&str; 4] = [
     "telemetry.sqlite-shm",
 ];
 
-/// Why a store in memory started empty at this start: the health of the query log gives it.
+/// Why a store in memory started empty at this start: the field `telemetry` of the health gives it
+/// as `emptied`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Emptied {
     /// The migration that did not fit, the octets that it needed, and those that the room had.

@@ -14,8 +14,9 @@
 //! One writer. `synchronous=FULL`, because a lost write here is an account change
 //! that appeared to work and did not.
 //!
-//! This file is the schema and the reading and writing of it. What the values mean is decided
-//! outside it: how a password becomes a verifier, how a setup token is minted and spent, and what a
+//! This file is the schema and the reading and writing of it. What the values mean is decided by
+//! `tadoru_core::verifier` and by the code of the setup token and of the session in the crate
+//! `api`: how a password becomes a verifier, how a setup token is minted and spent, and what a
 //! session is worth.
 
 use std::path::{Path, PathBuf};

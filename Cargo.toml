@@ -73,7 +73,7 @@ tempfile = "3"
 # is a security dependency rather than a convenience one.
 rand = "0.9"
 # Hashing a configuration generation's files, so a truncated one is not activated. RustCrypto, a
-# proven stack, which the rule for dependencies allows.
+# proven stack: crypto primitives come from ring or RustCrypto alone.
 sha2 = "0.10"
 # The base64 of a digest, in the test that the policy of the console holds each inline script.
 # `metrics-exporter-prometheus` already brings this version into the lock.
@@ -92,14 +92,14 @@ flate2 = "1"
 # database, which is the size a backup reaches.
 blake3 = "1"
 # The secrets in an archive are encrypted, because an archive travels. RustCrypto, a proven stack,
-# which the rule for dependencies allows.
+# as crypto primitives come from ring or RustCrypto alone.
 chacha20poly1305 = "0.11"
 # The reader of a PKCS #12 file in `config/src/pkcs12.rs`. The format logic is ours, and these give
-# its parts, which the rule for dependencies allows: the types of the file and its KDF, the MAC, and
-# the types of the schemes. Each one is a release. A move to another line is a task of its own,
-# which runs the tests of each rule and both fuzz targets again. `pkcs5` reads only the IV of a
-# cipher that rule 5 names, and takes no feature: `3des` slices the IV of Triple DES of PBES2
-# without a check of its length.
+# its parts from RustCrypto, as crypto primitives come from ring or RustCrypto alone: the types of
+# the file and its KDF, the MAC, and the types of the schemes. Each one is a release. A move to
+# another line is a task of its own, with a decision of its own, which runs the tests of each rule
+# and both fuzz targets again. `pkcs5` reads only the IV of a cipher that rule 5 names, and takes no
+# feature: `3des` slices the IV of Triple DES of PBES2 without a check of its length.
 pkcs12 = { version = "0.1.0", default-features = false, features = ["kdf"] }
 pkcs5 = { version = "0.7.1", default-features = false }
 hmac = "0.12.1"

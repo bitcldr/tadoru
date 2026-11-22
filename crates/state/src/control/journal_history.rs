@@ -114,8 +114,8 @@ impl ControlStore {
         // The zones of the commands of the last places of the journal, by the key, which is the
         // whole history of most journals. A journal with more places is read whole, because a place
         // past them can tie it to another zone. That look took 80 ms on a debug build over 100,000
-        // places, and only a journal that took no write since its first write records its row with
-        // the zone needs it.
+        // places, and only a journal that took no write since builds began to record its row at the
+        // first write needs it.
         let mut placed = connection
             .prepare(
                 "SELECT DISTINCT z.zone

@@ -2685,7 +2685,7 @@ impl TelemetryStore {
     }
 
     /// Why the writer of a store in memory could not measure its room, and so writes no row: the
-    /// health of the query log gives it as `unmeasured`.
+    /// field `telemetry` of the health gives it as `unmeasured`.
     pub fn unmeasured(&self) -> Option<Unmeasured> {
         match &*self
             .stage
@@ -2699,8 +2699,8 @@ impl TelemetryStore {
     }
 
     /// Why a store in memory started empty at this start: a migration that did not fit its room, or
-    /// a reset that a stop left, which this start finished. The health of the query log gives it
-    /// beside `ready`.
+    /// a reset that a stop left, which this start finished. The field `telemetry` of the health
+    /// gives it as `emptied`, beside `ready`.
     pub fn emptied(&self) -> Option<Emptied> {
         self.stage.emptied.get().copied()
     }
