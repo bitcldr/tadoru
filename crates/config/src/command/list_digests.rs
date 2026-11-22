@@ -332,9 +332,9 @@ fn a_rollback_to_a_skipped_path_says_to_choose_another_revision() {
     assert!(!said.contains("Rename the file"), "{said}");
 }
 
-/// A rollback to a revision whose source names its list file in another case, as a build before
-/// the refusal wrote it, says to choose another revision or to change `path` in a new one: the
-/// revision cannot change (review LP-C2-002).
+/// A rollback to a revision whose source names its list file in another case, as a build before the
+/// refusal wrote it, says to choose another revision or to change `path` in a new one: the revision
+/// cannot change.
 #[test]
 fn a_rollback_to_a_path_in_another_case_says_to_choose_another_revision() {
     let (_dir, manager) = manager();

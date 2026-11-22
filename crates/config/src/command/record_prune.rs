@@ -1,5 +1,4 @@
-//! The window arm of the rounds that prune the record changes (ADR-095 Decision 10, ADR-161; task
-//! 9a2 of `07-zone-types.md`).
+//! The window arm of the rounds that prune the record changes.
 //!
 //! A batch holds the lock of the applier for itself alone and reads the clock right after it takes
 //! the lock. A request of a record change reads its clock under the same lock after its barrier,
@@ -158,8 +157,8 @@ pub(super) mod tests {
             .collect()
     }
 
-    /// The clock of a batch is read with the lock of the applier held: a clock that fails where
-    /// it is read without it passes. Break: the clock read before the lock (T9P-003).
+    /// The clock of a batch is read with the lock of the applier held: a clock that fails where it
+    /// is read without it passes. Break: the clock read before the lock.
     #[test]
     fn the_clock_of_a_batch_is_read_under_the_lock() {
         let (_dir, manager) = super::super::tests::manager();
@@ -282,11 +281,11 @@ pub(super) mod tests {
         body["command"].as_str().unwrap().to_owned()
     }
 
-    /// ADR-161 point 1, end to end through the request path: a repeat that comes before the prune
-    /// answers the stored refusal, its fast lookup reading the row before the transaction of the
-    /// batch. Once a batch of the window took the row, a repeat with the clock stepped back inside
-    /// the old window starts a new command, because the row is gone for good (reviews R9N-008,
-    /// R9C-005). Break: a lookup that the clock alone decides.
+    /// A pruned change ends its window for good, end to end through the request path: a repeat that
+    /// comes before the prune answers the stored refusal, its fast lookup reading the row before
+    /// the transaction of the batch. Once a batch of the window took the row, a repeat with the
+    /// clock stepped back inside the old window starts a new command, because the row is gone for
+    /// good. Break: a lookup that the clock alone decides.
     #[test]
     fn a_pruned_change_is_new_again_even_where_the_clock_steps_back() {
         let (_dir, manager, _live) = crate::command::updates::tests::serving();

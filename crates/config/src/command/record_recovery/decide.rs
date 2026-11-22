@@ -1,5 +1,5 @@
 //! The decision of a pending change of records against what a start read of the journal of its
-//! zone (ADR-095 Decision 6, step 1, as ADR-170 amends it). It reads no file and no database.
+//! zone. It reads no file and no database.
 
 use state::JournalPlace;
 use tadoru_core::CommandId;
@@ -24,13 +24,13 @@ pub(super) const TORN_CUT: &str = "the start cut a torn frame at its place in th
 /// The problem of a command that a start settles `unknown`: no reading reaches its frame again.
 pub(super) const DROPPED: &str =
     "a cut below its place, or a remake, replaced the journal of the change";
-/// The detail of the stored answer `not-in-journal` (the maintainer's decision on R8P-011).
+/// The detail of the stored answer `not-in-journal`.
 pub(super) const NOT_IN_JOURNAL: &str =
     "The start found no whole frame of this change at its place in the journal";
 /// The detail of the stored answer `unknown`.
 pub(super) const NOT_KNOWN: &str = "Read the records before you send the change again";
 
-/// What a start does with a pending row (ADR-095 Decision 6 step 1, as ADR-170 amends it).
+/// What a start does with a pending row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Decision {
     /// The running revision does not read the journal of the row, so it stays pending until a
@@ -60,11 +60,11 @@ pub(super) enum Decision {
 /// a cut replaced the intended one: a read of the ledger, which can fail.
 ///
 /// The rules come in this order. A zone that the running revision does not read keeps the row
-/// pending. A cut below the place or a remake settles it `unknown`. A base of the
-/// current journal at or past the place stops the zone (point 2), before any other reason that the
-/// file does not read. Then the frame at the place decides. A row never settles `failed` or
-/// `unknown` where the ledger gives its place to its own command, or where the journal holds a
-/// frame of the command at another place: the zone stops instead (R8A-004, R8AA-005).
+/// pending. A cut below the place or a remake settles it `unknown`. A base of the current journal
+/// at or past the place stops the zone, before any other reason that the file does not read. Then
+/// the frame at the place decides. A row never settles `failed` or `unknown` where the ledger gives
+/// its place to its own command, or where the journal holds a frame of the command at another
+/// place: the zone stops instead.
 pub(super) fn decide(
     command: &CommandId,
     place: JournalPlace,

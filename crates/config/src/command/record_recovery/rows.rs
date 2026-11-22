@@ -1,6 +1,6 @@
-//! The recovery of the rows of the changes of records at a start (plan 3 of tasks 8a and 8b,
-//! sections 2 to 4): one read of every row with a place, the reading of each zone with rows, the
-//! check of every settled row before any repair, and the hold of each command that waits.
+//! The recovery of the rows of the changes of records at a start: one read of every row with a
+//! place, the reading of each zone with rows, the check of every settled row before any repair, and
+//! the hold of each command that waits.
 
 use std::collections::BTreeMap;
 
@@ -43,7 +43,7 @@ struct Repair {
 
 impl ConfigManager {
     /// The recovery of every row of a change of records with a place, at `now`, read once
-    /// (`placed_record_changes`), by the zones of the rows (R8P-001, R8P-012, R8Q-001):
+    /// (`placed_record_changes`), by the zones of the rows:
     /// - The list does not read: every zone stops, and the commands that rows name are held, by
     ///   `recover`, as before.
     /// - A row does not read, names no zone id, or is a settled row whose journal is of another
@@ -56,8 +56,8 @@ impl ConfigManager {
     /// - Each pending row is decided from the same reading, where `decides` holds and the checks
     ///   of its zone did not stop it ([`ConfigManager::decide_pending`]). Else it holds its zone.
     ///
-    /// `decides` is false where the start could not tell which commands rows name: every command
-    /// at `received` then waits, so the start decides and repairs nothing (R8AA-009).
+    /// `decides` is false where the start could not tell which commands rows name: every command at
+    /// `received` then waits, so the start decides and repairs nothing.
     pub(super) fn recover_records(
         &self,
         now: i64,
@@ -138,7 +138,7 @@ impl ConfigManager {
 
     /// The recovery of the rows of `zone` at `now`. A settled row that agrees and whose command
     /// stayed at `received` goes to `repair`. The settled rows are checked first, and the pending
-    /// rows of a zone that a check stops wait undecided (R8AA-004).
+    /// rows of a zone that a check stops wait undecided.
     fn recover_zone(
         &self,
         now: i64,
@@ -156,10 +156,9 @@ impl ConfigManager {
             self.hold_rows(None, rows.iter(), recovered);
             return;
         };
-        // Whether each journal of the rows is of the zone, once each (R8AA-010). A ledger that
-        // cannot say stops the zone until the next start, whatever the state of the commands of
-        // its rows, because no row of it is checked, and each command at `received` holds it
-        // (R8C-001).
+        // Whether each journal of the rows is of the zone, once each. A ledger that cannot say
+        // stops the zone until the next start, whatever the state of the commands of its rows,
+        // because no row of it is checked, and each command at `received` holds it.
         let of_zone = match self.journals_of(&id, rows) {
             Ok(of_zone) => of_zone,
             Err(error) => {
@@ -177,7 +176,7 @@ impl ConfigManager {
         };
         // A row whose journal the ledger does not give as of its zone can change another journal,
         // which no row names, so it holds every zone, as before. A settled one stops every zone
-        // too: its frame can be in a journal that no check reads (R8Q-001).
+        // too: its frame can be in a journal that no check reads.
         let (rows, stray): (Vec<&PlacedRecordChange>, Vec<&PlacedRecordChange>) = rows
             .iter()
             .partition(|row| of_zone.get(&row.place().journal) == Some(&true));
@@ -278,7 +277,7 @@ impl ConfigManager {
     /// Hold the zone `zone`, or every zone for `None`, as owing the result of `command`, which
     /// stays at `received` for the start that `until` names. A zone that owes a result already
     /// keeps it. Where its entry is a row that waits for the replay of this start, the command is
-    /// kept beside it, so the zone stays held when that row settles (R8BA-011).
+    /// kept beside it, so the zone stays held when that row settles.
     pub(super) fn hold_at_start(
         &self,
         zone: Option<zone::ZoneId>,

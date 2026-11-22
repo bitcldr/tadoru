@@ -1,5 +1,5 @@
-//! The settlement of a pending change of records by the start (plan 3 of tasks 8a and 8b, section
-//! 9): one call of the ledger, once more after an error, and what the ledger answered.
+//! The settlement of a pending change of records by the start: one call of the ledger, once more
+//! after an error, and what the ledger answered.
 
 use tadoru_core::CommandId;
 
@@ -13,7 +13,7 @@ pub(in crate::command) enum StartSettled {
     /// The ledger answered with an error twice, so the row is pending, and the zone owes it.
     Owed,
     /// The ledger and the start disagree, as this says: the row settled otherwise, the key holds no
-    /// row of the command, or another command holds the place. The zone stops (R8Q-002).
+    /// row of the command, or another command holds the place. The zone stops.
     Disagrees(String),
 }
 

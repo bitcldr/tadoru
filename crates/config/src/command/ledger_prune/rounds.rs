@@ -1,7 +1,6 @@
-//! The ledger arm in the rounds of the prunes with real rows of every arm (ADR-157, ADR-163,
-//! ADR-166; tasks L2b1, L2d4 and L2b2b of `10-dynamic-updates-later.md`, review LPP-012). The
-//! arms are the real batches that `batch_of` gives the rounds, so the share of a tick, the start
-//! and the cutoff are those of the server.
+//! The ledger arm in the rounds of the prunes with real rows of every arm. The arms are the real
+//! batches that `batch_of` gives the rounds, so the share of a tick, the start and the cutoff are
+//! those of the server.
 
 #![allow(clippy::unwrap_used)]
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
@@ -221,10 +220,10 @@ fn a_tick_takes_the_rows_past_the_cutoff_alone() {
     assert!(manager.control.get(&id("update:at")).unwrap().is_some());
 }
 
-/// The ledger stays in a tick while its batches spend their allowance, though they delete
-/// nothing: 2,500 rows with no stamp take three batches of stamps, and after a restart 2,500 stamps
-/// 100 days ahead take three batches of caps, each tick ending at the short batch (review L2S-001).
-/// Break: `more` read as the delete of 100 alone.
+/// The ledger stays in a tick while its batches spend their allowance, though they delete nothing:
+/// 2,500 rows with no stamp take three batches of stamps, and after a restart 2,500 stamps 100 days
+/// ahead take three batches of caps, each tick ending at the short batch. Break: `more` read as the
+/// delete of 100 alone.
 #[cfg(debug_assertions)]
 #[test]
 fn the_ledger_stays_in_a_tick_while_it_stamps_or_caps() {

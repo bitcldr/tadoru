@@ -1,6 +1,5 @@
 //! The key `record_expiry` of a zone, judged at the head of the zone, the files of the revision
-//! with the journal replayed, when a revision turns it on or off (ADR-334 point 2, reviews
-//! ZE-A-001 and ZE-A-002 of `11-console-parity/01-zone-editing.md`).
+//! with the journal replayed, when a revision turns it on or off.
 //!
 //! - A turn on, a rollback included, is refused over an expiry time at or before now, so an old
 //!   mark or note never deletes a record at once (`expiry-past-on`). It is refused too while the
@@ -13,9 +12,8 @@
 //!
 //! A start and a restore adopt what they find, and a refusal there takes DNS down, so neither is
 //! judged by these rules of the key. Every rule of a zone still runs on the files that they read:
-//! files that leave no NS of the apex without an expiry time stop a start (ADR-334 point 5,
-//! decision 391). The zone clock holds the sweep of a restore onto another state root (ADR-334
-//! point 7).
+//! files that leave no NS of the apex without an expiry time stop a start. The zone clock holds the
+//! sweep of a restore onto another state root.
 
 use std::path::{Path, PathBuf};
 

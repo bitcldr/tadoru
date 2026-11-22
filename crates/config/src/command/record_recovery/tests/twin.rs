@@ -1,7 +1,7 @@
-//! The recovered answer of a change of records is the live answer byte for byte (ADR-095 Decision
-//! 6, R8P-010, R8Q-010, task 8b2, R8B-004): two copies of one root, before the change, start it
-//! under one command id. In one it lands. In the other its landing crashes right after its frame,
-//! and the start after the crash stores the answer that the landing gave.
+//! The recovered answer of a change of records is the live answer byte for byte: two copies of one
+//! root, before the change, start it under one command id. In one it lands. In the other its
+//! landing crashes right after its frame, and the start after the crash stores the answer that the
+//! landing gave.
 
 use super::pending::{cut_at, remade, row};
 use super::{answer, id};
@@ -147,12 +147,11 @@ fn recovered(dir: &tempfile::TempDir, key: &str) -> (Answer, Option<[u8; 16]>) {
 }
 
 /// The answer that a start stores after a crash is the answer that the landing gave in a copy of
-/// the same root, under the same command id, compared as bytes: the version in the row, the
-/// status, the ETag and the body (R8B-004, R8BA-014). It holds without a cut and with a cut at the
-/// place, which gives the journal a new identity, for each journal before the change: the first,
-/// a cut whose header names its replacement, one whose prune raised the base, and one that a
-/// remake made (R8BA-004). A second start of the same root stops nothing, keeps the answer, and
-/// sets the head at the journal (R8BA-006).
+/// the same root, under the same command id, compared as bytes: the version in the row, the status,
+/// the ETag and the body. It holds without a cut and with a cut at the place, which gives the
+/// journal a new identity, for each journal before the change: the first, a cut whose header names
+/// its replacement, one whose prune raised the base, and one that a remake made. A second start of
+/// the same root stops nothing, keeps the answer, and sets the head at the journal.
 #[test]
 fn the_recovered_answer_is_the_live_answer() {
     state::control::testing::draw_record_ids(Some(DRAWN));

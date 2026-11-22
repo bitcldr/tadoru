@@ -1,6 +1,5 @@
-//! The version of the records of a zone in the answer of a change of records that the start
-//! settles `applied` (ADR-095 Decision 6, the last paragraph of the recovery, and Decision 7;
-//! R8P-010): the files of the revision of its row, and its own journal up to its place.
+//! The version of the records of a zone in the answer of a change of records that the start settles
+//! `applied`: the files of the revision of its row, and its own journal up to its place.
 
 use state::JournalPlace;
 use zone::journal::{Header, JournalId, Replacement};
@@ -13,13 +12,12 @@ use super::reading::FileOf;
 impl ConfigManager {
     /// The version of the records of `zone` that the live answer of a change at `place` under
     /// `revision` named, from the current file `file` of the zone, which holds every frame up to
-    /// `place` with its checksum. The files are those that the record of
-    /// `revision` gives the zone, the base is the base of its marks where they name the journal of
-    /// `place`, and else the base of the header of that journal, and the history is the digest of
-    /// that journal up to `place`. `Ok(None)` only where the ledger holds no record of `revision`,
-    /// or one that does not decode, which settles `applied` with no version. A read of
-    /// the ledger that fails, or any other input that is missing, is an error, and the row stays
-    /// pending for the next start (R8B-003).
+    /// `place` with its checksum. The files are those that the record of `revision` gives the zone,
+    /// the base is the base of its marks where they name the journal of `place`, and else the base
+    /// of the header of that journal, and the history is the digest of that journal up to `place`.
+    /// `Ok(None)` only where the ledger holds no record of `revision`, or one that does not decode,
+    /// which settles `applied` with no version. A read of the ledger that fails, or any other input
+    /// that is missing, is an error, and the row stays pending for the next start.
     pub(super) fn historical_version(
         &self,
         zone: &zone::ZoneId,
@@ -62,8 +60,8 @@ impl ConfigManager {
 
     /// The header that journal `journal` of `zone` had when the change landed: the header of the
     /// file where the file holds that journal. Else a cut replaced it, which keeps its base and its
-    /// checksum, and the ledger gives the replacement of `journal` itself, which its header named
-    /// (R8Q-010). No prune moves a base while the change waits.
+    /// checksum, and the ledger gives the replacement of `journal` itself, which its header named.
+    /// No prune moves a base while the change waits.
     fn intended_header(
         &self,
         zone: &zone::ZoneId,

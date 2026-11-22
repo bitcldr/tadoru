@@ -71,8 +71,8 @@ pub(super) fn file_journal(dir: &tempfile::TempDir) -> [u8; 16] {
 
 /// A new journal that a crash left in `updates.jnl.new`, recorded in the ledger, in a zone with a
 /// settled row of a change of records and no command that waits, is finished by `recover`, before
-/// the rows are read for their decisions (R8P-004, R8Q-006, break B2). A zone with no such row
-/// keeps it for its next writer, as before.
+/// the rows are read for their decisions. A zone with no such row keeps it for its next writer, as
+/// before.
 #[test]
 fn the_start_finishes_a_new_journal_of_a_zone_with_a_row() {
     for (case, row) in [("a settled row", true), ("no row", false)] {
@@ -115,10 +115,10 @@ fn the_start_finishes_a_new_journal_of_a_zone_with_a_row() {
     }
 }
 
-/// A zone that the recovery of a start stops is published stopped by a generation before the
-/// replay of the start, as the reconcile of the start runs one, and by the replay, which keeps the
-/// reason. A stop of every zone stops each zone of an operator, and a zone that a generation adds
-/// after the start (task 8a4b).
+/// A zone that the recovery of a start stops is published stopped by a generation before the replay
+/// of the start, as the reconcile of the start runs one, and by the replay, which keeps the reason.
+/// A stop of every zone stops each zone of an operator, and a zone that a generation adds after the
+/// start.
 #[test]
 fn the_stops_of_a_start_hold_through_the_replay_and_every_generation() {
     let (dir, manager, _live) = serving();
@@ -178,7 +178,7 @@ pub(super) fn other_zone(manager: &ConfigManager, name: &str, add: bool) {
 }
 
 /// A zone that the recovery of the start stopped stays stopped with its reason when a generation
-/// deletes it and another makes it again under its name, until the process ends (R8A-006).
+/// deletes it and another makes it again under its name, until the process ends.
 #[test]
 fn a_stop_of_the_start_holds_for_a_zone_made_again() {
     let (dir, manager, _live) = two_zones();
@@ -206,9 +206,9 @@ fn a_stop_of_the_start_holds_for_a_zone_made_again() {
     assert_eq!(stop_of(&live, &id()), None);
 }
 
-/// The start reads the journal of a zone once, by its rules (task 8a4c): a zone that serves its
-/// journal reads whole, a zone that a rollback lists has no chain and keeps its file, a missing
-/// file does not read, and a file that lost a frame that the ledger knows is lost (R8AA-001).
+/// The start reads the journal of a zone once, by its rules: a zone that serves its journal reads
+/// whole, a zone that a rollback lists has no chain and keeps its file, a missing file does not
+/// read, and a file that lost a frame that the ledger knows is lost.
 #[test]
 fn the_start_reads_the_journal_of_a_zone_by_its_rules() {
     for case in ["whole", "listed", "missing", "lost"] {
@@ -256,8 +256,8 @@ fn the_start_reads_the_journal_of_a_zone_by_its_rules() {
 }
 
 /// A zone that the recovery of the start stops, and that the replay of the start stops for its
-/// journal too, publishes both reasons: the reason of the start first, and then the replay's
-/// (ADR-170 point 8, R8C-002). Every generation after keeps that reason.
+/// journal too, publishes both reasons: the reason of the start first, and then the replay's. Every
+/// generation after keeps that reason.
 #[test]
 fn a_zone_that_the_start_and_the_replay_stop_names_both_reasons() {
     let (dir, manager, _live) = two_zones();
@@ -358,10 +358,10 @@ pub(super) fn state_of(manager: &ConfigManager, command: &CommandId) -> CommandS
     manager.control.get(command).unwrap().unwrap().state
 }
 
-/// A settled row whose frame the journal holds, `failed` or `unknown` as another build settled
-/// it, stops its zone at the start: it answers SERVFAIL with the reason, which names the command,
-/// and the other zone serves. Where its command stayed at `received`, it is not moved on, and the
-/// zone owes it (R8P-001).
+/// A settled row whose frame the journal holds, `failed` or `unknown` as another build settled it,
+/// stops its zone at the start: it answers SERVFAIL with the reason, which names the command, and
+/// the other zone serves. Where its command stayed at `received`, it is not moved on, and the zone
+/// owes it.
 #[cfg(debug_assertions)]
 #[test]
 fn a_settled_row_whose_frame_is_served_stops_its_zone() {
@@ -463,8 +463,8 @@ fn a_settled_row_that_agrees_is_repaired() {
 
 /// A settled row that agrees with its journal and stayed at `received` is not moved on where the
 /// start stops its zone for another row, or stops every zone: every row is checked before any
-/// repair, and a stop holds the zone (R8AA-006 a and b). The command stays at `received`, and its
-/// zone owes it.
+/// repair, and a stop holds the zone. The command stays at `received`, and its zone owes
+/// it.
 #[cfg(debug_assertions)]
 #[test]
 fn a_zone_that_the_start_stops_repairs_no_row() {
@@ -538,7 +538,7 @@ fn a_zone_that_the_start_stops_repairs_no_row() {
 
 /// A settled row that names a zone that is no zone id, or whose journal is a journal of another
 /// zone, gives no journal that the start can check, so every zone stops, with a reason that names
-/// the zone or the command (R8AA-006 c and d).
+/// the zone or the command.
 #[cfg(debug_assertions)]
 #[test]
 fn a_row_with_no_journal_of_its_zone_stops_every_zone() {
@@ -592,10 +592,9 @@ fn a_row_with_no_journal_of_its_zone_stops_every_zone() {
     }
 }
 
-/// A `failed` row whose zone the running revision gives no chain, as a rollback that lists the
-/// zone gives it, is no agreement where the file of the zone holds its frame: a later revision can
-/// bind that journal again and serve the change. The zone stops, and stays stopped through a
-/// generation (R8B-001).
+/// A `failed` row whose zone the running revision gives no chain, as a rollback that lists the zone
+/// gives it, is no agreement where the file of the zone holds its frame: a later revision can bind
+/// that journal again and serve the change. The zone stops, and stays stopped through a generation.
 #[test]
 fn a_failed_row_whose_frame_waits_in_an_unread_journal_stops_its_zone() {
     let (dir, manager, _live) = two_zones();
@@ -617,8 +616,7 @@ fn a_failed_row_whose_frame_waits_in_an_unread_journal_stops_its_zone() {
 }
 
 /// Where the ledger cannot say which commands rows name, the start moves no command on: a settled
-/// row that agrees with its journal and stayed at `received` stays there, and its zone owes it
-/// (R8AA-009, R8AA-006 h).
+/// row that agrees with its journal and stayed at `received` stays there, and its zone owes it.
 #[cfg(debug_assertions)]
 #[test]
 fn a_ledger_that_cannot_name_the_commands_of_rows_repairs_nothing() {
@@ -645,8 +643,7 @@ fn a_ledger_that_cannot_name_the_commands_of_rows_repairs_nothing() {
 /// Where the ledger cannot say whether the journal of a row is a journal of its zone, the start
 /// stops that zone until the next start, whatever the state of its commands: a `failed` row whose
 /// frame the journal holds cannot be checked, so the zone answers SERVFAIL, and the other zone
-/// serves. The next start, whose read does not fail, checks the row and stops the zone for it
-/// (R8C-001).
+/// serves. The next start, whose read does not fail, checks the row and stops the zone for it.
 #[test]
 fn a_ledger_that_cannot_say_whose_journal_stops_its_zone() {
     let (dir, manager, _live) = two_zones();
@@ -700,8 +697,8 @@ fn a_generation_before_the_replay_keeps_the_stop_of_the_start() {
     assert!(replayed.stopped.iter().any(|(zone, _)| *zone == id()));
 }
 
-/// A new journal of a zone with a settled row that does not finish stops the zone: the check of
-/// the row cannot run on the journal that the zone serves (R8Q-006).
+/// A new journal of a zone with a settled row that does not finish stops the zone: the check of the
+/// row cannot run on the journal that the zone serves.
 #[test]
 fn a_finish_that_fails_stops_a_zone_with_a_settled_row() {
     let (dir, manager, _live) = two_zones();
@@ -720,11 +717,10 @@ fn a_finish_that_fails_stops_a_zone_with_a_settled_row() {
 }
 
 /// Where the ledger cannot list the rows, or one row does not read, nothing says which journal a
-/// change can change: every zone stops, and a name of each answers SERVFAIL, not only its writers
-/// (R8Q-001, break B3). A row does not read where a rule of migration 10 fails, where a column
-/// does not decode as the read of one row decodes it (R8A-001), and where a result that names no
-/// place holds a place (R8A-002). The reason names the key of the row. A zone that a generation
-/// adds after the start stops too.
+/// change can change: every zone stops, and a name of each answers SERVFAIL, not only its writers.
+/// A row does not read where a rule of migration 10 fails, where a column does not decode as the
+/// read of one row decodes it, and where a result that names no place holds a place. The reason
+/// names the key of the row. A zone that a generation adds after the start stops too.
 #[cfg(debug_assertions)]
 #[test]
 fn a_ledger_that_does_not_read_stops_every_zone() {
@@ -836,13 +832,13 @@ fn bench_zone(manager: &ConfigManager, label: &str) -> zone::ZoneId {
     id
 }
 
-/// The cost of the recovery of every settled row at a start (R8Q-007, R8A-009, R8AA-011):
-/// `TADORU_RECOVERY_ROWS` settled rows, 20,000 by default, over `TADORU_RECOVERY_ZONES` zones, 1 by
-/// default, each row `applied` at its own frame of the journal of its zone, read by `recover` once.
-/// Each zone with rows costs two syncs of its file and the finish of its new journal at every
-/// start. The rows are copies of one landed row, written in one transaction past the triggers of
-/// the ledger, which the read does not run. Run it in release mode:
-/// `cargo test --release -p config --lib -- --ignored the_start_checks_a_full_window --nocapture`.
+/// The cost of the recovery of every settled row at a start: `TADORU_RECOVERY_ROWS` settled rows,
+/// 20,000 by default, over `TADORU_RECOVERY_ZONES` zones, 1 by default, each row `applied` at its
+/// own frame of the journal of its zone, read by `recover` once. Each zone with rows costs two
+/// syncs of its file and the finish of its new journal at every start. The rows are copies of one
+/// landed row, written in one transaction past the triggers of the ledger, which the read does not
+/// run. Run it in release mode: `cargo test --release -p config --lib -- --ignored
+/// the_start_checks_a_full_window --nocapture`.
 #[test]
 #[ignore]
 fn the_start_checks_a_full_window() {

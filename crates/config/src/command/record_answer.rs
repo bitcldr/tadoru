@@ -521,8 +521,8 @@ unknown The outcome of the change is not known";
                  \"turn_off\":[],\"turn_on\":[],\"set_ttl\":[\"applied\"]}}}}"
             )
         );
-        // `replace` and then `notes` after `set_ttl`, each only where the change holds a line of it,
-        // and the five arrays of before always there (review RL14-P-003, the plan of task 14, Q3).
+        // `replace` and then `notes` after `set_ttl`, each only where the change holds a line of
+        // it, and the five arrays of before always there.
         let lists = change_body(
             &id,
             ChangeResult::Applied {

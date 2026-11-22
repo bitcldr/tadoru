@@ -1,8 +1,7 @@
-//! The stops of a start for the changes of records (plan 3 of tasks 8a and 8b, section 5): a zone
-//! whose row and journal disagree, and every zone where the ledger cannot list the rows or one row
-//! does not read (R8Q-001). Nothing is published at `recover`, so a stop goes into the stops of the
-//! process, which every generation keeps, and into the stops that the replay of the start adds to
-//! what it publishes.
+//! The stops of a start for the changes of records: a zone whose row and journal disagree, and
+//! every zone where the ledger cannot list the rows or one row does not read. Nothing is published
+//! at `recover`, so a stop goes into the stops of the process, which every generation keeps, and
+//! into the stops that the replay of the start adds to what it publishes.
 
 use std::sync::Arc;
 

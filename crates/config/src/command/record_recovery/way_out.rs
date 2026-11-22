@@ -1,7 +1,7 @@
 //! Whether the recovery of the next start stops a zone for its changes of records, as a journal
-//! command reads it before a cut or a remake (R8AA-002). A cut below the place of the change, or
-//! a remake, is the way out of such a stop that ADR-170 names, so the journal commands take such a
-//! zone as they take a zone that the replay stops for its journal.
+//! command reads it before a cut or a remake. A cut below the place of the change, or a remake, is
+//! the way out of such a stop, so the journal commands take such a zone as they take a zone that
+//! the replay stops for its journal.
 
 use state::PlacedRecordChange;
 
@@ -58,7 +58,7 @@ impl ConfigManager {
     }
 
     /// The stop of a change of records at `received` in `unfinished` that has no row, where the
-    /// file of `reading` holds its frame (R8P-003, R8A-005).
+    /// file of `reading` holds its frame.
     fn unrowed_stop(&self, unfinished: &[state::Recorded], reading: &Reading) -> Option<String> {
         let Reading::Read { file, .. } = reading else {
             return None;

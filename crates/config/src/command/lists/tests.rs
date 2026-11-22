@@ -1,6 +1,6 @@
-//! The lists of differences of each publish (`docs/12-zone-replication/03-ixfr.md`, tasks 9 and
-//! 10). Each list is checked by the strict apply of `zone::testing`: the differences from a copy
-//! of a version that served give the zone that serves now.
+//! The lists of differences of each publish. Each list is checked by the strict apply of
+//! `zone::testing`: the differences from a copy of a version that served give the zone that serves
+//! now.
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -337,13 +337,12 @@ fn an_acme_record_adds_one_difference_and_its_removal_another() {
     applies(&live, "example-test", &before);
 }
 
-/// A change of the times of aging alone keeps the serial and the content that the digest covers,
-/// so its journal publish keeps the list itself, the same value (W11-001, ADR-156). No writer of
-/// the applier makes one yet, so the test gives the helper the change of `Zone::update_aged`, as
-/// the writer of an aging sweep will (A6b of `10-dynamic-updates-later.md`): a timed add of `t`,
-/// then the same add eight days later. The control: a timed add of a new name adds one
-/// difference. Break: a digest that counts the times gives the list another content at its serial
-/// (rule 4), which empties it.
+/// A change of the times of aging alone keeps the serial and the content that the digest covers, so
+/// its journal publish keeps the list itself, the same value. No writer of the applier makes one
+/// yet, so the test gives the helper the change of `Zone::update_aged`, as the writer of an aging
+/// sweep will: a timed add of `t`, then the same add eight days later. The control: a timed add of
+/// a new name adds one difference. Break: a digest that counts the times gives the list another
+/// content at its serial (rule 4), which empties it.
 #[test]
 fn a_change_of_times_alone_keeps_the_list() {
     let (_dir, manager, live) = kept_with("[update.aging]\n");
@@ -399,13 +398,11 @@ fn a_change_of_times_alone_keeps_the_list() {
     );
 }
 
-/// A change of notes alone keeps the serial and the content that the digest covers, so its
-/// journal publish keeps the list itself, the same value. No writer of the
-/// applier makes one yet, so the test gives the helper a frame of notes that
-/// `Transaction::change` writes from a change, as the record change will (task 14 of
-/// `11-console-parity/01-zone-editing.md`). The control: an update that adds a name adds one
-/// difference. Break: hash the comment of each record into `Zone::transferable`, and the list
-/// meets another content at its serial, which empties it.
+/// A change of notes alone keeps the serial and the content that the digest covers, so its journal
+/// publish keeps the list itself, the same value. The test gives the helper a frame of notes that
+/// `Transaction::change` writes from a change, as the change of records does. The control: an
+/// update that adds a name adds one difference. Break: hash the comment of each record into
+/// `Zone::transferable`, and the list meets another content at its serial, which empties it.
 #[test]
 fn a_change_of_notes_alone_keeps_the_list() {
     let (_dir, manager, live) = kept();
@@ -512,12 +509,12 @@ fn a_change_of_records_adds_one_difference() {
 }
 
 /// A zone that an update of another zone puts back by its `Arc`, because its last append did not
-/// settle, keeps its list itself (risk K3 of the plan, ADR-316). `Zones::with_zones_from` drops
-/// the list of each zone that it puts back, and the journal publish names every operator's zone,
-/// so rule 3 gives it back. `example.test` takes two updates, then a third whose zones hook panics,
-/// which leaves its head unsettled and its list as it was. An update of `other.test` then reads
-/// `example.test` as a held zone. The control: the list of `other.test` grows. Break: a journal
-/// publish that names the zone of the update alone leaves `example.test` with no list.
+/// settle, keeps its list itself. `Zones::with_zones_from` drops the list of each zone that it puts
+/// back, and the journal publish names every operator's zone, so rule 3 gives it back.
+/// `example.test` takes two updates, then a third whose zones hook panics, which leaves its head
+/// unsettled and its list as it was. An update of `other.test` then reads `example.test` as a held
+/// zone. The control: the list of `other.test` grows. Break: a journal publish that names the zone
+/// of the update alone leaves `example.test` with no list.
 #[test]
 fn a_zone_whose_head_did_not_settle_keeps_its_list_through_an_update_of_another() {
     let (dir, manager) = manager();
@@ -568,10 +565,10 @@ fn a_zone_whose_head_did_not_settle_keeps_its_list_through_an_update_of_another(
 
 /// A journal publish whose zone that serves is not the zone that its change was applied to takes
 /// the difference over every owner: here the base is an equal copy, in another place, so the zone
-/// publishes as `Generation`. The control: the zone that serves as the base publishes as
-/// `Journal`, the cheap walk of the owners. Both give the exact difference, the deletion of
-/// `h05`. Breaks: drop the check of the base, and the copy publishes as `Journal`; a check that
-/// always fails, and the zone that serves publishes as `Generation` (R-IX9A-003).
+/// publishes as `Generation`. The control: the zone that serves as the base publishes as `Journal`,
+/// the cheap walk of the owners. Both give the exact difference, the deletion of `h05`. Breaks:
+/// drop the check of the base, and the copy publishes as `Journal`; a check that always fails, and
+/// the zone that serves publishes as `Generation`.
 #[test]
 fn a_journal_publish_off_its_base_walks_every_owner() {
     let (_dir, manager, live) = kept();
@@ -614,11 +611,10 @@ fn a_journal_publish_off_its_base_walks_every_owner() {
     }
 }
 
-/// A manager whose switch nobody set keeps no list: no zone gets one through a generation and
-/// two updates, and no owners of a change are built for one (R-IX9-001). The control: the same
-/// run with the lists kept gives the zone a list, and builds the owners of each update once.
-/// Breaks: a manager that keeps the lists by default, and owners built before the check of the
-/// switch.
+/// A manager whose switch nobody set keeps no list: no zone gets one through a generation and two
+/// updates, and no owners of a change are built for one. The control: the same run with the lists
+/// kept gives the zone a list, and builds the owners of each update once. Breaks: a manager that
+/// keeps the lists by default, and owners built before the check of the switch.
 #[test]
 fn no_list_exists_where_the_switch_is_off() {
     for lists in [DifferenceLists::Off, DifferenceLists::Kept] {
@@ -660,12 +656,12 @@ fn no_list_exists_where_the_switch_is_off() {
     }
 }
 
-/// The line of a list that starts empty goes out once the publish of its set lands, and never for
-/// a publish that fails after its lists were decided (R-IX9A-004). An update that deletes 20 of
-/// the 24 hosts gives a difference past the octets of a whole answer of the zone after, so its list
-/// starts empty with `bound`. The first try stops after the row of the witness, before its append,
-/// as a crash there does: it logs no line, and the list stays as it was. The control: the same
-/// update again lands and logs the line. Break: log the lines where the lists are decided.
+/// The line of a list that starts empty goes out once the publish of its set lands, and never for a
+/// publish that fails after its lists were decided. An update that deletes 20 of the 24 hosts gives
+/// a difference past the octets of a whole answer of the zone after, so its list starts empty with
+/// `bound`. The first try stops after the row of the witness, before its append, as a crash there
+/// does: it logs no line, and the list stays as it was. The control: the same update again lands
+/// and logs the line. Break: log the lines where the lists are decided.
 #[test]
 fn the_line_of_an_empty_list_goes_out_once_its_publish_lands() {
     let (_dir, manager, live) = kept();
@@ -846,9 +842,9 @@ enum Thawed {
 /// A thaw is a generation: the difference from the frozen zone to the thawed one goes over every
 /// owner. An edit adds one difference with the record, a serial written ahead with the records as
 /// they were adds one with the SOA alone, and a thaw with no edit, with `--serial-bump` or not,
-/// keeps its serial and the list itself (IX3P-003). The control is the case with the serial alone,
-/// which differs from a plain thaw only by the serial. Break: no list decided for a generation
-/// leaves none.
+/// keeps its serial and the list itself. The control is the case with the serial alone, which
+/// differs from a plain thaw only by the serial. Break: no list decided for a generation leaves
+/// none.
 #[test]
 fn a_thaw_adds_the_difference_of_what_it_changed() {
     for thawed in [
@@ -1097,11 +1093,10 @@ fn a_zone_at_a_new_apex_starts_empty() {
 }
 
 /// A stop of the process holds the zone until it leaves the set: no path lifts it inside the
-/// process (W8-007 of `01-serial-witness.md`). A stopped zone has no list. Once a generation
-/// deletes the zone and a later one makes it again, no zone served before it, so its list starts
-/// empty with `served-nothing`. The control: through a generation of another zone, the stop
-/// stands, and the zone still has no list. Break: a stop that publishes nothing leaves the zone
-/// serving with its list.
+/// process. A stopped zone has no list. Once a generation deletes the zone and a later one makes it
+/// again, no zone served before it, so its list starts empty with `served-nothing`. The control:
+/// through a generation of another zone, the stop stands, and the zone still has no list. Break: a
+/// stop that publishes nothing leaves the zone serving with its list.
 #[test]
 fn a_zone_that_a_stop_held_starts_empty_when_it_comes_back() {
     let (_dir, manager, live) = kept_static();

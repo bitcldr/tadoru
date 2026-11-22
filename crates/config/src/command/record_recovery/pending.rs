@@ -1,5 +1,4 @@
-//! The decision of the pending rows of a zone at a start (ADR-095 Decision 6 step 1, as ADR-170
-//! amends it; plan 3 of tasks 8a and 8b, section 4 B): each settles `failed` or `unknown`, stays
+//! The decision of the pending rows of a zone at a start: each settles `failed` or `unknown`, stays
 //! pending, waits for the replay of the start, or stops its zone.
 
 use state::PlacedRecordChange;
@@ -16,8 +15,7 @@ impl ConfigManager {
     /// The decision of the pending rows `rows` of zone `id` from `reading`, at `now`. One row is
     /// decided alone. Two or more are no state of this build, because a zone owes one result at
     /// most: they settle only where every one of them settles `unknown`, as after a cut below the
-    /// first place or a remake, and else the zone stops, with every command named (the
-    /// maintainer's decision D2).
+    /// first place or a remake, and else the zone stops, with every command named.
     pub(super) fn decide_pending(
         &self,
         now: i64,
@@ -123,7 +121,7 @@ impl ConfigManager {
         };
         let settlement = match decision {
             Decision::NotRead => {
-                tracing::warn!(%command, zone = %id, "the running revision does not read the journal of a pending change of records, so it waits for a later build (ADR-170)");
+                tracing::warn!(%command, zone = %id, "the running revision does not read the journal of a pending change of records, so it waits for a later build");
                 return hold(recovered, Until::LaterBuild);
             }
             Decision::Pending(why) => {
@@ -191,8 +189,7 @@ impl ConfigManager {
 }
 
 /// Why two or more pending rows `rows` of zone `id` stop it: a zone owes one result at most, so
-/// this build does not make the state (the maintainer's decision D2). The reason names every
-/// command, and the way out.
+/// this build does not make the state. The reason names every command, and the way out.
 fn two_pending(id: &zone::ZoneId, rows: &[&PlacedRecordChange]) -> String {
     let commands: Vec<String> = rows.iter().map(|row| row.command().to_string()).collect();
     format!(

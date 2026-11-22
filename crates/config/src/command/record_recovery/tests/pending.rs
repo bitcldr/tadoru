@@ -1,5 +1,5 @@
-//! The decision of each pending change of records at a start (tasks 8a5a and 8a5b), on the disk
-//! of a crash of its landing, with what an operator did with the server stopped.
+//! The decision of each pending change of records at a start, on the disk of a crash of its
+//! landing, with what an operator did with the server stopped.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use tadoru_core::{CommandId, CommandState};
@@ -157,11 +157,11 @@ pub(super) fn row(manager: &ConfigManager, key: &state::RecordKey) -> state::Rec
 }
 
 /// Each pending row that the start can decide, from the journal of its zone after a crash of its
-/// landing, and what an operator did with the server stopped (ADR-095 Decision 6 step 1, as
-/// ADR-170 amends it): `failed` with `not-in-journal` where no frame of it is at its place, or
-/// another command's, `unknown` after a cut below its place or a remake, and pending where its
-/// frame is there, through a cut that kept it too, or where the running revision does not read its
-/// journal. A settled row frees its zone, and a repeat of its key gets the stored answer.
+/// landing, and what an operator did with the server stopped: `failed` with `not-in-journal` where
+/// no frame of it is at its place, or another command's, `unknown` after a cut below its place or a
+/// remake, and pending where its frame is there, through a cut that kept it too, or where the
+/// running revision does not read its journal. A settled row frees its zone, and a repeat of its
+/// key gets the stored answer.
 #[test]
 fn each_pending_row_is_decided_from_its_journal() {
     enum Then {
@@ -293,11 +293,10 @@ fn each_pending_row_is_decided_from_its_journal() {
     }
 }
 
-/// The cases where the journal and the ledger disagree on a pending row, or a writer moved its
-/// base past it: the zone stops with the reason, which names the command, and the row stays
-/// pending with its command at `received` (ADR-170 point 2, R8P-001, R8P-005). A cut whose file
-/// lost its point is lost, by the rule of the replay, so the row is not decided from it: the
-/// replay stops the zone (R8AA-001).
+/// The cases where the journal and the ledger disagree on a pending row, or a writer moved its base
+/// past it: the zone stops with the reason, which names the command, and the row stays pending with
+/// its command at `received`. A cut whose file lost its point is lost, by the rule of the replay,
+/// so the row is not decided from it: the replay stops the zone.
 #[cfg(debug_assertions)]
 #[test]
 fn a_pending_row_that_its_journal_contradicts_stops_its_zone() {
@@ -396,7 +395,7 @@ fn a_pending_row_that_its_journal_contradicts_stops_its_zone() {
 /// A frame that the last run appended and witnessed, which the file then lost, as an older copy of
 /// the file put back loses it: the ledger knows its place, so the journal is lost by the rule of
 /// the replay. The start does not settle the row `failed` from that file. The row stays pending,
-/// its command at `received`, and the replay stops the zone as lost (R8AA-001).
+/// its command at `received`, and the replay stops the zone as lost.
 #[test]
 fn a_witnessed_frame_that_the_file_lost_keeps_its_row_pending() {
     let (dir, manager, _live) = two_zones();
@@ -425,11 +424,11 @@ fn a_witnessed_frame_that_the_file_lost_keeps_its_row_pending() {
     assert!(reason.contains("the journal is lost"), "{reason}");
 }
 
-/// A base past the place of a pending row, where the marks of the running revision are earlier
-/// than that base: the file does not hold the marks, so it does not read, and the base rule still
-/// stops the zone before that, with a reason that names the base, the place and the command
-/// (ADR-170 point 2, R8A-003). The zone answers SERVFAIL with that reason first. The replay stops
-/// it too, for the marks, and the reason that the zone carries names that after (R8C-002).
+/// A base past the place of a pending row, where the marks of the running revision are earlier than
+/// that base: the file does not hold the marks, so it does not read, and the base rule still stops
+/// the zone before that, with a reason that names the base, the place and the command. The zone
+/// answers SERVFAIL with that reason first. The replay stops it too, for the marks, and the reason
+/// that the zone carries names that after.
 #[test]
 fn a_base_past_a_pending_place_stops_its_zone_before_the_marks() {
     let (dir, manager, _live) = serving();
@@ -493,7 +492,7 @@ fn a_base_past_a_pending_place_stops_its_zone_before_the_marks() {
 /// Every settled row of a zone is checked before any pending row of it is decided. Where a check
 /// stops the zone, a pending row of it is not decided from the journal that the start rejected: a
 /// `failed` row with its frame at 2 stops the zone, and a pending row at 3, with no frame there,
-/// stays pending (R8AA-004).
+/// stays pending.
 #[test]
 fn a_zone_that_a_check_stops_decides_no_pending_row() {
     let (dir, manager, live) = two_zones();
@@ -513,9 +512,9 @@ fn a_zone_that_a_check_stops_decides_no_pending_row() {
     assert_eq!(state_of(&manager, &waiting), CommandState::Received);
 }
 
-/// A base of the file below the base that the ledger records for its journal breaks ADR-151 point
-/// 5, so the file does not read (`unheld_by_file`), and the start decides no pending row from it:
-/// the row stays pending, and the replay stops the zone by the same rule (R8AA-006 e).
+/// A base of the file below the base that the ledger records for its journal breaks the rule of the
+/// header base, so the file does not read (`unheld_by_file`), and the start decides no pending row
+/// from it: the row stays pending, and the replay stops the zone by the same rule.
 #[test]
 fn a_file_below_its_recorded_base_decides_no_pending_row() {
     let (dir, manager, _live) = two_zones();
@@ -535,9 +534,9 @@ fn a_file_below_its_recorded_base_decides_no_pending_row() {
     assert!(stop_of(&live, &id()).is_some());
 }
 
-/// Where the ledger cannot say which commands rows name, the start decides nothing of any row:
-/// a pending row with no frame at its place stays pending, its command waits, and nothing is
-/// settled or moved on (R8AA-009, R8AA-006 h).
+/// Where the ledger cannot say which commands rows name, the start decides nothing of any row: a
+/// pending row with no frame at its place stays pending, its command waits, and nothing is settled
+/// or moved on.
 #[cfg(debug_assertions)]
 #[test]
 fn a_ledger_that_cannot_name_the_commands_of_rows_decides_nothing() {
@@ -564,11 +563,10 @@ fn a_ledger_that_cannot_name_the_commands_of_rows_decides_nothing() {
     assert!(manager.owed_barrier(&id()).is_some());
 }
 
-/// A row that goes before its settlement, as another writer of the ledger can delete it, leaves
-/// the start a settlement of nothing: the zone stops, and the command stays at `received`, which
-/// the next start takes by the rule of a command of a change of records with no row (R8Q-002,
-/// break B4). A settlement that the ledger does not take twice leaves the row pending, and the
-/// zone held.
+/// A row that goes before its settlement, as another writer of the ledger can delete it, leaves the
+/// start a settlement of nothing: the zone stops, and the command stays at `received`, which the
+/// next start takes by the rule of a command of a change of records with no row. A settlement that
+/// the ledger does not take twice leaves the row pending, and the zone held.
 #[cfg(debug_assertions)]
 #[test]
 fn a_settlement_that_does_not_land_holds_or_stops_the_zone() {
@@ -622,9 +620,9 @@ fn a_settlement_that_does_not_land_holds_or_stops_the_zone() {
 }
 
 /// A command of the prefix `records:` with no row, whose frame the journal holds, has no stored
-/// answer: the generic recovery does not activate it, its zone stops, and it stays at `received`
-/// (R8P-003). The zone that holds the frame stops, where the ledger gives the command another
-/// zone too, and the other zone serves (R8A-005). With no frame, it is discarded, as before.
+/// answer: the generic recovery does not activate it, its zone stops, and it stays at `received`.
+/// The zone that holds the frame stops, where the ledger gives the command another zone too, and
+/// the other zone serves. With no frame, it is discarded, as before.
 #[cfg(debug_assertions)]
 #[test]
 fn a_change_of_records_with_no_row_and_a_frame_stops_its_zone() {
@@ -741,10 +739,9 @@ pub(super) fn pending_in(
 }
 
 /// Two pending rows of one zone stop it, whatever the journal holds of either: a zone owes one
-/// result at most, so this build makes no such state (the maintainer's decision D2). The zone
-/// answers SERVFAIL with a reason that names both commands, both rows stay pending, and both
-/// commands stay at `received`. It holds where neither row has its frame, and where one has its
-/// whole frame, a candidate of its own (R8B-002, R8A-008).
+/// result at most, so this build makes no such state. The zone answers SERVFAIL with a reason that
+/// names both commands, both rows stay pending, and both commands stay at `received`. It holds
+/// where neither row has its frame, and where one has its whole frame, a candidate of its own.
 #[test]
 fn two_pending_rows_of_one_zone_stop_it() {
     for case in ["no frame", "a frame of the first"] {
@@ -786,8 +783,8 @@ fn two_pending_rows_of_one_zone_stop_it() {
 
 /// The thaws that the running generation commits go into the journal before the rows are read: a
 /// pending row after a thaw that the last run did not append is decided against the journal with
-/// the thaw, which holds the marks of the revision (break P2). Read before the thaw, the journal
-/// lacks the head mark, and the row would stay pending.
+/// the thaw, which holds the marks of the revision. Read before the thaw, the journal lacks the
+/// head mark, and the row would stay pending.
 #[test]
 fn a_pending_row_is_decided_after_the_thaw_of_its_zone() {
     let (dir, frozen) = crate::command::updates::tests::thaw_not_appended();
@@ -840,7 +837,7 @@ fn a_pending_row_is_decided_after_the_thaw_of_its_zone() {
 }
 
 /// A change of records at `received` holds back the prune of its journal by itself, with no entry
-/// of the barrier, so no writer moves the base past its place (ADR-170 point 2, break B1).
+/// of the barrier, so no writer moves the base past its place.
 #[test]
 fn a_change_that_waits_holds_back_the_prune_of_its_journal() {
     let (dir, manager, live, journal_id) = crate::command::updates::tests::due_for_a_prune();
@@ -890,7 +887,7 @@ fn a_change_that_waits_holds_back_the_prune_of_its_journal() {
 
 /// The manual says what a restore does with a change of the archive that was still pending: it
 /// stays pending and holds its zone, as the start keeps a row whose journal the running revision
-/// does not read (ADR-170, break P3).
+/// does not read.
 #[test]
 fn the_manual_keeps_a_pending_change_of_an_archive_pending() {
     let page = std::fs::read_to_string(

@@ -1,6 +1,5 @@
-//! What the ledger arm reads of its clocks, and when (ADR-166 point 2; task L2d4b of
-//! `10-dynamic-updates-later.md`, reviews L2SN-002 and L2S-003): the instant reaches the store,
-//! which reads it after the writer lock, and a panic in a clock leaves one frame for the process.
+//! What the ledger arm reads of its clocks, and when: the instant reaches the store, which reads it
+//! after the writer lock, and a panic in a clock leaves one frame for the process.
 
 #![allow(clippy::unwrap_used)]
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
@@ -61,10 +60,10 @@ fn kept_from(manager: &ConfigManager, id: &str) -> Option<i64> {
 }
 
 /// The arm hands its timer to the store, which reads it once, under the writer lock that another
-/// connection finds held: before the store the first batch read it once, for the frame, and a
-/// later batch not at all, and the store read it once more, at the frame time of its stamp. After
-/// the store the arm reads it once, for the phase of the hold (reviews L2SN-002, L2BF-002). Break:
-/// the instant read before the store and handed to it as a constant.
+/// connection finds held: before the store the first batch read it once, for the frame, and a later
+/// batch not at all, and the store read it once more, at the frame time of its stamp. After the
+/// store the arm reads it once, for the phase of the hold. Break: the instant read before the store
+/// and handed to it as a constant.
 #[cfg(debug_assertions)]
 #[test]
 fn the_store_reads_the_timer_once_after_the_arm() {
@@ -120,8 +119,8 @@ fn the_store_reads_the_timer_once_after_the_arm() {
 
 /// A panic in the wall clock or in the instant of the frame, at the first batch, leaves no frame,
 /// and the next batch sets one and stamps by it. A panic in the timer of the store, after the
-/// writer lock, rolls the batch back and keeps the frame that stands (review L2S-003). Break: the
-/// lock of the frame taken with `unwrap`, which panics at every batch after the first panic.
+/// writer lock, rolls the batch back and keeps the frame that stands. Break: the lock of the frame
+/// taken with `unwrap`, which panics at every batch after the first panic.
 #[cfg(debug_assertions)]
 #[test]
 fn a_panic_in_a_clock_leaves_one_frame() {

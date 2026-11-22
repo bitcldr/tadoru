@@ -4,13 +4,12 @@
 //! The route reads a request into the lines of `zone::Lists`, and [`RecordSubmission::new`] checks
 //! them alone with `zone::Edit::new`, before any lock. Each line keeps its text as sent beside its
 //! item, so a stored refusal quotes the line it names. [`Payload::RecordChange`](super::Payload)
-//! holds the four things of Decision 1, and the submission holds the rest of the request, which a
+//! holds the four things of the command, and the submission holds the rest of the request, which a
 //! command does not name.
 //!
-//! The merge of a zone file (`11-console-parity/01-zone-editing.md`, "The import into a zone that
-//! exists") is a change of records too. [`RecordSubmission::import`] names it by the text of the
-//! file, before any parse, and [`RecordSubmission::read_import`] reads the file against the apex
-//! of the zone, outside the lock. Its fingerprint is [`import_fingerprint`].
+//! The merge of a zone file is a change of records too. [`RecordSubmission::import`] names it by
+//! the text of the file, before any parse, and [`RecordSubmission::read_import`] reads the file
+//! against the apex of the zone, outside the lock. Its fingerprint is [`import_fingerprint`].
 
 use std::sync::Arc;
 
@@ -21,8 +20,8 @@ pub const MAX_KEY_OCTETS: usize = 255;
 /// The most octets of the precondition, the field lines of `If-Match` joined with `, `.
 pub const MAX_PRECONDITION: usize = 1024;
 
-/// The caller id of a change, which never changes: the account id of ADR-021, or `uid:<n>` for a
-/// peer of the socket. 1 to [`MAX_KEY_OCTETS`] octets with no NUL, as the row keeps it.
+/// The caller id of a change, which never changes: the account id, or `uid:<n>` for a peer of the
+/// socket. 1 to [`MAX_KEY_OCTETS`] octets with no NUL, as the row keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallerId(String);
 
@@ -201,18 +200,17 @@ impl Precondition {
     }
 }
 
-/// Which quotas of Decision 10 a change counts against: the zone and the server for an operator,
-/// or the caller alone for an admin and for a peer of the socket. The route sets it from the
-/// caller, so `config` never reads a role.
+/// Which quotas a change counts against: the zone and the server for an operator, or the caller
+/// alone for an admin and for a peer of the socket. The route sets it from the caller, so `config`
+/// never reads a role.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuotaScope {
     Shared,
     CallerOnly,
 }
 
-/// The command of a change of records: the zone, the caller, the work and the fingerprint of
-/// Decision 4. Only [`RecordSubmission::new`] and
-/// [`RecordSubmission::import`] make one.
+/// The command of a change of records: the zone, the caller, the work and the fingerprint. Only
+/// [`RecordSubmission::new`] and [`RecordSubmission::import`] make one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordChange {
     zone: zone::ZoneId,
@@ -233,10 +231,10 @@ pub enum RecordWork {
     File(ImportWork),
 }
 
-/// A zone file to merge, read and checked alone against the apex of the zone as the route found
-/// it. Only [`ImportWork::read`] makes one, so the text, the apex, `replace` and the parse always
-/// describe one file. Under the lock, an apex that is not the apex of the zone now is a `503`, so
-/// a retry reads the file again (the plan of task 24, Q2).
+/// A zone file to merge, read and checked alone against the apex of the zone as the route found it.
+/// Only [`ImportWork::read`] makes one, so the text, the apex, `replace` and the parse always
+/// describe one file. Under the lock, an apex that is not the apex of the zone now is a `503`, so a
+/// retry reads the file again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportWork {
     text: Arc<str>,
@@ -464,9 +462,8 @@ impl RecordSubmission {
 
     /// The submission of the merge of the zone file `text` into zone `zone` by `caller` under
     /// `key`, with `replace`, named by the text as sent before any parse, so a retry finds its row
-    /// whatever the zone is now (the plan of task 24, ZI2-P-001). The file is unread: the route
-    /// reads it next with [`RecordSubmission::read_import`], where it finds the zone. It takes no
-    /// lock.
+    /// whatever the zone is now. The file is unread: the route reads it next with
+    /// [`RecordSubmission::read_import`], where it finds the zone. It takes no lock.
     pub fn import(
         zone: zone::ZoneId,
         caller: CallerId,
@@ -529,14 +526,14 @@ impl RecordSubmission {
     }
 }
 
-/// The length of `octets` as a `u64` little-endian, then `octets`: `field` of Decision 4.
+/// The length of `octets` as a `u64` little-endian, then `octets`: `field` of the fingerprint.
 fn field(octets: &[u8], hasher: &mut sha2::Sha256) {
     hasher.update((octets.len() as u64).to_le_bytes());
     hasher.update(octets);
 }
 
-/// The fingerprint of Decision 4. Where `replace` and `notes` are both empty, it
-/// is `SHA-256("tadoru/record-change/v3" ‖ field(zone id) ‖ L(add) ‖ L(remove) ‖ L(turn_off) ‖
+/// The fingerprint. Where `replace` and `notes` are both empty, it is
+/// `SHA-256("tadoru/record-change/v3" ‖ field(zone id) ‖ L(add) ‖ L(remove) ‖ L(turn_off) ‖
 /// L(turn_on) ‖ L(set_ttl))`, the fingerprint of a build before the two lists, so a repeat across
 /// the upgrade still matches. Otherwise it is `SHA-256("tadoru/record-change/v4" ‖ field(zone id)`
 /// and `L` of each of the seven lists in the order of `zone::EditList::ALL`. `L` is the count as a
@@ -562,10 +559,10 @@ pub fn fingerprint(zone: &zone::ZoneId, edit: &zone::Edit) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-/// The fingerprint of the merge of a zone file: `SHA-256("tadoru/record-import/v1" ‖ field(zone
-/// id) ‖ replace as one octet, 0 or 1 ‖ field(text))`, of the text as sent, before any parse. Its
+/// The fingerprint of the merge of a zone file: `SHA-256("tadoru/record-import/v1" ‖ field(zone id)
+/// ‖ replace as one octet, 0 or 1 ‖ field(text))`, of the text as sent, before any parse. Its
 /// prefix is not the prefix of a change of lines, so a key that one route used and the other sends
-/// again is `key-reused` both ways (the plan of task 24, 2.2).
+/// again is `key-reused` both ways.
 pub fn import_fingerprint(zone: &zone::ZoneId, replace: bool, text: &str) -> [u8; 32] {
     let mut hasher = sha2::Sha256::new();
     hasher.update(b"tadoru/record-import/v1");
@@ -575,8 +572,8 @@ pub fn import_fingerprint(zone: &zone::ZoneId, replace: bool, text: &str) -> [u8
     hasher.finalize().into()
 }
 
-/// The key id of Decision 4: the first 16 octets of `SHA-256("tadoru/record-change-key/v1" ‖
-/// field(caller id) ‖ field(key))`. So one caller and one key name one row, whatever the body.
+/// The key id: the first 16 octets of `SHA-256("tadoru/record-change-key/v1" ‖ field(caller id) ‖
+/// field(key))`. So one caller and one key name one row, whatever the body.
 pub fn key_id(caller: &CallerId, key: &IdempotencyKey) -> state::RecordKey {
     let mut hasher = sha2::Sha256::new();
     hasher.update(b"tadoru/record-change-key/v1");
@@ -898,10 +895,10 @@ mod tests {
         }
     }
 
-    /// With `replace` or `notes`, the fingerprint is `v4` over all seven lists, the known answer
-    /// of Python's hashlib, and the octets of the two new lists are those that it writes: a tag
-    /// alone for a field that keeps or clears, a tag and a `field` for a comment that a note sets,
-    /// and a tag and eight octets for a time (review RL14-P-004).
+    /// With `replace` or `notes`, the fingerprint is `v4` over all seven lists, the known answer of
+    /// Python's hashlib, and the octets of the two new lists are those that it writes: a tag alone
+    /// for a field that keeps or clears, a tag and a `field` for a comment that a note sets, and a
+    /// tag and eight octets for a time.
     #[test]
     fn the_bytes_of_v4_are_the_known_answers() {
         let first = submit("example-test", "acct-1", "k", seven());
@@ -921,8 +918,7 @@ mod tests {
     type Change = (&'static str, fn(&mut zone::Lists));
 
     /// Under `v4` the fingerprint names each of the seven lists: the order of each, each list cut
-    /// by its last item, and each field of a note changed at the same count (reviews RL14-P-003
-    /// and RL14-A-005).
+    /// by its last item, and each field of a note changed at the same count.
     #[test]
     fn the_fingerprint_v4_names_each_list() {
         let first = submit("example-test", "acct-1", "k", seven());

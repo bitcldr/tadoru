@@ -1,12 +1,10 @@
-//! The way of a change of records through the API into the applier, steps 1 to 17 of ADR-095
-//! Decision 5: the repeat of a key, the gates of the zone, the plan of the change, its room and
-//! its checks across files, the admission of its row against the quotas and the bounds of the
-//! audit, the refusals of the append that are known before the rows, the answers
-//! that the key keeps, and the landing of a change that acts (steps 13 to 17, `settle.rs`): its
-//! journal, its pending row, its append, its publish and its settlement.
+//! The way of a change of records through the API into the applier, in steps 1 to 17: the repeat of
+//! a key, the gates of the zone, the plan of the change, its room and its checks across files, the
+//! admission of its row against the quotas and the bounds of the audit, the refusals of the append
+//! that are known before the rows, the answers that the key keeps, and the landing of a change that
+//! acts (steps 13 to 17, `settle.rs`): its journal, its pending row, its append, its publish and
+//! its settlement.
 //!
-//! The try of an owed result (step 1) comes with task 7a of `07-zone-types.md`: until then a zone
-//! that owes a result refuses every writer of its journal.
 
 use std::num::NonZeroU64;
 
@@ -40,9 +38,9 @@ const fn quota(count: u64) -> NonZeroU64 {
     }
 }
 
-/// The quotas and the bounds of the audit of Decision 10, as ADR-095 proposes them: rows in the
-/// window of 24 hours; an audit of 200,000 commands at most, each kept 90 days; and 5,000 pinned
-/// commands for each zone and 50,000 for the server.
+/// The quotas and the bounds of the audit: rows in the window of 24 hours; an audit of 200,000
+/// commands at most, each kept 90 days; and 5,000 pinned commands for each zone and 50,000 for the
+/// server.
 pub const RECORD_LIMITS: state::RecordLimits = state::RecordLimits {
     caller_journal: quota(2_000),
     caller_quiet: quota(5_000),
@@ -69,10 +67,9 @@ enum AuditBound {
     Full(Option<u64>),
 }
 
-/// The answer of a bound of the audit, which stores nothing: `503` `audit-full`. ADR-095
-/// Decision 10 names `audit-full` with `Retry-After` of one tick for the pinned bounds, and the
-/// task 10 line names `audit-full` for a full audit, whose time the start gives where it knows
-/// one.
+/// The answer of a bound of the audit, which stores nothing: `503` `audit-full`. It carries
+/// `Retry-After` of one tick for the pinned bounds, and for a full audit a time that the start
+/// gives where it knows one.
 fn audit_full(bound: AuditBound, zone: &zone::ZoneId) -> RecordChangeAnswer {
     let (detail, retry_after) = match bound {
         AuditBound::Zone => (
@@ -175,11 +172,10 @@ fn bound_answer(bound: state::RecordBound, zone: &zone::ZoneId) -> RecordChangeA
 }
 
 /// Whether the append of `change` at the next sequence `next` of its journal, with the serials
-/// `serials`, at `now`, can be written, before any row (the maintainer's decision on ADR-095
-/// Decision 5, step 15): the journal takes no sequence past the largest that the ledger keeps,
-/// and the frame must write. Either is a defect of this build, because the engine caps the change
-/// first, so it is a `500` that stores nothing. The frame takes a stand-in of the digest of its
-/// command, of the same length.
+/// `serials`, at `now`, can be written, before any row: the journal takes no sequence past the
+/// largest that the ledger keeps, and the frame must write. Either is a defect of this build,
+/// because the engine caps the change first, so it is a `500` that stores nothing. The frame takes
+/// a stand-in of the digest of its command, of the same length.
 fn frame_fits(
     next: Option<u64>,
     serials: (u32, u32),
@@ -275,9 +271,9 @@ fn answer_of(repeat: Repeat) -> Option<RecordChangeAnswer> {
 /// The answer that the row `row` of the key gives before the lock, where it gives one: a settled
 /// row of the same caller answers its stored answer, and `key-reused` for other lines. A pending
 /// row, whatever its lines, goes on to the lookup under the lock, which holds its zone, so a retry
-/// while the first request runs waits for it. So do no row, a row of another
-/// caller and a row whose answer does not read. The lookup before the lock of each request and
-/// [`ConfigManager::record_repeat`] share this one rule (review of task 10, R10A-3).
+/// while the first request runs waits for it. So do no row, a row of another caller and a row whose
+/// answer does not read. The lookup before the lock of each request and
+/// [`ConfigManager::record_repeat`] share this one rule.
 fn before_the_lock(
     row: Option<&state::RecordChange>,
     caller: &str,
@@ -300,8 +296,7 @@ pub const RECOVERY_OWED: &str = "An earlier change with this key waits for the s
                                  same key.";
 
 /// The detail of `recovery-owed` where only a later build decides the change, because the running
-/// revision does not read its journal: a restart of this build does not clear
-/// it (review of the plan of task 10, T10P-004).
+/// revision does not read its journal: a restart of this build does not clear it.
 pub const RECOVERY_LATER_BUILD: &str = "An earlier change with this key waits for a build of the \
                                         server that reads its journal, and a restart of this \
                                         build does not clear it. The reason of its zone in tadoru \
@@ -314,7 +309,7 @@ pub const PANICKED: &str = "the change stopped inside the server, and it can hav
                             again with the same Idempotency-Key, or read the records of the zone";
 
 /// What the repeat lookup before the lock gives a route that asks it alone, as where every place
-/// among the writers is taken (ADR-095 Decision 5, "Before the lock").
+/// among the writers is taken.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecordRepeat {
     /// A settled row of the same caller answers: its stored answer, or `key-reused`.
@@ -357,7 +352,7 @@ pub fn store_answer(error: &state::StoreError) -> RecordChangeAnswer {
     }
 }
 
-/// The quota of Decision 10 in words, for the detail of a `429`.
+/// The quota in words, for the detail of a `429`.
 fn quota_words(quota: state::RecordQuota) -> &'static str {
     match quota {
         state::RecordQuota::CallerJournal => "the changes of this caller that write a journal",
@@ -511,25 +506,25 @@ impl ConfigManager {
         Ok(bases)
     }
 
-    /// The one entry point of [`super::Payload::RecordChange`], up to step 12
-    /// of Decision 5 in this build. A repeat of a settled row answers before the lock. Under the
-    /// lock: the check that the request is still wanted, the repeat by the key id, the published
-    /// snapshot, the zone and its kind, the gates of the zone in their order, and `Zone::edit` with
-    /// the scheme and the default lifetime of the zone at the time of `serial_now`, read once.
-    /// Each refusal is stored under the key with its command row, and a change in which every line
-    /// is in effect is the row `unchanged`, each counted against the caller's quota of rows that
-    /// wrote nothing. A change that acts then passes the room of ADR-094 and the checks across
-    /// files, where a zone past one master file and a refusal across files are stored. It then
-    /// asks the admission of its row (step 12) with the bases of the journals, read once for the
-    /// request, and checks the refusals of the append that are known before the rows, each of
-    /// which stores nothing. Then it lands ([`ConfigManager::land`]).
+    /// The one entry point of [`super::Payload::RecordChange`], up to step 12. A repeat of a
+    /// settled row answers before the lock. Under the lock: the check that the request is still
+    /// wanted, the repeat by the key id, the published snapshot, the zone and its kind, the gates
+    /// of the zone in their order, and `Zone::edit` with the scheme and the default lifetime of the
+    /// zone at the time of `serial_now`, read once. Each refusal is stored under the key with its
+    /// command row, and a change in which every line is in effect is the row `unchanged`, each
+    /// counted against the caller's quota of rows that wrote nothing. A change that acts then
+    /// passes the room for the checkpoint and the checks across files, where a zone past one master
+    /// file and a refusal across files are stored. It then asks the admission of its row (step 12)
+    /// with the bases of the journals, read once for the request, and checks the refusals of the
+    /// append that are known before the rows, each of which stores nothing. Then it lands
+    /// ([`ConfigManager::land`]).
     ///
-    /// `clock` gives the time in seconds. The lookup before the lock takes a sample of its own.
-    /// The try of what the zone owes, at step 1, takes one more where it tries a settlement (task
-    /// 7a3), as the time of that settlement. Every step under the lock after the barrier takes the
-    /// one sample read right after it: the second lookup, the admission, the bounds of the audit,
-    /// the start and the settlement. So a request that waited for the lock across the end of a
-    /// window reads the window as it is when it acts.
+    /// `clock` gives the time in seconds. The lookup before the lock takes a sample of its own. The
+    /// try of what the zone owes, at step 1, takes one more where it tries a settlement, as the
+    /// time of that settlement. Every step under the lock after the barrier takes the one sample
+    /// read right after it: the second lookup, the admission, the bounds of the audit, the start
+    /// and the settlement. So a request that waited for the lock across the end of a window reads
+    /// the window as it is when it acts.
     pub fn submit_record_change(
         &self,
         submission: &RecordSubmission,
@@ -556,14 +551,13 @@ impl ConfigManager {
         ran.unwrap_or_else(|_| RecordChangeOutcome::Answered(self.quarantine(submission)))
     }
 
-    /// Hold what a change of records that panicked can have left, and give its answer (review of
-    /// the plan of task 10, T10P-001). A panic after its pending row leaves the row with no entry
-    /// in this process, so the zone would take a second change before a start decides the first,
-    /// and ADR-095 Decision 6 lets a zone owe one result at most. So the lock of the applier is
-    /// taken again, whatever its poison, and the row of the key read whatever its window: a
-    /// pending row holds its zone until the next start, and a row or a ledger that does not read
-    /// holds every zone. A settled row, or no row, holds nothing. Then the answer is `500`
-    /// `internal`, which stores nothing.
+    /// Hold what a change of records that panicked can have left, and give its answer. A panic
+    /// after its pending row leaves the row with no entry in this process, so the zone would take a
+    /// second change before a start decides the first, and a zone owes one result at most. So the
+    /// lock of the applier is taken again, whatever its poison, and the row of the key read
+    /// whatever its window: a pending row holds its zone until the next start, and a row or a
+    /// ledger that does not read holds every zone. A settled row, or no row, holds nothing. Then
+    /// the answer is `500` `internal`, which stores nothing.
     fn quarantine(&self, submission: &RecordSubmission) -> RecordChangeAnswer {
         let applying = self.hold_applying();
         let key = submission.key();
@@ -877,8 +871,8 @@ impl ConfigManager {
             Ok(settings) => settings,
             Err(answer) => return answered(answer),
         };
-        // A merge plans its edit against the zone now, from the file read against its apex
-        // outside the lock (the plan of task 24, 7.1).
+        // A merge plans its edit against the zone now, from the file read against its apex outside
+        // the lock.
         let planned;
         let (edit, merge) = match change.work() {
             RecordWork::Lines(edit) => (edit, None),
@@ -953,7 +947,7 @@ impl ConfigManager {
             Ok(judged) => judged,
             Err(reason) => return answered(RecordChangeAnswer::again(reason)),
         };
-        // Step 10: the room of ADR-094, then the checks across files.
+        // Step 10: the room for the checkpoint, then the checks across files.
         let carried = match self.room_after(id, (zone, &applied.zone), &applied.change, &published)
         {
             Err(failure) => return answered(RecordChangeAnswer::again(failure.to_string())),
@@ -992,8 +986,8 @@ impl ConfigManager {
             }
             Err(failure) => return answered(RecordChangeAnswer::again(failure.to_string())),
         };
-        // The list of each zone, decided as an update decides it, before anything of the change
-        // is written (`command/lists.rs`, ADR-316).
+        // The list of each zone, decided as an update decides it, before anything of the change is
+        // written (`command/lists.rs`).
         let publish = super::lists::PublishedAs::Journal {
             id,
             base: zone,
@@ -1065,11 +1059,10 @@ impl ConfigManager {
         }))
     }
 
-    /// Whether a start of `submission` as a row that writes a journal would meet a bound now, in
-    /// a read that writes nothing (ADR-095 Decision 5, step 12), with the bases `bases`: the
-    /// answer of the bound, a repeat of a row of the key, or a failure of the ledger. A zone at
-    /// its pinned bound is noted due for the checkpoint that folds its journal, at `place`, where
-    /// its journal stands.
+    /// Whether a start of `submission` as a row that writes a journal would meet a bound now, in a
+    /// read that writes nothing (step 12), with the bases `bases`: the answer of the bound, a
+    /// repeat of a row of the key, or a failure of the ledger. A zone at its pinned bound is noted
+    /// due for the checkpoint that folds its journal, at `place`, where its journal stands.
     fn admit_journal_row(
         &self,
         submission: &RecordSubmission,
@@ -1108,9 +1101,9 @@ impl ConfigManager {
     }
 
     /// Store `refusal` under the key of `submission`, with its command row, as the start of a row
-    /// that wrote nothing, counted against the caller's quota of such rows (Decision 5, step 11),
-    /// and give its answer. A start past the quota answers `429`, and a row that answers already
-    /// answers as a repeat.
+    /// that wrote nothing, counted against the caller's quota of such rows (step 11), and give its
+    /// answer. A start past the quota answers `429`, and a row that answers already answers as a
+    /// repeat.
     fn store_refusal(
         &self,
         submission: &RecordSubmission,
@@ -1161,8 +1154,8 @@ impl ConfigManager {
     }
 
     /// Store the row of a change in which every line was in effect already: `unchanged`, with its
-    /// outcomes, its serial and the version of the zone, which the entity tag names (Decision 5,
-    /// step 8). It counts against the caller's quota of rows that wrote nothing.
+    /// outcomes, its serial and the version of the zone, which the entity tag names (step 8). It
+    /// counts against the caller's quota of rows that wrote nothing.
     fn store_unchanged(
         &self,
         submission: &RecordSubmission,
@@ -1260,9 +1253,9 @@ impl ConfigManager {
 
 impl ConfigManager {
     /// The answer of a failure of the ledger under the lock. A row of `record_changes` that does
-    /// not read can be a pending change that another writer left, and nothing says which journal
-    /// it can change, so every zone is held for it (`Owed::Unread`, task 6b4d), and the answer
-    /// stays `500` `row-unread`. A key whose row waits for the recovery of a later build says so
+    /// not read can be a pending change that another writer left, and nothing says which journal it
+    /// can change, so every zone is held for it (`Owed::Unread`), and the answer stays `500`
+    /// `row-unread`. A key whose row waits for the recovery of a later build says so
     /// (`Until::LaterBuild`), because a restart of this build does not clear it.
     fn locked_ledger(&self, error: &state::StoreError) -> RecordChangeAnswer {
         match error {
@@ -1286,8 +1279,8 @@ impl ConfigManager {
     }
 
     /// Whether the change of the key id `key`, in hex, is owed as a row that only a later build
-    /// decides. Its command id carries the key id (`records:<key id>:<random>`, ADR-095 Decision
-    /// 4), so the entry is found with no read of the ledger. No such entry is the next start.
+    /// decides. Its command id carries the key id (`records:<key id>:<random>`), so the entry is
+    /// found with no read of the ledger. No such entry is the next start.
     fn waits_for_a_later_build(&self, key: &str) -> bool {
         let prefix = format!("records:{key}:");
         self.owed
@@ -1303,12 +1296,11 @@ impl ConfigManager {
     }
 
     /// The answer that the row of the key of `submission` gives now, read whatever the bound of the
-    /// lookups: its stored answer, `key-reused`, `unsettled` for a row still pending, or the
-    /// answer of a ledger that does not answer, which says "send it again" where it can. `None`
-    /// only where the ledger says that the key has no row. The merge of a file asks it before it
-    /// answers a refusal of the file, which depends on the apex of the zone now, so a settled row
-    /// of an exact retry is never hidden behind a parse (review ZI24-001). It writes nothing and
-    /// holds nothing.
+    /// lookups: its stored answer, `key-reused`, `unsettled` for a row still pending, or the answer
+    /// of a ledger that does not answer, which says "send it again" where it can. `None` only where
+    /// the ledger says that the key has no row. The merge of a file asks it before it answers a
+    /// refusal of the file, which depends on the apex of the zone now, so a settled row of an exact
+    /// retry is never hidden behind a parse. It writes nothing and holds nothing.
     pub fn record_answer_now(
         &self,
         submission: &RecordSubmission,
@@ -1326,10 +1318,10 @@ impl ConfigManager {
     }
 
     /// The repeat lookup before the lock, alone, for a route that asks it before it takes a place
-    /// among the writers, and again where every place is taken: a settled row
-    /// of the same caller and request answers, and another request under the key is `key-reused`.
-    /// Anything else goes on to the lock, where [`ConfigManager::submit_record_change`] looks
-    /// again, so this writes nothing and holds nothing (review of the plan of task 10, T10P-007).
+    /// among the writers, and again where every place is taken: a settled row of the same caller
+    /// and request answers, and another request under the key is `key-reused`. Anything else goes
+    /// on to the lock, where [`ConfigManager::submit_record_change`] looks again, so this writes
+    /// nothing and holds nothing.
     pub fn record_repeat(&self, submission: &RecordSubmission, now: i64) -> RecordRepeat {
         let change = submission.change();
         let Ok(row) = self.control.stored_record_change(&submission.key(), now) else {
@@ -2057,10 +2049,9 @@ pub(super) mod tests {
         assert!(landed(&passes), "{passes:?}");
     }
 
-    /// An `If-Match` that is an empty list holds for no version: the stored `409`
-    /// `version-moved`, whose row keeps the list as `,`. It reads no version, so a view whose
-    /// states do not read, where a tag answers `503`, stores it all the same, and a repeat gets it
-    /// again (task 10b, review of the plan T10P-003).
+    /// An `If-Match` that is an empty list holds for no version: the stored `409` `version-moved`,
+    /// whose row keeps the list as `,`. It reads no version, so a view whose states do not read,
+    /// where a tag answers `503`, stores it all the same, and a repeat gets it again.
     #[test]
     fn an_empty_if_match_list_is_a_stored_version_moved() {
         let (_dir, manager, _live) = serving();
@@ -2794,7 +2785,7 @@ pub(super) mod tests {
 
     /// A stored refusal counts against the caller's quota of rows that wrote nothing, just before
     /// its insert: past it, the answer is `429` with the time until the oldest row leaves the
-    /// window, and nothing is stored (ADR-095 Decision 5, step 11).
+    /// window, and nothing is stored (step 11).
     #[test]
     fn a_refusal_past_the_quota_of_the_caller_stores_nothing() {
         let (_dir, manager, _live) = serving();
@@ -2979,8 +2970,7 @@ pub(super) mod tests {
         // meets the barrier first, which answers `unsettled` with what decides the change. A
         // request of another zone under the key passes that barrier and meets the start, which
         // answers `recovery-owed` with the detail of what decides it: a restart of this build does
-        // not clear a row that only a later build decides (review of task 10, R10A-4, and of its
-        // plan, T10P-004).
+        // not clear a row that only a later build decides.
         let own = Some(zone::ZoneId::new("no-zone").unwrap());
         let elsewhere = submission("example-test", "owed", None, "op");
         for (until, detail, reason) in [
@@ -3028,7 +3018,7 @@ pub(super) mod tests {
     /// A pending row goes on to the lock whatever its lines: the lookup alone gives `Continue` for
     /// a request with other lines under its key, and holds nothing. The lookup under the lock then
     /// answers `key-reused` with the first answer `pending`, and holds the zones of the row, so no
-    /// other change passes it before a start decides it (review of task 10, R10A-3).
+    /// other change passes it before a start decides it.
     #[test]
     fn a_pending_row_with_other_lines_goes_on_to_the_lock() {
         let (_dir, manager, _live) = serving();
@@ -3068,8 +3058,8 @@ pub(super) mod tests {
 
     /// The repeat lookup alone answers a settled row of the same request, and `key-reused` for
     /// other lines under the key. No row, a pending row and a row that does not read go on to the
-    /// lock and hold nothing, where the locked path holds every zone for the row that does not read
-    /// (review of the plan of task 10, T10P-007).
+    /// lock and hold nothing, where the locked path holds every zone for the row that does not
+    /// read.
     #[cfg(debug_assertions)]
     #[test]
     fn the_lookup_alone_answers_a_settled_row_and_holds_nothing() {
@@ -3163,7 +3153,7 @@ pub(super) mod tests {
 
     /// A zone that a rollback lists as unmarked with no anchor stores `zone-listed`, which names
     /// the checkpoint, and a journal that the marks name and that is gone stores `journal-lost`,
-    /// which names the remake (ADR-095 Decision 5, step 6).
+    /// which names the remake (step 6).
     #[test]
     fn a_listed_zone_and_a_lost_journal_are_stored() {
         let (_dir, manager, _live) = serving();
@@ -3241,10 +3231,10 @@ pub(super) mod tests {
         );
     }
 
-    /// The gates answer in the order of Decision 5, so the refusal that a key keeps does not hang
-    /// on which of two a zone breaks: turned off before a stale `If-Match`, frozen before it, and
-    /// a stale `If-Match` before a zone that a rollback lists. A request still wanted at step 2
-    /// and no longer at step 7 stores nothing.
+    /// The gates answer in a fixed order, so the refusal that a key keeps does not hang on which of
+    /// two a zone breaks: turned off before a stale `If-Match`, frozen before it, and a stale
+    /// `If-Match` before a zone that a rollback lists. A request still wanted at step 2 and no
+    /// longer at step 7 stores nothing.
     #[test]
     fn the_gates_answer_in_their_order() {
         let stale = format!("\"{}\"", "00".repeat(16));
@@ -3614,7 +3604,7 @@ pub(super) mod tests {
 
     /// The lines of `one` of an add, with a note of `gone.example.test.`, which the zone does not
     /// hold, and a replace of the set of `x.example.org.`, which is outside the zone: the lists of
-    /// task 14.
+    /// the change of records.
     fn with_notes(note: bool, replace: bool) -> zone::Lists {
         let mut lists = one(zone::EditList::Add, "new.example.test.", 9);
         if note {
@@ -3670,7 +3660,7 @@ pub(super) mod tests {
                 "{}",
                 String::from_utf8_lossy(&landed.body)
             );
-            // A repeat of the same lines gets the stored bytes and the ETag (review RL14-A-006).
+            // A repeat of the same lines gets the stored bytes and the ETag.
             let repeat = stored(answer(
                 &manager,
                 &submission_of("example-test", key, None, "op", lists(first)),
@@ -3954,11 +3944,11 @@ pub(super) mod tests {
 
     /// An NS set that a change adds with no lifetime takes the most specific key, as each level
     /// joins: `default_ttl` of `[zones]`, then of `zone.toml`, then `ns_ttl` of `[zones]`, which
-    /// wins over `default_ttl` of `zone.toml`, then `ns_ttl` of `zone.toml`. An A record of the same
-    /// change keeps the `default_ttl` in force at each level. Each change lands,
-    /// and the published zone serves both sets at those lifetimes. The keys hold through a
-    /// restart from the same roots, where the next change lands with them, and through a rollback
-    /// to them from distinct values of the server and the zone (review NT-002).
+    /// wins over `default_ttl` of `zone.toml`, then `ns_ttl` of `zone.toml`. An A record of the
+    /// same change keeps the `default_ttl` in force at each level. Each change lands, and the
+    /// published zone serves both sets at those lifetimes. The keys hold through a restart from the
+    /// same roots, where the next change lands with them, and through a rollback to them from
+    /// distinct values of the server and the zone.
     #[test]
     fn an_ns_add_takes_the_most_specific_key() {
         let (dir, manager, live) = serving();
@@ -4155,7 +4145,7 @@ pub(super) mod tests {
 
     /// A change that grows the zone past one master file is a stored `too-large`, and one that
     /// grows the set past the room waits for the checkpoints: a `503` with `Retry-After`, which
-    /// stores nothing (ADR-094 point 4, ADR-095 Decision 5, step 10).
+    /// stores nothing.
     #[test]
     fn the_room_of_a_change_is_held() {
         let (_dir, manager, _live) = serving();
@@ -4792,9 +4782,9 @@ pub(super) mod tests {
         held(&manager, &live);
     }
 
-    /// A pending command whose zone the ledger does not give is a row that does not read: the
-    /// start holds every zone and stops every zone (task 8a4f), so a client update of its zone is
-    /// refused with no row.
+    /// A pending command whose zone the ledger does not give is a row that does not read: the start
+    /// holds every zone and stops every zone, so a client update of its zone is refused with no
+    /// row.
     #[cfg(debug_assertions)]
     #[test]
     fn a_pending_command_with_no_zone_holds_every_zone() {
@@ -4856,7 +4846,7 @@ pub(super) mod tests {
     /// the journal of its row is of that zone: by the ledger, or by the header of the file of the
     /// zone where the ledger does not know the journal. A change of another zone goes on. The row
     /// is at sequence 3, past the end of the journal and the transaction after it, so the start
-    /// leaves it pending (task 8a5a).
+    /// leaves it pending.
     #[test]
     fn an_owed_row_holds_its_zone_alone_where_the_ledger_agrees() {
         for header in [false, true] {
@@ -4907,8 +4897,8 @@ pub(super) mod tests {
 
     /// An owed row whose zone the ledger gives wrong holds every zone, as owing its result, and so
     /// does one whose command the ledger gives two zones, which `state` reads as a row that does
-    /// not read, and which holds every zone as such (task 8a4d): an update of the zone of its
-    /// journal is refused with no row, and so is a change of another zone.
+    /// not read, and which holds every zone as such: an update of the zone of its journal is
+    /// refused with no row, and so is a change of another zone.
     #[cfg(debug_assertions)]
     #[test]
     fn an_owed_row_whose_zone_the_ledger_gives_wrong_holds_every_zone() {
@@ -4963,8 +4953,8 @@ pub(super) mod tests {
     }
 
     /// A pending row whose whole frame is in the journal: the generic recovery passes it over, the
-    /// replay serves the frame, and the start settles the row `applied` after it (task 8b1d), so
-    /// the zone takes the next update.
+    /// replay serves the frame, and the start settles the row `applied` after it, so the zone takes
+    /// the next update.
     #[test]
     fn a_pending_row_with_a_whole_frame_is_served_and_settled() {
         use crate::command::updates::tests::{add, command as update};
@@ -5130,7 +5120,7 @@ pub(super) mod tests {
             ..RECORD_LIMITS
         };
         // The start knows no time for a pending row, which leaves the audit only once it settles,
-        // and the route fills in one tick (the task 10 line).
+        // and the route fills in one tick.
         audit_full(
             &refused("k3", full),
             None,

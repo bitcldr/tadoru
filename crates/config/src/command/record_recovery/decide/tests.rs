@@ -16,10 +16,10 @@ fn stops(decision: &Decision, part: &str) -> bool {
     matches!(decision, Decision::Stop(reason) if reason.contains(part) && reason.contains(command().as_str()))
 }
 
-/// Each case of a pending row at sequence 3 of journal 1, against a journal that holds the frames
-/// 1 and 2 of another command and then what the case says.
-/// A journal that the running revision does not read keeps the row for a later build. A cut below
-/// the place settles it `unknown` before a file that does not read keeps it pending (R8AA-006 g).
+/// Each case of a pending row at sequence 3 of journal 1, against a journal that holds the frames 1
+/// and 2 of another command and then what the case says. A journal that the running revision does
+/// not read keeps the row for a later build. A cut below the place settles it `unknown` before a
+/// file that does not read keeps it pending.
 #[test]
 fn each_reading_decides_a_pending_row() {
     let digest = command_digest(&command());
@@ -160,14 +160,13 @@ fn each_reading_decides_a_pending_row() {
     }
 }
 
-/// The cases that stop the zone and keep the row pending: a base at or past the place (ADR-170
-/// point 2), in a file that reads or in one that does not (R8A-003), a frame of its command of
-/// another kind, a cut that should keep the place and lacks it, and its frame at a place that the
-/// ledger gives to another command, in the intended journal or in the journal of a cut. A place
-/// that the ledger gives to the command itself, with no frame of it there, stops the zone, in the
-/// intended journal and in the journal of a cut (R8A-004). So does a frame of the command at
-/// another place, where the row would settle `failed` or `unknown` (R8AA-005). A holder that the
-/// ledger cannot give keeps the row pending.
+/// The cases that stop the zone and keep the row pending: a base at or past the place, in a file
+/// that reads or in one that does not, a frame of its command of another kind, a cut that should
+/// keep the place and lacks it, and its frame at a place that the ledger gives to another command,
+/// in the intended journal or in the journal of a cut. A place that the ledger gives to the command
+/// itself, with no frame of it there, stops the zone, in the intended journal and in the journal of
+/// a cut. So does a frame of the command at another place, where the row would settle `failed` or
+/// `unknown`. A holder that the ledger cannot give keeps the row pending.
 #[test]
 fn a_reading_that_disagrees_stops_the_zone() {
     let digest = command_digest(&command());
