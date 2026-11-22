@@ -308,8 +308,13 @@ test("each key that the helpers give has a text", () => {
       { id: "b", outcome: "removed" },
     ],
   })
-  const notKept = partly && "detail" in partly ? partly.detail : null
-  assert.ok(typeof notKept !== "string", "the line of a source that kept nothing is a text of common.json")
+  const kept = partly && "detail" in partly ? partly.detail : null
+  assert.ok(
+    kept !== null && typeof kept === "object" && "key" in kept,
+    "the line of a source that kept nothing is a text of common.json",
+  )
+  const notKept: Phrase = kept
+
   const problemQuestion = acceptQuestion({ ...source, last_attempt: { state: "refused", at: 1, problem: "Too few" } })
   const phrases: (Phrase | null)[] = [
     ...["ok", "refused", "empty", "something-new"].map((state) => stateOf({ ...source, state: state as never })),

@@ -104,7 +104,7 @@ Under a row, in small text, the page shows only the lines that apply:
 - Why the last read reached no list, in plain words. An example is "The server did not find the
   address of the host of the list.". An `admin` also reads the words of the server under it, with
   the address and the port. An `operator` and a `viewer` do not see them, because those words show
-  which machines of your network answer. The message after "Refresh" gives the same line.
+  which machines of your network answer. The message after "Refresh" gives the same lines.
 - "Same list as ...": the copy is the same as the copy of the list that the line names.
 - "The server did not save this list to disk. A restart loses it." in yellow-brown: the server
   serves the list from its memory only. After a restart, the server must read the list again.

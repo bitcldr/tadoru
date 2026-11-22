@@ -11,6 +11,7 @@ import { type Pass, passChange, runChange } from "@/features/blocklists/reads"
 import { refreshAllSummary } from "@/features/blocklists/refresh-run"
 import { acceptOf, acceptQuestion, type PassToast, passPhrase } from "@/features/blocklists/view"
 import type { Translate } from "@/lib/feedback/problem-message"
+import type { Phrase } from "@/lib/phrase"
 import { failed, info, saved, stopped } from "@/lib/feedback/toast"
 
 type RefreshAllProps = {
@@ -82,7 +83,7 @@ type RowActionsProps = {
 // replaces its row, and the page reads the list again (passChange).
 export function RowActions({ source, waiting, onRunning }: RowActionsProps) {
   const { t } = useTranslation()
-  // The words of a failure follow the role (failureLine). Only a writer has the row actions.
+  // The words of a failure follow the role (failureLines). Only a writer has the row actions.
   const role = useSession()?.identity.role ?? "viewer"
   const [asked, setAsked] = useState(false)
   const accept = acceptOf(source)
@@ -144,6 +145,8 @@ function showToast(phrase: PassToast, t: Translate): void {
   else if (phrase.problem) stopped(message, phrase.problem, t)
   else {
     const { detail } = phrase
-    info(message, typeof detail === "string" ? detail : detail ? t(detail.key, detail.values) : undefined)
+    const lines = detail === null ? [] : Array.isArray(detail) ? detail : [detail]
+    const words = lines.map((line: Phrase | string) => (typeof line === "string" ? line : t(line.key, line.values)))
+    info(message, words.length > 0 ? words.join(" ") : undefined)
   }
 }
