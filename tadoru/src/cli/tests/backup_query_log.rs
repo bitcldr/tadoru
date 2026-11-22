@@ -1,5 +1,4 @@
-//! `tadoru backup --include-telemetry` takes the query log only from the state root (task 18b of
-//! `11-console-parity/04-logs-and-stats.md`, decision 720, review PB-A-107).
+//! `tadoru backup --include-telemetry` takes the query log only from the state root.
 
 use super::*;
 

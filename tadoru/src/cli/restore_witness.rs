@@ -1,6 +1,5 @@
 //! The serial witness of `tadoru restore`: the copy of the archive, the dry run, the preflight
-//! before the mark, the check of the frozen journals, and the merge after the files (tasks 17d,
-//! 17e1 and 18b of `docs/12-zone-replication/01-serial-witness.md`, ADR-317).
+//! before the mark, the check of the frozen journals, and the merge after the files.
 //!
 //! A restore has no log, so each step prints its lines. The words come from `config`, which its
 //! tests hold.
@@ -12,7 +11,7 @@ use config::{ConfigManager, Roots};
 
 /// The copy of the serial witness of the archive, from its manifest entry alone, opened once and
 /// before anything else opens it: an open makes the `-wal` and the `-shm` of the copy beside it
-/// (C-004 of r-b14). `None` where the archive carries none, as one of an older build.
+/// `None` where the archive carries none, as one of an older build.
 pub(super) fn copy_of(
     staged: &state::backup::Staged,
 ) -> Result<Option<state::SerialWitness>, String> {
@@ -104,8 +103,8 @@ pub(super) struct Preview {
 pub(super) enum DryLedger {
     /// The directory of the copy that the dry run of the witness settled.
     Settled(PathBuf),
-    /// The dry run of the witness refused. The copy can be missing or empty then, and the run
-    /// with `--yes` stops at that refusal before it judges a frozen journal (R-W14-001).
+    /// The dry run of the witness refused. The copy can be missing or empty then, and the run with
+    /// `--yes` stops at that refusal before it judges a frozen journal.
     Refused,
     /// The dry run could not write its scratch copies of the stores, such as on a full staging
     /// disk. The run with `--yes` makes none, so this stops it at nothing.
@@ -114,10 +113,9 @@ pub(super) enum DryLedger {
 
 /// The dry run of the witness: the preflight on scratch copies of `control.sqlite`,
 /// `serials.sqlite` and the ledger that the restore puts in place, which changes no file of this
-/// node (D6 of the plan of the batch), what it would settle, the preview of the merge, what the
-/// revision of the restore does with each zone, and each refusal of the run with `--yes`. The
-/// caller holds the claim of the state root, so no writer of SQLite runs while the copies are made
-/// (R-B14A-C02).
+/// node, what it would settle, the preview of the merge, what the revision of the restore does with
+/// each zone, and each refusal of the run with `--yes`. The caller holds the claim of the state
+/// root, so no writer of SQLite runs while the copies are made.
 pub(super) fn preview(
     roots: &Roots,
     staged: &state::backup::Staged,
@@ -192,8 +190,7 @@ pub(super) fn preview(
                 .lines
                 .push(format!("with --yes, this restore is refused: {refusal}"));
         }
-        // Every refusal stops the judgment of the frozen journals, one with no zone too
-        // (R-19E-001).
+        // Every refusal stops the judgment of the frozen journals, one with no zone too.
         preview.ledger = DryLedger::Refused;
         return Ok(preview);
     }
@@ -224,13 +221,13 @@ pub(super) fn preview(
     Ok(preview)
 }
 
-/// The preflight, under the claim and the lock of the prune and before the mark (ADR-317 point
-/// 4): it settles the audit rows of this node, previews the merge, and writes the mark that the
-/// witness exists into the ledger that the restore puts in place where the witness here is lost.
-/// That ledger is closed and its log folded into its file here, because the restore puts the file
-/// in place alone (R-B14A-C01). Then the check of the frozen journals against the rows after the
-/// restore. It prints its lines, and a refusal prints each settle that stands first
-/// (C-003). Nothing of the installation is replaced on a refusal.
+/// The preflight, under the claim and the lock of the prune and before the mark: it settles the
+/// audit rows of this node, previews the merge, and writes the mark that the witness exists into
+/// the ledger that the restore puts in place where the witness here is lost. That ledger is closed
+/// and its log folded into its file here, because the restore puts the file in place alone. Then
+/// the check of the frozen journals against the rows after the restore. It prints its lines, and a
+/// refusal prints each settle that stands first. Nothing of the installation is replaced on a
+/// refusal.
 pub(super) fn preflight(
     roots: &Roots,
     staged: &state::backup::Staged,
@@ -417,7 +414,7 @@ thread_local! {
     pub(super) static BEFORE_THE_CHECK: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
     /// Set by a test so that the next check of the thaws of the restored revision reads a record
-    /// that does not read (R-19E-001).
+    /// that does not read.
     pub(super) static UNREAD_RECORD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -434,15 +431,14 @@ fn no_manager() -> bool {
     false
 }
 
-/// The merge, after the files of the restore are in place (ADR-317 points 5 and 6): it settles
-/// the restored ledger, opens the witness as a start does, merges the copy, and writes the mark
-/// where a store stands. It gives what it did and its lines, for the report of the restore. The
-/// mark of the restore stands on a refusal, so a run of the same archive takes it up again.
+/// The merge, after the files of the restore are in place: it settles the restored ledger, opens
+/// the witness as a start does, merges the copy, and writes the mark where a store stands. It gives
+/// what it did and its lines, for the report of the restore. The mark of the restore stands on a
+/// refusal, so a run of the same archive takes it up again.
 ///
-/// `here` is what the preflight found of the witness of this node, before the files. Where it
-/// found none of its own, the ledger in place is the archive's, whose mark reads as a lost
-/// witness to the open: the lines say what the preflight said, that the node had no witness of
-/// its own (A-02 of r-b8).
+/// `here` is what the preflight found of the witness of this node, before the files. Where it found
+/// none of its own, the ledger in place is the archive's, whose mark reads as a lost witness to the
+/// open: the lines say what the preflight said, that the node had no witness of its own.
 pub(super) fn merge(
     roots: &Roots,
     copy: Option<&state::SerialWitness>,

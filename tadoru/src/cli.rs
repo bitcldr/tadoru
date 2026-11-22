@@ -98,8 +98,7 @@ pub enum ConfigCommand {
     RecoverPending,
 }
 
-// The design is `04-blocking-and-first-deploy/01-blocklist-engine.md`. The doc comments below
-// are what `--help` prints, so they carry no citation.
+// The doc comments below are what `--help` prints, so they carry no citation.
 /// What `tadoru blocklist` can do.
 ///
 /// An operator arriving from another server has a file of names, and typing them into TOML is
@@ -1456,7 +1455,7 @@ fn checkpoint_command(roots: &Roots, zone: &str) -> Result<(), String> {
 
 /// How many times `zone checkpoint` asks a running server again, under the same key, where the
 /// answer is lost or says that the checkpoint has not settled. Each try waits up to the write
-/// timeout of the server, so this covers a checkpoint of a large zone (`benchmarks.md`).
+/// timeout of the server, so this covers a checkpoint of a large zone.
 const CHECKPOINT_TRIES: usize = 12;
 
 /// How long `zone checkpoint` waits before it asks again, where the server has too many changes
@@ -2230,17 +2229,16 @@ fn turned(
 /// once it is made: what it drops and the commands that wait.
 ///
 /// - A write of the new journal that failed recorded nothing, so the next run decides afresh, and
-///   nothing is dropped yet (plan pass CBP-003).
+///   nothing is dropped yet.
 /// - A record of the ledger that failed may hold the work or not, so the next run finishes it or
-///   decides afresh (review RCB-001).
+///   decides afresh.
 /// - A move of a journal after the record leaves what the steps before it made, and the next run
 ///   finishes it.
 /// - A record in place that failed leaves the new journal in place, and the ledger may hold the
-///   record or not, so a run again or a start records it where the ledger did not (review
-///   RCBC-001).
+///   record or not, so a run again or a start records it where the ledger did not.
 ///
 /// The last three give the lines, because the run that finishes recorded work names only the new
-/// journal and the point (review RCB-002). A refusal or an unreadable ledger made nothing.
+/// journal and the point. A refusal or an unreadable ledger made nothing.
 fn made_error(error: config::JournalCommandError, said: &[String]) -> String {
     let then = |words: &str| format!("{error}. {words}:\n{}", said.join("\n"));
     match &error {
@@ -2265,9 +2263,8 @@ fn made_error(error: config::JournalCommandError, said: &[String]) -> String {
 }
 
 /// `zone journal remake`: decide the remake of the journal of a zone, make it, and give what it
-/// says, with the server stopped. What it dropped comes only once the journal is made (plan pass
-/// CBP-003). A run that finds a remake that an earlier writer left unfinished finishes it and
-/// makes no other.
+/// says, with the server stopped. What it dropped comes only once the journal is made. A run that
+/// finds a remake that an earlier writer left unfinished finishes it and makes no other.
 fn remake_journal(roots: &Roots, zone: &str) -> Result<String, String> {
     let id = zone_id(zone)?;
     let _claim = claim(roots, ZONE_JOURNAL_WAY_OUT)?;
@@ -2346,9 +2343,8 @@ fn remake_journal(roots: &Roots, zone: &str) -> Result<String, String> {
 }
 
 /// `zone journal cut`: decide the cut of the journal of a zone, make it, and give what it says,
-/// with the server stopped. What it dropped comes only once the journal is made (plan pass
-/// CBP-003). A run that finds a cut that an earlier writer left unfinished finishes it and makes no
-/// other.
+/// with the server stopped. What it dropped comes only once the journal is made. A run that finds a
+/// cut that an earlier writer left unfinished finishes it and makes no other.
 fn cut_journal(roots: &Roots, zone: &str, at: Option<u64>) -> Result<String, String> {
     let id = zone_id(zone)?;
     let _claim = claim(roots, ZONE_JOURNAL_WAY_OUT)?;
@@ -2804,7 +2800,7 @@ fn backup_reporting(
         }
     }
     // A file at the name of the witness that a restore could not read stays out, and the archive
-    // restores as one of a node with no witness (C-002 of r-b14).
+    // restores as one of a node with no witness.
     if let Some(why) = &backed.witness_left_out {
         say(format!(
             "the archive carries no copy of the serial witness, because {} is no witness that \
@@ -2896,10 +2892,9 @@ struct FrozenLine {
 
 /// The lines of a restore with `--yes` about the frozen journals that `classified` judges
 /// ([`ConfigManager::frozen_at_restore`]), or about why the manager did not judge them: one
-/// warning, and the restore goes on. The run and its dry run take their lines from here, so the
-/// dry run says what `--yes` does with each journal. `classified` holds the running revision
-/// too. `restored` is the revision that the restore puts back, which the start after it serves
-/// (R-W14-003, task 19d).
+/// warning, and the restore goes on. The run and its dry run take their lines from here, so the dry
+/// run says what `--yes` does with each journal. `classified` holds the running revision too.
+/// `restored` is the revision that the restore puts back, which the start after it serves.
 fn frozen_lines(classified: Result<Classified, String>, restored: &Restored) -> Vec<FrozenLine> {
     use config::journal::FrozenAtRestore;
     let (running, journals) = match classified {
@@ -2978,15 +2973,15 @@ enum Judged<'a> {
 /// What the dry run of a restore says of the frozen journals of the state root, written to
 /// `report`. It judges them as the run does, with a manager over the files of the node and the
 /// scratch copy of the ledger that `judged` names, which the dry run of the witness settled, so it
-/// opens no database of the node (review FR2-002). A journal that the dry run of the witness
-/// refused already, by its zone in `refused`, is not named again.
+/// opens no database of the node. A journal that the dry run of the witness refused already, by its
+/// zone in `refused`, is not named again.
 ///
-/// The run with `--yes` judges no frozen journal past a refusal (R-W14-001). So where a refusal
-/// named above stops the run before this check, and where one journal refuses, each journal that
-/// does not refuse is named from its file with words that say so, and none with the warning that
-/// the restore goes on. The refusals come first, so "above" holds. Where the dry run could not
-/// write its copy of the ledger, each journal is named from its file with words that say the dry
-/// run could not judge it.
+/// The run with `--yes` judges no frozen journal past a refusal. So where a refusal named above
+/// stops the run before this check, and where one journal refuses, each journal that does not
+/// refuse is named from its file with words that say so, and none with the warning that the restore
+/// goes on. The refusals come first, so "above" holds. Where the dry run could not write its copy
+/// of the ledger, each journal is named from its file with words that say the dry run could not
+/// judge it.
 fn frozen_preview(
     roots: &Roots,
     judged: Judged<'_>,
@@ -3041,7 +3036,7 @@ fn frozen_preview(
             return Ok(());
         }
     };
-    // A refusal names the files of the node, and no path of their copies (A-001 of r-b14).
+    // A refusal names the files of the node, and no path of their copies.
     let here = |why: String| {
         why.replace(
             &ledger.display().to_string(),
@@ -3106,19 +3101,19 @@ fn held_stub(zone: &zone::ZoneId, serial: u32, restored: bool) -> String {
 }
 
 /// The lines of a restore about the stub zones of the running revision that `stubs` judges
-/// ([`ConfigManager::stubs_at_restore`], ADR-332): a refusal for each stub that holds the journal
-/// of a primary zone and that the restore changes, or why the manager could not judge them, as one
+/// ([`ConfigManager::stubs_at_restore`]): a refusal for each stub that holds the journal of a
+/// primary zone and that the restore changes, or why the manager could not judge them, as one
 /// warning, after which the restore goes on. Where `retry` says that the mark of this archive is
 /// here, each refusal is a warning: the first run passed the check before its mark, or a build
-/// without it started that restore, and the server does not start under the mark (point 7).
+/// without it started that restore, and the server does not start under the mark.
 fn stub_lines(
     stubs: Result<Vec<(zone::ZoneId, config::StubAtRestore)>, String>,
     retry: bool,
 ) -> Vec<FrozenLine> {
     let stubs = match stubs {
         Ok(stubs) => stubs,
-        // A first run refuses what it cannot judge, as it refuses a stub that it judges
-        // (review SR-001); a run again of the same archive goes on, as for a judged one.
+        // A first run refuses what it cannot judge, as it refuses a stub that it judges; a run
+        // again of the same archive goes on, as for a judged one.
         Err(why) => {
             let cannot = format!(
                 "this restore cannot tell which zones of the running revision are stub zones that \
@@ -3235,11 +3230,11 @@ fn stubs_preview(
     Ok(())
 }
 
-/// The warning of a restore over the journal of `zone`, which ends in the freeze at `serial`
-/// before a damaged frame. The start after the restore reads the journal of each zone of the
-/// restored revision, so it stops the zone where `restored` says that revision holds it. Else no
-/// start reads the journal, which stays, until a zone is made again at that id, and the check of
-/// that generation stops it (R-W14-003).
+/// The warning of a restore over the journal of `zone`, which ends in the freeze at `serial` before
+/// a damaged frame. The start after the restore reads the journal of each zone of the restored
+/// revision, so it stops the zone where `restored` says that revision holds it. Else no start reads
+/// the journal, which stays, until a zone is made again at that id, and the check of that
+/// generation stops it.
 fn damaged(zone: &zone::ZoneId, serial: u32, restored: bool) -> String {
     match restored {
         true => format!(
@@ -3278,8 +3273,8 @@ fn orphan(zone: &zone::ZoneId, serial: u32, restored: bool) -> String {
 
 /// What a start does with a whole journal that ends in a freeze, for the zone that `served` names.
 /// The start holds the journal to the history that the ledger records of it, and the ledger in
-/// place after a restore is the archive's, or the one here where the archive carries none, so
-/// which of the two it does is not known before the restore (A-19CD-003 of task 19d).
+/// place after a restore is the archive's, or the one here where the archive carries none, so which
+/// of the two it does is not known before the restore.
 fn frozen_after(zone: &zone::ZoneId, served: &str) -> String {
     format!(
         "{served} frozen where the restored ledger holds the history of that journal, and else \
@@ -3287,13 +3282,13 @@ fn frozen_after(zone: &zone::ZoneId, served: &str) -> String {
     )
 }
 
-/// The warning of a restore over the journal of `zone`, frozen at `serial`, whose thaw the
-/// running revision `running` records and the journal does not hold yet. The thaw is in the record
-/// of that revision, which the restore replaces. A restored revision whose own record holds a thaw
-/// that no journal here holds refuses the restore before its mark, so this line meets
-/// only a restored revision with no such thaw: the start after the restore finds the journal
-/// frozen, as for an orphan. Whether the restore puts back that revision is the answer
-/// of that check, and not the number of the revision, which repeats (A-19CD-002).
+/// The warning of a restore over the journal of `zone`, frozen at `serial`, whose thaw the running
+/// revision `running` records and the journal does not hold yet. The thaw is in the record of that
+/// revision, which the restore replaces. A restored revision whose own record holds a thaw that no
+/// journal here holds refuses the restore before its mark, so this line meets only a restored
+/// revision with no such thaw: the start after the restore finds the journal frozen, as for an
+/// orphan. Whether the restore puts back that revision is the answer of that check, and not the
+/// number of the revision, which repeats.
 fn waiting(zone: &zone::ZoneId, serial: u32, running: Option<u64>, restored: &Restored) -> String {
     let waits = format!("warning: a thaw of zone {zone} from the freeze at serial {serial}");
     match (running, restored.zones.contains(zone)) {
@@ -3360,12 +3355,12 @@ fn restored_zones(manifest: &state::backup::Manifest) -> std::collections::BTree
         .collect()
 }
 
-/// What a restore with `--yes` says of the frozen journals of the state root: the first one that
-/// a thaw takes is the refusal it gives back, and where none is, each one that no thaw takes is a
+/// What a restore with `--yes` says of the frozen journals of the state root: the first one that a
+/// thaw takes is the refusal it gives back, and where none is, each one that no thaw takes is a
 /// warning on `report`, which says that the restore goes on. A refusal writes no warning, so no
-/// line says that a refused restore goes on (R-W14-001). It opens the state root beside its owner ([`ConfigManager::open_beside`]), so it
-/// sweeps no staging directory and records no first boot. The opening of `control.sqlite` can
-/// apply a migration, which the restore then replaces.
+/// line says that a refused restore goes on. It opens the state root beside its owner
+/// ([`ConfigManager::open_beside`]), so it sweeps no staging directory and records no first boot.
+/// The opening of `control.sqlite` can apply a migration, which the restore then replaces.
 fn frozen_at_restore(
     roots: &Roots,
     restored: &Restored,
@@ -3423,8 +3418,8 @@ fn restore_checking(
 ) -> Result<(), String> {
     // A state root that is there is opened first, with no link followed, before a root is made or
     // the lock is taken. As root, it refuses a state root that another user owns, and so it makes
-    // nothing there: a lock file or a root that root made would be root's, and the server could
-    // not open it. Review found the lock made before the refusal (RWC2-001).
+    // nothing there: a lock file or a root that root made would be root's, and the server could not
+    // open it. Review found the lock made before the refusal.
     let pinned = match std::fs::symlink_metadata(&roots.state.path) {
         Ok(_) => Some(
             state::backup::PinnedRoot::open(&roots.state.path)
@@ -3448,8 +3443,8 @@ fn restore_checking(
     restore_step("after the claim")?;
     // The state root, held open with no link followed. The mark, the preflight, the sweep and the
     // restored files go through it, so a state root swapped for a link since it was opened sends
-    // none of them into the link's target (RRC1-001, RWN1-01). A state root that the restore made
-    // is opened now, after its claim.
+    // none of them into the link's target. A state root that the restore made is opened now, after
+    // its claim.
     let pinned = match pinned {
         Some(pinned) => pinned,
         None => {
@@ -3503,11 +3498,10 @@ fn restore_checking(
             run(&staged.directory.path().join("state"));
         }
     });
-    // The query log of the archive goes only into the state root (task 18c, decisions 717, 720 and
-    // 722, ADR-368). The plan reads the state root and writes nothing, before `usable`, so a log
-    // that it leaves out is neither probed nor named. A refusal names its way out,
-    // and stops the run with --yes before its mark. A log that the plan leaves out stays in the
-    // archive, and the query log here stays as it is.
+    // The query log of the archive goes only into the state root. The plan reads the state root and
+    // writes nothing, before `usable`, so a log that it leaves out is neither probed nor named. A
+    // refusal names its way out, and stops the run with --yes before its mark. A log that the plan
+    // leaves out stays in the archive, and the query log here stays as it is.
     let storage = restored_storage(&staged)?;
     let query_log =
         state::backup::plan_query_log(&mut staged, &pinned, &roots.runtime.path, storage)
@@ -3523,7 +3517,7 @@ fn restore_checking(
         }
     };
     // What the plan says, which a dry run prints now, and a run with --yes after its mark, so no
-    // line says that a restore goes on that a later check refuses (review PB-A-202, R-W14-001).
+    // line says that a restore goes on that a later check refuses.
     let query_log_lines = query_log_lines(query_log.as_ref());
     if !yes {
         for line in &query_log_lines {
@@ -3541,9 +3535,8 @@ fn restore_checking(
             staged.sealed.len()
         );
     }
-    // The copy of the serial witness, which the restore merges and puts in no place (ADR-317
-    // points 1 and 2). It opens once, from its manifest entry alone, and before anything else
-    // opens it.
+    // The copy of the serial witness, which the restore merges and puts in no place. It opens once,
+    // from its manifest entry alone, and before anything else opens it.
     let copy = restore_witness::copy_of(&staged)?;
     let at = state::backup::now();
 
@@ -3571,10 +3564,10 @@ fn restore_checking(
     }
     // The ledger here, which the check of the frozen zones opens and a restore of an archive with
     // no ledger keeps: its three files are each a regular file of one name, or not there. A link,
-    // anything else, or a second name would take those opens and writes to a file that is not
-    // the state root's alone, so it refuses the restore, for every archive, before the mark, and
-    // the preview names it. Every store also opens with no link followed (`state::open`). Review
-    // found the open of the frozen zones following a link (restore-link, RLN-003, RLC-002).
+    // anything else, or a second name would take those opens and writes to a file that is not the
+    // state root's alone, so it refuses the restore, for every archive, before the mark, and the
+    // preview names it. Every store also opens with no link followed (`state::open`). Review found
+    // the open of the frozen zones following a link.
     let ledger_here = ledger_here(&roots.state.path);
     let reported = |report: &mut dyn std::io::Write, line: &str| {
         writeln!(report, "{line}").map_err(|error| format!("the preview failed: {error}"))
@@ -3586,8 +3579,8 @@ fn restore_checking(
         reported(report, &format!("with --yes, {refusal}"))?;
     }
     // A name of the times of records that stands as no file, such as a directory, which their
-    // delete after the mark cannot remove: it refuses the restore before the mark, and the
-    // preview names it (A-RT5-003).
+    // delete after the mark cannot remove: it refuses the restore before the mark, and the preview
+    // names it.
     let times_blockers = state::backup::record_times_blockers(&pinned)
         .map_err(|error| format!("what a restore would delete cannot be read: {error}"))?;
     if let Some(refusal) = times_refusal(&times_blockers) {
@@ -3634,15 +3627,15 @@ fn restore_checking(
     )?;
     // The archive carries no journal, so a zone frozen here stays frozen over the restore: the
     // projection would leave its files in the config root while the restored revision serves
-    // others, and a zone that the archive lacks would come back frozen with no files to thaw.
-    // A zone that a thaw can take refuses the
-    // restore before any file of the installation is replaced. Every other frozen journal is named,
-    // and the restore goes on, because no thaw takes it. A dry run names each frozen journal after
-    // its plan, judged as the run judges it, over the scratch copy of the ledger that its dry run of
-    // the witness settled, so it opens no database of the node (review FR2-002, task 17g).
+    // others, and a zone that the archive lacks would come back frozen with no files to thaw. A
+    // zone that a thaw can take refuses the restore before any file of the installation is
+    // replaced. Every other frozen journal is named, and the restore goes on, because no thaw takes
+    // it. A dry run names each frozen journal after its plan, judged as the run judges it, over the
+    // scratch copy of the ledger that its dry run of the witness settled, so it opens no database
+    // of the node.
     if !yes {
         // The dry run of the serial witness, on scratch copies of its stores, while the claim of
-        // the state root holds every writer of them off (R-B14A-C02).
+        // the state root holds every writer of them off.
         restore_step("before the dry run")?;
         let preview = restore_witness::preview(roots, &staged, copy.as_ref(), at)?;
         for line in &preview.lines {
@@ -3651,7 +3644,7 @@ fn restore_checking(
         // The run with `--yes` reaches the check of the frozen journals only where nothing above
         // refuses it: no entry stops the sweep, the ledger here is taken, the dry run of the
         // witness settled its copy of the ledger, and no frozen journal is past the reach of a
-        // thaw (R-W14-001).
+        // thaw.
         let above = blocked_restore(&blockers).is_some()
             || query_log.is_none()
             || ledger_here.is_err()
@@ -3684,14 +3677,14 @@ fn restore_checking(
         )?;
         return Ok(());
     }
-    // Whether the ledger here stays, which an archive with no ledger keeps. The check above held
-    // it to a regular file (F4-003).
+    // Whether the ledger here stays, which an archive with no ledger keeps. The check above held it
+    // to a regular file.
     let keeps_ledger = !carries_ledger(&staged.manifest) && matches!(ledger_here, Ok(true));
     // The lock of the prune of a journal, exclusive, after the lock of the state root and before
-    // anything is replaced, until the mark goes (ADR-151, point 6). A backup beside the server
-    // that still copies holds it shared, and a restore under it would replace the ledger, the
-    // generations and the journals while the backup reads them. So the restore waits for it, and
-    // says so. A file that the server never made is held by no backup.
+    // anything is replaced, until the mark goes. A backup beside the server that still copies holds
+    // it shared, and a restore under it would replace the ledger, the generations and the journals
+    // while the backup reads them. So the restore waits for it, and says so. A file that the server
+    // never made is held by no backup.
     let prune_lock = roots.state.path.join(state::prune_lock::FILE);
     let _prune = state::prune_lock::PruneLock::take_waiting(&roots.state.path, || {
         eprintln!(
@@ -3703,11 +3696,10 @@ fn restore_checking(
     .map_err(|error| error.to_string())?;
 
     // An archive with no ledger replaces none and deletes none, so the ledger of this state root
-    // stays with its stored answers of record changes, and the restore has to close those.
-    // The same rule as for the ledger of an archive, before the mark, so a
-    // ledger that cannot be closed refuses the restore while nothing is replaced. Review found
-    // those answers left open (E4-001). Here, not in the preview, which opens no database of the
-    // installation.
+    // stays with its stored answers of record changes, and the restore has to close those. The same
+    // rule as for the ledger of an archive, before the mark, so a ledger that cannot be closed
+    // refuses the restore while nothing is replaced. Review found those answers left open. Here,
+    // not in the preview, which opens no database of the installation.
     if keeps_ledger {
         let control = state::ControlStore::open(&roots.state.path).map_err(|error| {
             format!(
@@ -3749,13 +3741,13 @@ fn restore_checking(
     }
     restore_step("after the mark")?;
 
-    // The times of records first, under the mark and before any file is replaced (ADR-307 point
-    // 8). They are this node's, and no archive carries them, so a row of the installation that
-    // was here would stand beside the records of the archive as a time that no change gave. At
-    // each run, so a run after a crash deletes what the run before left.
+    // The times of records first, under the mark and before any file is replaced. They are this
+    // node's, and no archive carries them, so a row of the installation that was here would stand
+    // beside the records of the archive as a time that no change gave. At each run, so a run after
+    // a crash deletes what the run before left.
     state::backup::remove_record_times(&pinned).map_err(|error| error.to_string())?;
     // The record of the lists that a pass of the watcher owes is of the config root that this
-    // replaces, so it goes too, under the mark and at each run (task 10d, review PL10-P-003).
+    // replaces, so it goes too, under the mark and at each run.
     restore_step("before the owed lists")?;
     state::backup::remove_pending_lists(&pinned).map_err(|error| error.to_string())?;
     // `telemetry.place` for the state root before the files, where the plan moves the place or the
@@ -3772,13 +3764,13 @@ fn restore_checking(
         state::backup::put_in_place(&staged, &pinned).map_err(|error| error.to_string())?;
     println!("restored {} files", written.len());
 
-    // Right after the files are in place, before any other database of the installation opens
-    // and before the mark clears: the archive's ledger is in place with
-    // the era that it had, and a move up by one closes every stored answer of the archive. The
-    // check in `usable` held the same file to the same rule, and a run of the same archive puts
-    // it back and moves it once. Where the archive carries no ledger, the one here stays, which
-    // the check above held to the rule, and the move closes its answers. Each run of such an
-    // archive moves that era once more, which closes nothing less (F4-001).
+    // Right after the files are in place, before any other database of the installation opens and
+    // before the mark clears: the archive's ledger is in place with the era that it had, and a move
+    // up by one closes every stored answer of the archive. The check in `usable` held the same file
+    // to the same rule, and a run of the same archive puts it back and moves it once. Where the
+    // archive carries no ledger, the one here stays, which the check above held to the rule, and
+    // the move closes its answers. Each run of such an archive moves that era once more, which
+    // closes nothing less.
     if carries_ledger(&staged.manifest) || keeps_ledger {
         let control = state::ControlStore::open(&roots.state.path).map_err(|error| {
             format!(
@@ -3802,8 +3794,7 @@ fn restore_checking(
     restore_step("after the era")?;
 
     // The merge of the copy into the witness of this node, after its files, which settles the
-    // restored ledger and writes the mark that the witness exists where a store stands (ADR-317
-    // points 5 and 6).
+    // restored ledger and writes the mark that the witness exists where a store stands.
     let (restored_witness, merged) = restore_witness::merge(roots, copy.as_ref(), here, at)?;
     for line in merged {
         writeln!(report, "{line}").map_err(|error| format!("the report failed: {error}"))?;
@@ -3839,8 +3830,8 @@ fn restore_checking(
 
     // The process of the restore holds the witness while it records its revision, so the gate of
     // that revision moves each restored serial in its text and stops each zone that a fence or a
-    // lost history stops. Only where a store stands after the merge: where the
-    // node has no witness and the archive no copy, the next start is a first start (D5).
+    // lost history stops. Only where a store stands after the merge: where the node has no witness
+    // and the archive no copy, the next start is a first start.
     if config::restore_holds_witness(&restored_witness, &roots.state.path) {
         manager.open_witness(at).map_err(|error| {
             format!(
@@ -4063,10 +4054,9 @@ fn deletions(files: &[PathBuf], directories: &[PathBuf]) -> Vec<String> {
     lines
 }
 
-/// The lines of what a restore deletes in `state_root`: the times of records first, in the order
-/// of their delete, so the cut of a long list never hides them (A-RT5-001), then the files that
-/// the sweep removes, then its directories. The preview takes its lines from here, so a test reads
-/// what it says.
+/// The lines of what a restore deletes in `state_root`: the times of records first, in the order of
+/// their delete, so the cut of a long list never hides them, then the files that the sweep removes,
+/// then its directories. The preview takes its lines from here, so a test reads what it says.
 fn deletion_lines(
     staged: &state::backup::Staged,
     state_root: &Path,
@@ -4108,9 +4098,8 @@ fn times_refusal(blockers: &[PathBuf]) -> Option<String> {
 }
 
 /// The lines that a restore says of its plan of the query log: why it leaves the log of the archive
-/// out, or what the next start reports of the store in memory that it leaves as an old copy (review
-/// PB-X-204, task 17f), and an older copy whose record it ends since the record keeps one old copy
-/// only.
+/// out, or what the next start reports of the store in memory that it leaves as an old copy, and an
+/// older copy whose record it ends since the record keeps one old copy only.
 fn query_log_lines(plan: Option<&state::backup::QueryLogPlan>) -> Vec<String> {
     use state::telemetry::OldCopy;
     match plan {
@@ -4210,7 +4199,7 @@ fn pending_refusal(blockers: &[PathBuf]) -> Option<String> {
 
 /// The lines of the preview that name the entries that stop a restore: a heading, in the singular
 /// or the plural, and the paths. None where nothing stops it. Through here, so a test reads what
-/// the preview says (RRC1-003).
+/// the preview says.
 fn blocker_lines(blockers: &[PathBuf]) -> Vec<String> {
     listing(
         "this cannot remove",
@@ -4243,11 +4232,11 @@ fn print_lines(lines: &[String]) {
 /// Whether the state root `state_root` holds a ledger, read with no link followed: `false` where
 /// `control.sqlite` is not there, `true` where it is, and a refusal where it, its `-wal` or its
 /// `-shm` is anything but a regular file of one name. The check of the frozen zones opens that
-/// ledger, and a restore of an archive with no ledger keeps it and moves its era, so a link, a
-/// file of another kind, or a second name would take those opens and writes to a file that is not
-/// the state root's alone. Review found a link to a file elsewhere opened, migrated and moved
-/// (F4-003), the same open of the frozen zones for an archive that carries a ledger
-/// (restore-link), links at the side files (RLN-003), and hard links (RLC-002).
+/// ledger, and a restore of an archive with no ledger keeps it and moves its era, so a link, a file
+/// of another kind, or a second name would take those opens and writes to a file that is not the
+/// state root's alone. Review found a link to a file elsewhere opened, migrated and moved, the same
+/// open of the frozen zones for an archive that carries a ledger (restore-link), links at the side
+/// files, and hard links.
 fn ledger_here(state_root: &Path) -> Result<bool, String> {
     use std::os::unix::fs::MetadataExt;
 
@@ -4378,10 +4367,10 @@ fn usable(staged: &state::backup::Staged) -> Result<Vec<config::KeptOnion>, Stri
         .map_err(|error| refuse(error.to_string()))?;
     let active =
         active_revision.map(|revision| Path::new("generations").join(revision.to_string()));
-    // What the ledger of the archive records for the generation that it makes active, for the
-    // count and the moves of the adoption (`config::command::admit_restored`), read once and held
-    // to that generation below. An archive with no ledger has no record, and the count of a new
-    // set holds. By the entry of the manifest, which is what the restore puts in place (E4-001).
+    // What the ledger of the archive records for the generation that it makes active, for the count
+    // and the moves of the adoption (`config::command::admit_restored`), read once and held to that
+    // generation below. An archive with no ledger has no record, and the count of a new set holds.
+    // By the entry of the manifest, which is what the restore puts in place.
     let active_record = match carries_ledger(&staged.manifest) {
         true => Some(staged_record(&staged.directory.path().join("state"))?),
         false => None,
@@ -4392,10 +4381,9 @@ fn usable(staged: &state::backup::Staged) -> Result<Vec<config::KeptOnion>, Stri
         let history = active.as_ref() != Some(&generation.name);
         // The generation that the restore makes active is a new set: the count of a new
         // configuration, or of one that its own record holds, and the record of the adoption that
-        // follows, before the mark and before anything is replaced. A refusal after the
-        // replacement left the mark behind. A generation of the history keeps the count of a set
-        // already recorded, and a rollback to it meets the room of a command (task 10e, decisions
-        // 682 and 696, reviews FL-P-002 and FL-X-001).
+        // follows, before the mark and before anything is replaced. A refusal after the replacement
+        // left the mark behind. A generation of the history keeps the count of a set already
+        // recorded, and a rollback to it meets the room of a command.
         if !history {
             config::command::admit_restored(&generation.name, &files, active_record.as_ref())
                 .map_err(|error| refuse(error.to_string()))?;
@@ -4437,14 +4425,12 @@ fn usable(staged: &state::backup::Staged) -> Result<Vec<config::KeptOnion>, Stri
             // both.
             //
             // A generation of the history is not refused for a list of proxies that trusts a whole
-            // family, which a build before decision 321 took in `http_trust`. A rollback to it
-            // refuses it. The refusal names the generation, so an operator knows
-            // which of the history it is.
+            // family, which an earlier build took in `http_trust`. A rollback to it refuses it. The
+            // refusal names the generation, so an operator knows which of the history it is.
             //
             // The generation that the restore makes active is read as the one that runs, which the
             // start after the restore reads it as. So a forwarder under onion with addresses, which
-            // a build before 11.08 task 14 took, is not refused, and logs its warning (decision
-            // 776).
+            // an earlier build took, is not refused, and logs its warning.
             if config::ConfigFile::ALL
                 .iter()
                 .any(|file| file.name() == key)
@@ -4484,8 +4470,8 @@ fn usable(staged: &state::backup::Staged) -> Result<Vec<config::KeptOnion>, Stri
         }
         // The paths of the list files of the generation that the restore makes active, against the
         // whole set: a path that names a file of the set in another case is refused by the check of
-        // a generation, which runs only after the restore replaced the state root (review
-        // LP-C2-001). A generation of the history passes, and a rollback to it refuses it.
+        // a generation, which runs only after the restore replaced the state root. A generation of
+        // the history passes, and a rollback to it refuses it.
         if !history {
             config::check_list_paths(&generation.name.join(config::blocking::FILE), &files)
                 .map_err(|error| refuse(error.to_string()))?;
@@ -4493,9 +4479,9 @@ fn usable(staged: &state::backup::Staged) -> Result<Vec<config::KeptOnion>, Stri
     }
 
     let state_root = staged.directory.path().join("state");
-    // By the entry of the manifest, which is what the restore puts in place, and not by a file
-    // that the staged directory happens to hold. Review found a staged ledger checked that the
-    // restore then did not install (E4-001).
+    // By the entry of the manifest, which is what the restore puts in place, and not by a file that
+    // the staged directory happens to hold. Review found a staged ledger checked that the restore
+    // then did not install.
     if carries_ledger(&staged.manifest) {
         let control = state::ControlStore::open(&state_root).map_err(|error| {
             format!("this archive's command log is not one this build can read: {error}")
@@ -4995,10 +4981,9 @@ pub fn acme(command: AcmeCommand, roots: &Roots) -> std::process::ExitCode {
 /// SQLite resolves the name through the descriptor to a path before it opens a database, the lock
 /// of the claim and the ledger of the manager among them, so those two opens go by a path after
 /// all. [`Held::verify`] checks, after them, that the path still names the directory of the
-/// descriptor, and refuses before any request where it does not. The opens can
-/// already have written to the databases of the root that the path named, and a path that is
-/// swapped away and back between the open and the check is not caught; the open task 15a of
-/// `08-outbound-proxy.md` closes both.
+/// descriptor, and refuses before any request where it does not. The opens can already have written
+/// to the databases of the root that the path named, and a path that is swapped away and back
+/// between the open and the check is not caught.
 struct Held {
     root: std::os::fd::OwnedFd,
     /// `roots`, with the state root named through the descriptor.
@@ -5157,8 +5142,7 @@ fn rotate_held(held: &Held) -> Result<(), String> {
     let trust = crate::trust_store::TrustStore::load();
     // The routes of `node`, the revision that runs and not the checkout, and the password in
     // `secrets/node/`, read under the claim above, so each request of the rotation leaves this
-    // machine as a request of the renewal task would (`08-outbound-proxy.md`, task 15, review
-    // AR-P-001).
+    // machine as a request of the renewal task would.
     let way = acme::client::Way::new(node.routes().clone(), stored_proxy_password(held)?);
     let client = acme::client::Client::new(trust.roots(), crate::RELEASE_VERSION, way);
     let store = acme::store::Store::new(&roots.state.path);
@@ -5585,8 +5569,8 @@ const OFF_WORDS: [&str; 20] = [
 
 /// What the line says of the place of the query log after its state: `in memory` for a log that
 /// runs there, the reason word of a log that is off, `full` for a log in memory that writes no row
-/// for want of room, and the directory of an old copy, and `unmeasured` for one that cannot measure its room (task 19e of
-/// `11-console-parity/04-logs-and-stats.md`). None of them changes the exit code.
+/// for want of room, and the directory of an old copy, and `unmeasured` for one that cannot measure
+/// its room. None of them changes the exit code.
 fn telemetry_parts(state: &str, telemetry: Option<&serde_json::Value>) -> String {
     let Some(telemetry) = telemetry else {
         return String::new();
@@ -5622,8 +5606,7 @@ fn telemetry_parts(state: &str, telemetry: Option<&serde_json::Value>) -> String
             if telemetry.get("full").is_some() {
                 said.push_str(", query log full");
             }
-            // A store in memory that cannot measure its room writes no row either (review
-            // QP-A-111).
+            // A store in memory that cannot measure its room writes no row either.
             if telemetry.get("unmeasured").is_some() {
                 said.push_str(", query log unmeasured");
             }
@@ -5756,11 +5739,11 @@ fn health_line(revision: u64, health: &serde_json::Value) -> String {
 /// the line counts apart. A test holds the list to the enum of the API.
 const DEVICE_WORDS: [&str; 3] = ["gone", "made_again", "renamed"];
 
-/// The parts of the line for `listener_devices` of the health report: the listeners with sockets
-/// on an index that no device has, which take no query on those sockets, the listeners whose
-/// device has another name, and the listeners in a state that this build does not know (task 18b
-/// of `11-console-parity/06-transport-settings.md`, review DH-P-004). A listener with sockets in
-/// several states counts once in each part that applies. None of them changes the exit code.
+/// The parts of the line for `listener_devices` of the health report: the listeners with sockets on
+/// an index that no device has, which take no query on those sockets, the listeners whose device
+/// has another name, and the listeners in a state that this build does not know. A listener with
+/// sockets in several states counts once in each part that applies. None of them changes the exit
+/// code.
 fn device_part(health: &serde_json::Value) -> String {
     let Some(listeners) = health
         .get("listener_devices")
@@ -5818,11 +5801,11 @@ fn device_part(health: &serde_json::Value) -> String {
 }
 
 /// The part of the line for a certificate that the server made, with its state and its two
-/// fingerprints, which the operator compares with what a browser or a client shows (ADR-344 point
-/// 6). The state comes with them, so a renewal that waits or failed shows beside the fingerprints of
-/// the certificate that still serves. Before the first certificate serves, the part gives the state
-/// alone, so a first activation that waits or failed shows on the line. Such a
-/// certificate is the one whose file is `pki/self-signed/current`. Empty where there is none.
+/// fingerprints, which the operator compares with what a browser or a client shows. The state comes
+/// with them, so a renewal that waits or failed shows beside the fingerprints of the certificate
+/// that still serves. Before the first certificate serves, the part gives the state alone, so a
+/// first activation that waits or failed shows on the line. Such a certificate is the one whose
+/// file is `pki/self-signed/current`. Empty where there is none.
 fn self_signed_part(health: &serde_json::Value) -> String {
     let Some(certificates) = health
         .get("certificates")
@@ -5855,8 +5838,8 @@ fn self_signed_part(health: &serde_json::Value) -> String {
         .collect()
 }
 
-/// The parts of the line for `expiry` of the health report: the zone clock, the gate, and the
-/// zones whose expiry sweep a check refused or that failed (task 22, review ES22-P-008).
+/// The parts of the line for `expiry` of the health report: the zone clock, the gate, and the zones
+/// whose expiry sweep a check refused or that failed.
 fn expiry_part(expiry: &serde_json::Value) -> String {
     let word = |value: Option<&serde_json::Value>, key: &str| {
         value
@@ -5882,7 +5865,7 @@ fn expiry_part(expiry: &serde_json::Value) -> String {
         _ => {}
     }
     // The fix of the step comes first: a resume on a mount that refuses the sync of a directory
-    // fails again (reviews ES22-005, ES22-A-004).
+    // fails again.
     if let Some(step) = word(clock, "unwritten") {
         let fix = match step.as_str() {
             "directory-sync" | "aside-sync" => {
@@ -6675,7 +6658,7 @@ fn offline_rows(roots: &Roots) -> Result<(Vec<Reported>, Vec<String>), String> {
         .generations()
         .current()
         .map_err(|error| error.to_string())?;
-    // The list files of the running revision, judged by the rule of a start (review LS2-C3-002).
+    // The list files of the running revision, judged by the rule of a start.
     let mut files = revision.map(|revision| {
         blocklist_sources::RevisionFiles::new(std::sync::Arc::clone(&manager), revision)
     });
@@ -6855,7 +6838,7 @@ fn configured_in(
         // Checked against the generation it came from, not the checkout. The check of a `path`
         // looks at each step of it on the disk, and a hand edit of the checkout, such as a link in
         // place of a list file, is no fault of the running revision: it is an edit that waits for
-        // the next start (review LS2-C3-001).
+        // the next start.
         Some(bytes) => {
             let text = String::from_utf8(bytes)
                 .map_err(|_| String::from("the configuration that is running is not text"))?;
@@ -6984,12 +6967,10 @@ fn pass_over_held(
         eprintln!("{line}");
     }
     // The node settings of the running revision, whose routes of the outbound proxy each fetch of
-    // the pass takes, as the server's would, and not those of the checkout (task 15 of
-    // `08-outbound-proxy.md`, review PW-P-002). The rest of the configuration is the defaults,
-    // because a pass reads nothing else from it. The snapshot is the running revision, whose list
-    // files the pass reads.
-    // Before the first start, the `node.toml` of the config root, which that start takes, and the
-    // defaults where it holds none.
+    // the pass takes, as the server's would, and not those of the checkout. The rest of the
+    // configuration is the defaults, because a pass reads nothing else from it. The snapshot is the
+    // running revision, whose list files the pass reads. Before the first start, the `node.toml` of
+    // the config root, which that start takes, and the defaults where it holds none.
     let file = roots.config.path.join(config::node::FILE);
     let node = match (running, file.exists()) {
         (None, false) => config::Node::default(),
@@ -7470,10 +7451,9 @@ fn asking<T>(work: impl std::future::Future<Output = Result<T, String>>) -> Resu
 
 /// `apply`, against a server that is running.
 ///
-/// The same meaning as offline: make this file the configuration, whatever is current.
-/// So no `If-Match` goes with it, which is what `06-config-cli.md` decided and what
-/// makes a deployment script's rerun land rather than conflict with an unrelated
-/// change.
+/// The same meaning as offline: make this file the configuration, whatever is current. So no
+/// `If-Match` goes with it, which makes a deployment script's rerun land rather than conflict with
+/// an unrelated change.
 fn apply_online(
     server: &crate::socket::Running,
     from: &str,
@@ -7500,9 +7480,9 @@ fn applied_online(
     // The server decides that under its own lock. Found by review.
     //
     // A read that the server refuses, or that names no revision, does not stop the write either:
-    // `apply` makes the file current whatever runs. Its tag is then unknown, and
-    // the answer of the write is reported without the comparison. Review of 10.05 took back a stop
-    // there that the plan pass had asked for (CLI-C01).
+    // `apply` makes the file current whatever runs. Its tag is then unknown, and the answer of the
+    // write is reported without the comparison. The plan pass asked for a stop there, and review
+    // took it back.
     let read = asking(server.read(route))?;
     let before = if read.ok() { read.tag } else { None };
 
@@ -7584,8 +7564,8 @@ fn edit_online_with(
     // failure to reach the server at all used to lose the path. Found by review.
     let kept = |problem: String| kept_at(&problem, &scratch, name, roots);
     let answer = asking(server.change("PUT", route, &text, Some(&against))).map_err(kept)?;
-    // A change that landed while somebody typed is in the configuration now. An `apply` of the
-    // copy would replace it, so the way back is a new edit (CLI-A01).
+    // A change that landed while somebody typed is in the configuration now. An `apply` of the copy
+    // would replace it, so the way back is a new edit.
     if problem_type(&answer).as_deref() == Some("/problems/stale-revision") {
         return Err(stale_at(&answer.problem(), &scratch, name, roots));
     }
@@ -7597,9 +7577,9 @@ fn edit_online_with(
     Ok(())
 }
 
-/// What an edit says where its text did not land: the problem, the way back, and where the text
-/// is. A new `edit` opens the text that runs and not the copy, so the copy goes back with `apply`.
-/// The plan pass of 10.05 found the way back missing (PLAN-M01).
+/// What an edit says where its text did not land: the problem, the way back, and where the text is.
+/// A new `edit` opens the text that runs and not the copy, so the copy goes back with `apply`. The
+/// plan pass found the way back missing.
 ///
 /// The path is the last word of the last line, so a reader of the message finds it at the end.
 fn kept_at(problem: &str, scratch: &Path, name: &str, roots: &Roots) -> String {
@@ -7615,7 +7595,7 @@ fn kept_at(problem: &str, scratch: &Path, name: &str, roots: &Roots) -> String {
 
 /// What an edit says where a change landed while somebody typed. The copy is not a way back by
 /// itself: an `apply` of it replaces the change that landed. So the way back is a new edit, with
-/// the change carried over from the copy (CLI-A01).
+/// the change carried over from the copy.
 fn stale_at(problem: &str, scratch: &Path, name: &str, roots: &Roots) -> String {
     format!(
         "{problem}\nThe configuration changed while you typed. Run `tadoru{} config edit {name}` \
@@ -7630,7 +7610,7 @@ fn stale_at(problem: &str, scratch: &Path, name: &str, roots: &Roots) -> String 
 /// `bootstrap.toml` needs none, because the command reads the same again.
 ///
 /// Each flag as the command was given it: `--data-dir` where that named a root, as the parent of
-/// the root it named, and a flag of one root only where that flag itself was given (CLI-C101).
+/// the root it named, and a flag of one root only where that flag itself was given.
 fn root_flags(roots: &Roots) -> String {
     let mut flags = String::new();
     let data_dir = [&roots.config, &roots.state]
@@ -7829,8 +7809,8 @@ fn said_line(
 }
 
 /// The revision that the entity tag `tag` of a read names, without its quotes: the digits before
-/// the dot of `"<revision>.<record>"`, or the whole tag where a server before ADR-099 gave the
-/// revision alone. The tag goes back to the server as it came, and only this reads into it.
+/// the dot of `"<revision>.<record>"`, or the whole tag where an older server gave the revision
+/// alone. The tag goes back to the server as it came, and only this reads into it.
 fn revision_of_tag(tag: &str) -> Option<u64> {
     let tag = tag.trim_matches('"');
     tag.split_once('.')
@@ -8093,8 +8073,7 @@ fn check_file_stopped(
 /// The node settings in force under `manager`: the `node.toml` of the active generation, read as
 /// its manifest records it, or the one of the config root where no generation is active, or the
 /// defaults where neither is. An active generation whose `node.toml` is gone, or whose bytes are
-/// not the recorded ones, is refused, never read as the defaults (reviews PW-X-102 and
-/// PW-A-104).
+/// not the recorded ones, is refused, never read as the defaults.
 fn node_in_force(manager: &ConfigManager, config_root: &Path) -> Result<config::Node, String> {
     let current = manager
         .generations()
@@ -8865,9 +8844,9 @@ fn submit_against(
 }
 
 /// What an edit with the server stopped read: `revision` and its record, as the entity tag of a
-/// read through the API names them, so the applier holds the edit to both. A ledger
-/// that does not read is the error, and not a stale edit (ETC2-001). A revision with no record
-/// gives no tag, which nothing matches.
+/// read through the API names them, so the applier holds the edit to both. A ledger that does not
+/// read is the error, and not a stale edit. A revision with no record gives no tag, which nothing
+/// matches.
 fn read_against(manager: &ConfigManager, revision: u64) -> Result<config::Against, String> {
     let tags = manager
         .record_identity(revision)
@@ -8937,9 +8916,8 @@ fn attempt_salt(manager: &ConfigManager) -> u64 {
 
 /// Who is making the change, for the audit log.
 ///
-/// The shell's idea of the user. There are no accounts until
-/// `10-auth-tokens.md`, and an audit row saying `unknown` is more honest than one
-/// saying `root` because that is who the process runs as.
+/// The shell's idea of the user. An audit row saying `unknown` is more honest than one saying
+/// `root` because that is who the process runs as.
 fn whoami() -> String {
     std::env::var("SUDO_USER")
         .or_else(|_| std::env::var("USER"))
@@ -9501,8 +9479,8 @@ mod tests {
         );
     }
 
-    /// QP-Z-005: the words of `off` that the line knows are the words of the API enum, each once,
-    /// so a reason of this build never reads as other. Break: add a reason to the enum alone.
+    /// The words of `off` that the line knows are the words of the API enum, each once, so a reason
+    /// of this build never reads as other. Break: add a reason to the enum alone.
     #[test]
     fn the_line_knows_every_reason_of_the_api() {
         let words: Vec<String> = api::telemetry_health::OffReason::ALL
@@ -9600,7 +9578,7 @@ mod tests {
 
     /// The line says what blocks the expiry sweep, from `expiry` alone with no other problem: each
     /// state of the zone clock, a failed write of `aging.clock`, the gate, and the count of the
-    /// refused and the failed zones apart (review ES22-P-008). No `expiry` says nothing.
+    /// refused and the failed zones apart. No `expiry` says nothing.
     #[test]
     fn the_health_line_says_what_blocks_the_expiry_sweep() {
         let line = |expiry: serde_json::Value| {
@@ -9785,9 +9763,9 @@ mod tests {
 
     /// As root, a restore over a state root that another user owns refuses before it makes a root
     /// or takes the lock: the state root stays as it was, with no `owner.sqlite`, and no other root
-    /// is made (RWC2-001). It runs only as root, because only root makes a directory that another
-    /// user owns, and another user returns at once. The rule itself has its test in
-    /// `state::backup` (`root_is_refused_over_a_state_root_of_another_user`).
+    /// is made. It runs only as root, because only root makes a directory that another user owns,
+    /// and another user returns at once. The rule itself has its test in `state::backup`
+    /// (`root_is_refused_over_a_state_root_of_another_user`).
     #[test]
     fn root_refuses_a_state_root_of_another_user_before_it_writes() {
         if !rustix::process::geteuid().is_root() {
@@ -9812,9 +9790,8 @@ mod tests {
         assert!(!roots.config.path.exists(), "a root was made");
     }
 
-    /// An edit with the server stopped holds itself to the record of the revision that it read.
-    /// A record that does not read is the error of the edit, and not an edit sent against no tag
-    /// (ETC2-001).
+    /// An edit with the server stopped holds itself to the record of the revision that it read. A
+    /// record that does not read is the error of the edit, and not an edit sent against no tag.
     #[cfg(debug_assertions)]
     #[test]
     fn an_offline_edit_says_that_the_record_does_not_read() {
@@ -10166,7 +10143,7 @@ mod tests {
     /// names a stub, and the read of the zone a row of the kind `stub`. The refusal says where the
     /// servers of a stub are. Where the read of the zone is a 404 too, as on a server that lists no
     /// stub, the refusal gives the words of the server and says that the id can name a stub. Review
-    /// found the stub branch fed an answer that no server gave (ZR1-1).
+    /// found the stub branch fed an answer that no server gave.
     #[test]
     fn the_records_of_a_stub_zone_are_refused_with_where_they_are() {
         let dir = tempfile::tempdir().unwrap();
@@ -10209,8 +10186,8 @@ mod tests {
         );
     }
 
-    /// A page that does not read is refused, rather than read as part of the zone: records that
-    /// are no list, a record with no text, and a next page that is no number (ZR1-6).
+    /// A page that does not read is refused, rather than read as part of the zone: records that are
+    /// no list, a record with no text, and a next page that is no number.
     #[test]
     fn a_page_of_records_that_does_not_read_is_refused() {
         for body in [
@@ -10574,8 +10551,8 @@ mod tests {
     /// A stop of the server after a try whose answer was lost ends the run at once, and says that
     /// the rollback can have landed, with the words of the server last. The lost try can have
     /// landed, so "took no change" alone sent the operator to a run again that made a second
-    /// rollback. Review found it (RK-A01). Its control is the test above, where a stop on the
-    /// first try is the refusal of the server alone.
+    /// rollback. Review found it. Its control is the test above, where a stop on the first try is
+    /// the refusal of the server alone.
     #[test]
     fn a_stop_after_a_lost_answer_says_the_rollback_can_have_landed() {
         let dir = tempfile::tempdir().unwrap();
@@ -10606,8 +10583,8 @@ mod tests {
         assert_eq!(seen.lock().unwrap().len(), 2);
     }
 
-    /// A row that recovery has not settled, met by a later try, ends the run the same way: the
-    /// try before can have landed (RK-A02).
+    /// A row that recovery has not settled, met by a later try, ends the run the same way: the try
+    /// before can have landed.
     #[test]
     fn an_unsettled_row_after_a_failed_try_says_the_rollback_can_have_landed() {
         let dir = tempfile::tempdir().unwrap();
@@ -10763,7 +10740,7 @@ mod tests {
     /// `zone delete` sends `DELETE` with no `If-Match` and no key, and a zone that is not there is
     /// refused with the note that a delete sent before can have landed. It names no stub zone,
     /// because the server deletes a stub as it deletes a zone. An older server that answers a stub
-    /// with a 404 that names it keeps the note of a stub (SDN1-02).
+    /// with a 404 that names it keeps the note of a stub.
     #[test]
     fn a_delete_sends_no_condition() {
         let dir = tempfile::tempdir().unwrap();
@@ -11112,15 +11089,14 @@ mod tests {
 
     /// A backup takes the query log only from the state root.
     mod backup_query_log;
-    /// A backup reports its wait for the store of the certificate that the node makes (11.07 task
-    /// 16a).
+    /// A backup reports its wait for the store of the certificate that the node makes.
     mod backup_self_signed;
     /// `blocklist import` against a running server, and the choice of the path.
     mod blocklist_import;
     /// The options of `zone change` that replace a set and set the notes of a record.
     mod change_notes;
     mod change_run;
-    /// `config apply`, `edit` and `validate` of `blocking.toml` and `clients.toml` (10.05).
+    /// `config apply`, `edit` and `validate` of `blocking.toml` and `clients.toml`.
     mod config_files;
     /// `zone import --name --serial`.
     mod import_serial;
@@ -11134,18 +11110,16 @@ mod tests {
     mod restore_credentials;
     /// The era of record changes that a restore moves.
     mod restore_era;
-    /// The frozen journals here held to the rows of the serial witness after a restore (18b).
+    /// The frozen journals here held to the rows of the serial witness after a restore.
     mod restore_frozen;
     mod restore_ledger;
     /// A restore and the MAC of its archive.
     mod restore_mac;
     /// The notes of records and the zone clock over a backup and a restore.
     mod restore_notes;
-    /// The restore of an archive with a forwarder under onion that an older build took (11.08
-    /// task 14, decision 776).
+    /// The restore of an archive with a forwarder under onion that an older build took.
     mod restore_onion;
-    /// The record of the lists that a pass owes, which a restore deletes, and its way out (task
-    /// 10d of `11-console-parity/02-allow-and-block-lists.md`).
+    /// The record of the lists that a pass owes, which a restore deletes, and its way out.
     mod restore_pending;
     /// Its hooks exist only with debug assertions, so a release build of the tests leaves it out.
     #[cfg(debug_assertions)]
@@ -11163,7 +11137,7 @@ mod tests {
     /// The serial witness of a restore: the ledger that it puts in place, and the claim of its dry
     /// run.
     mod restore_witness;
-    /// The commands of `tadoru zone witness` and `zone journal settle-freeze` (13k, 15e, 15g).
+    /// The commands of `tadoru zone witness` and `zone journal settle-freeze`.
     mod witness_commands;
     /// The crashes of an audited command of the witness. Its seam exists only with debug
     /// assertions, so a release build of the tests leaves it out.
@@ -11310,9 +11284,9 @@ mod tests {
     }
 
     /// Two offline rollbacks to a revision that the machine refuses are two attempts, each judged
-    /// on its own, as each run of the command line is named by its moment. Codex DI-08 asked for
-    /// it: a rollback does not compare the text with what runs, so only its name keeps a second
-    /// run from the refusal of the first.
+    /// on its own, as each run of the command line is named by its moment. Codex asked for it: a
+    /// rollback does not compare the text with what runs, so only its name keeps a second run from
+    /// the refusal of the first.
     #[test]
     fn two_offline_rollbacks_after_a_refusal_are_two_attempts() {
         let (_dir, roots) = adopted();
@@ -11615,9 +11589,9 @@ mod tests {
         assert!(said.contains("nothing was imported"), "{said}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
 
-        // A rule in a syntax this build does not read is the same answer, and it names the
-        // line rather than counting it as one this build accepted. An element rule is one of those:
-        // `03-abp-syntax.md` reads `||name^` and nothing about a page.
+        // A rule in a syntax this build does not read is the same answer, and it names the line
+        // rather than counting it as one this build accepted. An element rule is one of those: the
+        // Adblock reader reads `||name^` and nothing about a page.
         std::fs::write(&list, "good.example.com\nexample.com##.ad-banner\n").unwrap();
         let said = import(&roots, Place::Block, list.to_str().unwrap()).expect_err("an ABP rule");
         assert!(said.contains("line 2"), "{said}");
@@ -11708,8 +11682,8 @@ mod tests {
 
     /// A blocker regex list imports, with each of the five mappings.
     ///
-    /// One file holding all of them, because what the table in `07-regex-rules.md` promises is
-    /// the set rather than any one line.
+    /// One file holding all of them, because what the table of the pattern rules promises is the
+    /// set rather than any one line.
     #[test]
     fn a_blocker_regex_list_imports() {
         let (dir, roots) = adopted();
@@ -12463,12 +12437,12 @@ mod tests {
         assert!(a_start_serves(&roots).is_empty());
     }
 
-    /// A hand edit made while the server is stopped is not judged by the status (decision 428,
-    /// reviews LS2-C2-002 and LS2-C2-003). The row stays what the running revision serves, and a
-    /// line says that the edit waits for the next start: an edit of the list file, a deletion of
-    /// it, and an edit of `blocking.toml` that raises `min_rules` past the stored set, which the
-    /// start then judges. The bytes of the revision back in the checkout are no edit. Break: say
-    /// no line, judge the row against the checkout, or compare the wrong file.
+    /// A hand edit made while the server is stopped is not judged by the status. The row stays what
+    /// the running revision serves, and a line says that the edit waits for the next start: an edit
+    /// of the list file, a deletion of it, and an edit of `blocking.toml` that raises `min_rules`
+    /// past the stored set, which the start then judges. The bytes of the revision back in the
+    /// checkout are no edit. Break: say no line, judge the row against the checkout, or compare the
+    /// wrong file.
     #[test]
     fn the_status_says_that_a_hand_edit_waits_for_the_next_start() {
         let (_dir, roots) = adopted();
@@ -12585,8 +12559,8 @@ mod tests {
     }
 
     /// A refresh with the server stopped and a hand edit in the checkout reads the file of the
-    /// running revision, and says that the edit waits, as the status does (decision 428, review
-    /// LA-A-002). Break: drop the lines, or read the checkout.
+    /// running revision, and says that the edit waits, as the status does. Break: drop the lines,
+    /// or read the checkout.
     #[test]
     fn a_refresh_of_a_stopped_server_says_that_a_hand_edit_waits() {
         let (_dir, roots) = adopted();
@@ -12639,13 +12613,12 @@ mod tests {
     }
 
     /// A list file of the generation replaced after the check of the revision, with the stored set
-    /// of the file that the revision recorded (reviews LS2-C3-002 and LS2-A-004). The status and
-    /// `load` judge it by one rule. With the stored body in memory, the recorded manifest proves
-    /// it, so both serve it. Without the body, the file of the generation does not read, so
-    /// neither serves it, and the status says why. A hand edit of the checkout beside the damage
-    /// still prints its line, and the checkout of the recorded bytes prints none (review
-    /// LS2-C3-003). Break: judge the status by the read alone, drop the line of the damage, or
-    /// compare the checkout with the damaged file.
+    /// of the file that the revision recorded. The status and `load` judge it by one rule. With the
+    /// stored body in memory, the recorded manifest proves it, so both serve it. Without the body,
+    /// the file of the generation does not read, so neither serves it, and the status says why. A
+    /// hand edit of the checkout beside the damage still prints its line, and the checkout of the
+    /// recorded bytes prints none. Break: judge the status by the read alone, drop the line of the
+    /// damage, or compare the checkout with the damaged file.
     #[test]
     fn the_status_and_a_start_judge_a_damaged_list_file_alike() {
         let (_dir, roots) = adopted();
@@ -12716,10 +12689,10 @@ mod tests {
     }
 
     /// A link in the checkout in place of a list file, or of its directory, is a hand edit that
-    /// waits for the next start, and no fault of the running revision (review LS2-C3-001). The
-    /// status still reads the `blocking.toml` of the revision, gives the row of the revision, and
-    /// prints the line of the waiting edit. Break: check the paths of the revision against the
-    /// checkout, or take a link as no edit.
+    /// waits for the next start, and no fault of the running revision. The status still reads the
+    /// `blocking.toml` of the revision, gives the row of the revision, and prints the line of the
+    /// waiting edit. Break: check the paths of the revision against the checkout, or take a link as
+    /// no edit.
     #[test]
     fn the_status_takes_a_link_in_the_checkout_as_a_waiting_edit() {
         let (dir, roots) = adopted();
@@ -13887,8 +13860,8 @@ mod tests {
         assert_eq!(seen.lock().unwrap().len(), 1, "it did not ask");
     }
 
-    /// What a running server has no dry run of, a zone, is read alone, and the server is not
-    /// asked. Since 10.05 every single file that `validate` reads has a dry run.
+    /// What a running server has no dry run of, a zone, is read alone, and the server is not asked.
+    /// Every single file that `validate` reads has a dry run.
     #[test]
     fn validate_reads_a_file_the_server_does_not_check_alone() {
         let dir = tempfile::tempdir().unwrap();
@@ -14459,10 +14432,10 @@ mod tests {
         }
     }
 
-    /// A backup beside a running server carries a revision that an older build wrote with
-    /// `.notes`, with its history, and says on a line of its own that a rollback to it is refused,
-    /// with the words of that rollback. After a restore of the archive, the rollback gives the
-    /// same words. Review found the online backup reported it as one to roll back to (RWC-001).
+    /// A backup beside a running server carries a revision that an older build wrote with `.notes`,
+    /// with its history, and says on a line of its own that a rollback to it is refused, with the
+    /// words of that rollback. After a restore of the archive, the rollback gives the same words.
+    /// Review found the online backup reported it as one to roll back to.
     #[cfg(debug_assertions)]
     #[test]
     fn a_backup_says_which_revision_a_rollback_after_its_restore_refuses() {
@@ -14594,9 +14567,9 @@ mod tests {
         assert!(!state::backup::unfinished(&roots.state.path));
     }
 
-    /// A link in a directory that the restore would remove refuses the restore with `--yes`
-    /// before its mark and before anything is removed, and the dry run says so. Review found the
-    /// restore stopped after the sweep, at each run of the same archive (RR1-003).
+    /// A link in a directory that the restore would remove refuses the restore with `--yes` before
+    /// its mark and before anything is removed, and the dry run says so. Review found the restore
+    /// stopped after the sweep, at each run of the same archive.
     #[cfg(unix)]
     #[test]
     fn a_link_in_a_directory_that_goes_refuses_the_restore_before_its_mark() {
@@ -14637,9 +14610,8 @@ mod tests {
         assert!(!extra.exists() && !old.exists());
     }
 
-    /// The preview reads the files and the directories that go together: it never says that
-    /// nothing is deleted where a directory goes, and one file or one directory is named in the
-    /// singular (RRN1-05).
+    /// The preview reads the files and the directories that go together: it never says that nothing
+    /// is deleted where a directory goes, and one file or one directory is named in the singular.
     #[test]
     fn the_preview_reads_the_files_and_the_directories_together() {
         let one = [PathBuf::from("/s/generations/2")];
@@ -14666,7 +14638,7 @@ mod tests {
     }
 
     /// The preview names the entries that stop a restore with a heading in the singular or the
-    /// plural and their paths, and nothing where none stops it (RRC1-003).
+    /// plural and their paths, and nothing where none stops it.
     #[test]
     fn the_preview_names_the_entries_that_stop_a_restore() {
         let one = [PathBuf::from("/s/generations/1/zones/old/linked")];
@@ -14759,7 +14731,7 @@ mod tests {
         std::fs::remove_dir_all(&roots.state.path).unwrap();
         restore(&roots, &archive, None, true, "0.1.0").unwrap();
         // The restored state runs the named load balancers, and a rollback to the wide list is
-        // refused with the message of the family and leaves them running (review UC-C2-002).
+        // refused with the message of the family and leaves them running.
         let running = |roots: &Roots| {
             let manager = open(roots).unwrap();
             let revision = manager.generations().current().unwrap().unwrap();
@@ -14874,7 +14846,7 @@ mod tests {
 
     /// A restore refuses an archive whose generation that it makes active has a source whose `path`
     /// names its list file in another case, before it replaces anything, and takes the same source
-    /// in an earlier generation, to which a rollback is refused (review LP-C2-001, LP-C2-002).
+    /// in an earlier generation, to which a rollback is refused.
     #[cfg(debug_assertions)]
     #[test]
     fn a_restore_refuses_a_list_path_in_another_case_where_it_runs_alone() {
@@ -14983,7 +14955,7 @@ mod tests {
     }
 
     /// Make the running set of `roots` hold `total` files with list files that no source names, as
-    /// a build before task 10e could, and give its revision.
+    /// an earlier build could, and give its revision.
     #[cfg(debug_assertions)]
     fn older_set_of(roots: &Roots, total: usize, prefix: &str) -> u64 {
         let manager = open(roots).unwrap();
@@ -15094,11 +15066,10 @@ mod tests {
         );
     }
 
-    /// Decision 696. A server that an older build left with 2,500 files restores
-    /// its own backup on this build: the record of the archive holds the set. A stop after the
-    /// mark, then the same archive again, ends with no mark. A change that grows the set is still
-    /// refused. Break: the count of a new set on a set that the record holds, and the restore is
-    /// refused.
+    /// A server that an older build left with 2,500 files restores its own backup on this build:
+    /// the record of the archive holds the set. A stop after the mark, then the same archive again,
+    /// ends with no mark. A change that grows the set is still refused. Break: the count of a new
+    /// set on a set that the record holds, and the restore is refused.
     #[cfg(debug_assertions)]
     #[test]
     fn a_restore_takes_its_own_backup_of_a_set_past_the_count() {
@@ -15146,11 +15117,11 @@ mod tests {
         assert!(!state::backup::unfinished(&again.1.state.path));
     }
 
-    /// FL-X-001 and FL-A-002. The adoption of a restore carries the moves of the record of the
-    /// archive that no projection here landed. An archive whose record holds that many moves that
-    /// it is near the bound of the ledger, with five zones, is refused before the mark, in the
-    /// preview and the run, and the installation stays as it was. Break: the moves of the record
-    /// left out of the bound, and the restore replaces the files and then fails with its mark.
+    /// The adoption of a restore carries the moves of the record of the archive that no projection
+    /// here landed. An archive whose record holds that many moves that it is near the bound of the
+    /// ledger, with five zones, is refused before the mark, in the preview and the run, and the
+    /// installation stays as it was. Break: the moves of the record left out of the bound, and the
+    /// restore replaces the files and then fails with its mark.
     #[cfg(debug_assertions)]
     #[test]
     fn a_restore_refuses_a_record_of_many_moves_before_its_mark() {
@@ -15173,10 +15144,10 @@ mod tests {
         );
     }
 
-    /// FL-Y-002. Where the read of the record of the archive fails once, the restore refuses
-    /// before the replace, in the preview and in the run, rather than judge the archive with no
-    /// record: the fixture of many moves would then pass and fail after its files were in place.
-    /// Break: a failed read taken as no record, and the preview passes.
+    /// Where the read of the record of the archive fails once, the restore refuses before the
+    /// replace, in the preview and in the run, rather than judge the archive with no record: the
+    /// fixture of many moves would then pass and fail after its files were in place. Break: a
+    /// failed read taken as no record, and the preview passes.
     #[cfg(debug_assertions)]
     #[test]
     fn a_restore_refuses_where_the_read_of_its_record_fails() {
@@ -15259,10 +15230,10 @@ mod tests {
         (dir, archive)
     }
 
-    /// FL-Y-001. An archive whose row of the revision that its pointer names holds the record of
-    /// another revision is refused before the replace, in the preview and the run: the record of
-    /// the other revision would verify the other directory and give its room. Break: no check of
-    /// the revision of the record, and the preview passes.
+    /// An archive whose row of the revision that its pointer names holds the record of another
+    /// revision is refused before the replace, in the preview and the run: the record of the other
+    /// revision would verify the other directory and give its room. Break: no check of the revision
+    /// of the record, and the preview passes.
     #[cfg(debug_assertions)]
     #[test]
     fn a_restore_refuses_the_record_of_another_revision_under_its_pointer() {
@@ -15352,9 +15323,9 @@ mod tests {
     }
 
     /// A restore takes an archive whose history holds a generation past the count, where the active
-    /// one is within it, and a rollback to that generation is then refused (task 10e, review
-    /// FL-P-002, decision 696: the rollback grows the set). Break: the count of a new set on each
-    /// generation of the archive, and the restore is refused.
+    /// one is within it, and a rollback to that generation is then refused (the rollback grows the
+    /// set). Break: the count of a new set on each generation of the archive, and the restore is
+    /// refused.
     #[cfg(debug_assertions)]
     #[test]
     fn a_restore_takes_a_history_past_the_count_and_refuses_its_rollback() {
@@ -15432,10 +15403,9 @@ mod tests {
     }
 
     /// A restore takes an archive whose earlier generation trusts a whole family in `http_trust`,
-    /// which a build before decision 321 took, where the generation that it makes active names the
-    /// proxies. A rollback to the earlier one is refused with the message of a whole family, as a
-    /// change to that list is. A refusal of a generation of the
-    /// history names that generation.
+    /// which an earlier build took, where the generation that it makes active names the proxies. A
+    /// rollback to the earlier one is refused with the message of a whole family, as a change to
+    /// that list is. A refusal of a generation of the history names that generation.
     #[cfg(debug_assertions)]
     #[test]
     fn a_restore_takes_an_earlier_generation_that_trusts_a_whole_family() {
@@ -15513,7 +15483,7 @@ mod tests {
     /// A restore takes an archive whose history holds a stub at a cut that an update added: the
     /// generation that added the stub reads with that cut in the journal alone, and only the
     /// checkpoint after it wrote the cut into the files. The generation that the restore makes
-    /// active gets the whole check, and the start after it serves the stub (ST2-001).
+    /// active gets the whole check, and the start after it serves the stub.
     #[test]
     fn a_restore_takes_a_stub_at_a_cut_that_an_update_added() {
         let (dir, roots) = adopted();
@@ -15715,7 +15685,7 @@ mod tests {
     }
 
     /// A restore waits for a backup beside the server that still holds the lock of the prune, and
-    /// writes nothing until the backup lets it go: no mark, no file (ADR-151, point 6).
+    /// writes nothing until the backup lets it go: no mark, no file.
     #[test]
     fn a_restore_waits_for_a_backup_that_holds_the_lock_of_the_prune() {
         let (_dir, roots, archive) = archived_with_the_lock();
@@ -15741,7 +15711,7 @@ mod tests {
 
     /// A restore holds the lock of the prune from before its mark to after the mark goes, so no
     /// prune and no backup meets a state root that a restore is replacing. The lock file keeps its
-    /// inode. Review asked for the hold through `mark_finished` (JPC2-001).
+    /// inode. Review asked for the hold through `mark_finished`.
     #[test]
     fn a_restore_holds_the_lock_of_the_prune_until_its_mark_goes() {
         let (_dir, roots, archive) = archived_with_the_lock();
@@ -15854,7 +15824,7 @@ mod tests {
                 .collect::<std::collections::BTreeMap<_, _>>()
         };
         // The dry run writes the roots and the locks, and nothing else: the staging directory and
-        // every octet of the databases stay (review FR2-002).
+        // every octet of the databases stay.
         restore(&roots, &archive, None, false, "0.1.0").unwrap();
         assert_eq!(
             without_lock(digests_under(&roots.state.path)),
@@ -16185,8 +16155,7 @@ mod tests {
 
     /// `config apply` of a `.zone` file checks the text before its own test of no change, so the
     /// text that runs, which ends in a backslash that escapes nothing, is refused and is not
-    /// "unchanged" (review RBSA-003, ADR-173 point 4). The same text with that backslash escaped is
-    /// a change, and goes through.
+    /// "unchanged". The same text with that backslash escaped is a change, and goes through.
     #[test]
     fn apply_of_the_running_text_that_ends_so_is_refused() {
         let ended = format!("{ZONE}note IN TXT a\\");
@@ -16206,7 +16175,7 @@ mod tests {
 
     /// `config apply` of a `.zone` file names the first line that ends in a backslash right before
     /// its line end, an LF or a CRLF, in the order of the lines, before its own test of no change:
-    /// one fix at a time, in order (ADR-174 point 3, review REC-001).
+    /// one fix at a time, in order.
     #[test]
     fn apply_names_the_first_line_of_either_line_end() {
         let (dir, roots) = adopted_with_zone(ZONE);
@@ -16229,8 +16198,7 @@ mod tests {
     }
 
     /// `zone import --replace` with the server stopped checks the text before its answer of no
-    /// change, so the text that runs, which ends in such a backslash, is refused (review RBSA-003,
-    /// ADR-173 point 6).
+    /// change, so the text that runs, which ends in such a backslash, is refused.
     #[test]
     fn an_offline_import_of_the_running_text_that_ends_so_is_refused() {
         let ended = format!("{ZONE}note IN TXT a\\");
@@ -16244,8 +16212,7 @@ mod tests {
     }
 
     /// A restore of an archive whose running zone ends in such a backslash goes through: the check
-    /// of a restore holds a file of a zone to the rules of a start, which take it (review RBSA-003,
-    /// ADR-173 point 5).
+    /// of a restore holds a file of a zone to the rules of a start, which take it.
     #[test]
     fn a_restore_of_an_archive_with_such_a_file_goes_through() {
         let ended = format!("{ZONE}note IN TXT a\\");
@@ -16934,7 +16901,7 @@ mod tests {
 
     /// A cut or a remake whose new journal fails at its write records nothing, and says that a run
     /// again decides afresh. It says nothing of what is gone, because nothing is. The run again
-    /// works, and says what it dropped before its last line (plan pass CBP-003).
+    /// works, and says what it dropped before its last line.
     #[cfg(debug_assertions)]
     #[test]
     fn a_journal_command_whose_new_journal_fails_records_nothing() {
@@ -16961,11 +16928,10 @@ mod tests {
     }
 
     /// A cut or a remake whose record in the ledger fails, inside its transaction and before its
-    /// commit, says that the ledger may not hold it, so a run again finishes it or decides
-    /// afresh, and what it drops where a run again finishes it. No row holds it, and the new
-    /// journal stays in `updates.jnl.new`. The run again moves that file to
-    /// `updates.jnl.replaced`, decides afresh, says what it drops, and records one row (review
-    /// RCB-001).
+    /// commit, says that the ledger may not hold it, so a run again finishes it or decides afresh,
+    /// and what it drops where a run again finishes it. No row holds it, and the new journal stays
+    /// in `updates.jnl.new`. The run again moves that file to `updates.jnl.replaced`, decides
+    /// afresh, says what it drops, and records one row.
     #[cfg(debug_assertions)]
     #[test]
     fn a_journal_command_whose_record_fails_is_decided_afresh() {
@@ -17002,7 +16968,7 @@ mod tests {
     /// A cut or a remake that fails after its record, at the move of the old journal aside, says
     /// that the next run finishes it, and what it drops then, with each command that waits: the cut
     /// has one. The run again finishes it and names the new journal and the point alone, with the
-    /// one row of the first run (review RCB-002, RCBC-003).
+    /// one row of the first run.
     #[cfg(debug_assertions)]
     #[test]
     fn a_journal_command_that_fails_after_its_record_says_what_it_drops() {
@@ -17055,8 +17021,8 @@ mod tests {
 
     /// A cut or a remake whose record in place fails after the update of the ledger landed says
     /// that its new journal is in place, that a run again or a start records it where the ledger
-    /// did not, and what it drops. The ledger holds it in place, so the run again finds a zone
-    /// that replays, is refused, and changes no file and no row (review RCBC-001).
+    /// did not, and what it drops. The ledger holds it in place, so the run again finds a zone that
+    /// replays, is refused, and changes no file and no row.
     #[cfg(debug_assertions)]
     #[test]
     fn a_journal_command_whose_record_in_place_fails_says_its_journal_is_in_place() {

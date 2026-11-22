@@ -1,7 +1,6 @@
-//! The times of records over a backup and a restore (ADR-307 point 8, task 5 of "The time a record
-//! last changed" in `docs/09-authoritative-zones/07-zone-types.md`): a backup does not copy
-//! `record_times.sqlite`, and a restore deletes it, then its `-wal`, its `-shm` and its `-journal`,
-//! under its mark and before any file is replaced, at each run.
+//! The times of records over a backup and a restore: a backup does not copy `record_times.sqlite`,
+//! and a restore deletes it, then its `-wal`, its `-shm` and its `-journal`, under its mark and
+//! before any file is replaced, at each run.
 
 use state::record_times::FILE;
 use state::{RecordTimes, Timed, TimesFound, TimesHead, TimesPoint, TimesWrite};
@@ -178,7 +177,7 @@ fn later_files(root: &Path) -> PathBuf {
 /// The deletion lines of the preview name the four names of the times of records first, in the
 /// order of their delete, ahead of more swept files than the list shows, so its cut never hides
 /// them. Breaks: leave the times out of the list, or sort it with the swept files, which puts
-/// `generations/` first (A-RT5-001, A-RT5-002).
+/// `generations/` first.
 #[test]
 fn the_preview_names_the_times_of_records_first() {
     let (_dir, roots, archive) = archived();
@@ -201,7 +200,7 @@ fn the_preview_names_the_times_of_records_first() {
 /// A directory at `record_times.sqlite-journal` refuses a restore with `--yes` before its mark:
 /// nothing is replaced or deleted, the store keeps its rows, and the mark is not written. The
 /// preview names it and the refusal. The control: with the directory gone, the same archive
-/// restores. Break: check the names at the delete alone, after the mark (A-RT5-003).
+/// restores. Break: check the names at the delete alone, after the mark.
 #[test]
 fn a_directory_at_a_name_of_the_times_of_records_refuses_before_the_mark() {
     let (_dir, roots, archive) = archived();

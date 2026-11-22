@@ -1,7 +1,6 @@
 //! `tadoru backup` says in its report why it waits for the store of the certificate that the node
-//! makes, and which name of that store in another case it leaves out (task 16a of
-//! `11-console-parity/07-web-service.md`, review BL-P-006). No subscriber of the log runs before a
-//! start, so the report is the one place an operator reads it.
+//! makes, and which name of that store in another case it leaves out. No subscriber of the log runs
+//! before a start, so the report is the one place an operator reads it.
 
 use std::sync::mpsc;
 use std::time::Duration;

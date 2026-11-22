@@ -231,7 +231,7 @@ struct Finished {
 }
 
 /// What the command says for `asked`: the answer as JSON or as text, the reason of a failure on
-/// standard error, and the exit code of decision 730. Pure, so a test reads each case.
+/// standard error, and the exit code. Pure, so a test reads each case.
 fn finished(asked: Result<DnsClientReply, NotAsked>, json: bool) -> Finished {
     let reply = match asked {
         Ok(reply) => reply,

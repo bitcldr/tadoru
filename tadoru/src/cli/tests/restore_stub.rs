@@ -1,9 +1,8 @@
 //! `tadoru restore` over a stub zone of the running revision that holds the journal of a primary
-//! zone (ADR-332 points 4, 5, 7 and 8, review r-stb4 R-STB4-002 and R-STB4-005, plan pass SR-P-002
-//! and SR-P-003). A restore that changes such a stub, or turns it into a primary, is refused before
-//! its mark with the way out of its deletion; one that drops it or leaves it goes on. A stub over a
-//! journal that ends in a freeze names no thaw. A run that finds the mark of the same archive
-//! skips the refusals, so a stop of the first run never traps it.
+//! zone. A restore that changes such a stub, or turns it into a primary, is refused before its mark
+//! with the way out of its deletion; one that drops it or leaves it goes on. A stub over a journal
+//! that ends in a freeze names no thaw. A run that finds the mark of the same archive skips the
+//! refusals, so a stop of the first run never traps it.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
@@ -186,11 +185,11 @@ fn over(target: Target) -> (tempfile::TempDir, Roots, PathBuf) {
     (dir, roots, archive)
 }
 
-/// R-STB4-002. A restore that changes a running stub with each trace of a journal, to other stub
-/// settings or to a primary, is refused before its mark with the way out of its deletion, and
-/// replaces nothing; the dry run says that `--yes` refuses. Control: with no trace, the restore
-/// goes on. Breaks: the check left out of the run; the check run only where a journal is frozen,
-/// as before; the restored revision judged in place of the running one.
+/// A restore that changes a running stub with each trace of a journal, to other stub settings or to
+/// a primary, is refused before its mark with the way out of its deletion, and replaces nothing;
+/// the dry run says that `--yes` refuses. Control: with no trace, the restore goes on. Breaks: the
+/// check left out of the run; the check run only where a journal is frozen, as before; the restored
+/// revision judged in place of the running one.
 #[cfg(debug_assertions)]
 #[test]
 fn a_restore_that_changes_a_stub_with_a_trace_is_refused() {
@@ -263,11 +262,11 @@ fn a_restore_that_drops_or_keeps_a_stub_goes_on() {
     }
 }
 
-/// R-STB4-005 and SR-P-002. A running stub over a journal that ends in a freeze: a restore that
-/// changes it is refused with its deletion and no thaw, which takes no stub; one that drops it or
-/// holds it as it is goes on, with a warning that says so. Then the way out: the stub deleted, the
-/// restore that changed it goes on. Breaks: the refusal of a frozen zone for a stub, which names
-/// the thaw; a frozen stub refused for an archive that drops it or keeps it.
+/// A running stub over a journal that ends in a freeze: a restore that changes it is refused with
+/// its deletion and no thaw, which takes no stub; one that drops it or holds it as it is goes on,
+/// with a warning that says so. Then the way out: the stub deleted, the restore that changed it
+/// goes on. Breaks: the refusal of a frozen zone for a stub, which names the thaw; a frozen stub
+/// refused for an archive that drops it or keeps it.
 #[cfg(debug_assertions)]
 #[test]
 fn a_restore_over_a_frozen_stub_names_its_deletion() {
@@ -315,12 +314,12 @@ fn a_restore_over_a_frozen_stub_names_its_deletion() {
     assert!(roots.config.path.join("zones/corp/zone.toml").exists());
 }
 
-/// SR-P-002 and ADR-332 point 8. A restore stopped at each step after its mark, as a crash there,
-/// then a stub left with a trace before the run again: the run again finds the mark of this archive
-/// and goes on, with a warning in place of the refusal, so no stop traps it. Also the stub over a
-/// frozen journal that the first run made, where it stopped after its files. The control: the same
-/// archive with no mark is refused. Break: the run again judged as a first run, which refuses it
-/// and leaves the mark for ever.
+/// A restore stopped at each step after its mark, as a crash there, then a stub left with a trace
+/// before the run again: the run again finds the mark of this archive and goes on, with a warning
+/// in place of the refusal, so no stop traps it. Also the stub over a frozen journal that the first
+/// run made, where it stopped after its files. The control: the same archive with no mark is
+/// refused. Break: the run again judged as a first run, which refuses it and leaves the mark for
+/// ever.
 #[cfg(debug_assertions)]
 #[test]
 fn a_run_again_of_an_unfinished_restore_skips_the_stub_checks() {
@@ -367,10 +366,10 @@ fn a_run_again_of_an_unfinished_restore_skips_the_stub_checks() {
     assert!(!state::backup::unfinished(&roots.state.path));
 }
 
-/// SR-P-001. A restore that keeps a journal and puts back an older ledger, then a statement of its
-/// freeze state, leave a highest sequence of that journal with no row of `journals`. The statement
-/// ties it to its own zone, so a stub of another id still takes a change of its settings. Break:
-/// the statement left out of the ties of such history, which refuses every stub.
+/// A restore that keeps a journal and puts back an older ledger, then a statement of its freeze
+/// state, leave a highest sequence of that journal with no row of `journals`. The statement ties it
+/// to its own zone, so a stub of another id still takes a change of its settings. Break: the
+/// statement left out of the ties of such history, which refuses every stub.
 #[cfg(debug_assertions)]
 #[test]
 fn a_statement_after_a_restore_with_an_older_ledger_refuses_no_other_stub() {
@@ -399,12 +398,12 @@ fn a_statement_after_a_restore_with_an_older_ledger_refuses_no_other_stub() {
     stub_turned_off(&roots, "off");
 }
 
-/// Review SR-001 and SR-002. A first run of a restore that cannot read the record of the running
-/// revision judges the zones of its directory one at a time, so a traced stub there still refuses
-/// the restore before its mark; where nothing judged the stubs, the first run is refused and a run
-/// again of the same archive warns. A static stub whose `records.zone` of the running generation is
-/// damaged is still a stub by its `zone.toml`. Each refusal replaces nothing. Breaks: a judgment
-/// error turned into a warning on a first run; the stub read from every file of its zone.
+/// A first run of a restore that cannot read the record of the running revision judges the zones of
+/// its directory one at a time, so a traced stub there still refuses the restore before its mark;
+/// where nothing judged the stubs, the first run is refused and a run again of the same archive
+/// warns. A static stub whose `records.zone` of the running generation is damaged is still a stub
+/// by its `zone.toml`. Each refusal replaces nothing. Breaks: a judgment error turned into a
+/// warning on a first run; the stub read from every file of its zone.
 #[cfg(debug_assertions)]
 #[test]
 fn a_restore_that_cannot_judge_its_stubs_is_refused() {
@@ -481,10 +480,10 @@ fn a_restore_that_cannot_judge_its_stubs_is_refused() {
     assert!(!state::backup::unfinished(&roots.state.path));
 }
 
-/// Review SR-R2-001: a first run of a restore whose running record does not read, and whose traced
-/// stub lost its `zone.toml` in the running directory, reads that zone as one that does not read,
-/// not as no zone, so the restore is refused before its mark. Break: a directory with no
-/// `zone.toml` read as no zone, which lets the restore change the stub.
+/// A first run of a restore whose running record does not read, and whose traced stub lost its
+/// `zone.toml` in the running directory, reads that zone as one that does not read, not as no zone,
+/// so the restore is refused before its mark. Break: a directory with no `zone.toml` read as no
+/// zone, which lets the restore change the stub.
 #[cfg(debug_assertions)]
 #[test]
 fn a_restore_over_a_stub_with_no_metadata_is_refused() {
@@ -513,11 +512,11 @@ fn a_restore_over_a_stub_with_no_metadata_is_refused() {
     assert!(!state::backup::unfinished(&roots.state.path));
 }
 
-/// Review SR-R2-003: a static stub whose `records.zone` of the running generation is damaged, over
-/// a whole journal that ends in a freeze, is a stub by its `zone.toml` for the frozen journals of a
-/// restore too, so a restore that drops it goes on with the warning of a stub and no refusal that
-/// names a thaw. Break: the frozen journals judged with every file of the zone, which reads the
-/// damaged stub as a frozen zone that a thaw takes and refuses the restore.
+/// A static stub whose `records.zone` of the running generation is damaged, over a whole journal
+/// that ends in a freeze, is a stub by its `zone.toml` for the frozen journals of a restore too, so
+/// a restore that drops it goes on with the warning of a stub and no refusal that names a thaw.
+/// Break: the frozen journals judged with every file of the zone, which reads the damaged stub as a
+/// frozen zone that a thaw takes and refuses the restore.
 #[cfg(debug_assertions)]
 #[test]
 fn a_restore_drops_a_damaged_stub_over_a_frozen_journal() {

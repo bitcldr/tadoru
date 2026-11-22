@@ -172,8 +172,8 @@ fn a_held_lock_refuses_a_write_and_reads_no_value() {
     assert!(!roots.state.path.join("secrets").exists());
 }
 
-/// The value of an input, or the refusal, by the rule of the design: one final `\n` or `\r\n`
-/// removed, and nothing more.
+/// The value of an input, or the refusal, by its rule: one final `\n` or `\r\n` removed, and
+/// nothing more.
 #[test]
 fn the_reader_removes_one_final_line_break_and_refuses_the_rest() {
     let long = "x".repeat(1024);
@@ -263,9 +263,9 @@ impl Draw {
     }
 }
 
-/// The property of the reader (decision 695, Q9): for a value of letters, an ending and a cut of
-/// the input into fragments, the answer depends on the value and the ending alone. The expected
-/// answer is written from the parts that were drawn and the rule of the design, not by the reader.
+/// The property of the reader: for a value of letters, an ending and a cut of the input into
+/// fragments, the answer depends on the value and the ending alone. The expected answer is written
+/// from the parts that were drawn and the rule, not by the reader.
 #[test]
 fn the_reader_answers_by_the_value_and_its_ending_whatever_the_fragments() {
     // Each ending, how many of its bytes go (one final `\n` or `\r\n`), and whether a line break
@@ -494,9 +494,9 @@ fn set_proxy_password(roots: &Roots, bytes: &[u8]) -> Said {
 }
 
 /// With the server stopped, a password of the proxy is held to the kind of the proxy of the active
-/// generation, as the try of a running server holds it: 300 bytes are refused under SOCKS5 with
-/// the words of the kind, and nothing is written; the same bytes pass under HTTP, and with no
-/// proxy (decision 798, Q3). Break: write with no try.
+/// generation, as the try of a running server holds it: 300 bytes are refused under SOCKS5 with the
+/// words of the kind, and nothing is written; the same bytes pass under HTTP, and with no proxy.
+/// Break: write with no try.
 #[test]
 fn a_stopped_write_of_the_proxy_password_is_held_to_the_active_kind() {
     let long = "a".repeat(300);
@@ -530,8 +530,8 @@ fn a_stopped_write_of_the_proxy_password_is_held_to_the_active_kind() {
 
 /// The kind is read through the state root that was checked and locked, never by the path: a root
 /// put at the path after the lock, whose proxy is HTTP, lends nothing to the try of the root that
-/// is held, whose proxy is SOCKS5, so 300 bytes are refused and neither root holds them (review
-/// PW-P-006). Break: read the active generation by `roots.state.path`.
+/// is held, whose proxy is SOCKS5, so 300 bytes are refused and neither root holds them. Break:
+/// read the active generation by `roots.state.path`.
 #[test]
 fn a_stopped_write_reads_the_kind_through_the_root_that_is_held() {
     let dir = tempfile::tempdir().unwrap();
@@ -556,9 +556,8 @@ fn a_stopped_write_reads_the_kind_through_the_root_that_is_held() {
 }
 
 /// The kind is read from the `node.toml` of the active generation as its manifest records it: one
-/// that is gone, or that holds other bytes, refuses the write, and nothing is written (reviews
-/// PW-X-102 and PW-A-104). Break: read the generation with `Generations::files`, or take the
-/// defaults where it holds no `node.toml`.
+/// that is gone, or that holds other bytes, refuses the write, and nothing is written. Break: read
+/// the generation with `Generations::files`, or take the defaults where it holds no `node.toml`.
 #[test]
 fn a_stopped_write_refuses_a_damaged_node_of_the_active_generation() {
     use std::os::unix::fs::PermissionsExt as _;

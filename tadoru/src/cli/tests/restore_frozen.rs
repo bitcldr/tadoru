@@ -1,8 +1,8 @@
-//! Task 18b of `docs/12-zone-replication/01-serial-witness.md`: `tadoru restore` holds each frozen
-//! journal here to the rows of the serial witness after it, under the lock with `--yes` and before
-//! its mark, and its dry run says what `--yes` refuses. The four kinds of frozen journal that a
-//! restore meets, each past the reach of a thaw and with its control inside it, and one from a
-//! state root whose manager does not open. The check itself is task 18a, in `config`.
+//! `tadoru restore` holds each frozen journal here to the rows of the serial witness after it,
+//! under the lock with `--yes` and before its mark, and its dry run says what `--yes` refuses. The
+//! four kinds of frozen journal that a restore meets, each past the reach of a thaw and with its
+//! control inside it, and one from a state root whose manager does not open. The check itself is in
+//! `config`.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
@@ -131,8 +131,8 @@ fn each_kind_of_frozen_journal_past_the_reach_of_a_thaw_refuses_the_restore() {
                 super::super::restore_witness::NO_MANAGER.with(|no| no.set(true));
             }
             let run = restore(&roots, &archive, None, true, "0.1.0");
-            // The check took the hook, so the orphan ran with no manager (R-B9A-001). The other
-            // kinds never set it.
+            // The check took the hook, so the orphan ran with no manager. The other kinds never set
+            // it.
             assert!(
                 !super::super::restore_witness::NO_MANAGER.with(std::cell::Cell::get),
                 "{kind:?} {past}: the check read the hook"
@@ -164,13 +164,13 @@ fn each_kind_of_frozen_journal_past_the_reach_of_a_thaw_refuses_the_restore() {
     }
 }
 
-/// Task 17g. Inside the reach of a thaw, the dry run says what `--yes` then does with each kind of
-/// frozen journal, as the run judges it: the orphan, the damaged journal and the waiting thaw each
-/// say that the restore goes on, and none says that it is refused, and `--yes` goes on. The
-/// control: the held zone says that `--yes` refuses, and `--yes` refuses. The lines are in the
-/// report of the dry run, and the dry run changes no octet of the ledger of the node. Breaks run:
-/// judge the dry run from the files alone, and the orphan and the waiting thaw say that `--yes`
-/// refuses; judge it with a manager over the ledger in place, and its octets change.
+/// Inside the reach of a thaw, the dry run says what `--yes` then does with each kind of frozen
+/// journal, as the run judges it: the orphan, the damaged journal and the waiting thaw each say
+/// that the restore goes on, and none says that it is refused, and `--yes` goes on. The control:
+/// the held zone says that `--yes` refuses, and `--yes` refuses. The lines are in the report of the
+/// dry run, and the dry run changes no octet of the ledger of the node. Breaks run: judge the dry
+/// run from the files alone, and the orphan and the waiting thaw say that `--yes` refuses; judge it
+/// with a manager over the ledger in place, and its octets change.
 #[cfg(debug_assertions)]
 #[test]
 fn the_dry_run_says_what_yes_does_with_each_frozen_journal() {
@@ -219,13 +219,13 @@ fn previewed(roots: &Roots, archive: &Path) -> String {
 const UNJUDGED: &str = "zone home-arpa is frozen at serial 1 by its journal here. With --yes, the \
                         refusal above stops this restore before it judges that journal";
 
-/// R-W14-001. Where the dry run of the witness refuses, here for a row of the witness past the
-/// bound, the run with `--yes` stops there before it judges a frozen journal. So the dry run names
-/// each of the orphan, the damaged journal and the waiting thaw from its file, with words that say
-/// so, and none says that the restore goes on; `--yes` is refused. The control: with the row inside
-/// the bound, the preflight passes, and each says that the restore goes on. Breaks run: judge the
-/// journals after a refused dry run over its scratch ledger, and the orphan says that the restore
-/// goes on; leave them unnamed after a refusal, and the zone is not named.
+/// Where the dry run of the witness refuses, here for a row of the witness past the bound, the run
+/// with `--yes` stops there before it judges a frozen journal. So the dry run names each of the
+/// orphan, the damaged journal and the waiting thaw from its file, with words that say so, and none
+/// says that the restore goes on; `--yes` is refused. The control: with the row inside the bound,
+/// the preflight passes, and each says that the restore goes on. Breaks run: judge the journals
+/// after a refused dry run over its scratch ledger, and the orphan says that the restore goes on;
+/// leave them unnamed after a refusal, and the zone is not named.
 #[cfg(debug_assertions)]
 #[test]
 fn a_refused_dry_run_of_the_witness_says_no_frozen_journal_goes_on() {
@@ -246,11 +246,11 @@ fn a_refused_dry_run_of_the_witness_says_no_frozen_journal_goes_on() {
     }
 }
 
-/// A-W14-001. A held journal where `serials.sqlite` is a link: the dry run of the witness refuses
-/// before it copies the ledger, so no judgment reads a missing scratch ledger. The dry run names
-/// the zone from its file, with no line that the state root does not say which zone it holds, and
-/// no path of the ledger of the node. The control: with the store a file, the dry run says that
-/// `--yes` refuses for the held zone. The breaks of the test above fail this one too.
+/// A held journal where `serials.sqlite` is a link: the dry run of the witness refuses before it
+/// copies the ledger, so no judgment reads a missing scratch ledger. The dry run names the zone
+/// from its file, with no line that the state root does not say which zone it holds, and no path of
+/// the ledger of the node. The control: with the store a file, the dry run says that `--yes`
+/// refuses for the held zone. The breaks of the test above fail this one too.
 #[cfg(debug_assertions)]
 #[test]
 fn a_dry_run_over_a_linked_witness_names_the_held_zone() {
@@ -312,14 +312,14 @@ fn two_frozen(damaged: bool, serial: u32) -> (tempfile::TempDir, Roots, PathBuf)
 const LAB_UNJUDGED: &str = "zone lab-test is frozen at serial 1 by its journal here. With --yes, \
                             the refusal above stops this restore before it judges that journal";
 
-/// R-W14-001 of r-w14b. With two frozen journals, the run with `--yes` judges none past the first
-/// refusal. Where `home-arpa` refuses, damaged and past the reach of a thaw, or held, or where an
-/// entry that is neither a file nor a directory stops the sweep, the dry run gives the waiting thaw
-/// of `lab-test` the words of a refusal above, never that the restore goes on, and `--yes` is
-/// refused. The control: `home-arpa` damaged inside the reach, so `lab-test` says that the restore
-/// goes on, and `--yes` goes on. Breaks run: judge past a refusal of a journal, and the held case
-/// says that the restore goes on; judge past a sweep blocker, and the blocker case says so; judge
-/// past a journal beyond the reach of a thaw, and that case says so.
+/// With two frozen journals, the run with `--yes` judges none past the first refusal. Where
+/// `home-arpa` refuses, damaged and past the reach of a thaw, or held, or where an entry that is
+/// neither a file nor a directory stops the sweep, the dry run gives the waiting thaw of `lab-test`
+/// the words of a refusal above, never that the restore goes on, and `--yes` is refused. The
+/// control: `home-arpa` damaged inside the reach, so `lab-test` says that the restore goes on, and
+/// `--yes` goes on. Breaks run: judge past a refusal of a journal, and the held case says that the
+/// restore goes on; judge past a sweep blocker, and the blocker case says so; judge past a journal
+/// beyond the reach of a thaw, and that case says so.
 #[cfg(debug_assertions)]
 #[test]
 fn a_dry_run_judges_no_frozen_journal_past_a_refusal() {
@@ -387,12 +387,12 @@ fn damaged_orphan(restored_holds: bool) -> (tempfile::TempDir, Roots, PathBuf) {
     (dir, roots, archive)
 }
 
-/// R-W14-003. A damaged frozen journal of a zone that neither the running revision nor
-/// the restored one holds says that the restore goes on and the journal stays, and that a zone
-/// made again at that id stops, in the dry run and with `--yes`. It does not say that the start
-/// stops the zone, since no start reads it. The control: an archive whose revision holds the zone
-/// says that the start stops the zone. Break: the words of a held zone for every damaged journal,
-/// and the first case says that the start stops the zone.
+/// A damaged frozen journal of a zone that neither the running revision nor the restored one holds
+/// says that the restore goes on and the journal stays, and that a zone made again at that id
+/// stops, in the dry run and with `--yes`. It does not say that the start stops the zone, since no
+/// start reads it. The control: an archive whose revision holds the zone says that the start stops
+/// the zone. Break: the words of a held zone for every damaged journal, and the first case says
+/// that the start stops the zone.
 #[cfg(debug_assertions)]
 #[test]
 fn a_damaged_journal_of_no_zone_says_what_the_start_does_with_it() {
@@ -427,14 +427,13 @@ fn a_damaged_journal_of_no_zone_says_what_the_start_does_with_it() {
     }
 }
 
-/// Task 19b. Where the dry run cannot write its scratch copies, as on a full
-/// staging disk, it says so of the serial witness and of each frozen journal, in one wording that
-/// names the staging directory under TMPDIR, and that it could not judge them. No line says that
-/// a refusal stops `--yes`, and `--yes`, which makes no such copy, goes on. The copy of the ledger
-/// and the copy of `serials.sqlite` alone give the same lines (A-19-004). The control: with room
-/// for the copies, the orphan says that the restore goes on. Breaks run: take the failed copy for
-/// a refusal of the witness, or for a store of the node, and the journal gets the words of a
-/// refusal above.
+/// Where the dry run cannot write its scratch copies, as on a full staging disk, it says so of the
+/// serial witness and of each frozen journal, in one wording that names the staging directory under
+/// TMPDIR, and that it could not judge them. No line says that a refusal stops `--yes`, and
+/// `--yes`, which makes no such copy, goes on. The copy of the ledger and the copy of
+/// `serials.sqlite` alone give the same lines. The control: with room for the copies, the orphan
+/// says that the restore goes on. Breaks run: take the failed copy for a refusal of the witness, or
+/// for a store of the node, and the journal gets the words of a refusal above.
 #[cfg(debug_assertions)]
 #[test]
 fn a_dry_run_with_no_room_for_its_copies_judges_nothing() {
@@ -550,17 +549,16 @@ fn orphan_or_waiting(kind: Kind, at: ArchiveAt) -> (tempfile::TempDir, Roots, Pa
     (dir, roots, archive)
 }
 
-/// Task 19d. The warnings of an orphan journal and of a thaw that waits follow the revision that
-/// the restore puts back, in the dry run and with `--yes`. Where the restored revision holds the
-/// zone, they say what the start after the restore does, and a start then does it (A-19CD-003):
-/// with an archive taken after the freeze, whose ledger holds the history of the journal, it
-/// serves the zone frozen at serial 1, and an update is refused as frozen; with one taken before
-/// the freeze, it stops the zone until `tadoru zone journal settle-freeze` states the freeze, and
-/// an update is refused as stopped. The controls: a restored revision with no such zone says that
-/// the journal stays. Break: the words of the running revision alone, and the zone that the
-/// restored revision holds is named as one made again. The archive of the running revision itself,
-/// whose record holds the thaw that waits, refuses the restore before its mark (task 19e, the test
-/// below).
+/// The warnings of an orphan journal and of a thaw that waits follow the revision that the restore
+/// puts back, in the dry run and with `--yes`. Where the restored revision holds the zone, they say
+/// what the start after the restore does, and a start then does it: with an archive taken after the
+/// freeze, whose ledger holds the history of the journal, it serves the zone frozen at serial 1,
+/// and an update is refused as frozen; with one taken before the freeze, it stops the zone until
+/// `tadoru zone journal settle-freeze` states the freeze, and an update is refused as stopped. The
+/// controls: a restored revision with no such zone says that the journal stays. Break: the words of
+/// the running revision alone, and the zone that the restored revision holds is named as one made
+/// again. The archive of the running revision itself, whose record holds the thaw that waits,
+/// refuses the restore before its mark (the test below).
 #[cfg(debug_assertions)]
 #[test]
 fn an_orphan_or_a_waiting_thaw_says_what_the_restored_revision_does() {
@@ -723,9 +721,8 @@ fn a_change(roots: &Roots, id: &str) {
         .unwrap();
 }
 
-/// Task 19e. A restore whose revision records a thaw that the
-/// journal here does not hold is refused before its mark, in the dry run and with `--yes`, where a
-/// journal of the zone is here:
+/// A restore whose revision records a thaw that the journal here does not hold is refused before
+/// its mark, in the dry run and with `--yes`, where a journal of the zone is here:
 /// - on the node where the append of the thaw failed, an archive of that revision says to start
 ///   the server first, and changes nothing; after a start appends the thaw, the same archive
 ///   restores, and the mark clears.
@@ -812,12 +809,11 @@ fn restores_on_a_new_machine(archive: &Path) {
     );
 }
 
-/// R-19E-002 and A-19E-002. "Start the server first" is said only where a start here appends this
-/// very thaw. A damaged frame after the freeze stops the append, and so does the thaw of another
-/// node at the same sequence and serial: each gives the words of another archive, and the restore
-/// is refused before its mark. The control is the clean waiting thaw of the test above, which
-/// restores after one start. Break: the old test of the zone and the freeze alone, and both say to
-/// start the server first.
+/// "Start the server first" is said only where a start here appends this very thaw. A damaged frame
+/// after the freeze stops the append, and so does the thaw of another node at the same sequence and
+/// serial: each gives the words of another archive, and the restore is refused before its mark. The
+/// control is the clean waiting thaw of the test above, which restores after one start. Break: the
+/// old test of the zone and the freeze alone, and both say to start the server first.
 #[cfg(debug_assertions)]
 #[test]
 fn a_thaw_that_a_start_cannot_append_gives_the_words_of_another_archive() {
@@ -848,11 +844,11 @@ fn a_thaw_that_a_start_cannot_append_gives_the_words_of_another_archive() {
     assert!(!marked(&roots));
 }
 
-/// R-19E-001. A refusal of the check of the thaws that names no zone, here a record of the restored
-/// revision that does not read, stops the dry run there too: no frozen journal is judged after it,
-/// and none says that the restore goes on. The control: with a record that reads, the orphan says
-/// that the restore goes on. Break: leave the ledger of the dry run settled after a refusal with
-/// no zone, and the orphan says that the restore goes on.
+/// A refusal of the check of the thaws that names no zone, here a record of the restored revision
+/// that does not read, stops the dry run there too: no frozen journal is judged after it, and none
+/// says that the restore goes on. The control: with a record that reads, the orphan says that the
+/// restore goes on. Break: leave the ledger of the dry run settled after a refusal with no zone,
+/// and the orphan says that the restore goes on.
 #[cfg(debug_assertions)]
 #[test]
 fn a_record_that_does_not_read_stops_the_dry_run_before_the_frozen_journals() {
@@ -879,11 +875,11 @@ fn a_record_that_does_not_read_stops_the_dry_run_before_the_frozen_journals() {
     }
 }
 
-/// A-19CD-002. Whether a restore puts back the revision of a thaw that waits is the
-/// answer of the check of its record, and not the number of the revision, which repeats across
-/// nodes: an archive of another node at the same revision number, whose record holds no thaw,
-/// gives the words of a revision that the restore replaces, and never that the thaw waits for the
-/// start. Break: the number comparison of 19d kept, and the line says that the thaw waits.
+/// Whether a restore puts back the revision of a thaw that waits is the answer of the check of its
+/// record, and not the number of the revision, which repeats across nodes: an archive of another
+/// node at the same revision number, whose record holds no thaw, gives the words of a revision that
+/// the restore replaces, and never that the thaw waits for the start. Break: the number comparison
+/// kept, and the line says that the thaw waits.
 #[cfg(debug_assertions)]
 #[test]
 fn a_thaw_that_waits_is_judged_by_its_record_and_not_by_a_number() {
@@ -921,12 +917,12 @@ fn a_thaw_that_waits_is_judged_by_its_record_and_not_by_a_number() {
     );
 }
 
-/// Task 19e. A node that a build before the check stranded: its restore stopped after its files,
-/// with its mark, since a thaw of the restored revision waits and no start runs while the mark
-/// stands. The words say so, and not "Restart the server": keep the server stopped, and do not
-/// delete the mark by hand. A run of the same archive with the check refuses before it writes
-/// anything more, with the same advice, and the mark stays. Break: the words of the write path
-/// after the files, and the refusal says to restart the server.
+/// A node that a build before the check stranded: its restore stopped after its files, with its
+/// mark, since a thaw of the restored revision waits and no start runs while the mark stands. The
+/// words say so, and not "Restart the server": keep the server stopped, and do not delete the mark
+/// by hand. A run of the same archive with the check refuses before it writes anything more, with
+/// the same advice, and the mark stays. Break: the words of the write path after the files, and the
+/// refusal says to restart the server.
 #[cfg(debug_assertions)]
 #[test]
 fn a_node_that_an_older_build_stranded_is_told_to_stay_stopped() {
@@ -947,15 +943,15 @@ fn a_node_that_an_older_build_stranded_is_told_to_stay_stopped() {
     assert!(marked(&roots));
 }
 
-/// Task 19f (R-19E-002 of the short check). "Start the server first" follows the rules of the
-/// append alone, which read the last freeze and not the order of the marks before it. A node takes
-/// two updates, then a freeze and a thaw whose append fails; its first transaction is then written
-/// again as a thaw with no freeze before it, so the marks of the journal are out of order before
-/// the matching last freeze. The dry run and `--yes` say to start the server first and change
-/// nothing. One start appends the thaw, and the same archive then meets only the refusal of the
-/// marks out of order, with its own way out, and no word of the thaw. The damaged and the foreign
-/// journal of the test above are the controls, which say otherwise. Break: hold the order of the
-/// marks too, and the dry run sends the operator to another archive.
+/// "Start the server first" follows the rules of the append alone, which read the last freeze and
+/// not the order of the marks before it. A node takes two updates, then a freeze and a thaw whose
+/// append fails; its first transaction is then written again as a thaw with no freeze before it, so
+/// the marks of the journal are out of order before the matching last freeze. The dry run and
+/// `--yes` say to start the server first and change nothing. One start appends the thaw, and the
+/// same archive then meets only the refusal of the marks out of order, with its own way out, and no
+/// word of the thaw. The damaged and the foreign journal of the test above are the controls, which
+/// say otherwise. Break: hold the order of the marks too, and the dry run sends the operator to
+/// another archive.
 #[cfg(debug_assertions)]
 #[test]
 fn a_thaw_after_marks_out_of_order_still_says_to_start_first() {
@@ -1055,11 +1051,11 @@ fn a_thaw_after_marks_out_of_order_still_says_to_start_first() {
     assert!(!marked(&roots));
 }
 
-/// SR-P-003. A frozen journal past the reach of a thaw, of a zone that the running revision does not
-/// hold, read with the manager: the refusal names no thaw of the zone, which takes none here, and
-/// names a restore of another archive or a primary made at the id first, in the dry run and with
-/// `--yes`. Control: the zone that runs here keeps the thaw (the test above). Break: the words of
-/// a primary for a zone that is not here.
+/// A frozen journal past the reach of a thaw, of a zone that the running revision does not hold,
+/// read with the manager: the refusal names no thaw of the zone, which takes none here, and names a
+/// restore of another archive or a primary made at the id first, in the dry run and with `--yes`.
+/// Control: the zone that runs here keeps the thaw (the test above). Break: the words of a primary
+/// for a zone that is not here.
 #[cfg(debug_assertions)]
 #[test]
 fn a_refusal_for_a_zone_that_is_not_here_names_a_way_out_that_works() {

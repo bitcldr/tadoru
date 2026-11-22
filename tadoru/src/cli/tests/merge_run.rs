@@ -57,7 +57,7 @@ fn the_arguments_of_a_merge_parse() {
         "neither --name, --replace nor --merge"
     );
     assert!(!parses(&["--merge"]), "no file");
-    // `--replace-sets` alone asks for `--merge`, not for `--name` (review ZC26-A-001).
+    // `--replace-sets` alone asks for `--merge`, not for `--name`.
     let error = crate::Args::try_parse_from([
         "tadoru",
         "zone",
@@ -250,7 +250,7 @@ fn a_refusal_names_the_line_of_the_file() {
 }
 
 /// A merge from standard input names it as standard input in every line, the counts and a refusal
-/// at a line of the file alike, and never as `-` (review ZC26-A-002).
+/// at a line of the file alike, and never as `-`.
 #[test]
 fn standard_input_is_named_as_such() {
     let dir = tempfile::tempdir().unwrap();

@@ -1,7 +1,6 @@
-//! Tests of `tadoru secret` over the socket: the body of a write, the path that the
-//! lock and the owner choose, the check of the process that answers, the one connection from the
-//! list to the change, the words of each answer, and no value in any of them (reviews SK-P-001 to
-//! SK-P-007, SK-A-001 to SK-A-004, SK-X-001 and SK-X-006).
+//! Tests of `tadoru secret` over the socket: the body of a write, the path that the lock and the
+//! owner choose, the check of the process that answers, the one connection from the list to the
+//! change, the words of each answer, and no value in any of them.
 //!
 //! A fake server on a real socket answers from a script. It runs in a thread of its own and takes
 //! one connection, so a test reads what reached it and how many connections came. Each state comes
@@ -473,12 +472,11 @@ fn a_clear_over_the_socket_sends_delete() {
     assert!(seen[1].body.is_empty());
 }
 
-/// Each answer of a write, in its words and with its exit code. No word holds the marker: not
-/// where the answer holds it as plain text, as JSON that does not read, or as JSON with no
-/// `detail`, and not where a valid problem holds it in its `detail`, for 422, 503 and 500. A result
-/// that is not known says what a list can and cannot show (reviews SK-P-001, SK-P-005 and
-/// SK-X-001). Break: print the `detail` of a problem, or say "nothing changed" for
-/// `secret-uncertain`.
+/// Each answer of a write, in its words and with its exit code. No word holds the marker: not where
+/// the answer holds it as plain text, as JSON that does not read, or as JSON with no `detail`, and
+/// not where a valid problem holds it in its `detail`, for 422, 503 and 500. A result that is not
+/// known says what a list can and cannot show. Break: print the `detail` of a problem, or say
+/// "nothing changed" for `secret-uncertain`.
 #[test]
 fn each_answer_of_a_write_has_its_words_and_no_value() {
     let unknown = "it is not known whether tls_pkcs12_password changed";

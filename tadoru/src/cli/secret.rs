@@ -1,5 +1,4 @@
-//! `tadoru secret set`, `clear` and `list` (`11-console-parity/07-web-service.md`, "The command",
-//! tasks 9 and 10, ADR-343 points 10 and 11).
+//! `tadoru secret set`, `clear` and `list`.
 //!
 //! The lock of the state root and its owner choose the path, and the socket follows them:
 //!
@@ -522,10 +521,9 @@ impl Bound {
         };
         let mut held_roots = roots.clone();
         held_roots.state.path = through.clone();
-        // A reader of the generations and the ledger of the held root, which recovers nothing:
-        // the file is read as its manifest records it, so a generation whose `node.toml` is gone,
-        // or holds other bytes, is refused and never read as the defaults (reviews PW-X-102 and
-        // PW-A-104).
+        // A reader of the generations and the ledger of the held root, which recovers nothing: the
+        // file is read as its manifest records it, so a generation whose `node.toml` is gone, or
+        // holds other bytes, is refused and never read as the defaults.
         let manager = config::ConfigManager::open_beside(&held_roots)
             .map_err(|error| unread(error.to_string()))?;
         let Some(revision) = manager
@@ -628,8 +626,8 @@ fn seen_owner(owner: u32) -> u32 {
 }
 
 /// The refusal of a state root that the user `euid` does not own: `owner` owns it. A file that this
-/// command writes is a file of `euid`, and the next start, as `owner`, finds it unreadable
-/// (review A343-008, decision 695). `command` is the command, for the example.
+/// command writes is a file of `euid`, and the next start, as `owner`, finds it unreadable.
+/// `command` is the command, for the example.
 pub(crate) fn refusal_of_owner(
     euid: u32,
     owner: u32,

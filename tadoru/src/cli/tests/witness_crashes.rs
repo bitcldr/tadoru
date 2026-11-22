@@ -1,8 +1,7 @@
-//! The crashes of an audited command of `tadoru zone witness` (task 14 of
-//! `docs/12-zone-replication/01-serial-witness.md`, ADR-194 Decision 2). Each command runs as the
-//! command line runs it, and stops through the seam of `config` at a row of the table of the
-//! audit, as a crash there leaves the two stores. Then the next start, or a restore, settles the
-//! audit row by the id, the lineage and the fingerprint that `applied` holds.
+//! The crashes of an audited command of `tadoru zone witness`. Each command runs as the command
+//! line runs it, and stops through the seam of `config` at a row of the table of the audit, as a
+//! crash there leaves the two stores. Then the next start, or a restore, settles the audit row by
+//! the id, the lineage and the fingerprint that `applied` holds.
 
 use super::*;
 

@@ -81,8 +81,8 @@ fn each_file_goes_to_its_route() {
     }
 }
 
-/// `apply` of each file reads its text, then sends the whole file as text with no `If-Match` and
-/// no key (ADR-025 points 5 and 6). An answer at the revision of the read is "unchanged".
+/// `apply` of each file reads its text, then sends the whole file as text with no `If-Match` and no
+/// key. An answer at the revision of the read is "unchanged".
 #[test]
 fn an_apply_of_the_two_files_sends_the_file_whole() {
     for (name, route) in [
@@ -144,8 +144,8 @@ fn an_apply_of_the_two_files_sends_the_file_whole() {
 type Answers = fn(&str) -> String;
 
 /// A read that the server refuses, or that names no revision, does not stop `apply`: it makes the
-/// file current whatever runs. The write goes, and its answer is reported
-/// without the comparison, so a revision the read would have named is not "unchanged" (CLI-C01).
+/// file current whatever runs. The write goes, and its answer is reported without the comparison,
+/// so a revision the read would have named is not "unchanged".
 #[test]
 fn an_apply_whose_read_fails_still_sends_the_file() {
     let reads: [Answers; 2] = [
@@ -171,7 +171,7 @@ fn an_apply_whose_read_fails_still_sends_the_file() {
             "[[client]]\nname = \"tv\"\naddresses = [\"192.168.1.20\"]\n",
         )
         .unwrap();
-        // The line is the answer of the write, with no comparison to make (CLI-C102).
+        // The line is the answer of the write, with no comparison to make.
         let line = applied_online(&server_in(dir.path()), file.to_str().unwrap(), None).unwrap();
         assert_eq!(line, "revision 4");
         assert!(!line.contains("unchanged"), "{line}");
@@ -209,8 +209,7 @@ fn an_apply_that_the_server_refuses_fails_with_its_words() {
     }
 }
 
-/// A local file that is not there is the failure, before anything is asked of the server
-/// (PLAN-M03).
+/// A local file that is not there is the failure, before anything is asked of the server.
 #[test]
 fn an_apply_and_a_validate_of_a_missing_file_ask_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -272,7 +271,7 @@ fn an_edit_of_an_absent_file_starts_empty_and_sends_the_tag_of_its_read() {
         line_of(&requests[0]),
         "GET http://localhost/api/blocking HTTP/1.1"
     );
-    // The tag goes back byte for byte, its case too (CLI-C02).
+    // The tag goes back byte for byte, its case too.
     let put = &requests[1];
     assert_eq!(line_of(put), "PUT http://localhost/api/blocking HTTP/1.1");
     assert!(put.contains("\r\nif-match: \"7.0aBcDeF123\"\r\n"), "{put}");
@@ -299,8 +298,8 @@ fn an_edit_that_leaves_an_absent_file_empty_sends_nothing() {
     assert_eq!(seen.lock().unwrap().len(), 1);
 }
 
-/// Each refusal of the save fails the edit with the words of the server, keeps what was typed,
-/// and says how to send that copy again (PLAN-M01, PLAN-M02).
+/// Each refusal of the save fails the edit with the words of the server, keeps what was typed, and
+/// says how to send that copy again.
 #[test]
 fn an_edit_that_the_server_refuses_keeps_the_text_and_says_the_way_back() {
     let text = "[[group]]\nname = \"kids\"\nsources = [\"nope\"]\n";
@@ -340,8 +339,8 @@ fn an_edit_that_the_server_refuses_keeps_the_text_and_says_the_way_back() {
     }
 }
 
-/// A change that landed while somebody typed is not replaced by the way back: the message names
-/// a new edit and the copy, and no `apply` of the copy (CLI-A01).
+/// A change that landed while somebody typed is not replaced by the way back: the message names a
+/// new edit and the copy, and no `apply` of the copy.
 #[test]
 fn an_edit_whose_revision_moved_says_to_edit_again() {
     let dir = tempfile::tempdir().unwrap();
@@ -382,8 +381,7 @@ fn an_edit_whose_revision_moved_says_to_edit_again() {
 }
 
 /// The way back names the roots that the command was given, and quotes a path with a space, so it
-/// reaches the same server and the same copy when pasted. A root of its default needs no flag
-/// (CLI-A02).
+/// reaches the same server and the same copy when pasted. A root of its default needs no flag.
 #[test]
 fn the_way_back_names_the_roots_and_quotes_the_path() {
     let dir = tempfile::tempdir().unwrap();
@@ -430,8 +428,8 @@ fn the_way_back_names_the_roots_and_quotes_the_path() {
         "{problem}"
     );
 
-    // `--data-dir` with `--state-dir` beside it: both, as they were given (CLI-C101). A root of
-    // its default needs no flag.
+    // `--data-dir` with `--state-dir` beside it: both, as they were given. A root of its default
+    // needs no flag.
     let both = Roots {
         config: Decided {
             path: PathBuf::from("/srv/tadoru/config"),
@@ -507,9 +505,9 @@ fn a_validate_of_clients_toml_asks_the_dry_run_as_text() {
     );
 }
 
-/// A server without the dry run of `blocking.toml` answers the 404 `not-found` of its fallback,
-/// and the file is read alone with the reason. A 404 of another type, and a 400, are refusals of
-/// the file (PLAN-M05).
+/// A server without the dry run of `blocking.toml` answers the 404 `not-found` of its fallback, and
+/// the file is read alone with the reason. A 404 of another type, and a 400, are refusals of the
+/// file.
 #[test]
 fn a_validate_of_blocking_toml_reads_alone_where_the_server_has_no_dry_run() {
     let dir = tempfile::tempdir().unwrap();
@@ -583,7 +581,7 @@ fn an_offline_edit_adds_a_clients_file_the_revision_does_not_hold() {
 }
 
 /// `show` reads a generation that lacks both files: the listing works, and a setting of an absent
-/// file names the revision that lacks it (PLAN-M03).
+/// file names the revision that lacks it.
 #[test]
 fn show_reads_a_generation_without_the_two_files() {
     let (_dir, roots) = adopted();

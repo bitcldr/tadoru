@@ -1225,12 +1225,12 @@ fn a_child_that_asks_over_tls_with_a_key() {
     );
 }
 
-/// A plain query of the whole command ends within its bound while `SSL_CERT_FILE` names a pipe
-/// that nobody writes. A child process runs the command, because the variable is read by the
-/// process. The bounded read of task 18a refuses such a pipe at once, so this test no longer
-/// catches a read of the store for a plain query; the count of reads in
-/// `the_trust_store_is_read_for_an_encrypted_transport_alone` does. This one holds that the
-/// whole command never waits on the pipe.
+/// A plain query of the whole command ends within its bound while `SSL_CERT_FILE` names a pipe that
+/// nobody writes. A child process runs the command, because the variable is read by the process.
+/// The bounded read refuses such a pipe at once, so this test no longer catches a read of the store
+/// for a plain query; the count of reads in
+/// `the_trust_store_is_read_for_an_encrypted_transport_alone` does. This one holds that the whole
+/// command never waits on the pipe.
 #[cfg(unix)]
 #[test]
 fn a_plain_query_does_not_wait_for_the_trust_store() {
