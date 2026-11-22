@@ -1,7 +1,6 @@
 //! The file sink of the log: the thread `log-file`, which writes each line it is given to the file
-//! of the day, `STATE_ROOT/logs/tadoru-YYYY-MM-DD.log` (`11-console-parity/04-logs-and-stats.md`,
-//! "The log file", task 9, ADR-339). Its module `room` keeps the files within the cap, the days to
-//! keep and the floor of free room.
+//! of the day, `STATE_ROOT/logs/tadoru-YYYY-MM-DD.log`. Its module `room` keeps the files within
+//! the cap, the days to keep and the floor of free room.
 //!
 //! `log_file_days` of `node.toml` turns the sink on: `logging::FileSwitch` starts this
 //! worker at the first revision that wants the file, and the distributor hands it each line, with
@@ -75,8 +74,8 @@ impl Day {
 /// Where the worker reads the day and the time that passed: the clocks of the system, or the counts
 /// of a test. The day follows the wall clock, for the names of the files. The time that passed
 /// follows a monotonic clock, for the days that this run keeps, the pauses and the warnings, so a
-/// step of the wall clock does not move them (review LC10-P-004). An enum, and no trait, because
-/// only a test has a second source.
+/// step of the wall clock does not move them. An enum, and no trait, because only a test has a
+/// second source.
 pub(super) enum Today {
     /// The monotonic start of the worker, and the zone whose day the files follow.
     System(std::time::Instant, super::zone::Zone),
@@ -267,8 +266,7 @@ pub(super) struct LogDir {
 
 impl LogDir {
     /// Make the directory 0700 where it is not there, open it without following a link, and check
-    /// it through the held descriptor. A mode open to others is narrowed to 0700 there (decision
-    /// 531).
+    /// it through the held descriptor. A mode open to others is narrowed to 0700 there.
     fn open(state_root: &Path, #[cfg(test)] hooks: &tests::Hooks) -> Result<Self, Refused> {
         let root = retried(|| {
             rustix::fs::open(
@@ -448,15 +446,14 @@ pub(super) enum FileItem {
     Line(Lined),
     /// Answer whether every line since the last barrier was written.
     Barrier(Answer),
-    /// Read the latest command in the cell, which the distributor wrote in the order of the lines
-    /// (review LF11-P-002). At most one waits in the queue, in a slot of its own.
+    /// Read the latest command in the cell, which the distributor wrote in the order of the lines.
+    /// At most one waits in the queue, in a slot of its own.
     Command(Arc<Commands>),
     /// The lines of the ring that the file did not get, as it turns on, in a slot of its own.
     Replay(Replayed),
 }
 
-/// The replay of the ring, as the file turns on, and the counts of its summary (review
-/// LF11-P-009).
+/// The replay of the ring, as the file turns on, and the counts of its summary.
 pub(super) struct Replayed {
     /// The lines, oldest first, each with its claim.
     pub(super) lines: Vec<ReplayLine>,
@@ -516,12 +513,12 @@ impl Answer {
 /// What a revision wants of the worker. The latest one wins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Wish {
-    /// Write the files with these limits. A revision with the same limits still clears a refusal
-    /// of the day, so a repaired file opens again (review LF11-P-007).
+    /// Write the files with these limits. A revision with the same limits still clears a refusal of
+    /// the day, so a repaired file opens again.
     Open(Limits),
-    /// Write no file: close the file of the day and the directory, and wait.
-    /// `kept` carries the limits of an Open that this Closed coalesced with, so the queued lines
-    /// before the close see them (decision 550, review LF11-002).
+    /// Write no file: close the file of the day and the directory, and wait. `kept` carries the
+    /// limits of an Open that this Closed coalesced with, so the queued lines before the close see
+    /// them.
     Closed { kept: Option<Limits> },
 }
 
@@ -532,8 +529,8 @@ pub(super) struct Command {
     pub(super) wish: Wish,
 }
 
-/// The cell of the commands of the worker: the latest command, and whether a
-/// [`FileItem::Command`] waits in the queue to read it (review LF11-P-003).
+/// The cell of the commands of the worker: the latest command, and whether a [`FileItem::Command`]
+/// waits in the queue to read it.
 #[derive(Debug, Default)]
 pub(super) struct Commands {
     wanted: arc_swap::ArcSwapOption<Command>,
@@ -542,9 +539,9 @@ pub(super) struct Commands {
 
 impl Commands {
     /// Put `command` in the cell, and say whether a [`FileItem::Command`] must go into the queue,
-    /// because none waits there. Where a `Closed` coalesces with an `Open` already in the cell,
-    /// the limits of that `Open` move into `Closed::kept`, so the queued lines before the close
-    /// see them (decision 550, review LF11-002).
+    /// because none waits there. Where a `Closed` coalesces with an `Open` already in the cell, the
+    /// limits of that `Open` move into `Closed::kept`, so the queued lines before the close see
+    /// them.
     pub(super) fn want(&self, command: Command) -> bool {
         let Command { revision, wish } = command;
         let wish = match (wish, self.wanted.load_full().as_deref()) {
@@ -584,7 +581,7 @@ impl Commands {
 }
 
 /// What the worker did with each line, each line once, for the tests. The reasons of the metric
-/// come from the claim of each line, which the worker settles (task 11, review LF11-P-008).
+/// come from the claim of each line, which the worker settles.
 #[derive(Debug, Default)]
 pub(super) struct Counts {
     pub(super) written: AtomicU64,
@@ -604,10 +601,9 @@ pub(super) struct Counts {
     pub(super) notices: AtomicU64,
 }
 
-/// The worker of the file sink. In production nobody joins it, so a shutdown never waits on a
-/// write that stalls, and the lines still in its queue at the exit are lost with no count, as
-/// ADR-326 says. One worker per process writes the files, so no two of them append to one file or
-/// repair its tail at once.
+/// The worker of the file sink. In production nobody joins it, so a shutdown never waits on a write
+/// that stalls, and the lines still in its queue at the exit are lost with no count. One worker per
+/// process writes the files, so no two of them append to one file or repair its tail at once.
 pub(super) struct FileWorker {
     /// The counts of the worker, which the tests read. The metric counts come from the claims.
     #[cfg_attr(
@@ -664,8 +660,8 @@ fn spawn(
     };
     let run = move || worker.run(&receiver);
     let builder = std::thread::Builder::new().name(String::from("log-file"));
-    // A spawn that a test makes fail takes the same path as one that fails for real: the error
-    // goes back, and the closure, with the receiver and the worker, drops (review LF9-004).
+    // A spawn that a test makes fail takes the same path as one that fails for real: the error goes
+    // back, and the closure, with the receiver and the worker, drops.
     #[cfg(test)]
     let spawned = if fails {
         drop(run);
@@ -686,8 +682,7 @@ fn spawn(
 /// The state of the thread `log-file`.
 struct Worker {
     /// The held directory, opened at the first line and opened again at each new day while it is
-    /// none, so a short failure does not turn the file off for the life of the process (review
-    /// LF9-A-001).
+    /// none, so a short failure does not turn the file off for the life of the process.
     dir: Option<LogDir>,
     state_root: PathBuf,
     today: Today,
@@ -704,7 +699,7 @@ struct Worker {
     applied: u64,
     /// The last command said `Closed`. A line queued before the close is still written, and the
     /// descriptors go once the queue is empty, since the latest command can be read ahead of the
-    /// lines before it (review LF11-P-002).
+    /// lines before it.
     closed: bool,
     counts: Arc<Counts>,
     #[cfg(test)]
@@ -729,8 +724,8 @@ impl Worker {
                     }
                     #[cfg(test)]
                     self.hooks.idle();
-                    // A warning that waits for its minute goes out when the minute passes, also
-                    // in a quiet log (review LC10-P-011).
+                    // A warning that waits for its minute goes out when the minute passes, also in
+                    // a quiet log.
                     match self.notice_due() {
                         Some(wait) => match receiver.recv_timeout(wait) {
                             Ok(item) => item,
@@ -770,8 +765,8 @@ impl Worker {
         }
     }
 
-    /// Write one line of the queue, and settle its claim once with the outcome: the one place
-    /// where a line of the file is counted in the metric (review LF11-P-008).
+    /// Write one line of the queue, and settle its claim once with the outcome: the one place where
+    /// a line of the file is counted in the metric.
     fn take(&mut self, mut line: Lined) {
         match &mut line {
             Lined::Shared(share) => share.received(),
@@ -816,9 +811,9 @@ impl Worker {
     }
 
     /// Write the lines of a replay, each settled once as a live line is, then say in one event what
-    /// the file got: at `info` where no line of the range is missing, and at `warn` where some are
-    /// (decision 546, review LF11-P-009). The event obeys the level of the log, and is best effort:
-    /// live lines can come before it, and a full queue can drop it.
+    /// the file got: at `info` where no line of the range is missing, and at `warn` where some are.
+    /// The event obeys the level of the log, and is best effort: live lines can come before it, and
+    /// a full queue can drop it.
     fn replay(&mut self, replayed: Replayed) {
         let Replayed {
             lines,
@@ -885,8 +880,8 @@ impl Worker {
             Wish::Closed { kept } => {
                 if let Some(limits) = kept {
                     // Apply the limits of the Open that this Closed coalesced with, so the queued
-                    // lines before the close see them (decision 550, review LF11-002). The close
-                    // after drops the file, and a later Open opens it again with these limits.
+                    // lines before the close see them. The close after drops the file, and a later
+                    // Open opens it again with these limits.
                     self.closed = false;
                     self.refused = None;
                     self.set_limits(limits);
@@ -897,9 +892,9 @@ impl Worker {
         }
     }
 
-    /// Close the file of the day and the directory. A write that failed before still fails the
-    /// next barrier, and the state of the room, the days of this run with it, stays, so an Off and
-    /// an On cannot get round decision 542 (review LF11-P-007).
+    /// Close the file of the day and the directory. A write that failed before still fails the next
+    /// barrier, and the state of the room, the days of this run with it, stays, so an Off and an On
+    /// cannot get round the days of this run.
     fn close(&mut self) {
         #[cfg(test)]
         self.hooks.closed(self.held.is_some() || self.dir.is_some());
@@ -929,9 +924,8 @@ impl Worker {
             ) {
                 Ok(dir) => {
                     self.dir = Some(dir);
-                    // The inventory and the prune of a start come before the file of the day
-                    // opens, so they count from the newest file of an earlier run (review
-                    // LC10-P-008).
+                    // The inventory and the prune of a start come before the file of the day opens,
+                    // so they count from the newest file of an earlier run.
                     self.reckon(day, true);
                 }
                 Err(refused) => {

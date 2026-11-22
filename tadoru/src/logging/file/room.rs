@@ -1,13 +1,12 @@
-//! The cap, the prune by days and the floor of free room of the log files (task 10,
-//! `11-console-parity/04-logs-and-stats.md`, "The cap").
+//! The cap, the prune by days and the floor of free room of the log files.
 //!
 //! A managed file is an entry of `logs` whose name is exactly that of a day, and that is a regular
 //! file of the server's uid with one link. Only managed files count against the cap, and only they
 //! are deleted. An entry with the name of a day that is no such file is left as it is, out of the
-//! total, with a warning (Q1). A deletion checks the entry again just before `unlinkat`, which
-//! removes a name and follows no link (review LC10-P-002). No check stands against a writer of the
-//! directory that replaces the entry between the check and the deletion: root and the server's
-//! uid are trusted, as in task 9, and must not replace the entries while the worker runs.
+//! total, with a warning. A deletion checks the entry again just before `unlinkat`, which removes a
+//! name and follows no link. No check stands against a writer of the directory that replaces the
+//! entry between the check and the deletion: root and the server's uid are trusted, and must not
+//! replace the entries while the worker runs.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -133,12 +132,12 @@ impl Space {
 pub(super) struct Room {
     limits: Limits,
     /// `None` where the last inventory failed, or a size could not be known: then no line goes in
-    /// until an inventory, tried again after `retry_at`, succeeds (review LC10-P-007).
+    /// until an inventory, tried again after `retry_at`, succeeds.
     pub(super) files: Option<Files>,
     retry_at: Duration,
     /// The day that the cap stopped, until the day or the limits change.
     capped: Option<(Day, Stop)>,
-    /// The end of a pause of the floor, by the monotonic clock (review LC10-P-004).
+    /// The end of a pause of the floor, by the monotonic clock.
     paused: Option<(Duration, Stop)>,
     /// Each day to whose file this run appended an octet, with the time of its last write by the
     /// monotonic clock. The prune by days keeps such a file until `days` times 24 hours passed
@@ -146,14 +145,14 @@ pub(super) struct Room {
     written_by_run: BTreeMap<Day, Duration>,
     /// The names that the last inventory left out, each warned once.
     excluded: BTreeSet<String>,
-    /// The day of the last prune by days, so the open of a file prunes once for each new day,
-    /// also after a day whose file was refused (review LC10-A-003).
+    /// The day of the last prune by days, so the open of a file prunes once for each new day, also
+    /// after a day whose file was refused.
     pub(super) last_prune: Option<Day>,
     /// Why the last line was kept out, or `None` where it went in.
     state: Option<Stop>,
     /// What the warning of the next stop names: the file and the error of a deletion or a scan.
     detail: Detail,
-    /// The warnings that wait, each kind with its own limit (reviews LC10-P-011 and LC10-A-004).
+    /// The warnings that wait, each kind with its own limit.
     slots: Slots,
 }
 
@@ -188,8 +187,8 @@ impl Day {
 }
 
 /// Read the managed files of `dir` from its first entry, through a new descriptor of `.`, so the
-/// offset of an earlier read does not hide entries (review LC10-P-001). The files go back only
-/// after a whole scan, with the names left out and why.
+/// offset of an earlier read does not hide entries. The files go back only after a whole scan, with
+/// the names left out and why.
 fn scan(
     dir: &LogDir,
     me: u32,
@@ -281,8 +280,7 @@ impl Worker {
                 for (name, _) in &new {
                     self.hooks.excluded(name);
                 }
-                // One warning for the entries left out since the last one, at one a minute
-                // (reviews LC10-003, LC10-A-007).
+                // One warning for the entries left out since the last one, at one a minute.
                 if let Some((name, refused)) = new.first() {
                     let detail = Detail {
                         file: Some((*name).clone()),
@@ -297,7 +295,7 @@ impl Worker {
             Err(errno) => {
                 self.room.files = None;
                 self.room.retry_at = self.later(PAUSE);
-                // A stop of its own, so a scan that fails again warns once (review LC10-003).
+                // A stop of its own, so a scan that fails again warns once.
                 self.room.detail = Detail::error(errno);
                 self.enter(Some(Stop::Sizes));
             }
@@ -307,9 +305,8 @@ impl Worker {
     /// Delete each managed file of a day before the anchor less `days - 1`, but for the file of the
     /// day, the held file, and each file of this run written within the last `days` times 24 hours
     /// of the monotonic clock, and for the file of the day in UTC where the files follow a zone
-    /// (`log_local_time`). The anchor is the newest managed file or `today`, whichever is
-    /// earlier, so a file named in the future does not prune the real history (LG-A-022, reviews
-    /// LC10-P-008 and LC10-P-009, decision 542). Say whether it ran.
+    /// (`log_local_time`). The anchor is the newest managed file or `today`, whichever is earlier,
+    /// so a file named in the future does not prune the real history. Say whether it ran.
     fn prune(&mut self, today: Day) -> bool {
         let held = self.held.as_ref().map(|(day, _)| *day);
         let utc = self.today.utc_day();
@@ -392,12 +389,12 @@ impl Worker {
         Deleted::Gone
     }
 
-    /// Delete the oldest managed files other than the file of `day` and the file of the clock's
-    /// day until `needed` more octets fit the cap, or say why they cannot. The order of age is the
+    /// Delete the oldest managed files other than the file of `day` and the file of the clock's day
+    /// until `needed` more octets fit the cap, or say why they cannot. The order of age is the
     /// order of the names. Where the kept files and `needed` alone are past the cap, nothing is
-    /// deleted, because no deletion would make room. The clock's day is kept too,
-    /// for new limits after the clock stepped back (review LC10-002), and so is the day in UTC
-    /// where the files follow a zone (`log_local_time`).
+    /// deleted, because no deletion would make room. The clock's day is kept too, for new limits
+    /// after the clock stepped back, and so is the day in UTC where the files follow a zone
+    /// (`log_local_time`).
     fn make_room(&mut self, day: Day, needed: u64) -> Option<Stop> {
         let today = self.today.day();
         let utc = self.today.utc_day();
@@ -435,7 +432,7 @@ impl Worker {
                     self.inventory();
                 }
                 failed @ (Deleted::Moved | Deleted::Failed(_)) => {
-                    // The warning names the file and why it stayed (review LC10-A-005).
+                    // The warning names the file and why it stayed.
                     let mut detail = match failed {
                         Deleted::Failed(errno) => Detail::error(errno),
                         _ => Detail {
@@ -446,8 +443,8 @@ impl Worker {
                     detail.file = old.name();
                     self.room.capped = Some((day, Stop::Delete));
                     self.inventory();
-                    // After the scan, whose failure gives its own stop and details, so the stop
-                    // of the deletion keeps its file and error (review LC10-F-002).
+                    // After the scan, whose failure gives its own stop and details, so the stop of
+                    // the deletion keeps its file and error.
                     self.room.detail = detail;
                     return Some(Stop::Delete);
                 }
@@ -458,8 +455,7 @@ impl Worker {
     /// Whether a write of `needed` octets to the file of `day` can go: the sizes are known, the cap
     /// holds once older files are deleted, and the free room stays above the floor. A stop counts
     /// the line as `full`. A line too large for the room above the floor counts as `too_large`,
-    /// with its own warning once an hour, and leaves the state of the stops as it is (decision
-    /// 540).
+    /// with its own warning once an hour, and leaves the state of the stops as it is.
     pub(super) fn admit(&mut self, day: Day, needed: u64) -> bool {
         match self.room_for(day, needed) {
             None => {
@@ -499,8 +495,7 @@ impl Worker {
                 return Some(Kept::Stopped(Stop::Sizes));
             }
         }
-        // The floor before the cap, so no file is deleted for a line that the floor then drops
-        // (review LC10-A-008).
+        // The floor before the cap, so no file is deleted for a line that the floor then drops.
         if let Some((until, stop)) = self.room.paused {
             if now < until {
                 return Some(Kept::Stopped(stop));
@@ -509,8 +504,7 @@ impl Worker {
         }
         match self.free_above_floor() {
             Ok(above) if above >= needed => {}
-            // Room above the floor, but not for this line: this line alone stays out (review
-            // LC10-P-005).
+            // Room above the floor, but not for this line: this line alone stays out.
             Ok(_) => return Some(Kept::TooLarge),
             Err(stop) => {
                 self.room.paused = Some((self.later(PAUSE), stop));
@@ -532,13 +526,12 @@ impl Worker {
         let space = self.hooks.space().unwrap_or_else(|| Space::of(dir));
         #[cfg(not(test))]
         let space = Space::of(dir);
-        // A query that fails gives no proof that the write leaves the floor (Q2).
+        // A query that fails gives no proof that the write leaves the floor.
         space.map_err(|_| Stop::Query)?.above_floor()
     }
 
     /// Count the octets of a write to the file of `day` from the size that `fstat` of the held file
-    /// gives, so a cut write counts what went in, and the total moves by the difference (review
-    /// LC10-P-007).
+    /// gives, so a cut write counts what went in, and the total moves by the difference.
     pub(super) fn account(&mut self, day: Day, written: bool) {
         let Some((_, out)) = self.held.as_ref() else {
             return;
@@ -557,8 +550,8 @@ impl Worker {
             .as_ref()
             .map(|files| files.by_day.get(&day).map_or(0, |entry| entry.size));
         // Any octet that went in, a line end of a repair or a part of a line, makes the day a day
-        // of this run (review LC10-P-009). Where no size says whether a failed write appended,
-        // the day counts as one of this run, so its file stays (review LC10-001).
+        // of this run. Where no size says whether a failed write appended, the day counts as one of
+        // this run, so its file stays.
         let appended = written
             || match (now, old) {
                 (Some(now), Some(old)) => now.size > old,
@@ -588,8 +581,7 @@ impl Worker {
         }
     }
 
-    /// New limits apply at once: the inventory, the prune by days, and the cap, before any line
-    /// (review LC10-P-006).
+    /// New limits apply at once: the inventory, the prune by days, and the cap, before any line.
     pub(super) fn set_limits(&mut self, limits: Limits) {
         self.room.limits = limits;
         self.room.capped = None;

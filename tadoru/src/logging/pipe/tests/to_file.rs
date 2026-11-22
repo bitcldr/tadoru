@@ -292,7 +292,7 @@ fn commands_follow_the_newest_revision() {
     assert_eq!(
         link.commands.take().map(|command| command.wish),
         Some(Wish::Closed { kept: Some(newer) }),
-        "the Closed carries the limits of the Open it coalesced with (LF11-002)"
+        "the Closed carries the limits of the Open it coalesced with"
     );
     let FileItem::Barrier(answer) = next(&receiver) else {
         panic!("an Off sends no line, and still the barrier");
@@ -302,8 +302,8 @@ fn commands_follow_the_newest_revision() {
 }
 
 /// A burst of revisions needs one slot of the pipe and one of the queue of the file: the last one
-/// takes effect with no later revision, an Off at the end too, and no item waits beyond its slot
-/// (review LF11-P-003). Break: an item of the queue of the file for each revision.
+/// takes effect with no later revision, an Off at the end too, and no item waits beyond its slot.
+/// Break: an item of the queue of the file for each revision.
 #[test]
 fn a_burst_of_revisions_takes_one_slot() {
     let sink = Sink::new(true, Mode::Fine);
@@ -498,9 +498,9 @@ fn the_file_starts_with_the_lines_of_the_ring() {
 
 /// While a read holds the ring, the switch waits for the replay, and each live line goes to the
 /// file after it: a server line, a library line that the ring never takes, and the lines past the
-/// backlog of the ring, which the ring loses as `ring_busy` and the file still gets. A drain in that
-/// time gets no answer before the replay is out (reviews LF11-P-004, LF11-P-005). Break: live lines
-/// of the pending switch handed through the ring alone.
+/// backlog of the ring, which the ring loses as `ring_busy` and the file still gets. A drain in
+/// that time gets no answer before the replay is out. Break: live lines of the pending switch
+/// handed through the ring alone.
 #[cfg(debug_assertions)]
 #[test]
 fn a_held_ring_keeps_the_live_lines_for_after_the_replay() {
@@ -545,9 +545,8 @@ fn a_held_ring_keeps_the_live_lines_for_after_the_replay() {
     assert_eq!(lost(&pipe, Loss::FileQueueFull), 0);
 }
 
-/// A replay larger than the room of the queue keeps the newest lines, and counts each line left
-/// out once as `file_queue_full` (review LF11-P-006). Break: a replay that takes no account of the
-/// room of the queue.
+/// A replay larger than the room of the queue keeps the newest lines, and counts each line left out
+/// once as `file_queue_full`. Break: a replay that takes no account of the room of the queue.
 #[test]
 fn a_replay_keeps_the_newest_within_the_room_of_the_queue() {
     let sink = Sink::new(true, Mode::Fine);
@@ -585,8 +584,7 @@ fn a_replay_keeps_the_newest_within_the_room_of_the_queue() {
 }
 
 /// An Off and an On again replay only the lines that the file missed while it was off, and none
-/// that it got live (review LF11-P-001, decision 546). Break: an On after an Off that replays from
-/// the start.
+/// that it got live. Break: an On after an Off that replays from the start.
 #[test]
 fn an_on_again_replays_only_what_the_file_missed() {
     let sink = Sink::new(true, Mode::Fine);
@@ -709,7 +707,7 @@ fn sent(switch: &crate::logging::FileSwitch) -> Option<Wish> {
 
 /// A revision with days turns the file on, one with none turns it off, and one with days again
 /// turns it on with the lines that it missed, all through one worker. The room of each revision is
-/// its MiB in bytes (review LF11-P-010). Break: a revision of 0 days that sends nothing.
+/// its MiB in bytes. Break: a revision of 0 days that sends nothing.
 #[test]
 fn a_revision_turns_the_file_on_and_off() {
     let root = tempfile::tempdir().unwrap();
@@ -731,7 +729,7 @@ fn a_revision_turns_the_file_on_and_off() {
     switch.apply(&node_of("log_file_days = 0\n"));
     say(&dispatch, &sink, &["while off"]);
     assert_eq!(pipe.drain(DEADLINE), Drained::Written);
-    // The Closed carries the limits of the Open it coalesced with (LF11-002).
+    // The Closed carries the limits of the Open it coalesced with.
     let Some(Wish::Closed { kept }) = sent(&switch) else {
         panic!("Closed with kept limits");
     };
@@ -761,9 +759,8 @@ fn a_revision_turns_the_file_on_and_off() {
     assert_eq!(lost_in_all(&pipe), 0);
 }
 
-/// A start of the worker that fails leaves the file off, and the next revision starts it, once
-/// (design, "A failure to start it writes a warning and leaves the file off"). Break: a switch
-/// that keeps the failure.
+/// A start of the worker that fails leaves the file off, and the next revision starts it, once.
+/// Break: a switch that keeps the failure.
 #[test]
 fn a_failed_start_tries_again_at_the_next_revision() {
     let root = tempfile::tempdir().unwrap();
@@ -822,10 +819,10 @@ fn a_failing_file_does_not_wait_on_standard_output() {
 }
 
 /// An Off while a replay is pending keeps the unfinished range, so a later On replays it with the
-/// lines of the time off, and the live lines of the pending time are not written twice (decision
-/// 550, review LF11-001). The ring is held through On and Off; a live line B goes to Pending.held;
-/// Off coalesces into Closed and sends B; later On replays A and the lines of the time off.
-/// Break: the Off branch that advances the replay checkpoint past A.
+/// lines of the time off, and the live lines of the pending time are not written twice. The ring is
+/// held through On and Off; a live line B goes to Pending.held; Off coalesces into Closed and sends
+/// B; later On replays A and the lines of the time off. Break: the Off branch that advances the
+/// replay checkpoint past A.
 #[cfg(debug_assertions)]
 #[test]
 fn an_off_while_pending_keeps_the_unfinished_replay() {
@@ -855,8 +852,7 @@ fn an_off_while_pending_keeps_the_unfinished_replay() {
     on(&pipe, 3, &link, wide());
     say(&dispatch, &sink, &["after"]);
     handed(&pipe, &sink);
-    // The replay of the second On: A and off-line, but NOT B, which already reached the worker
-    // (decision 550, review LF11-001).
+    // The replay of the second On: A and off-line, but NOT B, which already reached the worker.
     let (texts, unavailable, excluded, _since_off) = replay_of(next_any(&receiver));
     let joined = texts.join("\n");
     assert!(joined.contains("ring A"), "A is replayed: {texts:?}");
@@ -868,8 +864,8 @@ fn an_off_while_pending_keeps_the_unfinished_replay() {
 }
 
 /// A barrier that reaches the file while the replay is pending waits for the replay before it
-/// answers. The test proves the barrier reached Pending with a counter of the held items (review
-/// LF11-005). Break: a barrier that goes to the worker before the replay is out.
+/// answers. The test proves the barrier reached Pending with a counter of the held items. Break: a
+/// barrier that goes to the worker before the replay is out.
 #[cfg(debug_assertions)]
 #[test]
 fn a_barrier_in_pending_waits_for_the_replay() {
@@ -907,10 +903,10 @@ fn a_barrier_in_pending_waits_for_the_replay() {
 }
 
 /// A line sent while the file is off still reaches the file at a later On: the skip set holds the
-/// exact seq of each line that the file already got, and a barrier adds none to it (review
-/// LF11-C-001). The ring is held through On, line B, a drain barrier and Off. C goes out while the
-/// file is off. Once the ring frees, a later On replays A and C, and B is not written twice.
-/// Break: a skip range counted from the number of held items.
+/// exact seq of each line that the file already got, and a barrier adds none to it. The ring is
+/// held through On, line B, a drain barrier and Off. C goes out while the file is off. Once the
+/// ring frees, a later On replays A and C, and B is not written twice. Break: a skip range counted
+/// from the number of held items.
 #[cfg(debug_assertions)]
 #[test]
 fn a_barrier_in_the_held_lines_does_not_skip_a_line() {
@@ -956,8 +952,8 @@ fn a_barrier_in_the_held_lines_does_not_skip_a_line() {
 }
 
 /// Two interrupted replays in a row keep every seq that the file already got: after On, B, Off, C,
-/// On, D, Off and a last On, each of the lines is in the file exactly once (review LF11-C-002).
-/// Break: a skip that keeps the newest range alone, which replays B again.
+/// On, D, Off and a last On, each of the lines is in the file exactly once. Break: a skip that
+/// keeps the newest range alone, which replays B again.
 #[cfg(debug_assertions)]
 #[test]
 fn repeated_interrupted_replays_write_each_line_once() {

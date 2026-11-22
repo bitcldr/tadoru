@@ -1,6 +1,5 @@
 //! The claims of the lines of the queue of `log-file`, which the worker settles once with the
-//! outcome of each write, and the commands Open and Closed of a revision (task 11b, reviews
-//! LF11-P-002, LF11-P-007 and LF11-P-008).
+//! outcome of each write, and the commands Open and Closed of a revision.
 
 use std::num::NonZeroU32;
 
@@ -108,11 +107,11 @@ fn each_outcome_settles_its_claim_once() {
     no_claim_left(&counted);
 }
 
-/// A Closed that the worker reads ahead of a line sent before it still writes that line, then
-/// lets go of the file and the directory once the queue is empty (review LF11-P-002). The latest
-/// wish of the cell is Closed when the worker reads one Command item, so one close goes with the
-/// item and a second one goes at the empty queue after the line that was before. Break: a close
-/// at the command alone, with no close at the empty queue.
+/// A Closed that the worker reads ahead of a line sent before it still writes that line, then lets
+/// go of the file and the directory once the queue is empty. The latest wish of the cell is Closed
+/// when the worker reads one Command item, so one close goes with the item and a second one goes at
+/// the empty queue after the line that was before. Break: a close at the command alone, with no
+/// close at the empty queue.
 #[test]
 fn a_close_writes_the_lines_before_it_then_closes() {
     let hooks = Hooks::default();
@@ -133,8 +132,8 @@ fn a_close_writes_the_lines_before_it_then_closes() {
     );
 }
 
-/// A write that failed before a close still fails the next barrier (review LF11-P-007). Break: a
-/// close that drops the failure of the held file.
+/// A write that failed before a close still fails the next barrier. Break: a close that drops the
+/// failure of the held file.
 #[test]
 fn a_failed_write_before_a_close_fails_the_next_barrier() {
     let sink = sink();
@@ -147,8 +146,8 @@ fn a_failed_write_before_a_close_fails_the_next_barrier() {
     assert!(sink.barrier(), "said once");
 }
 
-/// A day refused for a link at its name opens again at the next revision with the same limits,
-/// once the link is gone (review LF11-P-007). Break: an Open that keeps the refusal of the day.
+/// A day refused for a link at its name opens again at the next revision with the same limits, once
+/// the link is gone. Break: an Open that keeps the refusal of the day.
 #[test]
 fn a_repaired_file_opens_at_an_unchanged_revision() {
     let elsewhere = tempfile::tempdir().unwrap();
@@ -177,8 +176,7 @@ fn a_repaired_file_opens_at_an_unchanged_revision() {
 }
 
 /// The days that this run wrote survive a close and an Open, so a clock that jumps ahead after them
-/// keeps the file of this run (decision 542, review LF11-P-007). Break: a close that starts the
-/// room again.
+/// keeps the file of this run. Break: a close that starts the room again.
 #[test]
 fn the_days_of_this_run_survive_a_close() {
     let hooks = Hooks::default();
@@ -200,11 +198,11 @@ fn the_days_of_this_run_survive_a_close() {
     assert_eq!(sink.read(10), "day 10\n");
 }
 
-/// A Closed that coalesces with an unread Open keeps the Open's limits, so the queued lines
-/// before the close see them (decision 550, review LF11-002). The worker starts with a cap too
-/// small for the queued line, a wider Open and a line go into the queue, then an Off coalesces
-/// into Closed. The worker reads Closed { kept: Some(wider) }, applies the limits, writes the
-/// line, then closes. Break: a Closed that drops the kept limits.
+/// A Closed that coalesces with an unread Open keeps the Open's limits, so the queued lines before
+/// the close see them. The worker starts with a cap too small for the queued line, a wider Open and
+/// a line go into the queue, then an Off coalesces into Closed. The worker reads Closed { kept:
+/// Some(wider) }, applies the limits, writes the line, then closes. Break: a Closed that drops the
+/// kept limits.
 #[test]
 fn a_closed_with_kept_limits_lets_the_queued_line_through() {
     let hooks = Hooks::default();
@@ -215,8 +213,8 @@ fn a_closed_with_kept_limits_lets_the_queued_line_through() {
     let narrow = limits(32, 3650);
     let wider = limits(1 << 30, 3650);
     let sink = sink_at(|_| {}, hooks, 19_000, narrow);
-    // The worker stalls inside the write of the first line, so the coalesce below is done before
-    // it reads the command item (review LF11-C-003).
+    // The worker stalls inside the write of the first line, so the coalesce below is done before it
+    // reads the command item.
     sink.hooks.script([Step::Stall {
         entered,
         release: released,

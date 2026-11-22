@@ -26,11 +26,11 @@
 //! process has nothing to write and cannot wait on a full standard output.
 //!
 //! The thread `log` also puts each event into the ring of recent lines, `api::logs::Ring`, which
-//! `GET /api/logs` reads. It only tries the lock of the ring. Where a reader holds it, the line waits
-//! in the backlog of the ring, and `log` tries again before each item that it takes and at least
-//! every [`RETRY`], so the line reaches the ring on a quiet log too. A line past the backlog is lost
-//! for the ring alone, as `ring_busy`. The ring counts apart each event that never reached it, which
-//! the route gives as `lost` (ADR-339 points 2 and 4).
+//! `GET /api/logs` reads. It only tries the lock of the ring. Where a reader holds it, the line
+//! waits in the backlog of the ring, and `log` tries again before each item that it takes and at
+//! least every [`RETRY`], so the line reaches the ring on a quiet log too. A line past the backlog
+//! is lost for the ring alone, as `ring_busy`. The ring counts apart each event that never reached
+//! it, which the route gives as `lost`.
 //!
 //! A stop drains the queues through a barrier, which passes each queue after the items before it
 //! and which each sink answers once it wrote them. Each queue keeps a few slots for barriers beside
@@ -69,8 +69,7 @@ const OUT_BYTES: usize = 8 * 1024 * 1024;
 /// what a replay can read.
 const SENT_MOST: usize = logs::Ring::LINES;
 
-/// The lines that the queue of `log-file` holds (`11-console-parity/04-logs-and-stats.md`, the
-/// table of the bytes).
+/// The lines that the queue of `log-file` holds.
 const FILE_LINES: usize = 4_096;
 
 /// The bytes that the lines of the queue of `log-file` take together.
@@ -196,7 +195,7 @@ enum Piece {
     /// flushes, then answers whether all of it was written.
     Barrier(Barrier),
     /// Read the state of the log file that the latest revision wants, in [`Shared::wanted`]. At
-    /// most one waits in the pipe, in a slot of its own (task 11, review LF11-P-003).
+    /// most one waits in the pipe, in a slot of its own.
     Wake,
 }
 
@@ -260,8 +259,8 @@ impl Drop for Slot {
     }
 }
 
-/// What the latest revision wants of the log file. A later revision takes the place of
-/// an earlier one, and the distributor applies the newest that it reads (review LF11-P-003).
+/// What the latest revision wants of the log file. A later revision takes the place of an earlier
+/// one, and the distributor applies the newest that it reads.
 pub(super) struct Wanted {
     pub(super) revision: u64,
     pub(super) file: Want,
@@ -323,10 +322,9 @@ enum FileSide {
     /// No worker yet.
     Absent,
     /// A worker that takes no new line. It still gets the barriers, so a drain waits for the lines
-    /// before the Off (review LF11-P-005). `from` is the first seq that the file did not get, which
-    /// the replay of a later On starts at, so no line is in the file twice (review LF11-P-001).
-    /// `sent` keeps the seq of each live line that a pending time already handed to the worker,
-    /// so a later replay leaves each of them out (decision 550, reviews LF11-001 and LF11-C-001).
+    /// before the Off. `from` is the first seq that the file did not get, which the replay of a
+    /// later On starts at, so no line is in the file twice. `sent` keeps the seq of each live line
+    /// that a pending time already handed to the worker, so a later replay leaves each of them out.
     Off {
         link: FileLink,
         from: Option<logs::Seq>,
@@ -335,18 +333,18 @@ enum FileSide {
     /// The file turned on, and the replay of the ring waits for its lock. The lines of the ring
     /// from `from` and below `before` are the replay. Each later event and barrier waits in `held`,
     /// inside the budget of the queue, and goes to the worker after the replay, so the file never
-    /// depends on the ring for its live lines (review LF11-P-004).
+    /// depends on the ring for its live lines.
     Pending {
         link: FileLink,
         from: Option<logs::Seq>,
         before: logs::Seq,
         /// The seq of each live line that an earlier pending time already handed to the worker,
-        /// from a Pending that an Off cut short. The replay leaves each of them
-        /// out, so none is written twice (review LF11-C-001).
+        /// from a Pending that an Off cut short. The replay leaves each of them out, so none is
+        /// written twice.
         sent: Sent,
-        /// The lines and barriers of this pending time, with the ring seq of each line where it
-        /// got one. A barrier and a line that the ring never took have none, so they add nothing
-        /// to `sent` (review LF11-C-001).
+        /// The lines and barriers of this pending time, with the ring seq of each line where it got
+        /// one. A barrier and a line that the ring never took have none, so they add nothing to
+        /// `sent`.
         held: std::collections::VecDeque<(FileItem, Option<logs::Seq>)>,
     },
     /// Each event goes to the queue of the worker too.
@@ -354,8 +352,7 @@ enum FileSide {
 }
 
 /// The seqs of the live lines that the file already got while a replay was unfinished. A later
-/// replay leaves each of them out, so no line is in the file twice (reviews LF11-C-001 and
-/// LF11-C-002).
+/// replay leaves each of them out, so no line is in the file twice.
 ///
 /// It is bounded at [`SENT_MOST`] seqs, which is the lines of the ring. Past that bound the lowest
 /// seqs go first: they are the oldest, which the ring itself has almost surely pushed out, so a
@@ -454,8 +451,8 @@ impl FileState {
             }
             (Want::Off, pending @ FileSide::Pending { .. }) => {
                 // The replay gets one more try. Where the ring is still held, the lines held for
-                // the file still go, and the unfinished replay range is kept, so a later On
-                // replays it with the lines of the time off (decision 550, review LF11-001).
+                // the file still go, and the unfinished replay range is kept, so a later On replays
+                // it with the lines of the time off.
                 self.side = pending;
                 self.flush(shared, ring);
                 let side = std::mem::replace(&mut self.side, FileSide::Absent);
@@ -469,9 +466,8 @@ impl FileState {
                     } => {
                         // Each live line of this pending time that the ring gave a seq reaches the
                         // worker now, so a later replay leaves exactly those seqs out. A barrier,
-                        // and a line that the ring never took, has none and adds nothing (review
-                        // LF11-C-001). Every seq stays until a replay covers it or the set reaches
-                        // its bound (review LF11-C-002).
+                        // and a line that the ring never took, has none and adds nothing. Every seq
+                        // stays until a replay covers it or the set reaches its bound.
                         for seq in held.iter().filter_map(|(_, seq)| *seq) {
                             sent.add(seq);
                         }
@@ -500,7 +496,7 @@ impl FileState {
     }
 
     /// Where the replay waits, try it: where the lock of the ring is free, send the replay, then
-    /// the lines and barriers that waited for it, in order, and turn on (review LF11-P-006).
+    /// the lines and barriers that waited for it, in order, and turn on.
     fn flush(&mut self, shared: &Arc<Shared>, ring: &mut RingSink) {
         let FileSide::Pending {
             from, before, sent, ..
@@ -562,7 +558,7 @@ impl FileState {
     }
 
     /// Pass a copy of `barrier` to the file: to a worker that is on or off, after the lines before
-    /// it, or into the lines held for the replay (review LF11-P-005).
+    /// it, or into the lines held for the replay.
     fn barrier(&mut self, barrier: &Barrier, #[cfg(test)] shared: &Shared) {
         let copy = FileItem::Barrier(file::Answer::Barrier(barrier.copy()));
         match &mut self.side {
@@ -570,7 +566,7 @@ impl FileState {
                 let _ = link.sender.try_send(copy);
             }
             FileSide::Pending { held, .. } => {
-                // A barrier has no seq, so it adds nothing to `sent` (review LF11-C-001).
+                // A barrier has no seq, so it adds nothing to `sent`.
                 held.push_back((copy, None));
                 #[cfg(test)]
                 shared.pending_held.fetch_add(1, Ordering::Relaxed);
@@ -886,7 +882,7 @@ pub(super) struct Shared {
     /// The budget of the queue of `log-file`.
     pub(super) file: Budget,
     /// The state of the log file that the latest revision wants, which the distributor reads at a
-    /// [`Piece::Wake`]. A later revision takes the place of an earlier one (review LF11-P-003).
+    /// [`Piece::Wake`]. A later revision takes the place of an earlier one.
     wanted: arc_swap::ArcSwapOption<Wanted>,
     /// Whether a [`Piece::Wake`] waits in the pipe, so at most one does.
     wake_queued: std::sync::atomic::AtomicBool,
@@ -930,8 +926,8 @@ pub(super) struct Shared {
     /// The moments of a hand-over at which the line was not inside the two budgets together.
     #[cfg(test)]
     pub(super) uncovered: AtomicU64,
-    /// Items that the distributor pushed to Pending.held so far: the live lines and the barriers
-    /// of the time between On and the end of the replay (reviews LF11-001 and LF11-005).
+    /// Items that the distributor pushed to Pending.held so far: the live lines and the barriers of
+    /// the time between On and the end of the replay.
     #[cfg(test)]
     pub(super) pending_held: AtomicUsize,
     /// Where a test holds the disposal of a line.
@@ -1244,8 +1240,8 @@ thread_local! {
     static LOG_TARGET: RefCell<Option<String>> = const { RefCell::new(None) };
 
     /// Whether the ring takes the event being formatted on this thread, as the layer of the forms
-    /// decided (task 8s, kind K7). `None` outside that layer: the ring then refuses the event, and
-    /// a test of the pipe alone writes into it.
+    /// decided. `None` outside that layer: the ring then refuses the event, and a test of the pipe
+    /// alone writes into it.
     static RING_TAKES: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 
     /// On the thread `log-out`, while it writes the warning of a loss: the bytes of that warning.
@@ -1420,7 +1416,7 @@ impl Pipe {
 
     /// Say what the log file of a revision wants, and wake the distributor to read it. It never
     /// waits: one wake at most waits in the pipe, in a slot of its own, and a later revision only
-    /// writes the cell, which the distributor reads when it takes that wake (review LF11-P-003).
+    /// writes the cell, which the distributor reads when it takes that wake.
     pub(super) fn want_file(&self, wanted: Wanted) {
         self.shared.wanted.store(Some(Arc::new(wanted)));
         if !self.shared.wake_queued.swap(true, Ordering::SeqCst)
@@ -1868,11 +1864,11 @@ impl Drop for RingSink {
     }
 }
 
-/// The thread `log`: hand each item of the pipe to its sinks, in the order of the pipe, until
-/// every handle is gone. It never waits on a sink: a sink queue that is full drops the line for
-/// that sink alone, and it takes a barrier in a slot of its own (ADR-339 points 2 and 3). It only
-/// tries the lock of the ring, before each item while the backlog of the ring holds lines, and at
-/// the end of each wait of one interval.
+/// The thread `log`: hand each item of the pipe to its sinks, in the order of the pipe, until every
+/// handle is gone. It never waits on a sink: a sink queue that is full drops the line for that sink
+/// alone, and it takes a barrier in a slot of its own. It only tries the lock of the ring, before
+/// each item while the backlog of the ring holds lines, and at the end of each wait of one
+/// interval.
 fn distribute(
     receiver: &Receiver<Piece>,
     shared: &Arc<Shared>,
@@ -1991,7 +1987,7 @@ fn hand(
         shared.cover(size);
     }
     // The seq that the ring gave this line, where it took it. A line that the ring never took, or
-    // that it lost as `ring_busy`, has none, so a replay cannot name it (review LF11-C-001).
+    // that it lost as `ring_busy`, has none, so a replay cannot name it.
     let mut seq = None;
     if held.ring
         && let Some((writer, meta)) = ring
@@ -2017,8 +2013,8 @@ fn hand(
                 #[cfg(test)]
                 shared.pending_held.fetch_add(1, Ordering::Relaxed);
             }
-            // A line that the file queue refused keeps its gap in the replay: it is not in
-            // `sent`, so a later replay can still write it (review LF11-C-001).
+            // A line that the file queue refused keeps its gap in the replay: it is not in `sent`,
+            // so a later replay can still write it.
             None => shared.lose(Loss::FileQueueFull),
         },
     }
@@ -2083,8 +2079,8 @@ fn hand_file(shared: &Arc<Shared>, file: &FileLink, line: Arc<Vec<u8>>, size: us
 fn write_line<W: Write>(shared: &Shared, out: &mut Out<W>, mut share: Share) {
     // The line leaves the count of the queue at its receipt, before its write.
     drop(share.permit.take());
-    // `share` keeps the line and the claim through the write, so a write that panics drops them
-    // in the order of their fields: the buffer before the bytes go back (review LS-C2-001).
+    // `share` keeps the line and the claim through the write, so a write that panics drops them in
+    // the order of their fields: the buffer before the bytes go back.
     let failed = out.write(&share.line).is_err();
     share.settle(failed.then_some(Loss::WriteFailed));
     if shared.has_pending() && shared.out.has_room() {

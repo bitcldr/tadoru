@@ -259,7 +259,7 @@ struct Sink {
     revision: AtomicU64,
 }
 
-/// Limits that no test of task 9 meets.
+/// Limits that no test here meets.
 const WIDE: Limits = Limits {
     bytes: 1 << 40,
     days: NonZeroU32::MAX,
@@ -684,8 +684,8 @@ fn a_repair_that_fails_is_written_once() {
     assert_eq!(repair.count(|counts| &counts.written), 1);
 }
 
-/// An interrupted read of the tail is read again, and the real read then repairs the tail (reviews
-/// LF9-003 and LF9-A-004). Break: an interrupt that refuses the day.
+/// An interrupted read of the tail is read again, and the real read then repairs the tail. Break:
+/// an interrupt that refuses the day.
 #[test]
 fn an_interrupted_tail_read_is_read_again() {
     let hooks = Hooks::default();
@@ -860,11 +860,11 @@ fn a_day_past_9999_is_refused() {
     assert_eq!(Day::of(UNIX_EPOCH - Duration::from_secs(1)), Day(0));
 }
 
-/// A write that stalls holds the worker and nobody else (reviews LF9-001 and LF9-A-005). The
-/// worker says that it entered the write. While the write is held, the test drops the sender and
-/// the whole worker on a thread of its own, and the drop ends within a second. Once the write goes,
-/// the worker ends, which a signal of its own says. Breaks: no stall (the worker never enters it);
-/// a drop of the worker that joins its thread.
+/// A write that stalls holds the worker and nobody else. The worker says that it entered the write.
+/// While the write is held, the test drops the sender and the whole worker on a thread of its own,
+/// and the drop ends within a second. Once the write goes, the worker ends, which a signal of its
+/// own says. Breaks: no stall (the worker never enters it); a drop of the worker that joins its
+/// thread.
 #[test]
 fn a_stalled_write_does_not_hold_the_sender() {
     let (ended, worker_ended) = mpsc::channel();
@@ -910,9 +910,9 @@ fn a_stalled_write_does_not_hold_the_sender() {
     drop(root);
 }
 
-/// A panic in a write ends the worker, and its file, its queue and the line that waited in it
-/// drop (reviews LF9-P-001 and LF9-002). The worker says that it entered the write, the test
-/// queues the waiting line, then lets the panic go. Break: lines kept past the panic.
+/// A panic in a write ends the worker, and its file, its queue and the line that waited in it drop.
+/// The worker says that it entered the write, the test queues the waiting line, then lets the panic
+/// go. Break: lines kept past the panic.
 #[test]
 fn a_panic_drops_the_file_and_the_queued_lines() {
     let (ended, worker_ended) = mpsc::channel();

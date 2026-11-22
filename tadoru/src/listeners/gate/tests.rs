@@ -105,9 +105,8 @@ fn one_read_runs_at_a_time() {
     assert_eq!(log[..3], ["first in", "first out", "second in"]);
 }
 
-/// R7: the watch, turned away by a busy gate, goes first after the release, before a reader
-/// that waited the whole time. The release tells the watch.
-/// Break: do not notify the watch at the release.
+/// The watch, turned away by a busy gate, goes first after the release, before a reader that waited
+/// the whole time. The release tells the watch. Break: do not notify the watch at the release.
 #[tokio::test]
 async fn a_watch_turned_away_goes_first_after_the_release() {
     let gate = Arc::new(Gate::new(DEADLINE * 2));
@@ -138,9 +137,9 @@ async fn a_watch_turned_away_goes_first_after_the_release() {
     );
 }
 
-/// R7c: the turn of the watch counts from the release, however long the gate was held, and a
-/// reader that re-enters at once waits for the watch.
-/// Break: count the deadline from the time that the watch was turned away.
+/// The turn of the watch counts from the release, however long the gate was held, and a reader that
+/// re-enters at once waits for the watch. Break: count the deadline from the time that the watch
+/// was turned away.
 #[test]
 fn the_turn_of_the_watch_counts_from_the_release() {
     let gate = Arc::new(Gate::new(DEADLINE * 2));

@@ -1,5 +1,4 @@
-//! The certificate that the server makes, as a source of the listeners (`tls_self_signed`,
-//! `11-console-parity/07-web-service.md`, "A certificate that the server makes", ADR-344).
+//! The certificate that the server makes, as a source of the listeners (`tls_self_signed`).
 //!
 //! - The check half of the preflight names the names that the revision asks for, and touches no
 //!   file, so a dry run leaves `pki/self-signed/` as it was.
@@ -400,18 +399,16 @@ impl Listeners {
 
     /// One run of the renewal task, at `wall` by the system clock and `now` by the monotonic one.
     ///
-    /// The flock comes first, then the slots alone, never the publishing mutex of `live` (review
-    /// SR-Y-001). The rename of `current`, its sync and the prune run under the slots, as ADR-344
-    /// point 4 chose, so a disk that stalls in that write delays the commit of a revision, which
-    /// waits for the slots, until the write ends; nothing serves a certificate that the store does
-    /// not name meanwhile. The run decides
-    /// by the slots, which the commit of a revision moves before it wakes the task and before its
-    /// snapshot is in place: a run that reads the snapshot of the revision before never drops
-    /// what that commit left waiting. It commits what waits under the slots
-    /// where its source generation is still that of the slots. Otherwise it makes a new
-    /// generation where one is due, with the flock alone, and commits it under the slots where
-    /// the source and its generation are still those that it was made under. `live` gives only
-    /// the revision of the stamp.
+    /// The flock comes first, then the slots alone, never the publishing mutex of `live`. The
+    /// rename of `current`, its sync and the prune run under the slots, so a disk that stalls in
+    /// that write delays the commit of a revision, which waits for the slots, until the write ends;
+    /// nothing serves a certificate that the store does not name meanwhile. The run decides by the
+    /// slots, which the commit of a revision moves before it wakes the task and before its snapshot
+    /// is in place: a run that reads the snapshot of the revision before never drops what that
+    /// commit left waiting. It commits what waits under the slots where its source generation is
+    /// still that of the slots. Otherwise it makes a new generation where one is due, with the
+    /// flock alone, and commits it under the slots where the source and its generation are still
+    /// those that it was made under. `live` gives only the revision of the stamp.
     pub(crate) fn renew_self_signed(&self, live: &config::Live, wall: SystemTime, now: Instant) {
         let (Some(store), Ok(setup)) = (self.self_signed.store(), self.self_signed_setup()) else {
             return;

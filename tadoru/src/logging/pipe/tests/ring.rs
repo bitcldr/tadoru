@@ -1,6 +1,5 @@
-//! The thread `log` writes the ring of recent lines (`11-console-parity/04-logs-and-stats.md`,
-//! task 7c). The ring is held through its hook, so each test sees when a line waits, with no
-//! sleep. Each test names the break that it catches.
+//! The thread `log` writes the ring of recent lines. The ring is held through its hook, so each
+//! test sees when a line waits, with no sleep. Each test names the break that it catches.
 
 use api::logs::{Anchor, Limit, Query, Reader, Snapshot};
 
@@ -92,9 +91,9 @@ fn retry_waits_for_an_absolute_deadline() {
 }
 
 /// Plain text and a barrier move the backlog of the ring too, so a line waits no longer where only
-/// they come. The interval is one hour, so no wait ends: the line reaches the
-/// ring by the items alone, by plain text and a barrier, and by a barrier alone (review
-/// 7C-A-006). Break C2: no try of the ring before an item, and the ring is empty after the drain.
+/// they come. The interval is one hour, so no wait ends: the line reaches the ring by the items
+/// alone, by plain text and a barrier, and by a barrier alone. Break: no try of the ring before an
+/// item, and the ring is empty after the drain.
 #[test]
 fn plain_items_and_barriers_drain_the_backlog() {
     for plain in [true, false] {
@@ -122,8 +121,8 @@ fn plain_items_and_barriers_drain_the_backlog() {
 }
 
 /// A line that a reader held back reaches the ring on a quiet log, at the end of a wait of the
-/// thread `log`. Break C3: `recv` with a backlog, and the line waits for an item
-/// that never comes, past the deadline.
+/// thread `log`. Break: `recv` with a backlog, and the line waits for an item that never comes,
+/// past the deadline.
 #[test]
 fn a_held_line_reaches_the_ring_on_a_quiet_log() {
     let sink = Sink::new(true, Mode::Fine);
@@ -144,10 +143,9 @@ fn a_held_line_reaches_the_ring_on_a_quiet_log() {
 }
 
 /// A standard output that stops reading holds nothing from the ring: each of 200 events is in the
-/// ring, the lines that standard output had no room for count as `stdout_full`, and the ring
-/// counts no loss. Breaks C4: the ring skipped where standard output has no room, and it holds a
-/// few lines; C5: each loss counted in the `lost` of the ring, and it counts the losses of
-/// standard output.
+/// ring, the lines that standard output had no room for count as `stdout_full`, and the ring counts
+/// no loss. Breaks: the ring skipped where standard output has no room, and it holds a few lines;
+/// each loss counted in the `lost` of the ring, and it counts the losses of standard output.
 #[test]
 fn a_stalled_standard_output_holds_nothing_from_the_ring() {
     let sink = Sink::shut();
@@ -165,8 +163,8 @@ fn a_stalled_standard_output_holds_nothing_from_the_ring() {
 
 /// A reader that holds the ring costs the ring alone: 256 events wait, the next 44 count as
 /// `ring_busy` in the metric and in the `lost` of the ring, and standard output gets all 300, with
-/// no warning, because it lost none. Break C6: the writer takes the lock with `lock`, and the
-/// thread `log` waits for the reader, past the deadline.
+/// no warning, because it lost none. Break: the writer takes the lock with `lock`, and the thread
+/// `log` waits for the reader, past the deadline.
 #[test]
 fn a_held_ring_keeps_256_lines_and_the_rest_go_on() {
     let sink = Sink::new(true, Mode::Fine);
@@ -187,12 +185,12 @@ fn a_held_ring_keeps_256_lines_and_the_rest_go_on() {
     assert!(warnings(&sink).is_empty());
 }
 
-/// Lines of 1 MiB and of 7 MiB under a held ring pin nothing.
-/// Each is sent and written apart. While the ring is still held, no buffer of the pipe is alive,
-/// the copies of the backlog take 64 KiB each, and each budget kept its bound. Once the reader lets
-/// go, the ring holds the two copies, each with its mark. At each step of the ring, what it counts
-/// stays within 4 MiB and covers the copies alive. Break C7: the ring shares the
-/// buffer of a long line, and the buffer of the pipe stays alive in the backlog.
+/// Lines of 1 MiB and of 7 MiB under a held ring pin nothing. Each is sent and written apart. While
+/// the ring is still held, no buffer of the pipe is alive, the copies of the backlog take 64 KiB
+/// each, and each budget kept its bound. Once the reader lets go, the ring holds the two copies,
+/// each with its mark. At each step of the ring, what it counts stays within 4 MiB and covers the
+/// copies alive. Break: the ring shares the buffer of a long line, and the buffer of the pipe stays
+/// alive in the backlog.
 #[test]
 fn a_long_line_under_a_held_ring_pins_nothing() {
     let sink = Sink::new(true, Mode::Fine);
@@ -229,13 +227,12 @@ fn a_long_line_under_a_held_ring_pins_nothing() {
     }
 }
 
-/// Each refusal of an event counts once in the `lost` of the ring, and plain text never (review
-/// LR-P-008). Each case asserts its own branch before the count of the ring: a target that the
-/// pipe has no room for, a line past the pipe, a full pipe, plain text in the full pipe, the events
-/// in the pipe when its reader goes, and an event after the thread `log` ended. Breaks C8: the
-/// refusal of a target not counted; C9: a loss of the pipe not counted for the ring; C10: every
-/// line of the pipe taken for an event, and plain text counts; C11: a line left in the pipe not
-/// counted at its drop.
+/// Each refusal of an event counts once in the `lost` of the ring, and plain text never. Each case
+/// asserts its own branch before the count of the ring: a target that the pipe has no room for, a
+/// line past the pipe, a full pipe, plain text in the full pipe, the events in the pipe when its
+/// reader goes, and an event after the thread `log` ended. Breaks: the refusal of a target not
+/// counted; a loss of the pipe not counted for the ring; every line of the pipe taken for an event,
+/// and plain text counts; a line left in the pipe not counted at its drop.
 #[test]
 fn each_refusal_counts_once_in_lost() {
     // A pipe of 64 octets: a target of 92, and a line of 200.
@@ -313,10 +310,10 @@ fn each_refusal_counts_once_in_lost() {
 }
 
 /// A thread `log` that ends in a panic stops the ring. Where a reader holds the ring then, the 10
-/// lines of the backlog are lost, as `writer_gone` in the metric and in the `lost` of the ring, with
-/// the line of the panic. Where the ring is free, they are in it. Each line sent is in the ring or
-/// counted. Break C12: the writer of the ring dropped with no close by the thread `log`, and the
-/// metric counts the line of the panic alone.
+/// lines of the backlog are lost, as `writer_gone` in the metric and in the `lost` of the ring,
+/// with the line of the panic. Where the ring is free, they are in it. Each line sent is in the
+/// ring or counted. Break: the writer of the ring dropped with no close by the thread `log`, and
+/// the metric counts the line of the panic alone.
 #[test]
 fn a_dead_distributor_stops_the_ring() {
     for free in [false, true] {
@@ -341,7 +338,7 @@ fn a_dead_distributor_stops_the_ring() {
             watching.stopped()
         });
         // The ring stops before the thread counts what it discarded, and the pipe answers that its
-        // reader is gone once the thread has dropped all that it held (review LR-7C-002).
+        // reader is gone once the thread has dropped all that it held.
         assert_eq!(pipe.drain(DEADLINE), Drained::WriterGone);
         // The read takes the lock, so the reader lets go first.
         drop(hold);
@@ -355,7 +352,7 @@ fn a_dead_distributor_stops_the_ring() {
 }
 
 /// The setup token never reaches the ring: after a token and an event, the ring holds the event
-/// alone, as seq 1. Break C13: plain text pushed to the ring, and it holds two lines.
+/// alone, as seq 1. Break: plain text pushed to the ring, and it holds two lines.
 #[test]
 fn the_setup_token_never_reaches_the_ring() {
     let sink = Sink::new(true, Mode::Fine);
@@ -376,13 +373,12 @@ fn the_setup_token_never_reaches_the_ring() {
 }
 
 /// Each event reaches the ring or its count, in three phases that make each kind of loss happen by
-/// construction (review LR-7C-001). First 8 producers send 400 events into a pipe of 64 lines
-/// that no thread reads yet, so most count as `queue_full`. Then the thread `log` starts with the
-/// ring held, and 320 short events come in bursts of 32 that the pipe takes whole, so the backlog
-/// of 256 overflows into `ring_busy`. Then the reader lets go, and 8 producers send 200 more. The
-/// lines in the ring and those lost add up to the 920 sent, and the lost ones are the
-/// `ring_busy`, `queue_full` and `too_large` of the run. Break C9b: a loss in the pipe not counted
-/// for the ring.
+/// construction. First 8 producers send 400 events into a pipe of 64 lines that no thread reads
+/// yet, so most count as `queue_full`. Then the thread `log` starts with the ring held, and 320
+/// short events come in bursts of 32 that the pipe takes whole, so the backlog of 256 overflows
+/// into `ring_busy`. Then the reader lets go, and 8 producers send 200 more. The lines in the ring
+/// and those lost add up to the 920 sent, and the lost ones are the `ring_busy`, `queue_full` and
+/// `too_large` of the run. Break: a loss in the pipe not counted for the ring.
 #[test]
 fn each_event_reaches_the_ring_or_its_count() {
     let sink = Sink::new(true, Mode::Fine);
@@ -497,15 +493,14 @@ fn seen(held: &[String], written: &str, case: &str) -> (bool, bool) {
     )
 }
 
-/// The ring takes the events of the crates of the server alone (task 8s, kind K7, reviews
-/// LR-8S3-001 and LS4-A-002), in both forms, under a filter that names `hyper`, so its spans exist.
-/// An event of `tadoru` inside a span of `hyper`, a root event while that span is current, an event
-/// with an explicit parent of `tadoru` while it is current, an event with an explicit parent of
-/// `hyper` outside any span and inside a span of `tadoru`, an event of `rustls`, and a record of
-/// the `log` bridge from `rustls` stay out of the ring, and standard output writes each. The
-/// allowed controls: the same event of `tadoru` in a span of `tadoru`, and with no span, reach the
-/// ring. Breaks: the target of the event alone, with no spans read; the scope read and not the
-/// current span; the current span read and not the scope.
+/// The ring takes the events of the crates of the server alone, in both forms, under a filter that
+/// names `hyper`, so its spans exist. An event of `tadoru` inside a span of `hyper`, a root event
+/// while that span is current, an event with an explicit parent of `tadoru` while it is current, an
+/// event with an explicit parent of `hyper` outside any span and inside a span of `tadoru`, an
+/// event of `rustls`, and a record of the `log` bridge from `rustls` stay out of the ring, and
+/// standard output writes each. The allowed controls: the same event of `tadoru` in a span of
+/// `tadoru`, and with no span, reach the ring. Breaks: the target of the event alone, with no spans
+/// read; the scope read and not the current span; the current span read and not the scope.
 #[test]
 fn the_ring_takes_the_events_of_the_server_alone() {
     for format in [LogFormat::Text, LogFormat::Json] {
@@ -563,10 +558,10 @@ fn the_ring_takes_the_events_of_the_server_alone() {
 /// Under a bare `debug` or `trace`, of `log_level` or of `TADORU_LOG`, the spans of the libraries
 /// do not exist, so an event of the server that runs inside one, as the warning of a ticket key
 /// does in the handshake that the driver of quinn polls in its `debug` span `drive`, reaches the
-/// ring, in both forms, with no field of that span (task 8s, review LS4-001). The span of h2 at
-/// `trace` and an explicit parent of quinn too. A warning of quinn in the span stays out of the
-/// ring, and standard output writes it. Breaks: the cap that lets every span through; the cap that
-/// holds the spans of the server.
+/// ring, in both forms, with no field of that span. The span of h2 at `trace` and an explicit
+/// parent of quinn too. A warning of quinn in the span stays out of the ring, and standard output
+/// writes it. Breaks: the cap that lets every span through; the cap that holds the spans of the
+/// server.
 #[test]
 fn an_event_of_the_server_in_a_span_of_a_library_reaches_the_ring_under_a_bare_level() {
     let settings: [(&str, Option<&str>, LogLevel); 4] = [
@@ -641,8 +636,8 @@ fn an_event_of_the_server_in_a_span_of_a_library_reaches_the_ring_under_a_bare_l
 
 /// A filter that names a library, or that has a directive of a span, keeps the spans of the
 /// libraries, as the operator asked: an event of the server inside such a span stays out of the
-/// ring and goes to standard output with the span, in both forms (task 8s, review LS4-001). The
-/// control: the same event with no span reaches the ring. Break: the ring rule that reads no span.
+/// ring and goes to standard output with the span, in both forms. The control: the same event with
+/// no span reaches the ring. Break: the ring rule that reads no span.
 #[test]
 fn an_event_in_a_span_that_the_filter_asked_for_stays_out_of_the_ring() {
     for value in [
@@ -792,8 +787,8 @@ fn the_crates_of_the_server_are_the_members_of_the_workspace() {
 }
 
 /// The ring keeps `at_ms` in UTC whatever the zone of the lines, so the filters of the route never
-/// depend on a time zone. Only the text of the line shows the local time (`log_local_time`,
-/// task 12). Break: the offset added to `at_ms`, and it is 11 hours early.
+/// depend on a time zone. Only the text of the line shows the local time (`log_local_time`). Break:
+/// the offset added to `at_ms`, and it is 11 hours early.
 #[test]
 fn the_ring_keeps_at_ms_in_utc_under_a_local_zone() {
     let sink = Sink::new(true, Mode::Fine);
