@@ -1,5 +1,5 @@
 //! The hours of the rows that wait, as the fold and the room of a redaction take them
-//! (`telemetry/room/redaction.rs`). The figure reads the file and writes nothing, so these tests
+//! (`room/redaction.rs`). The figure reads the file and writes nothing, so these tests
 //! change the rows by SQL where the writer would not write them.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]

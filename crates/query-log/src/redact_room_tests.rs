@@ -1,4 +1,4 @@
-//! The room of a redaction, checked before its first write (`telemetry/room/redaction.rs`). The
+//! The room of a redaction, checked before its first write (`room/redaction.rs`). The
 //! tests give the free space through `gate::Room`, as the tests of the migrations do, and watch the
 //! steps of the redaction through `redaction_steps`.
 

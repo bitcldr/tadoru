@@ -1,5 +1,5 @@
 //! The lists and the count tables that the fold of a redaction of `client` writes and frees
-//! (`telemetry/room/redaction.rs`). The tests build old lists and count tables by SQL where the
+//! (`room/redaction.rs`). The tests build old lists and count tables by SQL where the
 //! writer would not write them.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]

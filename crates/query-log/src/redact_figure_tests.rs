@@ -1,4 +1,4 @@
-//! The figure of a redaction: what it can write, by part (`telemetry/room/redaction.rs`). The
+//! The figure of a redaction: what it can write, by part (`room/redaction.rs`). The
 //! figure reads the file and writes nothing, so these tests change the rows by SQL.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]

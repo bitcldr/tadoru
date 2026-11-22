@@ -17,8 +17,8 @@ pub enum Store {
     Telemetry,
 }
 
-/// The newest schema of the query log. Its migrations are private to `telemetry.rs`, so this is
-/// held to them by a test (`rewrite::store_tests`), which fails when a migration is added.
+/// The newest schema of the query log. Its migrations are private to the crate `query-log`, so
+/// this is held to them by a test (`rewrite::store_tests`), which fails when a migration is added.
 const TELEMETRY_NEWEST: u32 = 19;
 
 /// The files of the state root named like a store that the rewrite leaves, each for its reason.

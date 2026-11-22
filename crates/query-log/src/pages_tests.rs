@@ -1,4 +1,4 @@
-//! The count of the pages of the lists (`telemetry/pages.rs`): each write of a list keeps it equal
+//! The count of the pages of the lists (`pages.rs`): each write of a list keeps it equal
 //! to what `dbstat` reads, a rollback takes it back with the writes, and a measure sets it only
 //! where it is not known.
 

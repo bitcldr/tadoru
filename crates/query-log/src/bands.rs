@@ -30,7 +30,7 @@ pub const EDGES_US: [i64; BANDS - 1] = [
 
 /// A count of a band, and the questions of an hour that keeps bands, are under this. An hour of
 /// more questions, 596,000 a second for a whole hour, keeps none, so a blob holds 176 bytes at most
-/// and the counts of an hour stay within their budget (`telemetry/budget_tests.rs`).
+/// and the counts of an hour stay within their budget (`budget_tests.rs`).
 pub const LIMIT: u64 = 1 << 31;
 
 /// The version of the blob that this build writes.

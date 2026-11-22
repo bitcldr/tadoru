@@ -1,4 +1,4 @@
-//! The measure of the lists off the writer (`telemetry/recount.rs`): on a snapshot of its own,
+//! The measure of the lists off the writer (`recount.rs`): on a snapshot of its own,
 //! while the writer goes on writing, and the rows wait for it as for any measure.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]

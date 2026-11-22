@@ -62,8 +62,8 @@ pub enum Freed {
     Left,
     /// Zeroed where that costs no write of its own (`PRAGMA secure_delete = FAST`): what a delete
     /// or an update frees inside a page that stays in use. A page that goes to the free list keeps
-    /// its bytes. The query log, whose redaction zeroes those too (`telemetry/scrub.rs`), and the
-    /// stores that hold no secret: `control.sqlite`, `serials.sqlite`, `record_times.sqlite`.
+    /// its bytes. The query log, whose redaction zeroes those too (`scrub.rs` of `query-log`), and
+    /// the stores that hold no secret: `control.sqlite`, `serials.sqlite`, `record_times.sqlite`.
     ZeroedInPlace,
     /// Zeroed whatever it costs (`PRAGMA secure_delete = ON`): the cells that a delete drops, and
     /// each page that it frees, at one more write for each freed page. `auth.sqlite`.

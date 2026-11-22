@@ -13,7 +13,7 @@
 //! file is there.
 //!
 //! Only the tests of this crate, and the feature `test-support` in a build with debug assertions,
-//! build this. An ordinary build of the binary has the twin in `telemetry.rs`, which does nothing.
+//! build this. An ordinary build of the binary has the twin in `lib.rs`, which does nothing.
 //! A build with `--all-targets` turns `test-support` on for the binary too, because the tests of
 //! `tadoru` need it, so without the second condition a release binary built that way would read
 //! the variable. With it, no release binary reads it, whatever its features.
@@ -62,7 +62,7 @@ pub enum Point {
     /// checkpoint. The chunk has committed.
     GiveBack,
     /// After the transaction of a redaction ended, committed or not, and before its answer. The
-    /// scrub is owed and has not begun (`telemetry/scrub.rs`).
+    /// scrub is owed and has not begun (`scrub.rs`).
     Redacted,
     /// In a scrub, after a chunk of free pages went back and before its checkpoint. The chunk has
     /// committed.

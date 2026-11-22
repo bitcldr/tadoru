@@ -327,9 +327,9 @@ pub fn write(what: &What, archive: &Path) -> Result<Backed, StoreError> {
     write_reporting(what, archive, &mut |_| {})
 }
 
-/// [`write`], where `waiting` runs once with the path of the lock of the certificate that the node
-/// makes, before the backup waits for a change of that store that holds it, so the caller can say
-/// why it waits.
+/// [`write()`], where `waiting` runs once with the path of the lock of the certificate that the
+/// node makes, before the backup waits for a change of that store that holds it, so the caller can
+/// say why it waits.
 pub fn write_reporting(
     what: &What,
     archive: &Path,
