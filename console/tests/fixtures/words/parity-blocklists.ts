@@ -284,4 +284,12 @@ export const PARITY_BLOCKLISTS_WORDS: readonly (readonly [string, string, string
   ],
   ["blocklists.dialog.about", "A list that the server reads and blocks from.", "action"],
   ["search.policy.disabled", "Group {{group}}. Blocking is off", "setting-blocking"],
+  ["blocklists.dialog.private", "Reach an address inside your network", "private"],
+  ["blocklists.dialog.privateValue.on", "On", "private"],
+  ["blocklists.dialog.privateValue.off", "Off", "private"],
+  [
+    "blocklists.dialog.help.private",
+    "Turn this on for a list that a machine of your network serves, such as a NAS, or that this server serves. The server can then connect to an address inside your network, at the host and the port of the web address. A redirect to another host still goes only to a public address. Only an admin can change this, because the web address then decides which machine of your network the server connects to.",
+    "private",
+  ],
 ]

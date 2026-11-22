@@ -5,8 +5,9 @@ import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "
 import { ChoiceBox } from "@/components/forms/choice-box"
 import { SwitchField } from "@/components/forms/switch-field"
 import { Button } from "@/components/ui/button"
-import { Field, FieldTitle } from "@/components/ui/field"
+import { Field, FieldDescription, FieldTitle } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import { useSession } from "@/contexts/session"
 import { BACK_WORDS } from "@/features/blocklists/catalog"
 import { Row } from "@/features/blocklists/form-row"
 import {
@@ -17,6 +18,7 @@ import {
   GATES,
   type Place,
   placesOf,
+  privateField,
   SOURCE_MEMBERS,
   type SourceInputs,
   sourceInputs,
@@ -119,6 +121,7 @@ export function SourceForm({
 }: SourceFormProps) {
   const { t } = useTranslation()
   const id = useId()
+  const session = useSession()
   // What the form opened with, so a close asks only after a change.
   const [opened] = useState<SourceInputs>(() => {
     const first = sourceInputs(start ?? entry, base)
@@ -212,6 +215,8 @@ export function SourceForm({
   // The place and the path of an uploaded list stay as they are, so its edit
   // never leaves its file behind.
   const fixed = inputs.fixedOrigin === true && !version
+  // "Reach an address inside your network" stands under the web address.
+  const privateShown = session === null ? null : privateField(session.identity.role, place)
   const placeField =
     places.length === 1 || fixed ? (
       // One place is no choice, so the form names it as text.
@@ -285,6 +290,23 @@ export function SourceForm({
             {text("origin")}
           </Row>
         )}
+        {privateShown === "switch" ? (
+          <SwitchField
+            id={`${id}-private`}
+            label={t("blocklists.dialog.private")}
+            help={t("blocklists.dialog.help.private")}
+            checked={inputs.private === true}
+            onCheckedChange={(on) => set("private", on)}
+          />
+        ) : null}
+        {privateShown === "text" ? (
+          // Only an admin may set it, so another role reads its value.
+          <Field>
+            <FieldTitle>{t("blocklists.dialog.private")}</FieldTitle>
+            <p className="text-sm">{t(`blocklists.dialog.privateValue.${inputs.private === true ? "on" : "off"}`)}</p>
+            <FieldDescription>{t("blocklists.dialog.help.private")}</FieldDescription>
+          </Field>
+        ) : null}
         {actionField}
         {/* An allowlist takes no "Its allow rules cancel", so the field stands
             under the action and is disabled for one, in place of a hide, so no

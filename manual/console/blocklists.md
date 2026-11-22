@@ -210,6 +210,14 @@ it, so you can make several changes and save them together.
   does not keep its value. The switch then says "Allow the names under each name". If you pick
   "Block these names" again, "Its allow rules cancel" takes your last pick again. A server that
   does not know the choice gets no such field, and each list blocks.
+- "Reach an address inside your network" stands under "Web address", for a list at a web address
+  only. It is off by default. The server then reads the list only from a public address. It
+  refuses a list at an address of your network, such as 192.168.1.10. Turn it on for a list on a
+  machine of your network, such as a NAS, or on this server. The server can then connect to an
+  address inside your network, at the host and the port of the web address. A redirect to another
+  host still goes only to a public address. Only an `admin` sees a switch. Only an admin can change
+  the setting, so an `operator` sees "On" or "Off". An operator can still edit the other fields of
+  such a list.
 - "Checks of a new copy" in the panel holds the six checks of the server for this one list. An
   empty field takes the number of `blocking.toml`. For a list in a file, an empty "Fewest rules"
   means 1. "Fewest rules" counts the rules of what the list does: block rules for a list that
