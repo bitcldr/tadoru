@@ -1,7 +1,6 @@
-//! The archive part of `check-payload`, step 6 of "The build" in
-//! `docs/18-ops-polish/01-packaging-final.md`. The payload holds the two archives, `SHA256SUMS`
-//! and the plan, each as `release build` writes it, and no other file. That much is the shape of
-//! the payload alone: a payload made again with other files and new sums passes it. The digest of
+//! The archive part of `check-payload`. The payload holds the two archives, `SHA256SUMS` and the
+//! plan, each as `release build` writes it, and no other file. That much is the shape of the
+//! payload alone: a payload made again with other files and new sums passes it. The digest of
 //! `SHA256SUMS` that the build job hands on, and the files of the planned commit, tie it to the
 //! build. The image is the fifth file, and `check_image` holds it to the binaries of the archives
 //! that this check gives.

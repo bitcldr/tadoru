@@ -1,9 +1,9 @@
 //! The canonical form and the canonical order of RFC 4034 section 6.
 //!
 //! A signature is over bytes, so the signer and the validator must write a record the same way.
-//! Section 6 says how: every name in full, every ASCII letter of the owner and of some payload names
-//! in lowercase, and the records of a set in one order. This is wire format with no crypto, so it
-//! lives here. Phase 13 signs the same bytes that phase 07 checks.
+//! Section 6 says how: every name in full, every ASCII letter of the owner and of some payload
+//! names in lowercase, and the records of a set in one order. This is wire format with no crypto,
+//! so it lives here. A signer would sign the same bytes that validation checks.
 
 use core::cmp::Ordering;
 

@@ -1,10 +1,9 @@
 //! DNS over QUIC (RFC 9250): one query on each stream of a QUIC connection.
 //!
-//! A client opens a bidirectional stream, sends one message with the two-octet length field of
-//! TCP in front of it, and ends the stream. This adapter reads the stream to its end, checks the
-//! frame, calls the pipeline, and sends the answer the same way on the same stream. The queries
-//! of one connection run at once, so a slow one holds up no other. See
-//! `docs/08-encrypted-transports/03-doq.md`.
+//! A client opens a bidirectional stream, sends one message with the two-octet length field of TCP
+//! in front of it, and ends the stream. This adapter reads the stream to its end, checks the frame,
+//! calls the pipeline, and sends the answer the same way on the same stream. The queries of one
+//! connection run at once, so a slow one holds up no other.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -393,10 +392,10 @@ mod tests {
     /// Migration is off, so a connection does not move to a path in the mapped form: a stream that
     /// started on the `::1` path and ends after the client moved is never read to its end, so the
     /// pipeline never sees its query and nothing answers it. The endpoint drops each packet of the
-    /// new path. With migration on, quinn moved the connection, and the pipeline answered the
-    /// query with the context of the old path (review RM-002). A relay carries the client over
-    /// `::1` and then over 127.0.0.1, which the endpoint of both families sees as
-    /// `::ffff:127.0.0.1`. A query on the `::1` path first is the control.
+    /// new path. With migration on, quinn moved the connection, and the pipeline answered the query
+    /// with the context of the old path. A relay carries the client over `::1` and then over
+    /// 127.0.0.1, which the endpoint of both families sees as `::ffff:127.0.0.1`. A query on the
+    /// `::1` path first is the control.
     #[test]
     fn a_stream_ended_after_a_move_to_the_mapped_form_gets_no_answer() {
         if !testing::ipv6_loopback() {
@@ -629,9 +628,9 @@ mod tests {
     }
 
     /// DoQ takes the bar of the other transports, not the bar of UDP, though it runs on UDP: its
-    /// QUIC handshake proves the address (`11-console-parity/06-transport-settings.md`, decision
-    /// 313). At a UDP bar of 1 and a bar of 2, a DoQ client is answered twice, and refused at the
-    /// third. Break: give `Transport::Quic` the bar of UDP in `pipeline::rate`.
+    /// QUIC handshake proves the address. At a UDP bar of 1 and a bar of 2, a DoQ client is
+    /// answered twice, and refused at the third. Break: give `Transport::Quic` the bar of UDP in
+    /// `pipeline::rate`.
     #[tokio::test]
     async fn doq_takes_the_bar_of_the_other_transports() {
         let service = DnsService::new();
@@ -746,10 +745,10 @@ mod tests {
 
     /// A DoQ endpoint allows no unidirectional stream, by RFC 9250 section 4.3.3. The limit of zero
     /// is in the transport parameters, and QUIC holds the client to it: a peer that opens one
-    /// anyway gets `STREAM_LIMIT_ERROR` rather than `DOQ_PROTOCOL_ERROR`, which the design records
-    /// as a deviation. quinn as a client never sends a stream past the limit, so this test reads
-    /// the limit from the client side. The open does not finish against DoQ, and it finishes at
-    /// once against an endpoint of HTTP/3 with the same tuning. Both handshakes finish, and a
+    /// anyway gets `STREAM_LIMIT_ERROR` rather than `DOQ_PROTOCOL_ERROR`, which is a deviation from
+    /// RFC 9250. quinn as a client never sends a stream past the limit, so this test reads the
+    /// limit from the client side. The open does not finish against DoQ, and it finishes at once
+    /// against an endpoint of HTTP/3 with the same tuning. Both handshakes finish, and a
     /// certificate sets no stream limit. So the difference is the limit, and not a slow open.
     #[tokio::test]
     async fn the_endpoint_allows_no_unidirectional_stream() {

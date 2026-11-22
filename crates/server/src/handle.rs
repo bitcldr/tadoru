@@ -1,5 +1,4 @@
-//! The handles on the sockets of a running listener (`11-console-parity/06-transport-settings.md`,
-//! decision 320).
+//! The handles on the sockets of a running listener.
 //!
 //! The workers and quinn own the sockets of a listener, and the accept loop owns its TCP socket. A
 //! handle is a second descriptor of the same open socket, from `try_clone` at the bind. So a
@@ -623,7 +622,8 @@ mod tests {
         }
     }
 
-    /// A size over the cap of the host reads back as the cap, which the warning of task 12 reads.
+    /// A size over the cap of the host reads back as the cap, which the warning of the buffer size
+    /// reads.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_buffer_over_the_cap_reads_back_the_cap() {
@@ -866,9 +866,8 @@ mod tests {
         }
     }
 
-    /// The lines of the workers of one address: each line once, so workers that got the same say
-    /// it once, and a worker whose call failed while the first one's did not says so (review
-    /// SO-C-003).
+    /// The lines of the workers of one address: each line once, so workers that got the same say it
+    /// once, and a worker whose call failed while the first one's did not says so.
     #[test]
     fn every_worker_that_differs_has_its_line() {
         let address: SocketAddr = "192.0.2.1:53".parse().unwrap();

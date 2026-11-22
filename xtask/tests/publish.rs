@@ -1,6 +1,6 @@
-//! `cargo xtask release publish` as the publish job runs it: W4 is decided before anything else.
-//! A refusal of W4 copies no payload and starts no `gh` or `skopeo`: the fakes on `PATH` write a
-//! mark where they run.
+//! `cargo xtask release publish` as the publish job runs it: the stop on purpose is decided before
+//! anything else. A refusal of it copies no payload and starts no `gh` or `skopeo`: the fakes on
+//! `PATH` write a mark where they run.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -18,9 +18,9 @@ fn fake(dir: &Path, name: &str) {
     std::fs::set_permissions(&path, mode).unwrap();
 }
 
-/// Runs `release publish` with `stage`, the flag of W4, `event` and `attempt`, against a payload
-/// directory that does not exist. Gives whether it passed, its stderr, whether a fake ran, and
-/// whether anything was made in the temporary directory.
+/// Runs `release publish` with `stage`, the flag of the stop on purpose, `event` and `attempt`,
+/// against a payload directory that does not exist. Gives whether it passed, its stderr, whether a
+/// fake ran, and whether anything was made in the temporary directory.
 fn publish(stage: &str, event: &str, attempt: Option<&str>) -> (bool, String, bool, bool) {
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("bin");
@@ -110,8 +110,8 @@ fn a_refusal_of_w4_comes_before_any_copy_or_program() {
         );
         assert!(!ran && !copied, "{stage} {event} {attempt:?}: nothing ran");
     }
-    // The control: W4 passes, and the missing payload is the next refusal, still before any
-    // program.
+    // The control: the stop on purpose passes, and the missing payload is the next refusal, still
+    // before any program.
     let (passed, stderr, ran, _) = publish("draft", "workflow_dispatch", Some("2"));
     assert!(!passed);
     assert!(stderr.contains("/nonexistent/payload"), "{stderr}");

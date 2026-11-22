@@ -7,8 +7,7 @@ repository.workspace = true
 publish = false
 description = "The release tasks of the repository, run as `cargo xtask release <command>`, which decide which commit and version to release. They ship in no archive or image, reach GitHub only through `git` and `gh api`, and read no token."
 
-# Rule: no server crate of the workspace but `tadoru-core`, for the version rules
-# (`docs/00-project/01-architecture.md`).
+# Rule: no server crate of the workspace but `tadoru-core`, for the version rules.
 [dependencies]
 clap.workspace = true
 flate2.workspace = true

@@ -1,7 +1,6 @@
 //! The places of the QUIC listeners while connections close and open in a loop: each place, permit
 //! of a client and unit of the threshold of a Retry comes back only once quinn dropped the
-//! connection and every task that holds it ended (task 20b of
-//! `11-console-parity/07-web-service.md`, reviews DQ-P-001 to DQ-P-006).
+//! connection and every task that holds it ended.
 //!
 //! On loopback a closed connection drains in a few milliseconds, so the tests reach an endpoint
 //! through a [`Relay`] that delays each datagram. The drain is three probe timeouts of the round
@@ -1037,9 +1036,9 @@ fn two_loops_cannot_pass_the_threshold_together() {
     });
 }
 
-/// The control of task 20c: a DoQ connection whose task is aborted, as at a reload, still closes
-/// with 0, which is `DOQ_NO_ERROR`, from the drop of its last handle. The guard of DoH3 changes
-/// nothing for DoQ.
+/// The control of the close guard: a DoQ connection whose task is aborted, as at a reload, still
+/// closes with 0, which is `DOQ_NO_ERROR`, from the drop of its last handle. The guard of DoH3
+/// changes nothing for DoQ.
 #[test]
 fn an_aborted_doq_connection_closes_with_doq_no_error() {
     let tally = testing::Tally::default();

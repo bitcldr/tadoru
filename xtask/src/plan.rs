@@ -1,7 +1,6 @@
-//! `plan.json`: what the plan job decided, handed to the later jobs of the same run (W1 and W2 of
-//! `docs/18-ops-polish/01-packaging-final.md`). The build job compares it with its checkout. The
-//! publish job, which has no checkout, compares it with the copy in the payload and with the
-//! helper that runs, which must be the helper that wrote it.
+//! `plan.json`: what the plan job decided, handed to the later jobs of the same run. The build job
+//! compares it with its checkout. The publish job, which has no checkout, compares it with the copy
+//! in the payload and with the helper that runs, which must be the helper that wrote it.
 
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -42,18 +41,18 @@ pub struct Plan {
     /// The source commit.
     pub sha: Sha,
     pub kind: Kind,
-    /// The tag of the release, `v` and the version. A tag run releases its own tag (V3).
+    /// The tag of the release, `v` and the version. A tag run releases its own tag.
     pub tag: String,
     /// The release version, which the binary and the image tag carry.
     pub version: String,
     /// The version of Cargo.toml at the source commit.
     pub cargo_version: String,
     pub image: String,
-    /// The tag where the notes start, none for the whole history (V6).
+    /// The tag where the notes start, none for the whole history.
     pub notes_from: Option<String>,
     /// `GITHUB_RUN_ID`, which a re-run keeps.
     pub run_id: u64,
-    /// `GITHUB_RUN_NUMBER`, the N of a dev version (V1).
+    /// `GITHUB_RUN_NUMBER`, the N of a dev version.
     pub run_number: u64,
     /// The SHA-256 of the helper binary that wrote the plan, in lower-case hexadecimal.
     pub helper_sha256: String,
@@ -61,11 +60,11 @@ pub struct Plan {
 
 impl Plan {
     /// Writes the plan to `path`, which must lie outside the checkout whose top level is `top`:
-    /// generated files stay in the temporary directory of the runner (W1). It decides before it
-    /// creates any directory, never follows a link at `path`, and writes a new file that it then
-    /// renames onto `path`. The check guards against a mistaken path, not against a hostile
-    /// process on the runner: one that can swap a directory between the check and the write can
-    /// already write to the checkout itself.
+    /// generated files stay in the temporary directory of the runner. It decides before it creates
+    /// any directory, never follows a link at `path`, and writes a new file that it then renames
+    /// onto `path`. The check guards against a mistaken path, not against a hostile process on the
+    /// runner: one that can swap a directory between the check and the write can already write to
+    /// the checkout itself.
     pub fn write(&self, path: &Path, top: &Path) -> Result<(), Error> {
         let refused = || Error::PlanInSource {
             path: path.to_owned(),
@@ -174,7 +173,7 @@ impl Plan {
         Ok(())
     }
 
-    /// The image is the one of the repository of this run (G6).
+    /// The image is the one of the repository of this run.
     pub fn check_image(&self, image: &str) -> Result<(), Error> {
         if self.image != image {
             return Err(Error::PlanOtherImage {

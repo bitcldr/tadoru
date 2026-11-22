@@ -291,8 +291,8 @@ mod tests {
     }
 
     /// The policy names the SHA-256 of the one style that each page holds, and the whole header is
-    /// the one of the design. Each page holds one style, and no script, form or link. Break: a
-    /// change of the style with the old hash.
+    /// fixed. Each page holds one style, and no script, form or link. Break: a change of the style
+    /// with the old hash.
     #[test]
     fn the_policy_holds_the_hash_of_the_one_style() {
         let site = site(Some("dns.example.net"), &[853], &[853]);

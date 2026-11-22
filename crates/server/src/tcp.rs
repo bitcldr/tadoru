@@ -1,8 +1,7 @@
 //! The TCP transport.
 //!
-//! TCP is not a fallback. RFC 7766 section 5 requires it, DNS over TLS builds on
-//! it in phase 08, and zone transfers need it in phase 12. A client also arrives
-//! here whenever a UDP answer came back truncated.
+//! TCP is not a fallback. RFC 7766 section 5 requires it, DNS over TLS builds on it, and zone
+//! transfers need it. A client also arrives here whenever a UDP answer came back truncated.
 //!
 //! Each message is framed by a two-byte length prefix (RFC 1035 section 4.2.2).
 //! One connection carries many queries, and answers leave in whatever order they
@@ -187,7 +186,7 @@ pub(crate) struct Profile<C> {
 pub(crate) enum Transfers {
     /// Every query goes through `DnsService::handle`, which refuses each transfer at its check of
     /// the transport: REFUSED, with Extended DNS Error 18 where the query carries an OPT record.
-    /// DNS over TLS takes this until `06-xfr-over-tls-quic.md`.
+    /// DNS over TLS takes this.
     Refused,
     /// Every query goes through `DnsService::handle_stream`, and a transfer streams. The listener
     /// of plain TCP that [`serve_bound`] runs takes this: the binary opens the serial witness
@@ -894,7 +893,7 @@ async fn serve_connection<S, C, F>(
     ));
 
     // The trust in the relay while a zone transfer streams, checked apart from the reader, so it
-    // holds whatever the reader waits on (review AS-001). The set aborts it with the connection.
+    // holds whatever the reader waits on. The set aborts it with the connection.
     let mut watching = tokio::task::JoinSet::new();
     watching.spawn(watch_trust(
         service.clone(),
@@ -1637,8 +1636,8 @@ mod tests {
         bytes
     }
 
-    /// Serve one connection over an in-memory stream, which needs no socket and
-    /// no port. The same code serves a TLS stream in phase 08.
+    /// Serve one connection over an in-memory stream, which needs no socket and no port. The same
+    /// code serves a TLS stream.
     fn connected() -> (DuplexStream, tokio::task::JoinHandle<()>) {
         let (client, server) = tokio::io::duplex(64 * 1024);
         let address = crate::testing::peer("192.0.2.1:53535");
@@ -2707,10 +2706,10 @@ mod tests {
         query
     }
 
-    /// A client that queued twenty answers of about 4 KB, stopped its next message part way
-    /// and reads 1 KB each half second is closed one write wait after its read timeout, and
-    /// its slot comes back. Each answer leaves within the write wait, so before review
-    /// TW-C-001 the close waited one write wait for each answer: 40 seconds here.
+    /// A client that queued twenty answers of about 4 KB, stopped its next message part way and
+    /// reads 1 KB each half second is closed one write wait after its read timeout, and its slot
+    /// comes back. Each answer leaves within the write wait, so a close that waited one write wait
+    /// for each answer would take 40 seconds here.
     #[tokio::test(start_paused = true)]
     async fn a_read_timeout_ends_the_connection_within_one_write_wait() {
         let service = DnsService::new().with_zones(big_zone(16));

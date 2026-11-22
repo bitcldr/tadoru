@@ -1,9 +1,8 @@
-//! The deletions of pruning, P4 and P5 of "Pruning" in `docs/18-ops-polish/01-packaging-final.md`.
-//! Per version: the release is read by its ID and must be the published release of the list;
-//! then the image, the release and the tag go, in that order. Right before each deletion, its
-//! object is read again by its ID. An object that reads as missing counts as done, with no write.
-//! A deletion runs once: one that fails, or whose answer is lost, stops the run after a read that
-//! says what GitHub holds, as a write of publication does.
+//! The deletions of pruning. Per version: the release is read by its ID and must be the published
+//! release of the list; then the image, the release and the tag go, in that order. Right before
+//! each deletion, its object is read again by its ID. An object that reads as missing counts as
+//! done, with no write. A deletion runs once: one that fails, or whose answer is lost, stops the
+//! run after a read that says what GitHub holds, as a write of publication does.
 
 use std::time::{Duration, Instant};
 
@@ -63,11 +62,11 @@ struct TagObject {
 }
 
 impl Reader<'_, '_> {
-    /// P5: the image package of the plan, under `users/` or `orgs/` as the owner of the
-    /// repository is, and linked to no other repository. A package that another repository is
-    /// linked to is not this repository's to prune. The answer to the `GITHUB_TOKEN` of a run
-    /// names no repository at all, and that token reads a private package only where the
-    /// maintainer gave this repository access, so a missing link counts as this repository.
+    /// The image package of the plan, under `users/` or `orgs/` as the owner of the repository is,
+    /// and linked to no other repository. A package that another repository is linked to is not
+    /// this repository's to prune. The answer to the `GITHUB_TOKEN` of a run names no repository at
+    /// all, and that token reads a private package only where the maintainer gave this repository
+    /// access, so a missing link counts as this repository.
     pub fn package(&mut self) -> Result<Package, Error> {
         #[derive(Deserialize)]
         struct Owner {
@@ -130,7 +129,7 @@ impl Reader<'_, '_> {
     }
 
     /// Deletes the dev version `doomed`, below `floor`: its release is read by its ID first, and
-    /// must be its published release. Then its image, its release and its tag go (P4).
+    /// must be its published release. Then its image, its release and its tag go.
     pub fn prune_version(
         &mut self,
         package: &Package,
@@ -383,11 +382,11 @@ pub fn version_time(budget: &Budget) -> Duration {
     budget.settle * 11 + JSON_WRITE * 3
 }
 
-/// P1 to P6 after the check after publication of `verified`: reads the image package and its
+/// The pruning after the check after publication of `verified`: reads the image package and its
 /// versions, chooses, and deletes the chosen versions lowest first while the time of
-/// `Budget::prune` holds the worst case of one more version. With no floor it reads nothing.
-/// Each line goes to `out` as soon as it is known: what stays below the floor before the first
-/// deletion, and each version as it ends, so a run that fails later still names what it deleted.
+/// `Budget::prune` holds the worst case of one more version. With no floor it reads nothing. Each
+/// line goes to `out` as soon as it is known: what stays below the floor before the first deletion,
+/// and each version as it ends, so a run that fails later still names what it deleted.
 pub fn prune(
     reader: &mut Reader<'_, '_>,
     verified: Verified,

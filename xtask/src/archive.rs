@@ -1,7 +1,6 @@
-//! The release archive and `SHA256SUMS`, step 4 of "The build" in
-//! `docs/18-ops-polish/01-packaging-final.md`. The bytes follow from the files and the commit time
-//! alone: sorted names, owner 0, fixed modes, the commit time on each entry, and a gzip header
-//! with no name and no time. So a second build of the same files gives the same archive.
+//! The release archive and `SHA256SUMS`. The bytes follow from the files and the commit time alone:
+//! sorted names, owner 0, fixed modes, the commit time on each entry, and a gzip header with no
+//! name and no time. So a second build of the same files gives the same archive.
 
 use flate2::{Compression, GzBuilder};
 use sha2::{Digest, Sha256};

@@ -1,7 +1,6 @@
 //! The records that deny: NSEC (RFC 4034 section 4), NSEC3 and NSEC3PARAM (RFC 5155).
 //!
-//! Wire format only. What a denial proves is the resolver's to decide. See
-//! `docs/07-dnssec-validation/03-denial-of-existence.md`.
+//! Wire format only. What a denial proves is the resolver's to decide.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -74,7 +73,7 @@ impl<'a> TypeBitmap<'a> {
         })
     }
 
-    /// The bitmap of these types, with no trailing zero octets. Phase 13 writes with it.
+    /// The bitmap of these types, with no trailing zero octets.
     pub fn from_types(types: &[RecordType]) -> TypeBitmap<'static> {
         let mut values: Vec<u16> = types.iter().map(|rtype| rtype.value()).collect();
         values.sort_unstable();

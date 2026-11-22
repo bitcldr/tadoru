@@ -4,18 +4,18 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// One address, or one canonical range of them.
 ///
-/// A bare address is a range of one: `192.168.1.10` reads the same as `192.168.1.10/32`, and
-/// `::1` the same as `::1/128`. The fields are private and `parse` is the only way to make one,
-/// so a value of this type always carries a prefix inside the width of its own family, and an
-/// address with no bit set outside that prefix: `192.168.1.0/24` is a value of this type, and
+/// A bare address is a range of one: `192.168.1.10` reads the same as `192.168.1.10/32`, and `::1`
+/// the same as `::1/128`. The fields are private and `parse` is the only way to make one, so a
+/// value of this type always carries a prefix inside the width of its own family, and an address
+/// with no bit set outside that prefix: `192.168.1.0/24` is a value of this type, and
 /// `192.168.1.42/24` is refused rather than rounded down to it. Two spellings of one range
-/// therefore always compare equal, which `05-client-identity.md` needs to refuse a revision
-/// that names one range twice.
+/// therefore always compare equal, which the client identity rules need to refuse a revision that
+/// names one range twice.
 ///
 /// In `dns-proto` because `config`, which checks a written one, `pipeline`, which asks whether a
 /// client's address falls inside one, and `zone`, whose update policy names them, need the same
-/// shape, and `zone` depends on `dns-proto` alone. `05-client-identity.md` names this
-/// shape `IpNet`, so it carries that name here rather than a second one.
+/// shape, and `zone` depends on `dns-proto` alone. The client identity rules call this shape
+/// `IpNet`, so it carries that name here rather than a second one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IpNet {
     address: IpAddr,
@@ -57,9 +57,9 @@ impl IpNet {
     /// The address this range starts at, which is the address itself for a range of
     /// one.
     ///
-    /// `05-client-identity.md` needs it to refuse a client that names an address
-    /// another client names as a whole subnet, so `10.0.0.1` and `10.0.0.1/32` are
-    /// one rule written twice rather than two rules at two ranks.
+    /// The client identity rules need it to refuse a client that names an address another client
+    /// names as a whole subnet, so `10.0.0.1` and `10.0.0.1/32` are one rule written twice rather
+    /// than two rules at two ranks.
     pub fn address(&self) -> IpAddr {
         self.address
     }
@@ -457,8 +457,8 @@ mod tests {
         );
     }
 
-    /// The cases of the warnings of `12-zone-replication/02-axfr.md`, and three that each name a
-    /// rule of the sweep: the families apart, a range nested in another, and two ranges that meet.
+    /// The cases of the warnings about a range that others cover, and three that each name a rule
+    /// of the sweep: the families apart, a range nested in another, and two ranges that meet.
     #[test]
     fn the_ranges_of_the_warnings_cover_as_the_design_says() {
         let nets = |texts: &[&str]| -> Vec<IpNet> {

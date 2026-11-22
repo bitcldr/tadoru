@@ -152,10 +152,9 @@ pub enum TextError {
 impl RData<'_> {
     /// Read the data of one record from the words after its type.
     ///
-    /// `origin` completes a relative name, and `@` stands for it. A, AAAA, NS, CNAME, PTR, SOA
-    /// and TXT read here, which phase 04 holds in a zone, and DNAME, DS, DHCID, MX, SRV, HINFO, RP,
-    /// NAPTR, APL, CAA, TLSA, SSHFP, SVCB, HTTPS and URI, which a zone of phase 09 holds. Another
-    /// type is [`TextError::NoTextForm`].
+    /// `origin` completes a relative name, and `@` stands for it. A, AAAA, NS, CNAME, PTR, SOA and
+    /// TXT read here, and DNAME, DS, DHCID, MX, SRV, HINFO, RP, NAPTR, APL, CAA, TLSA, SSHFP, SVCB,
+    /// HTTPS and URI. Another type is [`TextError::NoTextForm`].
     ///
     /// Every type reads from the generic form of RFC 3597 section 5 as well: `\# <length> <hex>`.
     /// The bytes go through the wire codec of the type, so `TYPE5 \# ...` is a CNAME and is held
@@ -519,8 +518,8 @@ pub(crate) fn rules_broken(rdata: &RData<'_>) -> Option<&'static str> {
 /// - A field out of the shape of the type, which the wire codec refuses.
 /// - A compressed name. RFC 3597 section 5 holds the data in its uncompressed form, and a pointer
 ///   in a text file aims at no message. The bytes must be what the record writes back.
-/// - Data that stays opaque for a type with a variant, such as a DNAME that is not one name.
-///   Such data does not obey the type, and ADR-066 holds the generic form to the rules of the type.
+/// - Data that stays opaque for a type with a variant, such as a DNAME that is not one name. Such
+///   data does not obey the type, and the generic form is held to the rules of the type.
 fn generic(rtype: RecordType, words: &[Word]) -> Result<RData<'static>, TextError> {
     let (length, hex) = words
         .split_first()
@@ -1668,7 +1667,7 @@ mod tests {
             rule("a tag holds at least one letter or digit")
         );
         // A tag with a capital from upstream writes the generic form, which reads back with its
-        // octets. Its text form reads in lower case, another octet string (review of the plan of 11.03 task 11, Q2).
+        // octets. Its text form reads in lower case, another octet string.
         let upstream = RData::Caa(crate::Caa::new(0, b"Issue".to_vec(), b"ca".to_vec()).unwrap());
         let written = upstream.to_string();
         assert_eq!(written, r"\# 9 000549737375656361");

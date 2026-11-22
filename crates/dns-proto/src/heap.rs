@@ -1,6 +1,5 @@
 //! An upper bound on the heap that a value holds, for a budget that must not undercount, such as
-//! the retained versions of a zone transfer (`docs/12-zone-replication/02-axfr.md`, "The retained
-//! memory").
+//! the retained versions of a zone transfer.
 //!
 //! `RData::heap_size` is the other reading: the octets that a payload points at, no more, for the
 //! cache, which states its gap to resident memory apart. The bound here counts each block that a

@@ -259,10 +259,9 @@ fn holds_pointer(payload: &[u8]) -> bool {
     false
 }
 
-/// The types that every build before phase 09 kept opaque, and that [`RData::parse`] keeps opaque
-/// where the payload does not read as the type. RP and NAPTR are not here: a build before kept
-/// them in the layouts of [`legacy_layout`], which refuse a payload out of shape, because a name in
-/// it can hold a pointer.
+/// The types that were opaque before they had a variant, and that [`RData::parse`] keeps opaque
+/// where the payload does not read as the type. RP and NAPTR are not here: [`legacy_layout`] keeps
+/// them in layouts that refuse a payload out of shape, because a name in it can hold a pointer.
 ///
 /// Only SVCB and HTTPS among these hold a name, and RFC 9460 section 2.2 forbids a pointer in it,
 /// so no reader follows one. A payload with one is malformed wherever it goes, as it was when the
@@ -326,8 +325,8 @@ pub struct Soa<'a> {
     pub mname: Name<'a>,
     /// Mailbox of the person responsible, with the at sign written as a dot.
     pub rname: Name<'a>,
-    /// Version of the zone. Secondaries compare this to decide whether to
-    /// transfer (RFC 1982 defines how to compare it, which phase 12 needs).
+    /// Version of the zone. Secondaries compare this to decide whether to transfer (RFC 1982
+    /// defines how to compare it).
     pub serial: u32,
     /// How often a secondary checks for a new serial, in seconds.
     pub refresh: u32,
@@ -560,10 +559,10 @@ impl<'a> RData<'a> {
     /// rather than ignored: they mean the sender's idea of the record's shape
     /// differs from ours.
     ///
-    /// A type that every build before phase 09 kept opaque, such as TLSA, stays opaque where its
-    /// payload does not read as the type. So one record that an upstream server wrote wrong never
-    /// makes the whole reply unreadable, as it never did before the type had a variant. None of
-    /// those types holds a name, so the bytes mean the same in every message.
+    /// A type that was opaque before it had a variant, such as TLSA, stays opaque where its payload
+    /// does not read as the type. So one record that an upstream server wrote wrong never makes the
+    /// whole reply unreadable, as it never did before the type had a variant. None of those types
+    /// holds a name, so the bytes mean the same in every message.
     pub fn parse(
         message: &'a [u8],
         rtype: RecordType,
@@ -934,12 +933,11 @@ impl<'a> RData<'a> {
 
     /// Bytes this payload owns on the heap, for the cache's memory bound.
     ///
-    /// An estimate, and one that undercounts. It counts the bytes a payload
-    /// points at and nothing else: no allocator header, no rounding to a size
-    /// class, no `Vec` capacity past its length. `02-l1-cache.md` names the
-    /// accounted bytes and the resident bytes apart for that reason. The cache
-    /// acts on this number. `crates/cache/tests/memory.rs` measures how far the
-    /// resident memory rises beside it.
+    /// An estimate, and one that undercounts. It counts the bytes a payload points at and nothing
+    /// else: no allocator header, no rounding to a size class, no `Vec` capacity past its length.
+    /// The cache names the accounted bytes and the resident bytes apart for that reason. The cache
+    /// acts on this number. `crates/cache/tests/memory.rs` measures how far the resident memory
+    /// rises beside it.
     ///
     /// Zero for a payload that owns nothing, such as an address.
     pub fn heap_size(&self) -> usize {
@@ -2758,7 +2756,7 @@ mod tests {
                 r"\# 6 000361206278",
             ),
             // A tag with a capital, which the text form reads back in lower case, so the generic
-            // form, which keeps its octets (review of the plan of 11.03 task 11, Q2).
+            // form, which keeps its octets.
             (
                 RData::Caa(Caa::new(0, b"Issue".to_vec(), b"ca".to_vec()).unwrap()),
                 r"\# 9 000549737375656361",

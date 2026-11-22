@@ -15,9 +15,6 @@ use core::fmt;
 pub struct RecordType(u16);
 
 impl RecordType {
-    // Types used in phases 01 to 05. The rest of the catalogue arrives with
-    // phases 07 and 09; see docs/00-project/03-rfc-index.md.
-
     /// IPv4 host address (RFC 1035).
     pub const A: Self = Self(1);
     /// Authoritative name server (RFC 1035).
@@ -122,7 +119,7 @@ impl RecordType {
     // in a question but never as the type of a stored record.
 
     /// Transaction signature ([RFC 8945](https://datatracker.ietf.org/doc/html/rfc8945)). A meta
-    /// record that goes last in the additional section, and that phase 12 reads. The truncating
+    /// record that goes last in the additional section, and that a TSIG check reads. The truncating
     /// writer sets TC rather than drop one without a word.
     pub const TSIG: Self = Self(250);
     /// Transaction key ([RFC 2930](https://datatracker.ietf.org/doc/html/rfc2930)). A meta record
@@ -132,9 +129,9 @@ impl RecordType {
     pub const MAILB: Self = Self(253);
     /// Mail agent records, a question type of RFC 1035 section 3.2.3, obsolete since RFC 973.
     pub const MAILA: Self = Self(254);
-    /// Zone transfer (RFC 5936). Phase 12.
+    /// Zone transfer (RFC 5936).
     pub const AXFR: Self = Self(252);
-    /// Incremental zone transfer (RFC 1995). Phase 12.
+    /// Incremental zone transfer (RFC 1995).
     pub const IXFR: Self = Self(251);
     /// Any type the server holds (RFC 8482 restricts what we answer).
     pub const ANY: Self = Self(255);

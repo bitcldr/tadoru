@@ -284,8 +284,8 @@ fn a_reply_needs_the_question_of_the_request() {
     );
 }
 
-/// Every reply needs the question, an error reply too (NT1P-003): a REFUSED with none is dropped,
-/// and a REFUSED with it gives REFUSED.
+/// Every reply needs the question, an error reply too: a REFUSED with none is dropped, and a
+/// REFUSED with it gives REFUSED.
 #[test]
 fn a_refused_with_no_question_is_dropped() {
     let notify = request();
@@ -350,10 +350,10 @@ fn the_walk_passes_records_that_read() {
     );
 }
 
-/// Step 6 (R-NT6-001): a damaged record after the question ends the walk, and a reply that matches
-/// keeps its code. A count with nothing behind it, octets that no record makes, octets after the
-/// last section, and an OPT record behind a damaged one each give NOERROR. Break: read the whole
-/// reply with `Message::parse`, and each of these is `Malformed`.
+/// Step 6: a damaged record after the question ends the walk, and a reply that matches keeps its
+/// code. A count with nothing behind it, octets that no record makes, octets after the last
+/// section, and an OPT record behind a damaged one each give NOERROR. Break: read the whole reply
+/// with `Message::parse`, and each of these is `Malformed`.
 #[test]
 fn a_damaged_record_after_the_question_ends_the_walk() {
     let notify = request();

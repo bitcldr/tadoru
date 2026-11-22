@@ -1,6 +1,5 @@
 //! The `message_parse_keeping` fuzz target: [`Message::parse_keeping_classes`] on any octets,
-//! against [`Message::parse`] and against the octets themselves (11.03 task 11b, reviews
-//! MP11-P-003 and MP11-P-004).
+//! against [`Message::parse`] and against the octets themselves.
 //!
 //! The checks, for any octets:
 //!

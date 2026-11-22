@@ -8,8 +8,6 @@
 //!
 //! Beside the wire format it holds [`IpNet`], an address or a range of them, which `zone` needs and
 //! `zone` reaches nothing but this crate.
-//!
-//! Implementation follows docs/01-wire-format-and-transports/ in file order.
 
 mod base64;
 mod canonical;

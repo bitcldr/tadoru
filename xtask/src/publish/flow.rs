@@ -1,9 +1,8 @@
-//! The loop of `release publish`, "Publication" in `docs/18-ops-polish/01-packaging-final.md`:
-//! observe, decide, write one step, observe until the write shows, decide again. A write runs
-//! once. A write that fails, or whose answer is lost, stops the run after one bounded read that
-//! says what GitHub holds. Right before a deletion, an upload or a publication, the release is
-//! read again by its ID and must still be a draft. The check after publication, on fresh reads,
-//! is the only success of the final stage.
+//! The loop of `release publish`: observe, decide, write one step, observe until the write shows,
+//! decide again. A write runs once. A write that fails, or whose answer is lost, stops the run
+//! after one bounded read that says what GitHub holds. Right before a deletion, an upload or a
+//! publication, the release is read again by its ID and must still be a draft. The check after
+//! publication, on fresh reads, is the only success of the final stage.
 
 use std::path::Path;
 
@@ -37,7 +36,7 @@ pub struct Job<'j> {
     /// A private directory for the request files of the writes.
     pub requests: &'j Path,
     pub stage: Stage,
-    /// W4 applies: the draft stage stops on purpose once the uploads are complete.
+    /// The draft stage stops on purpose once the uploads are complete.
     pub stop_after_upload: bool,
 }
 
@@ -95,9 +94,9 @@ impl Verified {
     }
 }
 
-/// W4: whether the draft stage stops on purpose after the uploads. Only a run by hand takes the
-/// flag, only in the draft stage, and it stops on attempt 1 alone. A flag with an attempt that
-/// is missing or not a number from 1 up is refused, so a broken variable never turns it off.
+/// Whether the draft stage stops on purpose after the uploads. Only a run by hand takes the flag,
+/// only in the draft stage, and it stops on attempt 1 alone. A flag with an attempt that is missing
+/// or not a number from 1 up is refused, so a broken variable never turns it off.
 pub fn stop_after_upload(
     flag: bool,
     stage: Stage,
@@ -304,10 +303,9 @@ fn write_step(reader: &mut Reader<'_, '_>, job: &Job<'_>, step: &Step) -> Result
     )
 }
 
-/// U2: the release `id`, read again by its ID, is still the draft that the run decided on: a
-/// draft of the planned tag, and for a build of main, of the planned commit. A tag run takes its
-/// draft whatever it targets, as `decide` does. A list may lag behind a write, and this read does
-/// not.
+/// The release `id`, read again by its ID, is still the draft that the run decided on: a draft of
+/// the planned tag, and for a build of main, of the planned commit. A tag run takes its draft
+/// whatever it targets, as `decide` does. A list may lag behind a write, and this read does not.
 fn guard(
     reader: &mut Reader<'_, '_>,
     job: &Job<'_>,
@@ -332,7 +330,7 @@ fn guard(
     Ok(found)
 }
 
-/// Y2: the draft, as read by its ID, holds exactly the assets of this run, each uploaded with its
+/// The draft, as read by its ID, holds exactly the assets of this run, each uploaded with its
 /// digest, right before it is published.
 fn complete(job: &Job<'_>, found: &super::ById) -> Result<(), String> {
     for asset in &found.assets {
@@ -595,7 +593,8 @@ mod tests {
         }
     }
 
-    /// The tag of the newest dev release and its release, for G8: an older commit, behind.
+    /// The tag of the newest dev release and its release, for the order rule of dev releases: an
+    /// older commit, behind.
     fn history() -> Hub {
         Hub {
             releases: vec![release(4, "v0.1.0-dev.41", false)],
@@ -1199,7 +1198,8 @@ mod tests {
         let (dir, expected) = payload(VERSION);
         let (found, hub) = both(history(), &plan(), &dir, &expected);
         verified(found);
-        // C0: no write, and the check reads again after the decision.
+        // A release that is already complete: no write, and the check reads again after the
+        // decision.
         let reads = hub.calls.len();
         let (found, hub) = both(hub, &plan(), &dir, &expected);
         verified(found);

@@ -29,9 +29,8 @@
 //! limit that lands one byte inside a record, or exactly on a set boundary, is
 //! what the writer gets wrong.
 //!
-//! The same message also goes through `write_within_padded`, with a block and a
-//! ceiling from two more control bytes, and the rules of
-//! `08-encrypted-transports/05-padding.md` hold for it:
+//! The same message also goes through `write_within_padded`, with a block and a ceiling from two
+//! more control bytes, and these rules hold for it:
 //!
 //! - The padded message fits the limit, parses, and holds one padding option at
 //!   most, last among the options, with only zero octets in it.

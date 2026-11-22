@@ -2,9 +2,8 @@
 //! they let through.
 //!
 //! A pure function. It takes what hyper read, the method, the URI, the headers and the body, and it
-//! answers a query, the help page of the door, or the status that refuses the request. It does no IO, so a fuzz target reaches
-//! it, and every row of the table in "Reading a request" of `docs/08-encrypted-transports/02-doh.md`
-//! is one test.
+//! answers a query, the help page of the door, or the status that refuses the request. It does no
+//! IO, so a fuzz target reaches it, and every row of the table of checks is one test.
 
 use std::net::IpAddr;
 

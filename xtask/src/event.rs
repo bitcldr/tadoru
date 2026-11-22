@@ -1,6 +1,5 @@
-//! Which commit a run releases, read from the event that started it: gate rules G1 to G4 and G6 of
-//! `docs/18-ops-polish/01-packaging-final.md`, the parts that need no git. `checkout.rs` holds the
-//! rest. A refusal fails the run before any build.
+//! Which commit a run releases, read from the event that started it: the gate rules that need no
+//! git. `checkout.rs` holds the rest. A refusal fails the run before any build.
 
 use serde::Deserialize;
 
@@ -89,7 +88,7 @@ pub struct Source {
     pub trigger: Trigger,
     /// `ghcr.io/<owner in lower case>/tadoru`.
     pub image: String,
-    /// The CI run of a `workflow_run` event, whose job `ci passed` G5 reads.
+    /// The CI run of a `workflow_run` event, whose job `ci passed` the CI check reads.
     pub ci_run: Option<u64>,
 }
 
@@ -168,8 +167,8 @@ pub fn source(env: &Env, event_json: &str) -> Result<Source, Error> {
     })
 }
 
-/// G2: the run is a passing run of CI, for a push to main of this repository. Gives its ID and
-/// its commit.
+/// The run is a passing run of CI, for a push to main of this repository. Gives its ID and its
+/// commit.
 fn ci_run(env: &Env, event_json: &str) -> Result<(u64, Sha), Error> {
     let RunEvent { workflow_run: run } =
         serde_json::from_str(event_json).map_err(|source| Error::EventJson {
@@ -202,7 +201,8 @@ fn ci_run(env: &Env, event_json: &str) -> Result<(u64, Sha), Error> {
     Ok((run.id, Sha::read("workflow_run.head_sha", &run.head_sha)?))
 }
 
-/// G3, the part in the event: the push made the tag. A push that deleted it starts a run too.
+/// The part of the tag check that is in the event: the push made the tag. A push that deleted it
+/// starts a run too.
 fn tag_push(env: &Env, event_json: &str) -> Result<(), Error> {
     let push: PushEvent = serde_json::from_str(event_json).map_err(|source| Error::EventJson {
         event: "push",
@@ -222,7 +222,7 @@ fn tag_push(env: &Env, event_json: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// G6: the image name, from `owner/name`. A registry name is lower case, and an owner on GitHub is
+/// The image name, from `owner/name`. A registry name is lower case, and an owner on GitHub is
 /// letters, digits and hyphens.
 pub fn image(repository: &str) -> Result<String, Error> {
     let refused = || Error::Repository {
@@ -281,8 +281,8 @@ mod tests {
 
     #[test]
     fn a_passing_ci_run_releases_its_head_sha_and_not_github_sha() {
-        // P1: in a `workflow_run` run, GITHUB_SHA names the head of the default branch, which a
-        // later push can have moved past the commit that CI tested.
+        // In a `workflow_run` run, GITHUB_SHA names the head of the default branch, which a later
+        // push can have moved past the commit that CI tested.
         let found = ci_run_with("name", json!("CI")).expect("passing run");
         assert_eq!(found.sha.as_str(), OTHER);
         assert_eq!(found.trigger.kind(), "main");

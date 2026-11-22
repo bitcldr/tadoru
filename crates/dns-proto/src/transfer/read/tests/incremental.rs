@@ -227,10 +227,10 @@ fn an_soa_at_the_serial_of_the_client_needs_the_server_ahead() {
 }
 
 /// Where the server is at the client, `[SOA, SOA]` is a zone of one SOA: that row comes before the
-/// row of an SOA at the serial of the client (F7). The same SOA means the same data octet for
-/// octet: with MNAME in capitals, the second SOA is at the serial of the client and not equal, so
-/// it is `SerialOrder`, and from client 6 it is another SOA of the apex, `Sequence` (IX-001). The
-/// owner is the apex in any case, so an owner in capitals is the same SOA (R-IXA-002).
+/// row of an SOA at the serial of the client. The same SOA means the same data octet for octet:
+/// with MNAME in capitals, the second SOA is at the serial of the client and not equal, so it is
+/// `SerialOrder`, and from client 6 it is another SOA of the apex, `Sequence`. The owner is the
+/// apex in any case, so an owner in capitals is the same SOA.
 #[test]
 fn a_zone_of_one_soa_is_the_same_soa_in_full() {
     let one_soa = Some(Ok(Transferred::Whole {

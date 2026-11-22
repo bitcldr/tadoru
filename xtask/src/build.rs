@@ -1,8 +1,7 @@
-//! `release build`: steps 1, 2 and 4 of "The build" in `docs/18-ops-polish/01-packaging-final.md`,
-//! in the checkout of the planned commit, after `check-plan` proved it (W1). The console once, the
-//! server once for both targets with `cargo zigbuild`, then the archives, `SHA256SUMS` and the copy
-//! of the plan in the output directory. The archives take every file but the binary from the
-//! commit, not from the work tree that the build steps ran in.
+//! `release build`: in the checkout of the planned commit, after `check-plan` proved it. The
+//! console once, the server once for both targets with `cargo zigbuild`, then the archives,
+//! `SHA256SUMS` and the copy of the plan in the output directory. The archives take every file but
+//! the binary from the commit, not from the work tree that the build steps ran in.
 
 use std::path::{Path, PathBuf};
 
@@ -141,7 +140,7 @@ fn not_ahead(time: u64, now: u64) -> Result<(), Error> {
     Ok(())
 }
 
-/// Step 1: deletes any `console/out/`, then builds the console once.
+/// Deletes any `console/out/`, then builds the console once.
 pub fn console(dir: &Path, mise: &Mise) -> Result<(), Error> {
     let out = dir.join("console/out");
     match std::fs::remove_dir_all(&out) {
@@ -153,7 +152,7 @@ pub fn console(dir: &Path, mise: &Mise) -> Result<(), Error> {
     run::inherit(dir, "just", &["build-console"], &mise.console_vars())
 }
 
-/// Step 2: one `cargo zigbuild` for both targets, with the tools and variables of `server`.
+/// One `cargo zigbuild` for both targets, with the tools and variables of `server`.
 pub fn binaries(dir: &Path, server: &Server) -> Result<(), Error> {
     let targets: Vec<String> = Arch::ALL
         .iter()
@@ -167,7 +166,7 @@ pub fn binaries(dir: &Path, server: &Server) -> Result<(), Error> {
     run::inherit(dir, &program, &args, &server.vars)
 }
 
-/// Step 4: the archive of each target, `SHA256SUMS`, and the plan byte for byte, into `out`.
+/// The archive of each target, `SHA256SUMS`, and the plan byte for byte, into `out`.
 pub fn payload(
     dir: &Path,
     version: &str,

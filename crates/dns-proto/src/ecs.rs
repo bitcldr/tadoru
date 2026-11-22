@@ -1,7 +1,7 @@
 //! The EDNS Client Subnet option (RFC 7871 section 6).
 //!
 //! Part of a client's address, carried in an OPT record, so the server that answers can choose an
-//! answer near that client. See `docs/05-recursive-resolver/08-ecs.md`.
+//! answer near that client.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 

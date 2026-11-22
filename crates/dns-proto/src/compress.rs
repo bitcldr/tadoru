@@ -1006,7 +1006,7 @@ mod tests {
 }
 
 /// The measurement behind the table of offsets: a linear scan of offsets against a map keyed by the
-/// bytes of a suffix. The result is in `docs/99-reference/benchmarks.md`.
+/// bytes of a suffix. The result is in the benchmark record.
 ///
 /// Run it with
 /// `cargo test --release -p dns-proto --lib -- --ignored measure_the_offsets_table --nocapture`.
@@ -1564,7 +1564,7 @@ mod measure {
 
     /// Prints the tables of the benchmark record.
     #[test]
-    #[ignore = "a measurement for docs/99-reference/benchmarks.md, not a check"]
+    #[ignore = "a measurement for the benchmark record, not a check"]
     fn measure_the_offsets_table() {
         println!("\nlookups, ns for one find, median of 7 runs");
         println!(

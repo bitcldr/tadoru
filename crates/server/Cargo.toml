@@ -13,19 +13,16 @@ tokio = { workspace = true, features = ["net", "rt-multi-thread", "io-util", "sy
 socket2.workspace = true
 tracing.workspace = true
 metrics.workspace = true
-# DNS over TLS: the handshake and the stream it wraps (ADR-001 names rustls with `ring`). The
-# certificate arrives from the binary, so nothing here reads a file.
-# `arc-swap` is what a reload of that certificate swaps
-# (`08-encrypted-transports/01-dot.md`).
+# DNS over TLS: the handshake and the stream it wraps. The certificate arrives from the binary, so
+# nothing here reads a file. `arc-swap` is what a reload of that certificate swaps.
 rustls.workspace = true
 tokio-rustls.workspace = true
 arc-swap.workspace = true
-# The store of TLS sessions of DoT and DoH wipes each master secret when it drops the session
-# (ADR-175).
+# The store of TLS sessions of DoT and DoH wipes each master secret when it drops the session.
 zeroize.workspace = true
-# DNS over HTTPS: the method, URI, header and status types the reader of a request takes, and
-# hyper for HTTP/1.1 and HTTP/2 on one listener (ADR-001). The ranges of `http_trust`, the
-# proxies whose client header the listener believes, are `dns_proto::IpNet` (ADR-073).
+# DNS over HTTPS: the method, URI, header and status types the reader of a request takes, and hyper
+# for HTTP/1.1 and HTTP/2 on one listener. The ranges of `http_trust`, the proxies whose client
+# header the listener believes, are `dns_proto::IpNet`.
 http.workspace = true
 hyper = { workspace = true, features = ["http1", "http2", "server"] }
 hyper-util.workspace = true
@@ -35,19 +32,18 @@ tadoru-core.workspace = true
 # REFUSED_STREAM for a request that reaches the pipeline after its connection started to close.
 h2.workspace = true
 # The error number of a connect to `doh.sock` that would wait, which `std` has no stable name for.
-# `net` for the index of a device by its name, which the watch of a device reads
-# (`11-console-parity/06-transport-settings.md`, task 18).
+# `net` for the index of a device by its name, which the watch of a device reads.
 rustix = { workspace = true, features = ["net"] }
 # The cache lifetime of a DoH answer, read from its octets (`dns_proto::freshness`).
 dns-proto.workspace = true
 # DNS over QUIC and DNS over HTTP/3: the QUIC endpoint, with the TLS of `rustls` inside its
-# handshake (ADR-001 names quinn).
+# handshake.
 quinn.workspace = true
-# The feature is the one that `resolver` turns on for its glue of HTTP/3 (ADR-360). It drops the
-# mark of `non_exhaustive` of `StreamError::RemoteClosing`, which `http3.rs` matches as a plain unit
+# The feature is the one that `resolver` turns on for its glue of HTTP/3. It drops the mark of
+# `non_exhaustive` of `StreamError::RemoteClosing`, which `http3.rs` matches as a plain unit
 # variant, so `server` names it too and builds alone.
 h3 = { workspace = true, features = ["i-implement-a-third-party-backend-and-opt-into-breaking-changes"] }
-# The glue between h3 and quinn, with bounds on what h3 holds (ADR-367).
+# The glue between h3 and quinn, with bounds on what h3 holds.
 http3-quic.workspace = true
 
 [features]

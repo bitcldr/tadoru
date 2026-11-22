@@ -149,10 +149,10 @@ fn controls(bytes: &[u8]) -> (usize, Padding, &[u8]) {
 // something self-consistent.
 // ---------------------------------------------------------------------------
 
-/// The exits of step 5 of the padded writer, from their regression inputs. Each message keeps its
-/// OPT record before two additional records, and the second names the first, which sits near offset
-/// 16383. Padding moves the first past that offset, so the second loses its pointer and the write
-/// grows by 7 octets more than the padding.
+/// The exits of the padded writer, from their regression inputs. Each message keeps its OPT record
+/// before two additional records, and the second names the first, which sits near offset 16383.
+/// Padding moves the first past that offset, so the second loses its pointer and the write grows by
+/// 7 octets more than the padding.
 ///
 /// A correction then reaches the padded length, or asks for fewer than zero octets, or overflows
 /// the message limit, or swings between two lengths. Each unpadded exit writes the baseline, with

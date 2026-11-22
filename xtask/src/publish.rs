@@ -1,9 +1,8 @@
-//! The reads of `release publish`, "Publication" in `docs/18-ops-polish/01-packaging-final.md`:
-//! what GitHub and the registry hold for the planned release, read through `gh api --include` and
-//! `skopeo`, with one deadline for each phase and bounded retries. A read that fails is read
-//! again until the phase ends, and then stops the run. It never counts as an empty list or as a
-//! missing image. Every program runs through `Outside`, so the tests run the same code against
-//! fakes and a clock of their own.
+//! The reads of `release publish`: what GitHub and the registry hold for the planned release, read
+//! through `gh api --include` and `skopeo`, with one deadline for each phase and bounded retries. A
+//! read that fails is read again until the phase ends, and then stops the run. It never counts as
+//! an empty list or as a missing image. Every program runs through `Outside`, so the tests run the
+//! same code against fakes and a clock of their own.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -112,7 +111,7 @@ const ONE: Limits = Limits {
 /// The fields of a release that the decision reads, and no body.
 const RELEASE_FIELDS: &str = "{id, tag_name, draft, prerelease, target_commitish}";
 const ASSET_FIELDS: &str = "{id, name, state, digest}";
-/// A tag with the commit it names, also for an annotated tag (E3).
+/// A tag with the commit it names, also for an annotated tag.
 const TAG_FIELDS: &str = "{name, commit: {sha: .commit.sha}}";
 
 /// What a judge says of an observation.
@@ -227,7 +226,7 @@ impl<'r, 'a> Reader<'r, 'a> {
         })
     }
 
-    /// G8: how `head` stands to `base`, from `compare/{base}...{head}`. Both come from
+    /// How `head` stands to `base`, from `compare/{base}...{head}`. Both come from
     /// `Decision::Compare`, never from `GITHUB_SHA`.
     pub fn relation(&mut self, base: &Sha, head: &Sha) -> Result<Ancestry, Error> {
         #[derive(Deserialize)]
@@ -453,9 +452,9 @@ impl<'r, 'a> Reader<'r, 'a> {
         }
     }
 
-    /// C7: the image tag of the version, after the check of the skopeo version, once per run. A
-    /// failed read is read again, and its last answer stays a C7 refusal. An output past its
-    /// limit is not read again: another try gives the same output.
+    /// The image tag of the version, after the check of the skopeo version, once per run. A failed
+    /// read is read again, and its last answer stays a refusal. An output past its limit is not
+    /// read again: another try gives the same output.
     fn image(&mut self, until: Instant) -> Result<ImageTag, Miss> {
         let plan = self.plan;
         if !self.skopeo_checked {
@@ -1332,7 +1331,7 @@ mod tests {
         );
         assert!(elapsed <= BUDGET.first, "{elapsed:?}");
         assert!(hub.calls.len() > 5, "read again: {}", hub.calls.len());
-        // A registry that keeps failing stays C7, and never becomes missing.
+        // A registry that keeps failing stays a refusal, and never becomes missing.
         let hub = Hub {
             script: (0..100).map(|_| ("inspect", network())).collect(),
             ..drafted()

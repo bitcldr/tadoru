@@ -235,11 +235,11 @@ fn crossing(t0: Moment, hour_of_asking: (u64, i64), case: &str) -> (Moment, Mome
     (a, b, shifted(t0, monotonic, wall))
 }
 
-/// An entry that ended by one clock goes at the next call, even where the oldest entry by the
-/// other clock has not ended. Forward: B ended by the wall clock (13 hours) behind A, which lives
-/// (9 hours). Reverse: A ended by the monotonic clock (12 hours) behind B, which lives (11 hours).
-/// The control has clocks that agree: A ended at 12 hours, and B lives (R-TLS2-001, TLE-P-001).
-/// Breaks: drop the monotonic first, then the wall first, from `Ends::firsts`.
+/// An entry that ended by one clock goes at the next call, even where the oldest entry by the other
+/// clock has not ended. Forward: B ended by the wall clock (13 hours) behind A, which lives (9
+/// hours). Reverse: A ended by the monotonic clock (12 hours) behind B, which lives (11 hours). The
+/// control has clocks that agree: A ended at 12 hours, and B lives. Breaks: drop the monotonic
+/// first, then the wall first, from `Ends::firsts`.
 #[test]
 fn an_entry_that_ended_by_either_clock_goes_behind_one_that_lives() {
     for (case, asked, ended) in [
@@ -257,11 +257,11 @@ fn an_entry_that_ended_by_either_clock_goes_behind_one_that_lives() {
     }
 }
 
-/// A full store pushes out the entry of the part that ends first by both clocks. Forward: B, of
-/// 11 hours, against A, of 7. Reverse: A, of 11.5 hours, against B, of 11, though B is the oldest
-/// by the wall clock. The control, with clocks that agree, pushes out A, the oldest. Each runs in
-/// the new part and in the resumed part (R-TLS2-001, TLE-P-001). Breaks: drop the monotonic
-/// first, then the wall first, from `Ends::firsts`.
+/// A full store pushes out the entry of the part that ends first by both clocks. Forward: B, of 11
+/// hours, against A, of 7. Reverse: A, of 11.5 hours, against B, of 11, though B is the oldest by
+/// the wall clock. The control, with clocks that agree, pushes out A, the oldest. Each runs in the
+/// new part and in the resumed part. Breaks: drop the monotonic first, then the wall first, from
+/// `Ends::firsts`.
 #[test]
 fn a_full_store_pushes_out_the_entry_that_ends_first_by_both_clocks() {
     for part in [Part::New, Part::Resumed] {
@@ -311,10 +311,10 @@ fn of_two_entries_that_end_together_the_older_put_goes() {
     }
 }
 
-/// An address that holds its 32 pushes out its new session that ends first by both clocks: B in
-/// the forward case, A in the reverse case, A with clocks that agree. The 30 others began after
-/// both and end later (R-TLS2-001, TLE-P-001). Breaks: in `first_over`, the age by the monotonic
-/// clock alone, then by the wall clock alone.
+/// An address that holds its 32 pushes out its new session that ends first by both clocks: B in the
+/// forward case, A in the reverse case, A with clocks that agree. The 30 others began after both
+/// and end later. Breaks: in `first_over`, the age by the monotonic clock alone, then by the wall
+/// clock alone.
 #[test]
 fn an_address_at_its_quota_pushes_out_the_one_that_ends_first_by_both_clocks() {
     for (case, asked, gone) in [
@@ -372,12 +372,12 @@ fn a_finish_drops_what_ended_after_its_moves() {
 }
 
 /// Over seeded runs of puts, reads, takes and finishes on a store of 16, with clocks that drift
-/// apart, as a wall clock set back or forward and a sleep of the machine make them: after a read,
-/// a take or a finish no entry has ended; after a put none has but the one it put, whose chain can
-/// come from a ticket that ended during its handshake (an open line of `01-dot.md`); and the
-/// entries that a full store pushes out are, one at a time, the one of their part that ends first
-/// at that time by both clocks, the older put on a tie, by a scan of every entry (R-TLS2-001).
-/// Breaks: drop the monotonic first, then the wall first, from `Ends::firsts`.
+/// apart, as a wall clock set back or forward and a sleep of the machine make them: after a read, a
+/// take or a finish no entry has ended; after a put none has but the one it put, whose chain can
+/// come from a ticket that ended during its handshake; and the entries that a full store pushes out
+/// are, one at a time, the one of their part that ends first at that time by both clocks, the older
+/// put on a tie, by a scan of every entry. Breaks: drop the monotonic first, then the wall first,
+/// from `Ends::firsts`.
 #[test]
 fn a_drawn_run_with_clocks_that_drift_apart_drops_by_both_clocks() {
     for seed in [0x9e37_79b9_7f4a_7c15_u64, 0x2545_f491_4f6c_dd1d, 7, 1 << 40] {
@@ -1331,9 +1331,9 @@ fn answer(served: &Config, hello: &[u8]) -> HandshakeKind {
     server.handshake_kind().unwrap()
 }
 
-/// A TLS 1.2 session resumes for 12 hours from its full handshake and not after, on DoT and on
-/// DoH. A resumption inside the 12 hours does not move the end. Before ADR-175, a resumption
-/// renewed the ticket with the same master secret, and the third connection resumed.
+/// A TLS 1.2 session resumes for 12 hours from its full handshake and not after, on DoT and on DoH.
+/// A resumption inside the 12 hours does not move the end. Without this bound, a resumption renewed
+/// the ticket with the same master secret, and the third connection resumed.
 ///
 /// The client checks the age of its session on the clock of the system, which the paused clock
 /// of the test does not move, so it still offers the session, and the server alone refuses it.
@@ -1357,10 +1357,10 @@ async fn a_tls12_session_resumes_for_12_hours_from_its_full_handshake() {
     }
 }
 
-/// A chain of TLS 1.3 resumptions ends 12 hours after the full handshake that began it, on DoT
-/// and on DoH, however often the client resumed in between: each hour, then a second before the
-/// end. At the end the client makes a full handshake, and its next connection resumes the new
-/// chain. Before ADR-305, each resumption began the 12 hours again.
+/// A chain of TLS 1.3 resumptions ends 12 hours after the full handshake that began it, on DoT and
+/// on DoH, however often the client resumed in between: each hour, then a second before the end. At
+/// the end the client makes a full handshake, and its next connection resumes the new chain.
+/// Without this bound, each resumption began the 12 hours again.
 #[tokio::test(start_paused = true)]
 async fn a_tls13_chain_ends_12_hours_after_its_full_handshake() {
     for (listener, build, alpn) in listeners() {

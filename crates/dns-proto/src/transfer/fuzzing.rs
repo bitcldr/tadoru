@@ -11,9 +11,8 @@ pub use pack::transfer_pack_for_fuzzing;
 pub use read::transfer_read_for_fuzzing;
 
 /// The seeds and the regressions of `target`, each file read whole. The seed directory must read,
-/// and so must each file. The regression directory is optional, because a target that never
-/// failed has none: only its absence is passed over, and any other error fails the replay
-/// (review R-AX-005).
+/// and so must each file. The regression directory is optional, because a target that never failed
+/// has none: only its absence is passed over, and any other error fails the replay.
 #[cfg(test)]
 pub(crate) fn inputs(target: &str) -> Vec<(std::path::PathBuf, Vec<u8>)> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz");

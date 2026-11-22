@@ -76,8 +76,8 @@ struct Publication {
 }
 
 impl Reader<'_, '_> {
-    /// The notes of the release: GitHub writes them from `notes_from` to the planned commit (V6),
-    /// and they are cut to the limit of a body. The call changes nothing, so it is a read.
+    /// The notes of the release: GitHub writes them from `notes_from` to the planned commit, and
+    /// they are cut to the limit of a body. The call changes nothing, so it is a read.
     pub fn notes(&mut self, plan: &Plan) -> Result<String, Error> {
         #[derive(Deserialize)]
         struct Notes {

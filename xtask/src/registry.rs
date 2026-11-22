@@ -1,9 +1,8 @@
-//! The registry read of publication, C7 of "Publication" in
-//! `docs/18-ops-polish/01-packaging-final.md`: what the image tag of a release holds in GHCR, read
-//! with `skopeo inspect --raw`. A tag that answers gives the SHA-256 of the raw bytes of its
-//! manifest, the digest that `check-payload` prints for the image index. A missing tag is read only
-//! from the exact error that the one supported skopeo printed for it on GHCR when it was measured,
-//! parsed as a whole. Every other answer stops the run as C7.
+//! The registry read of publication: what the image tag of a release holds in GHCR, read with
+//! `skopeo inspect --raw`. A tag that answers gives the SHA-256 of the raw bytes of its manifest,
+//! the digest that `check-payload` prints for the image index. A missing tag is read only from the
+//! exact error that the one supported skopeo printed for it on GHCR when it was measured, parsed as
+//! a whole. Every other answer stops the run.
 
 use std::path::Path;
 use std::process::Command;
@@ -140,13 +139,13 @@ pub fn refused(attempt: &Attempt) -> bool {
     .any(|words| message.contains(words))
 }
 
-/// C7: what the answer of `skopeo inspect --raw` for the tag `version` of `image` says.
+/// What the answer of `skopeo inspect --raw` for the tag `version` of `image` says.
 pub fn read_tag(image: &str, version: &str, attempt: &Attempt) -> Result<ImageTag, Error> {
     image_tag(&reference(image, version), version, attempt, MISSING)
 }
 
-/// C7: what an answer of `skopeo inspect --raw <reference>` says of the tag. `missing` holds the
-/// errors that mean a missing tag.
+/// What an answer of `skopeo inspect --raw <reference>` says of the tag. `missing` holds the errors
+/// that mean a missing tag.
 fn image_tag(
     reference: &str,
     version: &str,
