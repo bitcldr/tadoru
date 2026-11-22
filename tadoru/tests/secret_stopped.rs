@@ -239,8 +239,7 @@ fn run(command: &mut Command, input: &[u8]) -> (std::process::ExitStatus, String
 
 /// [`run`] with the deadline `limit`. Both streams are read on threads of their own while the
 /// deadline runs, so a child that holds them open cannot hold the wait. A child that does not end
-/// in time is killed and reaped before the threads are joined, and its pid is the error (review
-/// SS-X-004).
+/// in time is killed and reaped before the threads are joined, and its pid is the error.
 fn run_within(
     command: &mut Command,
     input: &[u8],

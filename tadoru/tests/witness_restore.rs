@@ -1,8 +1,8 @@
-//! `tadoru restore` and the serial witness through the built binary (tasks 17f and 18b of
-//! `12-zone-replication/01-serial-witness.md`, ADR-317). A restore onto a new machine stops each
-//! restored zone until `accept`, and an archive with no copy of a witness, from a build before it,
-//! serves at once there. A frozen journal here whose head the rows after the restore pass by too
-//! much for one thaw refuses the restore before its mark, and the dry run says so first.
+//! `tadoru restore` and the serial witness through the built binary. A restore onto a new machine
+//! stops each restored zone until `accept`, and an archive with no copy of a witness, from a build
+//! before it, serves at once there. A frozen journal here whose head the rows after the restore
+//! pass by too much for one thaw refuses the restore before its mark, and the dry run says so
+//! first.
 
 // A test panics where a program would answer, and that is the point of `expect` here: the message
 // says which step of the setup failed.
@@ -48,12 +48,12 @@ fn both(listen: &str) -> [(u8, Option<u32>); 2] {
     [soa(listen), soa_of(listen, ONE)]
 }
 
-/// Task 17f, ADR-317 point 6. A restore onto an empty data directory, a new machine with no
-/// witness of its own, makes one with the mark of a lost history: each restored zone answers
-/// SERVFAIL until `accept` with the server stopped, and then serves its serial. Each row of the copy
-/// comes in fenced, since the store here is new. The control: an archive with no copy and no mark,
-/// as a build before the witness writes, serves at once on a new machine, since its first start
-/// starts the history. Break: a store made again with no mark of a lost history.
+/// A restore onto an empty data directory, a new machine with no witness of its own, makes one with
+/// the mark of a lost history: each restored zone answers SERVFAIL until `accept` with the server
+/// stopped, and then serves its serial. Each row of the copy comes in fenced, since the store here
+/// is new. The control: an archive with no copy and no mark, as a build before the witness writes,
+/// serves at once on a new machine, since its first start starts the history. Break: a store made
+/// again with no mark of a lost history.
 #[test]
 fn a_restore_onto_an_empty_root_stops_each_zone_until_accept() {
     let (_old, archive, listen) = backed_up();
@@ -146,12 +146,12 @@ fn lab_row_at(dir: &Path, serial: u32) {
     store.write_row_as_is(&row).expect("the row is written");
 }
 
-/// Task 18b. `lab.test` is frozen here at serial 7, after the backup, and the witness holds 7 plus
-/// 2^31 - 1 for it, which no thaw frame from 7 passes. The dry run says that `--yes` refuses, and
-/// the run with `--yes` refuses with the zone and the thaw before its mark: the pointer, the
-/// journal and the config root stay. The control: at 7 plus 2^31 - 2, a thaw passes the row, so
-/// the check of the witness takes it, and the restore meets the refusal of a zone frozen here
-/// instead. Break: a restore that skips the check of the frozen journals.
+/// `lab.test` is frozen here at serial 7, after the backup, and the witness holds 7 plus 2^31 - 1
+/// for it, which no thaw frame from 7 passes. The dry run says that `--yes` refuses, and the run
+/// with `--yes` refuses with the zone and the thaw before its mark: the pointer, the journal and
+/// the config root stay. The control: at 7 plus 2^31 - 2, a thaw passes the row, so the check of
+/// the witness takes it, and the restore meets the refusal of a zone frozen here instead. Break: a
+/// restore that skips the check of the frozen journals.
 #[cfg(debug_assertions)]
 #[test]
 fn a_frozen_journal_past_the_reach_of_a_thaw_refuses_the_restore() {

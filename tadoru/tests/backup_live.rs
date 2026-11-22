@@ -1,11 +1,10 @@
-//! `tadoru backup --include-telemetry` beside a running server, through the built binary (task 18d
-//! of `11-console-parity/04-logs-and-stats.md`, review PB-A-107, ADR-365). The backup reads where
-//! the query log is from `telemetry.place` alone, and copies the store through SQLite, so a running
-//! store gives its rows to the archive. Where the file names the runtime root, or does not read,
-//! the archive carries no query log and the backup says why.
+//! `tadoru backup --include-telemetry` beside a running server, through the built binary. The
+//! backup reads where the query log is from `telemetry.place` alone, and copies the store through
+//! SQLite, so a running store gives its rows to the archive. Where the file names the runtime root,
+//! or does not read, the archive carries no query log and the backup says why.
 //!
-//! No `node.toml` asks for memory before task 19, so no server here runs its store in memory. The
-//! test of the runtime root writes the record of a store in memory beside a server on the disk, as
+//! No `node.toml` asks for memory here, so no server here runs its store in memory. The test of the
+//! runtime root writes the record of a store in memory beside a server on the disk, as
 //! `telemetry_place.rs` plants one: the backup reads the file and nothing else.
 
 // A test panics where a program would answer, and that is the point of `expect` here: the message
@@ -444,11 +443,10 @@ fn a_backup_beside_a_server_carries_the_rows_of_its_store_in_the_state_root() {
 
 /// The runtime root: with `telemetry.place` naming a store in memory, a backup beside the running
 /// server carries no query log and says why, and the store of the state root, an old copy then,
-/// stays out of the archive. No `node.toml` asks for memory before task 19, so the record is
-/// written beside a server on the disk, with the identity of its directory in the runtime root and
-/// the boot of this machine, as a start in memory writes it. Break: read a file that names the
-/// runtime root as the state root, and the backup says nothing of the query log and carries the old
-/// copy as the log.
+/// stays out of the archive. No `node.toml` asks for memory here, so the record is written beside a
+/// server on the disk, with the identity of its directory in the runtime root and the boot of this
+/// machine, as a start in memory writes it. Break: read a file that names the runtime root as the
+/// state root, and the backup says nothing of the query log and carries the old copy as the log.
 #[test]
 fn a_backup_beside_a_server_leaves_out_a_query_log_in_memory_and_says_why() {
     let roots = Roots::new("backup-live-memory");

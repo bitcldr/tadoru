@@ -7,8 +7,7 @@
 //!   fixture refused, and the first sign of that would otherwise be a failed run on the day
 //!   somebody wanted a number.
 //! - `bench/run.sh` prints the numbers that a record of a run holds, in the order of the table of
-//!   records of the benchmark design. Recording a run is meant to be a copy rather than a
-//!   formatting job.
+//!   records of the benchmark. Recording a run is meant to be a copy rather than a formatting job.
 //! - The query files match their claim, which `bench/queries.py --self-test` asserts.
 //!
 //! The runs themselves are not here and not in CI. A shared runner's numbers say more about the
@@ -138,8 +137,8 @@ fn listen_of(text: &str) -> String {
 }
 
 /// The numbers that a record of a run holds, in order: a copy of the table under "Results" of the
-/// benchmark page of the design. A number that a record gains changes that table, this list and
-/// `bench/run.sh` together.
+/// benchmark record. A number that a record gains changes that table, this list and `bench/run.sh`
+/// together.
 const RECORD_ROWS: [&str; 10] = [
     "Queries per second",
     "Queries completed",
@@ -247,7 +246,8 @@ fn the_manual_page_names_what_an_operator_runs() {
     }
 
     // Every row of the record block, so an operator can read what the run printed. The same labels
-    // the design record documents, held by `the_record_block_holds_what_the_record_says_it_holds`.
+    // the benchmark record documents, held by
+    // `the_record_block_holds_what_the_record_says_it_holds`.
     for label in printed_rows(&script) {
         assert!(
             page.contains(&label),

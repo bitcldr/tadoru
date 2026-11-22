@@ -1,9 +1,8 @@
-//! A start of the binary with `update_check` on in `node.toml` (`11-console-parity/
-//! 09-update-check.md`, task 7, review UC-P-001). The unit tests of `tadoru/src/tests/
-//! update_check.rs` run the check of the start to a finished check against a fake feed. This test
-//! holds the wiring of `start` itself: the server starts with the check on, and `GET /api/info`
-//! shows the field, which it shows only where the start handed its check to the commits and the
-//! API. With the check off, the field is absent.
+//! A start of the binary with `update_check` on in `node.toml`. The unit tests of
+//! `tadoru/src/tests/update_check.rs` run the check of the start to a finished check against a fake
+//! feed. This test holds the wiring of `start` itself: the server starts with the check on, and
+//! `GET /api/info` shows the field, which it shows only where the start handed its check to the
+//! commits and the API. With the check off, the field is absent.
 //!
 //! The feed of the binary is fixed, so the server runs in a user and network namespace of its own,
 //! with the loopback alone: no request of it can reach GitHub, even where the test stalls past the

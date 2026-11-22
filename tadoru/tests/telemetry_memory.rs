@@ -1,9 +1,8 @@
-//! A query log in memory through the built binary (task 19g of
-//! `11-console-parity/04-logs-and-stats.md`, Zeus decisions 662 Q4 and 786, review QP-P-007): DNS
-//! answers at each start in memory that turns telemetry off, while the store is full, and while the
-//! largest read of the API runs, and the health says why. The guard of the memory of a read is
-//! tested in `state`, where a test sets its limit: no read of the API passes a quarter of
-//! the room on demand, and the binary has no hook for it (Zeus decision 796).
+//! A query log in memory through the built binary: DNS answers at each start in memory that turns
+//! telemetry off, while the store is full, and while the largest read of the API runs, and the
+//! health says why. The guard of the memory of a read is tested in `state`, where a test sets its
+//! limit: no read of the API passes a quarter of the room on demand, and the binary has no hook for
+//! it.
 //!
 //! The tests that need no mount run in every suite: a runtime root on the disk of `/var/tmp`,
 //! counts that do not fit, and a `telemetry.place` that does not read. Each test that needs a
@@ -16,9 +15,9 @@
 //! - `TADORU_TEST_RAMFS`: a writable directory on ramfs.
 //!
 //! Root makes the last two, as `mount -t tmpfs -o size=96m none DIR` and `mount -t ramfs none DIR`,
-//! with the directory owned by the user of the test. Task 20 runs them for a release. Every wait has
-//! an outer limit: each command of the test runs within [`LIMIT`], and is killed and reaped past it,
-//! and each server is killed when its test ends.
+//! with the directory owned by the user of the test. A check of a release runs them. Every wait has
+//! an outer limit: each command of the test runs within [`LIMIT`], and is killed and reaped past
+//! it, and each server is killed when its test ends.
 
 #![cfg(target_os = "linux")]
 // A test panics where a program would answer, and that is the point of `expect` here: the message
@@ -416,11 +415,10 @@ fn ended(pid: &str) -> bool {
     }
 }
 
-/// QP-Z-003: a child that ends while a process that it started holds its output does not hold the
-/// test: the wait for the output ends at the limit, with the cause, and the group is killed, the
-/// descendant among it. The
-/// control: a child that ends with its output closed answers. Break: join the readers of the pipes
-/// with no deadline.
+/// A child that ends while a process that it started holds its output does not hold the test: the
+/// wait for the output ends at the limit, with the cause, and the group is killed, the descendant
+/// among it. The control: a child that ends with its output closed answers. Break: join the readers
+/// of the pipes with no deadline.
 #[test]
 fn a_command_whose_output_outlives_it_ends_at_the_limit() {
     let dir = tempfile::tempdir().expect("a directory");
@@ -640,10 +638,10 @@ fn ask_within(listen: &str, id: u16, name: &str, deadline: Duration) -> Option<u
 /// sorts, which reads every row.
 const LARGEST: &str = "GET /api/queries?limit=1000&sort=duration&order=asc&name_contains=xxxx";
 
-/// Zeus decision 796: DNS answers, each query within 2 s, while the largest read of the API runs on
-/// a store in memory, again and again: a page of 1000 rows that a part of a name filters and the
-/// duration sorts, which reads every row. At least one answer comes while a read runs. Break: a read
-/// that holds the path of DNS, and an answer misses its deadline.
+/// DNS answers, each query within 2 s, while the largest read of the API runs on a store in memory,
+/// again and again: a page of 1000 rows that a part of a name filters and the duration sorts, which
+/// reads every row. At least one answer comes while a read runs. Break: a read that holds the path
+/// of DNS, and an answer misses its deadline.
 #[test]
 #[ignore = "needs TADORU_TEST_TMPFS, a writable directory on a tmpfs with 256 MiB free"]
 fn dns_answers_while_the_largest_read_runs_on_a_store_in_memory() {
@@ -725,7 +723,7 @@ fn dns_answers_while_the_largest_read_runs_on_a_store_in_memory() {
     drop(server);
 }
 
-/// SP-A-001 through the binary: a store in memory at `ready`, and a `PATCH /api/server` of
+/// Through the binary: a store in memory at `ready`, and a `PATCH /api/server` of
 /// `stats_retention_days` whose counts outgrow its room is taken, and the store turns off at its
 /// next pass with `unfit`, while DNS answers.
 #[test]
@@ -760,8 +758,8 @@ fn a_change_of_the_days_that_outgrows_the_room_turns_the_store_off() {
     drop(server);
 }
 
-/// Zeus decision 786: a real server in memory records rows, and `tadoru backup
-/// --include-telemetry` beside it leaves the query log out and says why.
+/// A real server in memory records rows, and `tadoru backup --include-telemetry` beside it leaves
+/// the query log out and says why.
 #[test]
 #[ignore = "needs TADORU_TEST_TMPFS, a writable directory on a tmpfs with 256 MiB free"]
 fn a_backup_beside_a_server_in_memory_leaves_the_query_log_out() {

@@ -1,5 +1,4 @@
-//! What the exit tests of allow and block lists share (task 29 of
-//! `11-console-parity/02-allow-and-block-lists.md`): a node on the roots of a data directory, a
+//! What the exit tests of allow and block lists share: a node on the roots of a data directory, a
 //! server of a binary on it, an upstream on loopback, a query for a name, and a request over the
 //! socket of the API with a session. A directory with a `mod.rs`, so cargo builds no test target of
 //! its own from it.

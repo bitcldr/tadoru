@@ -498,8 +498,8 @@ fn the_zone_commands_work_while_the_server_runs() {
     let (server, _listen) = started(&dir, &runtime);
 
     // A stub zone: the list names it with its kind where the server lists stubs, a create refuses
-    // its id and says that the id can name a stub, a disable and an enable turn it off and on
-    // (review A-SN-002), and a delete deletes it, as the maintainer decided on 2026-10-21.
+    // its id and says that the id can name a stub, a disable and an enable turn it off and on, and
+    // a delete deletes it, as the maintainer decided on 2026-10-21.
     let (ok, said) = zone_cli(&dir, &runtime, &["list"]);
     assert!(ok, "the list: {said}");
     let corp = listed(&said, "corp-stub");

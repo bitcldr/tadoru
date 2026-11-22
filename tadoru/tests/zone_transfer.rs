@@ -4,9 +4,9 @@
 //! `dns_proto::transfer::Reader`, the check of a secondary. One test asks `dig` too: it skips where
 //! `dig` is not on the path, and fails there where `TADORU_REQUIRE_DIG` is set, as CI sets it.
 //!
-//! The other tests are the transfer half of the witness test of ADR-095 Decision 12: a restored
-//! zone transfers with its moved serial, and a zone that the witness stops, at the bound or fenced
-//! after a restore onto an empty state root, answers a transfer with SERVFAIL.
+//! The other tests are the transfer half of the witness test: a restored zone transfers with its
+//! moved serial, and a zone that the witness stops, at the bound or fenced after a restore onto an
+//! empty state root, answers a transfer with SERVFAIL.
 
 // A test panics where a program would answer, and that is the point of `expect` here: the message
 // says which step of the setup failed.
@@ -523,13 +523,12 @@ fn metric(page: &str, name: &str) -> Option<f64> {
         .find_map(|value| value.trim().parse().ok())
 }
 
-/// The gauges of the lists of differences show from the start, before any other publish: the
-/// start publishes the zones before it installs the recorder of the metrics, so the binary sets
-/// them again once it is installed (R-IX15-001 of the review). A server with no zone publishes its
-/// zones once, before the install; one with a zone publishes them again after it, which hides the
-/// fault. The control: the page holds the
-/// counter of the queries, which the SOA query moved. Break: no gauges set after the install, and
-/// both are absent until the next publish.
+/// The gauges of the lists of differences show from the start, before any other publish: the start
+/// publishes the zones before it installs the recorder of the metrics, so the binary sets them
+/// again once it is installed. A server with no zone publishes its zones once, before the install;
+/// one with a zone publishes them again after it, which hides the fault. The control: the page
+/// holds the counter of the queries, which the SOA query moved. Break: no gauges set after the
+/// install, and both are absent until the next publish.
 #[test]
 fn the_gauges_of_the_differences_show_from_the_start() {
     let dir = tempfile::tempdir().expect("a temporary directory");

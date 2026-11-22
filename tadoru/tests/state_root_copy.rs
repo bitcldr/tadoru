@@ -1,7 +1,6 @@
-//! A copy of a state root beside its original, through the built binary (task 19a of
-//! `11-console-parity/04-logs-and-stats.md`, ADR-371, Q6 of its plan): the original keeps its query
-//! log in memory, a copy of its data directory starts on the disk with the same runtime root, and
-//! the copy never takes or reports the store of the original.
+//! A copy of a state root beside its original, through the built binary: the original keeps its
+//! query log in memory, a copy of its data directory starts on the disk with the same runtime root,
+//! and the copy never takes or reports the store of the original.
 //!
 //! The test needs a mount, so it is `#[ignore]`, and fails where its variable is missing:
 //! `TADORU_TEST_TMPFS`, a writable directory on a tmpfs with 600 MiB free, such as `/dev/shm`.

@@ -137,8 +137,7 @@ impl Roots {
     fn request(&self, line: &str, cookie: &str, body: &str) -> (u16, String, String) {
         let mut stream = std::os::unix::net::UnixStream::connect(self.runtime.join("api.sock"))
             .expect("the socket answers");
-        // A server that takes the request and never answers fails the test within the limit
-        // (review LB2-002).
+        // A server that takes the request and never answers fails the test within the limit.
         stream
             .set_read_timeout(Some(LIMIT))
             .expect("a read timeout");
@@ -190,7 +189,7 @@ impl Roots {
 }
 
 /// Run `command` with no input or output, and give its status, within [`LIMIT`]: a command that
-/// does not end in time is killed, and the test fails (review LB2-002).
+/// does not end in time is killed, and the test fails.
 fn bounded(command: &mut Command) -> std::process::ExitStatus {
     let mut child = command
         .stdin(Stdio::null())

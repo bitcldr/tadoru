@@ -1,7 +1,6 @@
-//! The start of the binary runs one batch of the prune of the ledger before the timer of the
-//! ticks starts (task L2b2c of `09-authoritative-zones/10-dynamic-updates-later.md`, review
-//! L2B-002). A second start finds a directory where it writes the setup token, so it stops after
-//! the prunes of the start and before the timer, and the finished row that waited has its stamp.
+//! The start of the binary runs one batch of the prune of the ledger before the timer of the ticks
+//! starts. A second start finds a directory where it writes the setup token, so it stops after the
+//! prunes of the start and before the timer, and the finished row that waited has its stamp.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]

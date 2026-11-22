@@ -1,6 +1,5 @@
-//! The freeze state of a zone through the built binary (task 16c of
-//! `12-zone-replication/01-serial-witness.md`, ADR-309, ADR-315). A remake of a damaged journal
-//! cannot read what it replaced, so the next start stops the zone with `freeze-uncertain`, and
+//! The freeze state of a zone through the built binary. A remake of a damaged journal cannot read
+//! what it replaced, so the next start stops the zone with `freeze-uncertain`, and
 //! `tadoru zone journal settle-freeze --not-frozen` with the server stopped lets the start after it
 //! serve the zone.
 
@@ -57,14 +56,13 @@ fn ahead(serial: u32, past: u32) -> bool {
 /// The words of the line of a remake that could not read the journal that it replaced.
 const NOT_CERTAIN: &str = "the freeze state of zone lab-test is not certain";
 
-/// Task 16c. An update makes the journal of `lab.test` and serves serial 2. With the server
-/// stopped, the last octet of the journal is damaged, and `zone journal remake` says that the
-/// freeze state of the zone is not certain and names `settle-freeze`. The next start answers
-/// SERVFAIL and logs `freeze-uncertain`. `settle-freeze --not-frozen` with the server stopped, and
-/// the start after it serves the zone ahead of 2. The control: a remake of a zone that had no
-/// journal reads all that it replaced, prints no such line, and the next start serves at once.
-/// Break: a remake that records `read` over a damaged journal, and the start serves with no
-/// statement.
+/// An update makes the journal of `lab.test` and serves serial 2. With the server stopped, the last
+/// octet of the journal is damaged, and `zone journal remake` says that the freeze state of the
+/// zone is not certain and names `settle-freeze`. The next start answers SERVFAIL and logs
+/// `freeze-uncertain`. `settle-freeze --not-frozen` with the server stopped, and the start after it
+/// serves the zone ahead of 2. The control: a remake of a zone that had no journal reads all that
+/// it replaced, prints no such line, and the next start serves at once. Break: a remake that
+/// records `read` over a damaged journal, and the start serves with no statement.
 #[test]
 fn a_remake_over_a_damaged_journal_stops_its_zone_until_a_statement() {
     for damaged in [true, false] {

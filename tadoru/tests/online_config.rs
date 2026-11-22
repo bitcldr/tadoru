@@ -995,11 +995,9 @@ fn change(dir: &Path, runtime: &Path, running: &str, n: usize) -> (bool, String)
 
 /// A change lands while a backup runs, and the archive is one a restore accepts.
 ///
-/// This is one of the two tests `14-backup-restore.md` said were waiting for the online
-/// backup. A change writes a new generation and prunes an old one, and the backup is
-/// copying that same directory. The archive must hold whole generations or leave them out,
-/// because a restore checks each one against its record and refuses the archive over a
-/// single missing file.
+/// A change writes a new generation and prunes an old one, and the backup is copying that same
+/// directory. The archive must hold whole generations or leave them out, because a restore checks
+/// each one against its record and refuses the archive over a single missing file.
 ///
 /// The store is filled past the retention count first, so every change in the loop below
 /// prunes. Without that, a change during a backup deletes nothing and the test proves
@@ -1097,9 +1095,9 @@ fn a_change_lands_while_a_backup_runs() {
 
 /// Queries are answered throughout a backup.
 ///
-/// The other test `14-backup-restore.md` said was waiting. A backup copies the state
-/// root, and the query path reads a snapshot in memory, so one has nothing to take from
-/// the other. This asks before, during and after, and every question must be answered.
+/// A backup copies the state root, and the query path reads a snapshot in memory, so one has
+/// nothing to take from the other. This asks before, during and after, and every question must be
+/// answered.
 ///
 /// The store is filled first, so the backup has eleven generations and the databases to
 /// copy. A backup that finishes before the first question inside the loop proves nothing,
@@ -1577,15 +1575,15 @@ fn change_over_the_socket(
     (status, body.to_owned())
 }
 
-/// A version of the records from before a restore is a conflict after it, where the restore
-/// brings the same revision number back for other records. A restore puts the ledger of the
-/// archive back, so the revision that records it is the one after the last of the archive, a
-/// number that the server gave before to records of the zone that the archive does not hold. The
-/// restore runs in place, over the state root with its later generation. The version names the
-/// record of the revision by its nonce, so the page of a cursor from before is refused rather than
-/// read as the same records (RC1-002, RCN1-01, RV1-003). The entity tag of a read names the
-/// record as well, so a change written against a tag from before the restore is the conflict of a
-/// stale tag, and one written against a read after it applies.
+/// A version of the records from before a restore is a conflict after it, where the restore brings
+/// the same revision number back for other records. A restore puts the ledger of the archive back,
+/// so the revision that records it is the one after the last of the archive, a number that the
+/// server gave before to records of the zone that the archive does not hold. The restore runs in
+/// place, over the state root with its later generation. The version names the record of the
+/// revision by its nonce, so the page of a cursor from before is refused rather than read as the
+/// same records. The entity tag of a read names the record as well, so a change written against a
+/// tag from before the restore is the conflict of a stale tag, and one written against a read after
+/// it applies.
 #[test]
 fn a_version_from_before_a_restore_is_a_conflict_after_it() {
     let dir = tempfile::tempdir().expect("a temporary directory");
@@ -1935,8 +1933,8 @@ fn zone_import_merges_while_the_server_runs() {
 }
 
 /// `zone import --name --serial` beside a running server makes the zone with `serial` in its
-/// `zone.toml`, and `--serial` without `--name` is refused before any request (11.01 task 26,
-/// decision 220). Break: the query leaves out `serial`.
+/// `zone.toml`, and `--serial` without `--name` is refused before any request. Break: the query
+/// leaves out `serial`.
 #[test]
 fn zone_import_writes_the_serial_scheme_while_the_server_runs() {
     let dir = tempfile::tempdir().expect("a temporary directory");

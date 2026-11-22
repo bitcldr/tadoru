@@ -1,9 +1,8 @@
 //! A start of the binary on a config root whose `blocking.toml` names a list file under a name that
-//! the walk of the config root skips (`11-console-parity/02-allow-and-block-lists.md`, "A path that
-//! the watcher skips" and "An upgrade"). The running revision is one that the build before wrote,
-//! made here with the hook of `config` that takes such a path, so the test needs debug assertions.
-//! The start refuses, and names the file. The way through of the manual follows: `tadoru config
-//! edit` with the server stopped, the rename of the file, and a start that serves the list.
+//! the walk of the config root skips. The running revision is one that the build before wrote, made
+//! here with the hook of `config` that takes such a path, so the test needs debug assertions. The
+//! start refuses, and names the file. The way through of the manual follows: `tadoru config edit`
+//! with the server stopped, the rename of the file, and a start that serves the list.
 
 #![cfg(debug_assertions)]
 #![allow(clippy::expect_used)]

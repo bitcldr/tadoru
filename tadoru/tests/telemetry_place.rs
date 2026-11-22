@@ -1,6 +1,6 @@
-//! `STATE_ROOT/telemetry.place` through the built binary, on the disk (task 16b of
-//! `11-console-parity/04-logs-and-stats.md`). No `node.toml` asks for memory before task 19, so the
-//! binary runs the store in the state root, and these tests read what it records of that place.
+//! `STATE_ROOT/telemetry.place` through the built binary, on the disk. No `node.toml` asks for
+//! memory here, so the binary runs the store in the state root, and these tests read what it
+//! records of that place.
 
 // A test panics where a program would answer, and that is the point of `expect` here: the message
 // says which step of the setup failed.
@@ -373,9 +373,9 @@ fn state_root_identity(state_root: &Path) -> (u64, u64) {
 }
 
 /// Plant the record of a store in memory that a change to the disk leaves: `telemetry-<id>` in the
-/// runtime root with an old store in it, and `telemetry.place` that names it, with its identity
-/// and the boot of this machine, as a start in memory writes it. No key of `node.toml` asks for
-/// memory before task 19, so this stands for the start in memory. Gives the directory.
+/// runtime root with an old store in it, and `telemetry.place` that names it, with its identity and
+/// the boot of this machine, as a start in memory writes it. No key of `node.toml` asks for memory
+/// in these tests, so this stands for the start in memory. Gives the directory.
 fn plant_a_store_in_memory(roots: &Roots) -> PathBuf {
     let (server, listen) = roots.start();
     assert_eq!(ask(&listen), 3);
@@ -531,11 +531,11 @@ fn a_relative_root_reports_an_absolute_directory() {
     drop(server);
 }
 
-/// Task 18b, review PB-Q-007. A start that takes the state root again as the place of the query log
-/// while `telemetry.place` names the runtime root left its asides alone in the sweep, so an aside
-/// of a rewrite of the query log there stops the start before the query log opens, and the line
-/// names it. With the aside gone, the same start runs and takes the store again (the control).
-/// Break: no look for the asides, and the server starts beside one.
+/// A start that takes the state root again as the place of the query log while `telemetry.place`
+/// names the runtime root left its asides alone in the sweep, so an aside of a rewrite of the query
+/// log there stops the start before the query log opens, and the line names it. With the aside
+/// gone, the same start runs and takes the store again (the control). Break: no look for the
+/// asides, and the server starts beside one.
 #[test]
 fn an_aside_in_the_state_root_that_a_start_takes_again_stops_it() {
     let roots = Roots::new("aside-taken-back");
@@ -611,8 +611,8 @@ fn an_aside_in_the_state_root_that_a_start_takes_again_stops_it() {
 }
 
 /// `tadoru` with `args` on the roots of `roots`, with the variables `variables`, run to its end
-/// under [`LIMIT`]: a child that runs longer is killed and reaped, and the test fails (review
-/// PB-X-205). Only the crash test uses it, which needs debug assertions.
+/// under [`LIMIT`]: a child that runs longer is killed and reaped, and the test fails. Only the
+/// crash test uses it, which needs debug assertions.
 #[cfg(debug_assertions)]
 fn command(roots: &Roots, args: &[&str], variables: &[(&str, &str)]) -> std::process::Output {
     let mut command = Command::new(BINARY);
@@ -656,14 +656,14 @@ fn command(roots: &Roots, args: &[&str], variables: &[(&str, &str)]) -> std::pro
     }
 }
 
-/// Task 18c, review PB-Q-009: a restore of an archive with a query log, over a state root whose
-/// query log runs in memory, ended by `abort` at each new step: before and after the write of
-/// `telemetry.place`, and right after `telemetry.sqlite` is in place. The run of the same archive
-/// after it finishes, `telemetry.place` names the state root with the store in memory as the pending
-/// record, the restored query log holds the row of the archive, and the server starts on it and
-/// reports the store in memory as the old copy. The control is the same restore with no abort.
-/// Only a build with debug assertions has the gates. Break: write `telemetry.place` after the files, and
-/// the run after the abort at `telemetry.sqlite:after` meets the refusal of an old copy.
+/// A restore of an archive with a query log, over a state root whose query log runs in memory,
+/// ended by `abort` at each new step: before and after the write of `telemetry.place`, and right
+/// after `telemetry.sqlite` is in place. The run of the same archive after it finishes,
+/// `telemetry.place` names the state root with the store in memory as the pending record, the
+/// restored query log holds the row of the archive, and the server starts on it and reports the
+/// store in memory as the old copy. The control is the same restore with no abort. Only a build
+/// with debug assertions has the gates. Break: write `telemetry.place` after the files, and the run
+/// after the abort at `telemetry.sqlite:after` meets the refusal of an old copy.
 // The gates that end the restore are built only with debug assertions and the feature
 // `test-support`, which the tests of this crate turn on.
 #[cfg(debug_assertions)]

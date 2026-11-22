@@ -1,8 +1,7 @@
-//! The commands of `tadoru zone witness` through the built binary (tasks 13g and 13h of
-//! `12-zone-replication/01-serial-witness.md`, ADR-312). A lost witness stops every zone. A
-//! `raise` lifts one apex, and `accept` the rest, after which a start moves nothing. Each command
-//! refuses while the server runs, the actor of an audited command is the uid of the process, and
-//! an `accept` that leaves a zone out exits 1.
+//! The commands of `tadoru zone witness` through the built binary. A lost witness stops every zone.
+//! A `raise` lifts one apex, and `accept` the rest, after which a start moves nothing. Each command
+//! refuses while the server runs, the actor of an audited command is the uid of the process, and an
+//! `accept` that leaves a zone out exits 1.
 
 // A test panics where a program would answer, and that is the point of `expect` here: the message
 // says which step of the setup failed.
@@ -49,11 +48,11 @@ fn ahead(serial: u32, past: u32) -> bool {
     (1..1 << 31).contains(&serial.wrapping_sub(past))
 }
 
-/// Task 13h. After the file is deleted, a start stops every zone. A `raise` of `lab.test` lifts
-/// that apex alone: the next start serves it past the raise, and the others still answer
-/// SERVFAIL. `accept` lifts the rest, and the start after it serves each zone. The control: a
-/// further start moves nothing, and keeps the rows and the revision. Break: an `accept` that also
-/// rewrites a served row, and the serial of `lab.test` goes back.
+/// After the file is deleted, a start stops every zone. A `raise` of `lab.test` lifts that apex
+/// alone: the next start serves it past the raise, and the others still answer SERVFAIL. `accept`
+/// lifts the rest, and the start after it serves each zone. The control: a further start moves
+/// nothing, and keeps the rows and the revision. Break: an `accept` that also rewrites a served
+/// row, and the serial of `lab.test` goes back.
 #[test]
 fn a_raise_lifts_one_apex_and_accept_lifts_the_rest() {
     let dir = three_zones();
@@ -141,9 +140,9 @@ const EACH: [&[&str]; 5] = [
     ],
 ];
 
-/// Task 13g. While the server runs, each command refuses with the way out, and changes no row:
-/// once the server stopped, `list` shows no row of `other.test`. The control: the same `raise`
-/// with the server stopped lands. Break: a command that does not take the lock of the state root.
+/// While the server runs, each command refuses with the way out, and changes no row: once the
+/// server stopped, `list` shows no row of `other.test`. The control: the same `raise` with the
+/// server stopped lands. Break: a command that does not take the lock of the state root.
 #[test]
 fn each_command_refuses_while_the_server_runs() {
     let dir = a_zone_at(7);
@@ -180,9 +179,9 @@ fn landed(output: &std::process::Output) -> [u8; 16] {
     id
 }
 
-/// Task 13g, ADR-312 point 5. The audit row of a `raise` names the real uid of the process, and
-/// no name that the environment sets: `USER` and `LOGNAME` say another name here. The control:
-/// the audit row is found by the id that the command printed. Break: take the actor from `$USER`.
+/// The audit row of a `raise` names the real uid of the process, and no name that the environment
+/// sets: `USER` and `LOGNAME` say another name here. The control: the audit row is found by the id
+/// that the command printed. Break: take the actor from `$USER`.
 #[test]
 fn the_audit_row_names_the_uid_of_the_process() {
     let dir = a_zone_at(7);
@@ -229,10 +228,9 @@ fn fenced(dir: &std::path::Path, name: &str, other: bool) {
     store.write_row_as_is(&row).expect("the row is written");
 }
 
-/// Task 13g, ADR-312 Decision 3. `accept` over a fenced row that names other records at the serial
-/// that its zone serves leaves that zone out with its reason, writes the other one, and exits 1.
-/// The control: with only the other zone fenced, it exits 0. Break: exit 0 where a zone is left
-/// out.
+/// `accept` over a fenced row that names other records at the serial that its zone serves leaves
+/// that zone out with its reason, writes the other one, and exits 1. The control: with only the
+/// other zone fenced, it exits 0. Break: exit 0 where a zone is left out.
 #[cfg(debug_assertions)]
 #[test]
 fn an_accept_that_leaves_a_zone_out_exits_1() {

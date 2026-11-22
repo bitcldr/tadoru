@@ -1,6 +1,5 @@
 //! A smoke check that the content security policy of the embedded console names each inline script
-//! and style of its pages (`docs/10-web-console/01-console-listener.md`, "The content security
-//! policy").
+//! and style of its pages.
 //!
 //! The policy comes from `csp-hashes.json` of the console release, and the pages come from the same
 //! release. A hash that the console build forgot blocks a script in the browser, and the page stays

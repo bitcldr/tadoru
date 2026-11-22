@@ -149,8 +149,8 @@ fn a_start_with_console_listen_set_refuses_in_a_build_without_the_console() {
 
 /// A start owns the state root before it adopts anything: with another process holding it, the
 /// start refuses and the ledger holds no row, so no other process records a revision between the
-/// read of the next number of an adoption and its record (ADR-199, review AP-01). Control: the
-/// same data directory starts once the claim is let go, and adopts revision 1.
+/// read of the next number of an adoption and its record. Control: the same data directory starts
+/// once the claim is let go, and adopts revision 1.
 #[test]
 fn a_start_adopts_nothing_while_another_process_owns_the_state_root() {
     let dir = tempfile::tempdir().expect("a temporary directory");
@@ -183,7 +183,7 @@ fn a_start_adopts_nothing_while_another_process_owns_the_state_root() {
 /// A first adoption stopped for real past its stage, before its mark and before its flip, and then
 /// a start of the binary on that data directory: it starts, at revision 1 after a stop before the
 /// flip, which the recovery finishes, and at revision 2 after a stop before the mark, which the
-/// recovery writes off (ADR-199, review AD-02). The start refused both as a lost pointer.
+/// recovery writes off. The start refused both as a lost pointer.
 // Its hook exists only with debug assertions.
 #[cfg(debug_assertions)]
 #[test]
@@ -224,11 +224,11 @@ fn a_first_adoption_stopped_past_its_stage_starts_again() {
 }
 
 /// A first start that stopped between the write of its first revision and the flip starts again:
-/// the recovery finishes a row at `staged`, and writes off one at `received`, whose directory stays,
-/// and the start adopts revision 2. A row at `failed`, which a start after a write-off finds, starts
-/// at revision 2 too. The start refused each as a lost pointer before the recovery could run
-/// (ADR-199, review AD-01). The state of each crash is made from a start that ran: its pointer goes,
-/// and its row goes back to the state that the crash leaves.
+/// the recovery finishes a row at `staged`, and writes off one at `received`, whose directory
+/// stays, and the start adopts revision 2. A row at `failed`, which a start after a write-off
+/// finds, starts at revision 2 too. The start refused each as a lost pointer before the recovery
+/// could run. The state of each crash is made from a start that ran: its pointer goes, and its row
+/// goes back to the state that the crash leaves.
 // Its hook exists only with debug assertions.
 #[cfg(debug_assertions)]
 #[test]
@@ -350,9 +350,8 @@ fn a_start_with_a_certificate_file_that_does_not_read_refuses() {
 
 /// A `node.toml` that an older release loaded, with a door of `console_listen` on the port of a
 /// listener of `http3_listen`: the start of this release refuses it under `console_listen`, with
-/// the words of its row in `manual/server/troubleshooting.md` (ADR-345 point 6, review A343-013).
-/// Control: the same files with the door on another port start, and in a build without the
-/// console, the same files without the door.
+/// the words of its row in `manual/server/troubleshooting.md`. Control: the same files with the
+/// door on another port start, and in a build without the console, the same files without the door.
 #[test]
 fn a_start_refuses_a_door_whose_udp_port_a_dns_listener_holds() {
     let dir = tempfile::tempdir().expect("a temporary directory");

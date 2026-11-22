@@ -1,6 +1,5 @@
 //! The doors of the API are off when their lists are empty, and a build without the feature
-//! `console` carries no file of the console (`10-web-console/01-console-listener.md`, exit
-//! criterion 2 of `10-web-console/00-phase.md`).
+//! `console` carries no file of the console.
 //!
 //! The first test (Linux only, it reads `/proc`) starts the binary with empty `console_listen` and `api_listen` and reads the
 //! listening TCP sockets of the process from `/proc`: only the DNS port is among them. Its control

@@ -180,10 +180,10 @@ fn steps_until(steps: &Receiver<String>, last: &str) -> Vec<String> {
     seen
 }
 
-/// K1, K2, R17. A root that a start made: a rewrite beside the running server is refused and
-/// changes no store; once it is stopped, the rewrite rewrites each store, and the next start
-/// deletes the copies that a rewrite left and serves. Breaks: no claim (the rewrite runs beside the
-/// server); no sweep at the start (the copies stay).
+/// A root that a start made: a rewrite beside the running server is refused and changes no store;
+/// once it is stopped, the rewrite rewrites each store, and the next start deletes the copies that
+/// a rewrite left and serves. Breaks: no claim (the rewrite runs beside the server); no sweep at
+/// the start (the copies stay).
 #[cfg(debug_assertions)]
 #[test]
 fn a_stopped_root_is_rewritten_and_the_server_starts_on_it() {
@@ -233,8 +233,8 @@ fn a_stopped_root_is_rewritten_and_the_server_starts_on_it() {
     }
 }
 
-/// K4. The mark of a restore that did not finish refuses the rewrite, and no store changes.
-/// Break: no check of the mark.
+/// The mark of a restore that did not finish refuses the rewrite, and no store changes. Break: no
+/// check of the mark.
 #[test]
 fn the_mark_of_a_restore_refuses_the_rewrite() {
     let dir = tempfile::tempdir().unwrap();
@@ -251,8 +251,8 @@ fn the_mark_of_a_restore_refuses_the_rewrite() {
     assert_eq!(inodes(&state), before);
 }
 
-/// K5. `--only` rewrites the stores it names and leaves the others, and it repeats. Break: every
-/// store rewritten whatever `--only` says.
+/// `--only` rewrites the stores it names and leaves the others, and it repeats. Break: every store
+/// rewritten whatever `--only` says.
 #[test]
 fn only_names_its_stores() {
     let dir = tempfile::tempdir().unwrap();
@@ -271,11 +271,11 @@ fn only_names_its_stores() {
     assert!(!out.contains("control.sqlite"), "{out}");
 }
 
-/// K6. The first store that refuses stops the run, and the lists say what it rewrote and what it
-/// did not reach. A start that did not finish with `record_times.sqlite` refuses at the look,
-/// before any write, and `serials.sqlite`, which is not there, is not listed as not reached; a store
-/// of a later build refuses at its rewrite, after the stores before it. Breaks: the run goes on
-/// after a refusal; a store that is not there listed as not reached.
+/// The first store that refuses stops the run, and the lists say what it rewrote and what it did
+/// not reach. A start that did not finish with `record_times.sqlite` refuses at the look, before
+/// any write, and `serials.sqlite`, which is not there, is not listed as not reached; a store of a
+/// later build refuses at its rewrite, after the stores before it. Breaks: the run goes on after a
+/// refusal; a store that is not there listed as not reached.
 #[test]
 fn a_refusal_lists_what_was_rewritten_and_what_was_not_reached() {
     let dir = tempfile::tempdir().unwrap();
@@ -325,9 +325,9 @@ fn a_refusal_lists_what_was_rewritten_and_what_was_not_reached() {
     assert_eq!(after[4], before[4], "telemetry.sqlite was not reached");
 }
 
-/// K3. An account command that holds the lock of the accounts holds the rewrite of `auth.sqlite`,
-/// which says so and goes on once the command ends. A rewrite without `auth` does not wait.
-/// Breaks: no lock of the accounts; the lock taken for every `--only`.
+/// An account command that holds the lock of the accounts holds the rewrite of `auth.sqlite`, which
+/// says so and goes on once the command ends. A rewrite without `auth` does not wait. Breaks: no
+/// lock of the accounts; the lock taken for every `--only`.
 #[test]
 fn an_account_command_holds_the_rewrite_of_auth_alone() {
     let dir = tempfile::tempdir().unwrap();
@@ -385,9 +385,9 @@ fn a_root_that_is_not_there_is_left_unmade() {
     assert!(!dir.path().join("state").exists());
 }
 
-/// RW-A-005. The copies that a rewrite left go before the look, whether their store is there or
-/// not: the run says so for each, the store with a copy is rewritten, and the store with none is
-/// said to be absent. Break: the sweep after the look, or only for a store that is there.
+/// The copies that a rewrite left go before the look, whether their store is there or not: the run
+/// says so for each, the store with a copy is rewritten, and the store with none is said to be
+/// absent. Break: the sweep after the look, or only for a store that is there.
 #[test]
 fn the_copies_go_before_the_look() {
     let dir = tempfile::tempdir().unwrap();
@@ -414,10 +414,10 @@ fn the_copies_go_before_the_look() {
     assert!(out.contains("rewrote auth.sqlite: "), "{out}");
 }
 
-/// RW-003. Run as root over a state root of the user of the server, the rewrite refuses before
-/// any lock or sweep: no `owner.sqlite` is made, and the copy that a rewrite left stays. The test
-/// gives the binary the user 0 through `TADORU_TEST_REWRITE_EUID`, which a build without debug
-/// assertions does not read. Break: the claim or the sweep before the check of the owner.
+/// Run as root over a state root of the user of the server, the rewrite refuses before any lock or
+/// sweep: no `owner.sqlite` is made, and the copy that a rewrite left stays. The test gives the
+/// binary the user 0 through `TADORU_TEST_REWRITE_EUID`, which a build without debug assertions
+/// does not read. Break: the claim or the sweep before the check of the owner.
 #[cfg(debug_assertions)]
 #[test]
 fn root_over_the_root_of_another_user_makes_no_file() {
@@ -444,9 +444,9 @@ fn root_over_the_root_of_another_user_makes_no_file() {
     assert!(state.join("auth.sqlite.rewrite").exists());
 }
 
-/// RW-A-001. An account command that finds the gate of the accounts held says that a restore or a
-/// rewrite holds it, since a rewrite of `auth.sqlite` holds it the same way. Break: the words of a
-/// restore alone.
+/// An account command that finds the gate of the accounts held says that a restore or a rewrite
+/// holds it, since a rewrite of `auth.sqlite` holds it the same way. Break: the words of a restore
+/// alone.
 #[test]
 fn an_account_command_beside_a_rewrite_names_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -512,9 +512,9 @@ fn start_once(dir: &Path, fault: Option<&str>) -> (bool, String) {
     (status.is_some_and(|status| status.success()), stderr)
 }
 
-/// RW-R3-001. A file aside that the sweep keeps stops the start before any store opens:
-/// `auth.sqlite` keeps its bytes, and the start writes no log of it. Break: the start logs the file
-/// and goes on (it opens the store).
+/// A file aside that the sweep keeps stops the start before any store opens: `auth.sqlite` keeps
+/// its bytes, and the start writes no log of it. Break: the start logs the file and goes on (it
+/// opens the store).
 #[cfg(debug_assertions)]
 #[test]
 fn a_file_aside_that_the_sweep_keeps_stops_the_start() {
@@ -532,9 +532,9 @@ fn a_file_aside_that_the_sweep_keeps_stops_the_start() {
     assert!(state.join(&stranger).exists());
 }
 
-/// RW-R3-001. A put back that fails at the start stops it before any store opens: the published
-/// copy keeps its bytes, and the file of the other process stays aside. Break: the start says the
-/// failure and goes on.
+/// A put back that fails at the start stops it before any store opens: the published copy keeps its
+/// bytes, and the file of the other process stays aside. Break: the start says the failure and goes
+/// on.
 #[cfg(debug_assertions)]
 #[test]
 fn a_put_back_that_fails_at_the_start_stops_it() {
@@ -560,10 +560,10 @@ fn a_put_back_that_fails_at_the_start_stops_it() {
     assert!(state.join(&aside).exists());
 }
 
-/// RW-R4-001. A sweep that cannot run stops the start too: an unresolved publication of
-/// `auth.sqlite` and a lock of the accounts that does not open, here a directory under the name
-/// `auth.lock`. The start refuses before any store opens, and both databases keep their bytes.
-/// Break: the start logs the failed sweep and goes on.
+/// A sweep that cannot run stops the start too: an unresolved publication of `auth.sqlite` and a
+/// lock of the accounts that does not open, here a directory under the name `auth.lock`. The start
+/// refuses before any store opens, and both databases keep their bytes. Break: the start logs the
+/// failed sweep and goes on.
 #[cfg(debug_assertions)]
 #[test]
 fn a_sweep_that_cannot_take_the_lock_of_the_accounts_stops_the_start() {
@@ -642,13 +642,12 @@ fn query_log_files(state: &Path) -> Vec<(String, Vec<u8>)> {
     files
 }
 
-/// Task 19a, reviews SB-X-103 and SB-Y-002. A record of a store in memory that is not bound to this
-/// state root, one written for another state root, as in a copy (version 3), and one of version 2
-/// or 1 that holds no state root, with a runtime root and with none: `tadoru rewrite` still reads
-/// the query log as in memory and refuses, and every file of the query log and `telemetry.place`
-/// stay byte for byte. The command runs within [`LIMIT`], and is killed and reaped past it (review
-/// SB-Y-001). Break: read a record that is not bound as the state root, and the old copy is
-/// rewritten.
+/// A record of a store in memory that is not bound to this state root, one written for another
+/// state root, as in a copy (version 3), and one of version 2 or 1 that holds no state root, with a
+/// runtime root and with none: `tadoru rewrite` still reads the query log as in memory and refuses,
+/// and every file of the query log and `telemetry.place` stay byte for byte. The command runs
+/// within [`LIMIT`], and is killed and reaped past it. Break: read a record that is not bound as
+/// the state root, and the old copy is rewritten.
 #[test]
 fn a_query_log_under_a_record_in_memory_that_is_not_bound_is_not_rewritten() {
     for (state_root, runtime_root, version) in [
@@ -695,12 +694,12 @@ fn a_query_log_under_a_record_in_memory_that_is_not_bound_is_not_rewritten() {
     }
 }
 
-/// Task 18b, decision 720. Where `telemetry.place` names the runtime root, the query log is in
-/// memory: a rewrite that chooses it refuses before any sweep or write, and the old copy in the state
-/// root, with a copy of a rewrite beside it, stays byte for byte. `--only auth` beside it rewrites
-/// `auth.sqlite` (the control). Where the file does not read, the same refusal with its reason.
-/// Where it names the state root, the query log is rewritten as before. Break: drop the refusal, and
-/// the old copy is swept and rewritten.
+/// Where `telemetry.place` names the runtime root, the query log is in memory: a rewrite that
+/// chooses it refuses before any sweep or write, and the old copy in the state root, with a copy of
+/// a rewrite beside it, stays byte for byte. `--only auth` beside it rewrites `auth.sqlite` (the
+/// control). Where the file does not read, the same refusal with its reason. Where it names the
+/// state root, the query log is rewritten as before. Break: drop the refusal, and the old copy is
+/// swept and rewritten.
 #[test]
 fn a_query_log_in_memory_is_not_rewritten() {
     let dir = tempfile::tempdir().unwrap();

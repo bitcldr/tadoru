@@ -314,9 +314,9 @@ fn a_paused_terminal_holds_neither_the_start_nor_its_token() {
 /// The fourth case holds no step of the stop. Its second signal comes once the drain of the stop
 /// began, which the mark `TADORU_TEST_MARK_DRAIN` says, and which the full pipe keeps waiting. The
 /// process ends with status 1, and the marks of `TADORU_TEST_MARK_BARRIERS` show that the barrier
-/// of the second signal entered the pipe before the drain of the stop ended: the two drains wait
-/// at once, each to its own deadline (ADR-339 point 3, reviews LS-C-004 and LS-C2-004). Break:
-/// drains that wait for each other, and the second barrier enters after the first drain ends.
+/// of the second signal entered the pipe before the drain of the stop ended: the two drains wait at
+/// once, each to its own deadline. Break: drains that wait for each other, and the second barrier
+/// enters after the first drain ends.
 #[cfg(debug_assertions)]
 #[test]
 fn a_second_signal_ends_a_stop_at_a_full_standard_output() {
@@ -563,12 +563,12 @@ fn spawned_marked(
 
 /// One signal that the collector of the signals reads before the stop begins is one receipt: the
 /// look of the start after it reads the record and not the signal again, and the stop that it
-/// begins ends with status 0 once its hold goes (review LS-C2-003). The start is held before its
-/// replay, so the collector alone reads the signal, and its receipt marks `SIGTERM first
-/// collector`. The start goes on, and every look comes before its stop, which a hold keeps after
-/// its runtime. There the receipts are still that one line. Break: a look that counts a stream of
-/// its own, as before task 6c, so the one signal is a second receipt, `SIGTERM again look`, and
-/// the process ends with status 1 before its stop is held.
+/// begins ends with status 0 once its hold goes. The start is held before its replay, so the
+/// collector alone reads the signal, and its receipt marks `SIGTERM first collector`. The start
+/// goes on, and every look comes before its stop, which a hold keeps after its runtime. There the
+/// receipts are still that one line. Break: a look that counts a stream of its own, so the one
+/// signal is a second receipt, `SIGTERM again look`, and the process ends with status 1 before its
+/// stop is held.
 #[cfg(debug_assertions)]
 #[test]
 fn one_signal_that_the_collector_reads_first_is_no_second_one() {
@@ -609,16 +609,16 @@ fn one_signal_that_the_collector_reads_first_is_no_second_one() {
     );
 }
 
-/// A second signal that comes while the collector of the signals is held before its first read
-/// ends the stop once the collector goes on: the warning, and status 1 (task 6c, review
-/// LS-C2-002). The start is held before its replay. The first SIGTERM comes, the start goes on,
-/// its look reads that signal, and its stop begins and is held after its runtime. Then the second
-/// SIGTERM comes, and the observer of the signals says that tokio broadcast it, so the stream of
-/// the collector holds it beside the first where it never gave the first. Only then does the
-/// collector go on. Control: with no second signal, the collector goes on, its first read finds
-/// nothing, and the stop ends with status 0 once its hold goes. Break: the two streams of before
-/// task 6c, one for the looks and one for the thread: the stream of the thread gives the two
-/// signals as one, which the thread takes for the first, and the stop stays in its hold.
+/// A second signal that comes while the collector of the signals is held before its first read ends
+/// the stop once the collector goes on: the warning, and status 1. The start is held before its
+/// replay. The first SIGTERM comes, the start goes on, its look reads that signal, and its stop
+/// begins and is held after its runtime. Then the second SIGTERM comes, and the observer of the
+/// signals says that tokio broadcast it, so the stream of the collector holds it beside the first
+/// where it never gave the first. Only then does the collector go on. Control: with no second
+/// signal, the collector goes on, its first read finds nothing, and the stop ends with status 0
+/// once its hold goes. Break: two streams, one for the looks and one for the thread: the stream of
+/// the thread gives the two signals as one, which the thread takes for the first, and the stop
+/// stays in its hold.
 #[cfg(debug_assertions)]
 #[test]
 fn a_second_signal_before_the_first_read_of_the_collector_ends_the_stop() {
@@ -718,16 +718,15 @@ enum Sent {
 }
 
 /// A look of the start that takes two signals at once ends the stop through the collector of the
-/// signals: the warning and status 1 (review LS-C6-003). The collector reads once, so its waker
-/// is set in the streams, and a hold keeps its thread there, with the start held before its
-/// replay. SIGTERM and SIGINT come, and the observer says that tokio broadcast both. The start
-/// goes on, its look takes `SIGTERM first look` and `SIGINT again look`, and the stop is held
-/// after its runtime. Only the collector can then end the process, once its hold goes. Controls:
-/// SIGTERM alone and SIGINT alone, where the collector reads again after its hold, finds nothing,
-/// and the stop ends with status 0 once its hold goes. Break: a look that drops the forced receipt
-/// that it took, so the thread never acts on it, and the stop stays in its hold. A look that does
-/// not wake the thread is no break: the broadcast of tokio woke the thread already, as its waker
-/// was set in the streams.
+/// signals: the warning and status 1. The collector reads once, so its waker is set in the streams,
+/// and a hold keeps its thread there, with the start held before its replay. SIGTERM and SIGINT
+/// come, and the observer says that tokio broadcast both. The start goes on, its look takes
+/// `SIGTERM first look` and `SIGINT again look`, and the stop is held after its runtime. Only the
+/// collector can then end the process, once its hold goes. Controls: SIGTERM alone and SIGINT
+/// alone, where the collector reads again after its hold, finds nothing, and the stop ends with
+/// status 0 once its hold goes. Break: a look that drops the forced receipt that it took, so the
+/// thread never acts on it, and the stop stays in its hold. A look that does not wake the thread is
+/// no break: the broadcast of tokio woke the thread already, as its waker was set in the streams.
 #[cfg(debug_assertions)]
 #[test]
 fn a_look_that_takes_two_signals_ends_the_stop_through_the_collector() {
@@ -820,11 +819,10 @@ fn a_look_that_takes_two_signals_ends_the_stop_through_the_collector() {
 
 /// A start whose thread of the signals cannot start listens for no signal, so SIGTERM keeps its
 /// default action and ends the process at once, by the signal, with the warning of the start
-/// written (review LS-C6-001). The start is held before its replay when SIGTERM comes. Control:
-/// with the thread, the same SIGTERM is a receipt, the process waits for its step, and it stops
-/// with status 0 once the hold goes. Break: the streams made before the thread starts, which
-/// tokio keeps for the process, so the signal is taken and nobody reads it, and the process
-/// stays in its hold.
+/// written. The start is held before its replay when SIGTERM comes. Control: with the thread, the
+/// same SIGTERM is a receipt, the process waits for its step, and it stops with status 0 once the
+/// hold goes. Break: the streams made before the thread starts, which tokio keeps for the process,
+/// so the signal is taken and nobody reads it, and the process stays in its hold.
 #[cfg(debug_assertions)]
 #[test]
 fn a_start_with_no_thread_of_the_signals_keeps_their_default_action() {

@@ -1,8 +1,7 @@
 //! A start of the binary over the mark of a restore that did not finish refuses, before it takes
-//! the state root or opens a database. The stored answers of an archive's ledger answer through
-//! the store until the restore moves the era, so a start in between must not
-//! serve them. Review found the unit tests reading the mark and never starting the binary
-//! (E4C-005).
+//! the state root or opens a database. The stored answers of an archive's ledger answer through the
+//! store until the restore moves the era, so a start in between must not serve them. Review found
+//! the unit tests reading the mark and never starting the binary.
 
 #![allow(clippy::expect_used)]
 
