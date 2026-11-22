@@ -173,7 +173,7 @@ async fn serve_one(
         }
     }
     // A second handle of the socket, so the server still sees the close of the attempt where its
-    // handshake fails and the acceptor drops the first (review DD-002).
+    // handshake fails and the acceptor drops the first.
     let std = tcp.into_std().unwrap();
     let clone = std.try_clone().unwrap();
     let io = ServerIo {
@@ -269,7 +269,7 @@ impl AsyncWrite for ServerIo {
             return Poll::Pending;
         }
         let written = Pin::new(&mut this.inner).poll_write(cx, buf);
-        // The block is spent only on a write that sent octets (review DD-003).
+        // The block is spent only on a write that sent octets.
         if matches!(written, Poll::Ready(Ok(sent)) if sent > 0)
             && let Some(until) = this.block_once.take()
         {
@@ -342,8 +342,8 @@ fn address_of(reply: &Answer) -> [u8; 4] {
 // The answer, the name and the certificate.
 
 /// An answer over DoT, on a clock that only the test moves. The server holds its handshake 40 ms
-/// and then its answer 70 ms, so the handshake took 40 ms of the 110 ms of the attempt (review
-/// DD-P-004). The server got `dns.example.test` as the server name.
+/// and then its answer 70 ms, so the handshake took 40 ms of the 110 ms of the attempt. The server
+/// got `dns.example.test` as the server name.
 #[test]
 fn an_answer_over_dot_comes_with_the_time_of_its_handshake() {
     watchdog(10, true, || async {
@@ -651,7 +651,7 @@ fn one_deadline_holds_the_handshake_and_the_exchange() {
 }
 
 /// Whether the server said, within 2 s, that it saw the close of the attempt. A sender that dropped
-/// without a word is no close seen (review DD-002).
+/// without a word is no close seen.
 async fn saw(closed: oneshot::Receiver<()>) -> bool {
     matches!(
         tokio::time::timeout(Duration::from_secs(2), closed).await,
@@ -660,12 +660,12 @@ async fn saw(closed: oneshot::Receiver<()>) -> bool {
 }
 
 /// A handshake that the client ends only after the deadline sends no query, though the server ended
-/// its part: the server sends its first flight, then holds the one thread of the runtime 2 s past the
-/// deadline, so the client reads that flight only at a poll where the deadline passed. The attempt
-/// is `Silent` with no time of a handshake, the server ended its handshake and got no query, the
-/// stream closes, and the place comes back. The real clock decides
-/// only that the client sends its ClientHello within the 2 s before the deadline. A write of the
-/// server that gives `Pending` first leaves the hold armed (review DD-003).
+/// its part: the server sends its first flight, then holds the one thread of the runtime 2 s past
+/// the deadline, so the client reads that flight only at a poll where the deadline passed. The
+/// attempt is `Silent` with no time of a handshake, the server ended its handshake and got no
+/// query, the stream closes, and the place comes back. The real clock decides only that the client
+/// sends its ClientHello within the 2 s before the deadline. A write of the server that gives
+/// `Pending` first leaves the hold armed.
 #[test]
 fn a_handshake_that_the_client_ends_after_the_deadline_sends_no_query() {
     for pend_once in [false, true] {
@@ -796,7 +796,7 @@ fn each_failure_of_the_handshake_has_its_outcome() {
 
 /// A peer that drops the TLS stream with no close_notify ends the reply as a close does: with no
 /// reply, `Closed { got: 0 }`, and after the length field and 5 octets, `Closed { got: 7 }`. With
-/// close_notify first, the control, the outcome is the same (review DD-001).
+/// close_notify first, the control, the outcome is the same.
 #[test]
 fn a_tls_stream_that_ends_early_is_malformed_with_what_came() {
     watchdog(20, false, || async {
@@ -1131,7 +1131,7 @@ fn the_name_of_the_certificate_follows_the_target() {
 }
 
 /// [`crate::dns_client::tcp::verdict`] takes a query over DoT: a reply whose judge ends at the
-/// deadline gives the octets that came, and one before it answers (review DH10-003).
+/// deadline gives the octets that came, and one before it answers.
 #[test]
 fn a_verdict_at_the_deadline_does_not_count() {
     let heard = Heard::default();

@@ -238,10 +238,9 @@ impl ReplyBound {
 /// The reply to a chain question, as its flight hands it on: the message, its bound, and the count
 /// of flushes that the resolution of its leader started under.
 ///
-/// A chase that did not ask uses the reply only within all three (`11-console-parity/05-resolver-
-/// and-forwarders.md`, tasks 4c and 4d). A flush of the server since the leader started, or of the
-/// store since the leader began to ask, makes it Stale. Its TTL counts from its receipt, so a chase
-/// that reads it late does not start its life again.
+/// A chase that did not ask uses the reply only within all three. A flush of the server since the
+/// leader started, or of the store since the leader began to ask, makes it Stale. Its TTL counts
+/// from its receipt, so a chase that reads it late does not start its life again.
 #[derive(Debug)]
 pub struct ChainReply {
     message: Message<'static>,
@@ -553,8 +552,8 @@ impl Chain {
     /// The store also refuses a link whose `grounds` do not hold, or that a flush of this store
     /// reached between the read of its parent and its write. It checks both under the write lock of
     /// the shard, which a flush takes to remove from that shard. So a check that comes before a
-    /// flush puts the link before the flush removes it, and a check after it refuses the link (11.05
-    /// task 4f). Answers whether the link is held afterwards.
+    /// flush puts the link before the flush removes it, and a check after it refuses the link.
+    /// Answers whether the link is held afterwards.
     pub fn insert(
         &self,
         apex: Name<'static>,
@@ -1299,9 +1298,9 @@ mod tests {
     }
 
     /// The check of a write and its put are one step under the lock of the shard, so a flush that
-    /// runs to its end between the old place of the check and the write stops the write (11.05 task
-    /// 4f, CR-C-002). A thread inserts a link and pauses before the write lock, and the test moves
-    /// one input of the check alone:
+    /// runs to its end between the old place of the check and the write stops the write. A thread
+    /// inserts a link and pauses before the write lock, and the test moves one input of the check
+    /// alone:
     ///
     /// - own: a flush of the store that the link goes into, with no fence and no count;
     /// - fence: a flush of another store, whose epoch the fence holds;
@@ -1399,12 +1398,12 @@ mod tests {
     }
 
     /// An epoch read while a flush of its store runs holds nothing, so a link written from it
-    /// before the flush ends is refused, even into a shard that the flush already passed (11.05
-    /// task 4f). The flush pauses after its removal and before its end. With one flush, and with two
-    /// at once, which leave the count even. Control: an epoch read after the flushes end stores.
-    /// Break 1: let `Flushes::since` pass a read that saw a flush run, and the link of each count is
-    /// stored and survives the flushes. Break 2: let `Chain::epoch` read a `Flushes` other than that
-    /// of its store, and the control fails.
+    /// before the flush ends is refused, even into a shard that the flush already passed. The flush
+    /// pauses after its removal and before its end. With one flush, and with two at once, which
+    /// leave the count even. Control: an epoch read after the flushes end stores. Break 1: let
+    /// `Flushes::since` pass a read that saw a flush run, and the link of each count is stored and
+    /// survives the flushes. Break 2: let `Chain::epoch` read a `Flushes` other than that of its
+    /// store, and the control fails.
     #[test]
     fn an_epoch_read_while_a_flush_runs_holds_nothing() {
         let now = Instant::now();
@@ -1560,8 +1559,8 @@ mod tests {
             );
             let mut fence = fence_of(&early);
             fence.add(&late);
-            // Both stay in the fence, as two counts of one store did before task 4i. Before it,
-            // two reads during flushes were one epoch whatever their counts.
+            // Both stay in the fence, as two counts of one store did before. Before that, two reads
+            // during flushes were one epoch whatever their counts.
             let printed = format!("{fence:?}");
             assert_eq!(printed.matches("Epoch").count(), 2, "{printed}");
             again.release();
@@ -2107,7 +2106,7 @@ mod tests {
     /// A chain reply expires at its receipt plus the least TTL of the records a chase reads, and
     /// serves another chase only before that, under the same count of flushes, and while its store
     /// was not flushed since. One of TTL 0, or with no records, serves the chase that asked it
-    /// alone. 11.05 task 4c.
+    /// alone.
     #[test]
     fn a_chain_reply_serves_another_chase_within_its_ttl_and_its_flushes() {
         let flushes = tadoru_core::Flushes::default();
@@ -2185,8 +2184,8 @@ mod tests {
         }
     }
 
-    /// The budget of kept replies holds at its exact edge: a reserve of what is left passes, one byte
-    /// more does not, and a charge goes back when it drops. 11.05 task 4d.
+    /// The budget of kept replies holds at its exact edge: a reserve of what is left passes, one
+    /// byte more does not, and a charge goes back when it drops.
     #[test]
     fn the_budget_of_kept_replies_holds_at_its_edge() {
         let kept = Arc::new(KeptBytes::new(1000));
@@ -2205,7 +2204,7 @@ mod tests {
     }
 
     /// Eight threads that reserve at once never pass the budget together, and every charge goes
-    /// back. 11.05 task 4d.
+    /// back.
     #[test]
     fn reserves_at_once_never_pass_the_budget() {
         let kept = Arc::new(KeptBytes::new(10_000));
@@ -2239,7 +2238,6 @@ mod tests {
     /// dropped, and the charge goes back when the last holder drops it, not before. A reply with a
     /// large option of EDNS is charged as one without it. A large record is charged at least its
     /// length on the wire. Past the budget, a reply is not charged, and its flight is not kept.
-    /// 11.05 task 4d.
     #[test]
     fn a_kept_reply_is_charged_what_it_holds_until_its_last_holder_drops_it() {
         let kept = Arc::new(KeptBytes::new(64 * 1024));
@@ -2334,7 +2332,7 @@ mod tests {
 
     /// The flights of one store stay inside their 256 while their replies are kept open: a join of
     /// an open question waits and reads it at once, a new question is refused, and the slots come
-    /// back as the open flights drop. 11.05 task 4d.
+    /// back as the open flights drop.
     #[tokio::test]
     async fn open_flights_stay_inside_the_bound_of_a_store() {
         let chain = Chain::default().with_kept(Arc::new(KeptBytes::new(usize::MAX)));

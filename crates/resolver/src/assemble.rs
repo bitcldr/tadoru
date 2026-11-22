@@ -37,15 +37,15 @@ pub struct CachedAnswer {
     /// [`assemble_stale`] builds.
     pub freshness: Freshness,
     /// The answer that failed validation, where the entry read is the failure entry of one. Every
-    /// reader takes this answer as a failure, and a client with CD set reads what it holds
-    /// (RFC 4035 section 3.2.2, `07-dnssec-validation/01-chain-of-trust.md`).
+    /// reader takes this answer as a failure, and a client with CD set reads what it holds (RFC
+    /// 4035 section 3.2.2).
     pub held: Option<Box<tadoru_core::BadAnswer>>,
     /// Whether this read claimed the one prefetch of a link's life, so the caller refreshes the
     /// question. Only a read given a rule claims.
     pub claimed: bool,
     /// Whether the spans of proven denials made this answer, rather than an entry stored under the
-    /// name (RFC 8198, `07-dnssec-validation/03-denial-of-existence.md`). The query log names such
-    /// an answer apart, and it is not a hit of the answer cache.
+    /// name (RFC 8198). The query log names such an answer apart, and it is not a hit of the answer
+    /// cache.
     pub synthesized: bool,
     /// The weakest DNSSEC state of the links the answer is read from, folded the way `freshness`
     /// is. A denial above the chain gives the state
@@ -141,11 +141,10 @@ pub fn assemble_reaching(
 ///
 /// It differs from [`assemble`] in three ways. It does not call `Cache::record`, because the fresh
 /// lookup of the same query already counted each name once, and a second count is the admission
-/// error `02-l1-cache.md` describes. It does not climb to a denial above the name: the reach of
-/// RFC 8020 reads a denial the walk proved while it lives, and a stale one covers a subtree nobody
-/// asked about. And it reads past a failure, because `Cache::get_or_stale` never answers one. Each
-/// link keeps its own time to live: a fresh alias what is left of it, a stale link the stale answer
-/// time to live.
+/// error of the cache. It does not climb to a denial above the name: the reach of RFC 8020 reads a
+/// denial the walk proved while it lives, and a stale one covers a subtree nobody asked about. And
+/// it reads past a failure, because `Cache::get_or_stale` never answers one. Each link keeps its
+/// own time to live: a fresh alias what is left of it, a stale link the stale answer time to live.
 pub fn assemble_stale(
     cache: &Cache,
     question: &Question<'_>,
@@ -544,12 +543,11 @@ fn expanded(
 /// told `foo.example` does not exist can answer `a.b.foo.example` from that denial rather than
 /// asking.
 ///
-/// Two limits come with it, from `05-recursive-resolver/01-iterative-resolution.md`. The denial has
-/// to come from the zone that holds the name, with AA set, which is every NXDOMAIN the walk stores:
-/// the reader takes none without AA. A forwarded one carries no such proof, so only the recursive
-/// mode reads this. And the reach stops at the next cut the store knows, and at a DNAME the cache
-/// holds. Below a cut a different zone answers, and the parent never spoke for it. Below a DNAME
-/// the name is rewritten rather than denied.
+/// Two limits come with it. The denial has to come from the zone that holds the name, with AA set,
+/// which is every NXDOMAIN the walk stores: the reader takes none without AA. A forwarded one
+/// carries no such proof, so only the recursive mode reads this. And the reach stops at the next
+/// cut the store knows, and at a DNAME the cache holds. Below a cut a different zone answers, and
+/// the parent never spoke for it. Below a DNAME the name is rewritten rather than denied.
 ///
 /// The cut is tested at each name before anything the cache says there, the name itself included,
 /// because a zone's apex exists whatever its parent says. Found by review. The denial is read on
@@ -1693,8 +1691,7 @@ mod tests {
         }
     }
 
-    /// A miss answered from the spans of proven denials (RFC 8198 section 5,
-    /// `07-dnssec-validation/03-denial-of-existence.md`).
+    /// A miss answered from the spans of proven denials (RFC 8198 section 5).
     mod aggressive {
         use super::*;
         use cache::Fill;

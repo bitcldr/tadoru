@@ -190,9 +190,9 @@ impl AsRef<[u8]> for Digest {
     }
 }
 
-/// The crypto provider of the TLS clients of the encrypted upstreams: `ring`, which ADR-001 names.
-/// Named here rather than taken from the process, because a provider another crate installed is not
-/// the one ADR-001 names, and this file is the one that names `ring`.
+/// The crypto provider of the TLS clients of the encrypted upstreams: `ring`, which the server
+/// uses. Named here rather than taken from the process, because a provider another crate installed
+/// is not the one that the server uses, and this file is the one that names `ring`.
 pub(crate) fn tls_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
     std::sync::Arc::new(rustls::crypto::ring::default_provider())
 }

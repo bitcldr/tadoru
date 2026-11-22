@@ -114,12 +114,12 @@ enum Act {
     /// A body of this many octets sent as fast as the window of the client lets it.
     Flood(usize),
     /// This many octets of the reply with no end of stream, then a reset with no error, once the
-    /// client kept them (reviews DH10-001 and DH10-F-003).
+    /// client kept them.
     ResetAfter(usize),
     /// The whole reply with its end of stream, then a reset with no error, once the client kept it.
     EndThenReset,
     /// 10 octets of the reply, then a reset with no error and a frame that breaks HTTP/2 on the
-    /// connection, once the client kept them (review DH10-F-001).
+    /// connection, once the client kept them.
     ResetThenJunk,
 }
 
@@ -128,7 +128,7 @@ enum Act {
 const JUNK: [u8; 10] = [0, 0, 1, 0, 0, 0, 0, 0, 0, 0];
 
 /// Wait, at most 2 s of real time, until the attempt of this thread kept `length` octets of the
-/// body (reviews DH10-F-002 and DH10-F-003).
+/// body.
 async fn kept(length: usize) -> bool {
     let wall = std::time::Instant::now();
     while wall.elapsed() < Duration::from_secs(2) {
@@ -193,7 +193,7 @@ struct Plan {
     /// Send this many octets of the body, then wait for the word before the rest.
     hold_body: Option<(usize, oneshot::Receiver<()>)>,
     /// The word that the attempt kept the first part of a held body, which the server gives once
-    /// [`KEPT`] says so (reviews DH10-004 and DH10-F-002).
+    /// [`KEPT`] says so.
     told_body: Option<oneshot::Sender<()>>,
     /// The word that the head of the reply left.
     told_head: Option<oneshot::Sender<()>>,
@@ -450,7 +450,7 @@ async fn respond_to(
                     let _ = send.send_data(body.slice(..first), false);
                 }
                 if let Some(told) = plan.told_body.take() {
-                    // The word goes once the client kept the first part (review DH10-F-002).
+                    // The word goes once the client kept the first part.
                     assert!(kept(first).await, "the client kept {first} octets");
                     let _ = told.send(());
                 }
@@ -746,9 +746,9 @@ fn a_redirect_is_not_followed() {
     });
 }
 
-/// A refused head ends the attempt with its body unread, on a clock that does not move: the
-/// server holds its body behind a word, and the attempt ends before the word goes, with no octet of
-/// the body sent (reviews DH10-P-006 and DH10-A-002).
+/// A refused head ends the attempt with its body unread, on a clock that does not move: the server
+/// holds its body behind a word, and the attempt ends before the word goes, with no octet of the
+/// body sent.
 #[test]
 fn a_refused_head_ends_before_its_body() {
     watchdog(10, true, || async {
@@ -849,7 +849,7 @@ fn the_authority_of_each_name() {
 
 /// A body of a valid message and junk past 65535 octets is `malformed` past the bound, and the
 /// windows of the attempt keep the server from sending much more: of 300 KiB, the server sent at
-/// most two windows (review DH10-P-004).
+/// most two windows.
 #[test]
 fn a_body_past_the_bound_is_too_long() {
     watchdog(10, false, || async {
@@ -923,7 +923,7 @@ fn a_body_that_is_not_the_reply_is_malformed() {
 
 /// A `Content-Length` that names more octets than the body holds is a rule of HTTP/2 broken:
 /// `malformed`, with the text of h2, also where the server closes the connection right after the
-/// body, so the socket ends too (reviews DH10-P-002, DH10-002 and DH10-A-001).
+/// body, so the socket ends too.
 #[test]
 fn a_content_length_that_does_not_match_is_malformed() {
     watchdog(20, false, || async {
@@ -960,8 +960,8 @@ fn a_content_length_that_does_not_match_is_malformed() {
 fn a_stream_or_connection_that_the_server_ends_is_unreachable() {
     watchdog(20, false, || async {
         // A reset with no error after the whole reply with no end of stream, and after 10 octets,
-        // is no end of the reply (review DH10-001). A reset and then a frame that breaks the
-        // connection stays the reset (review DH10-F-001).
+        // is no end of the reply. A reset and then a frame that breaks the connection stays the
+        // reset.
         for act in [
             Act::Reset(Reason::INTERNAL_ERROR),
             Act::Reset(Reason::REFUSED_STREAM),
@@ -985,8 +985,8 @@ fn a_stream_or_connection_that_the_server_ends_is_unreachable() {
 }
 
 /// A GOAWAY that names the stream of the query, then the reply, answers, and so do a whole reply
-/// with a close of the connection right after it, and a whole reply with its end of stream and then a
-/// reset (reviews DH10-P-003 and DH10-F-003).
+/// with a close of the connection right after it, and a whole reply with its end of stream and then
+/// a reset.
 #[test]
 fn a_reply_that_came_wins_over_the_end_of_its_connection() {
     watchdog(20, false, || async {
@@ -1006,9 +1006,9 @@ fn a_reply_that_came_wins_over_the_end_of_its_connection() {
 
 // The deadline.
 
-/// A server that holds the TLS handshake, one that holds the head, and one that holds the body after
-/// 10 octets: each ends at the deadline and not before it, `Silent`, `Silent` and `Partial` with the
-/// 10 octets. The place of the budget comes back at the end (review DH10-P-005).
+/// A server that holds the TLS handshake, one that holds the head, and one that holds the body
+/// after 10 octets: each ends at the deadline and not before it, `Silent`, `Silent` and `Partial`
+/// with the 10 octets. The place of the budget comes back at the end.
 #[test]
 fn a_held_step_ends_at_the_deadline() {
     watchdog(30, true, || async {
@@ -1075,8 +1075,8 @@ fn a_held_step_ends_at_the_deadline() {
 
 /// A cancel in the middle of the body, once the client read its first part, gives the place back
 /// with the drop of the attempt and in the same turn, with no turn of the runtime between: the TLS
-/// stream holds the place, and the attempt owns the connection, so the place goes back only with the
-/// socket (reviews DH10-P-001 and DH10-A-003).
+/// stream holds the place, and the attempt owns the connection, so the place goes back only with
+/// the socket.
 #[test]
 fn a_cancel_drops_the_connection_with_the_attempt() {
     watchdog(10, false, || async {
@@ -1112,8 +1112,7 @@ fn a_cancel_drops_the_connection_with_the_attempt() {
 
 /// A certificate for another name, an untrusted authority, a server that offers no `h2`, one that
 /// chooses no protocol, and a server that asks for a certificate of the client are each `tls`, with
-/// no request. The last one
-/// sends its alert after the handshake of the client, inside HTTP/2 (review DH10-P-002).
+/// no request. The last one sends its alert after the handshake of the client, inside HTTP/2.
 #[test]
 fn a_failure_of_tls_is_tls() {
     watchdog(20, false, || async {
@@ -1164,7 +1163,7 @@ fn a_failure_of_tls_is_tls() {
                 assert!(attempt.handshake().is_some(), "{attempt:?}");
             }
             assert!(seen.requests.lock().unwrap().is_empty());
-            // No octet of HTTP left the attempt where the server chose no `h2` (review DH10-A-004).
+            // No octet of HTTP left the attempt where the server chose no `h2`.
             assert!(closes(&seen, 0).await);
             for _ in 0..200 {
                 if !seen.octets.lock().unwrap().is_empty() || seen.names.lock().unwrap().is_empty()
@@ -1326,7 +1325,7 @@ fn nothing_opens_before_the_socket() {
 
 /// The failures of h2, with what the socket saw first: a rule of HTTP/2 broken wins over any error
 /// of the socket after it, then a refusal of rustls, then the kind that the socket saw, and a
-/// reason of the peer alone is `unreachable` (reviews DH10-002 and DH10-A-001).
+/// reason of the peer alone is `unreachable`.
 #[test]
 fn a_failure_of_h2_has_its_outcome() {
     let heard = Heard::default();
@@ -1370,7 +1369,7 @@ fn a_failure_of_h2_has_its_outcome() {
 
 /// The failure of a step comes first: a reset that the peer sent stays `unreachable` where a frame
 /// that broke the connection ended the connection after it, and only a loss that says nothing takes
-/// the error of the connection (review DH10-F-001).
+/// the error of the connection.
 #[test]
 fn a_reset_of_the_peer_stays_its_own_outcome() {
     let heard = Heard::default();
@@ -1390,8 +1389,8 @@ fn a_reset_of_the_peer_stays_its_own_outcome() {
 }
 
 /// One step of the reads of the body: a frame that is ready at the deadline is late, and its octets
-/// do not count, so the attempt gives the octets before it (review DH10-004). A frame in time is
-/// kept, past the bound it is `TooLong`, and the end of the stream ends the reads.
+/// do not count, so the attempt gives the octets before it. A frame in time is kept, past the bound
+/// it is `TooLong`, and the end of the stream ends the reads.
 #[test]
 fn a_frame_at_the_deadline_does_not_count() {
     let heard = Heard::default();
@@ -1426,8 +1425,7 @@ fn a_frame_at_the_deadline_does_not_count() {
 }
 
 /// The verdict of a whole body counts only where the clock is still before the deadline after the
-/// judge: a clock at the deadline drops it, and the attempt gives the octets that came (review
-/// DH10-003).
+/// judge: a clock at the deadline drops it, and the attempt gives the octets that came.
 #[test]
 fn a_verdict_at_the_deadline_does_not_count() {
     let heard = Heard::default();

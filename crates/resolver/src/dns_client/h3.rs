@@ -1,7 +1,6 @@
-//! The attempt of the DNS client over DNS over HTTPS on HTTP/3 (`11-console-parity/05-resolver-and-
-//! forwarders.md`, task 21, decision 679): an endpoint of its own, as for DoQ, one connection, and
-//! one request on it, with the rules of an answer of DoH and the glue of `h3` over quinn of the
-//! forwarders (`crate::http3_quic`, ADR-360), which this does not change.
+//! The attempt of the DNS client over DNS over HTTPS on HTTP/3: an endpoint of its own, as for DoQ,
+//! one connection, and one request on it, with the rules of an answer of DoH and the glue of `h3`
+//! over quinn of the forwarders (`crate::http3_quic`), which this does not change.
 
 use std::io::ErrorKind;
 use std::pin::pin;
@@ -65,10 +64,10 @@ const H3_FRAME_ERROR: VarInt = VarInt::from_u32(0x106);
 /// 7. HTTP/3 with the bounds of the forwarders: 16 KiB of a header section, 128 KiB of a request
 ///    stream, 16 KiB of each stream of the peer, three of them, no bidirectional one, no grease and
 ///    no table of QPACK (`http3_quic`). The driver runs in a task of its own.
-/// 8. The open of the request stream races the driver: a GOAWAY, or the end of the connection,
-///    that comes while the stream waits for credit ends the attempt `unreachable` with no stream
-///    opened, and the flag of `h3` is read before each poll of the open, because `h3` sets it
-///    before the driver tells the watch (review CH-P-002, as `crate::http3` does).
+/// 8. The open of the request stream races the driver: a GOAWAY, or the end of the connection, that
+///    comes while the stream waits for credit ends the attempt `unreachable` with no stream opened,
+///    and the flag of `h3` is read before each poll of the open, because `h3` sets it before the
+///    driver tells the watch, as `crate::http3` does.
 /// 9. One `POST` of the query as `application/dns-message`, and the end of the stream.
 /// 10. The head: a reply that is not `200` with the type `application/dns-message` is `http`, and
 ///     its body is never read. The `Age` goes with the attempt.
@@ -78,7 +77,7 @@ const H3_FRAME_ERROR: VarInt = VarInt::from_u32(0x106);
 /// A rule of HTTP/3 that the client found broken, or a bound passed, is `malformed`
 /// ([`Broken::Http3`]) with a fixed reason and no text of the peer. A reset or a rejection of the
 /// stream, a GOAWAY and an ordinary close are `unreachable`, a timeout of quinn is a timeout, and
-/// an alert of TLS is `tls`, also after the handshake (decision 679, Q3).
+/// an alert of TLS is `tls`, also after the handshake.
 ///
 /// The close of the connection and of the endpoint goes on in a task of its own (`Closing`), with
 /// the socket in `lingering` until it closes.
@@ -261,10 +260,9 @@ async fn exchange(
     step(Step::Body);
     let mut octets: Vec<u8> = Vec::new();
     // The body and the trailers are read under `http3_cut::guard`: `h3` 0.0.8 panics at the read
-    // that follows a DATA frame which the end of the stream cut in a later read (decision 685,
-    // review CH-A-001). Such a stream is never read again, and the connection closes with
-    // `H3_FRAME_ERROR`, as `h3` closes it where the end comes in the same read (RFC 9114 section
-    // 7.1).
+    // that follows a DATA frame which the end of the stream cut in a later read. Such a stream is
+    // never read again, and the connection closes with `H3_FRAME_ERROR`, as `h3` closes it where
+    // the end comes in the same read (RFC 9114 section 7.1).
     loop {
         match within(deadline, http3_cut::guard(stream.recv_data())).await {
             Within::Done(Err(CutFrame)) => return taken.closing.cut(),
@@ -371,11 +369,10 @@ enum Opening {
 
 /// Open the request stream of `request` and send its HEADERS. Until the stream holds credit
 /// (`opened`), the flag of `h3` on `watcher` is read before each poll of the open, and the watch of
-/// the driver comes first in each wait, so a credit that comes with a GOAWAY opens nothing (review
-/// CH-P-002). Once the stream is open, a GOAWAY stops nothing here: the stream is below the ID of
-/// the GOAWAY or the server resets it, and its HEADERS go on under the deadline.
-/// An end of the connection before the open gives the error of the driver, so a rule of HTTP/3
-/// broken there is `malformed` too.
+/// the driver comes first in each wait, so a credit that comes with a GOAWAY opens nothing. Once
+/// the stream is open, a GOAWAY stops nothing here: the stream is below the ID of the GOAWAY or the
+/// server resets it, and its HEADERS go on under the deadline. An end of the connection before the
+/// open gives the error of the driver, so a rule of HTTP/3 broken there is `malformed` too.
 async fn open(
     sender: &mut Sender,
     watcher: &Sender,
@@ -444,11 +441,11 @@ fn partial(got: usize, heard: &Heard) -> AttemptOutcome {
     }
 }
 
-/// The outcome of an error of `h3` on `connection`, with `got` octets of the body in (decision
-/// 679, Q3). A rule that the client found broken and a bound passed are `malformed` with a fixed
-/// reason. A GOAWAY, a reset or a stop of the stream by the server, a rejection among them, are
-/// `unreachable`. The rest is what the close of the QUIC connection says: an alert of TLS is `tls`,
-/// a timeout is the timeout, and a close of the peer is `unreachable`.
+/// The outcome of an error of `h3` on `connection`, with `got` octets of the body in. A rule that
+/// the client found broken and a bound passed are `malformed` with a fixed reason. A GOAWAY, a
+/// reset or a stop of the stream by the server, a rejection among them, are `unreachable`. The rest
+/// is what the close of the QUIC connection says: an alert of TLS is `tls`, a timeout is the
+/// timeout, and a close of the peer is `unreachable`.
 fn failed(
     error: StreamError,
     connection: &Connection,

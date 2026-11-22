@@ -48,7 +48,7 @@ fn transports() -> Transports {
 fn each_transport_gets_its_attempt() {
     watchdog(10, false, || async {
         // The transports over UDP ask a socket that counts its datagrams, and those over TCP a
-        // listener that counts its connections (review DH10-A-005).
+        // listener that counts its connections.
         let silent = Silent::bind();
         let untouched = Untouched::bind();
         let (udp, tcp) = (silent.address(), untouched.address());

@@ -1,5 +1,4 @@
-//! The attempt of the DNS client over DNS over TLS (`11-console-parity/03-dns-client.md`, "TLS and
-//! the name of the certificate", task 8).
+//! The attempt of the DNS client over DNS over TLS.
 
 use std::io;
 use std::time::Duration;

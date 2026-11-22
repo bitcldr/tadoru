@@ -1,5 +1,4 @@
-//! The attempt of the DNS client over DNS over QUIC (`11-console-parity/03-dns-client.md`, "TLS and
-//! the name of the certificate", "Padding", task 9).
+//! The attempt of the DNS client over DNS over QUIC.
 
 use std::io::ErrorKind;
 use std::net::SocketAddr;
@@ -43,7 +42,7 @@ const DOQ_REQUEST_CANCELLED: VarInt = VarInt::from_u32(0x3);
 const MOST_STREAM: usize = 2 + 65535;
 
 /// The most that the task of the close waits for the cancel of a stream to leave, before it closes
-/// the connection anyway (reviews DQ-P-004 and DQ9-002).
+/// the connection anyway.
 const MOST_CANCEL_WAIT: Duration = Duration::from_millis(50);
 
 /// The least that the task of the close waits for the cancel of a stream to leave, and the step at
@@ -74,9 +73,9 @@ const CANCEL_STEP: Duration = Duration::from_millis(1);
 /// 5. The bind of the socket of the endpoint, through the outbound rules: [`Local::Bind`].
 /// 6. The handshake, with the ALPN `doq`, the name of the certificate of the target and no
 ///    resumption. A query without EDNS pads its datagrams of application data to the MTU
-///    (`pad_to_mtu`, decision 494). quinn does not pad a loss probe. RFC 9000 pads the datagrams
-///    that carry an Initial packet, and a datagram of Handshake packets alone can go unpadded
-///    (review DQ9-004). The server may open no stream.
+///    (`pad_to_mtu`). quinn does not pad a loss probe. RFC 9000 pads the datagrams that carry an
+///    Initial packet, and a datagram of Handshake packets alone can go unpadded. The server may
+///    open no stream.
 /// 7. One stream: the length field and the query, then FIN (RFC 9250 section 4.2). A stop of the
 ///    stream by the server is a protocol error. quinn drops a stop that comes after the server
 ///    acknowledged the whole query, so the attempt then waits for the reply.
@@ -331,7 +330,7 @@ async fn ask_on(
 /// The verdict of the whole stream of a reply and the code that the connection closes with: the
 /// length field, then the judge of 5b, read with `clock` after it. A verdict at the deadline or
 /// after it is dropped, and the connection closes with no error, because no rule was found broken
-/// in time (review DH10-003).
+/// in time.
 pub(super) fn verdict(
     sent: &Sent,
     octets: &[u8],
@@ -357,8 +356,8 @@ enum Step {
 }
 
 /// The next step of the reads. A stop that is ready comes first, before a read of octets that are
-/// ready too, so a reply that the server sent with its stop cannot hide the stop (review DQ9-001).
-/// With no `stop`, the step is the read.
+/// ready too, so a reply that the server sent with its stop cannot hide the stop. With no `stop`,
+/// the step is the read.
 async fn first_step(
     stop: Option<impl Future<Output = Option<VarInt>>>,
     read: impl Future<Output = Result<Option<usize>, ReadError>>,
@@ -504,13 +503,13 @@ impl Drop for Stream {
 /// The endpoint and the connection of an attempt, which its drop closes in a task of its own: at
 /// every exit of the attempt, a cancel included, and with no wait of the attempt.
 ///
-/// The task tries to send the cancel of the stream before the close, because a close of quinn
-/// drops the frames of a stream that have not left (reviews DQ-P-004 and DQ9-002). Where the stream
-/// was cancelled, it waits until quinn counts a STOP_SENDING sent, looking each 1 ms, for at most
-/// one round trip, from 1 ms to 50 ms. Past that bound, the close goes anyway, and the server can
-/// see the close alone, such as where the pacer or the congestion window of quinn holds the cancel.
-/// The task then closes the connection with `code` and the endpoint, and waits for the drain. The
-/// socket closes once the endpoint and its driver are gone.
+/// The task tries to send the cancel of the stream before the close, because a close of quinn drops
+/// the frames of a stream that have not left. Where the stream was cancelled, it waits until quinn
+/// counts a STOP_SENDING sent, looking each 1 ms, for at most one round trip, from 1 ms to 50 ms.
+/// Past that bound, the close goes anyway, and the server can see the close alone, such as where
+/// the pacer or the congestion window of quinn holds the cancel. The task then closes the
+/// connection with `code` and the endpoint, and waits for the drain. The socket closes once the
+/// endpoint and its driver are gone.
 struct Closing {
     endpoint: Option<Endpoint>,
     connection: Option<Connection>,

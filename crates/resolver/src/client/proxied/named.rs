@@ -12,8 +12,8 @@ use super::*;
 const PROXIED: &str = "dns.proxied.invalid";
 const OTHER: &str = "other.proxied.invalid";
 
-/// The entry of `Addresses::ByProxy` of `protocol` for `host`, as the cross-file check of task 14
-/// makes it, through a SOCKS5 proxy at `proxy`.
+/// The entry of `Addresses::ByProxy` of `protocol` for `host`, as the cross-file check makes it,
+/// through a SOCKS5 proxy at `proxy`.
 fn named(protocol: Encryption, host: &str, proxy: SocketAddr) -> Upstream {
     let Some(PeerName::Host(host)) = PeerName::parse(host) else {
         panic!("{host} is no host name");

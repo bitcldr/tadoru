@@ -13,8 +13,8 @@ use super::{ClientProtocol, ClientQuery, ClientReply, Gate, Lingering, Transport
 /// Ask the server of `query` its question, over the transport of its target, and end by
 /// `deadline`.
 ///
-/// `deadline` is the absolute end of the network part of the query. Task 14 passes it: the deadline
-/// of the query less the second that it keeps for the conversion.
+/// `deadline` is the absolute end of the network part of the query. The caller passes it: the
+/// deadline of the query less the second that it keeps for the conversion.
 ///
 /// - A plain server goes to `ask_plain`: one attempt over UDP, with its retry over TCP after TC,
 ///   or one attempt over TCP.

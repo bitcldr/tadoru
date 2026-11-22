@@ -1,6 +1,5 @@
 //! The pool keeps each route apart, and holds each setup to one deadline: 30 seconds through a
-//! proxy and 5 direct (`11-console-parity/08-outbound-proxy.md`, decision 338, plan review
-//! PR-P-002 and PR-P-005).
+//! proxy and 5 direct.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -170,12 +169,12 @@ async fn a_slow_setup_through_a_proxy_opens_in_its_slot() {
     );
 }
 
-/// A setup that never ends, and one that is first ready at its deadline, each open no slot (review
-/// PR-P-002): the waiting query gets `TimedOut`, the key is down with it, and the place in the
-/// budget comes back. Tokio polls the setup before its timer, so the one that is ready at the
-/// deadline comes to the pool as done, and the pool refuses it. Each through a proxy at 30 seconds,
-/// and direct at 5, the control. Break: take a setup that ended at its deadline in `settle` (the
-/// second case opens a slot).
+/// A setup that never ends, and one that is first ready at its deadline, each open no slot: the
+/// waiting query gets `TimedOut`, the key is down with it, and the place in the budget comes back.
+/// Tokio polls the setup before its timer, so the one that is ready at the deadline comes to the
+/// pool as done, and the pool refuses it. Each through a proxy at 30 seconds, and direct at 5, the
+/// control. Break: take a setup that ended at its deadline in `settle` (the second case opens a
+/// slot).
 #[tokio::test(start_paused = true)]
 async fn a_setup_at_its_deadline_opens_no_slot() {
     let handle = ProxyPassword::new(None);
