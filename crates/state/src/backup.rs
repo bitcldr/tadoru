@@ -3331,6 +3331,10 @@ mod telemetry_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod mac_tests;
 
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod copy_refusal_tests;
+
 // Its tests run the points of the copy, which only a build with debug assertions has.
 #[cfg(all(test, debug_assertions))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
