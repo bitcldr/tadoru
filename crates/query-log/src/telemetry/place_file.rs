@@ -3,7 +3,8 @@
 //!
 //! The text is a subset of TOML, so a person can read it, in one form only. A text reads only where
 //! it is the text that [`Recorded::to_text`] writes for the values it holds, and it ends with
-//! `complete = true`. So a torn file, or one edited into another form, reads as damage. The check
+//! `complete = true`. The one exception is the header above the values: a file with the header
+//! that a server before this one wrote reads too. So a torn file, or one edited into another form, reads as damage. The check
 //! is one of the form, and finds no damage of a value: an edit of a digit that gives another number
 //! in the same form still reads. The form proves no author either: a person can still write another
 //! valid id, and the server trusts the state root to its own account.
@@ -43,8 +44,13 @@ const VERSIONS: [i64; 3] = [1, 2, 3];
 const LONGEST: u64 = 4096;
 
 /// The lines above the values, which say what the file is to a person who opens it.
-const HEADER: &str = "# The place of the telemetry store of this state root (ADR-340). The server writes it at\n\
+const HEADER: &str = "# The place of the telemetry store of this state root. The server writes it at\n\
 # each start where it changes. Delete it only with the server stopped.\n";
+
+/// The header that a server before this one wrote above the same values. A file with it still
+/// reads, and the next write of the file gives it [`HEADER`]. The bytes are a file of their own, as
+/// that server wrote them.
+const OLD_HEADER: &str = include_str!("place_file_old_header.txt");
 
 /// The device and the inode of a directory.
 pub type Identity = (u64, u64);
@@ -350,7 +356,11 @@ pub fn parse(bytes: &[u8]) -> Result<Recorded, PlaceUnread> {
         keys.take(key, value)?;
     }
     let recorded = keys.recorded()?;
-    match recorded.to_text() == text {
+    let written = recorded.to_text();
+    let old_form = text
+        .strip_prefix(OLD_HEADER)
+        .is_some_and(|values| written.strip_prefix(HEADER) == Some(values));
+    match text == written || old_form {
         true => Ok(recorded),
         false => Err(PlaceUnread::Damaged(
             "it is not in the form that the server writes",

@@ -109,11 +109,12 @@ fn each_shape_reads_back_as_itself() {
     ] {
         assert_eq!(parse(recorded.to_text().as_bytes()), Ok(recorded));
     }
-    // The whole text, the header included: it is part of the one form of version 1, so a change
-    // of its words makes every file of version 1 read as damage.
+    // The whole text, the header included: it is part of the one form, so a change of its words
+    // makes every file that a server wrote read as damage, unless the reader keeps the old header
+    // too, as it keeps the one of `place_file_old_header.txt`.
     assert_eq!(
         with_cleanup().to_text(),
-        "# The place of the telemetry store of this state root (ADR-340). The server writes it at\n\
+        "# The place of the telemetry store of this state root. The server writes it at\n\
          # each start where it changes. Delete it only with the server stopped.\n\
          version = 1\nroot = \"runtime\"\nid = \"abababababababababababababababab\"\n\
          device = 64768\ninode = 1234567\nboot = \"12121212-1212-1212-1212-121212121212\"\n\
@@ -125,7 +126,7 @@ fn each_shape_reads_back_as_itself() {
     // the cleanup after its boot.
     assert_eq!(
         in_memory().to_text(),
-        "# The place of the telemetry store of this state root (ADR-340). The server writes it at\n\
+        "# The place of the telemetry store of this state root. The server writes it at\n\
          # each start where it changes. Delete it only with the server stopped.\n\
          version = 2\nroot = \"runtime\"\nid = \"abababababababababababababababab\"\n\
          device = 64768\ninode = 1234567\nboot = \"12121212-1212-1212-1212-121212121212\"\n\
@@ -134,7 +135,7 @@ fn each_shape_reads_back_as_itself() {
     );
     assert_eq!(
         with_runtime_cleanup().to_text(),
-        "# The place of the telemetry store of this state root (ADR-340). The server writes it at\n\
+        "# The place of the telemetry store of this state root. The server writes it at\n\
          # each start where it changes. Delete it only with the server stopped.\n\
          version = 2\nroot = \"state\"\nid = \"abababababababababababababababab\"\n\
          device = 2049\ninode = 2\nboot = \"unknown\"\n\
@@ -152,7 +153,7 @@ fn each_shape_reads_back_as_itself() {
             ..bound()
         }
         .to_text(),
-        "# The place of the telemetry store of this state root (ADR-340). The server writes it at\n\
+        "# The place of the telemetry store of this state root. The server writes it at\n\
          # each start where it changes. Delete it only with the server stopped.\n\
          version = 3\nroot = \"runtime\"\nid = \"abababababababababababababababab\"\n\
          device = 64768\ninode = 1234567\nboot = \"12121212-1212-1212-1212-121212121212\"\n\
@@ -168,6 +169,43 @@ fn each_shape_reads_back_as_itself() {
 /// state root, and the state root that wrote a place in the runtime root, which a text of version
 /// 1 or 2 does not hold. Break: read a place in memory with no state root as
 /// bound, or compare the identity of its directory.
+/// A file with the header that a server before this one wrote reads as the same values, in each
+/// version, and the server writes the new header. A header that no server wrote is damage. Break:
+/// read only the text that `to_text` writes, and a file of an older server reads as damage.
+#[test]
+fn a_file_with_the_old_header_reads_and_a_new_file_holds_the_new_header() {
+    let old_header = include_str!("place_file_old_header.txt");
+    let header = "# The place of the telemetry store of this state root. The server writes it at\n\
+         # each start where it changes. Delete it only with the server stopped.\n";
+    assert_ne!(old_header, header);
+    for recorded in [
+        plain(),
+        with_cleanup(),
+        in_memory(),
+        with_runtime_cleanup(),
+        bound(),
+    ] {
+        let text = recorded.to_text();
+        let values = text
+            .strip_prefix(header)
+            .expect("a new file holds the new header");
+        assert!(!text.starts_with(old_header));
+        let old = format!("{old_header}{values}");
+        assert_eq!(parse(old.as_bytes()), Ok(recorded), "{old}");
+        let other = format!("# Another header.\n{values}");
+        assert_eq!(
+            parse(other.as_bytes()),
+            Err(PlaceUnread::Damaged(
+                "it is not in the form that the server writes"
+            )),
+            "{other}"
+        );
+        // Both headers, or the old one twice, are no form that a server wrote.
+        let both = format!("{old_header}{header}{values}");
+        assert!(parse(both.as_bytes()).is_err(), "{both}");
+    }
+}
+
 #[test]
 fn a_record_is_bound_to_the_state_root_that_wrote_it() {
     let disk = Recorded {
