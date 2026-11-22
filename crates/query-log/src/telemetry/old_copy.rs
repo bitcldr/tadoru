@@ -1,11 +1,10 @@
-//! The old copy of the telemetry store after a change of place (task 17 of
-//! `11-console-parity/04-logs-and-stats.md`, "A change of the place", ADR-363).
+//! The old copy of the telemetry store after a change of place.
 //!
-//! The server never deletes, renames or writes a file at the old place (decision 702 of the
-//! maintainer). It looks there, through `lstat`, `openat` with no link followed and `fstat`, and
+//! The server never deletes, renames or writes a file at the old place (the maintainer chose this
+//! on 2026-11-17). It looks there, through `lstat`, `openat` with no link followed and `fstat`, and
 //! says what stays: the absolute directory, the names of the files and their room. It gives no
-//! command: a person checks the directory and deletes the files by hand. The
-//! pending record of `telemetry.place` (its cleanup) ends once the copy is gone.
+//! command: a person checks the directory and deletes the files by hand. The pending record of
+//! `telemetry.place` (its cleanup) ends once the copy is gone.
 //!
 //! - An old copy in the state root is judged by the state root of this start. Its boot proves
 //!   nothing about a disk directory, and its device number can change at a reboot.
@@ -56,8 +55,8 @@ pub(crate) fn is_store_name(name: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('-'))
 }
 
-/// Why a copy of the store may be at another place than the one that runs. The health of task 19
-/// gives it as `old_copy`.
+/// Why a copy of the store may be at another place than the one that runs. The health of the query
+/// log gives it as `old_copy`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OldCopy {
     /// `telemetry.place` does not read, so where an older copy is cannot be known. Nothing is

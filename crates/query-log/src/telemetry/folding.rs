@@ -17,14 +17,13 @@
 //! A snapshot holds the write-ahead log, so the writer cancels a pass that holds it too long: at a
 //! redaction, a purge or a fold of the writer, where the log grew past [`Folding::allowance`],
 //! after [`TIME_CAP`], and at the stop. A cancel sets a flag that the thread reads before each
-//! statement and, through a progress handler, inside each one, and it interrupts the statement
-//! that runs. An interrupt alone is lost where no statement runs (plan pass FS-P-003). No other
-//! pass starts until the thread has ended, which proves that its snapshot is released. Then the
-//! writer cuts the log.
+//! statement and, through a progress handler, inside each one, and it interrupts the statement that
+//! runs. An interrupt alone is lost where no statement runs. No other pass starts until the thread
+//! has ended, which proves that its snapshot is released. Then the writer cuts the log.
 //!
 //! While the snapshot holds the log, the prune by size does not count the growth of the log since
-//! the start of the pass, up to the allowance ([`Folding::held_log`], decision 141): the deletes of
-//! the prune grow that log too, so a prune that counted it removed rows for its own deletes.
+//! the start of the pass, up to the allowance ([`Folding::held_log`]): the deletes of the prune
+//! grow that log too, so a prune that counted it removed rows for its own deletes.
 
 #[cfg(test)]
 use std::path::Path;
@@ -146,10 +145,9 @@ struct Running {
     /// The interrupt of the thread's connection, once the thread has opened it.
     interrupt: Arc<Mutex<Option<rusqlite::InterruptHandle>>>,
     /// The smallest size of the write-ahead log seen in the pass, from its start: the growth of the
-    /// log is counted from it (review A-FS-005).
+    /// log is counted from it.
     wal_low: u64,
-    /// The answer, where a check of the bounds found it sent while the thread had not yet ended
-    /// (review R-FS2-002).
+    /// The answer, where a check of the bounds found it sent while the thread had not yet ended.
     answered: Option<Result<Option<Read>, StoreError>>,
 }
 
@@ -242,7 +240,7 @@ impl Folding {
     /// A fold of the writer, `fold_now`, folded a pass: it is the pass that was due, so the next
     /// one waits its interval, or comes at once where `more` rows wait. The writer cuts the log
     /// after it, as after a pass on a snapshot. It is the latest word on when the next pass is due,
-    /// so the end of a pass cancelled before it changes nothing (review R-FS2-001).
+    /// so the end of a pass cancelled before it changes nothing.
     pub(super) fn folded_now(&mut self, more: bool) {
         self.last = Instant::now();
         self.more = more;
@@ -263,7 +261,7 @@ impl Folding {
 
     /// The log that the snapshot of a pass holds, for the prune by size. While a thread reads, the
     /// prune does not count its growth up to the allowance; once the pass is cancelled, none of it,
-    /// as the log is cut when the thread ends, within a statement (review A-FS-002).
+    /// as the log is cut when the thread ends, within a statement.
     pub(super) fn held_log(&self) -> Option<prune::HeldLog> {
         match &self.state {
             State::Reading(running) => Some(prune::HeldLog {
@@ -308,15 +306,14 @@ impl Folding {
 
     /// Cancel a pass that holds its snapshot past its allowance or its time. The writer calls this
     /// before each prune, so a prune meets a cancelled pass rather than one past its allowance. A
-    /// pass whose thread has ended has answered, and its answer is taken, not cancelled (reviews
-    /// A-FS-002 and A-FS-003).
+    /// pass whose thread has ended has answered, and its answer is taken, not cancelled.
     pub(super) fn bound(&mut self, connection: &Connection) {
         let allowance = self.allowance();
         let State::Reading(running) = &mut self.state else {
             return;
         };
         // A thread that has sent its answer has read its pass, whether or not it has ended: the
-        // answer is kept for the publication, and not cancelled (review R-FS2-002).
+        // answer is kept for the publication, and not cancelled.
         if running.answered.is_none()
             && let Ok(answer) = running.answer.try_recv()
         {
@@ -350,8 +347,7 @@ impl Folding {
     /// `may_start`. Says whether a publication wrote, so the prune measures the lists again.
     ///
     /// The writer passes false while a scrub is owed ([`super::scrub::Scrub::holds_the_fold`]): a
-    /// new snapshot would hold the log that the scrub must cut, for the whole pass (review
-    /// A-FS-001).
+    /// new snapshot would hold the log that the scrub must cut, for the whole pass.
     pub(super) fn turn_if(
         &mut self,
         connection: &Connection,
@@ -372,8 +368,7 @@ impl Folding {
     }
 
     /// Cancel the pass that reads, if one does. Its answer is never read. A pass that is already
-    /// cancelled keeps its thread, so the stop still waits for it and the prune still sees its log
-    /// (review R-FS-001).
+    /// cancelled keeps its thread, so the stop still waits for it and the prune still sees its log.
     fn cancel(&mut self, why: Cancel) {
         // When the next pass is due once the thread has ended, by the latest cancel: at once after
         // a redaction; after its interval where the log or the time ended it, so a store at its
@@ -453,8 +448,7 @@ impl Folding {
 
     /// Cancel the pass that runs, or take the one that was cancelled, and wait [`STOP_WAIT`] at
     /// most for its thread to end. A thread that has not ended by then is a warning: it holds a
-    /// read-only connection alone and writes nothing, and it can outlive the stop (review
-    /// R-FS-003).
+    /// read-only connection alone and writes nothing, and it can outlive the stop.
     pub(super) fn stop(&mut self) {
         self.cancel(Cancel::Stop);
         let State::Cancelling(running) = std::mem::replace(&mut self.state, State::Idle) else {
@@ -664,7 +658,7 @@ impl Folding {
         let read_hours = u64::try_from(read.folds.len().max(1)).unwrap_or(1);
         let fit = usize::try_from(read_hours.saturating_mul(left) / bound.max(1)).unwrap_or(1);
         self.hours = fit.min(self.hours.saturating_sub(1)).max(1);
-        // Where not one hour fits, the prune frees what it lacks first (Zeus decision 690).
+        // Where not one hour fits, the prune frees what it lacks first.
         if fit == 0 {
             super::aim_for_a_fold(connection, held, bound / read_hours);
         }

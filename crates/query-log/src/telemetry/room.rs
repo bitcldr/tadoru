@@ -78,9 +78,9 @@ const OWN_INDEXES: [&str; 3] = ["queries_by_time", "queries_by_client", "queries
 /// anyway does not begin.
 ///
 /// This runs before the transaction of the step, without its lock. So before it refuses, it reads
-/// the version again: another opener can have made the version meanwhile, and then there is
-/// nothing to refuse. It answers `Ok`, and the step, which reads the version again under its
-/// lock, finds the work done. Review found a refusal of a file at version 10 (MB-01).
+/// the version again: another opener can have made the version meanwhile, and then there is nothing
+/// to refuse. It answers `Ok`, and the step, which reads the version again under its lock, finds
+/// the work done. Review found a refusal of a file at version 10.
 pub(super) fn prepare(
     connection: &Connection,
     path: &Path,
@@ -242,9 +242,9 @@ fn room(connection: &Connection, path: &Path) -> Result<(), StoreError> {
 /// cannot be read, and the step goes on without the check. A write-ahead log that the checkpoint
 /// leaves gets no credit: the step can append to it.
 ///
-/// In memory it is the smaller of the free room of the mount and the room less what the store
-/// takes now (`telemetry::admit`, task 16e), and a measure that fails refuses the step of `version`
-/// rather than letting it run unchecked on a shared `/run`.
+/// In memory it is the smaller of the free room of the mount and the room less what the store takes
+/// now (`telemetry::admit`), and a measure that fails refuses the step of `version` rather than
+/// letting it run unchecked on a shared `/run`.
 fn measured_free(
     connection: &Connection,
     path: &Path,
@@ -412,15 +412,14 @@ fn fold_room(connection: &Connection, path: &Path) -> Result<(), StoreError> {
 /// Refuse the index of migration 12 where the file system of the database has less free space
 /// than it can need.
 ///
-/// The rows are counted, a read of the smallest index and no row: a bound from the span of the
-/// ids counted the gaps that pruning leaves, and refused a log whose index fits (QS-C01). Each row
-/// takes [`INDEX_BYTES_PER_ROW`] at most. The new pages go to the write-ahead log first, each with
-/// the header of its frame. The checkpoint after the step moves them into the file, which reuses
-/// its free pages first and grows by the rest (QS-A01). So the room is the pages in the log, the
-/// growth of the file past its free pages, and the margin. The temporary files of the sort that
-/// builds the index are not counted: SQLite writes them past its page cache, in `SQLITE_TMPDIR`
-/// or `TMPDIR`. A full disk there fails the step, which rolls back, and the next start builds it
-/// again.
+/// The rows are counted, a read of the smallest index and no row: a bound from the span of the ids
+/// counted the gaps that pruning leaves, and refused a log whose index fits. Each row takes
+/// [`INDEX_BYTES_PER_ROW`] at most. The new pages go to the write-ahead log first, each with the
+/// header of its frame. The checkpoint after the step moves them into the file, which reuses its
+/// free pages first and grows by the rest. So the room is the pages in the log, the growth of the
+/// file past its free pages, and the margin. The temporary files of the sort that builds the index
+/// are not counted: SQLite writes them past its page cache, in `SQLITE_TMPDIR` or `TMPDIR`. A full
+/// disk there fails the step, which rolls back, and the next start builds it again.
 fn index_room(connection: &Connection, path: &Path) -> Result<(), StoreError> {
     let rows: i64 = connection
         .query_row("SELECT COUNT(*) FROM queries", [], |row| row.get(0))
@@ -491,9 +490,8 @@ fn needed_for(size: u64) -> u64 {
     size.saturating_mul(2).saturating_add(ROOM_MARGIN)
 }
 
-/// A number from a pragma, or the refusal of the step that makes `version` where it cannot be
-/// read. Read as 0, a failed pragma made the bound 0, and the copy went on unchecked. Review found
-/// it (BA-01).
+/// A number from a pragma, or the refusal of the step that makes `version` where it cannot be read.
+/// Read as 0, a failed pragma made the bound 0, and the copy went on unchecked. Review found it.
 fn pragma(
     connection: &Connection,
     path: &Path,
@@ -567,7 +565,7 @@ pub(super) fn checkpoint_now(connection: &Connection, path: &Path) -> Checkpoint
         };
     }
     // A wait that cannot be read cannot be set back, so there is no checkpoint. Setting it to 0
-    // left the connection with no wait. Review found it (BA-09).
+    // left the connection with no wait. Review found it.
     let Ok(wait) = connection.query_row("PRAGMA busy_timeout", [], |row| row.get::<_, u64>(0))
     else {
         return Checkpointed::Failed {
@@ -667,8 +665,8 @@ pub(crate) mod failing {
 
 /// Whether a reader holds the write-ahead log now, by a checkpoint without a wait. A page that
 /// moves while a reader holds the log is a frame that the reader keeps, and the size prune counts
-/// the log, so the prune, the give-back and the scrub move no page then (review R-SD-002). A
-/// checkpoint that fails is no reader: the move goes on, and its own checkpoint says what failed.
+/// the log, so the prune, the give-back and the scrub move no page then. A checkpoint that fails is
+/// no reader: the move goes on, and its own checkpoint says what failed.
 pub(super) fn held_now(connection: &Connection, path: &Path) -> bool {
     matches!(checkpoint_now(connection, path), Checkpointed::Held { .. })
 }
@@ -702,8 +700,8 @@ pub(super) const GIVE_BACK_PAGES: u64 = 128;
 /// Free `pages` pages, in one transaction of its own.
 ///
 /// The pragma frees one page each time it is stepped, and answers a row for each. So every row is
-/// read: `execute_batch` and `pragma_update` step once, and free one page. The prune freed one
-/// page a pass that way until review found it (CA-02).
+/// read: `execute_batch` and `pragma_update` step once, and free one page. The prune freed one page
+/// a pass that way until review found it.
 pub(super) fn incremental_vacuum(connection: &Connection, pages: u64) -> rusqlite::Result<()> {
     let mut statement = connection.prepare(&format!("PRAGMA incremental_vacuum({pages})"))?;
     let mut rows = statement.query([])?;
@@ -910,7 +908,7 @@ fn chunks(
         let checkpointed = checkpoint_now(connection, path);
         // No page free, or a chunk that freed nothing, so the loop cannot spin. It is done only
         // where the checkpoint folded the last chunk in: before that, the file keeps its size, and
-        // a held or failed checkpoint ends as it does after any other chunk (SM-01).
+        // a held or failed checkpoint ends as it does after any other chunk.
         let last = left == 0 || left >= free;
         match checkpointed {
             Checkpointed::Truncated if last => return GaveBack::Done { bytes: given() },

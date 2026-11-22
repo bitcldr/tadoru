@@ -1,6 +1,5 @@
 //! One pass of the prune of the query log: the hourly counts, the share of their lists, then the
-//! rows, all from one reading of its limits (`03-config-store-and-api/11-query-log.md`,
-//! `10-web-console/07-hourly-stats.md`).
+//! rows, all from one reading of its limits.
 //!
 //! One reading, so a change of the configuration in the middle of a pass never gives it an old
 //! bound for one step and a new one for the next. The pass that read the old bounds ends with
@@ -145,7 +144,7 @@ pub(super) enum Known {
     Unmeasured,
     /// Measured within the share of a pass, which was this many bytes, and not changed since. A
     /// pass with another share measures them again: a reload of a smaller `retention_mib` leaves
-    /// lists that the old share held (review R-RET-001).
+    /// lists that the old share held.
     Within { share: u64 },
 }
 
@@ -170,15 +169,15 @@ pub(super) struct Passed {
 ///
 /// `None` where no generation has given bounds yet. Nothing is deleted then: the bounds that the
 /// store opened with stand in for the configuration, and a larger configured bound keeps what they
-/// would delete (plan pass RET-P-002).
+/// would delete.
 ///
-/// `lists` is what the last pass knew of the lists. They are measured before the rows give way
-/// by size, whatever the room: a shortcut that skipped the measure while the data looked roomy
-/// let the rows give way once the prune by age had grown the write-ahead log (review R-RET2-002,
-/// the maintainer's decision 124). `may_try_lists` is false while a failed measure or cut waits
-/// its minute. Then the rows give way by size without a measure, as after a failure. `recount`
-/// measures the lists where their count is not known. `held` is the log that a fold holds.
-/// `upkeep` is the budget of the pass and what it carries from the last (`prune_within`, ADR-364).
+/// `lists` is what the last pass knew of the lists. They are measured before the rows give way by
+/// size, whatever the room: a shortcut that skipped the measure while the data looked roomy let the
+/// rows give way once the prune by age had grown the write-ahead log. `may_try_lists` is false
+/// while a failed measure or cut waits its minute. Then the rows give way by size without a
+/// measure, as after a failure. `recount` measures the lists where their count is not known. `held`
+/// is the log that a fold holds. `upkeep` is the budget of the pass and what it carries from the
+/// last (`prune_within`).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn pass(
     connection: &Connection,
@@ -196,11 +195,10 @@ pub(super) fn pass(
     match prune_buckets(connection, retention, path) {
         Ok(0) => {}
         // The write-ahead log of the delete folded in before the size is read. It counts against
-        // the size, and a large prune of the buckets left in it made recent rows give way to a
-        // log that a checkpoint empties (review R-RET-004). One that does not wait: a reader that
-        // pins the log held the only writer of the query log for the busy wait of five seconds,
-        // and rows waited in the queue meanwhile (review R-RET2-003). A log that a reader holds
-        // counts as it is, as in the prune of the rows.
+        // the size, and a large prune of the buckets left in it made recent rows give way to a log
+        // that a checkpoint empties. One that does not wait: a reader that pins the log held the
+        // only writer of the query log for the busy wait of five seconds, and rows waited in the
+        // queue meanwhile. A log that a reader holds counts as it is, as in the prune of the rows.
         Ok(_) => checkpoint_without_waiting(connection, path),
         Err(error) => tracing::warn!(target: TARGET, %error, "could not prune the hourly buckets"),
     }
@@ -226,10 +224,9 @@ pub(super) fn pass(
                 counting = true;
                 (Known::Unmeasured, false)
             }
-            // Measured again at its own deadline, the next minute, and not with the catch-up of
-            // the rows: an `Over` of the rows ran the failed step again at once, on every turn of
-            // the writer (reviews R-RET-003 and R-RET2-001). The rows still give way by size,
-            // because the size protects the machine.
+            // Measured again at its own deadline, the next minute, and not with the catch-up of the
+            // rows: an `Over` of the rows ran the failed step again at once, on every turn of the
+            // writer. The rows still give way by size, because the size protects the machine.
             Err(error) => {
                 tracing::warn!(target: TARGET, %error, "could not hold the lists of the hours to their share");
                 lists_failed = true;
@@ -238,8 +235,8 @@ pub(super) fn pass(
         }
     };
 
-    // By age the rows go as ever. By size they wait for the next measure where they may not go,
-    // and go a little sooner where a publication of the fold waits for room (Zeus decision 690).
+    // By age the rows go as ever. By size they wait for the next measure where they may not go, and
+    // go a little sooner where a publication of the fold waits for room.
     let swept = prune_within(
         connection,
         if rows_may_go {
@@ -260,7 +257,7 @@ pub(super) fn pass(
     );
     if swept.vacuumed {
         // A measure that runs can hold the pages before the `VACUUM`, and the forget after it can
-        // have failed: give the measure up, and measure again (review R-LM2-001).
+        // have failed: give the measure up, and measure again.
         recount.give_up();
         lists = Known::Unmeasured;
     }
@@ -377,16 +374,15 @@ impl Pruning {
 
     /// Whether a pass is due: once a minute, and at once while the last one stopped with more to
     /// remove. A store that is spent waits the minute, rather than running a pass that removes
-    /// nothing on every turn of the writer (plan pass RET-P-001).
+    /// nothing on every turn of the writer.
     ///
-    /// And when the minute of a failed step of the lists has gone by. The catch-up of the rows
-    /// sets back the minute of the passes, so without this the retry waited for a pass up to a
-    /// minute past its own deadline (review R-RET3-002).
+    /// And when the minute of a failed step of the lists has gone by. The catch-up of the rows sets
+    /// back the minute of the passes, so without this the retry waited for a pass up to a minute
+    /// past its own deadline.
     ///
     /// And when a measure of the lists on its own snapshot ended, so the rows that waited for it
-    /// give way without a minute more. Not while a failed step of the lists waits its
-    /// minute: the pass would not take the answer, and would run on every turn of the writer
-    /// (review A-LM-003).
+    /// give way without a minute more. Not while a failed step of the lists waits its minute: the
+    /// pass would not take the answer, and would run on every turn of the writer.
     pub(super) fn due(&self) -> bool {
         let may_try_lists = self.lists_retry.is_none_or(|retry| Instant::now() >= retry);
         self.over

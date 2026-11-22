@@ -1,10 +1,10 @@
 //! The gates that hold the open of the query log, for tests.
 //!
-//! A test of "the server answers while the query log opens" needs an open that waits as long as
-//! the test says, and a slow migration is not something a test can make on demand. A lock of
-//! another connection does not hold the open either: `open::open` sets `auto_vacuum` before it
-//! sets its wait, and that pragma writes, so the open fails after the wait of 5 s that `rusqlite`
-//! gives a connection (`10-web-console/06-query-log.md`, plan pass QP-03).
+//! A test of "the server answers while the query log opens" needs an open that waits as long as the
+//! test says, and a slow migration is not something a test can make on demand. A lock of another
+//! connection does not hold the open either: `open::open` sets `auto_vacuum` before it sets its
+//! wait, and that pragma writes, so the open fails after the wait of 5 s that `rusqlite` gives a
+//! connection.
 //!
 //! So a gate holds the writer at a point of the open, until the test releases it. In process, a
 //! test takes a [`Gate`]. Across processes, for a test of the binary, the variable [`VARIABLE`]
@@ -503,10 +503,10 @@ mod tests {
         drop(gate);
     }
 
-    /// Why a gate is needed rather than a lock: the setup of `open::open` writes at `PRAGMA
-    /// auto_vacuum`, before it sets the long wait of a migration, so an open beside a held lock
-    /// fails after the wait of a connection rather than waiting (plan pass QP-03). Break: no
-    /// `auto_vacuum` pragma in `open::open`, and the open of a log with no migration due succeeds.
+    /// Why a gate is needed rather than a lock: the setup of `open::open` writes at
+    /// `PRAGMA auto_vacuum`, before it sets the long wait of a migration, so an open beside a held
+    /// lock fails after the wait of a connection rather than waiting. Break: no `auto_vacuum`
+    /// pragma in `open::open`, and the open of a log with no migration due succeeds.
     #[test]
     fn an_open_beside_a_held_lock_fails_after_the_wait_of_a_connection() {
         let dir = tempfile::tempdir().unwrap();

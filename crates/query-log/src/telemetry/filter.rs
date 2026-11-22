@@ -101,8 +101,8 @@ impl NamePart {
     }
 }
 
-/// The index that the walk to older rows reads along (`06-query-log.md`, "Each answer reads a
-/// bounded number of rows"). A name is rarer than an address, so it wins.
+/// The index that the walk to older rows reads along, so each answer reads a bounded number of
+/// rows. A name is rarer than an address, so it wins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Along {
     Time,

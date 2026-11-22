@@ -16,8 +16,8 @@ use super::{PRUNE_ROWS, Retention, StoreError, checkpoint_without_waiting, room}
 /// `manual/server/observability.md` names.
 const TARGET: &str = "state::telemetry::share";
 
-/// The three lists of an hour, which ADR-320 holds to [`Retention::share`] together. The record
-/// types and the response codes of an hour are small and are counts, so they go with the bucket.
+/// The three lists of an hour, which are held to [`Retention::share`] together. The record types
+/// and the response codes of an hour are small and are counts, so they go with the bucket.
 pub(super) const LISTS: [&str; 3] = ["stats_domains", "stats_clients", "stats_blocked"];
 
 /// What the step of the lists found.
@@ -52,14 +52,13 @@ enum Cutting {
 /// codes and kept counts, stay.
 ///
 /// The measure is the pages of the lists, from the count that each write of them keeps
-/// (`pages.rs`, ADR-323), so it reads none of their pages. Where the count is not known, as after
-/// the migration that adds it or a `VACUUM`, `recount` measures them first: on the writer in a
-/// small file, and on a thread of its own in a larger one, which answers [`Lists::Counting`] until
-/// it ends. The cut takes the
-/// oldest hour, then the next, and counts the pages each gives back, until the lists are within
-/// their share or [`PRUNE_ROWS`] rows went, at least one hour; the last hour can pass that budget
-/// by its own rows. A cut answers [`Lists::Cut`], and the next pass reads the count again before
-/// a row gives way by size (review R-RET-002).
+/// (`pages.rs`), so it reads none of their pages. Where the count is not known, as after the
+/// migration that adds it or a `VACUUM`, `recount` measures them first: on the writer in a small
+/// file, and on a thread of its own in a larger one, which answers [`Lists::Counting`] until it
+/// ends. The cut takes the oldest hour, then the next, and counts the pages each gives back, until
+/// the lists are within their share or [`PRUNE_ROWS`] rows went, at least one hour; the last hour
+/// can pass that budget by its own rows. A cut answers [`Lists::Cut`], and the next pass reads the
+/// count again before a row gives way by size.
 pub(super) fn hold_lists(
     connection: &Connection,
     retention: Retention,
@@ -99,9 +98,9 @@ pub(super) fn hold_lists(
     }
     // Pages back to the filesystem, and the write-ahead log of the delete folded in, as the prune
     // of the rows does: the log counts against the size, and a large cut left in it reads as data.
-    // Without waiting for a reader that pins the log, as there (review R-RET3-001). And as there, no
-    // page moves while a reader holds the log, a fold on its snapshot too: a moved page is a frame
-    // that the reader keeps (ADR-324, review R-FS-002).
+    // Without waiting for a reader that pins the log, as there. And as there, no page moves while a
+    // reader holds the log, a fold on its snapshot too: a moved page is a frame that the reader
+    // keeps.
     if super::admit::steps::may_move_pages(connection, path) {
         if let Err(error) =
             room::incremental_vacuum(connection, super::admit::writer::budget().pages)
@@ -273,7 +272,7 @@ pub(super) fn lists_bytes(connection: &Connection) -> Result<u64, StoreError> {
 
 /// [`lists_bytes`], which asks `stopped` before each tree and each 1024 pages, and ends with an
 /// error where it answers true. It reads a row a page: the sum of `aggregate = 1` walks a whole
-/// tree in one step, so neither the question nor an interrupt reached it (review R-LM-003).
+/// tree in one step, so neither the question nor an interrupt reached it.
 pub(super) fn lists_bytes_until(
     connection: &Connection,
     stopped: &dyn Fn() -> bool,

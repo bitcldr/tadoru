@@ -1,5 +1,4 @@
-//! The room of a redaction of the query log, measured before its first write (ADR-333,
-//! `10-web-console/06-query-log.md`, "The room of a redaction").
+//! The room of a redaction of the query log, measured before its first write.
 //!
 //! A redaction rewrites about the whole table: each page of `queries` and of the index of the
 //! column goes to the write-ahead log once, and with `secure_delete = ON` each page that it frees
@@ -212,9 +211,9 @@ pub(in crate::telemetry) enum Narrow {
     Yes,
 }
 
-/// The pages of the file and the bounds of its rows, from the header and five seeks: each
-/// `MIN` and `MAX` is a query of its own, which SQLite answers from one end of an index. One
-/// statement with four aggregates walks the whole table instead (review RC-001).
+/// The pages of the file and the bounds of its rows, from the header and five seeks: each `MIN` and
+/// `MAX` is a query of its own, which SQLite answers from one end of an index. One statement with
+/// four aggregates walks the whole table instead.
 pub(in crate::telemetry) fn shape(connection: &Connection) -> Result<Shape, StoreError> {
     let failed = |error: rusqlite::Error| StoreError::failed("measuring a redaction", &error);
     let number =
@@ -266,8 +265,8 @@ pub(in crate::telemetry) const SHAPE: &str =
             (SELECT MIN(at) FROM queries), (SELECT MAX(at) FROM queries),
             (SELECT folded_rowid FROM stats_watermark WHERE id = 1)";
 
-/// The most waiting rows that the quick figure reads before it counts every hour of the log
-/// (decision 217, for now).
+/// The most waiting rows that the quick figure reads before it counts every hour of the log. A
+/// first figure, not a measured one.
 const WALK_ROWS: u64 = 65_536;
 
 /// [`WALK_ROWS`], or what a test sets on its thread.
@@ -305,9 +304,9 @@ fn quick_walk(connection: &Connection) -> Result<Waiting, StoreError> {
     }
 }
 
-/// The statement that reads the time of each waiting row, in the order of the key and at most
-/// `?1` rows: a walk of the rows past the watermark with no sort, so the measure writes no
-/// temporary file (RC-R2-003). `at` is the second column, so no overflow page is read.
+/// The statement that reads the time of each waiting row, in the order of the key and at most `?1`
+/// rows: a walk of the rows past the watermark with no sort, so the measure writes no temporary
+/// file. `at` is the second column, so no overflow page is read.
 pub(in crate::telemetry) const WAITING_AT: &str = "SELECT at FROM queries
   WHERE id > COALESCE((SELECT folded_rowid FROM stats_watermark WHERE id = 1), 0)
   ORDER BY id LIMIT ?1";
@@ -326,9 +325,9 @@ pub(in crate::telemetry) enum Waiting {
 
 /// Walk the waiting rows, at most `limit` of them, and follow the passes of the fold over them: a
 /// pass holds at most [`HOURS_PER_PASS`] hours, and the first row of one more hour starts the next,
-/// as [`crate::telemetry::pending`] cuts them. Each hour of each pass is a rebuild (RC-R3-001,
-/// RG-P-004). `stopped` is asked after each read, the last one included, so a walk that ran past
-/// its time never answers [`Waiting::Walked`]; a read that blocks is not cut short.
+/// as [`crate::telemetry::pending`] cuts them. Each hour of each pass is a rebuild. `stopped` is
+/// asked after each read, the last one included, so a walk that ran past its time never answers
+/// [`Waiting::Walked`]; a read that blocks is not cut short.
 pub(in crate::telemetry) fn walk(
     connection: &Connection,
     limit: Option<u64>,
@@ -402,9 +401,9 @@ pub(in crate::telemetry) const HOUR_ROWS: &str =
 
 /// The backlog of a walk. Where every waiting row was read, each hour that the fold rebuilds is
 /// counted up to [`PROBE_ROWS`] through the index of the time, over the rows that its fold reads;
-/// past [`PROBE_HOURS`] hours, or an hour of [`PROBE_ROWS`], every row of the log (RC-R2-005).
-/// Past the bound of the walk, every hour of the log, each waiting row as a rebuild, and every row
-/// of the log in one hour.
+/// past [`PROBE_HOURS`] hours, or an hour of [`PROBE_ROWS`], every row of the log. Past the bound
+/// of the walk, every hour of the log, each waiting row as a rebuild, and every row of the log in
+/// one hour.
 pub(in crate::telemetry) fn backlog(
     connection: &Connection,
     shape: &Shape,
@@ -630,8 +629,8 @@ fn quick(shape: &Shape, backlog: &Backlog, column: Column, purge: bool, folds: b
         Fold {
             new_pages: written.saturating_add(backlog.rebuilds.saturating_mul(count_pages(shape))),
             // The fold frees only lists that the file holds, or lists that it wrote in an earlier
-            // pass: no bound for each hour holds the lists of an older build (RC-R3-002, RG-P-005).
-            // With no rebuild, it frees nothing.
+            // pass: no bound for each hour holds the lists of an older build. With no rebuild, it
+            // frees nothing.
             freed_pages: match backlog.rebuilds {
                 0 => 0,
                 _ => held(shape).saturating_add(written),
@@ -762,15 +761,14 @@ pub(in crate::telemetry) const HOUR_KEYS: &str =
 /// What the fold of the waiting hours writes. It rebuilds an hour from all of its rows: its lists
 /// from the keys of its questions, which bound the new pages, and in place of the lists that the
 /// hour holds now, which it frees, whatever their size. All three lists, whatever the switches,
-/// which a reload can change before a pass. The lists that it frees are every list page
-/// of the file, as in the quick figure: a count and a longest key do not bound the pages of the
-/// rows of an hour, which a file can hold scattered through the tree (RG-001, decision 226). An
-/// hour that the fold rebuilds in more than one pass
-/// writes its lists again each time, and frees the ones that the pass before wrote; each
-/// rebuild changes its count trees. The sorts: the one that finds the waiting hours,
-/// over every waiting row, an update too, and those of the lists of one hour at a time (RC-R2-002).
-/// No statement here sorts, so the measure itself writes no temporary file. A walk of the quick
-/// figure that read every waiting row is not read again.
+/// which a reload can change before a pass. The lists that it frees are every list page of the
+/// file, as in the quick figure: a count and a longest key do not bound the pages of the rows of an
+/// hour, which a file can hold scattered through the tree. An hour that the fold rebuilds in more
+/// than one pass writes its lists again each time, and frees the ones that the pass before wrote;
+/// each rebuild changes its count trees. The sorts: the one that finds the waiting hours, over
+/// every waiting row, an update too, and those of the lists of one hour at a time. No statement
+/// here sorts, so the measure itself writes no temporary file. A walk of the quick figure that read
+/// every waiting row is not read again.
 fn waiting_fold(
     connection: &Connection,
     shape: &Shape,
@@ -832,7 +830,7 @@ fn waiting_fold(
 
 /// The bytes of the pages of the tables `tables` and of every index on them, read a page a row so
 /// that `stopped` is asked each 1024 pages (a sum of `aggregate = 1` walks a whole tree in one
-/// step, review R-LM-003).
+/// step).
 fn trees_bytes(
     connection: &Connection,
     tables: &[&str],
@@ -1045,7 +1043,7 @@ pub(in crate::telemetry) fn room_of(
     let measured = measure(connection, column, purge, &fits)?;
     #[cfg(test)]
     crate::telemetry::redaction_steps::run(crate::telemetry::redaction_steps::Step::Decision);
-    // Read again whatever the first reading gave, and judge each disk on its own (RC-R2-004).
+    // Read again whatever the first reading gave, and judge each disk on its own.
     let free = free_space(connection, path, "before the decision")?.or(first);
     let temp = temp_disk(path);
     let (temp_dir, temp_free) = match &temp {

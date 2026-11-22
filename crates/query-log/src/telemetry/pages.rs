@@ -1,6 +1,5 @@
-//! The count of the pages of the lists of the hours, which each write of a list keeps, so the
-//! share of the lists is known without reading their pages (ADR-323,
-//! `10-web-console/07-hourly-stats.md`).
+//! The count of the pages of the lists of the hours, which each write of a list keeps, so the share
+//! of the lists is known without reading their pages.
 //!
 //! Inside a transaction of the writer, `page_count` less `freelist_count` less the pointer-map
 //! pages and the lock-byte page is the number of pages of every b-tree of the file, and both

@@ -11,9 +11,6 @@
 //! One writer, on a thread of its own, with a connection that never leaves it. A
 //! `spawn_blocking` per row would spend more on scheduling than on writing.
 //! Readers get a second connection, opened read-only.
-//!
-//! See `docs/03-config-store-and-api/08-state-stores.md` and
-//! `docs/03-config-store-and-api/11-query-log.md`.
 
 use std::borrow::Cow;
 use std::net::IpAddr;
@@ -293,9 +290,8 @@ pub const PRUNE_EVERY: Duration = Duration::from_secs(60);
 /// the pending record end soon after a person deletes the copy.
 pub const OLD_COPY_EVERY: Duration = Duration::from_secs(60);
 
-/// An old copy that is still there, or a pending record whose end did not write yet (step 7
-/// owed, review PC-X-005): its record, the report that the log told last, and when the writer
-/// looked.
+/// An old copy that is still there, or a pending record whose end did not write yet: its record,
+/// the report that the log told last, and when the writer looked.
 #[derive(Debug)]
 struct Watching {
     watch: old_copy::Watch,
@@ -496,12 +492,12 @@ impl Current {
 struct Current {
     retention: Retention,
     /// The room of a store in memory, from its place on, fixed until a restart. Three quarters of
-    /// it bound `max_bytes`, and the counts of `stats_max_age` must fit a quarter of that (ADR-340
-    /// point 3). `None` on the disk.
+    /// it bound `max_bytes`, and the counts of `stats_max_age` must fit a quarter of that. `None`
+    /// on the disk.
     room: Option<Room>,
     /// False until the first [`Limits::set`]. The store opens before the configuration is read,
     /// with bounds that stand in for it, and a prune with those could delete what a larger
-    /// configured bound keeps (plan pass RET-P-002).
+    /// configured bound keeps.
     given: bool,
 }
 
@@ -543,8 +539,8 @@ impl Limits {
     }
 
     /// [`Self::for_a_pass`] with the judgment of the counts on the room of a store in memory, from
-    /// the same read, so the check of a pass and its prune use one set of bounds (review
-    /// QP-P-002). On the disk the counts always fit.
+    /// the same read, so the check of a pass and its prune use one set of bounds. On the disk the
+    /// counts always fit.
     fn judged_for_a_pass(&self) -> Option<Result<Retention, Unfit>> {
         let current = *self.locked();
         current.given.then(|| current.judged())
@@ -578,11 +574,10 @@ pub enum Source {
     /// Answered from the cache.
     Cache,
     /// Answered from the cache past the answer's time to live, because no current answer came
-    /// (RFC 8767, `06-advanced-cache/01-serve-stale.md`). A row with it says which names an outage
-    /// touched.
+    /// (RFC 8767). A row with it says which names an outage touched.
     Stale,
-    /// Made from the spans of denials the server proved before, with no entry stored under the
-    /// name and no query upstream (RFC 8198, `07-dnssec-validation/03-denial-of-existence.md`).
+    /// Made from the spans of denials the server proved before, with no entry stored under the name
+    /// and no query upstream (RFC 8198).
     Synthesized,
     /// Asked upstream.
     Forwarded,
@@ -590,7 +585,7 @@ pub enum Source {
     Recursed,
     /// Answered from this server's own data.
     Local,
-    /// Refused by policy, which phase 04 fills in.
+    /// Refused by policy.
     Blocked,
 }
 
@@ -646,7 +641,7 @@ pub enum Policy {
     Applied,
     /// The client is in `bypass`, so the policy never ran for this query.
     Bypassed,
-    /// The policy was off for every client, from the disable switch phase 04 finishes.
+    /// The policy was off for every client, from the disable switch.
     Disabled,
     /// The client's group carries `blocking = false`, so nothing was tested for it.
     ///
@@ -751,9 +746,9 @@ impl Origin {
 /// Owned, because it outlives the query that made it: the query path hands it to
 /// a queue and goes back to answering.
 ///
-/// `client`, `client_name` and `name` are `Option` because `12-privacy-levels.md` can
-/// leave them out. What is not written cannot leak, so the redaction happens before a
-/// row reaches here rather than when it is read.
+/// `client`, `client_name` and `name` are `Option` because the privacy switches can leave them out.
+/// What is not written cannot leak, so the redaction happens before a row reaches here rather than
+/// when it is read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueryRow {
     /// When the query arrived, in milliseconds since the Unix epoch.
@@ -790,11 +785,11 @@ pub struct QueryRow {
     /// came from. `store_names` covers it, because the servers of a `[[forward]]` name the suffix
     /// that the name is under.
     pub upstream: Option<String>,
-    /// The validation state, from phase 07.
+    /// The DNSSEC validation state.
     pub dnssec: Option<String>,
     /// Why `block_group`, `block_list` and `block_rule` are empty, when they are.
     pub policy: Policy,
-    /// Which client group's policy applied, from phase 04.
+    /// Which client group's policy applied.
     pub block_group: Option<String>,
     /// Which kind of rule blocked it, beside the list that holds the rule.
     ///
@@ -878,8 +873,7 @@ impl QueryRow {
     }
 }
 
-/// What kind of request a row records: a question, or a dynamic update (opcode 5,
-/// `09-authoritative-zones/05-dynamic-updates.md`).
+/// What kind of request a row records: a question, or a dynamic update (opcode 5).
 ///
 /// One column, so a later kind, such as a transfer or a NOTIFY, is one more word rather than one
 /// more column. Every row before migration 9 recorded a question, so that is what such a row reads.
@@ -978,10 +972,9 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 2,
         statements: "
-        -- What was cleared, when, and by whom. Turning a privacy setting off stops
-        -- new rows carrying a value, and an operator can ask for the old ones to be
-        -- cleared as well. That is a thing somebody did, so it is written down
-        -- (`12-privacy-levels.md`).
+        -- What was cleared, when, and by whom. Turning a privacy setting off stops new rows
+        -- carrying a value, and an operator can ask for the old ones to be cleared as well. That is
+        -- a thing somebody did, so it is written down.
         --
         -- Here rather than in the configuration audit log, because that log records
         -- configuration commands and this changes state rather than configuration.
@@ -1001,9 +994,9 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 3,
         statements: "
-        -- What happened in one hour, from the rows of that hour. The query log
-        -- answers about one client or one name; these answer about all of them at
-        -- once, which is what a dashboard asks (`13-stats.md`).
+        -- What happened in one hour, from the rows of that hour. The query log answers about one
+        -- client or one name; these answer about all of them at once, which is what a dashboard
+        -- asks.
         --
         -- The hour is the key, so a bucket is addressable rather than found by a
         -- range, and folding one hour twice writes the same row.
@@ -1011,7 +1004,7 @@ const MIGRATIONS: &[Migration] = &[
             -- The start of the hour, in milliseconds since the Unix epoch.
             hour        INTEGER PRIMARY KEY,
             queries     INTEGER NOT NULL,
-            -- Refused by policy, which phase 04 fills in.
+            -- Refused by policy.
             blocked     INTEGER NOT NULL,
             -- Answered from the cache.
             cached      INTEGER NOT NULL,
@@ -1066,19 +1059,17 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 4,
         statements: "
-        -- Why `block_list` and `block_rule` are empty, when they are: a query nobody blocked,
-        -- or one the policy never ran for at all. `applied` by default, which is what every
-        -- row before this migration meant without a column to say so
-        -- (`04-blocking-and-first-deploy/04-blocking-responses.md`).
+        -- Why `block_list` and `block_rule` are empty, when they are: a query nobody blocked, or
+        -- one the policy never ran for at all. `applied` by default, which is what every row before
+        -- this migration meant without a column to say so.
         ALTER TABLE queries ADD COLUMN policy TEXT NOT NULL DEFAULT 'applied';
     ",
     },
     Migration {
         version: 5,
         statements: "
-        -- Which client the operator named, beside the address the query came from
-        -- (`04-blocking-and-first-deploy/05-client-identity.md`). The name rather than the
-        -- number: a number means nothing once the file changes, and a reader of one row
+        -- Which client the operator named, beside the address the query came from. The name rather
+        -- than the number: a number means nothing once the file changes, and a reader of one row
         -- must not need the revision it was written under.
         --
         -- Nullable, because `store_clients = false` leaves out who asked, and because every
@@ -1089,10 +1080,9 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 6,
         statements: "
-        -- Which kind of rule blocked it, beside the list that holds the rule
-        -- (`04-blocking-and-first-deploy/06-client-groups.md`). A source id alone cannot say
-        -- it, because a source called `baseline` collides with the word for an operator's own
-        -- entry.
+        -- Which kind of rule blocked it, beside the list that holds the rule. A source id alone
+        -- cannot say it, because a source called `baseline` collides with the word for an
+        -- operator's own entry.
         --
         -- Nullable and with no default, unlike `policy`. A query nobody blocked has no origin,
         -- and a row written before this migration has none either. `applied` was the truth
@@ -1103,10 +1093,9 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 7,
         statements: "
-        -- The Extended DNS Error codes the client received, as numbers in wire order and
-        -- separated by commas (`07-dnssec-validation/06-extended-dns-errors.md`). The text of
-        -- each code is not stored: it holds a list name, a rule or a note, and the columns that
-        -- hold those follow the privacy switches.
+        -- The Extended DNS Error codes the client received, as numbers in wire order and separated
+        -- by commas. The text of each code is not stored: it holds a list name, a rule or a note,
+        -- and the columns that hold those follow the privacy switches.
         --
         -- Nullable, with empty text for an answer that carried no code. The builds just before
         -- this migration sent codes and did not record them, so an empty default says `none`
@@ -1117,9 +1106,8 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 8,
         statements: "
-        -- The peer that relayed the query, where a header named the client in `client`
-        -- (`08-encrypted-transports/07-proxy-protocol.md`). `store_clients` covers it as it
-        -- covers `client`.
+        -- The peer that relayed the query, where a header named the client in `client`.
+        -- `store_clients` covers it as it covers `client`.
         --
         -- Nullable, because a query that came from its client has no relay, and because every
         -- row written before this migration has none to give.
@@ -1129,19 +1117,19 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 9,
         statements: "
-        -- What kind of request the row records: `query`, or `update` for a dynamic update
-        -- (`09-authoritative-zones/05-dynamic-updates.md`). `query` by default, which is what
-        -- every row before this migration recorded: no older build wrote a row for an update.
+        -- What kind of request the row records: `query`, or `update` for a dynamic update. `query`
+        -- by default, which is what every row before this migration recorded: no build before this
+        -- migration wrote a row for an update.
         ALTER TABLE queries ADD COLUMN kind TEXT NOT NULL DEFAULT 'query';
     ",
     },
     Migration {
         version: 10,
         statements: "
-        -- An identifier that no row gets twice (`10-web-console/06-query-log.md`). The table had
-        -- no `INTEGER PRIMARY KEY`, so a new row took the largest rowid plus one, and a prune that
-        -- removed the largest rowid let the next row take it again. The watermark of the folding
-        -- then skipped the new rows. `AUTOINCREMENT` keeps the largest identifier ever given.
+        -- An identifier that no row gets twice. The table had no `INTEGER PRIMARY KEY`, so a new
+        -- row took the largest rowid plus one, and a prune that removed the largest rowid let the
+        -- next row take it again. The watermark of the folding then skipped the new rows.
+        -- `AUTOINCREMENT` keeps the largest identifier ever given.
         --
         -- SQLite cannot add a primary key to a table, so the table is copied whole, in the one
         -- transaction of this step: the file is at version 9 with the old table, or at 10 with
@@ -1216,31 +1204,30 @@ const MIGRATIONS: &[Migration] = &[
         version: 11,
         statements: "
         -- The group of the client that asked, for every query, beside `block_group`, which names
-        -- the group of a blocked query alone (`10-web-console/06-query-log.md`, \"The filters\").
-        -- The name and not a number, as for `client_name`: a group has no number that outlives
-        -- its revision. Nullable, because `store_clients = false` leaves out who asked, and a row
-        -- written before this migration has no group to give. No index: a filter reads it inside
-        -- the walk of another index, and an index here sorts the whole table in this step.
+        -- the group of a blocked query alone. The name and not a number, as for `client_name`: a
+        -- group has no number that outlives its revision. Nullable, because `store_clients = false`
+        -- leaves out who asked, and a row written before this migration has no group to give. No
+        -- index: a filter reads it inside the walk of another index, and an index here sorts the
+        -- whole table in this step.
         ALTER TABLE queries ADD COLUMN client_group TEXT;
 
         -- The names that builds since migration 10 wrote as the client sent them, before
-        -- `write_batch` folded each name (`10-web-console/06-query-log.md`, \"Names in lower
-        -- case\"). `lower` folds ASCII alone, as migration 10 and `write_batch` do. The `WHERE`
-        -- writes only a row that changes, so a log that holds none is read and not written. A
-        -- missing name stays missing, because `NULL <> NULL` is not true. The prepare of this
-        -- step checks the room that the fold needs (`room.rs`).
+        -- `write_batch` folded each name to lower case. `lower` folds ASCII alone, as migration 10
+        -- and `write_batch` do. The `WHERE` writes only a row that changes, so a log that holds
+        -- none is read and not written. A missing name stays missing, because `NULL <> NULL` is not
+        -- true. The prepare of this step checks the room that the fold needs (`room.rs`).
         UPDATE queries SET name = lower(name) WHERE name <> lower(name);
     ",
     },
     Migration {
         version: 12,
         statements: "
-        -- The order of the sort by the time an answer took (`10-web-console/06-query-log.md`,
-        -- \"The index of the sort by time taken\"). The index holds `(elapsed_us, at, id)`, which is the key of the sort, so a
-        -- page walks it in order with no sort, and checks its range of `at` in the index before it
-        -- reads a row. It is a cost on every insert, and the one index that a sort adds:
-        -- `elapsed_us` never changes after the write, so a row keeps its place across pages. The
-        -- prepare of this step checks the room that the index needs (`room.rs`).
+        -- The order of the sort by the time an answer took. The index holds `(elapsed_us, at, id)`,
+        -- which is the key of the sort, so a page walks it in order with no sort, and checks its
+        -- range of `at` in the index before it reads a row. It is a cost on every insert, and the
+        -- one index that a sort adds: `elapsed_us` never changes after the write, so a row keeps
+        -- its place across pages. The prepare of this step checks the room that the index needs
+        -- (`room.rs`).
         CREATE INDEX queries_by_duration ON queries (elapsed_us, at);
     ",
     },
@@ -1248,23 +1235,21 @@ const MIGRATIONS: &[Migration] = &[
         version: 13,
         statements: "
         -- The path of an answer: each exchange that forwarding or recursion had with a server for
-        -- the query, as JSON in the manner of `chain` (`10-web-console/06-query-log.md`, \"What the
-        -- row records\"). Read whole and never filtered, so no index. Nullable, because a query that
-        -- no resolution answered has no path, `store_names = false` leaves it out, and a row
-        -- written before this migration has none to give. `ADD COLUMN` writes no row, so the
-        -- prepare of this step checks no room.
+        -- the query, as JSON in the manner of `chain`. Read whole and never filtered, so no index.
+        -- Nullable, because a query that no resolution answered has no path, `store_names = false`
+        -- leaves it out, and a row written before this migration has none to give. `ADD COLUMN`
+        -- writes no row, so the prepare of this step checks no room.
         ALTER TABLE queries ADD COLUMN path TEXT;
     ",
     },
     Migration {
         version: 14,
         statements: "
-        -- The transport that the query came over, and whether the response that the client got
-        -- has the AA bit (`10-web-console/07-hourly-stats.md`, \"Two new facts of a row\"). The
-        -- counts of an hour by transport and of authoritative answers read them. Both name a
-        -- protocol fact, and neither a machine nor a name, so neither privacy switch covers them.
-        -- Nullable, because a row written before this migration has neither. `ADD COLUMN` writes
-        -- no row, so the prepare of this step checks no room.
+        -- The transport that the query came over, and whether the response that the client got has
+        -- the AA bit. The counts of an hour by transport and of authoritative answers read them.
+        -- Both name a protocol fact, and neither a machine nor a name, so neither privacy switch
+        -- covers them. Nullable, because a row written before this migration has neither.
+        -- `ADD COLUMN` writes no row, so the prepare of this step checks no room.
         ALTER TABLE queries ADD COLUMN transport TEXT;
         ALTER TABLE queries ADD COLUMN authoritative INTEGER;
     ",
@@ -1272,11 +1257,11 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 15,
         statements: "
-        -- The counts of an hour that the console draws (`10-web-console/07-hourly-stats.md`, \"The
-        -- new counts of an hour\"). Each counts the questions of the hour (`kind = 'query'`), and
-        -- an update in none. Nullable: a bucket that a build before this migration folded keeps
-        -- NULL until a new row lands in its hour and the fold rebuilds it. The step rewrites no
-        -- row, and its table starts empty, so the prepare of this step checks no room.
+        -- The counts of an hour that the console draws. Each counts the questions of the hour
+        -- (`kind = 'query'`), and an update in none. Nullable: a bucket that a build before this
+        -- migration folded keeps NULL until a new row lands in its hour and the fold rebuilds it.
+        -- The step rewrites no row, and its table starts empty, so the prepare of this step checks
+        -- no room.
         --
         -- The distinct devices that asked: a name of `clients.toml` once, and an address with no
         -- name once. NULL where no row of the hour carries either, and for an hour first folded
@@ -1325,12 +1310,12 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 16,
         statements: "
-        -- Three lists of each hour (`10-web-console/07-hourly-stats.md`, \"Three new tables\"):
-        -- the record types, the response codes and the blocked names of the questions of the hour.
-        -- The fold rebuilds them with the bucket, in its transaction, and they go with it. The step
-        -- writes no row: an hour that a build before it folded has no list, and keeps none until a
-        -- new row lands in its hour. So the prepare of this step checks no room. Each read is by
-        -- hour or by a range of hours, the first column of each key, so no other index.
+        -- Three lists of each hour: the record types, the response codes and the blocked names of
+        -- the questions of the hour. The fold rebuilds them with the bucket, in its transaction,
+        -- and they go with it. The step writes no row: an hour that a build before it folded has no
+        -- list, and keeps none until a new row lands in its hour. So the prepare of this step
+        -- checks no room. Each read is by hour or by a range of hours, the first column of each
+        -- key, so no other index.
         --
         -- The 32 most frequent types of the hour, and one row with -1 for the rest, so the rows
         -- sum to `queries` of the hour. A type is never negative, so -1 is no type.
@@ -1361,12 +1346,12 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 17,
         statements: "
-        -- The count of the pages of the three lists of the hours, which each write of them keeps
-        -- in its own transaction, so the share of the lists is known without reading their pages
-        -- (ADR-323, `telemetry/pages.rs`). Not known until a measure sets it: `pages` sums the
-        -- changes meanwhile, and the measure adds what it lacked. `epoch` moves at each forget,
-        -- so a measure from before it is not added after it. A later migration that writes a
-        -- list table forgets the count in the same migration.
+        -- The count of the pages of the three lists of the hours, which each write of them keeps in
+        -- its own transaction, so the share of the lists is known without reading their pages
+        -- (`telemetry/pages.rs`). Not known until a measure sets it: `pages` sums the changes
+        -- meanwhile, and the measure adds what it lacked. `epoch` moves at each forget, so a
+        -- measure from before it is not added after it. A later migration that writes a list table
+        -- forgets the count in the same migration.
         CREATE TABLE stats_lists_pages (
             id    INTEGER PRIMARY KEY CHECK (id = 1),
             pages INTEGER NOT NULL,
@@ -1380,22 +1365,23 @@ const MIGRATIONS: &[Migration] = &[
         version: 18,
         statements: "
         -- The questions of the hour in each of 42 bands of time, so a range of hours has its
-        -- percentiles within a band (ADR-329, `telemetry/bands.rs`). Band 0 is under 100 us, bands 1
-        -- to 40 are eight a decade up to 10 s, band 41 is 10 s and more, and a band holds its lower
-        -- edge. One blob, version 1: the byte 1, then one unsigned LEB128 count for each band, band
-        -- 0 first, with the zeros at the end left out. NULL for a bucket that a build before this
+        -- percentiles within a band (`telemetry/bands.rs`). Band 0 is under 100 us, bands 1 to 40
+        -- are eight a decade up to 10 s, band 41 is 10 s and more, and a band holds its lower edge.
+        -- One blob, version 1: the byte 1, then one unsigned LEB128 count for each band, band 0
+        -- first, with the zeros at the end left out. NULL for a bucket that a build before this
         -- migration folded, until a new row lands in its hour, for an hour of 2^31 questions or
         -- more, and for an hour with a negative time. The fold writes it with the bucket, so a
-        -- redaction, a purge, a prune and the clear of an hour of updates need nothing of their own.
+        -- redaction, a purge, a prune and the clear of an hour of updates need nothing of their
+        -- own.
         ALTER TABLE stats_hourly ADD COLUMN bands BLOB;
 
         -- The types and the codes of each hour move to tables without a rowid, so the counts of an
-        -- hour stay within the budget of ADR-320 with their bands (decision 168). A rowid table
-        -- keeps an index of its key beside it, and each rewrite of the current hour that drops a
-        -- key and adds another leaves a hole and takes a larger rowid. Keyed by `(hour, qtype)`,
-        -- the rows of an hour sit together, and a key that comes back takes the room of the one
-        -- that went. The copy reads every row of the two tables, so the prepare of this step checks
-        -- the room of twice their pages (`room.rs`).
+        -- hour stay within their budget, a 24th of `Retention::COUNTS_PER_DAY`, with their bands. A
+        -- rowid table keeps an index of its key beside it, and each rewrite of the current hour
+        -- that drops a key and adds another leaves a hole and takes a larger rowid. Keyed by
+        -- `(hour, qtype)`, the rows of an hour sit together, and a key that comes back takes the
+        -- room of the one that went. The copy reads every row of the two tables, so the prepare of
+        -- this step checks the room of twice their pages (`room.rs`).
         CREATE TABLE stats_qtypes_new (
             hour    INTEGER NOT NULL,
             qtype   INTEGER NOT NULL,
@@ -1422,12 +1408,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 19,
         statements: "
         -- The questions of an hour over DNS over HTTPS on HTTP/3, which a row names `h3` apart from
-        -- `https` from this build on (`11-console-parity/05-resolver-and-forwarders.md`, task 21,
-        -- decision 678). A row that an older build wrote keeps `https`, and so does the count of an
-        -- hour that it folded: nothing tells such a row from one over HTTP/2. So the bucket keeps
-        -- NULL until a new row lands in its hour and the fold rebuilds it, and the read gives 0
-        -- for NULL. `stats_kept` takes 0 for the hours it holds. `ADD COLUMN` writes no row, so the
-        -- prepare of this step checks no room.
+        -- `https` from this migration on. A row that a build before it wrote keeps `https`, and so
+        -- does the count of an hour that it folded: nothing tells such a row from one over HTTP/2.
+        -- So the bucket keeps NULL until a new row lands in its hour and the fold rebuilds it, and
+        -- the read gives 0 for NULL. `stats_kept` takes 0 for the hours it holds. `ADD COLUMN`
+        -- writes no row, so the prepare of this step checks no room.
         ALTER TABLE stats_hourly ADD COLUMN h3 INTEGER;
         ALTER TABLE stats_kept ADD COLUMN h3 INTEGER NOT NULL DEFAULT 0;
     ",
@@ -1475,10 +1460,10 @@ pub struct Reports {
 /// Where the query log's database is.
 ///
 /// Only the writer thread moves it, and only forward: from `Opening` to `Ready` or to `Failed`, and
-/// from `Ready` to `Failed` where the counts of a store in memory no longer fit its room (task 19b
-/// of `11-console-parity/04-logs-and-stats.md`). [`TelemetryStore::start`] begins at `Opening`, so
-/// a long migration runs beside the start of the server rather than in front of it.
-/// [`TelemetryStore::open`] begins at `Ready`, because it opens before it returns.
+/// from `Ready` to `Failed` where the counts of a store in memory no longer fit its room.
+/// [`TelemetryStore::start`] begins at `Opening`, so a long migration runs beside the start of the
+/// server rather than in front of it. [`TelemetryStore::open`] begins at `Ready`, because it opens
+/// before it returns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lifecycle {
     /// The writer is opening the database and running its migrations. Rows wait in the queue.
@@ -1523,9 +1508,9 @@ struct Stage {
     emptied: std::sync::OnceLock<Emptied>,
     /// Where the store runs, set in the same step as `Ready` and kept after it.
     effective: std::sync::OnceLock<Effective>,
-    /// The lifecycle and every report as one value, published again under the lock of `now` at
-    /// each change, which [`TelemetryStore::reports`] reads with no wait for that lock (task 19e,
-    /// reviews QP-X-101 and QP-Z-001). Its own lock is held only to swap or clone the value.
+    /// The lifecycle and every report as one value, published again under the lock of `now` at each
+    /// change, which [`TelemetryStore::reports`] reads with no wait for that lock. Its own lock is
+    /// held only to swap or clone the value.
     published: std::sync::Mutex<Arc<Reports>>,
 }
 
@@ -1713,18 +1698,17 @@ impl Stage {
         self.publish_at(*now);
     }
 
-    /// Keep why a store in memory started empty, and publish it in the same step (review
-    /// QP-V-001).
+    /// Keep why a store in memory started empty, and publish it in the same step.
     fn keep_emptied(&self, emptied: Emptied) {
         let now = self.locked();
         let _ = self.emptied.set(emptied);
         self.publish_at(*now);
     }
 
-    /// Look at the old copy of `watch`, say what changed, and keep the report for the health
-    /// (steps 6 to 8 of "A change of the place", task 17). Where the copy is gone, a look after
-    /// the open ends the pending record (step 7). An end that does not write stays owed, and the
-    /// next look tries it again. A look writes nothing at the old place.
+    /// Look at the old copy of `watch` after a change of the place, say what changed, and keep the
+    /// report for the health. Where the copy is gone, a look after the open ends the pending
+    /// record. An end that does not write stays owed, and the next look tries it again. A look
+    /// writes nothing at the old place.
     fn look_at_old_copy(&self, watch: old_copy::Watch) {
         let mut watching = self
             .watching
@@ -1859,10 +1843,10 @@ impl Stage {
     /// Commit a step of a migration, unless a stop gave up on the open: then the step rolls back.
     ///
     /// The check and the `COMMIT` hold the lock that the stop takes to give up, so a step commits
-    /// before the give-up or not at all. A check alone left a moment between it and the `COMMIT`
-    /// in which the stop gave up and the step still committed (review SB-01). Nothing else is
-    /// locked while this holds the lock: `record` takes no lock of the stage, and a reader takes
-    /// this one alone, so the wait is one commit.
+    /// before the give-up or not at all. A check alone left a moment between it and the `COMMIT` in
+    /// which the stop gave up and the step still committed. Nothing else is locked while this holds
+    /// the lock: `record` takes no lock of the stage, and a reader takes this one alone, so the
+    /// wait is one commit.
     fn commit_unless_given_up(
         &self,
         path: &Path,
@@ -2434,11 +2418,10 @@ impl Drop for Writer {
 impl Writer {
     /// Stop the writer once it has written what it holds.
     ///
-    /// A database that still opens gets `limit`. Past it, the stop gives up and does not join:
-    /// the step of the migration that runs then rolls back, or the give-back of free pages after
-    /// it ends at its next chunk, the writer writes no row, and it counts what is on the queue as
-    /// `log_off` and ends. A join would hold the stop for as long as the migration takes
-    /// (`10-web-console/06-query-log.md`, Q1).
+    /// A database that still opens gets `limit`. Past it, the stop gives up and does not join: the
+    /// step of the migration that runs then rolls back, or the give-back of free pages after it
+    /// ends at its next chunk, the writer writes no row, and it counts what is on the queue as
+    /// `log_off` and ends. A join would hold the stop for as long as the migration takes.
     fn stop_within(&mut self, limit: Duration) {
         self.stopping.store(true, Ordering::Relaxed);
         // First, so a writer that still waits for its place ends now, and not after `limit`.
@@ -2471,8 +2454,7 @@ impl Writer {
     }
 }
 
-/// Whether a stop took the path that gives up on an open, for the tests of a stop (review
-/// SS-P-010).
+/// Whether a stop took the path that gives up on an open, for the tests of a stop.
 #[cfg(test)]
 pub(crate) mod gave_up {
     use std::cell::Cell;
@@ -2543,8 +2525,7 @@ impl TelemetryStore {
 
     /// [`Self::start`] for a store whose place is not known yet: the writer waits for
     /// [`Writer::place`], and the log is [`Lifecycle::Opening`] until its place settles and its
-    /// database opens. Rows wait in the queue meanwhile (task 15 of
-    /// `11-console-parity/04-logs-and-stats.md`).
+    /// database opens. Rows wait in the queue meanwhile.
     pub fn start_unplaced(retention: Retention) -> Telemetry {
         let (places, waiting) = std::sync::mpsc::sync_channel(1);
         let (mut telemetry, spawned) = Self::spawn(retention, Opened::InThread(waiting));
@@ -2704,7 +2685,7 @@ impl TelemetryStore {
     }
 
     /// Why the writer of a store in memory could not measure its room, and so writes no row: the
-    /// health of task 19 gives it as `unmeasured`.
+    /// health of the query log gives it as `unmeasured`.
     pub fn unmeasured(&self) -> Option<Unmeasured> {
         match &*self
             .stage
@@ -2717,9 +2698,9 @@ impl TelemetryStore {
         }
     }
 
-    /// Why a store in memory started empty at this start: a migration that did not fit its room,
-    /// or a reset that a stop left, which this start finished. The health of task 19
-    /// gives it beside `ready`.
+    /// Why a store in memory started empty at this start: a migration that did not fit its room, or
+    /// a reset that a stop left, which this start finished. The health of the query log gives it
+    /// beside `ready`.
     pub fn emptied(&self) -> Option<Emptied> {
         self.stage.emptied.get().copied()
     }
@@ -3073,8 +3054,8 @@ fn close_pass(
         None => None,
     };
 
-    // A pass that holds its snapshot past its allowance is cancelled before the prune, so the
-    // prune counts none of its log (review A-FS-002).
+    // A pass that holds its snapshot past its allowance is cancelled before the prune, so the prune
+    // counts none of its log.
     folding.bound(connection);
 
     // Every pass while there is still too much, rather than once a minute.
@@ -3125,7 +3106,7 @@ fn close_pass(
     timing.lap(upkeep::Part::FoldTurn);
 
     // After the answer of a redaction, never before it: the answer says that the values are
-    // cleared, and the scrub of the file follows (ADR-324, plan pass SD-P-001).
+    // cleared, and the scrub of the file follows.
     if sink.may_give_room_back(path) {
         scrub.run(connection, path);
     }
@@ -3268,8 +3249,7 @@ fn write_rows(
         );
         if passed == Pass::Off {
             folding.stop();
-            // A scrub that is owed waits for the next start, and its gauge goes to 0 (reviews
-            // QP-A-003 and QP-Y-001).
+            // A scrub that is owed waits for the next start, and its gauge goes to 0.
             scrub.leave_at_off(path);
             let_go_of_the_room();
             drop(connection);
@@ -3748,7 +3728,7 @@ fn in_memory(
 }
 
 /// The settings that the writer's connection of a store in memory read back, by the path of the
-/// store, for the tests of task 16c.
+/// store, for the tests of the settings of a store in memory.
 #[cfg(test)]
 pub(crate) mod memory_settings {
     use std::path::{Path, PathBuf};
@@ -3826,10 +3806,9 @@ fn turned_off(stage: &Stage, off: Off) -> Option<Connection> {
 /// The writer of a log whose database did not open, or of a store in memory that turned off at a
 /// pass: count each row as lost, until the stop.
 ///
-/// The thread stays, and the queue with it. Closing the queue let a row go in between the last
-/// read and the close, and the close then freed it with no count: every row has to be written
-/// or counted (plan pass QP-02). A fold or a redaction that raced the move to `Failed` is
-/// answered `Off`.
+/// The thread stays, and the queue with it. Closing the queue let a row go in between the last read
+/// and the close, and the close then freed it with no count: every row has to be written or
+/// counted. A fold or a redaction that raced the move to `Failed` is answered `Off`.
 fn count_while_off(
     waiting: &std::sync::mpsc::Receiver<Work>,
     dropped: &Dropped,
@@ -3923,7 +3902,7 @@ fn write_and_clear_as(
 }
 
 /// Where the writer writes its rows: its connection, what it counts, and in memory the held
-/// directory and the stage that keeps why it writes no row (task 16d, `telemetry::admit`).
+/// directory and the stage that keeps why it writes no row (`telemetry::admit`).
 struct Sink<'a> {
     connection: &'a Connection,
     dropped: &'a Arc<Dropped>,
@@ -3936,9 +3915,8 @@ struct Sink<'a> {
 }
 
 impl Sink<'_> {
-    /// At the end of a pass of the writer: a stall ends only where no write of the pass was
-    /// refused and a measure finds the room, so `full` does not flip within a pass (review
-    /// SR-A-005).
+    /// At the end of a pass of the writer: a stall ends only where no write of the pass was refused
+    /// and a measure finds the room, so `full` does not flip within a pass.
     fn end_pass(&self) {
         let refused = self.refused.replace(false);
         if let Some(held) = self.memory
@@ -4062,7 +4040,7 @@ impl Sink<'_> {
         }
         let bound = fold_bound(connection, folds)?;
         match self.admits(bound) {
-            // The aim of decision 690 stays until the publication commits.
+            // The lower aim for the data stays until the publication commits.
             Ok(()) => Ok(()),
             Err(error) => {
                 if let Some(held) = self.memory {
@@ -4079,7 +4057,7 @@ impl Sink<'_> {
 
 /// In memory, where the room refused a publication of the fold whose bound is `bound`: the data is
 /// held lower by what the room lacked, so the prune frees it, the oldest rows a little sooner, and
-/// the next publication fits (Zeus decision 690). The statistics keep up at every room.
+/// the next publication fits. The statistics keep up at every room.
 fn aim_for_a_fold(connection: &Connection, held: &mount::Held, bound: u64) {
     let Ok(measure) = admit::measure(held, connection) else {
         return;
@@ -4365,14 +4343,12 @@ fn redact_column(
     at: i64,
     privacy: &Privacy,
 ) -> Result<usize, StoreError> {
-    // One transaction, so the rows and the record of the redaction cannot disagree
-    // about whether it happened.
-    // Clearing the name clears every column that holds one. The rule a block matched, the name
-    // a chain matched and the chain itself are all names, and leaving them behind left the value
-    // an operator asked to be gone readable in another column. Found by review. The upstream
-    // and the path go too, because the servers of a `[[forward]]` name the suffix that the name
-    // is under, and the steps of a walk name its zones (`10-web-console/06-query-log.md`,
-    // "Privacy").
+    // One transaction, so the rows and the record of the redaction cannot disagree about whether it
+    // happened. Clearing the name clears every column that holds one. The rule a block matched, the
+    // name a chain matched and the chain itself are all names, and leaving them behind left the
+    // value an operator asked to be gone readable in another column. Found by review. The upstream
+    // and the path go too, because the servers of a `[[forward]]` name the suffix that the name is
+    // under, and the steps of a walk name its zones.
     //
     // Clearing the client clears the name of the client for the same reason. An address gone
     // and `kids-tablet` left behind still says which machine asked. The relay in `via` goes too,
@@ -4583,10 +4559,9 @@ const DRAIN_PASSES: usize = QUEUE_DEPTH / BATCH + 4;
 
 /// One batch, in one transaction.
 ///
-/// Each row is written down in `live` before the commit, so a reader whose snapshot holds the
-/// row finds it there (`10-web-console/07-hourly-stats.md`, "The work of a live read is
-/// bounded"). A batch that does not commit puts back what was written down before it, as the next
-/// batch takes its ids again.
+/// Each row is written down in `live` before the commit, so a reader whose snapshot holds the row
+/// finds it there, and the work of a live read stays bounded. A batch that does not commit puts
+/// back what was written down before it, as the next batch takes its ids again.
 fn write_batch(
     connection: &Connection,
     rows: &[QueryRow],
@@ -4760,9 +4735,9 @@ fn prune(connection: &Connection, retention: Retention, path: &Path) -> prune::S
 /// queue meanwhile.
 ///
 /// In memory the log takes room in the mount, so it counts there. The growth of the log in the pass
-/// of a fold, up to its allowance, does not count against the size. The
-/// deletes grow that log too, so the growth past the allowance counts only as far as this prune
-/// found it at its start, and never the log of its own deletes (review A-FS-002).
+/// of a fold, up to its allowance, does not count against the size. The deletes grow that log too,
+/// so the growth past the allowance counts only as far as this prune found it at its start, and
+/// never the log of its own deletes.
 #[cfg(test)]
 fn prune_beside(
     connection: &Connection,
@@ -4889,7 +4864,7 @@ fn prune_within(
     let mut removed_total = 0;
     // Whether the size loop found nothing left to remove while still over, and whether a delete
     // failed. Only a delete that ran and removed nothing, from both tables, is nothing left: an
-    // error read as zero rows said "spent" of a store full of rows (review A-RET-002).
+    // error read as zero rows said "spent" of a store full of rows.
     let mut spent = false;
     let mut failed = false;
     let catch_up_to = upkeep.catch_up.map(|data| data.max(retention.max_bytes));
@@ -4935,19 +4910,17 @@ fn prune_within(
         #[cfg(test)]
         stall_tests::in_a_chunk::run(path);
 
-        // The log holds every deletion until it is folded back in, so a big prune
-        // without this trades table space for log space. A reader holding a
-        // snapshot stops it, and then the log stays until that reader finishes.
-        // Without a wait: one that waited spent the busy wait of five seconds after
-        // each thousand rows while a reader pinned the log, and the writer took no row
-        // meanwhile (review R-RET3-001). The log that the reader holds still counts.
+        // The log holds every deletion until it is folded back in, so a big prune without this
+        // trades table space for log space. A reader holding a snapshot stops it, and then the log
+        // stays until that reader finishes. Without a wait: one that waited spent the busy wait of
+        // five seconds after each thousand rows while a reader pinned the log, and the writer took
+        // no row meanwhile. The log that the reader holds still counts.
         //
-        // Pages a deletion freed, back to the filesystem, only where no reader held the log
-        // at that checkpoint: a page that moves while a reader holds it is a frame the reader keeps,
-        // which counts against the size and takes more rows (review R-SD-002). This is what
-        // `auto_vacuum = INCREMENTAL` at creation is for (`open.rs`), and it is bounded,
-        // unlike the rewrite below. Stepped to its end: `pragma_update` stepped it once,
-        // which freed one page (review CA-02).
+        // Pages a deletion freed, back to the filesystem, only where no reader held the log at that
+        // checkpoint: a page that moves while a reader holds it is a frame the reader keeps, which
+        // counts against the size and takes more rows. This is what `auto_vacuum = INCREMENTAL` at
+        // creation is for (`open.rs`), and it is bounded, unlike the rewrite below. Stepped to its
+        // end: `pragma_update` stepped it once, which freed one page.
         if admit::steps::may_move_pages(connection, path) {
             if let Err(error) = room::incremental_vacuum(connection, budget.pages) {
                 tracing::debug!(target: TARGET, %error, "could not give back the pages a prune freed");
@@ -4957,15 +4930,13 @@ fn prune_within(
         deadline.stepped(upkeep::Step::SizeChunk);
     }
 
-    // Space back to the filesystem, but only when there is a lot of it. A file
-    // that stopped growing is doing what the limit asks, and reusing free pages
-    // costs nothing. What is worth giving back is a file that is mostly holes,
-    // which is what lowering the limit leaves behind, or a give-back after the
-    // copy of migration 10 that a reader cut short. A file with incremental
-    // vacuum gives its pages back in chunks, as the open does. A full `VACUUM`
-    // there rewrote the file on a disk the copy had just filled (review CA-01).
-    // `VACUUM` rewrites the database and needs room for a second copy while it
-    // runs, so only a file without incremental vacuum takes it.
+    // Space back to the filesystem, but only when there is a lot of it. A file that stopped growing
+    // is doing what the limit asks, and reusing free pages costs nothing. What is worth giving back
+    // is a file that is mostly holes, which is what lowering the limit leaves behind, or a
+    // give-back after the copy of migration 10 that a reader cut short. A file with incremental
+    // vacuum gives its pages back in chunks, as the open does. A full `VACUUM` there rewrote the
+    // file on a disk the copy had just filled. `VACUUM` rewrites the database and needs room for a
+    // second copy while it runs, so only a file without incremental vacuum takes it.
     //
     // A give-back that began goes on at the next pass within its budget, while a page is free, and
     // after a reader held the log or a checkpoint failed it waits a minute of its own, not every
@@ -4988,16 +4959,16 @@ fn prune_within(
         }
     } else if mostly_free(connection) {
         if room::held_now(connection, path) {
-            // A `VACUUM` writes every page in use to the log, and a reader that holds the log
-            // keeps those frames, which the size prune counts and takes rows for. So no rewrite
-            // while a reader holds it, and the count stays known (review R-SD2-001).
+            // A `VACUUM` writes every page in use to the log, and a reader that holds the log keeps
+            // those frames, which the size prune counts and takes rows for. So no rewrite while a
+            // reader holds it, and the count stays known.
         } else {
             // A `VACUUM` repacks the trees of the lists into fewer pages, past what their count
             // says. So the count is forgotten first, and committed, and a crash in the `VACUUM`
-            // leaves it to be measured again. Where it cannot be forgotten, no `VACUUM` runs. It
-            // is forgotten again when the `VACUUM` returns, whether it worked or not, so a measure
+            // leaves it to be measured again. Where it cannot be forgotten, no `VACUUM` runs. It is
+            // forgotten again when the `VACUUM` returns, whether it worked or not, so a measure
             // taken between the two, of the pages before the `VACUUM`, is of an epoch that has
-            // passed (review A-LM-001).
+            // passed.
             match pages::forget(connection) {
                 Err(error) => {
                     tracing::warn!(target: TARGET, %error, "could not give the query log's free space back");
@@ -5022,7 +4993,7 @@ fn prune_within(
                 }
             }
             // Without waiting for a reader that pins the log, as after a prune of the rows: a
-            // reader can hold its snapshot for minutes (review R-LM-001).
+            // reader can hold its snapshot for minutes.
             checkpoint_without_waiting(connection, path);
         }
     }
@@ -5078,8 +5049,8 @@ fn checkpoint(connection: &Connection) {
 /// the prune.
 ///
 /// The only writer of the query log runs the prune, so a checkpoint that waited for a reader that
-/// pins the log held every row in the queue for the busy wait. A log that a reader holds stays,
-/// and it counts against the size as before (reviews R-RET2-003 and R-RET3-001).
+/// pins the log held every row in the queue for the busy wait. A log that a reader holds stays, and
+/// it counts against the size as before.
 fn checkpoint_without_waiting(connection: &Connection, path: &Path) {
     match room::checkpoint_now(connection, path) {
         room::Checkpointed::Truncated => {}
@@ -6765,8 +6736,7 @@ mod tests {
     }
 
     /// Each lost row counts under the reason it was lost for: a full queue, a writer that has
-    /// ended, and a batch that did not commit (`10-web-console/06-query-log.md`, Q3 and Q6).
-    /// Breaks: one reason for two causes, or no label.
+    /// ended, and a batch that did not commit. Breaks: one reason for two causes, or no label.
     #[test]
     fn each_lost_row_counts_under_its_reason() {
         let tally = Tally::default();
@@ -8852,14 +8822,13 @@ impl Reader {
     /// folded list, as the next fold does. The limit holds after the merge, so a key that a live
     /// hour lifts is ranked. One snapshot holds the lists, the buckets and the rows.
     ///
-    /// `names_since` is the start of the oldest hour of the range whose list holds a key other
-    /// than [`OTHER`], of the lists that the answer merged: a clock hour counted from the rows
-    /// gives its list from the rows where that list replaces the folded one. It is `None` where no
-    /// hour of the range holds one: an empty range, a store that kept no list, or a range whose
-    /// lists the share cut, a purge dropped, or a fold with the switch off never wrote. An hour
-    /// after it can hold no list for the same reasons, and an hour before it holds none, so its
-    /// questions are in [`OTHER`] alone (`10-web-console/07-hourly-stats.md`, "How far back the
-    /// names reach").
+    /// `names_since` is the start of the oldest hour of the range whose list holds a key other than
+    /// [`OTHER`], of the lists that the answer merged: a clock hour counted from the rows gives its
+    /// list from the rows where that list replaces the folded one. It is `None` where no hour of
+    /// the range holds one: an empty range, a store that kept no list, or a range whose lists the
+    /// share cut, a purge dropped, or a fold with the switch off never wrote. An hour after it can
+    /// hold no list for the same reasons, and an hour before it holds none, so its questions are in
+    /// [`OTHER`] alone.
     ///
     /// `names_missing` says whether an hour after `names_since` had questions and its list names
     /// no key: no list, because `store_names` or `store_clients` was off then or a purge dropped
@@ -9337,13 +9306,13 @@ fn as_json(value: &impl serde::Serialize) -> Result<String, StoreError> {
 /// than adding is what makes this idempotent: running it twice over one range
 /// writes the same buckets, so a crash in the middle costs nothing but the work.
 ///
-/// The cost is reading the current hour again on every pass, which for the networks
-/// this server is for is thousands of rows. A histogram per bucket would make it
-/// incremental, and it would also make the percentiles approximate. Exactness first,
-/// and `13-stats.md` says which way to go if this ever hurts.
+/// The cost is reading the current hour again on every pass, which for the networks this server is
+/// for is thousands of rows. A histogram per bucket would make it incremental, and it would also
+/// make the percentiles approximate. Exactness first: a histogram is the way to go if this cost
+/// ever hurts.
 ///
-/// This runs on the writer, for [`TelemetryStore::fold_now`]. The passes of the writer loop read
-/// on a snapshot of their own thread, and the writer writes what they read (`folding.rs`, ADR-325).
+/// This runs on the writer, for [`TelemetryStore::fold_now`]. The passes of the writer loop read on
+/// a snapshot of their own thread, and the writer writes what they read (`folding.rs`).
 #[cfg(test)]
 fn aggregate(connection: &Connection, privacy: &Privacy) -> Result<Folded, StoreError> {
     aggregate_within(connection, privacy, &|_, _| Ok(()))
@@ -9387,8 +9356,7 @@ fn aggregate_within(
                 let _ = connection.execute_batch("ROLLBACK");
                 StoreError::failed("finishing a folding pass", &error)
             })?;
-            // A publication went, so a store in memory holds its data to its bound again (Zeus
-            // decision 690, review SR-L-001).
+            // A publication went, so a store in memory holds its data to its bound again.
             admit::writer::clear_data_aim();
             Ok(Folded {
                 hours: hours.len(),
@@ -9741,9 +9709,9 @@ const IN_BAND: &str = "SELECT elapsed_us FROM queries WHERE at >= ?1 AND at < ?2
 /// snapshot with the bands never gives.
 ///
 /// The bands say where the rank is, so only the rows of that band are sorted, where a sort of the
-/// whole hour took most of its fold (`99-reference/benchmarks.md`, "The percentiles of an hour
-/// from one band"). The rows come from the time index, with `+elapsed_us` to keep the index of
-/// the sort by time taken out: that index would walk the band across every hour of the log.
+/// whole hour took most of its fold. The rows come from the time index, with `+elapsed_us` to keep
+/// the index of the sort by time taken out: that index would walk the band across every hour of the
+/// log.
 fn in_band(
     connection: &Connection,
     hour: i64,
@@ -9806,8 +9774,7 @@ pub(crate) mod band_reads {
 /// bands, and a range leaves it out.
 ///
 /// One walk of the times of the hour, counted here. 41 sums in the statement that counts the hour
-/// took the fold of an hour of 1,000,000 rows from 11.6 s to 15.1 s (`99-reference/benchmarks.md`,
-/// "The bands of time in the fold").
+/// took the fold of an hour of 1,000,000 rows from 11.6 s to 15.1 s.
 fn bands_of(
     connection: &Connection,
     hour: i64,
@@ -10183,9 +10150,9 @@ impl HourFold {
         }
     }
 
-    /// The cells that the new rows of this hour take in their trees (`telemetry::admit`, review
-    /// SR-K-001): a row of the counts for its bucket, its kept counts, each type and each code, and
-    /// each key of a list in its table and in the index of its key.
+    /// The cells that the new rows of this hour take in their trees (`telemetry::admit`): a row of
+    /// the counts for its bucket, its kept counts, each type and each code, and each key of a list
+    /// in its table and in the index of its key.
     fn cells(&self, cells: &mut admit::Cells) {
         let Self::Counted(counted) = self else {
             return;
@@ -10207,8 +10174,7 @@ impl HourFold {
 }
 
 /// The bound of the publication of `folds` in a store in memory: their new rows, and the rows of
-/// their hours that the publication deletes, as they are in the store now (reviews SR-X-005,
-/// SR-A-002 and SR-K-001).
+/// their hours that the publication deletes, as they are in the store now.
 fn fold_bound(connection: &Connection, folds: &[HourFold]) -> Result<u64, StoreError> {
     let mut new = admit::Cells::default();
     for fold in folds {
@@ -10509,8 +10475,8 @@ fn write_top(
 /// In place: a key that stays is updated where it is, a key that left is deleted, and a new key is
 /// inserted. The current hour is written again at each pass of five minutes, and a delete and an
 /// insert of the whole list left a hole of the old rows in each pass of these rowid tables. The
-/// holes took about 330 bytes an hour more in the worst case, past the budget of the counts of
-/// ADR-320 (`telemetry/budget_tests.rs`, decision 164).
+/// holes took about 330 bytes an hour more in the worst case, past the budget of the counts, a 24th
+/// of `Retention::COUNTS_PER_DAY` (`telemetry/budget_tests.rs`).
 fn write_tally(
     connection: &Connection,
     hour: i64,
@@ -10579,9 +10545,9 @@ fn write_blocked(
 
 /// Remove buckets past their own retention, [`Retention::stats_max_age`].
 ///
-/// One transaction for every table, so a crash or an error never leaves the lists of an hour
-/// whose bucket went, or a bucket whose lists went. A read of the blocked names would otherwise
-/// answer the names of an hour that no longer counts (plan pass of migration 16).
+/// One transaction for every table, so a crash or an error never leaves the lists of an hour whose
+/// bucket went, or a bucket whose lists went. A read of the blocked names would otherwise answer
+/// the names of an hour that no longer counts.
 fn prune_buckets(
     connection: &Connection,
     retention: Retention,

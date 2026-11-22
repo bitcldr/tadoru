@@ -1,5 +1,4 @@
-//! What bounds the memory that a store in memory takes past its files (task 16c of
-//! `11-console-parity/04-logs-and-stats.md`, review SR-P-007, Zeus decision 665).
+//! What bounds the memory that a store in memory takes past its files.
 //!
 //! With `temp_store = MEMORY`, SQLite sorts in the heap of the process, and does not spill to a
 //! file as it does with a temporary directory: its sorter has no bound then, and `cache_size` does

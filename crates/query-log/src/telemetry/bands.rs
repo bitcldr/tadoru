@@ -30,7 +30,7 @@ pub const EDGES_US: [i64; BANDS - 1] = [
 
 /// A count of a band, and the questions of an hour that keeps bands, are under this. An hour of
 /// more questions, 596,000 a second for a whole hour, keeps none, so a blob holds 176 bytes at most
-/// and the counts of an hour stay within the budget of ADR-320 (`telemetry/budget_tests.rs`).
+/// and the counts of an hour stay within their budget (`telemetry/budget_tests.rs`).
 pub const LIMIT: u64 = 1 << 31;
 
 /// The version of the blob that this build writes.
@@ -222,8 +222,7 @@ impl From<[u64; BANDS]> for Sums {
 
 /// The nearest rank of `share` out of 100 of `total` values: the place, counted from 1, of the
 /// smallest value that at least that share of them are at or below. `None` where there is no value.
-/// The same rule as the exact percentile of an hour (`13-stats.md`, "The percentile is the nearest
-/// rank").
+/// The same rule as the exact percentile of an hour, which is the nearest rank too.
 pub fn nearest_rank(total: u128, share: u64) -> Option<u128> {
     (total > 0).then(|| {
         total
