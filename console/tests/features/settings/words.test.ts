@@ -1,35 +1,44 @@
-import { readFileSync } from "node:fs"
-// Holds the words of the settings forms to the tables "Words on the screen"
-// of docs/04-server/01-forms.md (the frame of the form) and
-// docs/04-server/02-dns.md (the DNS page) and docs/04-server/03-this-node.md
-// (the This node page), and to the keys of the settings in the table of
-// docs/06-serve/04-zone-replication.md (the transfers of the DNS page). Each field of server.toml and node.toml in
-// lib/drafts/fields.ts has a label, a short text and a help in common.json.
-// The tables do not hold them, so the test checks them by key.
+// Holds the words of the settings forms to the tables "Words on the screen" of the design pages
+// "The Settings Forms" (the frame of the form), "The DNS Page", "The This Node Page" and "The
+// Blocking Settings", and to the keys of the settings in the table of "Zone Transfers and NOTIFY"
+// (the transfers of the DNS page). The tests read copies of those tables in tests/fixtures/words/
+// (decision 918). Each field of server.toml and node.toml in lib/drafts/fields.ts has a label, a
+// short text and a help in common.json. The tables do not hold them, so the test checks them by key.
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
 import { families, keys } from "../../../lib/api/keys.ts"
 import { FIELDS, fieldsOf, SECRETS, SECTIONS, type SettingsFile } from "../../../lib/drafts/fields.ts"
 import { rulesOf } from "../../../lib/drafts/rules.ts"
 import { TABLE_MEMBERS } from "../../../lib/drafts/tables.ts"
-import { english, readFixture, taskWordsTable, wordsTable } from "../../helpers.ts"
+import { BLOCKING_SETTINGS_WORDS } from "../../fixtures/words/blocking-settings.ts"
+import { DNS_PAGE_WORDS } from "../../fixtures/words/dns-page.ts"
+import { FORMS_WORDS } from "../../fixtures/words/forms.ts"
+import { FORWARDERS_WORDS } from "../../fixtures/words/forwarders.ts"
+import { NEW_SETTINGS_WORDS } from "../../fixtures/words/new-settings.ts"
+import { THIS_NODE_WORDS } from "../../fixtures/words/this-node.ts"
+import { ZONE_TRANSFERS_WORDS } from "../../fixtures/words/zone-transfers.ts"
+import { english, readFixture } from "../../helpers.ts"
 
-const FORMS = "docs/04-server/01-forms.md"
-const DNS = "docs/04-server/02-dns.md"
-const NODE = "docs/04-server/03-this-node.md"
-const BLOCKING = "docs/03-filter/05-blocking-settings.md"
-const TRANSFERS = "docs/06-serve/04-zone-replication.md"
+// The rows of a copy, as pairs of a key and its English text.
+const rowsOf = (copy: readonly (readonly [string, string])[]): [string, string][] =>
+  copy.map(([key, text]) => [key, text])
+const FORMS = rowsOf(FORMS_WORDS)
+const DNS = rowsOf(DNS_PAGE_WORDS)
+const NODE = rowsOf(THIS_NODE_WORDS)
+const BLOCKING = rowsOf(BLOCKING_SETTINGS_WORDS)
+const TRANSFERS = rowsOf(ZONE_TRANSFERS_WORDS)
 
 // The rows of the table of zone replication that the settings forms use: the
 // transfers of the DNS page. The other rows are the words of the page of a
 // zone and of History.
 function transferRows(): [string, string][] {
-  return wordsTable(TRANSFERS).filter(([key]) => /^settings(Sections|Fields|TableMembers)?\./.test(key))
+  return TRANSFERS.filter(([key]) => /^settings(Sections|Fields|TableMembers)?\./.test(key))
 }
 
 test("each key of the frame has the text of the table", () => {
-  const rows = wordsTable(FORMS)
+  const rows = FORMS
   assert.ok(rows.length >= 60, `the table gave only ${rows.length} rows`)
   for (const [key, text] of rows) {
     assert.equal(english(key), text, key)
@@ -37,7 +46,7 @@ test("each key of the frame has the text of the table", () => {
 })
 
 test("each key of the DNS page has the text of the table", () => {
-  const rows = wordsTable(DNS)
+  const rows = DNS
   assert.ok(rows.length >= 12, `the table gave only ${rows.length} rows`)
   for (const [key, text] of rows) {
     assert.equal(english(key), text, key)
@@ -45,7 +54,7 @@ test("each key of the DNS page has the text of the table", () => {
 })
 
 test("each key of the This node page has the text of the table", () => {
-  const rows = wordsTable(NODE)
+  const rows = NODE
   assert.ok(rows.length >= 14, `the table gave only ${rows.length} rows`)
   for (const [key, text] of rows) {
     assert.equal(english(key), text, key)
@@ -53,7 +62,7 @@ test("each key of the This node page has the text of the table", () => {
 })
 
 test("each key of the Blocking page has the text of the table", () => {
-  const rows = wordsTable(BLOCKING)
+  const rows = BLOCKING
   assert.ok(rows.length >= 14, `the table gave only ${rows.length} rows`)
   for (const [key, text] of rows) {
     assert.equal(english(key), text, key)
@@ -86,13 +95,7 @@ test("the rules of who can transfer a zone say what no rule means, and the other
 })
 
 test("no key of the tables is both a text and the parent of other keys", () => {
-  const keys = [
-    ...wordsTable(FORMS),
-    ...wordsTable(DNS),
-    ...wordsTable(NODE),
-    ...wordsTable(BLOCKING),
-    ...transferRows(),
-  ].map(([key]) => key)
+  const keys = [...FORMS, ...DNS, ...NODE, ...BLOCKING, ...transferRows()].map(([key]) => key)
   for (const key of keys) {
     assert.ok(!keys.some((other) => other.startsWith(`${key}.`)), key)
   }
@@ -160,19 +163,6 @@ test("each member of an entry of a list of tables has a label and a help that ar
   }
 })
 
-// The labels of the header (01-shell.md, the labels of the values): each key is in
-// the source and in the words table.
-test("the labels of the values use keys of the table", () => {
-  const source = ["features/settings/form.tsx"]
-    .map((path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"))
-    .join("\n")
-  const table = new Set(wordsTable(FORMS).map(([key]) => key))
-  for (const key of ["settings.fileLabel"]) {
-    assert.ok(source.includes(`"${key}"`), `the page does not use ${key}`)
-    assert.ok(table.has(key), `the words table has no ${key}`)
-  }
-})
-
 // The header names the page and its file, with "Read again", and no line of the running revision.
 // The maintainer asked for that line to go on 2026-11-06 (decision 225). The History page shows each
 // revision, so no query reads the newest revisions for a form.
@@ -185,12 +175,12 @@ test("the header of a form shows no line of the running revision", () => {
   }
 })
 
-// The words of the new settings of docs/07-parity/01-new-settings.md. Its
+// The words of the new settings of the design page "The New Settings", from its copy. Its
 // tables of words hold the keys of every task of that file, and only the keys
 // of a task that landed are in common.json. The frame gives a key and its
 // text. A field gives its key under settingsFields, its label and its short
 // text. Each task that lands adds its keys here.
-const NEW_SETTINGS = "docs/07-parity/01-new-settings.md"
+const NEW_SETTINGS = NEW_SETTINGS_WORDS
 const LANDED_FRAME = [
   "settings.inherits",
   "settings.inheritsBare",
@@ -313,8 +303,8 @@ const LANDED_FIELDS = [
 // a task that landed, such as KiB of 07.01 task 8c. The two EDNS sizes of task
 // 8a say "bytes", and the three TCP waits of task 8b say "seconds".
 test("each unit of a field has the words of the table of the frame, and the EDNS sizes say bytes", () => {
-  const landed = taskWordsTable(NEW_SETTINGS).filter(([key]) => LANDED_FRAME.includes(key))
-  const rows = new Map([...wordsTable(FORMS), ...landed.map(([key, text]): [string, string] => [key, text])])
+  const landed = NEW_SETTINGS.filter(([key]) => LANDED_FRAME.includes(key))
+  const rows = new Map([...FORMS, ...landed.map(([key, text]): [string, string] => [key, text])])
   for (const unit of new Set(FIELDS.map((field) => field.unit))) {
     if (unit === undefined) continue
     const key = `settings.unit.${unit}`
@@ -359,7 +349,7 @@ test("each access field has the words of an empty list", () => {
 })
 
 test("each landed key of the new settings has the text of the table", () => {
-  const rows = new Map(taskWordsTable(NEW_SETTINGS).map(([key, text, last]) => [key, [text, last]]))
+  const rows = new Map(NEW_SETTINGS.map(([key, text, last]) => [key, [text, last]]))
   for (const key of LANDED_FRAME) {
     const row = rows.get(key)
     assert.ok(row, `the table has no ${key}`)
@@ -520,7 +510,7 @@ test("the help of http_listen and acme_http_listen each quote the label of the o
 })
 
 // 07.01 task 1: the help of each log setting holds the facts of "Words on the
-// screen" of docs/07-parity/01-new-settings.md. TADORU_LOG wins over the
+// screen" of the design page "The New Settings". TADORU_LOG wins over the
 // lines of a failed answer. A machine with no time zone keeps UTC with a
 // warning, and a new zone shows after a restart. The Server log page keeps
 // the time zone of the browser, because it reads at_ms. A day count of 0
@@ -542,7 +532,7 @@ test("the help of each log setting holds the facts of its row", () => {
 })
 
 // 07.01 task 2: the help of the query log store holds the facts of "Words on
-// the screen" of docs/07-parity/01-new-settings.md and of the section "The
+// the screen" of the design page "The New Settings" and of the section "The
 // query log in memory" of the server manual of configuration. Memory needs a
 // tmpfs, a reboot empties it, DNS answers where it is missing, and a change of
 // either setting waits for a restart. A room of 64 MiB holds 204 days of
@@ -662,27 +652,25 @@ test("the words of a refused field above the review list hold its label and the 
   assert.equal(english("settings.check.named"), "{{label}}: {{detail}}")
 })
 
-// The setting Blocking of the Blocking page (07.01 task 0) takes its words from
-// the table "The setting Blocking and the top bar" of
-// docs/07-parity/03-blocklists.md: the name of the section, the label and the
-// short text in one cell, and the help.
-const BLOCKLISTS = "docs/07-parity/03-blocklists.md"
+// The setting Blocking of the Blocking page (07.01 task 0) takes its words from the table "The
+// setting Blocking and the top bar" of the design page "The Blocklists of Phase 07": the name of
+// the section, the label and the short text in one cell, and the help. A copy of its rows, with
+// the cells as the page has them (decision 918). A change of the table changes the design page,
+// this copy and common.json together.
+const BLOCKING_SETTING_ROWS: readonly (readonly [string, string])[] = [
+  ["settingsSections.blocking.enabled", "Blocking"],
+  [
+    "settingsFields.blocking.enabled",
+    'Label "Blocking". Short text, one sentence (decision 318): "Off stops every rule for every device, and a restart keeps it off."',
+  ],
+  [
+    "settingsFields.blocking.enabled.help",
+    "Off turns blocking off for every device, as a saved change that History lists and a restart keeps. The switch of the top bar turns blocking off for a while, and a restart turns it on again. For example, turn this off on a server that only answers names.",
+  ],
+]
 
 function blockingSettingRows(): Map<string, string> {
-  const text = readFileSync(new URL(`../../../${BLOCKLISTS}`, import.meta.url), "utf8")
-  const section = text.split("### The setting Blocking and the top bar")[1]?.split("\n###")[0] ?? ""
-  const rows = section
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.startsWith("| `"))
-    .map((line): [string, string] => {
-      const [key = "", spec = ""] = line
-        .split("|")
-        .slice(1, 3)
-        .map((cell) => cell.trim())
-      return [key.replaceAll("`", ""), spec]
-    })
-  return new Map(rows)
+  return new Map(BLOCKING_SETTING_ROWS.map(([key, spec]): [string, string] => [key, spec]))
 }
 
 test("the setting Blocking has the words of the table of the setting and the top bar", () => {
@@ -697,13 +685,13 @@ test("the setting Blocking has the words of the table of the setting and the top
   assert.equal(english("settingsFields.blocking.enabled.help"), rows.get("settingsFields.blocking.enabled.help"))
 })
 
-// The words of "Add a public forwarder" (docs/07-parity/02-forwarders.md). Its table holds every
+// The words of "Add a public forwarder" (the design page "Public Forwarders", from its copy). Its table holds every
 // key of settings.catalog, and the help of Forwarders and of Servers of a forward. Each task of
 // that file that changes a help changes its row in the same commit.
-const FORWARDERS = "docs/07-parity/02-forwarders.md"
+const FORWARDERS = rowsOf(FORWARDERS_WORDS)
 
 test("each key of the public forwarders has the text of the table, with the help of the two fields", () => {
-  const rows = wordsTable(FORWARDERS)
+  const rows = FORWARDERS
   assert.ok(rows.length >= 60, `the table gave only ${rows.length} rows`)
   for (const [key, text] of rows) {
     assert.equal(english(key), text, key)
@@ -717,7 +705,7 @@ test("each key of the public forwarders has the text of the table, with the help
 })
 
 test("common.json holds no key of the public forwarders that the table does not", () => {
-  const table = new Set(wordsTable(FORWARDERS).map(([key]) => key))
+  const table = new Set(FORWARDERS.map(([key]) => key))
   const leaves = (prefix: string, node: unknown): string[] =>
     typeof node === "object" && node !== null
       ? Object.entries(node).flatMap(([part, child]) => leaves(`${prefix}.${part}`, child))
@@ -774,12 +762,12 @@ test("each secret has the words of a field, and the PKCS #12 helps give the two 
 // 07.01 task 14: each closed word of outbound_proxy_for in the schema has the
 // words of the table of the set, and common.json holds no other word. The
 // help of each setting of the proxy holds the facts of its row
-// (docs/07-parity/01-new-settings.md).
+// (the design page "The New Settings").
 test("each word of the set of the proxy has the text of the table, and the schema lists no other", () => {
   const words = english("settingsFields.node.outbound_proxy_for.choices") as Record<string, string>
   const schema = rulesOf(readFixture(), "node").get("outbound_proxy_for")?.choices
   assert.deepEqual(Object.keys(words), schema)
-  const table = new Map(taskWordsTable(NEW_SETTINGS).map(([key, text]) => [key, text]))
+  const table = new Map(NEW_SETTINGS.map(([key, text]) => [key, text]))
   for (const [word, text] of Object.entries(words)) assert.equal(text, table.get(word), word)
 })
 

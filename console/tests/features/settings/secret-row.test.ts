@@ -1,8 +1,6 @@
 // What the row of a secret shows, by role and by its read (docs/07-parity/01-new-settings.md, "The
 // secret"). An admin gets the buttons, an operator the state alone, and a viewer no read.
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
-import { join } from "node:path"
 import { test } from "node:test"
 
 import {
@@ -15,7 +13,7 @@ import {
 import { consoleProblem, NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
 import type { NodeSecret } from "../../../lib/api/secrets.ts"
 import { SECRETS } from "../../../lib/drafts/fields.ts"
-import { english, ROOT } from "../../helpers.ts"
+import { english } from "../../helpers.ts"
 
 const NAME = "tls_pkcs12_password" as const
 const SET: NodeSecret = { name: NAME, set: true, readable: true, changed_at: 1_762_524_120 }
@@ -108,17 +106,8 @@ test("only an empty input is missing", () => {
   assert.equal(missingValue("p"), false)
 })
 
-// The component wires the rules. Its input is a password that no browser fills in from an old one,
-// the write goes through runSecret, so no observer keeps the value, and the row takes the classes of
-// a field, so it has the same two columns (ADR-025, ADR-067).
-test("the drawer has one password input, sends through runSecret, and the row takes the classes of a field", () => {
-  const source = readFileSync(join(ROOT, "features/settings/secret.tsx"), "utf8")
-  assert.equal(source.match(/<Input\b/g)?.length, 1)
-  assert.match(source, /type="password"\s+autoComplete="new-password"/)
-  assert.match(source, /runSecret\(mutateAsync, reset, \{ name: secret\.name, value \}\)/)
-  assert.match(source, /import \{ CONTROL, LABEL, ROW, TEXT \} from "@\/features\/settings\/field"/)
-  assert.match(source, /enabled: reads/)
-})
+// secret.test.tsx renders the row: its one password input, the write, the read that a viewer never
+// sends, and the classes of a field.
 
 // The words of an unreadable secret follow its reason: the last change that did not end in a known
 // state, the directory of the secrets, or the file itself, also for a word this console does not know.
