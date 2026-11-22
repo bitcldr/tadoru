@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use state::telemetry::Retention;
+use query_log::Retention;
 
 /// The stores of the page. The sync and delete settings of each are held by the unit test
 /// `page_tests`, which reads them from the connection that the constructor configures.
@@ -82,16 +82,13 @@ fn the_page_names_every_store_and_table() {
     drop(state::witness::SerialWitness::open_at_start(path, &control, 1).unwrap());
     drop(state::RecordTimes::open_at_start(path).unwrap());
     drop(state::AuthStore::open(path).unwrap());
-    let telemetry = state::telemetry::TelemetryStore::start(path, Retention::default());
+    let telemetry = query_log::TelemetryStore::start(path, Retention::default());
     let began = std::time::Instant::now();
-    while telemetry.store.lifecycle() == state::telemetry::Lifecycle::Opening {
+    while telemetry.store.lifecycle() == query_log::Lifecycle::Opening {
         assert!(began.elapsed().as_secs() < 30, "the query log did not open");
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    assert_eq!(
-        telemetry.store.lifecycle(),
-        state::telemetry::Lifecycle::Ready
-    );
+    assert_eq!(telemetry.store.lifecycle(), query_log::Lifecycle::Ready);
     drop(telemetry);
     drop(control);
 

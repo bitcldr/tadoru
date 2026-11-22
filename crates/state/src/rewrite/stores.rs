@@ -44,7 +44,7 @@ impl Store {
             Self::Control => crate::control::FILE,
             Self::Serials => crate::witness::FILE,
             Self::RecordTimes => crate::record_times::FILE,
-            Self::Telemetry => crate::telemetry::FILE,
+            Self::Telemetry => query_log::FILE,
         }
     }
 
@@ -178,8 +178,8 @@ pub fn sweep_all(state_root: &Path) -> Result<Vec<Swept>, StoreError> {
         return Ok(Vec::new());
     };
     let mut deleted = Vec::new();
-    let telemetry_here = crate::telemetry::place_file::query_log_root(state_root)
-        == crate::telemetry::place_file::QueryLogRoot::State;
+    let telemetry_here = query_log::place_file::query_log_root(state_root)
+        == query_log::place_file::QueryLogRoot::State;
     for store in Store::ALL {
         if store == Store::Telemetry && !telemetry_here {
             continue;

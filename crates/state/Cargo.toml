@@ -42,7 +42,6 @@ query-log.workspace = true
 # The progress handler of `hooks`, which the tests of the record changes of the command log use to
 # count the steps of a query.
 rusqlite = { workspace = true, features = ["hooks"] }
-thiserror.workspace = true
 tracing.workspace = true
 # The sweep of a restore removes relative to directories it opened with no link followed, so a
 # link swapped in after the listing sends no removal outside the state root.
@@ -53,7 +52,7 @@ rustix.workspace = true
 # restore partway and restore an archive of an older build, a broken table, for the tests of
 # `api` that need a store which fails, and a fixed draw of the id of a change of records, for the
 # tests of `config` that start one change in two copies of a root. And the gates that hold the
-# open of the query log (`telemetry::gate`): in process for the tests of `api`, and across
+# open of the query log (`query_log::gate`): in process for the tests of `api`, and across
 # processes through the variables `TADORU_TEST_QUERY_LOG_GATE` and
 # `TADORU_TEST_QUERY_LOG_GATE_ROOT` for the tests of the binary, which a build without
 # `debug_assertions` never reads. Off in an ordinary build of the binary. A build with

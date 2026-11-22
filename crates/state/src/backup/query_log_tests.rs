@@ -6,8 +6,8 @@ use std::os::unix::fs::MetadataExt as _;
 
 use super::tests::{a_server, placed};
 use super::*;
-use crate::telemetry::place_file::{self, Cleanup, Recorded};
-use crate::telemetry::{OldCopy, Place, Root, Storage, StoreId};
+use ::query_log::place_file::{self, Cleanup, Recorded};
+use ::query_log::{OldCopy, Place, Root, Storage, StoreId};
 
 const ID: StoreId = StoreId::from_bytes([0x42; 16]);
 
@@ -20,16 +20,13 @@ fn identity(path: &Path) -> (u64, u64) {
 /// and a runtime root beside the state root.
 fn an_archive_with_a_query_log() -> (tempfile::TempDir, What, Staged, PathBuf) {
     let (dir, mut what) = a_server();
-    drop(crate::TelemetryStore::open(&what.state_root, Default::default()).unwrap());
+    drop(::query_log::TelemetryStore::open(&what.state_root, Default::default()).unwrap());
     what.telemetry = true;
     let archive = dir.path().join("backup.tar.gz");
     write(&what, &archive).unwrap();
     // The query log of the archive is in it, so the one here can go.
     for side in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(
-            what.state_root
-                .join(format!("{}{side}", crate::telemetry::FILE)),
-        );
+        let _ = std::fs::remove_file(what.state_root.join(format!("{}{side}", ::query_log::FILE)));
     }
     let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
     let runtime = dir.path().join("run");
@@ -291,12 +288,12 @@ fn an_aside_of_a_rewrite_in_the_state_root_refuses_the_restore() {
 fn a_held_back_query_log_stays_in_the_archive() {
     let (_dir, what, mut staged, runtime) = an_archive_with_a_query_log();
     let root = &what.state_root;
-    std::fs::write(root.join(crate::telemetry::FILE), b"the log here").unwrap();
+    std::fs::write(root.join(::query_log::FILE), b"the log here").unwrap();
     staged.hold_back_query_log();
-    assert!(!would_replace(&staged, root).contains(&root.join(crate::telemetry::FILE)));
+    assert!(!would_replace(&staged, root).contains(&root.join(::query_log::FILE)));
     placed(&staged, root).unwrap();
     assert_eq!(
-        std::fs::read(root.join(crate::telemetry::FILE)).unwrap(),
+        std::fs::read(root.join(::query_log::FILE)).unwrap(),
         b"the log here"
     );
 
@@ -444,14 +441,14 @@ fn the_plan_names_an_old_copy_only_where_one_is_found() {
     std::fs::remove_dir_all(&aside).unwrap();
     std::fs::create_dir(&directory).unwrap();
     std::fs::write(directory.join("telemetry.sqlite"), b"rows").unwrap();
-    crate::telemetry::placing::boot_for_tests::set(
+    ::query_log::placing::boot_for_tests::set(
         root,
-        Some(crate::telemetry::place_file::BootId::from_bytes([2; 16])),
+        Some(::query_log::place_file::BootId::from_bytes([2; 16])),
     );
     place_file::write(
         root,
         &Recorded {
-            boot: Some(crate::telemetry::place_file::BootId::from_bytes([1; 16])),
+            boot: Some(::query_log::place_file::BootId::from_bytes([1; 16])),
             runtime_root: None,
             identity: identity(&directory),
             ..recorded
@@ -472,8 +469,8 @@ fn the_plan_names_an_old_copy_only_where_one_is_found() {
 #[cfg(debug_assertions)]
 #[test]
 fn a_restore_keeps_the_runtime_root_of_a_swapped_store_in_memory() {
-    use crate::telemetry::place_file::BootId;
-    use crate::telemetry::placing::boot_for_tests;
+    use ::query_log::place_file::BootId;
+    use ::query_log::placing::boot_for_tests;
 
     let (dir, what, mut staged, runtime) = an_archive_with_a_query_log();
     let root = &what.state_root;
@@ -514,7 +511,7 @@ fn a_restore_keeps_the_runtime_root_of_a_swapped_store_in_memory() {
     else {
         panic!("{planned:?}");
     };
-    let expected = crate::telemetry::OldCopy::Unread {
+    let expected = ::query_log::OldCopy::Unread {
         place: Place::new(Root::Runtime, ID),
         directory: None,
         problem: String::from(
@@ -532,25 +529,23 @@ fn a_restore_keeps_the_runtime_root_of_a_swapped_store_in_memory() {
     assert_eq!(written.place, Place::new(Root::State, ID));
     assert_eq!(written.cleanup.unwrap().runtime_root, Some(held));
 
-    let mut telemetry = crate::TelemetryStore::start_unplaced(crate::Retention::default());
-    telemetry.writer.place(crate::telemetry::Asked {
+    let mut telemetry =
+        ::query_log::TelemetryStore::start_unplaced(::query_log::Retention::default());
+    telemetry.writer.place(::query_log::Asked {
         storage: Storage::Disk,
-        room: crate::telemetry::Room::DEFAULT,
-        id: crate::telemetry::IdFrom::PlaceFile,
-        retention: crate::Retention::default(),
+        room: ::query_log::Room::DEFAULT,
+        id: ::query_log::IdFrom::PlaceFile,
+        retention: ::query_log::Retention::default(),
         state_root: root.clone(),
         runtime_root: runtime.clone(),
     });
     let began = std::time::Instant::now();
-    while telemetry.store.lifecycle() == crate::telemetry::Lifecycle::Opening
+    while telemetry.store.lifecycle() == ::query_log::Lifecycle::Opening
         && began.elapsed() < std::time::Duration::from_secs(60)
     {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    assert_eq!(
-        telemetry.store.lifecycle(),
-        crate::telemetry::Lifecycle::Ready
-    );
+    assert_eq!(telemetry.store.lifecycle(), ::query_log::Lifecycle::Ready);
     assert_eq!(telemetry.store.old_copy(), Some(expected));
     drop(telemetry);
     let place_file::PlaceFile::Read(after) = place_file::read(root) else {
@@ -569,11 +564,7 @@ fn a_restore_keeps_the_runtime_root_of_a_swapped_store_in_memory() {
 fn foreign(state_root: &Path, runtime: &Path, state_root_of_the_record: Option<(u64, u64)>) {
     let directory = runtime.join(ID.directory_name());
     std::fs::create_dir_all(&directory).unwrap();
-    std::fs::write(
-        directory.join(crate::telemetry::FILE),
-        b"rows of another server",
-    )
-    .unwrap();
+    std::fs::write(directory.join(::query_log::FILE), b"rows of another server").unwrap();
     place_file::write(
         state_root,
         &Recorded {
@@ -692,8 +683,8 @@ fn a_store_of_another_state_root_inside_the_state_root_does_not_refuse() {
 #[cfg(debug_assertions)]
 #[test]
 fn a_restore_says_what_the_start_after_it_reports() {
-    use crate::telemetry::place_file::BootId;
-    use crate::telemetry::placing::boot_for_tests;
+    use ::query_log::place_file::BootId;
+    use ::query_log::placing::boot_for_tests;
 
     let boot = BootId::from_bytes([4; 16]);
     let older = StoreId::from_bytes([0x43; 16]);
@@ -707,10 +698,10 @@ fn a_restore_says_what_the_start_after_it_reports() {
     let left = |directory: &Path| {
         let file = std::fs::symlink_metadata(directory.join("telemetry.sqlite")).unwrap();
         let bytes = file.blocks() * 512;
-        Some(OldCopy::Left(crate::telemetry::Left {
+        Some(OldCopy::Left(::query_log::Left {
             place: Place::new(Root::Runtime, ID),
             directory: directory.to_path_buf(),
-            files: vec![crate::telemetry::LeftFile {
+            files: vec![::query_log::LeftFile {
                 name: String::from("telemetry.sqlite"),
                 bytes: Some(bytes),
             }],
@@ -807,24 +798,25 @@ fn a_restore_says_what_the_start_after_it_reports() {
         };
         assert_eq!(written.cleanup, Some(store), "{case}");
 
-        let mut telemetry = crate::TelemetryStore::start_unplaced(crate::Retention::default());
-        telemetry.writer.place(crate::telemetry::Asked {
+        let mut telemetry =
+            ::query_log::TelemetryStore::start_unplaced(::query_log::Retention::default());
+        telemetry.writer.place(::query_log::Asked {
             storage: Storage::Disk,
-            room: crate::telemetry::Room::DEFAULT,
-            id: crate::telemetry::IdFrom::PlaceFile,
-            retention: crate::Retention::default(),
+            room: ::query_log::Room::DEFAULT,
+            id: ::query_log::IdFrom::PlaceFile,
+            retention: ::query_log::Retention::default(),
             state_root: root.clone(),
             runtime_root: runtime.clone(),
         });
         let began = std::time::Instant::now();
-        while telemetry.store.lifecycle() == crate::telemetry::Lifecycle::Opening
+        while telemetry.store.lifecycle() == ::query_log::Lifecycle::Opening
             && began.elapsed() < std::time::Duration::from_secs(60)
         {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert_eq!(
             telemetry.store.lifecycle(),
-            crate::telemetry::Lifecycle::Ready,
+            ::query_log::Lifecycle::Ready,
             "{case}"
         );
         assert_eq!(telemetry.store.old_copy(), want_copy, "{case}");
@@ -838,8 +830,8 @@ fn a_restore_says_what_the_start_after_it_reports() {
 #[cfg(debug_assertions)]
 #[test]
 fn a_restore_names_no_copy_of_another_boot_on_a_read_that_fails() {
-    use crate::telemetry::place_file::BootId;
-    use crate::telemetry::placing::{Read, boot_for_tests, read_hook};
+    use ::query_log::place_file::BootId;
+    use ::query_log::placing::{Read, boot_for_tests, read_hook};
 
     let (_dir, what, mut staged, runtime) = an_archive_with_a_query_log();
     let root = &what.state_root;

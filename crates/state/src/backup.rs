@@ -254,7 +254,7 @@ const SECRET_DIRECTORIES: &[&str] = &["secrets", "pki", "cluster"];
 const DATABASES: &[(&str, bool)] = &[
     (crate::control::FILE, true),
     (crate::auth::FILE, true),
-    (crate::telemetry::FILE, false),
+    (::query_log::FILE, false),
 ];
 
 #[cfg(test)]
@@ -366,13 +366,13 @@ pub fn write_reporting(
     // a change, and no archive carries it as the log.
     let telemetry_left_out = match what.telemetry {
         false => None,
-        true => match crate::telemetry::place_file::query_log_root(&what.state_root) {
-            crate::telemetry::place_file::QueryLogRoot::State => None,
-            crate::telemetry::place_file::QueryLogRoot::Runtime => Some(String::from(
+        true => match ::query_log::place_file::query_log_root(&what.state_root) {
+            ::query_log::place_file::QueryLogRoot::State => None,
+            ::query_log::place_file::QueryLogRoot::Runtime => Some(String::from(
                 "the query log is in memory, and a backup carries only a query log in the state \
                  root",
             )),
-            crate::telemetry::place_file::QueryLogRoot::Unknown(unread) => Some(format!(
+            ::query_log::place_file::QueryLogRoot::Unknown(unread) => Some(format!(
                 "{unread}, so where the query log is cannot be known"
             )),
         },
@@ -886,7 +886,7 @@ impl Staged {
     /// Leave the query log of the archive in it: no put in place writes it, and no listing names it
     /// as replaced.
     pub fn hold_back_query_log(&mut self) {
-        let file = PathBuf::from(crate::telemetry::FILE);
+        let file = PathBuf::from(::query_log::FILE);
         if !self.held_back.contains(&file) {
             self.held_back.push(file);
         }
@@ -896,7 +896,7 @@ impl Staged {
     pub fn holds_back_query_log(&self) -> bool {
         self.held_back
             .iter()
-            .any(|held| held == Path::new(crate::telemetry::FILE))
+            .any(|held| held == Path::new(::query_log::FILE))
     }
 
     /// Whether the restore leaves `path` in the archive: sealed, or held back.
@@ -2574,7 +2574,7 @@ fn reserved(first: &str) -> Option<&'static str> {
     }
     // The place of the query log and its `.new`: an archive must not plant where the store of this
     // node is.
-    if first.starts_with(crate::telemetry::place_file::PLACE_FILE) {
+    if first.starts_with(::query_log::place_file::PLACE_FILE) {
         return Some(
             "is the record of the place of the query log of the node, which no archive holds and a \
              restore leaves as it is",
@@ -2589,7 +2589,7 @@ fn reserved(first: &str) -> Option<&'static str> {
     }
     // The marker of a reset of the query log in memory, and the directory of a store in
     // memory. They live in the runtime root, and no backup writes either.
-    if first.starts_with(crate::telemetry::RESET_MARKER) || first.starts_with("telemetry-") {
+    if first.starts_with(::query_log::RESET_MARKER) || first.starts_with("telemetry-") {
         return Some("is a file of the query log in memory, which no archive holds");
     }
     None
@@ -2834,7 +2834,7 @@ const NODE_NAMES: &[&str] = &[COPIES, PROJECTION];
 const ROOT_NAMES: &[&str] = &[
     crate::control::FILE,
     crate::auth::FILE,
-    crate::telemetry::FILE,
+    ::query_log::FILE,
     "generations",
     "secrets",
     "pki",
@@ -3708,7 +3708,7 @@ mod tests {
     fn the_query_log_is_included_on_request() {
         let (dir, mut what) = a_server();
         let telemetry =
-            crate::TelemetryStore::open(&what.state_root, crate::telemetry::Retention::default())
+            ::query_log::TelemetryStore::open(&what.state_root, ::query_log::Retention::default())
                 .unwrap();
         drop(telemetry.writer);
         what.telemetry = true;
@@ -3734,7 +3734,7 @@ mod tests {
         ))
         .unpack(staged.path())
         .unwrap();
-        std::fs::read(staged.path().join("state").join(crate::telemetry::FILE)).unwrap()
+        std::fs::read(staged.path().join("state").join(::query_log::FILE)).unwrap()
     }
 
     /// An archive holds the query log as the backup's copy of it ended, before the archive is
@@ -3747,14 +3747,15 @@ mod tests {
     #[cfg(debug_assertions)]
     #[test]
     fn an_archive_holds_the_query_log_as_the_backup_copied_it() {
-        use crate::telemetry::gate::{Gate, Point};
-        use crate::telemetry::{Column, QueryRow, Source};
+        use ::query_log::gate::{Gate, Point};
+        use ::query_log::{Column, QueryRow, Source};
 
         let outer = std::time::Duration::from_secs(60);
         let (dir, mut what) = a_server();
         what.telemetry = true;
         let scrubbed = Gate::hold(&what.state_root, Point::Scrubbed).unwrap();
-        let telemetry = crate::TelemetryStore::open(&what.state_root, Default::default()).unwrap();
+        let telemetry =
+            ::query_log::TelemetryStore::open(&what.state_root, Default::default()).unwrap();
         telemetry.store.reload(Default::default(), true, true);
         assert!(scrubbed.reached(outer), "the start's scrub never ended");
         drop(scrubbed);
@@ -3792,7 +3793,7 @@ mod tests {
         write(&what, &second).unwrap();
         let copied = query_log_in(&second);
         let place = tempfile::tempdir().unwrap();
-        let file = place.path().join(crate::telemetry::FILE);
+        let file = place.path().join(::query_log::FILE);
         std::fs::write(&file, &copied).unwrap();
         let connection = rusqlite::Connection::open(&file).unwrap();
         let kept: i64 = connection
@@ -3803,13 +3804,13 @@ mod tests {
             )
             .unwrap();
         assert_eq!(kept, 0, "a row of the second archive keeps a cleared value");
-        let in_use = crate::telemetry::test_pages::pages_in_use(&connection);
+        let in_use = ::query_log::test_pages::pages_in_use(&connection);
         let page_size: u64 = connection
             .query_row("PRAGMA page_size", [], |row| row.get(0))
             .unwrap();
         for cleared in [marker, "zqarchivednamevx"] {
             let free: Vec<u64> =
-                crate::telemetry::test_pages::pages_holding(&copied, cleared, page_size)
+                ::query_log::test_pages::pages_holding(&copied, cleared, page_size)
                     .into_iter()
                     .filter(|page| !in_use.contains(page))
                     .collect();

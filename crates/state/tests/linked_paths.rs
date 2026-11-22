@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use state::telemetry::{Retention, TelemetryStore};
+use query_log::{Retention, TelemetryStore};
 use state::{ControlStore, Owner, StoreError};
 
 /// A state root `real/state` under the directory `real`, and the same root as `alias/state`,
@@ -95,14 +95,14 @@ fn every_open_refuses_a_link_at_the_name_of_its_database() {
     );
 
     let telemetry = TelemetryStore::open(&root, Retention::default()).unwrap();
-    let before = swap_for_a_link(&root, state::telemetry::FILE, &elsewhere);
+    let before = swap_for_a_link(&root, query_log::FILE, &elsewhere);
     refused(
         telemetry.store.reader().map(|_| ()),
         "the reader of the telemetry",
     );
     drop(telemetry);
     assert_eq!(
-        std::fs::read(elsewhere.join(state::telemetry::FILE)).unwrap(),
+        std::fs::read(elsewhere.join(query_log::FILE)).unwrap(),
         before
     );
 

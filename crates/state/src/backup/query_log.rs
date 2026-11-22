@@ -10,9 +10,9 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 
 use super::{Message, PinnedRoot, Staged, StoreError};
-use crate::telemetry::place_file::{self, Cleanup, PLACE_FILE_NEW, PlaceFile, Recorded};
-use crate::telemetry::placing::{Runs, boot_at, old_copy_of, pending_record};
-use crate::telemetry::{OldCopy, Place, Root, Storage, StoreId};
+use ::query_log::place_file::{self, Cleanup, PLACE_FILE_NEW, PlaceFile, Recorded};
+use ::query_log::placing::{Runs, boot_at, old_copy_of, pending_record};
+use ::query_log::{OldCopy, Place, Root, Storage, StoreId};
 
 /// What a restore does with the query log of an archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,7 +81,7 @@ fn plan_for(
     storage: Storage,
 ) -> Result<QueryLogPlan, StoreError> {
     let carried = staged.manifest.entries.iter().any(|entry| {
-        entry.path == Path::new(crate::telemetry::FILE) && !staged.sealed.contains(&entry.path)
+        entry.path == Path::new(::query_log::FILE) && !staged.sealed.contains(&entry.path)
     });
     if !carried {
         return Ok(QueryLogPlan::NotCarried);
@@ -306,9 +306,9 @@ fn identity_of(directory: &Path) -> Result<(u64, u64), StoreError> {
 /// stands at one of those names counts, a link, a directory or a side file with no main file among
 /// them.
 fn old_copy_files(state_root: &Path) -> Result<Vec<(String, u64)>, StoreError> {
-    let rewrite = format!("{}{}", crate::telemetry::FILE, crate::rewrite::COPY_SUFFIX);
+    let rewrite = format!("{}{}", ::query_log::FILE, crate::rewrite::COPY_SUFFIX);
     let mut names = Vec::new();
-    for base in [crate::telemetry::FILE, rewrite.as_str()] {
+    for base in [::query_log::FILE, rewrite.as_str()] {
         names.push(base.to_string());
         for side in super::SIDE_FILES {
             names.push(format!("{base}{side}"));

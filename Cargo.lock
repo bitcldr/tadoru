@@ -2742,7 +2742,6 @@ dependencies = [
  "tadoru-core",
  "tar",
  "tempfile",
- "thiserror",
  "tracing",
  "tracing-subscriber",
  "zeroize",

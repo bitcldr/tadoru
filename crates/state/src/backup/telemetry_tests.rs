@@ -4,18 +4,19 @@
 
 use super::tests::{a_server, placed, rewrite_with, with_listed, with_unlisted};
 use super::*;
-use crate::telemetry::place_file::{self, Recorded};
-use crate::telemetry::{Place, Root, StoreId};
+use ::query_log::place_file::{self, Recorded};
+use ::query_log::{Place, Root, StoreId};
 
 /// A state root of [`a_server`] with a query log of one row of the name `name`, and the archive
 /// asks for it.
 fn with_a_query_log(name: &str) -> (tempfile::TempDir, What) {
     let (dir, mut what) = a_server();
-    let telemetry = crate::TelemetryStore::open(&what.state_root, Default::default()).unwrap();
+    let telemetry =
+        ::query_log::TelemetryStore::open(&what.state_root, Default::default()).unwrap();
     telemetry.store.reload(Default::default(), true, true);
-    telemetry.log.record(crate::QueryRow {
+    telemetry.log.record(::query_log::QueryRow {
         name: Some(name.to_string()),
-        ..crate::QueryRow::new(1, 1, 0, crate::Source::Forwarded)
+        ..::query_log::QueryRow::new(1, 1, 0, ::query_log::Source::Forwarded)
     });
     let reader = telemetry.store.reader().unwrap();
     let began = std::time::Instant::now();
@@ -37,7 +38,7 @@ fn archived_names(archive: &Path, what: &What) -> Option<Vec<String>> {
         .directory
         .path()
         .join("state")
-        .join(crate::telemetry::FILE);
+        .join(::query_log::FILE);
     if !file.exists() {
         return None;
     }
@@ -76,7 +77,7 @@ fn carries_the_log(backed: &Backed) -> bool {
         .manifest
         .entries
         .iter()
-        .any(|entry| entry.path == Path::new(crate::telemetry::FILE))
+        .any(|entry| entry.path == Path::new(::query_log::FILE))
 }
 
 /// A backup that asks for the query log carries it where `telemetry.place` names the state root or
