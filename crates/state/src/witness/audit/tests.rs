@@ -134,7 +134,7 @@ fn each_crash_of_an_audited_command_settles_by_its_id() {
             state: AuditState::Applied,
             summary: Some(audit.summary.clone()),
         }],
-        "the log line of the copy keeps the intended rows (RVC-001)"
+        "the log line of the copy keeps the intended rows"
     );
     let entry = between.witness.applied([5; 16]).unwrap().unwrap();
     assert_eq!(
@@ -193,10 +193,10 @@ fn a_loss_marked_after_the_audit_row_settles_unknown() {
 }
 
 /// A restore that brings back an audit row at `received` after its entry settled `unknown` keeps
-/// `unknown` (RV-002). The entry settled so because its audit row was gone: a fresh ledger made
-/// the entry an orphan, and the settle of every writer settled it `unknown` for good, which lets
-/// the next command start (RVA-001). The controls: the audit row in place settles `applied`, and
-/// an entry of another id settles `unknown`.
+/// `unknown`. The entry settled so because its audit row was gone: a fresh ledger made the entry an
+/// orphan, and the settle of every writer settled it `unknown` for good, which lets the next
+/// command start. The controls: the audit row in place settles `applied`, and an entry of another
+/// id settles `unknown`.
 #[test]
 fn an_orphan_entry_settles_unknown_and_keeps_it_when_its_audit_row_comes_back() {
     let Root {

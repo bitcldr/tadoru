@@ -1,6 +1,5 @@
 //! The old serials of an apex: an arc of RFC 1982 serials that a secondary can still hold of the
-//! old histories of the apex, held in its quarantine row (ADR-322,
-//! `docs/12-zone-replication/03-ixfr.md`, "The whole-zone time").
+//! old histories of the apex, held in its quarantine row.
 //!
 //! After a new history, IXFR sends whole zones for the apex until the zone serves a serial ahead of
 //! every serial of the arc. Ahead of an arc is ahead of both of its ends, where the arc spans fewer

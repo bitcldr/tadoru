@@ -25,8 +25,7 @@ fn ahead_of_one_serial_is_ahead_of_it() {
 }
 
 /// An arc of 2^31 - 2 steps has one serial ahead of it, its last plus one, an arc of 2^31 - 1 or
-/// 2^31 steps none, and every serial none (IX14B-P-003). The control: an arc of 2^31 - 3 steps has
-/// two.
+/// 2^31 steps none, and every serial none. The control: an arc of 2^31 - 3 steps has two.
 #[test]
 fn a_long_arc_has_no_serial_ahead_of_it() {
     for first in [0, 5, HALF + 9, u32::MAX] {

@@ -1,5 +1,4 @@
-//! The serial witness of a restore (ADR-194 Decision 13, ADR-197, ADR-317,
-//! `docs/12-zone-replication/01-serial-witness.md`, "Backup and restore").
+//! The serial witness of a restore.
 //!
 //! A restore reads the witness of this node twice. Before its mark `restore-unfinished`, its
 //! preflight reads what stands with no remake and no move ([`SerialWitness::read_at_restore`]), so
@@ -29,9 +28,9 @@ pub enum WitnessHere {
         store: Box<SerialWitness>,
         rows: WitnessRows,
     },
-    /// The witness is lost: the mark and no store, a `-wal` or a `-shm` with no file (W17P-002),
-    /// or a file that does not read, for `problem`. The merge of the restore makes the store
-    /// again, as a start does.
+    /// The witness is lost: the mark and no store, a `-wal` or a `-shm` with no file, or a file
+    /// that does not read, for `problem`. The merge of the restore makes the store again, as a
+    /// start does.
     Lost { problem: String },
     /// Neither the mark nor a store: the node has no witness of its own.
     Absent,
@@ -39,9 +38,9 @@ pub enum WitnessHere {
 
 impl SerialWitness {
     /// Hold `serials.sqlite`, its `-wal` and its `-shm` under `state_root` each to a regular file
-    /// of one name, or to no file, with no link followed (W17P-003). A link, a file of another kind
-    /// or a file of two names would take an open, a migration or a checkpoint to a file that is not
-    /// the state root's alone.
+    /// of one name, or to no file, with no link followed. A link, a file of another kind or a file
+    /// of two names would take an open, a migration or a checkpoint to a file that is not the state
+    /// root's alone.
     ///
     /// # Errors
     ///
@@ -49,7 +48,7 @@ impl SerialWitness {
     /// [`StoreError::Unopenable`] where a name cannot be read.
     pub fn check_names(state_root: &Path) -> Result<(), StoreError> {
         use std::os::unix::fs::MetadataExt as _;
-        // The record of the name aside too, which a loss reads and writes (R-W17-001).
+        // The record of the name aside too, which a loss reads and writes.
         let names = sides(&state_root.join(FILE))
             .into_iter()
             .chain([state_root.join(ASIDE_FILE)]);
@@ -125,7 +124,7 @@ impl SerialWitness {
     /// error of an open that is no damage, such as a schema of a newer build.
     pub fn open_copy(directory: &Path) -> Result<SerialWitness, StoreError> {
         let damaged = |problem: String| StoreError::WitnessCopyDamaged { problem };
-        // The directory of the copy is a directory of its own, and no link (C-004).
+        // The directory of the copy is a directory of its own, and no link.
         match std::fs::symlink_metadata(directory) {
             Ok(found) if found.file_type().is_dir() => {}
             Ok(_) => {

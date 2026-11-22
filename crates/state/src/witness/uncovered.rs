@@ -1,6 +1,4 @@
-//! The apexes whose old serials no quarantine row holds: the table `uncovered` of
-//! `serials.sqlite` (ADR-322 point 2, decision 122, `docs/12-zone-replication/03-ixfr.md`, "The
-//! whole-zone time").
+//! The apexes whose old serials no quarantine row holds: the table `uncovered` of `serials.sqlite`.
 //!
 //! A witness row says what this node served from its first serial F on. A quarantine row holds the
 //! serials that a secondary can still hold of the histories before F. An apex is uncovered where no
@@ -102,9 +100,9 @@ pub(super) fn cover(transaction: &Transaction<'_>, apex: &[u8]) -> Result<(), St
 }
 
 /// Take the marks `archived` of the copy of an archive into `transaction`, for each apex where the
-/// merged store holds a witness row, whatever the merge did to that row (R-14B-001). A mark says
-/// that the copy did not know what came before its history, and a row that the merge leaves as it
-/// was here is that same history. The caller merged the witness rows first.
+/// merged store holds a witness row, whatever the merge did to that row. A mark says that the copy
+/// did not know what came before its history, and a row that the merge leaves as it was here is
+/// that same history. The caller merged the witness rows first.
 pub(super) fn union(transaction: &Transaction<'_>, archived: &[Vec<u8>]) -> Result<(), StoreError> {
     for apex in archived {
         transaction

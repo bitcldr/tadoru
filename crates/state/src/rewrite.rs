@@ -1,12 +1,11 @@
-//! The rewrite of a state store with the server stopped (ADR-330,
-//! `docs/03-config-store-and-api/08-state-stores.md`, "The rewrite with the server stopped").
+//! The rewrite of a state store with the server stopped.
 //!
 //! A store is copied whole by `VACUUM INTO` to `<store>.rewrite`, checked, flushed, and put at the
 //! name of the store by an exchange of the two names, which holds the old file aside until it is
-//! known to be the held store (`hold.rs`). The copy holds the rows of the store and nothing else: no free page, no unused
-//! space inside a page with an old value, no write-ahead log. So the stale copies of deleted and
-//! cleared values that every build leaves in pages still in use go with the old file (ADR-324
-//! point 6, ADR-328 point 5).
+//! known to be the held store (`hold.rs`). The copy holds the rows of the store and nothing else:
+//! no free page, no unused space inside a page with an old value, no write-ahead log. So the stale
+//! copies of deleted and cleared values that every build leaves in pages still in use go with the
+//! old file.
 //!
 //! One connection holds the source from before the copy to after the rename, with a real
 //! `EXCLUSIVE` lock: `locking_mode = EXCLUSIVE` is set on it before its first read, so no other
@@ -23,10 +22,10 @@
 //! can be using. The probe of the lane found that a close in `DELETE` mode deleted that writer's
 //! journal, and its commit failed.
 //!
-//! The command trusts its own process and the folders of the state root and above it (ADR-330,
-//! decision 191). The checks of the identities of the root, the source and the copy find an
-//! accident and another command of this server, and refuse. A hostile process that can write those
-//! folders, the user of the service or root, is outside the promise.
+//! The command trusts its own process and the folders of the state root and above it. The checks of
+//! the identities of the root, the source and the copy find an accident and another command of this
+//! server, and refuse. A hostile process that can write those folders, the user of the service or
+//! root, is outside the promise.
 
 use std::io::Read as _;
 use std::os::fd::OwnedFd;
@@ -75,7 +74,7 @@ const MARGIN: u64 = 16 * 1024 * 1024;
 /// The size of the header of a database file.
 const HEADER: usize = 100;
 
-/// How a store is checked after its copy (maintainer decision 152).
+/// How a store is checked after its copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Check {
     /// `PRAGMA integrity_check`: every page, and each index against its table.
@@ -98,8 +97,8 @@ pub(crate) struct Spec {
     /// The `application_id` that the store writes.
     pub(crate) application_id: i64,
     pub(crate) check: Check,
-    /// Whether the copy forgets the count of the pages of the hourly lists (`telemetry.sqlite`,
-    /// ADR-323): the copy packs their trees into fewer pages than the count says.
+    /// Whether the copy forgets the count of the pages of the hourly lists (`telemetry.sqlite`):
+    /// the copy packs their trees into fewer pages than the count says.
     pub(crate) lists: bool,
     /// The files of a start that did not finish with the store. Each refuses the store.
     pub(crate) blockers: &'static [&'static str],
@@ -195,7 +194,7 @@ impl Root {
             ))
         })?;
         // Before any lock or sweep, as a restore does: a lock file that root made here would be
-        // root's, and the user of the server could not open it again (RW-003).
+        // root's, and the user of the server could not open it again.
         let euid = euid();
         if euid == 0 && held.st_uid != 0 {
             return Err(refused(format!(
@@ -227,9 +226,9 @@ impl Root {
     /// A path that names the opened directory through its descriptor, `/proc/self/fd/N`, for
     /// SQLite, which opens a file by a path. The kernel follows it to the directory that the
     /// descriptor holds, wherever that directory went, so the file opened under it is the one in
-    /// the pinned root (RW-R2-002). Linux, as the server is. Nothing else uses it: a lock file is
-    /// opened under the descriptor itself ([`Self::take_accounts_waiting`]), because the open of
-    /// this path with nothing under it was refused in some runs.
+    /// the pinned root. Linux, as the server is. Nothing else uses it: a lock file is opened under
+    /// the descriptor itself ([`Self::take_accounts_waiting`]), because the open of this path with
+    /// nothing under it was refused in some runs.
     pub fn descriptor_path(&self) -> PathBuf {
         use std::os::fd::AsRawFd as _;
         PathBuf::from(format!("/proc/self/fd/{}", self.handle.as_raw_fd()))
@@ -265,11 +264,10 @@ impl Root {
     }
 
     /// Take the lock of the pinned root, `owner.sqlite`, as `Owner::take` does, bound to the
-    /// directory of the descriptor (RW-R2-002). The file is made through the descriptor where it is
-    /// missing, and opened with no create, so no other directory gets one. SQLite opens a file by a
-    /// path, and resolves each link of it itself, so after the open the claim must be on the file
-    /// of the pinned root: this process must hold that file open, which only the open of the claim
-    /// does.
+    /// directory of the descriptor. The file is made through the descriptor where it is missing,
+    /// and opened with no create, so no other directory gets one. SQLite opens a file by a path,
+    /// and resolves each link of it itself, so after the open the claim must be on the file of the
+    /// pinned root: this process must hold that file open, which only the open of the claim does.
     pub fn claim(&self) -> Result<crate::Owner, StoreError> {
         let shown = self.path.join(crate::owner::FILE);
         let failed = |problem: String| StoreError::Unopenable {
@@ -412,7 +410,7 @@ enum Flush {
     Sweep,
     /// After the fold of the log of the store and the unlink of its side files, before the copy:
     /// SQLite deletes the log with no flush of the directory of its own, and a log that a power cut
-    /// brings back beside the new file would be read over it (RW-004).
+    /// brings back beside the new file would be read over it.
     Source,
     /// After the rename.
     Rename,
@@ -516,7 +514,7 @@ impl std::fmt::Display for Swept {
 /// The prefix of the name under which the publication of `file` holds a file aside (see `hold`).
 /// The name ends with the device and the inode of the held store, the inode of the copy and the
 /// digest of the copy as it was checked, so a sweep after a crash tells the old file, the copy and
-/// a file of another process apart, and finds a copy that somebody wrote since (RW-R3-002).
+/// a file of another process apart, and finds a copy that somebody wrote since.
 fn aside_prefix(file: &str) -> String {
     format!("{file}{COPY_SUFFIX}-aside-")
 }
@@ -599,7 +597,7 @@ fn digest_of(file: &OwnedFd) -> Result<String, String> {
 /// The copy at `name`, held with an exclusive lock of SQLite, where it is still the copy that the
 /// rewrite checked: in rollback-journal mode, with no journal or log beside it, and of the digest
 /// `digest`. `None` where any of that does not hold, or another connection has it: the copy may
-/// hold changes that somebody committed since, so it must not be discarded (RW-R3-002).
+/// hold changes that somebody committed since, so it must not be discarded.
 fn untouched(
     root: &Root,
     name: &str,
@@ -741,10 +739,10 @@ fn sort_out(root: &Root, file: &str, name: String) -> Result<Swept, String> {
 ///
 /// A file held aside is the old file of the store, which goes; the copy, which goes where nobody
 /// wrote it since; or a file that another process put at the name of the store while the rewrite
-/// published, which the exchange moved aside. That one goes back to the name of the store where
-/// the published copy holds nothing new, and the copy goes (RW-R2-001, RW-R3-002). Anything else
-/// stays, unresolved, and the look refuses the store. A failure to delete a copy is harmless and is
-/// said apart from a publication that is unresolved (RW-R3-001).
+/// published, which the exchange moved aside. That one goes back to the name of the store where the
+/// published copy holds nothing new, and the copy goes. Anything else stays, unresolved, and the
+/// look refuses the store. A failure to delete a copy is harmless and is said apart from a
+/// publication that is unresolved.
 pub(crate) fn sweep_copies(root: &Root, file: &'static str) -> Result<Vec<Swept>, StoreError> {
     let mut swept = Vec::new();
     for side in COPY_SIDES {

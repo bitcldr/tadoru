@@ -35,9 +35,9 @@ fn side(dir: &tempfile::TempDir, suffix: &str) -> PathBuf {
     dir.path().join(format!("{FILE}{suffix}"))
 }
 
-/// Each name of the store that holds a link, a file of another kind or a file of two names
-/// refuses the read and the open of a restore, and the file outside keeps its octets. The control:
-/// a regular file of one name at each name reads (W17P-003).
+/// Each name of the store that holds a link, a file of another kind or a file of two names refuses
+/// the read and the open of a restore, and the file outside keeps its octets. The control: a
+/// regular file of one name at each name reads.
 #[test]
 fn each_name_of_the_store_is_a_regular_file_of_one_name() {
     let outside = tempfile::tempdir().unwrap();
@@ -79,8 +79,8 @@ fn each_name_of_the_store_is_a_regular_file_of_one_name() {
 }
 
 /// The read before the mark of a restore moves nothing and makes nothing, whatever stands: no
-/// store, the mark and no store, a lone `-wal` or `-shm`, a damaged file, and a store that reads.
-/// A lone log is a lost witness, and never an absent one (W17P-002).
+/// store, the mark and no store, a lone `-wal` or `-shm`, a damaged file, and a store that reads. A
+/// lone log is a lost witness, and never an absent one.
 #[test]
 fn the_read_before_the_mark_moves_nothing_and_makes_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -122,10 +122,10 @@ fn the_read_before_the_mark_moves_nothing_and_makes_nothing() {
     assert_eq!(rows.rows, [served("home.arpa", 40, 40)]);
 }
 
-/// The open of the merge of a restore makes no store where neither the mark nor a store stands
-/// and the archive carries no copy. With a copy, it writes the mark first and makes a store with
-/// the mark of a lost history and a new lineage. A lone log is a loss with or without a copy, so
-/// it moves aside and the store is made again. A store that reads opens as it stands.
+/// The open of the merge of a restore makes no store where neither the mark nor a store stands and
+/// the archive carries no copy. With a copy, it writes the mark first and makes a store with the
+/// mark of a lost history and a new lineage. A lone log is a loss with or without a copy, so it
+/// moves aside and the store is made again. A store that reads opens as it stands.
 #[test]
 fn the_open_of_a_restore_makes_a_store_only_where_a_copy_or_a_loss_asks_for_one() {
     let dir = tempfile::tempdir().unwrap();
@@ -336,10 +336,10 @@ fn a_scratch_store_previews_the_merge_into_a_store_made_for_a_restore() {
     assert_eq!(again.rows[0].merged.state, WitnessState::Served);
 }
 
-/// The record of the name aside is held to a regular file of one name before the open of a
-/// restore changes anything, and the remake of a loss writes it with no link followed, so a link
-/// or a second name at it changes no file outside (R-W17-001). The control: a regular record that
-/// a stopped start left serves the open as before.
+/// The record of the name aside is held to a regular file of one name before the open of a restore
+/// changes anything, and the remake of a loss writes it with no link followed, so a link or a
+/// second name at it changes no file outside. The control: a regular record that a stopped start
+/// left serves the open as before.
 #[test]
 fn the_record_of_the_name_aside_reaches_no_file_outside() {
     let outside = tempfile::tempdir().unwrap();
@@ -397,10 +397,10 @@ fn a_start_writes_the_record_of_the_name_aside_with_no_link_followed() {
     assert_eq!(std::fs::read(&elsewhere).unwrap(), b"not the state root's");
 }
 
-/// Each name of a copy holds a regular file of one name, and the copy is a directory of its own:
-/// a hard link, a link or a directory at the file, its `-wal` or its `-shm`, and a directory of the
+/// Each name of a copy holds a regular file of one name, and the copy is a directory of its own: a
+/// hard link, a link or a directory at the file, its `-wal` or its `-shm`, and a directory of the
 /// copy that is a link or a file, are damage of the copy that names another archive, and the file
-/// outside keeps its octets (C-004, A-004). The control: a copy of one name opens.
+/// outside keeps its octets. The control: a copy of one name opens.
 #[test]
 fn a_copy_is_held_to_regular_files_of_one_name() {
     let outside = tempfile::tempdir().unwrap();

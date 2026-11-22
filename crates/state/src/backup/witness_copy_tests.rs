@@ -1,5 +1,4 @@
-//! The copy of the serial witness in an archive, `witness-copy/serials.sqlite` (task 17d of
-//! `docs/12-zone-replication/01-serial-witness.md`, ADR-317 points 1 and 2).
+//! The copy of the serial witness in an archive, `witness-copy/serials.sqlite`.
 
 use super::*;
 use crate::witness::{SerialWitness, WitnessRow, WitnessState, WitnessWrite};
@@ -118,10 +117,10 @@ fn a_row_written_after_the_generations_is_in_the_copy() {
     assert!(rows.contains(&served(HOME, 100)), "{rows:?}");
 }
 
-/// A restore of an archive with the copy puts no file of it in place and lists none as replaced
-/// or written, since the restore merges the copy (ADR-317 point 2, C-001 of r-b14). A stray copy
-/// that an older build placed stays with its octets. The control: the generations are replaced as
-/// before. Break: place and list the entry as any other file.
+/// A restore of an archive with the copy puts no file of it in place and lists none as replaced or
+/// written, since the restore merges the copy. A stray copy that a build before the merge placed
+/// stays with its octets. The control: the generations are replaced as before. Break: place and
+/// list the entry as any other file.
 #[test]
 fn a_restore_places_no_file_of_the_copy() {
     for stray in [false, true] {
@@ -165,10 +164,10 @@ fn a_restore_places_no_file_of_the_copy() {
     }
 }
 
-/// A read of whether the witness stands that fails for a cause other than a missing file fails
-/// the backup, and writes no archive, so no archive leaves the copy out for a fault (R-B14-001 of
-/// r-b14). The control: a witness that is not there gives an archive with no copy. Break: read any
-/// error of the read as no witness.
+/// A read of whether the witness stands that fails for a cause other than a missing file fails the
+/// backup, and writes no archive, so no archive leaves the copy out for a fault. The control: a
+/// witness that is not there gives an archive with no copy. Break: read any error of the read as no
+/// witness.
 #[cfg(debug_assertions)]
 #[test]
 fn a_failed_read_of_the_witness_fails_the_backup() {
@@ -193,9 +192,8 @@ fn a_failed_read_of_the_witness_fails_the_backup() {
 
 /// A file at the name of the witness that is no store that a restore can read, such as a database
 /// with no witness schema or an empty file, stays out of the archive with why, and the backup goes
-/// on: a restore refuses a copy that it cannot read (C-002 of r-b14). The controls: a witness goes
-/// in, and opens as a restore opens it; no file, no copy and no word. Break: put the copy in with
-/// no check.
+/// on: a restore refuses a copy that it cannot read. The controls: a witness goes in, and opens as
+/// a restore opens it; no file, no copy and no word. Break: put the copy in with no check.
 #[test]
 fn a_file_that_is_no_witness_stays_out_of_the_archive() {
     for kind in ["witness", "other tables", "empty", "absent"] {
@@ -236,9 +234,9 @@ fn a_file_that_is_no_witness_stays_out_of_the_archive() {
     }
 }
 
-/// The copy comes from its manifest entry alone (C-004): a name beside it in the staged directory,
-/// such as a `-wal` that no checksum covers and that would replay into the copy, refuses it, and so
-/// does another entry of the manifest under `witness-copy/`. The control: the copy as staged.
+/// The copy comes from its manifest entry alone: a name beside it in the staged directory, such as
+/// a `-wal` that no checksum covers and that would replay into the copy, refuses it, and so does
+/// another entry of the manifest under `witness-copy/`. The control: the copy as staged.
 #[test]
 fn the_copy_comes_from_its_manifest_entry_alone() {
     let (dir, what) = a_root(true, true);

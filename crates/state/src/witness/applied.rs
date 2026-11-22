@@ -1,6 +1,5 @@
 //! The table `applied` of `serials.sqlite`: one entry per audited command, `accept`, `raise` or
-//! `reset`, written in the transaction of its rows (ADR-194 Decision 2, SWD-003, SWE-002, SWF-004,
-//! SWG-002).
+//! `reset`, written in the transaction of its rows.
 //!
 //! The command writes its audit row in `control.sqlite` first, at `received`. Then it writes its
 //! rows here with its entry, in one transaction. The entry holds the id of the command, the lineage

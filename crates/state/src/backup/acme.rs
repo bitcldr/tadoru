@@ -1,5 +1,4 @@
-//! The copy of the ACME store, `pki/acme/`, for a backup (task 16b of
-//! `11-console-parity/07-web-service.md`, review BL-Y-003).
+//! The copy of the ACME store, `pki/acme/`, for a backup.
 //!
 //! The server writes the store, in `acme::Store`, with no lock that a backup could share. Its
 //! writes follow one protocol: each file goes in whole, as a temporary file beside it, written and

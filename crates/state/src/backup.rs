@@ -85,7 +85,7 @@ pub struct Backed {
     pub carried: Option<Vec<u64>>,
     /// Why the archive carries no copy of the serial witness where one was asked for and the file
     /// stands: the file is no witness that a restore can read, such as a database with no witness
-    /// schema. A restore refuses a copy that it cannot read, so none goes in (C-002 of r-b14).
+    /// schema. A restore refuses a copy that it cannot read, so none goes in.
     pub witness_left_out: Option<String>,
     /// Why the archive carries no query log where [`What::telemetry`] asked for it:
     /// `telemetry.place` names the runtime root, or does not read. A backup takes the query log only
@@ -97,8 +97,7 @@ pub struct Backed {
     /// The path of `pki/acme/current` where the archive holds a copy of the ACME store in which
     /// `current` names no certificate whose files the copy holds: the last try of the copy that
     /// held still so, where no try held whole. It says what the archive holds, as the store stood
-    /// when that try read it, and not what the node holds now (task 16b of
-    /// `11-console-parity/07-web-service.md`, review AB-Y-004).
+    /// when that try read it, and not what the node holds now.
     pub acme_unserved: Option<PathBuf>,
 }
 
@@ -126,8 +125,7 @@ pub struct What {
 
 /// The directory of the archive that holds the copy of the serial witness. A restore merges the
 /// copy and puts no entry under it in place, so [`put_in_place`] and [`would_replace`] skip every
-/// such entry (ADR-317 point 2, C-001 of r-b14). A stray copy that an older build left in the state
-/// root stays as it is.
+/// such entry. A stray copy that a build before the merge left in the state root stays as it is.
 const WITNESS_COPY_DIRECTORY: &str = "witness-copy";
 
 /// The manifest path of the copy of the serial witness.
@@ -248,9 +246,9 @@ const SECRET_DIRECTORIES: &[&str] = &["secrets", "pki", "cluster"];
 /// `trust-anchors.toml` is left out too, because each machine tracks the root's keys for
 /// itself, and a copy from before a revocation trusts the revoked key again.
 ///
-/// `leases.sqlite` is not here. Phase 15 builds the DHCP engine that writes it, and
-/// this list grows with that phase. A file nothing writes cannot be backed up wrongly,
-/// and a row here for one is a promise this code cannot keep yet.
+/// `leases.sqlite` is not here. No DHCP engine writes it yet, and this list grows when one does. A
+/// file nothing writes cannot be backed up wrongly, and a row here for one is a promise this code
+/// cannot keep yet.
 const DATABASES: &[(&str, bool)] = &[
     (crate::control::FILE, true),
     (crate::auth::FILE, true),
@@ -276,9 +274,9 @@ thread_local! {
     static WITNESS_UNREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Whether the serial witness `path` stands, by its name with no link followed. Only a name that
-/// is not there is no witness: any other error fails the backup, so an archive never leaves the
-/// copy out for a fault that a run again does not meet (R-B14-001 of r-b14).
+/// Whether the serial witness `path` stands, by its name with no link followed. Only a name that is
+/// not there is no witness: any other error fails the backup, so an archive never leaves the copy
+/// out for a fault that a run again does not meet.
 fn witness_stands(path: &Path) -> Result<bool, StoreError> {
     let read = std::fs::symlink_metadata(path);
     #[cfg(all(test, debug_assertions))]
@@ -339,13 +337,12 @@ pub fn write_reporting(
 ) -> Result<Backed, StoreError> {
     outside(&what.state_root, archive)?;
     // The lock of the prune, shared, from before the copy of `control.sqlite` to after the last
-    // copy into the staging directory. A prune that holds it finishes first, and a
-    // restore that holds it keeps this waiting. The archive carries no journal today, so the hold
-    // only orders a backup against the prune. It is for the backup task of
-    // `10-dynamic-updates-later.md`, which copies the journals after `control.sqlite`, so that
-    // no prune raises a base between the two. Beside a running server the server made the file at
-    // its start, and a file that is missing is refused. With the lock of the state root no prune
-    // runs, so a missing file needs no hold.
+    // copy into the staging directory. A prune that holds it finishes first, and a restore that
+    // holds it keeps this waiting. The archive carries no journal today, so the hold only orders a
+    // backup against the prune. It is for a backup that copies the journals after `control.sqlite`,
+    // so that no prune raises a base between the two. Beside a running server the server made the
+    // file at its start, and a file that is missing is refused. With the lock of the state root no
+    // prune runs, so a missing file needs no hold.
     let prune = match crate::prune_lock::PruneLock::share(&what.state_root)? {
         Some(held) => Some(held),
         None => match what.carry {
@@ -361,9 +358,9 @@ pub fn write_reporting(
     // The revisions this archive holds, which is not always the ones the caller named.
     let mut carried: Vec<u64> = Vec::new();
 
-    // The query log only where `telemetry.place` names the state root, or is missing (decision
-    // 720, task 18b). Where it names the runtime root, the file of the state root is an old copy of
-    // a change, and no archive carries it as the log.
+    // The query log only where `telemetry.place` names the state root, or is missing. Where it
+    // names the runtime root, the file of the state root is an old copy of a change, and no archive
+    // carries it as the log.
     let telemetry_left_out = match what.telemetry {
         false => None,
         true => match ::query_log::place_file::query_log_root(&what.state_root) {
@@ -453,10 +450,10 @@ pub fn write_reporting(
     });
 
     // The copy of the serial witness, after the generations, so it holds a row at or past each
-    // serial that a carried generation serves. Through SQLite, as each database,
-    // so a copy beside a running server is one state of the store. A link at its name is not
-    // followed, and refuses the backup. The copy opens as a restore opens it, with the checks of a
-    // start, before it goes in: one that the restore would refuse stays out, with why (C-002).
+    // serial that a carried generation serves. Through SQLite, as each database, so a copy beside a
+    // running server is one state of the store. A link at its name is not followed, and refuses the
+    // backup. The copy opens as a restore opens it, with the checks of a start, before it goes in:
+    // one that the restore would refuse stays out, with why.
     let witness = what.state_root.join(crate::witness::FILE);
     let mut witness_left_out = None;
     if what.witness && witness_stands(&witness)? {
@@ -906,11 +903,11 @@ impl Staged {
     }
 
     /// The staged directory that holds the copy of the serial witness, for
-    /// [`crate::SerialWitness::open_copy`], or `None` where the manifest names no copy. It goes
-    /// by the manifest entry `witness-copy/serials.sqlite` alone (C-004): a `-wal` beside the copy
-    /// would replay into it, and no checksum covers what the manifest does not name. It reads the
-    /// staged directory as the stage left it, so a caller asks before the copy opens: an open makes
-    /// the `-wal` and the `-shm` of the copy there.
+    /// [`crate::SerialWitness::open_copy`], or `None` where the manifest names no copy. It goes by
+    /// the manifest entry `witness-copy/serials.sqlite` alone: a `-wal` beside the copy would
+    /// replay into it, and no checksum covers what the manifest does not name. It reads the staged
+    /// directory as the stage left it, so a caller asks before the copy opens: an open makes the
+    /// `-wal` and the `-shm` of the copy there.
     ///
     /// # Errors
     ///
@@ -1148,10 +1145,9 @@ pub fn stage_with(
     for entry in &manifest.entries {
         check_path(&entry.path)?;
         // The flag says how the file is held in the archive, and the layout says which files are
-        // secrets. A secret marked as plain would be restored as it stands, and a plain file
-        // marked as sealed would stay in the archive. `auth.sqlite` is either, by whether the
-        // backup had a passphrase. Review found the mode of a restored secret taken from the flag
-        // (RW1-006).
+        // secrets. A secret marked as plain would be restored as it stands, and a plain file marked
+        // as sealed would stay in the archive. `auth.sqlite` is either, by whether the backup had a
+        // passphrase. Review found the mode of a restored secret taken from the flag.
         let secret = in_secret_directory(&entry.path);
         if entry.encrypted != secret && entry.path != Path::new(crate::auth::FILE) {
             let (said, is) = match secret {
@@ -1182,7 +1178,7 @@ pub fn stage_with(
     // The entries of the archive itself, beside the paths of its manifest: an entry that the
     // manifest does not list is unpacked all the same, so the refusals of the reserved names and of
     // the side files of a database read the staged state root too, before any staged database
-    // opens (R-RT5-001, reviews PB-P-008 and PB-P-009).
+    // opens.
     unpacked_entries(directory.path(), &manifest, mac.is_some())?;
 
     let mut sealed = Vec::new();
@@ -1323,7 +1319,7 @@ pub fn put_in_place(staged: &Staged, root: &PinnedRoot) -> Result<Vec<PathBuf>, 
 /// Write the restored file of `entry` into the state root `root`, through directories opened from
 /// its handle down, with no link followed: a state root or a directory swapped for a link after it
 /// was opened takes nothing of the restore into the target of the link. Review found the files
-/// written by the path once the sweep went through the handle (RRC1-001).
+/// written by the path once the sweep went through the handle.
 fn put_file(staged: &Staged, root: &PinnedRoot, entry: &Entry) -> Result<(), StoreError> {
     use rustix::fs::{AtFlags, FileType, Mode, OFlags};
     let shown = root.path().join(&entry.path);
@@ -1428,14 +1424,13 @@ fn put_file(staged: &Staged, root: &PinnedRoot, entry: &Entry) -> Result<(), Sto
 }
 
 /// The directory that holds `relative`, opened one component at a time from the handle of `root`,
-/// with no link followed. Each directory on the way gets the mode that the storage layout asks
-/// for, whether this run made it or found it, so a rerun repairs a directory that a run before
-/// made and did not finish. The mode is set relative to the parent before the directory is
-/// opened, so a umask that takes the bits of the owner away cannot stop the open (RW1-004). A
-/// component that is a link stops the restore, and so does one that is no directory. A plain join
-/// and `create_dir_all` follow whatever is on the disk, so a link planted inside a root sent the
-/// write outside the root. Found by review, and it was the worst defect in this file's third
-/// review.
+/// with no link followed. Each directory on the way gets the mode that the storage layout asks for,
+/// whether this run made it or found it, so a rerun repairs a directory that a run before made and
+/// did not finish. The mode is set relative to the parent before the directory is opened, so a
+/// umask that takes the bits of the owner away cannot stop the open. A component that is a link
+/// stops the restore, and so does one that is no directory. A plain join and `create_dir_all`
+/// follow whatever is on the disk, so a link planted inside a root sent the write outside the root.
+/// Found by review, and it was the worst defect in this file's third review.
 fn restored_directory(
     root: &PinnedRoot,
     relative: &Path,
@@ -1683,10 +1678,10 @@ pub fn pending_lists_blockers(root: &PinnedRoot) -> Result<Vec<PathBuf>, StoreEr
 
 /// Delete the record of the lists that a pass of the watcher owes, then its new copy, through the
 /// pinned state root, and flush the state root, under the mark of the restore and before any file
-/// is replaced (task 10d, review PL10-P-003). The record belongs to the configuration root that the
-/// restore replaces, so a list that it owed is owed no more, and the same bytes saved after the
-/// restore are no list that a pass owes. A name that is not there is passed over, so a run after a
-/// crash deletes what the run before left, and flushes what it did not flush.
+/// is replaced. The record belongs to the configuration root that the restore replaces, so a list
+/// that it owed is owed no more, and the same bytes saved after the restore are no list that a pass
+/// owes. A name that is not there is passed over, so a run after a crash deletes what the run
+/// before left, and flushes what it did not flush.
 ///
 /// # Errors
 ///
@@ -1736,8 +1731,8 @@ pub fn would_remove_record_times(state_root: &Path) -> Vec<PathBuf> {
 }
 
 /// The names of the times of records under the pinned state root `root` that stand as no file and
-/// no link, such as a directory, which the delete cannot remove: read with no link followed,
-/// before the mark, so the restore refuses while nothing is replaced (A-RT5-003).
+/// no link, such as a directory, which the delete cannot remove: read with no link followed, before
+/// the mark, so the restore refuses while nothing is replaced.
 ///
 /// # Errors
 ///
@@ -1866,11 +1861,11 @@ fn failed_at(what: &'static str, path: &Path, error: rustix::io::Errno) -> Store
 /// The state root of a restore, opened once, right after the claim, with no link followed, and
 /// held: the mark, the preflight, the sweep, its flushes and the writes of the restored files all
 /// go through this handle. A state root swapped for a link after the claim sends none of them into
-/// the link's target. The checks before the sweep and the databases after the files go by the
-/// path, so the restore stops where the path names another directory
-/// ([`PinnedRoot::still_at_its_path`]). The roots are made with no link in them, so a state root
-/// that is a link is refused here too. Review found the state root opened again by its path at the
-/// sweep, and then the files written by the path (RRC1-001).
+/// the link's target. The checks before the sweep and the databases after the files go by the path,
+/// so the restore stops where the path names another directory ([`PinnedRoot::still_at_its_path`]).
+/// The roots are made with no link in them, so a state root that is a link is refused here too.
+/// Review found the state root opened again by its path at the sweep, and then the files written by
+/// the path.
 #[derive(Debug)]
 pub struct PinnedRoot {
     handle: std::os::fd::OwnedFd,
@@ -1926,9 +1921,9 @@ impl PinnedRoot {
     fn still_at_its_path(&self) -> Result<(), StoreError> {
         let opened = rustix::fs::fstat(&self.handle)
             .map_err(|error| failed_at("reading the state root", &self.path, error))?;
-        // A path that names nothing now, or whose parent is no directory, is a root that moved
-        // as much as one replaced. Review found a moved root answered with a bare "No such file"
-        // after the files were written (RWN1-02).
+        // A path that names nothing now, or whose parent is no directory, is a root that moved as
+        // much as one replaced. Review found a moved root answered with a bare "No such file" after
+        // the files were written.
         let (now, why) = match rustix::fs::statat(
             rustix::fs::CWD,
             &self.path,
@@ -2191,8 +2186,7 @@ mod hooks {
 /// right before or right after the file of one path is put in place. Only the feature
 /// `test-support` builds them, and only in a build with debug assertions. Only the tests of
 /// `tadoru` turn the feature on, so an ordinary build of the binary has none, and a release build
-/// of `--all-targets` has none either (F4-006). Review asked for a stop inside the real loop of the
-/// files (E4C-004).
+/// of `--all-targets` has none either. Review asked for a stop inside the real loop of the files.
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub mod stops {
     use std::cell::RefCell;
@@ -2403,11 +2397,10 @@ fn check_path(path: &Path) -> Result<(), StoreError> {
     };
     // A first part outside ASCII, before any other check. A volume that folds Unicode case and
     // normalization, as APFS does, takes `ſerials.sqlite` (long s) as `serials.sqlite` and
-    // `auth.locK` (Kelvin sign) as `auth.lock`, and the ASCII fold of [`folded`] misses both
-    // (R-W17B-001). Every name that a restore treats in a special way is a first part: the locks,
-    // the witness, the databases, the generations, the secret directories and `witness-copy`.
-    // A part below it can be outside ASCII, as the name of a file of the configuration root in
-    // a generation.
+    // `auth.locK` (Kelvin sign) as `auth.lock`, and the ASCII fold of [`folded`] misses both. Every
+    // name that a restore treats in a special way is a first part: the locks, the witness, the
+    // databases, the generations, the secret directories and `witness-copy`. A part below it can be
+    // outside ASCII, as the name of a file of the configuration root in a generation.
     let raw = path.as_os_str().as_encoded_bytes();
     let first_raw = raw.split(|byte| *byte == b'/').next().unwrap_or_default();
     if !first_raw.is_ascii() {
@@ -2429,10 +2422,10 @@ fn check_path(path: &Path) -> Result<(), StoreError> {
             return Err(refused("is not a path inside the roots"));
         }
     }
-    // One spelling of each path. A part that is `.` or empty is another spelling of a path
-    // without it, and `Path::components` drops such a part inside a path. Each check of an
-    // entry compares one spelling, the reserved names, the duplicates, the secrets and the
-    // skips, so another one would pass beside it (W17P-001, A-003). No backup writes one.
+    // One spelling of each path. A part that is `.` or empty is another spelling of a path without
+    // it, and `Path::components` drops such a part inside a path. Each check of an entry compares
+    // one spelling, the reserved names, the duplicates, the secrets and the skips, so another one
+    // would pass beside it. No backup writes one.
     let Some(text) = path.to_str() else {
         return Err(refused("is not UTF-8"));
     };
@@ -2451,11 +2444,10 @@ fn check_path(path: &Path) -> Result<(), StoreError> {
 
     // Where a database can open or be put in place, so anywhere but under `generations/`: every
     // part in ASCII, since a volume that folds Unicode takes `control.ſqlite-wal` as a side file,
-    // and no side file of a database, which no backup writes, since each
-    // database goes in through the online backup of SQLite as one file. A planted log beside a
-    // database that the restore opens is read over it, with rows of another store (task 18a of
-    // `11-console-parity/04-logs-and-stats.md`). A file of the config root keeps any name below
-    // `generations/`.
+    // and no side file of a database, which no backup writes, since each database goes in through
+    // the online backup of SQLite as one file. A planted log beside a database that the restore
+    // opens is read over it, with rows of another store. A file of the config root keeps any name
+    // below `generations/`.
     if database_place(path) {
         if !path.as_os_str().is_ascii() {
             return Err(refused(OUTSIDE_ASCII_REFUSAL));
@@ -2469,8 +2461,7 @@ fn check_path(path: &Path) -> Result<(), StoreError> {
     }
 
     // A name that a backup writes at the root, spelled in another case. On a volume that ignores
-    // case it is that file or directory, and every check that compares the exact name misses it
-    // (C-001).
+    // case it is that file or directory, and every check that compares the exact name misses it.
     let exact = path
         .components()
         .next()
@@ -2517,8 +2508,8 @@ fn side_file(name: &str) -> bool {
 /// and for the entries that `tar` unpacked.
 fn reserved(first: &str) -> Option<&'static str> {
     // The locks of the node: their holders hold an inode, and a file put back over one is another
-    // lock. No archive that this writes holds them. Compared case-blind: a
-    // volume that ignores case makes `OWNER.SQLITE` the lock itself (C-001).
+    // lock. No archive that this writes holds them. Compared case-blind: a volume that ignores case
+    // makes `OWNER.SQLITE` the lock itself.
     if [
         crate::prune_lock::FILE,
         crate::owner::FILE,
@@ -2553,9 +2544,9 @@ fn reserved(first: &str) -> Option<&'static str> {
     if first.starts_with(crate::record_times::FILE) {
         return Some(RECORD_TIMES_REFUSAL);
     }
-    // The copies of overwritten edits and the record of what this server wrote into the config
-    // root belong to the node, and no backup writes them. A restore leaves both as they are, so
-    // a planted entry can replace neither the only copy of an edit nor the record (R-RSC2-001).
+    // The copies of overwritten edits and the record of what this server wrote into the config root
+    // belong to the node, and no backup writes them. A restore leaves both as they are, so a
+    // planted entry can replace neither the only copy of an edit nor the record.
     if NODE_NAMES.contains(&first) {
         return Some(
             "is a copy of an overwritten edit or the record of the projection of the node, which \
@@ -2564,8 +2555,7 @@ fn reserved(first: &str) -> Option<&'static str> {
     }
     // The record of the lists of bytes that a pass of the watcher owes, its name before its rename
     // and each copy set aside: this node's, no backup writes them, and a restore deletes the
-    // record. A planted entry would make a file that no source names enter as a list (task 10d,
-    // review PL10-P-003).
+    // record. A planted entry would make a file that no source names enter as a list.
     if first.starts_with(PENDING_LISTS) {
         return Some(
             "is the record of the lists that a pass of the watcher of the node owes, which no \
@@ -2599,8 +2589,7 @@ fn reserved(first: &str) -> Option<&'static str> {
 const LOGS: &str = "logs";
 
 /// Refuse what `tar` unpacked beside the manifest, whether the manifest lists it or not, before any
-/// staged database opens (R-RT5-001, reviews PB-P-008, PB-P-009, PB-A-001, PB-A-003, PB-X-001 and
-/// PB-X-002):
+/// staged database opens:
 ///
 /// - at the top of `staging`, any name but `manifest.json`, a regular file, `manifest.mac`, a
 ///   regular file where `mac` says that the head held one, and `state`, a directory that is no
@@ -2720,8 +2709,7 @@ fn unpacked_entries(staging: &Path, manifest: &Manifest, mac: bool) -> Result<()
             }
             match kind {
                 // No backup writes a link, and a link under any spelling can stand for a directory
-                // or a file that the manifest names, on a volume that ignores case too (review
-                // PB-Y-001).
+                // or a file that the manifest names, on a volume that ignores case too.
                 FileType::Symlink => {
                     return Err(refused(&inside, "is a link, which no backup writes"));
                 }
@@ -2843,8 +2831,7 @@ const ROOT_NAMES: &[&str] = &[
 ];
 
 /// The one identity of an archive path for its checks: the path as text, with ASCII folded to
-/// lowercase, so two spellings that a volume that ignores case takes as one file are one path
-/// (C-001).
+/// lowercase, so two spellings that a volume that ignores case takes as one file are one path.
 fn folded(path: &Path) -> String {
     path.to_string_lossy().to_ascii_lowercase()
 }
@@ -3119,9 +3106,9 @@ fn fingerprint(manifest: &Manifest) -> String {
 /// the one that left the mark must not be able to clear it, because the two carry
 /// different files and a mixture of both is not either of them. Found by review.
 ///
-/// Written through the pinned state root, as the files are, so the mark is always in the
-/// directory whose files it guards. Review found it written by the path while the files went
-/// through the handle (RWN1-01).
+/// Written through the pinned state root, as the files are, so the mark is always in the directory
+/// whose files it guards. Review found it written by the path while the files went through the
+/// handle.
 ///
 /// The second line names the files that this run leaves in the archive, because no passphrase
 /// opened them ([`Staged::sealed`]), so a run after it cannot restore fewer ([`mark_allows`]).
@@ -3165,9 +3152,9 @@ pub fn mark_unfinished(
         crate::open::rustix_mode(crate::open::DATABASE_MODE),
     )
     .map_err(|error| failed_at("marking a restore as started", &shown, error))?;
-    // The mode on the open file, before its sync: `open` takes the umask off the mode it asked
-    // for, and a mark that nobody can read stops the run that finishes the restore. Review found
-    // it under a umask of 0777 (RWC2-002).
+    // The mode on the open file, before its sync: `open` takes the umask off the mode it asked for,
+    // and a mark that nobody can read stops the run that finishes the restore. Review found it
+    // under a umask of 0777.
     rustix::fs::fchmod(&fresh, crate::open::rustix_mode(crate::open::DATABASE_MODE))
         .map_err(|error| failed_at("marking a restore as started", &shown, error))?;
     let mut fresh = std::fs::File::from(fresh);
@@ -3195,12 +3182,12 @@ pub fn mark_unfinished(
 /// mark that said so. Found by review. Read through the pinned state root, with no link
 /// followed, as the mark is written.
 ///
-/// A run with a passphrase that stopped among its files, and a run of the same archive without
-/// it, left the secrets and the credentials that the first run had not reached as they were, and
+/// A run with a passphrase that stopped among its files, and a run of the same archive without it,
+/// left the secrets and the credentials that the first run had not reached as they were, and
 /// cleared the mark over that mixture. So every file that this run leaves sealed must have been
 /// sealed in the run that left the mark: a run can restore more than that run, never less. A mark
-/// from a build before this rule names no sealed files, so a run after it must seal none. Found by
-/// the plan pass of ADR-176 (AL-003), as a defect older than that decision.
+/// from a build before this rule names no sealed files, so a run after it must seal none. Found as
+/// a defect older than this rule.
 pub fn mark_allows(
     root: &PinnedRoot,
     manifest: &Manifest,
@@ -3244,8 +3231,8 @@ pub fn mark_allows(
         let Some(first) = fewer.first() else {
             return Ok(());
         };
-        // A mark of an older build cannot say whether its run had the passphrase, so the way out
-        // is a run that opens every file. Review found the text of a new mark here (RALA-003).
+        // A mark of an older build cannot say whether its run had the passphrase, so the way out is
+        // a run that opens every file. Review found the text of a new mark here.
         let way_out = match sealed_then {
             Some(_) => "Run it again with the passphrase file of the first run",
             None => {
@@ -3741,9 +3728,9 @@ mod tests {
     /// written: a redaction that commits after that copy and before the archive ends is not in it.
     /// A backup taken once the scrub after the redaction ended has no row that keeps a cleared
     /// value and no free page that holds one. A copy in the unused space of a page in use is
-    /// allowed (ADR-324 points 5 and 6, plan pass SD-P-006, review R-SD2-004). Breaks: no chunk in
-    /// the scrub, and the scrub that the second archive waits for never ends; a scrub that ends
-    /// before its chunk, with a redaction at `FAST`, and a free page keeps the path.
+    /// allowed. Breaks: no chunk in the scrub, and the scrub that the second archive waits for
+    /// never ends; a scrub that ends before its chunk, with a redaction at `FAST`, and a free page
+    /// keeps the path.
     #[cfg(debug_assertions)]
     #[test]
     fn an_archive_holds_the_query_log_as_the_backup_copied_it() {
@@ -3960,10 +3947,10 @@ mod tests {
         assert!(error.to_string().contains("twice"), "{error}");
     }
 
-    /// A path that names `.` is refused, so no other spelling of a name passes the reserved
-    /// names, the check of the duplicates or of the secrets (W17P-001). A secret spelled with a
-    /// `.` and marked plain would be restored with the mode of a plain file. The control: the same
-    /// entries with no `.` stage.
+    /// A path that names `.` is refused, so no other spelling of a name passes the reserved names,
+    /// the check of the duplicates or of the secrets. A secret spelled with a `.` and marked plain
+    /// would be restored with the mode of a plain file. The control: the same entries with no `.`
+    /// stage.
     #[test]
     fn a_path_that_names_a_dot_is_refused() {
         let (dir, what) = a_server();
@@ -4118,10 +4105,10 @@ mod tests {
     }
 
     /// The checks of a path compare one identity, folded to lowercase, since a volume that ignores
-    /// case takes two spellings as one file (C-001): a name that a backup writes at the root in
-    /// another case is refused, and so are two entries that differ in case alone. The control: the
-    /// archive as it was written stages, an entry whose name differs in more than case stages, and
-    /// a path below the root keeps its case.
+    /// case takes two spellings as one file: a name that a backup writes at the root in another
+    /// case is refused, and so are two entries that differ in case alone. The control: the archive
+    /// as it was written stages, an entry whose name differs in more than case stages, and a path
+    /// below the root keeps its case.
     #[test]
     fn a_path_is_checked_by_one_identity_whatever_its_case() {
         let (dir, what) = a_server();
@@ -4179,11 +4166,11 @@ mod tests {
 
     /// A first part outside ASCII is refused before any other check: a volume that folds Unicode
     /// case and normalization takes `ſerials.sqlite` (long s) as the witness and `auth.locK`
-    /// (Kelvin sign) as the lock of the accounts, which the ASCII fold misses (R-W17B-001). The
-    /// live witness and the lock keep their octets and their inodes. The controls: the archive of
-    /// ASCII names stages, and so does one with `generations/1/notes-é.md`, a file of the
-    /// configuration root that a generation can hold. Breaks: the ASCII fold alone
-    /// stages both aliases, and a refusal of every path outside ASCII refuses the second control.
+    /// (Kelvin sign) as the lock of the accounts, which the ASCII fold misses. The live witness and
+    /// the lock keep their octets and their inodes. The controls: the archive of ASCII names
+    /// stages, and so does one with `generations/1/notes-é.md`, a file of the configuration root
+    /// that a generation can hold. Breaks: the ASCII fold alone stages both aliases, and a refusal
+    /// of every path outside ASCII refuses the second control.
     #[test]
     fn a_first_part_outside_ascii_is_refused_before_any_other_check() {
         let (dir, what) = a_server();
@@ -4411,8 +4398,8 @@ mod tests {
 
     /// An entry that is neither a file nor a directory, in a directory that the archive does not
     /// carry, stops the restore before anything is removed: the preflight names it, and every file
-    /// that the sweep would remove is still there. One in a directory that stays is left alone,
-    /// as before. Review found the restore stopped after the sweep (RR1-003, RRN1-01).
+    /// that the sweep would remove is still there. One in a directory that stays is left alone, as
+    /// before. Review found the restore stopped after the sweep.
     #[cfg(unix)]
     #[test]
     fn a_link_in_a_directory_that_goes_stops_the_restore_before_any_removal() {
@@ -4454,7 +4441,7 @@ mod tests {
     /// The sweep removes relative to the directories it opened: a directory swapped for a link
     /// after its own handle is open and listed loses its files from the directory that was opened,
     /// and nothing of the link's target goes. Review found the removal by path, which went through
-    /// such a link (RR1-001), and then a test that swapped before the open (RRC1-002).
+    /// such a link, and then a test that swapped before the open.
     #[cfg(unix)]
     #[test]
     fn a_directory_swapped_for_a_link_after_its_listing_is_swept_where_it_was_opened() {
@@ -4528,8 +4515,7 @@ mod tests {
 
     /// A state root swapped for a link after the claim and the mark, before the restore is put in
     /// place, changes nothing: neither the root that was opened nor the target of the link. The
-    /// mark went by the path, so the restore does not sweep a root that the mark may not be in
-    /// (RRC1-001).
+    /// mark went by the path, so the restore does not sweep a root that the mark may not be in.
     #[cfg(unix)]
     #[test]
     fn a_state_root_swapped_for_a_link_before_the_sweep_changes_nothing() {
@@ -4553,10 +4539,9 @@ mod tests {
         );
     }
 
-    /// A state root swapped for a link while the restored files are written takes none of them
-    /// into the target of the link: each file goes into the root that was opened, through its
-    /// handle. The restore then stops, because what comes after the files goes by the path
-    /// (RRC1-001).
+    /// A state root swapped for a link while the restored files are written takes none of them into
+    /// the target of the link: each file goes into the root that was opened, through its handle.
+    /// The restore then stops, because what comes after the files goes by the path.
     #[cfg(unix)]
     #[test]
     fn a_state_root_swapped_for_a_link_during_the_writes_writes_nothing_into_its_target() {
@@ -4597,8 +4582,8 @@ mod tests {
         );
     }
 
-    /// A state root moved away during the writes, with nothing put at its path, is the same
-    /// refusal as one replaced, and the files are in the directory that was opened (RWN1-02).
+    /// A state root moved away during the writes, with nothing put at its path, is the same refusal
+    /// as one replaced, and the files are in the directory that was opened.
     #[cfg(unix)]
     #[test]
     fn a_state_root_moved_away_during_the_writes_is_the_same_refusal() {
@@ -4629,7 +4614,7 @@ mod tests {
     }
 
     /// A directory on the way to a restored file, swapped for a link while the files are written,
-    /// stops the restore, and nothing behind the link changes (RWN1-03).
+    /// stops the restore, and nothing behind the link changes.
     #[cfg(unix)]
     #[test]
     fn a_directory_on_the_way_swapped_for_a_link_stops_the_writes() {
@@ -4674,7 +4659,7 @@ mod tests {
     }
 
     /// A link at the name of a restored file, in a directory that stays, stops the restore: the
-    /// link and what it points at stay as they were (RWN1-03).
+    /// link and what it points at stay as they were.
     #[cfg(unix)]
     #[test]
     fn a_link_at_the_name_of_a_restored_file_stops_the_restore() {
@@ -4697,7 +4682,7 @@ mod tests {
     }
 
     /// A directory on the way that a run before left with a narrow mode, as a stop between its
-    /// `mkdir` and its mode leaves it, gets the mode of the layout from the next run (RW1-004).
+    /// `mkdir` and its mode leaves it, gets the mode of the layout from the next run.
     #[cfg(unix)]
     #[test]
     fn a_directory_left_narrow_by_a_run_before_gets_its_mode() {
@@ -4722,7 +4707,7 @@ mod tests {
 
     /// The flag of a manifest entry has to agree with the layout: a secret marked as plain, and a
     /// plain file marked as sealed, refuse the archive before anything is written. The mode of a
-    /// restored file follows its path (RW1-006).
+    /// restored file follows its path.
     #[test]
     fn a_manifest_whose_flag_contradicts_the_layout_is_refused() {
         let (dir, what) = a_server();
@@ -4769,7 +4754,7 @@ mod tests {
 
     /// Each directory that stays is flushed at each run, so a removal that a run made and did not
     /// flush, before a crash, is made durable by the next run, which no longer finds it. Review
-    /// found the parent of such a removal never flushed (RR1-002).
+    /// found the parent of such a removal never flushed.
     #[test]
     fn a_run_after_a_crash_flushes_the_directory_of_a_removal_it_does_not_find() {
         let (dir, what) = a_server();
@@ -4806,7 +4791,7 @@ mod tests {
     /// A secret directory that the archive carries, and that the passphrase opens, is swept as the
     /// generation store is: a directory of it that the archive does not carry goes, and the
     /// directory itself stays. Without the passphrase, the secret directory is the machine's, and
-    /// nothing of it goes (RRN1-06).
+    /// nothing of it goes.
     #[test]
     fn a_secret_directory_is_swept_only_where_the_archive_opens_it() {
         let (dir, what) = a_server();
@@ -4943,8 +4928,8 @@ mod tests {
 
     /// An archive that names the record of the lists that a pass of the watcher owes, its new copy
     /// or a copy set aside, in any case, is refused, and a backup writes none of them. The control:
-    /// the archive as written stages (task 10d, review PL10-P-003). Break: drop the refusal of the
-    /// name, and a crafted archive stages.
+    /// the archive as written stages. Break: drop the refusal of the name, and a crafted archive
+    /// stages.
     #[test]
     fn an_archive_that_names_the_record_of_owed_lists_is_refused() {
         let (dir, what) = a_server();
@@ -5127,7 +5112,7 @@ mod tests {
     /// An entry under a name of the times of records that the manifest does not list is refused
     /// too: a regular file in another case, a directory, and a hard link to a listed file. The
     /// control: a listed file of that name below `generations/`, as a zone can name one, stages.
-    /// Break: check the paths of the manifest alone (R-RT5-001).
+    /// Break: check the paths of the manifest alone.
     #[test]
     fn an_unlisted_entry_of_the_times_of_records_is_refused() {
         let (dir, what) = a_server();
@@ -5404,8 +5389,8 @@ mod tests {
 
     /// A run may finish the restore of a run that left more files sealed, and never of one that
     /// left fewer: a run without the passphrase after a run with it would clear the mark over the
-    /// files that the first run had not reached (AL-003). A mark of an older build names no sealed
-    /// file, so only a run that seals none finishes it.
+    /// files that the first run had not reached. A mark of an older build names no sealed file, so
+    /// only a run that seals none finishes it.
     #[test]
     fn a_run_finishes_a_restore_only_where_it_restores_no_less() {
         let (dir, what) = a_server();
@@ -5502,9 +5487,9 @@ mod tests {
         );
     }
 
-    /// The mark goes through the pinned root: with the state root swapped for a link after the
-    /// pin, the mark is written, read and cleared in the directory that was opened, and the
-    /// target of the link, with a mark of its own, stays as it was (RWN1-01).
+    /// The mark goes through the pinned root: with the state root swapped for a link after the pin,
+    /// the mark is written, read and cleared in the directory that was opened, and the target of
+    /// the link, with a mark of its own, stays as it was.
     #[cfg(unix)]
     #[test]
     fn the_mark_goes_where_the_restore_opened() {
@@ -5937,7 +5922,7 @@ mod tests {
             rewrite_with(&archive, &crafted, &manifest);
             let error =
                 stage(&crafted, "0.1.0", what.passphrase.as_ref()).expect_err("a lock of the node");
-            // A spelling with `.` is refused for its `.`, before the name is read (A-003).
+            // A spelling with `.` is refused for its `.`, before the name is read.
             let said = match name.starts_with("./") {
                 true => "names `.`",
                 false => "lock of the node",

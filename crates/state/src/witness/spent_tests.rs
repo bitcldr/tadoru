@@ -184,8 +184,8 @@ fn a_mark_on_a_row_with_room_reads_as_it_stands() {
     assert_eq!(mark(&store, "a.test"), Some(None));
 }
 
-/// A build that knows the migrations before 4 refuses the file that this build wrote, and
-/// changes nothing: the mark is there when this build opens it again (WS-P01).
+/// A build that knows the migrations before 4 refuses the file that this build wrote, and changes
+/// nothing: the mark is there when this build opens it again.
 #[test]
 fn an_older_build_refuses_the_file_and_leaves_the_mark() {
     let (dir, store) = store();

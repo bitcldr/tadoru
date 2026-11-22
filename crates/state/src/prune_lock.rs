@@ -2,12 +2,12 @@
 //!
 //! The prune raises the header base of a journal in place. A live backup is to copy
 //! `control.sqlite` first and the journals after it, and a restore replaces the ledger, the
-//! generations and the journals. A prune between two of those copies leaves an archive whose
-//! ledger and journals disagree. So a backup holds this lock shared while it copies, a restore
-//! holds it exclusive, and the prune tries it exclusive with no wait and skips its tick where it
-//! is busy. No configuration command takes it, so a backup still holds up no command.
-//! The archive carries no journal today: the backup task of `10-dynamic-updates-later.md` adds
-//! them, and until then the hold only orders a backup against the prune.
+//! generations and the journals. A prune between two of those copies leaves an archive whose ledger
+//! and journals disagree. So a backup holds this lock shared while it copies, a restore holds it
+//! exclusive, and the prune tries it exclusive with no wait and skips its tick where it is busy. No
+//! configuration command takes it, so a backup still holds up no command. The archive carries no
+//! journal today, so the hold only orders a backup against the prune. It is there for a backup that
+//! copies the journals.
 //!
 //! The lock is an advisory `flock` on `prune.lock` in the state root, with the rules of
 //! [`crate::flock`]. The kernel lets it go when its process ends, by any means, so a killed backup

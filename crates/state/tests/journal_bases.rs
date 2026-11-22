@@ -22,9 +22,9 @@ fn one_span(base: u64, through: Option<u64>) -> JournalBases {
 }
 
 /// A span with no zone, and a span whose cut point is below its base, cannot be built: the first
-/// counts its places for no zone, and the second pins none, so the prune of the audit could take
-/// a command that a reading still needs. A cut point at the base is a span of one place. Review
-/// found both open to a struct literal (FA-001).
+/// counts its places for no zone, and the second pins none, so the prune of the audit could take a
+/// command that a reading still needs. A cut point at the base is a span of one place. Review found
+/// both open to a struct literal.
 #[test]
 fn a_span_that_would_pin_less_than_it_reads_is_refused() {
     assert_eq!(JournalSpan::new("", 0, None), None);

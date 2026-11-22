@@ -1,6 +1,6 @@
-//! The audit of `accept`, `raise` and `reset` (ADR-194 Decision 2, SWD-003, SWE-002, SWF-003):
-//! the audit row that `control.sqlite` keeps, the rule that settles an audit row left at
-//! `received`, and the settle that every writer of the witness runs before it writes.
+//! The audit of `accept`, `raise` and `reset`: the audit row that `control.sqlite` keeps, the rule
+//! that settles an audit row left at `received`, and the settle that every writer of the witness
+//! runs before it writes.
 //!
 //! A command writes its audit row first, at `received` (step 1). It writes its rows and its entry
 //! in `applied` in one transaction of `serials.sqlite` (step 2). It settles the audit row as
@@ -182,10 +182,10 @@ pub(crate) fn summary(intent: &WitnessIntent) -> String {
 /// | The entry, settled already                                     | as the entry settled  |
 /// | The entry, open                                                | `Applied`             |
 ///
-/// Absence proves failure only in the store that the command wrote. A store made again after a
-/// loss has another lineage and lost its `applied`, so an absent id there proves nothing. An entry
-/// that settled, such as `unknown` because a restore replaced its audit row, keeps that settle:
-/// an audit row that comes back later does not lift it to `applied` (RV-002).
+/// Absence proves failure only in the store that the command wrote. A store made again after a loss
+/// has another lineage and lost its `applied`, so an absent id there proves nothing. An entry that
+/// settled, such as `unknown` because a restore replaced its audit row, keeps that settle: an audit
+/// row that comes back later does not lift it to `applied`.
 pub fn settle_of(
     audit: &WitnessAudit,
     file: &WitnessFile,
@@ -219,7 +219,7 @@ pub struct SettledCommand {
 }
 
 /// The settle that every writer of the witness runs before it writes: the start, each audited
-/// command, and a restore (SWE-002, RVA-001). It gives each settle that it made, for the log.
+/// command, and a restore. It gives each settle that it made, for the log.
 ///
 /// 1. Each audit row at `received` settles by [`settle_of`], the audit row first, and then its
 ///    open entry takes the same state.

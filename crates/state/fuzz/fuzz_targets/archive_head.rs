@@ -9,8 +9,6 @@
 //! - A head that it took has a MAC exactly where its manifest names keys.
 //! - Settings that the check takes are within the cost that this build writes, with one lane, so a
 //!   crafted archive cannot make a restore run a dearer Argon2id.
-//!
-//! `docs/03-config-store-and-api/14-backup-restore.md`, "Encryption", has the format.
 
 #![no_main]
 

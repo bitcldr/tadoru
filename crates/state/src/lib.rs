@@ -5,10 +5,9 @@
 //! stop a DHCP lease from being written, and the way to guarantee that is to
 //! not share a file with it.
 //!
-//! There is no shared `Store` trait. ADR-006 asks for a second implementation
-//! before a trait, and these have nothing in common but the word "store": a
-//! trait over them would be the union of unrelated APIs and wrong for most of
-//! them.
+//! There is no shared `Store` trait. A trait waits for a second real implementation before a trait,
+//! and these have nothing in common but the word "store": a trait over them would be the union of
+//! unrelated APIs and wrong for most of them.
 
 pub mod auth;
 pub mod auth_lock;

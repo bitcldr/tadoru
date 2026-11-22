@@ -100,7 +100,7 @@ thread_local! {
 /// the user of the server cannot open, so no account command and no restore could run. So a new
 /// file is made under a name of its own, gets its mode, and is then linked to the name. A maker
 /// that dies leaves the new file under its own name, empty, and deleting it costs nothing. Found by
-/// review (RAL-003).
+/// review.
 pub(crate) fn make(state_root: &Path, lock: LockFile) -> Result<(), StoreError> {
     let directory = directory(state_root)?;
     make_in(
@@ -204,7 +204,7 @@ fn publish(directory: BorrowedFd<'_>, path: &Path, lock: LockFile) -> Result<(),
         Ok(()) | Err(rustix::io::Errno::EXIST) => Ok(()),
         // A file system with no hard links. A make under the name would leave a file of the mode of
         // the umask there where its maker dies before its mode is set, which is the defect this
-        // rule removes, so the make fails and says why. Review found the fallback (RALC-001).
+        // rule removes, so the make fails and says why. Review found the fallback.
         Err(
             error @ (rustix::io::Errno::PERM
             | rustix::io::Errno::OPNOTSUPP
@@ -433,7 +433,7 @@ mod tests {
     /// A maker that dies right after it made its file, with the mode that a umask of 077 gives,
     /// leaves no file under the name, so the next maker makes it with mode 0644. Made under the
     /// name, a file of root stayed there with mode 0600, which the user of the server could not
-    /// open (RAL-003).
+    /// open.
     #[test]
     fn a_maker_that_dies_leaves_no_file_under_the_name() {
         let dir = tempfile::tempdir().unwrap();
@@ -464,7 +464,7 @@ mod tests {
 
     /// A make keeps the file that is there, and leaves no other file. On a file system with no hard
     /// links the make fails, says why, and leaves no file: a make under the name would bring back
-    /// the file of the umask that a maker killed in between leaves (RALC-001).
+    /// the file of the umask that a maker killed in between leaves.
     #[test]
     fn a_make_keeps_the_file_that_is_there() {
         let dir = tempfile::tempdir().unwrap();

@@ -1,5 +1,5 @@
-//! The metrics of the store (task 19 of `12-zone-replication/01-serial-witness.md`, "What an
-//! operator sees"): the time of each write, its failures, and the rows.
+//! The metrics of the store, as an operator sees them: the time of each write, its failures, and
+//! the rows.
 
 use metrics_exporter_prometheus::PrometheusBuilder;
 

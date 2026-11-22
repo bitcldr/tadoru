@@ -10,13 +10,13 @@
 //! holds it. The running server does not take it: the lock of the state root already keeps a
 //! restore away from a running server.
 //!
-//! A `flock` gives an exclusive hold that waits no turn before a new shared hold. So a command
-//! that started while a restore waited for the lock took it beside the commands that held it,
-//! changed a database that the restore then replaced, and a steady run of commands could hold the
-//! restore off for ever. Found by review (RAL-001). The gate is a second lock that closes that:
-//! a restore takes the gate exclusive and then the lock, and holds both, and a command takes the
-//! gate shared, then the lock, and lets the gate go. Once a restore holds the gate, no new command
-//! starts, and the restore waits only for the commands that already hold the lock.
+//! A `flock` gives an exclusive hold that waits no turn before a new shared hold. So a command that
+//! started while a restore waited for the lock took it beside the commands that held it, changed a
+//! database that the restore then replaced, and a steady run of commands could hold the restore off
+//! for ever. Found by review. The gate is a second lock that closes that: a restore takes the gate
+//! exclusive and then the lock, and holds both, and a command takes the gate shared, then the lock,
+//! and lets the gate go. Once a restore holds the gate, no new command starts, and the restore
+//! waits only for the commands that already hold the lock.
 //!
 //! Each is an advisory `flock` on a file in the state root, `auth.gate` and `auth.lock`, with the
 //! rules of [`crate::flock`]. Whoever takes them first makes them, with mode 0644 whatever the
@@ -165,7 +165,7 @@ mod tests {
     /// Account commands share the lock. A restore waits for them, and takes it once they are gone.
     /// A command that starts while the restore waits finds the lock busy, as does one while the
     /// restore holds it, and one takes it once the restore lets it go. Without the gate the command
-    /// that starts while the restore waits took the lock beside the others (RAL-001).
+    /// that starts while the restore waits took the lock beside the others.
     #[test]
     fn account_commands_share_the_lock_and_a_restore_holds_them_off() {
         let dir = tempfile::tempdir().unwrap();

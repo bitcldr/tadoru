@@ -1,5 +1,4 @@
-//! The plan of the query log of a restore (task 18c of `11-console-parity/04-logs-and-stats.md`,
-//! decisions 717, 720 and 722, ADR-368): into the state root alone, and each refusal before the
+//! The plan of the query log of a restore: into the state root alone, and each refusal before the
 //! mark.
 
 use std::os::unix::fs::MetadataExt as _;
@@ -402,9 +401,8 @@ fn the_place_is_written_into_the_pinned_root_alone() {
 
 /// The plan names the store in memory as an old copy only where it found one in this boot: not for
 /// a directory that is missing, nor for an empty one, nor for another directory at its name, nor
-/// for one of a record of another boot. Since task 17f the plan
-/// takes these from the look of the start. Breaks: name the recorded directory whatever is there;
-/// drop the check of its identity.
+/// for one of a record of another boot. The plan takes these from the look of the start. Breaks:
+/// name the recorded directory whatever is there; drop the check of its identity.
 #[cfg(debug_assertions)]
 #[test]
 fn the_plan_names_an_old_copy_only_where_one_is_found() {

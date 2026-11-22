@@ -390,9 +390,9 @@ fn a_copy_that_fails_its_check_is_deleted() {
 }
 
 /// R18. The steps run in the order of their flushes: the fold and the flush of the directory after
-/// it (RW-004), the copy, its preparation and its
-/// check, the flush of the copy, the rename, the flush of the directory, the close. Breaks: the
-/// flush of the copy after the rename; the flush of the directory left out.
+/// it, the copy, its preparation and its check, the flush of the copy, the rename, the flush of the
+/// directory, the close. Breaks: the flush of the copy after the rename; the flush of the directory
+/// left out.
 #[test]
 fn the_steps_run_in_the_order_of_their_flushes() {
     let (dir, _) = fixture("NONE", 4096, true);
@@ -679,8 +679,8 @@ fn waits(tries: i32) -> bool {
 /// R5c. A writer of another process that waits in `BEGIN IMMEDIATE` across the rename gets an error
 /// at its write, or its row is in the new file: never a commit that answered and a row that is
 /// missing. The child goes on only once the busy handler of the writer ran, so the writer waits on
-/// the old file (RW-005), for a source in write-ahead logging and one in rollback-journal mode.
-/// Break: the hold released once taken (the writer commits into the old file).
+/// the old file, for a source in write-ahead logging and one in rollback-journal mode. Break: the
+/// hold released once taken (the writer commits into the old file).
 #[test]
 fn a_writer_that_waits_across_the_rename_loses_no_row_in_silence() {
     for wal in [true, false] {
@@ -794,10 +794,10 @@ fn replace_the_store(root: &Path) {
     std::fs::rename(&twin, &store).unwrap();
 }
 
-/// RW-001. A store that another process replaces after the hold, at `copied`, `checked` or
-/// `synced`, is refused before the rename, and the file that replaced it stays, with its row.
-/// Break: the identity of the store not read again before the rename (the copy of the old file
-/// is renamed over the replacement, and its row is gone).
+/// A store that another process replaces after the hold, at `copied`, `checked` or `synced`, is
+/// refused before the rename, and the file that replaced it stays, with its row. Break: the
+/// identity of the store not read again before the rename (the copy of the old file is renamed over
+/// the replacement, and its row is gone).
 #[test]
 fn a_store_replaced_late_is_not_renamed_over() {
     for at in [Gate::Copied, Gate::Checked, Gate::Synced] {
@@ -833,11 +833,10 @@ fn a_store_replaced_late_is_not_renamed_over() {
     }
 }
 
-/// RW-A-002. A first read that fails for a cause other than another connection is not "unchanged":
-/// the fold may have begun. A page of the schema that does not read refuses with the same rows.
-/// And a read of the free space that fails after the hold says the same. Breaks: every failure of
-/// the first read called unchanged; the error of the free space passed on with no word of the
-/// store.
+/// A first read that fails for a cause other than another connection is not "unchanged": the fold
+/// may have begun. A page of the schema that does not read refuses with the same rows. And a read
+/// of the free space that fails after the hold says the same. Breaks: every failure of the first
+/// read called unchanged; the error of the free space passed on with no word of the store.
 #[test]
 fn a_failure_after_the_first_read_began_is_not_unchanged() {
     let (dir, path) = fixture("NONE", 4096, false);
@@ -857,9 +856,8 @@ fn a_failure_after_the_first_read_began_is_not_unchanged() {
     assert!(result.unwrap_err().to_string().contains("free space"));
 }
 
-/// RW-A-003. A name that does not read after the rename is not called a file that the rewrite did
-/// not check, and the words send nobody to an archive. Break: every failure of that read called
-/// `Unchecked`.
+/// A name that does not read after the rename is not called a file that the rewrite did not check,
+/// and the words send nobody to an archive. Break: every failure of that read called `Unchecked`.
 #[test]
 fn a_name_that_does_not_read_after_the_rename_is_unknown() {
     let (dir, path) = fixture("NONE", 4096, true);
@@ -875,8 +873,8 @@ fn a_name_that_does_not_read_after_the_rename_is_unknown() {
     assert!(!holds(&path, "DROPPED-"), "the rename ran");
 }
 
-/// RW-A-006. The held connection keeps its temporary tables and sorts in memory, so no copy of a
-/// row goes to a temporary file outside the state root. Break: no `temp_store = MEMORY`.
+/// The held connection keeps its temporary tables and sorts in memory, so no copy of a row goes to
+/// a temporary file outside the state root. Break: no `temp_store = MEMORY`.
 #[test]
 fn the_hold_keeps_its_temporary_storage_in_memory() {
     let (dir, _) = fixture("NONE", 4096, true);
@@ -884,10 +882,10 @@ fn the_hold_keeps_its_temporary_storage_in_memory() {
     assert_eq!(hooks::temp_store(), Some(2));
 }
 
-/// RW-R2-001. A store that another process replaces after the last check, right before the
-/// exchange, is held aside by the exchange, found to be another file, and put back: the rewrite
-/// refuses, the replacement keeps its row at the name of the store, and no copy or aside file is
-/// left. Break: the file held aside deleted whatever it is (the replacement and its row are gone).
+/// A store that another process replaces after the last check, right before the exchange, is held
+/// aside by the exchange, found to be another file, and put back: the rewrite refuses, the
+/// replacement keeps its row at the name of the store, and no copy or aside file is left. Break:
+/// the file held aside deleted whatever it is (the replacement and its row are gone).
 #[test]
 fn a_store_replaced_after_the_last_check_is_put_back() {
     let (dir, path) = fixture("NONE", 4096, true);
@@ -942,9 +940,9 @@ fn keyed(path: &Path, key: &str) -> i64 {
         .unwrap()
 }
 
-/// RW-R3-004. A file that another process put at the aside name before the copy moves there is
-/// not replaced: the rewrite refuses, the file keeps its row, and the store is the old one. Break:
-/// a plain `renameat` (the copy takes the name, and the file and its row are gone).
+/// A file that another process put at the aside name before the copy moves there is not replaced:
+/// the rewrite refuses, the file keeps its row, and the store is the old one. Break: a plain
+/// `renameat` (the copy takes the name, and the file and its row are gone).
 #[test]
 fn a_file_at_the_aside_name_is_not_replaced() {
     let (dir, path) = fixture("NONE", 4096, true);
@@ -977,10 +975,10 @@ fn a_file_at_the_aside_name_is_not_replaced() {
     assert!(holds(&path, "DROPPED-"), "the old file is in place");
 }
 
-/// RW-R3-002. A row that another process commits to the published copy right after the exchange,
-/// while a file of another process is held aside: the copy is not discarded, both files stay with
-/// their rows, and the refusal names both. Break: the put back with no proof that the copy is the
-/// one that was checked (the copy and its new row go).
+/// A row that another process commits to the published copy right after the exchange, while a file
+/// of another process is held aside: the copy is not discarded, both files stay with their rows,
+/// and the refusal names both. Break: the put back with no proof that the copy is the one that was
+/// checked (the copy and its new row go).
 #[test]
 fn a_write_to_the_published_copy_keeps_both_files() {
     let (dir, path) = fixture("NONE", 4096, true);
@@ -1008,10 +1006,10 @@ fn a_write_to_the_published_copy_keeps_both_files() {
     assert_eq!(keyed(&dir.path().join(&left[0]), "LIVE-replaced"), 1);
 }
 
-/// RW-R3-002. A crash right after the exchange, with a file of another process held aside, then a
-/// row committed to the published copy, then the next sweep: it keeps both files, each with its
-/// row, and the look refuses the store. Break: the sweep puts the file aside back with no proof
-/// that the copy is the one that was checked (the new row goes).
+/// A crash right after the exchange, with a file of another process held aside, then a row
+/// committed to the published copy, then the next sweep: it keeps both files, each with its row,
+/// and the look refuses the store. Break: the sweep puts the file aside back with no proof that the
+/// copy is the one that was checked (the new row goes).
 #[test]
 fn a_row_committed_after_a_crash_at_the_exchange_survives_the_sweep() {
     let (dir, path) = fixture("NONE", 4096, true);

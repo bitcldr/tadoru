@@ -1,5 +1,5 @@
-//! A restore under a umask that takes bits away, in a process of its own, because the umask is
-//! the process's and the tests of a crate run in threads of one process (RW1-004).
+//! A restore under a umask that takes bits away, in a process of its own, because the umask is the
+//! process's and the tests of a crate run in threads of one process.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -44,8 +44,8 @@ fn a_restore_under_a_narrow_umask_gives_the_modes_of_the_layout() {
         let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
         let pinned = PinnedRoot::open(&root).unwrap();
 
-        // The mark, the files, and then a stop: a retry of the same archive reads the mark that
-        // the run before left (RWC2-002).
+        // The mark, the files, and then a stop: a retry of the same archive reads the mark that the
+        // run before left.
         let before = rustix::process::umask(rustix::fs::Mode::from_raw_mode(narrow));
         let marked = mark_unfinished(
             &pinned,

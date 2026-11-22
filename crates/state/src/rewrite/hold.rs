@@ -1,5 +1,5 @@
-//! The hold of a store, its copy, the check of the copy and its rename (ADR-330, the steps of
-//! `08-state-stores.md`, "The rewrite with the server stopped").
+//! The hold of a store, its copy, the check of the copy and its rename: the steps of the rewrite
+//! with the server stopped.
 
 use std::os::fd::OwnedFd;
 
@@ -148,7 +148,7 @@ pub(crate) fn rewrite_spec(root: &Root, spec: &Spec, look: &Look) -> Result<Rewr
     }
     // SQLite deleted the log with no flush of the directory, and its own flush at the make of the
     // journal ignores a failure. A log that a power cut brought back beside the new file would be
-    // read over it, so the unlinks are on the disk before the copy can take the name (RW-004).
+    // read over it, so the unlinks are on the disk before the copy can take the name.
     root.flush(Flush::Source).map_err(same)?;
 
     // The schema of this build, and the store that the name says.
@@ -264,10 +264,10 @@ pub(crate) fn rewrite_spec(root: &Root, spec: &Spec, look: &Look) -> Result<Rewr
     gate(Gate::Synced, root);
 
     // The publication. The name of the store still names the held file, and no side file of it
-    // stands. Another process can still put a file at the name between this check and the
-    // rename, so the copy takes the name by an exchange: the file that had the name is held aside,
-    // and goes only where it is the held file. A file of another process goes back to its name,
-    // with its rows (RW-001, RW-R2-001).
+    // stands. Another process can still put a file at the name between this check and the rename,
+    // so the copy takes the name by an exchange: the file that had the name is held aside, and goes
+    // only where it is the held file. A file of another process goes back to its name, with its
+    // rows.
     unswapped(&copy)?;
     if root.identity_at(file).map_err(same)? != Some(look.identity) {
         return Err(same(String::from(
@@ -279,13 +279,13 @@ pub(crate) fn rewrite_spec(root: &Root, spec: &Spec, look: &Look) -> Result<Rewr
             return Err(same(format!("{file}{side} came while the rewrite ran")));
         }
     }
-    // The digest of the copy as it was checked and flushed, which the aside name keeps, so the
-    // copy is discarded later only where nobody wrote it since (RW-R3-002).
+    // The digest of the copy as it was checked and flushed, which the aside name keeps, so the copy
+    // is discarded later only where nobody wrote it since.
     let digest = digest_of(&copy.handle).map_err(same)?;
     gate(Gate::Publishing, root);
-    // The copy first takes the aside name, which names the held file and the copy, so a sweep
-    // after a crash at any step below tells the three files apart. A name that something else
-    // took is not replaced (RW-R3-004).
+    // The copy first takes the aside name, which names the held file and the copy, so a sweep after
+    // a crash at any step below tells the three files apart. A name that something else took is not
+    // replaced.
     let aside = aside_name(file, look.identity, copy.identity, &digest);
     step("aside");
     rustix::fs::renameat_with(
@@ -341,7 +341,7 @@ pub(crate) fn rewrite_spec(root: &Root, spec: &Spec, look: &Look) -> Result<Rewr
         Ok((Some(named), Some(_))) if named == copy.identity => {
             // A file of another process had the name. It goes back only where the copy, which had
             // the name since the exchange, still holds what was checked, under a lock of SQLite
-            // that lasts until the copy is deleted (RW-R3-002). Otherwise both files stay.
+            // that lasts until the copy is deleted. Otherwise both files stay.
             let lock = match untouched(root, file, &digest) {
                 Ok(Some(lock)) => lock,
                 Ok(None) | Err(_) => {

@@ -306,7 +306,7 @@ fn value(text: &str, series: &str) -> Option<f64> {
 }
 
 /// Well below the 5 seconds that the store waits for another writer, so a cut that waits for a
-/// reader misses it (AZ-004).
+/// reader misses it.
 const DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// A connection that reads `auth.sqlite` under `dir`, and holds its read until it goes.
@@ -431,8 +431,8 @@ fn captured() -> (
 }
 
 /// A retry that a reader holds after a login alone, with no delete, says that the log was not cut
-/// and why, and does not say that it holds a deleted row (AZ-002). Breaks: the line of a delete;
-/// a line without the reason.
+/// and why, and does not say that it holds a deleted row. Breaks: the line of a delete; a line
+/// without the reason.
 #[test]
 fn a_held_retry_after_a_login_says_why_and_claims_no_delete() {
     let (dir, store) = store();
@@ -455,8 +455,8 @@ fn a_held_retry_after_a_login_says_why_and_claims_no_delete() {
 }
 
 /// A cut that fails for a cause other than a reader keeps that cause, which the line, the command
-/// line and the restore then give, and the next cut ends it (AZ-003). Break: a pending cut that
-/// always says that a reader holds the file.
+/// line and the restore then give, and the next cut ends it. Break: a pending cut that always says
+/// that a reader holds the file.
 #[test]
 fn a_cut_that_fails_for_another_cause_keeps_that_cause() {
     let (dir, store) = store();
@@ -476,7 +476,7 @@ fn a_cut_that_fails_for_another_cause_keeps_that_cause() {
 
 /// The writes of a long reader's hold stay in the log until it ends, and the cut after it ends
 /// within a deadline, with the log empty after it. The store bounds what the log keeps on the disk
-/// after SQLite resets it (AZ-001). Break: no bound on the log.
+/// after SQLite resets it. Break: no bound on the log.
 #[test]
 fn a_cut_after_a_long_reader_ends_within_a_deadline() {
     let (dir, store) = store();
@@ -604,10 +604,10 @@ fn a_kill_after_the_commit() {
     assert_eq!(found(dir.path(), &verifier_of("bob")), ["file", "backup"]);
 }
 
-/// A cut that fails while a publication of the state of the cut stands between its read and its
-/// set of the gauge does not lose its 1: the cut waits for the publication, and sets its own after
-/// it (AZ-R2-001). The two run on two threads with one recorder. Break: let the lock of the state
-/// go before the set of the gauge in the publication.
+/// A cut that fails while a publication of the state of the cut stands between its read and its set
+/// of the gauge does not lose its 1: the cut waits for the publication, and sets its own after it.
+/// The two run on two threads with one recorder. Break: let the lock of the state go before the set
+/// of the gauge in the publication.
 #[test]
 fn a_publication_beside_a_cut_keeps_the_cut_on_the_gauge() {
     let (dir, store) = store();
@@ -641,8 +641,8 @@ fn a_publication_beside_a_cut_keeps_the_cut_on_the_gauge() {
 
 /// A cut whose checkpoint fails with an error of SQLite, here a transaction that stands open on the
 /// connection of the store, keeps that error as its reason, and the store waits again for another
-/// writer after it (AZ-R2-002). The control: once the transaction ends, the cut ends. Break: answer
-/// the error before the wait is set back.
+/// writer after it. The control: once the transaction ends, the cut ends. Break: answer the error
+/// before the wait is set back.
 #[test]
 fn a_checkpoint_that_fails_keeps_its_error_and_sets_the_wait_back() {
     let (dir, store) = store();

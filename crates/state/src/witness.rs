@@ -1,18 +1,17 @@
-//! `serials.sqlite`: the serial witness of the zones (ADR-194,
-//! `docs/12-zone-replication/01-serial-witness.md`).
+//! `serials.sqlite`: the serial witness of the zones.
 //!
 //! A row per apex holds F, the first serial that the apex served, W, the last one, and the digest
 //! of the records served with W. The store row holds the lineage of the file and the mark of a lost
 //! history. The file belongs to this node and is not replicated. `config` is its one writer.
 //!
 //! The judgment lives in `zone::Witnessed`. This store holds the rules a second time, below every
-//! writer (SWA-07, SWR-001): each write names its kind, and only the changes of the table of
-//! transitions pass. So a writer that passes a wrong row fails here, before its source, rather than
-//! writing a row that goes back. This store knows little of DNS: an apex is the octets of a
-//! lowercased name, and a serial is a `u32` compared by `dns_proto::is_ahead`, the one rule of
-//! RFC 1982 in the server. A read holds each row
-//! to the bound, so a row past it reads as damaged and never as absent. A row whose apex is no
-//! lowercased name fails the read of the whole file, because it can hide the row of a name.
+//! writer: each write names its kind, and only the changes of the table of transitions pass. So a
+//! writer that passes a wrong row fails here, before its source, rather than writing a row that
+//! goes back. This store knows little of DNS: an apex is the octets of a lowercased name, and a
+//! serial is a `u32` compared by `dns_proto::is_ahead`, the one rule of RFC 1982 in the server. A
+//! read holds each row to the bound, so a row past it reads as damaged and never as absent. A row
+//! whose apex is no lowercased name fails the read of the whole file, because it can hide the row
+//! of a name.
 //!
 //! The table `quarantine` holds the deadline of each apex after a new history, before IXFR sends
 //! differences of it again. Each audited command writes it in the transaction of its
@@ -123,8 +122,8 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
             served_at      INTEGER NOT NULL
         ) STRICT;
 
-        -- One row. The lineage tells this file from one made again after a loss (SWF-003), and
-        -- `history_lost` stays set for good once a loss is found.
+        -- One row. The lineage tells this file from one made again after a loss, and `history_lost`
+        -- stays set for good once a loss is found.
         CREATE TABLE store (
             one          INTEGER PRIMARY KEY CHECK (one = 1),
             made_at      INTEGER NOT NULL,
@@ -306,12 +305,11 @@ pub enum WitnessWrite {
         stated_expire: Option<u32>,
     },
     /// `raise` writes a serial and no digest: a new row with F and W at the serial, or W ahead of
-    /// the old W with W plus 1 still inside the bound, so the move past W has room (SWD-002). F
-    /// never changes, and the row becomes `Served`. `head`, `stated_expire` and `row.max_expire`
-    /// are as for `accept`. `stated_old` is the arc of every serial that a secondary of the apex
-    /// can still hold, as the operator states it with `--old-serials`: the quarantine row holds it
-    /// in place of its arc, and `None` writes every serial. An audited command
-    /// writes it.
+    /// the old W with W plus 1 still inside the bound, so the move past W has room. F never
+    /// changes, and the row becomes `Served`. `head`, `stated_expire` and `row.max_expire` are as
+    /// for `accept`. `stated_old` is the arc of every serial that a secondary of the apex can still
+    /// hold, as the operator states it with `--old-serials`: the quarantine row holds it in place
+    /// of its arc, and `None` writes every serial. An audited command writes it.
     Raise {
         row: WitnessRow,
         head: FreezeHead,
@@ -322,8 +320,8 @@ pub enum WitnessWrite {
     /// command writes it.
     Reset { apex: Vec<u8> },
     /// `reset` of an apex with no zone: the row goes, and its place with it, and its quarantine row
-    /// stays, so a zone made again at the apex still waits for the deadline (IXC-001, ADR-177). An
-    /// audited command writes it.
+    /// stays, so a zone made again at the apex still waits for the deadline. An audited command
+    /// writes it.
     Forget { apex: Vec<u8> },
     /// A journal writer found no serial one step past W inside the bound, at `at`: the
     /// mark of a spent history. Only a row whose W plus 1 passes the bound takes it, and a mark
@@ -443,14 +441,14 @@ pub struct SerialWitness {
     /// A `Mutex` rather than a pool, as for the other stores: one writer, short operations.
     connection: Mutex<Connection>,
     path: PathBuf,
-    /// The seam of a failed write: the next [`SerialWitness::record`] fails before its commit
-    /// (SWA-13). A test of this crate and of `config` reaches the refusal of a failed write
-    /// through it on every platform, as root too.
+    /// The seam of a failed write: the next [`SerialWitness::record`] fails before its commit. A
+    /// test of this crate and of `config` reaches the refusal of a failed write through it on every
+    /// platform, as root too.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     fail_next: std::sync::atomic::AtomicBool,
     /// The seam of a write that fails after its commit, as a failed sync can: the next
     /// [`SerialWitness::record`] commits and then gives an error, so a test of `config` meets a
-    /// write whose rows are on the disk though the caller was told that it failed (W9-004).
+    /// write whose rows are on the disk though the caller was told that it failed.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     fail_after_commit: std::sync::atomic::AtomicBool,
     /// The seam of a read that fails: the next [`SerialWitness::read_all`] fails, so a test of
@@ -647,8 +645,8 @@ impl SerialWitness {
         batch: Batch<'_>,
         writes: &[WitnessWrite],
     ) -> Result<Option<WitnessIntent>, StoreError> {
-        // The seam is spent by this batch, whatever it does (RSA-009). The read of an intent
-        // writes nothing, so it leaves the seam for the next write.
+        // The seam is spent by this batch, whatever it does. The read of an intent writes nothing,
+        // so it leaves the seam for the next write.
         #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
         let fail = match batch {
             Batch::Intent(..) => false,
@@ -681,7 +679,7 @@ impl SerialWitness {
             });
         }
         // A command, and the read of its intent, which is rolled back, prune the passed quarantine
-        // rows first, so no passed row counts against the limit of the quarantine (R5AA-001).
+        // rows first, so no passed row counts against the limit of the quarantine.
         let command = match batch {
             Batch::Writer => None,
             Batch::Command(command, now) => {
@@ -798,7 +796,7 @@ impl SerialWitness {
 
     /// Make the next [`SerialWitness::record`] fail before its commit, so nothing of it is written.
     /// It builds for the tests of this crate, and with the feature `test-support` in a build with
-    /// debug assertions alone, so no release build holds it, `--all-features` included (RS-006).
+    /// debug assertions alone, so no release build holds it, `--all-features` included.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn fail_next_write(&self) {
         self.fail_next
@@ -812,8 +810,8 @@ impl SerialWitness {
     fn fail_next_write(&self) {}
 
     /// Make the next [`SerialWitness::record`] commit and then fail, as a sync that fails after a
-    /// commit does: its rows are on the disk, and the caller hears of an error (W9-004). It builds
-    /// as [`SerialWitness::fail_next_write`] does.
+    /// commit does: its rows are on the disk, and the caller hears of an error. It builds as
+    /// [`SerialWitness::fail_next_write`] does.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn fail_next_write_after_commit(&self) {
         self.fail_after_commit
@@ -1054,7 +1052,7 @@ fn apply(
         | WitnessWrite::Accept { row: new, .. }
         | WitnessWrite::Raise { row: new, .. } => {
             let old = old.map(inside_bound).transpose()?;
-            // The arc of the quarantine row that a statement of `raise` meets (A-14B-005).
+            // The arc of the quarantine row that a statement of `raise` meets.
             let standing = match write.stated_old() {
                 Some(_) => quarantine::old_serials_of(transaction, write.apex())?,
                 None => None,
@@ -1078,8 +1076,8 @@ fn apply(
                 .max(new.max_expire);
             let spent_at = spent_mark(old.as_ref(), new, write);
             match &old {
-                // A write that changes no serial, digest, version or state writes nothing else,
-                // so the time and the zone of the row stay as they were (RSA-004).
+                // A write that changes no serial, digest, version or state writes nothing else, so
+                // the time and the zone of the row stay as they were.
                 Some(old) if content(old) == content(new) => {
                     if (max_expire, spent_at) != (old.max_expire, old.spent_at) {
                         transaction
@@ -1243,9 +1241,9 @@ fn serve_allows(
 }
 
 /// The bound from H: on a zone that is frozen or `freeze-uncertain`, W stays less than 2^31 - 1
-/// ahead of H, so W plus 1 is one step ahead of H and the thaw stays one frame (SWE-003, SWF-005).
-/// The way out past it is the thaw, never a reset, which keeps W (SWF-007). A zone that can be
-/// frozen with no head that reads is refused, because no bound can hold.
+/// ahead of H, so W plus 1 is one step ahead of H and the thaw stays one frame. The way out past it
+/// is the thaw, never a reset, which keeps W. A zone that can be frozen with no head that reads is
+/// refused, because no bound can hold.
 fn head_allows(serial: u32, head: FreezeHead) -> Result<(), &'static str> {
     match head {
         FreezeHead::NotFrozen => Ok(()),
@@ -1262,10 +1260,9 @@ fn head_allows(serial: u32, head: FreezeHead) -> Result<(), &'static str> {
 }
 
 /// The rule of the largest EXPIRE for an `accept` or a `raise` of `new` over `old`, with the stated
-/// EXPIRE `stated`. The row keeps the EXPIRE that it served, so `new` carries `None`,
-/// which keeps it, or the stored one (R5A-001). The deadline of the quarantine row needs an
-/// EXPIRE, so a row with none needs a stated one: only a reset of an older row meets the fallback
-/// of 2^32 - 1 (R5A-002).
+/// EXPIRE `stated`. The row keeps the EXPIRE that it served, so `new` carries `None`, which keeps
+/// it, or the stored one. The deadline of the quarantine row needs an EXPIRE, so a row with none
+/// needs a stated one: only a reset of an older row meets the fallback of 2^32 - 1.
 fn expire_kept(
     old: Option<&WitnessRow>,
     new: &WitnessRow,
@@ -1357,11 +1354,11 @@ fn raise_allows(
 }
 
 /// The rule of the arc of old serials that a `raise` states, over the row `old` and the arc
-/// `standing` of the quarantine row of its apex: it spans fewer than 2^31 - 1
-/// steps, since no serial is ahead of a longer one; it holds the last serial of a row that stands,
-/// which a node served; and it holds both ends of a standing arc that some serial passes, which is
-/// known, so a statement never drops a serial of it (A-14B-005). A standing arc that no serial
-/// passes, every serial among them, is what a statement exists to replace.
+/// `standing` of the quarantine row of its apex: it spans fewer than 2^31 - 1 steps, since no
+/// serial is ahead of a longer one; it holds the last serial of a row that stands, which a node
+/// served; and it holds both ends of a standing arc that some serial passes, which is known, so a
+/// statement never drops a serial of it. A standing arc that no serial passes, every serial among
+/// them, is what a statement exists to replace.
 fn stated_old_fits(
     old: Option<&WitnessRow>,
     standing: Option<OldSerials>,

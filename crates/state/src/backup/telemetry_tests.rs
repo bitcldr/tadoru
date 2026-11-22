@@ -1,5 +1,4 @@
-//! The query log in an archive only from the state root (task 18b of
-//! `11-console-parity/04-logs-and-stats.md`, decision 720), and the names of the query log that no
+//! The query log in an archive only from the state root, and the names of the query log that no
 //! archive holds.
 
 use super::tests::{a_server, placed, rewrite_with, with_listed, with_unlisted};

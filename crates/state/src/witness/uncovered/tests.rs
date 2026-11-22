@@ -66,10 +66,10 @@ fn an_audited_command_covers_its_apex() {
 }
 
 /// A restore takes each mark of the copy where the merged store holds the row of its apex, also
-/// where the merge leaves that row as it was (R-14B-001): the copy did not know what came before
-/// that same history. The control: a row of the copy with no mark leaves the local row covered.
-/// Break: leave the marks of the copy out of the merge, as the import alone takes them, and the
-/// marked apex stays covered.
+/// where the merge leaves that row as it was: the copy did not know what came before that same
+/// history. The control: a row of the copy with no mark leaves the local row covered. Break: leave
+/// the marks of the copy out of the merge, as the import alone takes them, and the marked apex
+/// stays covered.
 #[test]
 fn a_restore_takes_each_mark_of_the_copy() {
     let (_dir, local) = store();
@@ -129,11 +129,11 @@ fn a_copy_whose_marks_do_not_read_does_not_merge() {
     }
 }
 
-/// R-14B-001: a copy of schema 4, which `open_copy` brings to this build in its staging directory,
-/// marks each of its rows uncovered, and its row over an identical covered row of this node brings
-/// the mark: a reset after the restore writes every serial. The control: the same reset with no
-/// restore writes the first and the last serial of the row. Break: take the marks of the copy only
-/// with a row that the merge changes, and the reset writes 1 to 5.
+/// A copy of schema 4, which `open_copy` brings to this build in its staging directory, marks each
+/// of its rows uncovered, and its row over an identical covered row of this node brings the mark: a
+/// reset after the restore writes every serial. The control: the same reset with no restore writes
+/// the first and the last serial of the row. Break: take the marks of the copy only with a row that
+/// the merge changes, and the reset writes 1 to 5.
 #[test]
 fn a_copy_of_schema_4_over_an_identical_row_leaves_it_of_unknown_past() {
     for restored in [true, false] {

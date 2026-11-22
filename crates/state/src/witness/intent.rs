@@ -1,5 +1,4 @@
-//! What an audited command of the serial witness intends, and its fingerprint (ADR-194
-//! Decision 2, SWD-003).
+//! What an audited command of the serial witness intends, and its fingerprint.
 //!
 //! An intent is the kind of the command and each apex with its row before and after, by what
 //! the row says. The command reads it from the store before step 1 ([`SerialWitness::intent_of`]),
@@ -252,8 +251,8 @@ impl WitnessIntent {
     }
 }
 
-/// A fresh id of an audited command: 128 random bits from the generator of the operating system,
-/// as a command of ADR-157 draws its own. An older `control.sqlite` that a restore brings back
+/// A fresh id of an audited command: 128 random bits from the generator of the operating system, as
+/// a command of the ledger draws its own. An older `control.sqlite` that a restore brings back
 /// cannot make an id that `applied` holds.
 pub fn new_command_id() -> [u8; 16] {
     rand::random()

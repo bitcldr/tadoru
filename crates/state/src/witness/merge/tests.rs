@@ -168,9 +168,9 @@ fn the_merge_raises_a_row_and_never_lowers_one() {
     );
 }
 
-/// A fence on either side gives a fenced row, whatever the serials and the digests say (SWF-002).
-/// A fenced row of the witness takes a newer served W of the copy and stays fenced. The control:
-/// two served rows of one F merge served.
+/// A fence on either side gives a fenced row, whatever the serials and the digests say. A fenced
+/// row of the witness takes a newer served W of the copy and stays fenced. The control: two served
+/// rows of one F merge served.
 #[test]
 fn a_fence_on_either_side_gives_a_fenced_row() {
     let (_dir, local) = store();
@@ -206,8 +206,8 @@ fn a_fence_on_either_side_gives_a_fenced_row() {
 }
 
 /// Two served rows of one F and one W with another digest, another digest version, or no digest:
-/// the row of the witness stays as it is (SWE-001), so only the content of this node serves at W.
-/// A row of the copy with no digest, after a `raise`, comes in where it is ahead.
+/// the row of the witness stays as it is, so only the content of this node serves at W. A row of
+/// the copy with no digest, after a `raise`, comes in where it is ahead.
 #[test]
 fn at_one_serial_the_digest_of_the_witness_stays() {
     let (_dir, local) = store();
@@ -286,10 +286,10 @@ fn two_first_serials_give_a_fenced_row() {
     );
 }
 
-/// Two first serials, and the W of the copy at or past the bound from the local F (RSA-006): the
-/// store holds no row past the bound, so the row keeps the local F and W, and comes in fenced. The
-/// merge names the W of the copy, which a `raise` or a `reset` must pass. The control: a W of the
-/// copy 2^31 - 1 past the local F comes in, fenced.
+/// Two first serials, and the W of the copy at or past the bound from the local F: the store holds
+/// no row past the bound, so the row keeps the local F and W, and comes in fenced. The merge names
+/// the W of the copy, which a `raise` or a `reset` must pass. The control: a W of the copy 2^31 - 1
+/// past the local F comes in, fenced.
 #[test]
 fn two_first_serials_past_the_bound_keep_the_serial_of_the_witness() {
     let (_dir, local) = store();
@@ -352,8 +352,8 @@ fn two_first_serials_past_the_bound_keep_the_serial_of_the_witness() {
 }
 
 /// In a witness with a lost history, a row that the merge adds or changes comes in fenced, and a
-/// row that it leaves as it was keeps its state (RSA-005). So an apex with no row comes in fenced
-/// from a served row. The control: the same merge into a witness with its history merges served.
+/// row that it leaves as it was keeps its state. So an apex with no row comes in fenced from a
+/// served row. The control: the same merge into a witness with its history merges served.
 #[test]
 fn a_lost_history_fences_each_row_that_the_merge_adds_or_changes() {
     for lost in [false, true] {
@@ -450,10 +450,9 @@ fn a_copy_with_a_lost_history_carries_its_mark() {
     assert_eq!(local.file().unwrap().history_lost, Some(50));
 }
 
-/// A copy of another lineage says nothing that this node served (SWC-002): each row that it adds or
-/// changes comes in fenced, and a row that it leaves as it was keeps its state. It sets no mark. The
-/// merge gives the lineage of the copy. The control: a copy of the lineage of the witness merges
-/// served.
+/// A copy of another lineage says nothing that this node served: each row that it adds or changes
+/// comes in fenced, and a row that it leaves as it was keeps its state. It sets no mark. The merge
+/// gives the lineage of the copy. The control: a copy of the lineage of the witness merges served.
 #[test]
 fn a_copy_of_another_lineage_fences_each_row_that_it_adds_or_changes() {
     for foreign in [false, true] {
@@ -490,8 +489,8 @@ fn a_copy_of_another_lineage_fences_each_row_that_it_adds_or_changes() {
     }
 }
 
-/// A union of the apexes past the limit fails before any change, and names the union (SWR-005).
-/// The control: a union of exactly the limit, with an apex that both hold, merges.
+/// A union of the apexes past the limit fails before any change, and names the union. The control:
+/// a union of exactly the limit, with an apex that both hold, merges.
 #[test]
 fn a_union_of_the_apexes_past_the_limit_fails_before_any_change() {
     let (dir, local) = store();
@@ -653,10 +652,9 @@ impl Seeded {
 
 /// Over seeded pairs of rows, the edges of the circle included, every merge keeps the local F,
 /// never lowers W, never passes the bound, keeps the local digest at the local W, keeps each fence,
-/// fences each change in a witness with a lost history, passes the rule of an import, and keeps
-/// the larger EXPIRE of the two, whichever row stays (R5AA-007). The
-/// loop counts the rules that it meets, and a served row out of two served rows of one F, so the
-/// sample reaches each case.
+/// fences each change in a witness with a lost history, passes the rule of an import, and keeps the
+/// larger EXPIRE of the two, whichever row stays. The loop counts the rules that it meets, and a
+/// served row out of two served rows of one F, so the sample reaches each case.
 #[test]
 fn every_merge_raises_keeps_each_fence_and_passes_the_import() {
     let mut seeded = Seeded(0x7ad0_2026_1028_0006);
@@ -910,12 +908,12 @@ fn an_id_with_two_fingerprints_fails_the_merge_before_any_change() {
     );
 }
 
-/// The merge settles each open entry of the copy for good. An entry with no audit row in the
-/// ledger that the restore puts in place settles `unknown` (SWG-002). An entry takes the state of
-/// its settled audit row only where the row names its command, its lineage and its fingerprint,
-/// and the lineage and the mark of a lost history of the copy. A row of the same id that names
-/// another intent, another lineage or another mark settles the entry `unknown`. So no entry is open
-/// after it, and the settle of the next writer has nothing to do.
+/// The merge settles each open entry of the copy for good. An entry with no audit row in the ledger
+/// that the restore puts in place settles `unknown`. An entry takes the state of its settled audit
+/// row only where the row names its command, its lineage and its fingerprint, and the lineage and
+/// the mark of a lost history of the copy. A row of the same id that names another intent, another
+/// lineage or another mark settles the entry `unknown`. So no entry is open after it, and the
+/// settle of the next writer has nothing to do.
 #[test]
 fn each_open_entry_settles_for_good_by_the_audit_row_that_proves_it() {
     let (_dir, local) = store();

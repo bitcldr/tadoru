@@ -1,8 +1,7 @@
 //! Every open of a database of `state`, through each way that it opens one: a state root under a
-//! directory that is a link opens, as ADR-030 allows, and a link at the name of the database is
-//! refused. SQLite refuses a link in any part of a path under `SQLITE_OPEN_NOFOLLOW`, so each open
-//! resolves the directory first (FL-001), and each open that sets its own flags is held to the
-//! flag by a case here (FL-003).
+//! directory that is a link opens, and a link at the name of the database is refused. SQLite
+//! refuses a link in any part of a path under `SQLITE_OPEN_NOFOLLOW`, so each open resolves the
+//! directory first, and each open that sets its own flags is held to the flag by a case here.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
