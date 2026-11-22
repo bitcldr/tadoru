@@ -131,7 +131,7 @@ export const setPassword = <ThrowOnError extends boolean = false>(options: Optio
  * Two answers, and `Accept` picks one, the same as `/api/server`. A generation without the file
  * runs every default, so the JSON is the defaults and the text is empty.
  *
- * Role: any role. On the socket, the server's own uid or root needs no credential (ADR-093).
+ * Role: any role. On the socket, the server's own uid or root needs no credential.
  */
 export const readBlocking = <ThrowOnError extends boolean = false>(options?: Options<ReadBlockingData, ThrowOnError>): RequestResult<ReadBlockingResponses, ReadBlockingErrors, ThrowOnError> => (options?.client ?? client).get<ReadBlockingResponses, ReadBlockingErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -147,7 +147,7 @@ export const readBlocking = <ThrowOnError extends boolean = false>(options?: Opt
  * Change the settings and the lists of `blocking.toml` that this names, and leave the rest of the
  * file alone.
  *
- * Role: `operator` or `admin`. On the socket, the server's own uid or root needs none (ADR-093).
+ * Role: `operator` or `admin`. On the socket, the server's own uid or root needs none.
  */
 export const patchBlocking = <ThrowOnError extends boolean = false>(options: Options<PatchBlockingData, ThrowOnError>): RequestResult<PatchBlockingResponses, PatchBlockingErrors, ThrowOnError> => (options.client ?? client).patch<PatchBlockingResponses, PatchBlockingErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -166,7 +166,7 @@ export const patchBlocking = <ThrowOnError extends boolean = false>(options: Opt
 /**
  * Replace `blocking.toml` with the text in the body.
  *
- * Role: `operator` or `admin`. On the socket, the server's own uid or root needs none (ADR-093).
+ * Role: `operator` or `admin`. On the socket, the server's own uid or root needs none.
  */
 export const replaceBlocking = <ThrowOnError extends boolean = false>(options: Options<ReplaceBlockingData, ThrowOnError>): RequestResult<ReplaceBlockingResponses, ReplaceBlockingErrors, ThrowOnError> => (options.client ?? client).put<ReplaceBlockingResponses, ReplaceBlockingErrors, ThrowOnError>({
     bodySerializer: null,
@@ -202,7 +202,7 @@ export const readCatalog = <ThrowOnError extends boolean = false>(options?: Opti
 /**
  * Check a change of `blocking.toml` as its save would check it, and change nothing.
  *
- * Role: `operator` or `admin`. On the socket, the server's own uid or root needs none (ADR-093).
+ * Role: `operator` or `admin`. On the socket, the server's own uid or root needs none.
  */
 export const checkBlocking = <ThrowOnError extends boolean = false>(options: Options<CheckBlockingData, ThrowOnError>): RequestResult<CheckBlockingResponses, CheckBlockingErrors, ThrowOnError> => (options.client ?? client).post<CheckBlockingResponses, CheckBlockingErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -276,8 +276,8 @@ export const importEntries = <ThrowOnError extends boolean = false>(options: Opt
  * Read every source now, one after the other, whatever their intervals say.
  *
  * One pass at a time, so a refresh asked for while any other pass runs is refused rather than
- * queued (ADR-031). It takes no credential from the socket's own uid, because no command of the
- * command line asks for it (ADR-093).
+ * queued. It takes no credential from the socket's own uid, because no command of the
+ * command line asks for it.
  */
 export const refreshAll = <ThrowOnError extends boolean = false>(options?: Options<RefreshAllData, ThrowOnError>): RequestResult<RefreshAllResponses, RefreshAllErrors, ThrowOnError> => (options?.client ?? client).post<RefreshAllResponses, RefreshAllErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -293,7 +293,7 @@ export const refreshAll = <ThrowOnError extends boolean = false>(options?: Optio
  * What the blocking test does with one name for one client: which rule decides, in which list,
  * for which group, and the other rules that cover the name.
  *
- * A reader's credentials. The socket's word counts for nothing here (ADR-093). It writes
+ * A reader's credentials. The socket's word counts for nothing here. It writes
  * nothing: no counter, no log row, no switch.
  */
 export const search = <ThrowOnError extends boolean = false>(options: Options<SearchData, ThrowOnError>): RequestResult<SearchResponses, SearchErrors, ThrowOnError> => (options.client ?? client).get<SearchResponses, SearchErrors, ThrowOnError>({
@@ -434,7 +434,7 @@ export const upload = <ThrowOnError extends boolean = false>(options: Options<Up
  *
  * One pass at a time, so a refresh asked for while a sweep runs is refused rather than queued: a
  * caller who waited would hold this request open for as long as a sweep takes, and the pass that is
- * running is doing what they asked (ADR-031).
+ * running is doing what they asked.
  *
  * The answer is the row this source has afterwards, which is the same shape `GET
  * /api/blocking/sources` gives. A caller that asked for a refresh wants to know what it did.
@@ -455,7 +455,7 @@ export const refreshBlocklistSource = <ThrowOnError extends boolean = false>(opt
  *
  * A reader's credentials, the same as the blocklist reads beside it. The switch is not a
  * secret: `/api/health` carries it too, and that route is open. What this rule buys is one
- * answer to "who reads this API", rather than a route with its own (ADR-032).
+ * answer to "who reads this API", rather than a route with its own.
  */
 export const blockingState = <ThrowOnError extends boolean = false>(options?: Options<BlockingStateData, ThrowOnError>): RequestResult<BlockingStateResponses, BlockingStateErrors, ThrowOnError> => (options?.client ?? client).get<BlockingStateResponses, BlockingStateErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -475,9 +475,9 @@ export const blockingState = <ThrowOnError extends boolean = false>(options?: Op
  *
  * Runtime state rather than configuration: it lives in memory, and a restart brings the switch
  * back on whatever this asked for. What makes an untimed disable safe is that it is loud, and this
- * route is one of the four places that say so (`04-blocking-responses.md`).
+ * route is one of the four places that say so.
  * The audit trail for a disable is the log line with the caller's id and the length asked for.
- * The switch is not a revision, so it has no audit row of its own (ADR-032).
+ * The switch is not a revision, so it has no audit row of its own.
  */
 export const setBlockingState = <ThrowOnError extends boolean = false>(options: Options<SetBlockingStateData, ThrowOnError>): RequestResult<SetBlockingStateResponses, SetBlockingStateErrors, ThrowOnError> => (options.client ?? client).put<SetBlockingStateResponses, SetBlockingStateErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -538,7 +538,7 @@ export const flush = <ThrowOnError extends boolean = false>(options: Options<Flu
  * Two answers, and `Accept` picks one, the same as `/api/server`. Both read the file of the
  * running revision from the disk, so a copy of `clients.toml` that is damaged fails both.
  *
- * Role: any role. On the socket, the server's own uid or root needs no credential (ADR-093). Any
+ * Role: any role. On the socket, the server's own uid or root needs no credential. Any
  * role sees the addresses, the subnets and the listening addresses that pick each client, in the
  * lists and in `file`. It is policy rather than content: no query and no address that asked.
  */
@@ -556,7 +556,7 @@ export const clients = <ThrowOnError extends boolean = false>(options?: Options<
  * Change the clients or the groups of `clients.toml` that this names, and leave the rest of the
  * file alone.
  *
- * Role: `operator` or `admin`. On the socket, the server's own uid or root needs none (ADR-093).
+ * Role: `operator` or `admin`. On the socket, the server's own uid or root needs none.
  */
 export const patchClients = <ThrowOnError extends boolean = false>(options: Options<PatchClientsData, ThrowOnError>): RequestResult<PatchClientsResponses, PatchClientsErrors, ThrowOnError> => (options.client ?? client).patch<PatchClientsResponses, PatchClientsErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -575,7 +575,7 @@ export const patchClients = <ThrowOnError extends boolean = false>(options: Opti
 /**
  * Replace `clients.toml` with the text in the body.
  *
- * Role: `operator` or `admin`. On the socket, the server's own uid or root needs none (ADR-093).
+ * Role: `operator` or `admin`. On the socket, the server's own uid or root needs none.
  */
 export const replaceClients = <ThrowOnError extends boolean = false>(options: Options<ReplaceClientsData, ThrowOnError>): RequestResult<ReplaceClientsResponses, ReplaceClientsErrors, ThrowOnError> => (options.client ?? client).put<ReplaceClientsResponses, ReplaceClientsErrors, ThrowOnError>({
     bodySerializer: null,
@@ -595,7 +595,7 @@ export const replaceClients = <ThrowOnError extends boolean = false>(options: Op
 /**
  * Check a change of `clients.toml` as its save would check it, and change nothing.
  *
- * Role: `operator` or `admin`. On the socket, the server's own uid or root needs none (ADR-093).
+ * Role: `operator` or `admin`. On the socket, the server's own uid or root needs none.
  */
 export const checkClients = <ThrowOnError extends boolean = false>(options: Options<CheckClientsData, ThrowOnError>): RequestResult<CheckClientsResponses, CheckClientsErrors, ThrowOnError> => (options.client ?? client).post<CheckClientsResponses, CheckClientsErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -615,17 +615,17 @@ export const checkClients = <ThrowOnError extends boolean = false>(options: Opti
  * Ask one DNS server one question, as an operator.
  *
  * The role is `operator` or `admin`, and a session sends its forgery token. The word of the kernel
- * on the socket proves nobody here, so the socket needs a token too (ADR-338). The body is the
+ * on the socket proves nobody here, so the socket needs a token too. The body is the
  * question and the server alone, 16 KiB at most. A server can be an address, an entry in the form
  * of `forwarders`, or a host name, which this server looks up and pins to one address.
  *
  * One query runs at a time for the whole server, and 60 run in any minute. Where `server` names
  * addresses and the rule refuses each of them, such as a loopback or link-local address other than
  * a DNS listener of this server, the answer is `422 target-refused`, and the query counts nothing.
- * A host name is looked up after the server took the query, so a host name whose every address
- * the rule refuses answers `200` with the outcome `refused`, and counts in the 60. The limits do
- * not stop a slow scan of a private network, and they cannot see where a network translates an
- * address: the manual page `dns-client.md` says what they do not do.
+ * A host name is looked up after the server took the query, so a host name whose every address the
+ * rule refuses answers `200` with the outcome `refused`, and counts in the 60. The limits do not
+ * stop a slow scan of a private network, and they cannot see where a network translates an
+ * address: the manual page `manual/server/dns-client.md` says what they do not do.
  *
  * The answer is `200` whatever the server answered. `outcome` says how the query ended, and each
  * attempt says how it ended. The words of `outcome` and of an attempt are the set of this version:
@@ -675,7 +675,7 @@ export const readForwarderCatalog = <ThrowOnError extends boolean = false>(optio
  * server is up. On a TCP door, a caller with no credential gets `Liveness` alone, and the
  * whole report needs a credential of any role. A credential that proves nobody is 401 there,
  * and a dead session cookie is cleared, so a monitor with a revoked token fails loudly. The
- * socket answers the whole report to every caller (`10-web-console/01-console-listener.md`).
+ * socket answers the whole report to every caller.
  */
 export const health = <ThrowOnError extends boolean = false>(options?: Options<HealthData, ThrowOnError>): RequestResult<HealthResponses, HealthErrors, ThrowOnError> => (options?.client ?? client).get<HealthResponses, HealthErrors, ThrowOnError>({ url: '/api/health', ...options });
 
@@ -884,7 +884,7 @@ export const queries = <ThrowOnError extends boolean = false>(options?: Options<
 /**
  * Clear a column in the rows already written.
  *
- * Turning a privacy setting off stops new rows carrying a value (`12-privacy-levels.md`).
+ * Turning a privacy setting off stops new rows carrying a value.
  * This clears the rows that are already there. It is written
  * down in the query log's own record, because clearing a column is a thing somebody
  * did.
@@ -950,7 +950,7 @@ export const difference = <ThrowOnError extends boolean = false>(options: Option
 });
 
 /**
- * Put an older revision's content back, as a new revision (ADR-019).
+ * Put an older revision's content back, as a new revision.
  *
  * The revisions that a rollback reaches are the rows of `GET /api/revisions` that read
  * `restorable`: a revision whose record and configuration are kept, that does not run, and whose
@@ -974,7 +974,7 @@ export const rollback = <ThrowOnError extends boolean = false>(options: Options<
  *
  * Two answers, and `Accept` picks one. The settings as JSON is what a dashboard reads.
  * The file's own text is what an editor needs. `PUT` takes the text, and a JSON object
- * carries no comments (`06-config-cli.md`).
+ * carries no comments.
  *
  * Role: any role.
  */
@@ -1066,7 +1066,7 @@ export const logOut = <ThrowOnError extends boolean = false>(options: Options<Lo
  * The session of the cookie, read back, so a page that reloads keeps its session.
  *
  * Role: any role, with a session cookie. The read does not move the end of the session. A bearer
- * token is refused, because it has no session, and the socket proves nobody here (ADR-091).
+ * token is refused, because it has no session, and the socket proves nobody here.
  */
 export const readSession = <ThrowOnError extends boolean = false>(options: Options<ReadSessionData, ThrowOnError>): RequestResult<ReadSessionResponses, ReadSessionErrors, ThrowOnError> => (options.client ?? client).get<ReadSessionResponses, ReadSessionErrors, ThrowOnError>({
     security: [{
@@ -1103,7 +1103,7 @@ export const logIn = <ThrowOnError extends boolean = false>(options: Options<Log
 export const setupState = <ThrowOnError extends boolean = false>(options?: Options<SetupStateData, ThrowOnError>): RequestResult<SetupStateResponses, SetupStateErrors, ThrowOnError> => (options?.client ?? client).get<SetupStateResponses, SetupStateErrors, ThrowOnError>({ url: '/api/setup', ...options });
 
 /**
- * Create the first administrator, once, with the setup token (ADR-008).
+ * Create the first administrator, once, with the setup token.
  *
  * Open: no credentials, because the token is the credential and it works once.
  */
@@ -1120,7 +1120,7 @@ export const setup = <ThrowOnError extends boolean = false>(options: Options<Set
  * What happened, hour by hour.
  *
  * From the buckets, which are kept for five years (1826 days) after the hour they count, so they
- * outlive the rows they were folded from (`13-stats.md`). The hour that holds now, and the hour before it in
+ * outlive the rows they were folded from. The hour that holds now, and the hour before it in
  * the minutes after it ended, are counted from the query log where the buckets do not hold all of
  * it yet, and `counting` marks them. One count of them answers every read of the statistics for
  * 10 seconds, so they can be that far behind the log. Such an hour that the read did not count

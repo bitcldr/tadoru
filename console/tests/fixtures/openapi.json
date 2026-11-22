@@ -862,7 +862,7 @@
       "get": {
         "tags": ["configuration"],
         "summary": "What this server blocks: `blocking.toml`.",
-        "description": "Two answers, and `Accept` picks one, the same as `/api/server`. A generation without the file\nruns every default, so the JSON is the defaults and the text is empty.\n\nRole: any role. On the socket, the server's own uid or root needs no credential (ADR-093).",
+        "description": "Two answers, and `Accept` picks one, the same as `/api/server`. A generation without the file\nruns every default, so the JSON is the defaults and the text is empty.\n\nRole: any role. On the socket, the server's own uid or root needs no credential.",
         "operationId": "read_blocking",
         "parameters": [
           {
@@ -995,7 +995,7 @@
       "put": {
         "tags": ["configuration"],
         "summary": "Replace `blocking.toml` with the text in the body.",
-        "description": "Role: `operator` or `admin`. On the socket, the server's own uid or root needs none (ADR-093).",
+        "description": "Role: `operator` or `admin`. On the socket, the server's own uid or root needs none.",
         "operationId": "replace_blocking",
         "parameters": [
           {
@@ -1074,7 +1074,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1158,7 +1158,7 @@
       "patch": {
         "tags": ["configuration"],
         "summary": "Change the settings and the lists of `blocking.toml` that this names, and leave the rest of the\nfile alone.",
-        "description": "Role: `operator` or `admin`. On the socket, the server's own uid or root needs none (ADR-093).",
+        "description": "Role: `operator` or `admin`. On the socket, the server's own uid or root needs none.",
         "operationId": "patch_blocking",
         "parameters": [
           {
@@ -1245,7 +1245,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1431,7 +1431,7 @@
       "post": {
         "tags": ["configuration"],
         "summary": "Check a change of `blocking.toml` as its save would check it, and change nothing.",
-        "description": "Role: `operator` or `admin`. On the socket, the server's own uid or root needs none (ADR-093).",
+        "description": "Role: `operator` or `admin`. On the socket, the server's own uid or root needs none.",
         "operationId": "check_blocking",
         "parameters": [
           {
@@ -1524,7 +1524,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1878,7 +1878,7 @@
       "post": {
         "tags": ["blocking"],
         "summary": "Read every source now, one after the other, whatever their intervals say.",
-        "description": "One pass at a time, so a refresh asked for while any other pass runs is refused rather than\nqueued (ADR-031). It takes no credential from the socket's own uid, because no command of the\ncommand line asks for it (ADR-093).",
+        "description": "One pass at a time, so a refresh asked for while any other pass runs is refused rather than\nqueued. It takes no credential from the socket's own uid, because no command of the\ncommand line asks for it.",
         "operationId": "refresh_all",
         "parameters": [
           {
@@ -2044,7 +2044,7 @@
       "get": {
         "tags": ["blocking"],
         "summary": "What the blocking test does with one name for one client: which rule decides, in which list,\nfor which group, and the other rules that cover the name.",
-        "description": "A reader's credentials. The socket's word counts for nothing here (ADR-093). It writes\nnothing: no counter, no log row, no switch.",
+        "description": "A reader's credentials. The socket's word counts for nothing here. It writes\nnothing: no counter, no log row, no switch.",
         "operationId": "search",
         "parameters": [
           {
@@ -2931,7 +2931,7 @@
       "post": {
         "tags": ["blocking"],
         "summary": "Read one source now, whatever its interval says.",
-        "description": "One pass at a time, so a refresh asked for while a sweep runs is refused rather than queued: a\ncaller who waited would hold this request open for as long as a sweep takes, and the pass that is\nrunning is doing what they asked (ADR-031).\n\nThe answer is the row this source has afterwards, which is the same shape `GET\n/api/blocking/sources` gives. A caller that asked for a refresh wants to know what it did.",
+        "description": "One pass at a time, so a refresh asked for while a sweep runs is refused rather than queued: a\ncaller who waited would hold this request open for as long as a sweep takes, and the pass that is\nrunning is doing what they asked.\n\nThe answer is the row this source has afterwards, which is the same shape `GET\n/api/blocking/sources` gives. A caller that asked for a refresh wants to know what it did.",
         "operationId": "refresh_blocklist_source",
         "parameters": [
           {
@@ -3072,7 +3072,7 @@
       "get": {
         "tags": ["blocking"],
         "summary": "The switch and until when it is off, the setting `enabled` of `blocking.toml`, and whether\nblocking is in force.",
-        "description": "A reader's credentials, the same as the blocklist reads beside it. The switch is not a\nsecret: `/api/health` carries it too, and that route is open. What this rule buys is one\nanswer to \"who reads this API\", rather than a route with its own (ADR-032).",
+        "description": "A reader's credentials, the same as the blocklist reads beside it. The switch is not a\nsecret: `/api/health` carries it too, and that route is open. What this rule buys is one\nanswer to \"who reads this API\", rather than a route with its own.",
         "operationId": "blocking_state",
         "responses": {
           "200": {
@@ -3136,7 +3136,7 @@
       "put": {
         "tags": ["blocking"],
         "summary": "Turn the switch off for a while, or on again.",
-        "description": "This changes the switch alone. The setting `enabled` of `blocking.toml` is a revision, and\nwhile it is `false`, blocking stays off after an enable: the answer says `in_force: off`.\n\nRuntime state rather than configuration: it lives in memory, and a restart brings the switch\nback on whatever this asked for. What makes an untimed disable safe is that it is loud, and this\nroute is one of the four places that say so (`04-blocking-responses.md`).\nThe audit trail for a disable is the log line with the caller's id and the length asked for.\nThe switch is not a revision, so it has no audit row of its own (ADR-032).",
+        "description": "This changes the switch alone. The setting `enabled` of `blocking.toml` is a revision, and\nwhile it is `false`, blocking stays off after an enable: the answer says `in_force: off`.\n\nRuntime state rather than configuration: it lives in memory, and a restart brings the switch\nback on whatever this asked for. What makes an untimed disable safe is that it is loud, and this\nroute is one of the four places that say so.\nThe audit trail for a disable is the log line with the caller's id and the length asked for.\nThe switch is not a revision, so it has no audit row of its own.",
         "operationId": "set_blocking_state",
         "requestBody": {
           "description": "Turn it off, for a while or until an enable, or turn it on",
@@ -3505,7 +3505,7 @@
       "get": {
         "tags": ["clients"],
         "summary": "The clients and the groups the server is running, and `clients.toml`.",
-        "description": "Two answers, and `Accept` picks one, the same as `/api/server`. Both read the file of the\nrunning revision from the disk, so a copy of `clients.toml` that is damaged fails both.\n\nRole: any role. On the socket, the server's own uid or root needs no credential (ADR-093). Any\nrole sees the addresses, the subnets and the listening addresses that pick each client, in the\nlists and in `file`. It is policy rather than content: no query and no address that asked.",
+        "description": "Two answers, and `Accept` picks one, the same as `/api/server`. Both read the file of the\nrunning revision from the disk, so a copy of `clients.toml` that is damaged fails both.\n\nRole: any role. On the socket, the server's own uid or root needs no credential. Any\nrole sees the addresses, the subnets and the listening addresses that pick each client, in the\nlists and in `file`. It is policy rather than content: no query and no address that asked.",
         "operationId": "clients",
         "parameters": [
           {
@@ -3655,7 +3655,7 @@
       "put": {
         "tags": ["configuration"],
         "summary": "Replace `clients.toml` with the text in the body.",
-        "description": "Role: `operator` or `admin`. On the socket, the server's own uid or root needs none (ADR-093).",
+        "description": "Role: `operator` or `admin`. On the socket, the server's own uid or root needs none.",
         "operationId": "replace_clients",
         "parameters": [
           {
@@ -3818,7 +3818,7 @@
       "patch": {
         "tags": ["configuration"],
         "summary": "Change the clients or the groups of `clients.toml` that this names, and leave the rest of the\nfile alone.",
-        "description": "Role: `operator` or `admin`. On the socket, the server's own uid or root needs none (ADR-093).",
+        "description": "Role: `operator` or `admin`. On the socket, the server's own uid or root needs none.",
         "operationId": "patch_clients",
         "parameters": [
           {
@@ -4008,7 +4008,7 @@
       "post": {
         "tags": ["configuration"],
         "summary": "Check a change of `clients.toml` as its save would check it, and change nothing.",
-        "description": "Role: `operator` or `admin`. On the socket, the server's own uid or root needs none (ADR-093).",
+        "description": "Role: `operator` or `admin`. On the socket, the server's own uid or root needs none.",
         "operationId": "check_clients",
         "parameters": [
           {
@@ -4199,7 +4199,7 @@
       "post": {
         "tags": ["DNS client"],
         "summary": "Ask one DNS server one question, as an operator.",
-        "description": "The role is `operator` or `admin`, and a session sends its forgery token. The word of the kernel\non the socket proves nobody here, so the socket needs a token too (ADR-338). The body is the\nquestion and the server alone, 16 KiB at most. A server can be an address, an entry in the form\nof `forwarders`, or a host name, which this server looks up and pins to one address.\n\nOne query runs at a time for the whole server, and 60 run in any minute. Where `server` names\naddresses and the rule refuses each of them, such as a loopback or link-local address other than\na DNS listener of this server, the answer is `422 target-refused`, and the query counts nothing.\nA host name is looked up after the server took the query, so a host name whose every address\nthe rule refuses answers `200` with the outcome `refused`, and counts in the 60. The limits do\nnot stop a slow scan of a private network, and they cannot see where a network translates an\naddress: the manual page `dns-client.md` says what they do not do.\n\nThe answer is `200` whatever the server answered. `outcome` says how the query ended, and each\nattempt says how it ended. The words of `outcome` and of an attempt are the set of this version:\na later version can add one, so a client shows a word it does not know as another outcome. Each\nrecord of the message that a zone can hold has a `zone_line` for `POST /api/zones/{id}/records`.\n\nA refusal of a field is `422 unusable-query`, and its `setting` names the field. No refusal, no\n`Debug` and no line of the log holds the text of `server`. The `200` answer does show parts of it\nas the caller wrote them: the host name, the name of the certificate and the path of a DoH\nserver. A path can hold a token, so a client that keeps or logs the answer treats `server` of\nthe answer as it treats what it sent.",
+        "description": "The role is `operator` or `admin`, and a session sends its forgery token. The word of the kernel\non the socket proves nobody here, so the socket needs a token too. The body is the\nquestion and the server alone, 16 KiB at most. A server can be an address, an entry in the form\nof `forwarders`, or a host name, which this server looks up and pins to one address.\n\nOne query runs at a time for the whole server, and 60 run in any minute. Where `server` names\naddresses and the rule refuses each of them, such as a loopback or link-local address other than\na DNS listener of this server, the answer is `422 target-refused`, and the query counts nothing.\nA host name is looked up after the server took the query, so a host name whose every address the\nrule refuses answers `200` with the outcome `refused`, and counts in the 60. The limits do not\nstop a slow scan of a private network, and they cannot see where a network translates an\naddress: the manual page `manual/server/dns-client.md` says what they do not do.\n\nThe answer is `200` whatever the server answered. `outcome` says how the query ended, and each\nattempt says how it ended. The words of `outcome` and of an attempt are the set of this version:\na later version can add one, so a client shows a word it does not know as another outcome. Each\nrecord of the message that a zone can hold has a `zone_line` for `POST /api/zones/{id}/records`.\n\nA refusal of a field is `422 unusable-query`, and its `setting` names the field. No refusal, no\n`Debug` and no line of the log holds the text of `server`. The `200` answer does show parts of it\nas the caller wrote them: the host name, the name of the certificate and the path of a DoH\nserver. A path can hold a token, so a client that keeps or logs the answer treats `server` of\nthe answer as it treats what it sent.",
         "operationId": "ask_server",
         "parameters": [
           {
@@ -4436,7 +4436,7 @@
       "get": {
         "tags": ["health"],
         "summary": "Liveness, and what is running.",
-        "description": "Open: no credentials, because a monitoring system has to be able to ask whether the\nserver is up. On a TCP door, a caller with no credential gets `Liveness` alone, and the\nwhole report needs a credential of any role. A credential that proves nobody is 401 there,\nand a dead session cookie is cleared, so a monitor with a revoked token fails loudly. The\nsocket answers the whole report to every caller (`10-web-console/01-console-listener.md`).",
+        "description": "Open: no credentials, because a monitoring system has to be able to ask whether the\nserver is up. On a TCP door, a caller with no credential gets `Liveness` alone, and the\nwhole report needs a credential of any role. A credential that proves nobody is 401 there,\nand a dead session cookie is cleared, so a monitor with a revoked token fails loudly. The\nsocket answers the whole report to every caller.",
         "operationId": "health",
         "responses": {
           "200": {
@@ -5074,7 +5074,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5239,7 +5239,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5424,7 +5424,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6191,7 +6191,7 @@
       "post": {
         "tags": ["query log"],
         "summary": "Clear a column in the rows already written.",
-        "description": "Turning a privacy setting off stops new rows carrying a value (`12-privacy-levels.md`).\nThis clears the rows that are already there. It is written\ndown in the query log's own record, because clearing a column is a thing somebody\ndid.\n\nFirst it measures what it can write, about the size of the rows of the log and of the index of\nthe column, and refuses with 507 `no-room` where the disk does not hold that: nothing is\ncleared, and the detail names both figures.\n\nA redaction of `client` keeps the counts of each hour first, by the privacy settings. Before\nthe query log has read them it answers 503 `privacy-not-read`, and clears and records nothing.\nA running server reads them before it serves the API, so it does not send this answer: it is\na guard.\n\nRole: `operator` or `admin`.",
+        "description": "Turning a privacy setting off stops new rows carrying a value.\nThis clears the rows that are already there. It is written\ndown in the query log's own record, because clearing a column is a thing somebody\ndid.\n\nFirst it measures what it can write, about the size of the rows of the log and of the index of\nthe column, and refuses with 507 `no-room` where the disk does not hold that: nothing is\ncleared, and the detail names both figures.\n\nA redaction of `client` keeps the counts of each hour first, by the privacy settings. Before\nthe query log has read them it answers 503 `privacy-not-read`, and clears and records nothing.\nA running server reads them before it serves the API, so it does not send this answer: it is\na guard.\n\nRole: `operator` or `admin`.",
         "operationId": "redact",
         "parameters": [
           {
@@ -6614,7 +6614,7 @@
     "/api/revisions/{revision}/rollback": {
       "post": {
         "tags": ["revisions"],
-        "summary": "Put an older revision's content back, as a new revision (ADR-019).",
+        "summary": "Put an older revision's content back, as a new revision.",
         "description": "The revisions that a rollback reaches are the rows of `GET /api/revisions` that read\n`restorable`: a revision whose record and configuration are kept, that does not run, and whose\nchange did not fail. A row that says `failed` is refused, and so is a row whose refusal the\nserver could not write, which still says `staged`.\n\nRole: `operator` or `admin`.",
         "operationId": "rollback",
         "parameters": [
@@ -6694,7 +6694,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6734,7 +6734,7 @@
             }
           },
           "422": {
-            "description": "The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, or that still says `staged` because the server could not write its refusal, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, a revision that an older build recorded with a file under a name that the walk of the config root skips (`Revision N was recorded with the file`, whose `file` is `generations/N/<path>` and whose `setting` is `generation`), or a directory of its configuration that is gone or does not match its record. A rollback that changes a stub zone which holds the journal of a primary zone, or turns it into a primary, is refused too, its deletion first being the way out: `this stub holds the journal of a primary zone, and this rollback changes it`, whose `file` is the directory of the zone in the configuration root and whose `setting` is `zones`, whether or not that journal ends in a freeze (ADR-332). A rollback to a revision whose `zone.toml` turns `record_expiry` on is refused where the zone, with the changes of its journal, holds an expiry time at or before now (`expiry-past-on`, `setting` `record_expiry`, the records in `detail`), and while the clock gate does not trust the clock (`invalid-configuration`, the same `setting`). A rollback that turns the key off is never refused for its expiry times. A rollback to files whose every NS record of the apex has an expiry time, which a build before that rule took, is refused (`apex-ns-expiry`, `setting` `zones`, the file `records.zone`). The `file` names the directory of the revision, relative to the state root (`generations/N`) for a row that says `failed`, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed`",
+            "description": "The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, or that still says `staged` because the server could not write its refusal, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, a revision that an older build recorded with a file under a name that the walk of the config root skips (`Revision N was recorded with the file`, whose `file` is `generations/N/<path>` and whose `setting` is `generation`), or a directory of its configuration that is gone or does not match its record. A rollback that changes a stub zone which holds the journal of a primary zone, or turns it into a primary, is refused too, its deletion first being the way out: `this stub holds the journal of a primary zone, and this rollback changes it`, whose `file` is the directory of the zone in the configuration root and whose `setting` is `zones`, whether or not that journal ends in a freeze. A rollback to a revision whose `zone.toml` turns `record_expiry` on is refused where the zone, with the changes of its journal, holds an expiry time at or before now (`expiry-past-on`, `setting` `record_expiry`, the records in `detail`), and while the clock gate does not trust the clock (`invalid-configuration`, the same `setting`). A rollback that turns the key off is never refused for its expiry times. A rollback to files whose every NS record of the apex has an expiry time, which a build before that rule took, is refused (`apex-ns-expiry`, `setting` `zones`, the file `records.zone`). The `file` names the directory of the revision, relative to the state root (`generations/N`) for a row that says `failed`, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed`",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6788,7 +6788,7 @@
       "get": {
         "tags": ["configuration"],
         "summary": "How this server resolves.",
-        "description": "Two answers, and `Accept` picks one. The settings as JSON is what a dashboard reads.\nThe file's own text is what an editor needs. `PUT` takes the text, and a JSON object\ncarries no comments (`06-config-cli.md`).\n\nRole: any role.",
+        "description": "Two answers, and `Accept` picks one. The settings as JSON is what a dashboard reads.\nThe file's own text is what an editor needs. `PUT` takes the text, and a JSON object\ncarries no comments.\n\nRole: any role.",
         "operationId": "read_server",
         "parameters": [
           {
@@ -7431,7 +7431,7 @@
       "get": {
         "tags": ["session"],
         "summary": "The session of the cookie, read back, so a page that reloads keeps its session.",
-        "description": "Role: any role, with a session cookie. The read does not move the end of the session. A bearer\ntoken is refused, because it has no session, and the socket proves nobody here (ADR-091).",
+        "description": "Role: any role, with a session cookie. The read does not move the end of the session. A bearer\ntoken is refused, because it has no session, and the socket proves nobody here.",
         "operationId": "read_session",
         "parameters": [
           {
@@ -7823,7 +7823,7 @@
       },
       "post": {
         "tags": ["session"],
-        "summary": "Create the first administrator, once, with the setup token (ADR-008).",
+        "summary": "Create the first administrator, once, with the setup token.",
         "description": "Open: no credentials, because the token is the credential and it works once.",
         "operationId": "setup",
         "requestBody": {
@@ -7965,7 +7965,7 @@
       "get": {
         "tags": ["statistics"],
         "summary": "What happened, hour by hour.",
-        "description": "From the buckets, which are kept for five years (1826 days) after the hour they count, so they\noutlive the rows they were folded from (`13-stats.md`). The hour that holds now, and the hour before it in\nthe minutes after it ended, are counted from the query log where the buckets do not hold all of\nit yet, and `counting` marks them. One count of them answers every read of the statistics for\n10 seconds, so they can be that far behind the log. Such an hour that the read did not count\nanswers what was folded of it, and `behind` marks it. An older hour answers what was folded of\nit, or is absent, until the folding reaches it.\n\nOne answer holds 744 hours (31 days) at most, so its size has a bound. Ask for a longer\nrange in parts, and start each part at the start of the hour after the hour of the `to` of\nthe part before.\n\nRole: any role.",
+        "description": "From the buckets, which are kept for five years (1826 days) after the hour they count, so they\noutlive the rows they were folded from. The hour that holds now, and the hour before it in\nthe minutes after it ended, are counted from the query log where the buckets do not hold all of\nit yet, and `counting` marks them. One count of them answers every read of the statistics for\n10 seconds, so they can be that far behind the log. Such an hour that the read did not count\nanswers what was folded of it, and `behind` marks it. An older hour answers what was folded of\nit, or is absent, until the folding reaches it.\n\nOne answer holds 744 hours (31 days) at most, so its size has a bound. Ask for a longer\nrange in parts, and start each part at the start of the hour after the hour of the `to` of\nthe part before.\n\nRole: any role.",
         "operationId": "hourly",
         "parameters": [
           {
@@ -11232,7 +11232,7 @@
       },
       "AnameRow": {
         "type": "object",
-        "description": "One ANAME owner of a zone, and where its set stands (`09-authoritative-zones/03-aname.md`).",
+        "description": "One ANAME owner of a zone, and where its set stands.",
         "required": ["owner", "state"],
         "properties": {
           "checked": {
@@ -11354,7 +11354,7 @@
             "items": {
               "$ref": "#/components/schemas/StillStored"
             },
-            "description": "What the rows already written still carry. Present for a change that turned a\nprivacy setting off.\n\nTurning `store_names` off stops new rows carrying the name. It does not erase\nthe ones already there, so this field names what is left\n(`12-privacy-levels.md`)."
+            "description": "What the rows already written still carry. Present for a change that turned a\nprivacy setting off.\n\nTurning `store_names` off stops new rows carrying the name. It does not erase\nthe ones already there, so this field names what is left."
           },
           "waits_for_restart": {
             "type": "array",
@@ -11588,7 +11588,7 @@
       },
       "BlockingHealth": {
         "type": "object",
-        "description": "Whether every list this server was told to block from is blocking.\n\nA dashboard showing green while nothing is blocked is a dashboard hiding this feature failing, so\na source serving no rules makes this not ok.",
+        "description": "Whether every list this server was told to block from is blocking.\n\nA dashboard showing green while nothing is blocked is a dashboard hiding a failure of blocking,\nso a source serving no rules makes this not ok.",
         "required": ["ok", "sources", "serving"],
         "properties": {
           "empty": {
@@ -11759,7 +11759,7 @@
       },
       "BlockingRegex": {
         "type": "object",
-        "description": "One `[[regex]]`: a rule that matches a name by pattern rather than by name.\n\nTyped fields rather than the modifiers a common blocker writes inside the pattern string. Three\ndecisions inside one string cannot be checked one at a time, and a typo in the middle is a rule\nthat quietly means something else (`04-blocking-and-first-deploy/07-regex-rules.md`).",
+        "description": "One `[[regex]]`: a rule that matches a name by pattern rather than by name.\n\nTyped fields rather than the modifiers a common blocker writes inside the pattern string. Three\ndecisions inside one string cannot be checked one at a time, and a typo in the middle is a rule\nthat quietly means something else.",
         "required": ["pattern"],
         "properties": {
           "action": {
@@ -11895,6 +11895,11 @@
             "minLength": 1,
             "x-max-bytes": 512
           },
+          "private": {
+            "type": ["boolean", "null"],
+            "description": "Whether the `url` may lead to an address inside this network: `true`, for a list served on a\nmachine of the house or on this one. Off by default, so every hop of the fetch reaches a\npublic address or the fetch ends. Only an admin sets it. It covers the host and the port that\nthe `url` names; a redirect to another host reaches a public address alone. It never reaches\nthe unspecified address, link-local, multicast or broadcast. A `path` source takes no\n`private = true`: it is refused with the setting `private`. A read gives `true` or `null`.",
+            "default": false
+          },
           "refresh_hours": {
             "type": ["integer", "null"],
             "format": "int32",
@@ -11919,7 +11924,7 @@
       },
       "BlockingState": {
         "type": "object",
-        "description": "The switch, the setting `enabled` of `blocking.toml`, and whether blocking is in force.\n\nNot tagged with a revision: the switch is runtime state a restart forgets, not a generation, so it has no entity tag to send back in `If-Match` (`04-blocking-responses.md`). The setting is part of the running revision, and `GET /api/blocking` carries its tag.",
+        "description": "The switch, the setting `enabled` of `blocking.toml`, and whether blocking is in force.\n\nNot tagged with a revision: the switch is runtime state a restart forgets, not a generation, so it has no entity tag to send back in `If-Match`. The setting is part of the running revision, and `GET /api/blocking` carries its tag.",
         "required": ["state", "enabled", "in_force"],
         "properties": {
           "enabled": {
@@ -13293,7 +13298,7 @@
           },
           "data": {
             "type": "string",
-            "description": "The data in its presentation form. Data of a class other than IN is in the generic form of\nRFC 3597 (decision 495)."
+            "description": "The data in its presentation form. Data of a class other than IN is in the generic form of\nRFC 3597."
           },
           "not_addable": {
             "oneOf": [
@@ -13359,7 +13364,7 @@
           },
           "problem": {
             "type": ["string", "null"],
-            "description": "What went wrong with the query itself, where the attempts do not say it. Absent where the\nquery answered, and where the problem of the last attempt is the whole story.\n\n- `too-large`: the bound that the reply passed, such as \"the text of the reply passes 1 MiB\".\n- `malformed` from the conversion: why the octets do not read.\n- `timeout` of the conversion: \"no time was left to convert the reply\".\n- `unresolved` and `refused` of a host name: what the lookup gave, and the rule of each\n  address (task 15)."
+            "description": "What went wrong with the query itself, where the attempts do not say it. Absent where the\nquery answered, and where the problem of the last attempt is the whole story.\n\n- `too-large`: the bound that the reply passed, such as \"the text of the reply passes 1 MiB\".\n- `malformed` from the conversion: why the octets do not read.\n- `timeout` of the conversion: \"no time was left to convert the reply\".\n- `unresolved` and `refused` of a host name: what the lookup gave, and the rule of each\n  address."
           },
           "server": {
             "$ref": "#/components/schemas/DnsClientServer"
@@ -13485,7 +13490,7 @@
           },
           "problem": {
             "type": ["string", "null"],
-            "description": "Why, in the words the log used. A gate's refusal with its numbers, or what could not be\nreached. Absent where the last pass worked, which is a source that holds nothing to serve."
+            "description": "Why: a gate's refusal with its numbers, or what could not be reached. What could not be\nreached is the text, with addresses and ports, for an admin and for a caller on the socket\nwith no credential, and the words of its kind, with no address, for every other caller.\nAbsent where the last pass worked, which is a source that holds nothing to serve."
           },
           "state": {
             "$ref": "#/components/schemas/AttemptState",
@@ -13846,6 +13851,26 @@
         "description": "The verdict of the clock gate.",
         "enum": ["wrong", "unconfirmed"]
       },
+      "Grant": {
+        "type": "string",
+        "description": "What a change gives that an admin alone gives, for one source.\n\nThe set is closed: a client that meets another word reads it as a grant it does not know.",
+        "enum": ["private", "proxied", "proxy"]
+      },
+      "GrantedSource": {
+        "type": "object",
+        "description": "One source of a `403 needs-admin`: its id, and what the change gives that an admin alone gives.",
+        "required": ["id", "grant"],
+        "properties": {
+          "grant": {
+            "$ref": "#/components/schemas/Grant",
+            "description": "What the change gives for it."
+          },
+          "id": {
+            "type": "string",
+            "description": "The id of the source, as `blocking.toml` names it."
+          }
+        }
+      },
       "GroupSources": {
         "type": "string",
         "description": "What the `sources` of a client group wrote: every enabled source, or a list of ids.",
@@ -13883,13 +13908,13 @@
             "items": {
               "$ref": "#/components/schemas/CertificateHealth"
             },
-            "description": "Each certificate that the encrypted listeners serve, or wait for\n(`08-encrypted-transports/01-dot.md`, `06-acme.md`). Absent where `node.toml` names no\ncertificate files and no ACME names."
+            "description": "Each certificate that the encrypted listeners serve, or wait for.\nAbsent where `node.toml` names no\ncertificate files and no ACME names."
           },
           "clock": {
             "oneOf": [
               {
                 "$ref": "#/components/schemas/ClockHealth",
-                "description": "How far the server trusts the wall clock for DNSSEC\n(`07-dnssec-validation/05-clock-sanity-gate.md`). Present on every running server, in\nevery state, whether or not anything validates."
+                "description": "How far the server trusts the wall clock for DNSSEC.\nPresent on every running server, in\nevery state, whether or not anything validates."
               },
               {
                 "type": "null"
@@ -13900,7 +13925,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/DiscoveryHealth",
-                "description": "The encrypted endpoints this node names to a client that asks plain DNS for\n`_dns.resolver.arpa`, and why it names none where it does not\n(`08-encrypted-transports/08-discovery-of-designated-resolvers.md`). Absent where\n`node.toml` names no `tls_server_name`, turns `advertise_encrypted` off, or names no\naddress in `tls_listen`, `https_listen`, `quic_listen` or `http3_listen`."
+                "description": "The encrypted endpoints this node names to a client that asks plain DNS for\n`_dns.resolver.arpa`, and why it names none where it does not.\nAbsent where\n`node.toml` names no `tls_server_name`, turns `advertise_encrypted` off, or names no\naddress in `tls_listen`, `https_listen`, `quic_listen` or `http3_listen`."
               },
               {
                 "type": "null"
@@ -13911,7 +13936,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/DnssecHealth",
-                "description": "What DNSSEC validation is doing, where it is on\n(`07-dnssec-validation/01-chain-of-trust.md`). Absent where no route validates, and before\nthe first probe of a start finishes."
+                "description": "What DNSSEC validation is doing, where it is on.\nAbsent where no route validates, and before\nthe first probe of a start finishes."
               },
               {
                 "type": "null"
@@ -13945,7 +13970,7 @@
             "items": {
               "$ref": "#/components/schemas/ListenerDeviceHealth"
             },
-            "description": "Each served listener with a device whose sockets do not all hold the index of the device\nof the name of its entry, as the server last read them, every 10 seconds\n(`11-console-parity/06-transport-settings.md`). It lists the faults that a read saw, not\nevery listener. A socket on an index that no device has takes no query. A restart binds the\ndevice of the name, once a device has it.\nIt gives the kernel index of the device of the sockets, the index of the device that has\nthe name now, and the new name of a renamed device. Absent where every socket holds the\ndevice of its name, on a system that is not Linux, and on the answer that needs no\ncredential."
+            "description": "Each served listener with a device whose sockets do not all hold the index of the device\nof the name of its entry, as the server last read them, every 10 seconds.\nIt lists the faults that a read saw, not\nevery listener. A socket on an index that no device has takes no query. A restart binds the\ndevice of the name, once a device has it.\nIt gives the kernel index of the device of the sockets, the index of the device that has\nthe name now, and the new name of a renamed device. Absent where every socket holds the\ndevice of its name, on a system that is not Linux, and on the answer that needs no\ncredential."
           },
           "live": {
             "type": "boolean",
@@ -13953,7 +13978,7 @@
           },
           "query_log": {
             "$ref": "#/components/schemas/QueryLogHealth",
-            "description": "The state of the query log: `opening` while the database opens, `ready` once it is open,\nand `off` when it did not open or this build has no query log\n(`10-web-console/06-query-log.md`). The server answers DNS in all three. A write that\nfails after `ready` shows as lost rows in the server log, not in this field."
+            "description": "The state of the query log: `opening` while the database opens, `ready` once it is open,\nand `off` when it did not open or this build has no query log.\nThe server answers DNS in all three. A write that\nfails after `ready` shows as lost rows in the server log, not in this field."
           },
           "revision": {
             "type": "integer",
@@ -13970,7 +13995,7 @@
           },
           "telemetry": {
             "$ref": "#/components/schemas/TelemetryHealth",
-            "description": "Where the query log is asked to run and where it runs, and why it is off, full,\nunmeasured, started empty or beside an old copy (`11-console-parity/04-logs-and-stats.md`).\nAbsent on the answer that needs no credential, and where this build has no query log."
+            "description": "Where the query log is asked to run and where it runs, and why it is off, full,\nunmeasured, started empty or beside an old copy.\nAbsent on the answer that needs no credential, and where this build has no query log."
           },
           "upstreams": {
             "type": "integer",
@@ -14155,13 +14180,13 @@
           "h3": {
             "type": "integer",
             "format": "int64",
-            "description": "DNS over HTTPS on HTTP/3. 0 for an hour that a build before 11.05 task 21 counted, which\ncounted those questions in `https`.",
+            "description": "DNS over HTTPS on HTTP/3. 0 for an hour that a build that counted HTTP/3 as `https` counted,\nwhich counted those questions in `https`.",
             "minimum": 0
           },
           "https": {
             "type": "integer",
             "format": "int64",
-            "description": "DNS over HTTPS on HTTP/2 or HTTP/1.1, `doh.sock` included. An hour that a build before\n11.05 task 21 counted holds DNS over HTTPS on HTTP/3 here too.",
+            "description": "DNS over HTTPS on HTTP/2 or HTTP/1.1, `doh.sock` included. An hour that a build that counted\nHTTP/3 as `https` counted holds DNS over HTTPS on HTTP/3 here too.",
             "minimum": 0
           },
           "quic": {
@@ -14293,7 +14318,7 @@
           },
           "problem": {
             "type": ["string", "null"],
-            "description": "Why that pass kept nothing, where it kept nothing. A gate's own numbers, or what could not be\nreached."
+            "description": "Why that pass kept nothing, where it kept nothing. A gate's own numbers, or what could not be\nreached. What could not be reached is the text, with addresses and ports, for an admin and for\nthe server's own uid or root on the socket with no credential. Every other role reads the\nwords of `unreached`, which name no address."
           },
           "refused": {
             "type": ["string", "null"],
@@ -14315,6 +14340,17 @@
             "type": ["integer", "null"],
             "format": "int64",
             "description": "When the source itself last answered, in seconds since the epoch.\n\nA 304 counts, because the origin answered. A recompile of the stored body does not: nothing\nwas asked of the source, and counting it would report a host that has been down for a week as\nfresh."
+          },
+          "unreached": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UnreachedKind",
+                "description": "Why that pass reached no body, by kind, for every role: `inside` (an address inside this\nnetwork, which a source reaches only with `private = true`), `redirected_inside`, `forbidden`\n(an address no source reaches), `unresolved`, `unconnected`, `proxy`, `status`, `redirects`,\n`answer`, `file` or `defect`. Absent where the pass kept a body, where a gate refused it, and\nfor a record of a build before the kinds. The set of words is closed."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -15196,7 +15232,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Where to serve the management API alone, over TLS, for a script on another host. An address\nwith a port after it, or without one to default to 8453. The rules of `console_listen`\napply: a non-empty list needs a certificate source, and a wildcard address is refused. Each\naddress serves TLS 1.3 alone. A caller there gets none of the trust that the socket gives\nits owner (ADR-018, ADR-087). Empty by default. The file also takes one address as a string,\nand `\"\"` as an empty list.",
+            "description": "Where to serve the management API alone, over TLS, for a script on another host. An address\nwith a port after it, or without one to default to 8453. The rules of `console_listen`\napply: a non-empty list needs a certificate source, and a wildcard address is refused. Each\naddress serves TLS 1.3 alone. A caller there gets none of the trust that the socket gives\nits owner. Empty by default. The file also takes one address as a string,\nand `\"\"` as an empty list.",
             "default": []
           },
           "api_trust": {
@@ -15690,7 +15726,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Where to serve the management API alone, over TLS, for a script on another host. An address\nwith a port after it, or without one to default to 8453. The rules of `console_listen`\napply: a non-empty list needs a certificate source, and a wildcard address is refused. Each\naddress serves TLS 1.3 alone. A caller there gets none of the trust that the socket gives\nits owner (ADR-018, ADR-087). Empty by default. The file also takes one address as a string,\nand `\"\"` as an empty list."
+            "description": "Where to serve the management API alone, over TLS, for a script on another host. An address\nwith a port after it, or without one to default to 8453. The rules of `console_listen`\napply: a non-empty list needs a certificate source, and a wildcard address is refused. Each\naddress serves TLS 1.3 alone. A caller there gets none of the trust that the socket gives\nits owner. Empty by default. The file also takes one address as a string,\nand `\"\"` as an empty list."
           },
           "api_trust": {
             "type": ["array", "null"],
@@ -16278,6 +16314,13 @@
             "type": ["string", "null"],
             "description": "The setting, as it is spelled in the file. This is the field a web\ninterface puts the message next to."
           },
+          "sources": {
+            "type": ["array", "null"],
+            "items": {
+              "$ref": "#/components/schemas/GrantedSource"
+            },
+            "description": "Each source of a `403 needs-admin`, with what its change gives that an admin alone gives.\nAbsent on every other answer."
+          },
           "status": {
             "type": "integer",
             "format": "int32",
@@ -16369,7 +16412,7 @@
           },
           "block_group": {
             "type": ["string", "null"],
-            "description": "Which group's policy applied to a blocked query, and `default` where no group claims\nthe client. On a row that migration 11 or later wrote, it repeats `client_group`. An older blocked row has this and no `client_group`. Absent where the operator asked not to store which machine asked, because a\ngroup of one machine is that machine's name (`06-client-groups.md`)."
+            "description": "Which group's policy applied to a blocked query, and `default` where no group claims\nthe client. On a row that migration 11 or later wrote, it repeats `client_group`. An older blocked row has this and no `client_group`. Absent where the operator asked not to store which machine asked, because a\ngroup of one machine is that machine's name."
           },
           "block_list": {
             "type": ["string", "null"],
@@ -16469,7 +16512,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/QueryTransport",
-                "description": "The transport that the query or the update came over: `udp`, `tcp`, `tls` (DNS over TLS),\n`https` (DNS over HTTPS on HTTP/2 or HTTP/1.1, `doh.sock` included), `quic` (DNS over QUIC)\nor `h3` (DNS over HTTPS on HTTP/3). A row over HTTP/3 that a build before 11.05 task 21\nwrote says `https`. Absent for a row\nwritten with `store_clients` off, and for a row an older build wrote. It follows\n`store_clients`, because on a network with one client of DNS over HTTPS it names that\nmachine, and the redaction of `client` clears it."
+                "description": "The transport that the query or the update came over: `udp`, `tcp`, `tls` (DNS over TLS),\n`https` (DNS over HTTPS on HTTP/2 or HTTP/1.1, `doh.sock` included), `quic` (DNS over QUIC)\nor `h3` (DNS over HTTPS on HTTP/3). A row over HTTP/3 that a build that counted HTTP/3 as\n`https` wrote says `https`. Absent for a row written with `store_clients` off, and for a row\nthat a build that wrote no transport wrote. It follows `store_clients`, because on a network\nwith one client of DNS over HTTPS it names that machine, and the redaction of `client`\nclears it."
               },
               {
                 "type": "null"
@@ -16737,7 +16780,7 @@
           "refreshed_at": {
             "type": "integer",
             "format": "int64",
-            "description": "The time of the `;refreshed=` mark of a record that ages (ADR-156), in seconds since 1970.\nAbsent on a record that does not age, and on a record that is turned off. A refresh moves\nit and leaves `modified_at`. The mark is part of the files of the zone, so a refresh moves\nthe version and the entity tag, and one version gives one `refreshed_at`.",
+            "description": "The time of the `;refreshed=` mark of a record that ages, in seconds since 1970.\nAbsent on a record that does not age, and on a record that is turned off. A refresh moves\nit and leaves `modified_at`. The mark is part of the files of the zone, so a refresh moves\nthe version and the entity tag, and one version gives one `refreshed_at`.",
             "example": 1793534400,
             "minimum": 0
           }
@@ -17038,7 +17081,7 @@
           },
           "purge": {
             "type": "boolean",
-            "description": "Also drop the aggregates built from that column. Off by default.\n\nA cleared row and a kept top list leave the value readable in the list. Somebody\nasking for a value to be gone means the list too (`13-stats.md`).\n\nA redaction of `client`, with or without `purge`, keeps the `devices` and `transports`\ncounts of `GET /api/stats/hourly`. A count names no address, so the counts of an hour stay\nright. But on a network with one client of DNS over HTTPS, the `https` count of an hour\nstill says when that machine asked, and how much."
+            "description": "Also drop the aggregates built from that column. Off by default.\n\nA cleared row and a kept top list leave the value readable in the list. Somebody\nasking for a value to be gone means the list too.\n\nA redaction of `client`, with or without `purge`, keeps the `devices` and `transports`\ncounts of `GET /api/stats/hourly`. A count names no address, so the counts of an hour stay\nright. But on a network with one client of DNS over HTTPS, the `https` count of an hour\nstill says when that machine asked, and how much."
           }
         }
       },
@@ -17152,11 +17195,11 @@
           },
           "changed": {
             "$ref": "#/components/schemas/Changes",
-            "description": "The files that the revision changed, and the settings of each, by name and with no value.\nA refused change has it too: what it tried to change. Absent for a row recorded by a\nversion before 10.04, for a change refused before it built a set of files (such as a stale\n`If-Match`), and where the server could not record it, which it logs as a warning."
+            "description": "The files that the revision changed, and the settings of each, by name and with no value.\nA refused change has it too: what it tried to change. Absent for a row recorded before the\nledger recorded what a revision changed, for a change refused before it built a set of files\n(such as a stale `If-Match`), and where the server could not record it, which it logs as a\nwarning."
           },
           "command": {
             "type": "string",
-            "description": "The command that asked for it. A client whose change timed out with no key to\nretry with looks for this (`09-http-api.md`)."
+            "description": "The command that asked for it. A client whose change timed out with no key to\nretry with looks for this."
           },
           "origin": {
             "$ref": "#/components/schemas/RevisionOrigin",
@@ -17190,7 +17233,7 @@
           },
           "tag": {
             "type": ["string", "null"],
-            "description": "The entity tag of this revision, as a read of it carries in `ETag`, quotes and all: the\nvalue that `If-Match` takes (ADR-099). Absent for a change that made no generation, such as\na refused one, and where the record does not read."
+            "description": "The entity tag of this revision, as a read of it carries in `ETag`, quotes and all: the\nvalue that `If-Match` takes. Absent for a change that made no generation, such as\na refused one, and where the record does not read."
           }
         }
       },
@@ -17407,7 +17450,7 @@
       },
       "SerialScheme": {
         "type": "string",
-        "description": "How the server moves the serial of a zone (`09-authoritative-zones/08-zone-defaults.md`).",
+        "description": "How the server moves the serial of a zone.",
         "enum": ["increment", "unixtime", "date"]
       },
       "Server": {
@@ -18266,7 +18309,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The networks whose clients get answers from a zone. Every address by default. 64 entries\nat most.",
+            "description": "The networks whose clients get answers from a zone. The private and local ranges of\n`allow_recursion` by default: `127.0.0.0/8`, `::1`, `10.0.0.0/8`, `172.16.0.0/12`,\n`192.168.0.0/16`, `169.254.0.0/16`, `fe80::/10` and `fc00::/7`. A zone that the internet\nasks needs `[\"0.0.0.0/0\", \"::/0\"]`. 64 entries at most.",
             "maxItems": 64
           },
           "zones.refresh": {
@@ -19094,6 +19137,23 @@
           }
         }
       },
+      "UnreachedKind": {
+        "type": "string",
+        "description": "Why a pass reached no body, by kind, as `LastAttempt.unreached` gives it.\n\nThe set is closed: these 11 words and no other. A record of a build before the kinds gives no\n`unreached` at all.",
+        "enum": [
+          "inside",
+          "redirected_inside",
+          "forbidden",
+          "unresolved",
+          "unconnected",
+          "proxy",
+          "status",
+          "redirects",
+          "answer",
+          "file",
+          "defect"
+        ]
+      },
       "UnreadCounts": {
         "type": "object",
         "description": "How many lines of each shape a body held that this build does not read.\n\nOne number called `unsupported` cannot answer \"nine modifier rules and 22 regular expressions\",\nand those are two different lists: the first is a DNS list with a few rules this build skips, and\nthe second wants patterns.",
@@ -19264,7 +19324,7 @@
       },
       "ZoneDefaults": {
         "type": "object",
-        "description": "`[zones]` of `server.toml`: the defaults of a zone (`09-authoritative-zones/08-zone-defaults.md`).",
+        "description": "`[zones]` of `server.toml`: the defaults of a zone.",
         "properties": {
           "default_ttl": {
             "type": ["integer", "null"],
@@ -19315,8 +19375,17 @@
             "items": {
               "type": "string"
             },
-            "description": "The networks whose clients get answers from a zone. Every address by default. 64 entries\nat most.",
-            "default": ["0.0.0.0/0", "::/0"],
+            "description": "The networks whose clients get answers from a zone. The private and local ranges of\n`allow_recursion` by default: `127.0.0.0/8`, `::1`, `10.0.0.0/8`, `172.16.0.0/12`,\n`192.168.0.0/16`, `169.254.0.0/16`, `fe80::/10` and `fc00::/7`. A zone that the internet\nasks needs `[\"0.0.0.0/0\", \"::/0\"]`. 64 entries at most.",
+            "default": [
+              "127.0.0.0/8",
+              "::1",
+              "10.0.0.0/8",
+              "172.16.0.0/12",
+              "192.168.0.0/16",
+              "169.254.0.0/16",
+              "fe80::/10",
+              "fc00::/7"
+            ],
             "maxItems": 64
           },
           "refresh": {
