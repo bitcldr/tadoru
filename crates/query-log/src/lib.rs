@@ -1944,7 +1944,7 @@ pub const MAX_ROW_TEXT: usize = 512;
 /// longer: a byte that is not printable writes as four characters, so one name reaches about a
 /// thousand. The first version cut every column at [`MAX_ROW_TEXT`], which cut such a name in
 /// half and could cut it inside an escape. Review found it, after the chain column was given a
-/// bound of its own and the fallback the feature promised turned out to be the cut column.
+/// bound of its own.
 pub const MAX_NAME_TEXT: usize = 1024;
 
 /// The most the alias chain holds, which is longer because it is several names.

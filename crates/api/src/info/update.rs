@@ -220,7 +220,8 @@ impl On {
         }
     }
 
-    /// The report: one of the six shapes of the table of "What the console reads".
+    /// The report, in one of its six shapes: waiting, a failure before any good check, or a good
+    /// check with a newer release or with none, alone or with a failure after it.
     fn update(&self) -> Update {
         let good = self
             .good

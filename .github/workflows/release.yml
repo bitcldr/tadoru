@@ -424,7 +424,7 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
-  # "The tests of the payload": the image, the unit and glibc 2.31 on amd64, and the arm64 payload
+  # The tests of the payload: the image, the unit and glibc 2.31 on amd64, and the arm64 payload
   # under emulation, on the bytes of `build`. They run on the self-hosted runner, one job at a
   # time, in any order. Each job first recovers what an earlier test job left, and its last step
   # removes what it made. A read of the checkout is all that they need: an artifact of the same run
@@ -1180,8 +1180,8 @@ jobs:
     # Above the sum of the step limits below (278), so each step, and the cleanup last, has its
     # time.
     timeout-minutes: 295
-    # The release, its assets and its tag, and the image. No OIDC token until the attestations
-    # have a design of their own ("Limits while the repository is private").
+    # The release, its assets and its tag, and the image. No OIDC token: the attestation steps
+    # stay off while the repository is private.
     permissions:
       contents: write
       packages: write
@@ -1379,8 +1379,9 @@ jobs:
           "$HELPER" release publish --stage draft --plan "$PLAN" --payload "$PAYLOAD" \
             --sums "$SUMS" --image-digest "$IMAGE_DIGEST" ${stop[@]+"${stop[@]}"}
 
-      # The attestation steps go here once the repository is public. They need a design of their
-      # own first ("Limits while the repository is private").
+      # The attestation steps go here once the repository is public. Their provenance must name the
+      # planned commit as its source, also where `github.sha` of the run is a newer commit of main,
+      # and their subjects must be the archives and the image digest.
 
       # The publication, the check after it, and pruning. The limit: the first read 300 s, two
       # comparisons of 300 s, the publication (120 + 120 + 60 + 120) and the check 120 s: 1440 s.

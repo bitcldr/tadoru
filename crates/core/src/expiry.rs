@@ -62,8 +62,8 @@ pub struct ZoneExpiry {
     pub version: Option<String>,
 }
 
-/// Why a group of a zone that is past its time is still there, in the order of "What blocks a
-/// sweep".
+/// Why a group of a zone that is past its time is still there: the word of `blocked` in `expiry`
+/// of a zone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExpiryBlocked {
     /// The clock gate says `Wrong` or `Unconfirmed`.
@@ -140,8 +140,8 @@ impl ExpiryState {
 mod tests {
     use super::*;
 
-    /// Each reason and each state has the word of "What blocks a sweep", and the words of the gauge
-    /// are those of the reasons.
+    /// Each reason has its word of `blocked` and each state its word of `state`, and the words of
+    /// the gauge are those of the reasons.
     #[test]
     fn each_reason_has_its_word() {
         let reasons = [

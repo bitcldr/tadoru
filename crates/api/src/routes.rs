@@ -851,8 +851,8 @@ pub struct NegativeTrustAnchorHealth {
 
 /// Whether every list this server was told to block from is blocking.
 ///
-/// A dashboard showing green while nothing is blocked is a dashboard hiding this feature failing, so
-/// a source serving no rules makes this not ok.
+/// A dashboard showing green while nothing is blocked is a dashboard hiding a failure of blocking,
+/// so a source serving no rules makes this not ok.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct BlockingHealth {
     /// Whether every configured source is serving rules.
@@ -9325,8 +9325,8 @@ mod tests {
 
     /// A source that is serving nothing makes the health line say which one, and why.
     ///
-    /// A dashboard showing green while a list blocks nothing is a dashboard hiding this feature
-    /// failing. The function is tested rather than the route, because the route's answer is this
+    /// A dashboard showing green while a list blocks nothing is a dashboard hiding a failure of
+    /// blocking. The function is tested rather than the route, because the route's answer is this
     /// value and the state a test router carries has no blocking behind it.
     #[test]
     fn a_source_serving_nothing_is_named_in_the_health_line() {

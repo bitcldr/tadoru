@@ -13,7 +13,7 @@ description = "The management API: HTTP over a Unix socket, and the TLS handshak
 # default, so a plain build needs no built console.
 console = ["dep:console-files", "console-files/embed"]
 # The hooks of the ring of the log, which the tests of `tadoru` hold and watch. A debug build only:
-# a release build has none of them, with this feature or without.
+# a release build has none of them, with `test-support` or without.
 test-support = []
 
 [dependencies]

@@ -629,7 +629,7 @@ mod tests {
         );
     }
 
-    /// The words the query log stores, written out by hand from the design.
+    /// The words the query log stores, written out by hand.
     #[test]
     fn each_outcome_and_purpose_has_its_word() {
         let outcomes = [

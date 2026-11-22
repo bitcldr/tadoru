@@ -75,8 +75,7 @@ hyper = { workspace = true, features = ["server", "http2"] }
 # The HTTP/3 server that the tests of DNS over HTTPS on HTTP/3 ask, as `server` runs it.
 h3-quinn.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }
-# The cost of one signature check per algorithm, which
-# the design left open pending a number.
+# The benchmark of the cost of one signature check per algorithm.
 criterion.workspace = true
 # To read a counter a test writes, for the budget that counts nothing.
 metrics-exporter-prometheus.workspace = true

@@ -56,9 +56,10 @@ fn shown(slot: &UpdateSlot) -> Value {
     serde_json::to_value(slot.update(true).unwrap()).unwrap()
 }
 
-/// Each of the six states of the table of "What the console reads", field by field.
+/// Each of the six shapes of the report, field by field: waiting, a failure before any good check,
+/// and a good check with a newer release or with none, alone or with a failure after it.
 #[test]
-fn each_state_has_the_fields_of_its_row() {
+fn each_shape_of_the_report_has_its_fields() {
     let slot = UpdateSlot::new();
     let epoch = slot.start(Prereleases::Skip);
     assert_eq!(shown(&slot), json!({"state": "waiting"}));

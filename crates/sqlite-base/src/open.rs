@@ -86,8 +86,8 @@ impl Freed {
 ///
 /// Readable by the service account and nobody else. These hold what the server
 /// manages rather than what a person edits, and `auth` holds credential
-/// verifiers, so the whole set takes the stricter of the two modes in the
-/// storage layout.
+/// verifiers, so the whole set takes 0600, the mode of a secret, rather than
+/// 0640, the mode of a config file.
 pub const DATABASE_MODE: u32 = 0o600;
 
 /// `mode` as the type that rustix takes. `mode_t` is a `u32` on Linux and a `u16` on macOS, and

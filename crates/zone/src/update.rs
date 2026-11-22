@@ -4088,8 +4088,8 @@ a.b.deep A     192.0.2.60
             UpdateRule::new(vec![IpNet::parse(from).unwrap()], names, types, udp).unwrap()
         }
 
-        /// The zone with the policy of the example in the design: the DHCP server at
-        /// `192.168.1.2` over UDP, and the printer network for the A record of the printer.
+        /// A zone with an example policy: the DHCP server at `192.168.1.2` over UDP, and the
+        /// printer network for the A record of the printer.
         fn example() -> Zone {
             let dhcp = [
                 RecordType::A,

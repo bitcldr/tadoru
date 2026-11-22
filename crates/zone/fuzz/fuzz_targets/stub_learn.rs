@@ -46,7 +46,7 @@ mod escape_rules;
 /// The most questions one refresh asks: the SOA, the NS set, and A and AAAA of eight servers.
 const MOST_QUESTIONS: usize = 18;
 
-/// The timers of the model, in seconds, held to the bounds of the design.
+/// The timers of the model, in seconds, held to their bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Timers {
     refresh: u64,

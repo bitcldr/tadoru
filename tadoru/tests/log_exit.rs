@@ -1,4 +1,4 @@
-//! The exit criterion of the log through the built binary: a server writes lines at each level,
+//! The log from end to end, through the built binary: a server writes lines at each level,
 //! `GET /api/logs` gives them by level and by time, and a poll by `after` reads the new lines
 //! alone.
 //!

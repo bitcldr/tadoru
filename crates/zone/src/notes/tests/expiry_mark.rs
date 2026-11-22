@@ -87,14 +87,14 @@ fn the_mark_follows_the_time_and_comes_before_the_comment() {
     assert_eq!(zone.notes().len(), 7);
 }
 
-/// With the key, each refusal of "The expiry time of a record" names the line of its mark: a time
-/// of another form, an offset, 0, a day the month lacks and a time past the range; a second mark
-/// right after the time, inside its word, or at the start of a later word; a mark on a line of its
-/// own, inside parentheses, on a directive, and in a later word after a `;refreshed=` mark; a
-/// `;refreshed=` word after the mark; and a mark on the SOA and on an ANAME. A `;refreshed=` mark on an `;off` line keeps its own refusal. Breaks:
-/// drop the check of a later word in `expiry_mark`, and the second mark reads; drop the check of
-/// `soa`, and the SOA takes a time; drop the refusal where no entry is open, and the mark of a
-/// line of its own reads.
+/// With the key, each refusal that "The expiry time of a record" of `manual/server/zones.md` names
+/// gives the line of its mark: a time of another form, an offset, 0, a day the month lacks and a
+/// time past the range; a second mark right after the time, inside its word, or at the start of a
+/// later word; a mark on a line of its own, inside parentheses, on a directive, and in a later word
+/// after a `;refreshed=` mark; a `;refreshed=` word after the mark; and a mark on the SOA and on an
+/// ANAME. A `;refreshed=` mark on an `;off` line keeps its own refusal. Breaks: drop the check of a
+/// later word in `expiry_mark`, and the second mark reads; drop the check of `soa`, and the SOA
+/// takes a time; drop the refusal where no entry is open, and the mark of a line of its own reads.
 #[test]
 fn each_misplaced_or_malformed_mark_is_refused_at_its_line() {
     let t = "2026-12-01T00:00:00Z";

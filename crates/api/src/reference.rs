@@ -646,10 +646,10 @@ fn sentence(text: &str) -> String {
     format!("{trimmed}.")
 }
 
-/// The page with the design citations taken out.
+/// The page with the citations of the design docs taken out.
 ///
-/// A doc comment should not cite the design, but one that does is cleaned here: the reader of the
-/// manual does not have the tree that a citation names. `manual/` points into the design docs
+/// A doc comment should not cite the design docs, but one that does is cleaned here: the reader of
+/// the manual does not have the tree that a citation names. `manual/` points into the design docs
 /// nowhere, so a citation stops here.
 ///
 /// The pass runs over the whole page rather than per field, because the same citation

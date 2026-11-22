@@ -100,7 +100,7 @@ fn ids(page: &Page) -> Vec<i64> {
 }
 
 /// Rows of one millisecond, past a page, come once each. Break: compare `id <= ?6`, or keep the
-/// position by `at` alone, as the paging by `to` did (gap D5).
+/// position by `at` alone, as the paging by `to` did.
 #[test]
 fn rows_of_one_millisecond_come_once_across_pages() {
     let log = log();
@@ -678,7 +678,7 @@ const ORDERS: [Order; 4] = [
     },
 ];
 
-/// The key of a row in `order`, as the design gives it, from what the test wrote.
+/// The key of a row in `order`, written apart from the code, from what the test wrote.
 fn key_of(order: Order, at: i64, elapsed_us: i64, id: i64) -> (i64, i64, i64) {
     match order.sort {
         Sort::Time => (at, at, id),

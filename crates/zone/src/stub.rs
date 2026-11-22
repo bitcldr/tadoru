@@ -883,8 +883,8 @@ mod tests {
     /// ninth NS record and a ninth address of one server are each refused at their line.
     #[test]
     fn a_static_stub_names_eight_servers_of_eight_addresses() {
-        // Eight, as the design says, written here rather than taken from the constants, so a
-        // change of a limit fails this test.
+        // Eight, written here rather than taken from the constants, so a change of a limit fails
+        // this test.
         assert_eq!((MAX_STUB_SERVERS, MAX_STUB_ADDRESSES), (8, 8));
         let mut text = String::new();
         for at in 0..8 {

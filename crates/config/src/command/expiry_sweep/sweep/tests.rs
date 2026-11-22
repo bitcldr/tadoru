@@ -148,8 +148,8 @@ fn a_sweep_that_writes_nothing_says_why() {
     );
 }
 
-/// Each state that blocks a sweep has the word of `state` in "What blocks a sweep", and a zone
-/// with no `expiry` to show has none.
+/// Each state that blocks a sweep has its word of `state` in `expiry` of a zone, and a zone with no
+/// `expiry` to show has none.
 #[test]
 fn each_state_passed_over_has_its_word() {
     let words = [

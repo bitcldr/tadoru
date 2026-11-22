@@ -1146,8 +1146,8 @@ mod tests {
         u32::try_from(four).ok()
     }
 
-    /// Whether the IPv4 address is one that no query goes to, from the ranges of RFC 6890 that the
-    /// design names: 0.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 224.0.0.0/4 and 255.255.255.255.
+    /// Whether the IPv4 address is one that no query goes to, from these ranges of RFC 6890:
+    /// 0.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 224.0.0.0/4 and 255.255.255.255.
     fn refused_ipv4(four: u32) -> bool {
         four >> 24 == 0
             || four >> 24 == 127
@@ -1156,8 +1156,8 @@ mod tests {
             || four == u32::MAX
     }
 
-    /// Whether the rule refuses `address`, with no listener and the prefixes above, by the text of
-    /// the design and of each RFC alone. No function of this module is called.
+    /// Whether the rule refuses `address`, with no listener and the prefixes above, by the ranges
+    /// above and the text of each RFC alone. No function of this module is called.
     fn oracle_refuses(address: u128) -> bool {
         // The mapped form is the IPv4 address (RFC 4291 section 2.5.5.2).
         if address >> 32 == 0xffff {

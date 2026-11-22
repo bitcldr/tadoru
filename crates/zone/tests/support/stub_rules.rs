@@ -180,8 +180,8 @@ pub fn learned_holds(apex: &Name<'_>, text: &str, named: &str) {
     );
     let first = crlf.first().map(|(_, line, _)| *line);
     assert_eq!(refused_crlf(&body, named), first, "{named}");
-    // The bounds of the design, written here rather than taken from the constants, so a change
-    // of a bound fails the check.
+    // The bounds, written here rather than taken from the constants, so a change of a bound fails
+    // the check.
     let secs = Duration::from_secs;
     let timers = stub.timers();
     assert!(

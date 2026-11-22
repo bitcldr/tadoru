@@ -1,5 +1,5 @@
 //! The conversion of a reply, on replies that the tests write octet by octet. Every expected value
-//! is written by hand from RFC 1035, RFC 3597, RFC 6891 and RFC 8914, and from the design text.
+//! is written by hand from RFC 1035, RFC 3597, RFC 6891 and RFC 8914, not taken from the code.
 
 use serde_json::json;
 

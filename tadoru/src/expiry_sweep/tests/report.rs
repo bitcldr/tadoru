@@ -277,8 +277,8 @@ fn a_refusal_and_a_failure_hold_the_zone_until_the_retry() {
     assert_eq!(reason_at(&schedule, base), (None, None));
 }
 
-/// Where two reasons hold, the first of "What blocks a sweep" wins: the gate over a state and a
-/// refusal, a state over a refusal. And the report reads the version that the read gave.
+/// Where two reasons hold, one wins: the gate over a state and a refusal, a state over a refusal.
+/// And the report reads the version that the read gave.
 #[test]
 fn the_first_reason_wins() {
     let base = Instant::now();

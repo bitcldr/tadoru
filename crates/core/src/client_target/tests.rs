@@ -498,10 +498,10 @@ fn draw_name(draws: &mut Draws) -> (String, String) {
     (spelled, normal)
 }
 
-/// The forms of the named target, drawn from their parts, read to the parts that the design says:
+/// The forms of the named target, drawn from their parts, read to the parts that these rules give:
 /// the default port of each transport, port 0 refused, port 53 refused for TLS and QUIC, and a
-/// transport that disagrees with the scheme refused. The expected value comes from the rules of
-/// the design, not from the reader.
+/// transport that disagrees with the scheme refused. The expected value comes from these rules, not
+/// from the reader.
 #[test]
 fn a_drawn_named_target_reads_to_the_parts_it_was_written_with() {
     let mut draws = Draws(0x9e37_79b9_7f4a_7c15);

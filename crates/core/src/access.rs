@@ -482,10 +482,10 @@ mod tests {
         nets.iter().map(ToString::to_string).collect()
     }
 
-    /// The example of the design: every address of `10.0.0.0/8` but `10.1.0.0/16`, and inside
-    /// that `10.1.2.0/24` again. An address outside every entry is outside the list.
+    /// An exception inside an exception: every address of `10.0.0.0/8` but `10.1.0.0/16`, and
+    /// inside that `10.1.2.0/24` again. An address outside every entry is outside the list.
     #[test]
-    fn the_example_of_the_design_decides_by_the_longest_prefix() {
+    fn an_exception_inside_an_exception_decides_by_the_longest_prefix() {
         let list = list(&["10.0.0.0/8", "!10.1.0.0/16", "10.1.2.0/24"]);
         assert!(!list.allows(address("10.1.5.1")), "inside the deny");
         assert!(list.allows(address("10.1.2.1")), "inside the allow again");

@@ -188,7 +188,7 @@ const RESTORED_DIRECTORY_MODE: u32 = 0o750;
 /// The mode a directory holding secrets is given.
 const SECRET_DIRECTORY_MODE: u32 = 0o700;
 
-/// Whether this path is inside a directory that the storage layout marks as secret.
+/// Whether this path is inside a directory of secrets, one of [`SECRET_DIRECTORIES`].
 fn in_secret_directory(path: &Path) -> bool {
     let folded = folded(path);
     let first = folded.split('/').next().unwrap_or_default();
@@ -232,9 +232,9 @@ pub const UNFINISHED: &str = "restore-unfinished";
 
 /// The directories whose files are encrypted in the archive.
 ///
-/// Everything the storage layout marks secret, except `auth.sqlite`, which is
-/// a database of verifiers rather than of keys and which goes in as a database. The
-/// setup token is not here because it is not in the archive at all.
+/// Every directory of the state root that holds secrets. `auth.sqlite` is a secret too, but a
+/// database of verifiers rather than of keys, and it goes in as a database. The setup token is not
+/// here because it is not in the archive at all.
 const SECRET_DIRECTORIES: &[&str] = &["secrets", "pki", "cluster"];
 
 /// The databases worth keeping, and whether one is optional.
@@ -492,11 +492,10 @@ pub fn write_reporting(
     // The secrets, encrypted. An archive travels: to another machine, to an object
     // store, into somebody's home directory.
     //
-    // Every directory the storage layout marks as secret, not only `secrets/`: the
-    // node key and the ACME material are keys as much as a zone signing key is.
-    // The setup token is deliberately left out
-    // of the archive altogether: it lasts a day, it is spent once, and a restored
-    // server with nobody who can log in writes a fresh one.
+    // Every directory of secrets, not only `secrets/`: the node key and the ACME material are keys
+    // as much as a zone signing key is. The setup token is deliberately left out of the archive
+    // altogether: it lasts a day, it is spent once, and a restored server with nobody who can log
+    // in writes a fresh one.
     let secret_roots: Vec<PathBuf> = SECRET_DIRECTORIES
         .iter()
         .map(|name| what.state_root.join(name))
@@ -585,10 +584,10 @@ pub fn write_reporting(
     }
 
     // What proves an identity, encrypted when there is a passphrase to encrypt it
-    // with. The storage layout marks `auth.sqlite` as a secret, and what it holds is
+    // with. `auth.sqlite` is a secret of the state root, and what it holds is
     // verifiers and token hashes rather than keys, so an archive without a passphrase
     // still carries it: a backup nobody can take is a backup nobody has. Found by
-    // review, which was right that the layout and this file disagreed.
+    // review.
     if let Some((_, sealing)) = sealing.as_ref()
         && let Some((_, staged_auth)) = files
             .iter()
@@ -1399,12 +1398,13 @@ fn put_file(staged: &Staged, root: &PinnedRoot, entry: &Entry) -> Result<(), Sto
         .map_err(|error| StoreError::failed("opening a staged file", &error))?;
     std::io::copy(&mut source, &mut fresh)
         .map_err(|error| StoreError::failed("copying a restored file", &error))?;
-    // The mode the storage layout asks for, whatever the archive or the umask said. A secret and
-    // a database are owner-only, by the path of the file and not by the flag of the manifest, and everything else follows the mode this server writes a
-    // configuration file with. Without this a restored file took the umask of whoever ran the
-    // restore, so a restored `auth.sqlite` could be world-readable while the same file written by
-    // the server is not. Found by review. Set on the open file, before its rename, so no path is
-    // followed and the file has no other mode under its name.
+    // The mode that the server writes, whatever the archive or the umask said. A secret and a
+    // database are owner-only, by the path of the file and not by the flag of the manifest, and
+    // everything else follows the mode this server writes a configuration file with. Without this a
+    // restored file took the umask of whoever ran the restore, so a restored `auth.sqlite` could be
+    // world-readable while the same file written by the server is not. Found by review. Set on the
+    // open file, before its rename, so no path is followed and the file has no other mode under its
+    // name.
     let mode = if in_secret_directory(&entry.path) || database {
         crate::open::DATABASE_MODE
     } else {
@@ -1424,13 +1424,14 @@ fn put_file(staged: &Staged, root: &PinnedRoot, entry: &Entry) -> Result<(), Sto
 }
 
 /// The directory that holds `relative`, opened one component at a time from the handle of `root`,
-/// with no link followed. Each directory on the way gets the mode that the storage layout asks for,
-/// whether this run made it or found it, so a rerun repairs a directory that a run before made and
-/// did not finish. The mode is set relative to the parent before the directory is opened, so a
-/// umask that takes the bits of the owner away cannot stop the open. A component that is a link
-/// stops the restore, and so does one that is no directory. A plain join and `create_dir_all`
-/// follow whatever is on the disk, so a link planted inside a root sent the write outside the root.
-/// Found by review, and it was the worst defect in this file's third review.
+/// with no link followed. Each directory on the way gets its mode, 0700 for a directory of secrets
+/// and 0750 for any other, whether this run made it or found it, so a rerun repairs a directory
+/// that a run before made and did not finish. The mode is set relative to the parent before the
+/// directory is opened, so a umask that takes the bits of the owner away cannot stop the open. A
+/// component that is a link stops the restore, and so does one that is no directory. A plain join
+/// and `create_dir_all` follow whatever is on the disk, so a link planted inside a root sent the
+/// write outside the root. Found by review, and it was the worst defect in this file's third
+/// review.
 fn restored_directory(
     root: &PinnedRoot,
     relative: &Path,
@@ -5737,8 +5738,8 @@ mod tests {
         assert_ne!(fingerprint(&manifest), fingerprint(&other));
     }
 
-    /// With a passphrase, what proves an identity is encrypted in the archive too.
-    /// The storage layout marks that database as a secret.
+    /// With a passphrase, what proves an identity is encrypted in the archive too:
+    /// that database is a secret of the state root.
     #[test]
     fn the_credentials_are_encrypted_when_there_is_a_passphrase() {
         let (dir, what) = a_server();

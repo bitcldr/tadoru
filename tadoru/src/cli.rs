@@ -5013,7 +5013,7 @@ impl Held {
             )
         })?;
         // In a test build the root is moved to a number of 7 or more, whatever other threads hold.
-        // The sandbox of the lanes refuses a file made under `/proc/self/fd/5` and `/proc/self/fd/6`
+        // A test sandbox refuses a file made under `/proc/self/fd/5` and `/proc/self/fd/6`
         // with "Permission denied", and which number a root gets depends on what the tests beside
         // it hold, so a test that asserts that a pass stored its list failed now and then. A server
         // does not run there, so the build of the server does not do this.
@@ -11144,7 +11144,7 @@ mod tests {
     mod witness_crashes;
 
     /// In a test build, `Held::open` names the state root by a descriptor number of 7 or more,
-    /// whatever other threads hold, because the sandbox of the lanes refuses a file made under
+    /// whatever other threads hold, because a test sandbox refuses a file made under
     /// `/proc/self/fd/5` and `/proc/self/fd/6`. Break: take the `fcntl_dupfd_cloexec` out of
     /// `Held::open`. The test then fails when it runs alone (`--exact`), where the root is the
     /// first free number, 3 or 4. In a run of many tests the plain number can be 7 or more by
@@ -11283,7 +11283,7 @@ mod tests {
     }
 
     /// Two offline rollbacks to a revision that the machine refuses are two attempts, each judged
-    /// on its own, as each run of the command line is named by its moment. Codex asked for it: a
+    /// on its own, as each run of the command line is named by its moment. Review asked for it: a
     /// rollback does not compare the text with what runs, so only its name keeps a second run from
     /// the refusal of the first.
     #[test]

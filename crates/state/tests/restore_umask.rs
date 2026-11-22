@@ -14,9 +14,11 @@ fn mode(path: &Path) -> u32 {
     std::fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
 
-/// Under each umask, the mark, the directories that a restore makes and the files that it writes get
-/// the modes of the storage layout, and a retry reads the mark. The umask `0777` takes even the bits of the owner away, so a
-/// directory that is opened before its mode is set cannot be opened.
+/// Under each umask, the mark, the directories that a restore makes and the files that it writes
+/// get the modes that the server writes: 0600 for the mark, a secret and a database, 0700 for a
+/// directory of secrets, 0750 for any other directory and 0640 for any other file. A retry reads
+/// the mark. The umask `0777` takes even the bits of the owner away, so a directory that is opened
+/// before its mode is set cannot be opened.
 #[test]
 fn a_restore_under_a_narrow_umask_gives_the_modes_of_the_layout() {
     for narrow in [0o277, 0o777] {

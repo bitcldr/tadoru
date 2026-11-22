@@ -3091,8 +3091,8 @@ mod tests {
         );
     }
 
-    /// The files and directories a generation is made of get the modes the
-    /// storage layout asks for, whatever the umask says.
+    /// The files and directories a generation is made of get the modes of the
+    /// config root, 0640 and 0750, whatever the umask says.
     #[cfg(unix)]
     #[test]
     fn a_generation_is_written_with_the_modes_from_the_layout() {

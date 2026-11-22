@@ -518,7 +518,7 @@ mod tests {
         )
     }
 
-    /// The scoped example of the design, a pattern and a built-in, in the words of the design.
+    /// A scoped search, a pattern and a built-in, with every field in its words.
     /// Break: swap two effect words, write an absent `list` as `null`, or drop `skip_serializing_if`
     /// on `SearchMatch::rule` (the canary entry gains `"rule": null`).
     #[test]
@@ -882,7 +882,7 @@ mod tests {
         assert_eq!(status, 401, "{body}");
     }
 
-    /// Each parameter by the rules of the design. Break: drop the refusal of the compatible
+    /// Each parameter reads as the query path reads it. Break: drop the refusal of the compatible
     /// form, take a `+`, or default to another type.
     #[test]
     fn each_parameter_reads_as_the_query_path_does() {

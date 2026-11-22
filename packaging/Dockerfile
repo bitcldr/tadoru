@@ -70,8 +70,8 @@ FROM gcr.io/distroless/cc-debian12
 # measurement for the benchmark harness rather than a default.
 COPY --from=build /src/target/release/tadoru /usr/bin/tadoru
 
-# One volume, holding the config root and the state root. `--data-dir /data` is the shorthand the
-# storage layout defines for exactly this: /data/config and /data/state.
+# One volume, holding the config root and the state root. `--data-dir /data` is the shorthand for
+# exactly this: /data/config and /data/state.
 #
 # A bind mount from the host replaces this ownership with the host directory's own. Run
 # `chown -R 65532:65532` on that directory first, or the start fails the same way.

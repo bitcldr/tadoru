@@ -136,7 +136,7 @@ impl Tally {
     fn read(&self) {
         self.read.store(true, Ordering::Relaxed);
         if self.counted {
-            // The number this feature exists to produce: how many clients one upstream query
+            // The number that coalescing exists to produce: how many clients one upstream query
             // answered.
             counter!(telemetry::COALESCED_SENT).increment(1);
         }

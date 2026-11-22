@@ -1293,8 +1293,8 @@ async fn no_output_holds_the_credential() {
 /// `routable` alone, for each protocol on a route through a proxy: DoT, DoH and the pooled TCP of
 /// a `tcp://` upstream pass, to an address or to a name, and UDP, the TCP of one query, DoQ and
 /// HTTP/3 fail with `Unrouted`. On a direct route, an address passes and a name fails, and through
-/// an HTTP proxy too. Written by hand from the design. Break: let QUIC through in
-/// `routable`, or a name through an HTTP proxy.
+/// an HTTP proxy too. Written out by hand. Break: let QUIC through in `routable`, or a name through
+/// an HTTP proxy.
 #[test]
 fn routable_takes_tcp_alone_on_a_proxy() {
     let plain = Request::new(question());

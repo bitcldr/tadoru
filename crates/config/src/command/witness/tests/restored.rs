@@ -209,11 +209,11 @@ fn lab_in(dir: &tempfile::TempDir, revision: u64) -> u32 {
         .unwrap()
 }
 
-/// The test of the exit criterion, in `config`: a zone backed up at 100 serves 105, and the
-/// archive is restored on the same node. The revision of the restore holds 106 in its text, the
-/// preview said so, and a start serves 106 with no journal. The control: with no change since the
-/// backup, nothing moves and the zone serves 100. Break: record the revision with no witness held,
-/// and its text stays at 100.
+/// A restore of a zone that moved on since its backup, in `config`: a zone backed up at 100 serves
+/// 105, and the archive is restored on the same node. The revision of the restore holds 106 in its
+/// text, the preview said so, and a start serves 106 with no journal. The control: with no change
+/// since the backup, nothing moves and the zone serves 100. Break: record the revision with no
+/// witness held, and its text stays at 100.
 #[test]
 fn a_zone_restored_on_its_node_serves_past_what_it_served_at_once() {
     for changed in [true, false] {
