@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use config::{ConfigManager, Roots};
 
 /// The copy of the serial witness of the archive, from its manifest entry alone, opened once and
-/// before anything else opens it: an open makes the `-wal` and the `-shm` of the copy beside it
+/// before anything else opens it: an open makes the `-wal` and the `-shm` of the copy beside it.
 /// `None` where the archive carries none, as one of an older build.
 pub(super) fn copy_of(
     staged: &state::backup::Staged,

@@ -9,8 +9,8 @@
 //! This is a smoke check of the real export, not an HTML parser. It takes each `<script>` with no
 //! `src` and with no `type`, an empty one, a JavaScript type or `module`, and its text up to the
 //! next `</script`. It does the same for `<style>`. It can miss a script that a browser runs in
-//! unusual markup, such as a script inside a comment that does not end where it looks to. The live
-//! check in a browser, the last task of the feature file, is the guard against that.
+//! unusual markup, such as a script inside a comment that does not end where it looks to. A live
+//! check in a browser is the guard against that.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 

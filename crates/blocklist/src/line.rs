@@ -13,7 +13,8 @@
 //! | `*.ads.example.com`         | Block       | Block it and every name under it  |
 //! | `# a comment`               | Ignored     | Also `!`, which Adblock lists use |
 //! | `[Adblock Plus]`            | Ignored     | A header line in square brackets  |
-//! | An Adblock Plus rule        | Unsupported | Read where the format is `abp`    |
+//! | An Adblock domain rule      | Block/Allow | Read in either format, `@@` allows |
+//! | Any other Adblock Plus rule | Unsupported | Counted, by its shape             |
 //! | `local=/ads.example.com/`   | Unsupported | The dnsmasq form, which nothing reads |
 //!
 //! A line is bytes rather than text. A list from the internet holds whatever bytes its

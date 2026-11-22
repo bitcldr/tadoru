@@ -357,7 +357,6 @@ enum FileSide {
 /// It is bounded at [`SENT_MOST`] seqs, which is the lines of the ring. Past that bound the lowest
 /// seqs go first: they are the oldest, which the ring itself has almost surely pushed out, so a
 /// replay cannot reach them anyway. Where it still holds one, that line goes into the file twice.
-/// The "As built" of the feature file says so.
 #[derive(Debug, Default)]
 pub(super) struct Sent(std::collections::BTreeSet<u64>);
 

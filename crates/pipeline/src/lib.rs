@@ -21889,7 +21889,7 @@ mod tests {
     /// is off throughout, because `the_txt_report_explains_the_block` is where that is tested,
     /// and this table is what a TXT question falls through to where it is.
     #[test]
-    fn each_mode_answers_the_way_the_design_says() {
+    fn each_mode_answers_its_own_way() {
         let matched = Hit::Name(blocklist::Matched {
             origin: blocklist::Origin::Baseline,
             name: b"\x03ads\x07example\x03com",
@@ -28440,11 +28440,11 @@ mod tests {
         }
     }
 
-    /// The case of the DS set that 4b cannot close. Chase B is held before its join of
-    /// `example. DS`. Chase A leads it, answers, keeps it open, and waits until B joined. The link
-    /// of `example` is not stored yet, because A stores it only after the DNSKEY set, so the second
-    /// read of the store finds nothing. B joins as a waiter, reads the open flight, and the
-    /// upstream hears each chain question once. Every kept byte goes back when both chases end.
+    /// The case of the DS set that a read of the store cannot close. Chase B is held before its
+    /// join of `example. DS`. Chase A leads it, answers, keeps it open, and waits until B joined.
+    /// The link of `example` is not stored yet, because A stores it only after the DNSKEY set, so
+    /// the second read of the store finds nothing. B joins as a waiter, reads the open flight, and
+    /// the upstream hears each chain question once. Every kept byte goes back when both chases end.
     /// Break: finish the flight in place of keeping it open, and B leads the DS question again.
     #[tokio::test]
     async fn a_chase_that_joins_late_reads_the_open_flight() {
@@ -55147,8 +55147,8 @@ mod tests {
         /// A tailored answer of the ordinary route whose alias leads under a stub is not stored in
         /// the scoped store, as the plain cache keeps no set of a stub name for that route, so the
         /// same question walks again. The address itself is served, because an answer of the
-        /// ordinary route that leads into a protected stub reads as the outside (07, "Rebinding").
-        /// Review found the scoped store taking the set of the stub name.
+        /// ordinary route that leads into a protected stub reads as the outside. Review found the
+        /// scoped store taking the set of the stub name.
         #[tokio::test]
         async fn a_tailored_answer_into_a_stub_is_not_stored() {
             let (stub_server, _) = dc1().await;

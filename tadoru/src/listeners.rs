@@ -866,10 +866,9 @@ impl Listeners {
             Err(poisoned) => poisoned.into_inner().keys().copied().collect(),
         };
 
-        // From the snapshot being bound for, which is what makes `udp_workers`
-        // a setting rather than a guess. An address that is already served keeps
-        // the sockets it has, so changing the count for one of those is a
-        // restart, and the feature file says so.
+        // From the snapshot being bound for, which is what makes `udp_workers` a setting rather
+        // than a guess. An address that is already served keeps the sockets it has, so changing the
+        // count for one of those is a restart.
         let workers = snapshot.node.udp_workers().count();
         // A new address takes the options of this revision at its bind.
         let options = SocketOptions::of(&snapshot.node);
@@ -3576,8 +3575,8 @@ pub(crate) mod tests {
     }
 
     /// A client that found the server by its address uses the address as the host of its DoH
-    /// request and sends no server name (RFC 9462 section 6.3). It expands the template of the
-    /// DoH record of the designation and gets an answer, for each path of the feature file.
+    /// request and sends no server name (RFC 9462 section 6.3). It expands the template of the DoH
+    /// record of the designation and gets an answer, for each path.
     ///
     /// Expansion fills `{?dns}` as RFC 6570 section 3.2.1 does. A path of unreserved segments is
     /// one that resolution and normalization by RFC 3986 sections 5.2 and 6.2.2 leave as it is,

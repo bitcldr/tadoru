@@ -98,7 +98,7 @@ pub enum ConfigCommand {
     RecoverPending,
 }
 
-// The doc comments below are what `--help` prints, so they carry no citation.
+// The doc comments below are what `--help` prints.
 /// What `tadoru blocklist` can do.
 ///
 /// An operator arriving from another server has a file of names, and typing them into TOML is
@@ -4235,8 +4235,8 @@ fn print_lines(lines: &[String]) {
 /// ledger, and a restore of an archive with no ledger keeps it and moves its era, so a link, a file
 /// of another kind, or a second name would take those opens and writes to a file that is not the
 /// state root's alone. Review found a link to a file elsewhere opened, migrated and moved, the same
-/// open of the frozen zones for an archive that carries a ledger (restore-link), links at the side
-/// files, and hard links.
+/// open of the frozen zones for an archive that carries a ledger, links at the side files, and hard
+/// links.
 fn ledger_here(state_root: &Path) -> Result<bool, String> {
     use std::os::unix::fs::MetadataExt;
 
@@ -8748,10 +8748,9 @@ fn edit_with(roots: &Roots, name: &str, editor: &str) -> Result<(), String> {
         }
     };
 
-    // The revision the copy came from. The claim is held for the whole session,
-    // so nothing should have moved it; carrying it means a change that somehow
-    // arrived anyway is refused rather than overwritten. The feature file asks
-    // for this, and review found it missing.
+    // The revision the copy came from. The claim is held for the whole session, so nothing should
+    // have moved it; carrying it means a change that somehow arrived anyway is refused rather than
+    // overwritten. Review found it missing.
     match submit_against(&manager, name, text, Some(revision)) {
         Ok(applied) => {
             let _ = std::fs::remove_file(&scratch);
@@ -14306,9 +14305,8 @@ mod tests {
         assert_eq!(manager.generations().current().unwrap(), Some(1));
     }
 
-    /// A backup and a restore round trip: configure, back up, wipe, restore, and
-    /// find the configuration and the history where they were. This is the phase's
-    /// exit criterion.
+    /// A backup and a restore round trip: configure, back up, wipe, restore, and find the
+    /// configuration and the history where they were.
     #[test]
     fn a_backup_and_a_restore_round_trip() {
         let (dir, roots) = adopted();

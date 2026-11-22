@@ -359,8 +359,8 @@ fn apex() -> Name<'static> {
     Name::from_text("home.arpa").expect("a name this target writes")
 }
 
-/// The zone section alone, by the rules of RFC 2136 section 3.1.1 and the feature file: `Ok`
-/// where it names `home.arpa`, with whether the one rule names the sender, and the code otherwise.
+/// The zone section alone, by the rules of RFC 2136 section 3.1.1: `Ok` where it names `home.arpa`,
+/// with whether the one rule names the sender, and the code otherwise.
 fn zone_alone(section: &dns_proto::Question<'_>, named: bool) -> Result<bool, Rcode> {
     if section.qclass != dns_proto::Class::IN || !section.name.is_subdomain_of(&apex()) {
         return Err(Rcode::REFUSED);

@@ -69,8 +69,8 @@ fn password_hint(unopened: &Unopened) -> &'static str {
 const PKCS12_TAG: &[u8] = b"pkcs12\0";
 
 /// Why the files of a source cannot serve: the two PEM files, or the PKCS #12 file and its
-/// password. Each variant is one refusal of the feature file, and each message names the setting
-/// and the file, because the operator edits one of them.
+/// password. Each variant is one refusal, and each message names the setting and the file, because
+/// the operator edits one of them.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Refusal {
     #[error("node.toml: {setting} names {}, which does not open: {error}", path.display())]

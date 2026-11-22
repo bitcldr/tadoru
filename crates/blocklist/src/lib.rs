@@ -125,7 +125,7 @@ impl BlocklistError {
 
 /// What some tiers of entries and their sources say about one name.
 ///
-/// The order is the one that the client groups extend:
+/// The order, with the tier of the client groups:
 ///
 /// 1. Every allow rule that is not scoped to one source: each tier's own, narrowest tier
 ///    first, and any source whose exceptions are global. A hit here ends the test.

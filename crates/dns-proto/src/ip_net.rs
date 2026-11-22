@@ -460,7 +460,7 @@ mod tests {
     /// The cases of the warnings about a range that others cover, and three that each name a rule
     /// of the sweep: the families apart, a range nested in another, and two ranges that meet.
     #[test]
-    fn the_ranges_of_the_warnings_cover_as_the_design_says() {
+    fn the_ranges_of_the_warnings_cover_as_stated() {
         let nets = |texts: &[&str]| -> Vec<IpNet> {
             texts
                 .iter()
