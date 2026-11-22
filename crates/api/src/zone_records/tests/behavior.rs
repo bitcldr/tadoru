@@ -29,7 +29,7 @@ fn every_place(state: &crate::ApiState) -> tokio::sync::OwnedSemaphorePermit {
 
 /// A settled repeat answers before the admission of writers, so it takes no place, and a new key
 /// takes one. With every place taken, a settled key still answers its first answer, and a new key
-/// is `503` `too-many-changes`, which stores nothing (review of the plan of task 10, T10P-002).
+/// is `503` `too-many-changes`, which stores nothing.
 #[tokio::test]
 async fn a_settled_repeat_takes_no_place_among_the_writers() {
     let (_dir, state, manager) = four_zones_state(Role::Operator);
@@ -69,10 +69,10 @@ pub(super) fn damage(dir: &tempfile::TempDir, manager: &config::ConfigManager) {
         .unwrap();
 }
 
-/// A row of the key that does not read: with every place among the writers taken, the lookups
-/// alone never answer it, and hold nothing, so a change of another zone lands after. With a place,
-/// the lookup under the lock answers `500` `row-unread` and holds every zone, so the change of
-/// another zone is refused (review of the plan of task 10, T10P-007).
+/// A row of the key that does not read: with every place among the writers taken, the lookups alone
+/// never answer it, and hold nothing, so a change of another zone lands after. With a place, the
+/// lookup under the lock answers `500` `row-unread` and holds every zone, so the change of another
+/// zone is refused.
 #[cfg(debug_assertions)]
 #[tokio::test]
 async fn a_row_that_does_not_read_is_answered_under_the_lock_alone() {
@@ -226,7 +226,7 @@ async fn a_pending_row_of_another_writer_is_unsettled_with_its_command() {
 /// lookups before it find: with a place among the writers, the lookup under the lock answers `422`
 /// `key-reused` with the first answer `pending`, and holds the zone, so a change of it under
 /// another key is refused; with every place taken, the answer is `503` `too-many-changes`, and not
-/// a `422` that no lock gave (review of task 10, R10A-3).
+/// a `422` that no lock gave.
 #[tokio::test]
 async fn other_lines_under_a_pending_key_go_on_to_the_lock() {
     let other = r#"{"add": ["other.static.test. 300 IN A 192.0.2.51"]}"#;
@@ -329,8 +329,8 @@ async fn a_change_past_its_deadline_writes_nothing_and_its_key_lands_after() {
 }
 
 /// A repeat lookup that takes the whole deadline leaves the change with no place among the writers
-/// and no start: the answer is `503` `out-of-time`, every place stays free, and nothing lands
-/// (review of task 10, R10B-1). The same request, sent again, lands.
+/// and no start: the answer is `503` `out-of-time`, every place stays free, and nothing lands. The
+/// same request, sent again, lands.
 #[tokio::test(start_paused = true)]
 async fn a_lookup_past_the_deadline_takes_no_place_and_starts_nothing() {
     let (_dir, state, manager) = four_zones_state(Role::Operator);
@@ -363,8 +363,7 @@ async fn problem_of(answer: axum::response::Response) -> (StatusCode, serde_json
 /// The bound of the readings is real, on a bound of eight of the test's own: with eight readings
 /// that wait, a ninth is `503` `too-many-changes` with the detail of the readings, which says
 /// nothing of the write path. Every place comes back after readings that answer, after a reading
-/// that ends past its deadline, once it ends, and after a reading that panics (review of task 10,
-/// R10C-001, R10C-002).
+/// that ends past its deadline, once it ends, and after a reading that panics.
 #[tokio::test]
 async fn the_bound_of_the_readings_refuses_the_ninth_and_gets_each_place_back() {
     use super::super::read_on_a_place;
@@ -452,8 +451,7 @@ async fn the_bound_of_the_readings_refuses_the_ninth_and_gets_each_place_back() 
 }
 
 /// A reading that panics stays on its blocking thread: the request is `500` `internal`, which says
-/// that nothing of it is recorded, nothing lands, and the same request lands after (review of task
-/// 10, R10A-1).
+/// that nothing of it is recorded, nothing lands, and the same request lands after.
 #[tokio::test]
 async fn a_reading_that_panics_answers_500_and_records_nothing() {
     let (_dir, state, manager) = four_zones_state(Role::Operator);

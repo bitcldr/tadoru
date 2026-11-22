@@ -119,8 +119,8 @@ fn the_scope_and_the_id_of_a_caller() {
     assert_eq!(caller_of(&no_id).unwrap_err().status, 500);
 }
 
-/// A detail past 1,024 octets is cut at the last character boundary at or before octet 1,024, and
-/// a shorter one stays whole (review of task 10, R10BA-006).
+/// A detail past 1,024 octets is cut at the last character boundary at or before octet 1,024, and a
+/// shorter one stays whole.
 #[test]
 fn a_long_detail_is_cut_on_a_character_boundary() {
     // One octet, then characters of two octets: octet 1,024 falls inside a character.
@@ -408,8 +408,8 @@ fn the_excerpt_of_a_line_is_cut_and_escaped() {
     );
 }
 
-/// A `set_ttl` item of 100 KiB of text, which the JSON reader quotes in its error, is a `400`
-/// whose detail is 1,024 octets at most (review of task 10, R10BA-006).
+/// A `set_ttl` item of 100 KiB of text, which the JSON reader quotes in its error, is a `400` whose
+/// detail is 1,024 octets at most.
 #[test]
 fn a_long_string_of_the_wrong_type_keeps_the_detail_short() {
     let text = "x".repeat(100 * 1024);
@@ -552,7 +552,7 @@ fn no_body_or_header_makes_the_reader_panic() {
             }
         }
         // Each of the three headers is missing, sent once or twice, or holds octets of the
-        // alphabet, octets outside visible ASCII among them (review of task 10, R10B-5).
+        // alphabet, octets outside visible ASCII among them.
         let mut sent = HeaderMap::new();
         for (name, usual) in [
             (
@@ -630,7 +630,7 @@ fn replace_and_notes_read_into_their_lists() {
 
 /// The fingerprint of a note is the same with and without the lifetime on its record, and a body
 /// that leaves `replace` and `notes` out has the fingerprint of one that sends them empty: the
-/// fingerprint `v3` of a request of today (task 14, review RL14-P-003).
+/// fingerprint `v3` of a request of today.
 #[test]
 fn a_note_names_its_record_by_its_identity() {
     let print = |body: &str| sent(body).unwrap().change().fingerprint();
@@ -656,7 +656,7 @@ fn a_note_names_its_record_by_its_identity() {
 
 /// An item of `replace` or `notes` of another form is a `400` at its list and its index, with an
 /// excerpt that quotes the owner and the type, or the record, and never the comment. Such an item
-/// answers before an ANAME that came earlier, as a line of another form does (review RL14-P-001).
+/// answers before an ANAME that came earlier, as a line of another form does.
 #[test]
 fn an_item_of_another_form_names_its_index() {
     for (body, list, index, text, words) in [
@@ -716,8 +716,8 @@ fn an_item_of_another_form_names_its_index() {
             "b.example.test.",
             "missing field",
         ),
-        // A key sent twice is refused, as in every other object of the body, and never read as
-        // the last of the two (review RL14-A-001).
+        // A key sent twice is refused, as in every other object of the body, and never read as the
+        // last of the two.
         (
             r#"{"notes": [{"record": "a.example.test. A 192.0.2.1"}, {"record": "b.example.test. A 192.0.2.2", "comment": "one", "comment": "two"}]}"#,
             "notes",
@@ -767,7 +767,7 @@ fn an_item_of_another_form_names_its_index() {
 /// A replace item of the type ANAME, a note of an ANAME record and a note of a type that a signer
 /// makes are a `422` with their rule at their index. The rules of the request alone hold in the two
 /// lists too: `soa`, `signer-type`, `named-twice`, `comment-form` and an expiry time past the range
-/// of a mark, `expiry-time`, with the title written out (review RL14-P-005).
+/// of a mark, `expiry-time`, with the title written out.
 #[test]
 fn an_item_that_no_change_takes_is_its_rule() {
     for (body, rule, list, index) in [
@@ -845,8 +845,8 @@ fn an_item_that_no_change_takes_is_its_rule() {
         time.excerpt.as_deref(),
         Some("a.example.test. IN A 192.0.2.1 comment=keep expires_at=253402300800")
     );
-    // A note that no change takes quotes the record as sent with the states of its fields, as
-    // every other `422` of a note does, and never its comment (review RL14-A-004).
+    // A note that no change takes quotes the record as sent with the states of its fields, as every
+    // other `422` of a note does, and never its comment.
     for (body, expected) in [
         (
             r#"{"notes": [{"record": "x.example.test. ANAME lb.example.net.", "comment": "a secret"}]}"#,
@@ -882,7 +882,7 @@ fn the_items_of_replace_and_notes_count_toward_1000() {
         (problem.status, problem.kind.as_str()),
         (413, "/problems/too-many-lines")
     );
-    // A request of notes alone is counted and named by the same words (review RL14-002).
+    // A request of notes alone is counted and named by the same words.
     let notes = serde_json::json!({
         "notes": (0..1001).map(|at| serde_json::json!({"record": line(at)})).collect::<Vec<_>>(),
     });

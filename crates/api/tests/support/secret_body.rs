@@ -1,7 +1,7 @@
 //! The oracle of the fuzz target `secret_body`: what `api::node_secrets::body::read` must give for
-//! any bytes, read here again with a second reader of `serde_json` (11.07 task 8a, review
-//! SR-P-004). The target and `tests/regressions/secret_body.rs` share this file, so a replay under
-//! `cargo test` checks what the fuzzer checks.
+//! any bytes, read here again with a second reader of `serde_json`. The target and
+//! `tests/regressions/secret_body.rs` share this file, so a replay under `cargo test` checks what
+//! the fuzzer checks.
 //!
 //! The bytes read, as `read` reads them, exactly where they are one JSON value with whitespace
 //! alone after it, that value is an object, the object has one member and no other, its name is

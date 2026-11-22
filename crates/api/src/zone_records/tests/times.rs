@@ -1,5 +1,4 @@
-//! The time that each record of a page last changed, `modified_at` (ADR-307 Decisions 10 to 12,
-//! `07-zone-types.md`, task 6 of "The time a record last changed").
+//! The time that each record of a page last changed, `modified_at`.
 
 use std::collections::HashMap;
 use std::sync::Arc;

@@ -7,10 +7,10 @@ repository.workspace = true
 description = "The management API: HTTP over a Unix socket, and the TLS handshake for its TCP listeners. It also holds the UDP doors of console_listen: their QUIC endpoint, its bounds and the adapter that serves the router over HTTP/3. With the feature `console`, a door of console_listen also serves the files of the web console. Every change of the configuration or of the records of a zone is a command, and the OpenAPI document comes from the handlers. Actions that change no configuration, such as the blocking switch and a cache flush, go to the task that owns them."
 
 # Rule: maps requests to control-plane commands and never writes a file or a
-# database row itself (`docs/00-project/01-architecture.md`).
+# database row itself.
 [features]
 # Serve the files of the console that `console/` builds on a door of `console_listen`. Off by
-# default, so a plain build needs no built console (`10-web-console/01-console-listener.md`).
+# default, so a plain build needs no built console.
 console = ["dep:console-files", "console-files/embed"]
 # The hooks of the ring of the log, which the tests of `tadoru` hold and watch. A debug build only:
 # a release build has none of them, with this feature or without.
@@ -32,12 +32,12 @@ config.workspace = true
 # and the records, the state and the freeze of each zone. A pure crate, so this adds no IO.
 zone.workspace = true
 # The health line reports what the compiled sets hold and what the last pass over each source did.
-# The pure half only: nothing here fetches or writes a list (ADR-029).
+# The pure half only: nothing here fetches or writes a list.
 blocklist.workspace = true
 # Those two are published with one pointer swap by the task that keeps them current.
 arc-swap.workspace = true
 # A refresh somebody asks for is one pass over one source, which is that crate's own work. The
-# route calls it rather than repeating it, and nothing on the query path depends on either (ADR-029).
+# route calls it rather than repeating it, and nothing on the query path depends on either.
 blocklist-sources.workspace = true
 # The checksum of an uploaded list, in the form that the record of a pass gives it.
 blake3.workspace = true
@@ -57,7 +57,7 @@ http-body-util.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true
 # The doors of `console_listen` over HTTP/3: a connection of QUIC, `h3` on it, and the glue between
-# them with bounds on what `h3` holds (ADR-345, ADR-367). `http3-quic` depends on no other crate of
+# them with bounds on what `h3` holds. `http3-quic` depends on no other crate of
 # the project, so `api` still never depends on `server`.
 quinn.workspace = true
 h3.workspace = true
@@ -77,8 +77,8 @@ tempfile.workspace = true
 rcgen.workspace = true
 # The client of HTTP/3 of the tests of `http3.rs`, which knows no bound of a server.
 h3-quinn.workspace = true
-# The test that keeps ADR-008 from being reversed captures the log and asserts the
-# setup token is not in it.
+# The test that keeps the setup token out of the log captures the log and asserts the
+# token is not in it.
 tracing-subscriber.workspace = true
 tokio = { workspace = true, features = ["full", "test-util"] }
 # The hooks of `config` that put a view of the zones in place, for the tests of the zone routes.
