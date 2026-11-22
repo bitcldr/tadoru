@@ -1,6 +1,5 @@
-//! The refusal `apex-ns-expiry` of a record change (ADR-334 point 5, task 11 of
-//! `11-console-parity/01-zone-editing.md`). The zone of these tests is [`ZONE`] with the key
-//! `record_expiry`, its NS `ns` with an expiry time, so `ns2` is the last NS record of the apex
+//! The refusal `apex-ns-expiry` of a record change. The zone of these tests is [`ZONE`] with the
+//! key `record_expiry`, its NS `ns` with an expiry time, so `ns2` is the last NS record of the apex
 //! without one. `ns3` is turned off with no time, or with one where the test says so.
 
 use super::*;
@@ -191,9 +190,9 @@ fn the_rule_answers_before_the_rules_of_the_engine() {
     );
 }
 
-/// The control of the order: with `ns2` kept, the add of a CNAME at `www`, which holds an
-/// address, is `cname-beside-data` in the zone with the key too, and the planner passes it (review
-/// NE-C2-001). Break: refuse every request with an add of a CNAME in `keeps_untimed_apex_ns`.
+/// The control of the order: with `ns2` kept, the add of a CNAME at `www`, which holds an address,
+/// is `cname-beside-data` in the zone with the key too, and the planner passes it. Break: refuse
+/// every request with an add of a CNAME in `keeps_untimed_apex_ns`.
 #[test]
 fn a_request_that_keeps_the_ns_meets_the_rules_of_the_engine() {
     let zone = timed(true, false);

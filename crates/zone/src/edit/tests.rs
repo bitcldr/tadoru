@@ -439,8 +439,8 @@ fn two_adds_or_turns_on_that_replace_each_other_are_refused() {
         },
         line(EditList::TurnOn, 0),
     );
-    // The cases that ADR-095 and ADR-158 add up to: two turns on of CNAME, two adds of DNAME, and
-    // two adds of WKS.
+    // The cases that the rules add up to: two turns on of CNAME, two adds of DNAME, and two adds of
+    // WKS.
     refused(
         Lists {
             turn_on: vec![sent(&cname("a")), sent(&cname("b"))],
@@ -486,7 +486,7 @@ fn two_adds_or_turns_on_that_replace_each_other_are_refused() {
 }
 
 #[test]
-fn the_octets_of_each_line_are_those_of_decision_4() {
+fn the_octets_of_each_line_are_the_ordering_octets() {
     let lists = Lists {
         add: vec![
             add("WWW.Example.COM. IN A 192.0.2.1", Some(300)),
@@ -562,7 +562,7 @@ fn two_orders_of_one_request_name_the_same_line() {
     assert_eq!(named(&[1, 3, 0, 2]), one);
 }
 
-/// Of two lines with equal octets, the later one sent is named, in each order (RZ1-003).
+/// Of two lines with equal octets, the later one sent is named, in each order.
 #[test]
 fn of_two_lines_with_equal_octets_the_later_one_sent_is_named() {
     let lower = "www.example.com. IN A 192.0.2.1";
@@ -753,8 +753,8 @@ fn notes(notes: Vec<Note>) -> Lists {
 
 /// A note is its record as a removal writes it, then the octet of its comment and `field` of the
 /// comment where it sets one, then the octet of its time and the time as a `u64` little-endian
-/// where it sets one. Its text quotes no comment (ADR-334 point 8, Q4). Break: write the length of
-/// the comment as a `u32`.
+/// where it sets one. Its text quotes no comment. Break: write the length of the comment as a
+/// `u32`.
 #[test]
 fn a_note_has_the_octets_of_v4_and_its_text() {
     let lists = notes(vec![

@@ -132,8 +132,8 @@ fn check_lifetimes(before: &Zone, lists: &Lists, after: &Zone, seed: u64) -> [us
 
 /// Each replaced set of `lists`, applied: the zone after serves exactly the records that the adds
 /// and the turns on of the set name, and holds off the records of the set that `before` held off,
-/// less those that a removal or a turn on names, with those that a turn off names (ADR-334 point
-/// 8). By identity, from the request and the zone before alone.
+/// less those that a removal or a turn on names, with those that a turn off names. By identity,
+/// from the request and the zone before alone.
 fn check_replaced(before: &Zone, lists: &Lists, after: &Zone, seed: u64) {
     let of = |owner: &Name<'_>, rtype: RecordType, record: &Record<'_>| {
         record.record_type() == rtype
@@ -443,8 +443,8 @@ fn said(edit: &Edit, result: &Result<Edited, EditError>) -> Said {
             .unwrap_or_default()
     };
     let by_text = |outcomes: &super::Outcomes| {
-        // One outcome per line, in the order of `Edit::each`, before they are put in the order
-        // of their text (RZ7-006).
+        // One outcome per line, in the order of `Edit::each`, before they are put in the order of
+        // their text.
         let sent: Vec<EditList> = edit.each().map(EditLine::list).collect();
         let told: Vec<EditList> = outcomes.lines().iter().map(|(list, _)| *list).collect();
         assert_eq!(told, sent, "the lists of the outcomes");
@@ -510,7 +510,7 @@ fn said(edit: &Edit, result: &Result<Edited, EditError>) -> Said {
 }
 
 /// The rule token of every refusal of a record change, a closed set: a new one is added here on
-/// purpose (RZ7-007).
+/// purpose.
 const REFUSALS: [&str; 15] = [
     "kind",
     "outside-zone",
@@ -530,8 +530,8 @@ const REFUSALS: [&str; 15] = [
 ];
 
 /// The serial of the zone of `seed`: 1, the serials at the turns of the space of serials, and one
-/// drawn, so the serial after a change is held to the scheme beyond 1 (RZ7-004). From the seed,
-/// so the draws of the zone and the request stay as they are.
+/// drawn, so the serial after a change is held to the scheme beyond 1. From the seed, so the draws
+/// of the zone and the request stay as they are.
 fn serial_of(seed: u64) -> u32 {
     match seed % 6 {
         0 => 1,
@@ -589,8 +589,7 @@ fn a_record_change_gives_one_result_in_every_order_and_holds_again() {
             assert_eq!(said(&other, &edit_of(&before, &other)), told, "seed {seed}");
         }
         match first {
-            // A refusal of the closed set, and never a defect of this build or a guard
-            // (RZ7-007).
+            // A refusal of the closed set, and never a defect of this build or a guard.
             Err(EditError::Refused(refusal)) => {
                 assert!(
                     REFUSALS.contains(&refusal.rule()),
@@ -614,8 +613,8 @@ fn a_record_change_gives_one_result_in_every_order_and_holds_again() {
                 for (sum, count) in ns_sets.iter_mut().zip(counted) {
                     *sum += count;
                 }
-                // The serial moves once, by the scheme in use (RZ7-004), and a change of notes
-                // alone keeps it.
+                // The serial moves once, by the scheme in use, and a change of notes alone keeps
+                // it.
                 let change = &applied.change;
                 let records = !(change.removed.is_empty()
                     && change.added.is_empty()
@@ -635,8 +634,8 @@ fn a_record_change_gives_one_result_in_every_order_and_holds_again() {
                     &applied.change,
                 )
                 .unwrap();
-                // The replay gives the zone after whole: every set, the ANAMEs, the records
-                // turned off and every state of the zone (RZ7-005).
+                // The replay gives the zone after whole: every set, the ANAMEs, the records turned
+                // off and every state of the zone.
                 let replayed = before.replay(&transaction).unwrap();
                 assert_eq!(replayed, applied.zone, "seed {seed}");
                 // The bound of the text after is the bound before, carried by the change, with
@@ -648,14 +647,14 @@ fn a_record_change_gives_one_result_in_every_order_and_holds_again() {
                     Some(applied.zone.text_bound()),
                     "seed {seed}"
                 );
-                // Every time of the zone after is the time of a record that it serves (A1a2).
+                // Every time of the zone after is the time of a record that it serves.
                 assert_eq!(
                     applied.zone.times.len(),
                     applied.zone.times().len(),
                     "seed {seed}"
                 );
-                // The same request again changes nothing: an outcome per line, each in effect,
-                // and the serial of the zone after (RZ7-003).
+                // The same request again changes nothing: an outcome per line, each in effect, and
+                // the serial of the zone after.
                 let Edited::Unchanged {
                     outcomes: again,
                     serial,
@@ -696,7 +695,7 @@ fn a_record_change_gives_one_result_in_every_order_and_holds_again() {
 /// alone, hold one with no expiry time in `timed`: those served before, by identity, less each
 /// removal and turn off, with each add and turn on of an NS of the apex. A record that `timed` does
 /// not hold, served or off, is new and has none. The model of a request that the engine refused,
-/// which gives no zone after (review NE-C2-001).
+/// which gives no zone after.
 fn left_untimed(timed: &Zone, lists: &Lists) -> bool {
     let apex = timed.apex();
     let mut left: std::collections::HashSet<crate::RecordKey> = timed
@@ -748,17 +747,17 @@ const AFTER_THE_PLANNER: [&str; 4] = [
 ];
 
 /// The rule of the NS record of the apex with no expiry time, against a model that shares no code
-/// with the planner. Each drawn request runs on a drawn zone with the NS records
-/// `ns0.example.net.` and `ns1.example.net.` at its apex and `ns2.example.net.` turned off there,
-/// and on the same zone where every one of them but `ns0` has an expiry time. The zone without
-/// the times is the oracle. Where it applies the request, the model reads the NS records that the
-/// apex of its zone after serves: one whose identity the zone with the times holds, served or off,
-/// keeps its expiry time there, and a new one has none. Where none is left without a time, the zone
-/// with the times refuses the request with `apex-ns-expiry`, and otherwise gives the same change. A
-/// refusal of the oracle is the same refusal, or `apex-ns-expiry` where the engine refused the
-/// oracle after the planner and the request, by a model of its own, leaves no NS without a time
-/// (reviews NE-C-002, NE-A-002 and NE-C2-001). The draws reach the refusal. Break:
-/// count the records turned on, or none, as without a time in `keeps_untimed_apex_ns`.
+/// with the planner. Each drawn request runs on a drawn zone with the NS records `ns0.example.net.`
+/// and `ns1.example.net.` at its apex and `ns2.example.net.` turned off there, and on the same zone
+/// where every one of them but `ns0` has an expiry time. The zone without the times is the oracle.
+/// Where it applies the request, the model reads the NS records that the apex of its zone after
+/// serves: one whose identity the zone with the times holds, served or off, keeps its expiry time
+/// there, and a new one has none. Where none is left without a time, the zone with the times
+/// refuses the request with `apex-ns-expiry`, and otherwise gives the same change. A refusal of the
+/// oracle is the same refusal, or `apex-ns-expiry` where the engine refused the oracle after the
+/// planner and the request, by a model of its own, leaves no NS without a time. The draws reach the
+/// refusal. Break: count the records turned on, or none, as without a time in
+/// `keeps_untimed_apex_ns`.
 #[test]
 fn a_record_change_keeps_one_ns_of_the_apex_without_an_expiry_time() {
     let ns0 = RData::Ns(Name::from_text("ns0.example.net").unwrap());
@@ -821,8 +820,8 @@ fn a_record_change_keeps_one_ns_of_the_apex_without_an_expiry_time() {
             }
             (Ok(Edited::Unchanged { .. }), Ok(Edited::Unchanged { .. })) => {}
             (Err(EditError::Refused(one)), Err(EditError::Refused(other))) => {
-                // The rule stands in for a later refusal only where the request leaves no NS of
-                // the apex without a time, by the model of the request (review NE-C2-001).
+                // The rule stands in for a later refusal only where the request leaves no NS of the
+                // apex without a time, by the model of the request.
                 let later = AFTER_THE_PLANNER.contains(&one.rule());
                 let broken =
                     later && other.rule() == "apex-ns-expiry" && !left_untimed(&timed, &lists);
@@ -921,10 +920,10 @@ fn seeds_for_the_zone_edit_target() {
             "acut IN NS ns1.example.net.\ntcut 7200 IN NS ns1.example.net.\n",
             "applied",
         ),
-        // A replace, led by `p`, of the set of the owner and the type of its record (ADR-334
-        // point 8): one that takes a record, one in effect, one that retimes a set whose records
-        // stay, one of the NS set of the apex, one of a set held off alone, one of a CNAME, and one
-        // that leaves the apex with no NS.
+        // A replace, led by `p`, of the set of the owner and the type of its record: one that takes
+        // a record, one in effect, one that retimes a set whose records stay, one of the NS set of
+        // the apex, one of a set held off alone, one of a CNAME, and one that leaves the apex with
+        // no NS.
         (
             "replace-takes",
             "awww IN A 192.0.2.11\npwww IN A 192.0.2.10\n",
@@ -1000,8 +999,7 @@ fn seeds_for_the_zone_edit_target() {
             "ans IN CNAME ns2\nr@ IN NS ns2\n",
             "apex-ns-expiry",
         ),
-        // The control: the same CNAME with `ns2` kept is the refusal of the engine (review
-        // NE-C2-001).
+        // The control: the same CNAME with `ns2` kept is the refusal of the engine.
         (
             "expiry-cname-kept-ns",
             "ans IN CNAME ns2\n",

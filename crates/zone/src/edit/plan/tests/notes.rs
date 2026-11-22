@@ -1,6 +1,5 @@
-//! The list `notes` of a record change (ADR-334 point 8, task 12b of
-//! `11-console-parity/01-zone-editing.md`): what a note does to the notes of its record, the serial
-//! of a change of notes alone, and each refusal of a note under the lock.
+//! The list `notes` of a record change: what a note does to the notes of its record, the serial of
+//! a change of notes alone, and each refusal of a note under the lock.
 
 use super::*;
 
@@ -243,10 +242,10 @@ fn a_note_of_a_record_that_the_request_does_not_leave_is_refused() {
     ));
 }
 
-/// Decision 480: a time that a note keeps, or sets to the time that the record has, is not judged
-/// against the clock, so the comment of a record past its time changes, served or turned off. A
-/// note that sets another time at or before `now` is `expiry-time`, and one after it acts. Break:
-/// judge every time that a note sets.
+/// A time that a note keeps, or sets to the time that the record has, is not judged against the
+/// clock, so the comment of a record past its time changes, served or turned off. A note that sets
+/// another time at or before `now` is `expiry-time`, and one after it acts. Break: judge every time
+/// that a note sets.
 #[test]
 fn an_expiry_time_that_a_note_does_not_change_is_not_judged() {
     let zone = noted(true);
@@ -409,9 +408,9 @@ fn a_note_counts_toward_the_cap_of_a_change() {
 }
 
 /// A note that keeps the time of an NS of the apex, or moves it, takes no NS without a time away,
-/// so where a removal leaves the apex with no NS without a time, the refusal names no line (review
-/// ZR-A-001). The control: a note that gives the last NS without a time its first time is named.
-/// Break: name each note that sets a time.
+/// so where a removal leaves the apex with no NS without a time, the refusal names no line. The
+/// control: a note that gives the last NS without a time its first time is named. Break: name each
+/// note that sets a time.
 #[test]
 fn only_a_note_that_gives_an_ns_its_first_time_is_named() {
     let zone = keyed_plain();
@@ -455,8 +454,8 @@ fn only_a_note_that_gives_an_ns_its_first_time_is_named() {
 }
 
 /// The note of a record that the same request adds carries the record of the add, in the case of
-/// the add and at the lifetime of its set, octet for octet, as the zone after holds it (reviews
-/// ZR-001 and ZR-A-002). Break: build the record from the note.
+/// the add and at the lifetime of its set, octet for octet, as the zone after holds it. Break:
+/// build the record from the note.
 #[test]
 fn a_note_of_an_added_record_carries_the_record_of_the_add() {
     let zone = noted(false);

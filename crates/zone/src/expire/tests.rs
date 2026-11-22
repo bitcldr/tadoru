@@ -1,5 +1,5 @@
-//! The stale groups and the protection of a sweep (A4a of `10-dynamic-updates-later.md`), each case
-//! with its zone, its times and what goes and stays written out.
+//! The stale groups and the protection of a sweep, each case with its zone, its times and what goes
+//! and stays written out.
 
 use super::*;
 use crate::ZoneId;
@@ -140,8 +140,8 @@ fn a_group_is_stale_by_its_newest_member() {
 /// of `ns` stays, kept as `NsAddress`, and the old DHCID beside it goes. With a static A the DHCID
 /// goes too. A fresh protected member keeps its whole group: a fresh A of `ns` keeps the old DHCID.
 /// An old AAAA of `ns` stays as its A does. Review found the protection of one member read as the
-/// protection of its group (A4P-004). Breaks: protect a whole group for one member; leave the
-/// protected members out of the newest; protect the A records of a server alone.
+/// protection of its group. Breaks: protect a whole group for one member; leave the protected
+/// members out of the newest; protect the A records of a server alone.
 #[test]
 fn an_address_of_a_server_of_the_apex_stays_and_its_group_goes() {
     let dhcid = "AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA=";
@@ -189,10 +189,10 @@ fn a_server_outside_the_zone_protects_nothing() {
 }
 
 /// A delegation stays whole: the NS records of a cut and its glue stay, kept as `Glue`, and its DS
-/// record goes (D2 of the plan). An address of a server of a cut elsewhere in the zone stays too.
-/// An address that the apex and a cut both name is `NsAddress`. An AAAA glue record stays as its A
-/// does. Breaks: drop the protection of the glue; protect the DS; take `Glue` before
-/// `NsAddress`; protect the A records of a server alone.
+/// record goes. An address of a server of a cut elsewhere in the zone stays too. An address that
+/// the apex and a cut both name is `NsAddress`. An AAAA glue record stays as its A does. Breaks:
+/// drop the protection of the glue; protect the DS; take `Glue` before `NsAddress`; protect the A
+/// records of a server alone.
 #[test]
 fn a_delegation_keeps_its_ns_records_and_its_glue() {
     let digest = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -315,11 +315,11 @@ fn later() -> Refreshed {
 
 /// The frame of a sweep is the SOA as the zone holds it, a SOA TTL of 300 with a minimum of 30 kept
 /// as written, then the SOA with its serial moved once, by the scheme and the time of the serial,
-/// not the time of the clock of aging (A4P-011, A4P-012). It replays onto the zone before to the
-/// zone after, and the bound of the text that it carries is the bound of the zone after. The header
-/// that the sweep counts is the header that `Transaction::write` writes. Breaks: the SOA of a
-/// negative answer; the serial from the time of the clock; a header of another size. The count
-/// of each record is held by `the_bound_of_one_mib_counts_the_frame_exactly` (A4N-003).
+/// not the time of the clock of aging. It replays onto the zone before to the zone after, and the
+/// bound of the text that it carries is the bound of the zone after. The header that the sweep
+/// counts is the header that `Transaction::write` writes. Breaks: the SOA of a negative answer; the
+/// serial from the time of the clock; a header of another size. The count of each record is held by
+/// `the_bound_of_one_mib_counts_the_frame_exactly`.
 #[test]
 fn a_sweep_writes_the_soa_as_held_and_moves_its_serial_once() {
     let text = format!(
@@ -395,8 +395,8 @@ fn a_sweep_removes_in_the_order_of_the_zone() {
 }
 
 /// The bound of a sweep holds 1,000 removed records and a frame of 1 MiB, both taken in. The
-/// journal format holds a count of a u32, and the writer a whole frame of `MAX_FRAME` (A4P-013,
-/// SW-002). Breaks: `<` for `<=`; the hard limit one less; the limit of a u32 for the length.
+/// journal format holds a count of a u32, and the writer a whole frame of `MAX_FRAME`. Breaks: `<`
+/// for `<=`; the hard limit one less; the limit of a u32 for the length.
 #[test]
 fn the_bounds_take_their_edges() {
     assert!(LIMITS.within(1_000, 1 << 20));
@@ -410,9 +410,9 @@ fn the_bounds_take_their_edges() {
 
 /// A group that the journal format cannot hold, even in a frame of its own, is kept as `bound`, and
 /// the sweep goes on to the groups after it. A first group past the bound goes alone, and the rest
-/// waits. The limits of the format here are small, as no zone of this build reaches them (A4C-005,
-/// A4N-007). Breaks: the limit of the format judged after the bound; no first group alone; a group
-/// past the format taken.
+/// waits. The limits of the format here are small, as no zone of this build reaches them. Breaks:
+/// the limit of the format judged after the bound; no first group alone; a group past the format
+/// taken.
 #[test]
 fn a_group_past_the_format_is_kept_and_the_sweep_goes_on() {
     let small = Limits {
@@ -468,11 +468,11 @@ fn dhcids(owner: &str, count: usize, mark: &str) -> String {
         .collect()
 }
 
-/// Groups of one age go by the least record of the whole group, its protected members included.
-/// The group of RFC 4703 at `ns` holds its protected A and 1,000 DHCID records, and a TXT record at
+/// Groups of one age go by the least record of the whole group, its protected members included. The
+/// group of RFC 4703 at `ns` holds its protected A and 1,000 DHCID records, and a TXT record at
 /// `ns` is a group of its own. The A orders before the TXT, so the 1,000 DHCID records go and the
 /// TXT waits. Review found the least record that a group removes in that place, which took the TXT
-/// and left the 1,000 (A4C-003). Break: the least record that the group removes.
+/// and left the 1,000. Break: the least record that the group removes.
 #[test]
 fn groups_of_one_age_go_by_the_least_record_of_the_whole_group() {
     let zone = zone(&format!(
@@ -504,9 +504,9 @@ fn groups_of_one_age_go_by_the_least_record_of_the_whole_group() {
 /// (left 1), though the zone holds `a` and `b` before `z`. With all three of one age, and `b`
 /// written first, `a` and `b` go by canonical order and the group at `z` waits (left 999), where
 /// the order of the keys of the groups puts the group at `z` first. The frame lists the records in
-/// the order of the zone. Review found an order test that every order passed (A4P-005). Breaks:
-/// the zone order for the age order; the order of the keys of the groups for the canonical order;
-/// a group split at the bound; the frame in the order of the ages.
+/// the order of the zone. Review found an order test that every order passed. Breaks: the zone
+/// order for the age order; the order of the keys of the groups for the canonical order; a group
+/// split at the bound; the frame in the order of the ages.
 #[test]
 fn groups_go_whole_and_oldest_first_within_the_bound() {
     let by_age = zone(&format!(
@@ -583,10 +583,9 @@ fn a_group_past_one_mib_goes_alone() {
 }
 
 /// The sweep is all or nothing: where the zone after breaks a rule of a zone, it removes nothing
-/// and gives the change that it meant to make. An MX names `mail`, whose one A
-/// record is stale, and a wildcard CNAME covers `mail` once that record goes, so the MX names an
-/// alias (A4P-009). The kept counts stay those of the sweep. Break: return the zone after whatever
-/// its rules say.
+/// and gives the change that it meant to make. An MX names `mail`, whose one A record is stale, and
+/// a wildcard CNAME covers `mail` once that record goes, so the MX names an alias. The kept counts
+/// stay those of the sweep. Break: return the zone after whatever its rules say.
 #[test]
 fn a_sweep_whose_zone_after_breaks_a_rule_removes_nothing() {
     let zone = zone(&format!(
@@ -603,8 +602,8 @@ fn a_sweep_whose_zone_after_breaks_a_rule_removes_nothing() {
 }
 
 /// Nothing stale gives `Nothing` and no serial move, and a zone that no sweep takes is refused: a
-/// zone that this build makes itself, one turned off, one stopped and one frozen (A4P-010). Breaks:
-/// drop any of the four checks.
+/// zone that this build makes itself, one turned off, one stopped and one frozen. Breaks: drop any
+/// of the four checks.
 #[test]
 fn a_zone_that_no_sweep_takes_is_refused() {
     let fresh = zone("note TXT \"a\"{fresh}\n");
@@ -637,10 +636,10 @@ fn a_zone_that_no_sweep_takes_is_refused() {
 
 /// A sweep gives one change for one text, whatever the zone value and the order of its lines: two
 /// zones read apart from one text, and from its lines in the other order, give the same change and
-/// the same frame (A4P-007). The bound takes part of the groups: 995 old A records at `z`, five old
-/// TXT records and five newer ones. The five old TXT records order before `z` and go with it, and
-/// the five newer wait. Review found a test of the order of the lines that no bound reached
-/// (A4N-003). Breaks: the sort of the groups dropped, which takes them in the order of their keys.
+/// the same frame. The bound takes part of the groups: 995 old A records at `z`, five old TXT
+/// records and five newer ones. The five old TXT records order before `z` and go with it, and the
+/// five newer wait. Review found a test of the order of the lines that no bound reached. Breaks:
+/// the sort of the groups dropped, which takes them in the order of their keys.
 #[test]
 fn a_sweep_gives_one_change_for_one_text() {
     let lines: Vec<String> = addresses("z", 995, &mark(1))
@@ -706,9 +705,9 @@ fn frame_octets(change: &Change) -> usize {
 }
 
 /// The bound of 1 MiB counts the frame as the journal writes it, octet for octet: a sweep whose
-/// frame is 1 MiB exactly takes the last record, and one octet more leaves it for a later sweep
-/// (A4P-013). Breaks: `<` for `<=`; one octet less or more per record, or in the header; the
-/// SOA after left out of the count.
+/// frame is 1 MiB exactly takes the last record, and one octet more leaves it for a later sweep.
+/// Breaks: `<` for `<=`; one octet less or more per record, or in the header; the SOA after left
+/// out of the count.
 #[test]
 fn the_bound_of_one_mib_counts_the_frame_exactly() {
     let small = sweep(&near_one_mib(0), later());
@@ -767,10 +766,9 @@ fn seeds_for_the_zone_expire_target() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/zone_expire");
     // A zone with no time, so the generated lines alone age.
     let bare = "$TTL 300\n@ SOA ns admin 1 3600 600 604800 300\n@ NS ns\nns A 192.0.2.53\n";
-    // The choices are the scheme, the two intervals, and the count and the pattern of the
-    // generated lines.
-    // Groups of one age at the bound, where the protected A of `ns` orders its group of 1,000
-    // DHCID records before the TXT record at `ns` (A4C-003).
+    // The choices are the scheme, the two intervals, and the count and the pattern of the generated
+    // lines. Groups of one age at the bound, where the protected A of `ns` orders its group of
+    // 1,000 DHCID records before the TXT record at `ns`.
     let mark = " ;refreshed=2026-09-15T00:00:00Z";
     let least = format!(
         "$TTL 300\n@ SOA ns admin 1 3600 600 604800 300\n@ NS ns\nns A 192.0.2.1{mark}\n{}\

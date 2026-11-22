@@ -1,12 +1,11 @@
 //! A stub zone that learns its servers from its primaries: the timers of a refresh, and the file
-//! `stub.zone` that keeps what the last refresh learned (`09-authoritative-zones/07-zone-types.md`,
-//! ADR-072).
+//! `stub.zone` that keeps what the last refresh learned.
 //!
 //! Pure: [`LearnedStub::read`] takes the text of the file and gives the servers, the time of the
 //! refresh and its timers, and [`LearnedStub::to_text`] writes them back. The refresh task writes
-//! the file and a start reads it, as `docs/00-project/05-storage-layout.md` says, and neither runs
-//! here. The servers follow the rules of a static stub ([`StubServers`]), so the body of the file
-//! reads as the `records.zone` of one would.
+//! the file and a start reads it, as the storage layout says, and neither runs here. The servers
+//! follow the rules of a static stub ([`StubServers`]), so the body of the file reads as the
+//! `records.zone` of one would.
 
 use core::fmt;
 use std::net::SocketAddr;
@@ -36,9 +35,9 @@ pub const MAX_STUB_PRIMARIES: usize = 8;
 /// The longest retry after a failed refresh, one hour.
 pub const MAX_STUB_RETRY: Duration = Duration::from_secs(3_600);
 
-/// The longest expire, four weeks, for the reason that `09-authoritative-zones/07-zone-types.md`
-/// gives: past it, servers that no refresh confirmed are likely gone or moved, and a walk that asks
-/// them only waits on timeouts. Four weeks is the top of the common range of the SOA expire.
+/// The longest expire, four weeks, for this reason: past it, servers that no refresh confirmed are
+/// likely gone or moved, and a walk that asks them only waits on timeouts. Four weeks is the top of
+/// the common range of the SOA expire.
 pub const MAX_STUB_EXPIRE: Duration = Duration::from_secs(2_419_200);
 
 /// The timers of a learned stub: how long its servers are good, how long it waits after a failed
@@ -238,14 +237,14 @@ impl LearnedStub {
         &self.primaries
     }
 
-    /// The stub at `apex` from the text of its `stub.zone`. The first line is
-    /// `;refreshed=<time> refresh=<s> retry=<s> expire=<s> primaries=<address>,...`, the time as
+    /// The stub at `apex` from the text of its `stub.zone`. The first line is `;refreshed=<time>
+    /// refresh=<s> retry=<s> expire=<s> primaries=<address>,...`, the time as
     /// `YYYY-MM-DDTHH:MM:SSZ` of RFC 3339 in UTC, which [`Self::to_text`] writes. Each number of
     /// seconds is digits with no leading zero. The primaries are one to [`MAX_STUB_PRIMARIES`]
     /// addresses with their ports, sorted, each once, joined by commas. The rest reads as the
     /// `records.zone` of a static stub, at the lines of the file. The master reader gets the body
-    /// with its first line blank, so the line of the refresh is never a comment to it: ADR-069
-    /// plans a `;refreshed=` mark of another grammar there. A timer outside its bounds is refused
+    /// with its first line blank, so the line of the refresh is never a comment to it: the
+    /// `;refreshed=` mark of a zone file has another grammar. A timer outside its bounds is refused
     /// rather than held, because no refresh writes one.
     pub fn read(apex: &dns_proto::Name<'_>, text: &str) -> Result<Self, LearnedStubError> {
         let (first, body) = text.split_once('\n').unwrap_or((text, ""));
@@ -477,9 +476,8 @@ mod tests {
     }
 
     /// A `stub.zone` whose body ends in a backslash that escapes nothing reads as before, and the
-    /// warning names `stub.zone`, which the server writes, and not `records.zone` (review
-    /// RBSA-001). Its own text holds no backslash, so it reads back with the same servers and no
-    /// warning.
+    /// warning names `stub.zone`, which the server writes, and not `records.zone`. Its own text
+    /// holds no backslash, so it reads back with the same servers and no warning.
     #[test]
     fn a_learned_stub_that_ends_in_a_lone_backslash_warns_of_its_file() {
         let text = format!("{}\\", learned().to_text().trim_end_matches('\n'));
@@ -537,7 +535,7 @@ mod tests {
         let again = LearnedStub::read(&name("corp.example"), &stub.to_text()).expect("its text");
         assert!(again.servers().warnings().is_empty());
         assert_eq!(again.servers().servers(), servers);
-        // Two such lines are one warning, with the first line and the count (review REC-004).
+        // Two such lines are one warning, with the first line and the count.
         let two = format!(
             "{base}corp.example. IN NS ns\\\r\ncorp.example. IN NS ns2\\\r\n\
              ns\\013.corp.example. IN A 10.0.0.9\r\nns2\\013.corp.example. IN A 10.0.0.10\r\n"

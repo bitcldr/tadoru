@@ -7,11 +7,11 @@
 //! type number, and only this server reads its lines.
 //!
 //! This writes a whole zone from its records. It keeps no layout of the file it was read from, and
-//! no comment but the comment of each record. A record turned off goes out as its
-//! `;off` line, which another server reads as a comment. A served record with a time ends
-//! its line with its `;refreshed=` mark, which another server reads as a comment
-//! too. A record with an expiry time, served or off, has its `;expires=` mark after that (ADR-334
-//! point 1), and the comment of a record follows its marks.
+//! no comment but the comment of each record. A record turned off goes out as its `;off` line,
+//! which another server reads as a comment. A served record with a time ends its line with its
+//! `;refreshed=` mark, which another server reads as a comment too. A record with an expiry time,
+//! served or off, has its `;expires=` mark after that, and the comment of a record follows its
+//! marks.
 
 use core::fmt;
 use std::borrow::Cow;
@@ -195,8 +195,7 @@ struct Line<'z> {
     time: Option<Refreshed>,
     /// The expiry time of the record of the line, which its `;expires=` mark writes.
     expiry: Option<Expiry>,
-    /// The comment of the record of the line as it is written, which ends the line (ADR-334
-    /// point 1, decision 269).
+    /// The comment of the record of the line as it is written, which ends the line.
     comment: Option<Cow<'z, str>>,
 }
 
@@ -783,12 +782,12 @@ MiXeD    IN A     192.168.1.33
     }
 
     /// The export writes the time of each record on its own line, so it reads back with the same
-    /// time of each record by its key (A2b-3, ADR-156 point 5). The cases: the NS and the A of the
-    /// apex with other times, where the export writes NS before A against the order of the types
-    /// of `Zone::times`; two A records of one owner that the zone holds out of canonical order,
-    /// with other times; timed and static neighbours; a long owner; generic data; a TXT with
-    /// blanks; an ANAME and a record turned off beside them, with no mark. Break: the times zipped
-    /// in the order of `Zone::times` rather than taken by the line.
+    /// time of each record by its key. The cases: the NS and the A of the apex with other times,
+    /// where the export writes NS before A against the order of the types of `Zone::times`; two A
+    /// records of one owner that the zone holds out of canonical order, with other times; timed and
+    /// static neighbours; a long owner; generic data; a TXT with blanks; an ANAME and a record
+    /// turned off beside them, with no mark. Break: the times zipped in the order of `Zone::times`
+    /// rather than taken by the line.
     #[test]
     fn an_export_writes_the_time_of_each_record_on_its_line() {
         let long = "l".repeat(63);
@@ -858,7 +857,7 @@ MiXeD    IN A     192.168.1.33
     /// The bound of a zone holds its export: the rich zone, a zone at the widest of every column,
     /// and many zones that a seeded generator writes, with long and escaped owners, long lifetimes,
     /// generic data, records turned off, ANAME sets, and marks of times, whose export reads back
-    /// with the same times (ADR-094, A2b-3).
+    /// with the same times.
     #[test]
     fn the_text_bound_holds_the_export() {
         let holds = |zone: &Zone| {
@@ -920,7 +919,7 @@ MiXeD    IN A     192.168.1.33
                     _ => "",
                 };
                 // A served record that is no ANAME takes a mark two times of three, at the first
-                // second, a time of now, or the last second of a mark (A2b-3).
+                // second, a time of now, or the last second of a mark.
                 let times = [1, 1_792_627_200, Refreshed::MAX];
                 let mark = match (off, data.starts_with("ANAME"), next(3)) {
                     ("", false, 0 | 1) => format!(
@@ -940,7 +939,7 @@ MiXeD    IN A     192.168.1.33
 
     /// One mark adds exactly what the bound counts for it: a zone exported with and without the
     /// mark of one record differs by [`TIME_SLACK`] octets, on a line with no comment and on the
-    /// widest line (review B4N-003). Break: a mark of 33 octets or more.
+    /// widest line. Break: a mark of 33 octets or more.
     #[test]
     fn a_mark_adds_what_the_bound_counts() {
         let long = "l".repeat(63);
