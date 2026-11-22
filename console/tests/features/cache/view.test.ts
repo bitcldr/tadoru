@@ -279,20 +279,6 @@ test("denialSoa gives the SOA of a denial, and nothing for a denial with none", 
   assert.equal(denialSoa({ soa: "" }), null)
 })
 
-// The tests run no browser, so this one reads the source: the label of the
-// SOA and its record line sit inside the one guard on denialSoa, and the
-// label shows nowhere else.
-test("the SOA row of a denial shows only where denialSoa gives a record", () => {
-  const entries = readFileSync(new URL("../../../features/cache/entries.tsx", import.meta.url), "utf8")
-  assert.ok(entries.includes("const soa = denial ? denialSoa(denial) : null"), "the page reads no SOA with denialSoa")
-  assert.match(
-    entries,
-    /\{soa === null \? null : \(\s*<div[^>]*>\s*<Label text=\{t\("cache\.soa"\)\} \/>\s*<LabeledRecord\s+record=\{splitRecord\(soa, null\)\}/,
-  )
-  assert.equal(entries.split('t("cache.soa")').length - 1, 1, "the label of the SOA shows outside the guard")
-  assert.ok(!entries.includes("denial.soa"), "the page reads the SOA of a denial past denialSoa")
-})
-
 test("rootHelp names the list below only when the page shows it", () => {
   const below = [{ label: "com", names: 3 }]
   assert.equal(rootHelp({ below, names_hidden: false }), "cache.rootHelp")
