@@ -300,8 +300,8 @@ fn a_snapshot_says_what_the_ring_lost_and_whether_it_stopped() {
 
 /// A read takes a lock that a panic of the writer poisoned. The writer of a ring of 3 lines panics
 /// while it evicts seq 1 for a fourth line, and a reader holds the ring while the writer closes, so
-/// the poison stays. The read gives seqs 3 and 2, and says that the writer stopped. Break R11: a
-/// read that gives an empty snapshot on a poisoned lock.
+/// the poison stays. The read gives seqs 3 and 2, and says that the writer stopped. Break: a read
+/// that gives an empty snapshot on a poisoned lock.
 #[test]
 fn a_read_takes_a_poisoned_ring() {
     /// The writer of the thread, which waits for the test before it closes.
