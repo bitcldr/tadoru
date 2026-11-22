@@ -54,10 +54,11 @@ test("each key that the rules give is in the table", () => {
   for (const key of given) assert.ok(keys.has(key), key)
 })
 
-test("each key that the rules of the setting off give is in the table of task 8, with a text", () => {
+test("each key that the rules of the setting off give is in the table of the setting off, with a text", () => {
   const rows = new Map(
-    // The words of the setting off of blocking.toml, from task 8 of the blocklists of phase 07.
-    PARITY_BLOCKLISTS_WORDS.filter(([, , task]) => task === "8").map(([key, text]) => [key, text]),
+    // The rows of the group setting-off: the words of the top bar and of the status icon while
+    // the setting of blocking.toml turns blocking off.
+    PARITY_BLOCKLISTS_WORDS.filter(([, , group]) => group === "setting-off").map(([key, text]) => [key, text]),
   )
   const given = [
     changedPhrase({ kind: "on" }, SETTING_OFF).phrase.key,
