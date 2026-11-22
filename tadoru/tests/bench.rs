@@ -6,12 +6,13 @@
 //! - Every fixture file still validates. A setting that is renamed in `crates/config/` leaves the
 //!   fixture refused, and the first sign of that would otherwise be a failed run on the day
 //!   somebody wanted a number.
-//! - `bench/run.sh` prints the numbers that `docs/99-reference/benchmarks.md` says a record holds.
-//!   Recording a run is meant to be a copy rather than a formatting job.
+//! - `bench/run.sh` prints the numbers that a record of a run holds, in the order of the table of
+//!   records of the benchmark design. Recording a run is meant to be a copy rather than a
+//!   formatting job.
 //! - The query files match their claim, which `bench/queries.py --self-test` asserts.
 //!
 //! The runs themselves are not here and not in CI. A shared runner's numbers say more about the
-//! runner than about this server. See `docs/04-blocking-and-first-deploy/14-benchmark-harness.md`.
+//! runner than about this server.
 
 // A test panics where a program would answer, and that is the point of `expect` here: the message
 // says which step of the setup failed.
@@ -136,68 +137,33 @@ fn listen_of(text: &str) -> String {
         .expect("a node file sets listen")
 }
 
+/// The numbers that a record of a run holds, in order: a copy of the table under "Results" of the
+/// benchmark page of the design. A number that a record gains changes that table, this list and
+/// `bench/run.sh` together.
+const RECORD_ROWS: [&str; 10] = [
+    "Queries per second",
+    "Queries completed",
+    "Queries lost",
+    "Latency average, with its range",
+    "Latency standard deviation",
+    "Response codes seen",
+    "Average packet size",
+    "Memory at the end",
+    "Cache entries at the end",
+    "Cache hit ratio the server reports",
+];
+
 /// `bench/run.sh` prints the numbers the record says it holds, in that order.
 ///
-/// The two are meant to be one shape, so copying a run into `benchmarks.md` needs no editing. This
-/// is the test that keeps a number added on one side from being missing on the other.
+/// The two are meant to be one shape, so copying a run into the record needs no editing. This is
+/// the test that keeps a number added on one side from being missing on the other.
 #[test]
 fn the_record_block_holds_what_the_record_says_it_holds() {
-    let documented = record_rows(
-        &std::fs::read_to_string(root().join("docs/99-reference/benchmarks.md"))
-            .expect("benchmarks.md is there"),
-    );
     let printed = printed_rows(&bench("run.sh"));
-
-    assert!(
-        documented.len() >= 8,
-        "benchmarks.md documents {} numbers, which is fewer than the design names: {documented:?}",
-        documented.len()
-    );
     assert_eq!(
-        printed, documented,
-        "bench/run.sh prints {printed:?} and benchmarks.md says a record holds {documented:?}"
+        printed, RECORD_ROWS,
+        "bench/run.sh prints {printed:?} and a record holds {RECORD_ROWS:?}"
     );
-}
-
-/// The row labels of the table under `## Results` in `benchmarks.md`.
-fn record_rows(page: &str) -> Vec<String> {
-    let at = page
-        .find("## Results")
-        .expect("benchmarks.md has a Results section");
-    let section = &page[at..];
-    let end = section[1..]
-        .find("\n## ")
-        .map(|found| found + 1)
-        .unwrap_or(section.len());
-    table_rows(&section[..end])
-}
-
-/// The first cell of every row of the first table in this text, without its header.
-fn table_rows(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for line in text.lines().map(str::trim) {
-        if !line.starts_with('|') {
-            // A blank line after the rows have started ends the table, and a later table in the
-            // same section is not this one.
-            if !out.is_empty() {
-                break;
-            }
-            continue;
-        }
-        let first = line
-            .trim_matches('|')
-            .split('|')
-            .next()
-            .unwrap_or_default()
-            .trim();
-        // The header and the separator are not rows.
-        if first.is_empty() || first == "Number" || first.chars().all(|character| character == '-')
-        {
-            continue;
-        }
-        out.push(first.to_string());
-    }
-    out
 }
 
 /// The row labels `bench/run.sh` prints, in the order it prints them.
