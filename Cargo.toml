@@ -71,7 +71,7 @@ h2 = "0.4.20"
 tempfile = "3"
 # Transaction identifiers must be unpredictable (RFC 5452 section 9.2), so this
 # is a security dependency rather than a convenience one.
-rand = "0.9"
+rand = "0.10"
 # Hashing a configuration generation's files, so a truncated one is not activated. RustCrypto, a
 # proven stack: crypto primitives come from ring or RustCrypto alone.
 sha2 = "0.10"
