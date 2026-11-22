@@ -2,8 +2,7 @@
 //!
 //! A zone has several name servers and they are not alike. One answers in 8 milliseconds and
 //! another in 300, and one does not answer at all. The walk remembers how fast each address
-//! answered and asks the fastest most of the time, which is RFC 4697 section 2.11.1. See
-//! `docs/05-recursive-resolver/05-ns-selection.md`.
+//! answered and asks the fastest most of the time, which is RFC 4697 section 2.11.1.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -749,8 +748,8 @@ fn evict(held: &mut HashMap<IpAddr, Reached>, now: Instant) {
 /// A server inside the zone with no address is left out. Its address can only come from the zone
 /// itself, and reaching the zone needs one (RFC 9471 section 3).
 ///
-/// Within one server, IPv4 before IPv6 where neither has a sample. `09-outbound-network.md` owns
-/// that choice, and until it lands the family every network has goes first.
+/// Within one server, IPv4 before IPv6 where neither has a sample. The `Family` mode changes that:
+/// `Preferred` puts IPv6 first, and `Disabled` leaves IPv6 out.
 pub(crate) fn servers_of(zone: &Delegation) -> Vec<Server<'_>> {
     let mut servers: Vec<Server<'_>> = Vec::new();
     for name in zone.server_names() {

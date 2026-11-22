@@ -2,8 +2,7 @@
 //!
 //! `cache::Spans` keeps the NSEC and NSEC3 records of each proven denial, by zone. A later name
 //! that one of those records denies can be answered from them. This module reads the spans of one
-//! zone and runs the rules of [`crate::denial`] on them, the same rules a reply meets. See
-//! `docs/07-dnssec-validation/03-denial-of-existence.md`.
+//! zone and runs the rules of [`crate::denial`] on them, the same rules a reply meets.
 
 use std::time::Instant;
 

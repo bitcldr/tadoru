@@ -2,9 +2,8 @@
 //!
 //! This is the part of the walk with no IO in it. It takes a reply and what went out, and it
 //! answers with one of six outcomes: an answer, a referral, an alias to follow, a denial, a reason
-//! to stop shortening the name, or nothing useful. It touches no socket and no store, so every
-//! rule of `docs/05-recursive-resolver/01-iterative-resolution.md` is a test with a hand-written
-//! message.
+//! to stop shortening the name, or nothing useful. It touches no socket and no store, so every rule
+//! of the iterative walk is a test with a hand-written message.
 //!
 //! The tests run in one order, and the order is the rule. An alias comes first, then an answer,
 //! then a denial, and a referral last. Read in another order, a resolver either loops or accepts
@@ -121,10 +120,10 @@ pub struct Denial {
     /// section 5). A reply whose SOA the reader refused gives the cache nothing. The signatures
     /// over the SOA are inside the set.
     pub soa: Option<RecordSet>,
-    /// The NSEC and NSEC3 sets that can prove the denial, each with its signatures. Nothing in it is
-    /// trusted until the proof reader of `07-dnssec-validation/03-denial-of-existence.md` says what
-    /// it proves. With no SOA, the sets are those owned inside the zone asked, because no record
-    /// names a zone below it. A missing SOA is not a missing proof.
+    /// The NSEC and NSEC3 sets that can prove the denial, each with its signatures. Nothing in it
+    /// is trusted until the proof reader of denials says what it proves. With no SOA, the sets are
+    /// those owned inside the zone asked, because no record names a zone below it. A missing SOA is
+    /// not a missing proof.
     pub evidence: Evidence,
     /// Whether the reply that said it is a bare denial that the cache can keep: an empty answer
     /// section, no SOA of any kind, and no referral (`cacheable::is_bare`). `false` for one whose
@@ -361,8 +360,8 @@ fn authoritative(
             } => (link, target, implied),
         };
         // A shortened name is not the client's. A DNAME above it rewrites the client's name as
-        // well, and `03-qname-minimization.md` makes that rewrite from the DNAME. So the CNAME it
-        // implies for the shortened name is not made at all. Found by review.
+        // well, and the minimisation makes that rewrite from the DNAME. So the CNAME it implies for
+        // the shortened name is not made at all. Found by review.
         if asked.query == Query::Shortened {
             let said = match implied {
                 true => link.into_iter().take(1).collect(),
@@ -461,10 +460,9 @@ fn authoritative(
     }
     // With no alias at the name, an alias in the answer section that leads nowhere makes no NODATA
     // either. It is a server repeating the alias that sent the walk here, or answering another
-    // question, so the walk asks the next server. Found by the plan pass. Records of another type
-    // at the name stay a NODATA, as before. A shortened query keeps the NODATA reading, which stops
-    // the shortening and asks the whole name: refusing it could end the zone for a name it holds.
-    // Found by review.
+    // question, so the walk asks the next server. Records of another type at the name stay a
+    // NODATA, as before. A shortened query keeps the NODATA reading, which stops the shortening and
+    // asks the whole name: refusing it could end the zone for a name it holds. Found by review.
     let has_soa = reply
         .authorities
         .iter()

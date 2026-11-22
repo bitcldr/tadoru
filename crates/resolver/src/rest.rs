@@ -1,22 +1,21 @@
 //! The rest of an upstream that answers nothing: how long the forwarder asks it after the others.
 //!
-//! An upstream that has gone dead still takes the explore turns of the latency choice, and each
-//! one costs a client a whole timeout before the retry. So three attempts in a row that heard
-//! nothing for a whole timeout make the upstream suspect. A suspect upstream is not rested on the
-//! word of client questions: a client chooses its question, and the upstream of a name under a
-//! zone that drops queries is silent on that name alone. So the server asks a question of its own,
-//! `. NS`, and only the silence of that probe, for its whole timeout, starts a rest of a minute.
-//! At the end of the rest the same probe asks again. One that hears nothing doubles the rest, up
-//! to five minutes, and a reply of any kind ends it. A client question can never start or lengthen
-//! a rest. The maintainer chose this on 2026-10-30, after review found one client able to rest a
-//! working upstream and so take its route down (R-UFA-001).
+//! An upstream that has gone dead still takes the explore turns of the latency choice, and each one
+//! costs a client a whole timeout before the retry. So three attempts in a row that heard nothing
+//! for a whole timeout make the upstream suspect. A suspect upstream is not rested on the word of
+//! client questions: a client chooses its question, and the upstream of a name under a zone that
+//! drops queries is silent on that name alone. So the server asks a question of its own, `. NS`,
+//! and only the silence of that probe, for its whole timeout, starts a rest of a minute. At the end
+//! of the rest the same probe asks again. One that hears nothing doubles the rest, up to five
+//! minutes, and a reply of any kind ends it. A client question can never start or lengthen a rest.
+//! The maintainer chose this on 2026-10-30, after review found one client able to rest a working
+//! upstream and so take its route down.
 //!
 //! The five minutes are the ceiling RFC 9520 section 3.2 puts on a cached resolution failure, and
 //! the backoff is the one it asks for. The rest itself is this server's policy: section 3.2 leaves
 //! the key to the implementation, and its own example keys an unresponsive server by its address.
 //!
-//! One word per upstream, written with a compare-and-swap, so the read path takes no lock. See
-//! `docs/02-forwarder-and-cache/05-latency-based-selection.md`.
+//! One word per upstream, written with a compare-and-swap, so the read path takes no lock.
 
 /// How many attempts in a row that heard nothing for a whole timeout make an upstream suspect. One
 /// lost datagram must not cost a probe, so one is not enough, and the walk rests a server of a zone
@@ -227,8 +226,7 @@ impl Rest {
     /// The rest with the claim of `probe` given back, where the upstream still holds it: the end it
     /// had before the claim, so the probe is due again at once. The number of the claim stays, so
     /// the claim given back is never live again. `None` where the claim moved on, or a reply ended
-    /// the rest. A probe that was cancelled, or that could not be sent, gives its claim back
-    /// (R-UF2-001).
+    /// the rest. A probe that was cancelled, or that could not be sent, gives its claim back.
     #[must_use]
     pub(crate) fn released(self, probe: Probe) -> Option<Self> {
         let held = self.claim != 0 && self.claim == probe.claim && (self.suspect || self.level > 0);
@@ -296,8 +294,8 @@ mod tests {
     }
 
     /// However many client questions hear nothing, none of them rests the upstream: a client
-    /// chooses its question (R-UFA-001). Break: rest at the third silence, as the first version
-    /// did, and the level is 1.
+    /// chooses its question. Break: rest at the third silence, as the first version did, and the
+    /// level is 1.
     #[test]
     fn a_client_question_never_starts_a_rest() {
         let suspect = silent(100, Rest::default(), 0);

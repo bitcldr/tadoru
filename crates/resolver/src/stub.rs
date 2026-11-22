@@ -2,8 +2,8 @@
 //! what it learns below the stub in a store of its own, and never goes above the apex.
 //!
 //! A private `corp.example` and a public one are different zones, so the cuts that the walk of a
-//! stub learns never enter the public store. That is the route key of ADR-049, applied to
-//! delegations. A walk of a stub needs no root hints, so a server in forward mode can run one.
+//! stub learns never enter the public store. That is the route key, applied to delegations. A walk
+//! of a stub needs no root hints, so a server in forward mode can run one.
 //!
 //! A server of the stub whose name is outside it gets its address from the ordinary route,
 //! [`Outside`], and nothing that route answers enters the store of the stub. That route asks about
@@ -442,7 +442,7 @@ impl StubWalk {
     /// The walk of the stub of `start`, from the settings of `base`: its client, its bounds and its
     /// health of the servers. The store is its own and of one shard. The walk reads and writes no
     /// answer cache, and it validates nothing: a route that validates judges what the walk brings
-    /// back ([`StubWalk::with_dnssec`], `09-authoritative-zones/07-zone-types.md`).
+    /// back ([`StubWalk::with_dnssec`]).
     ///
     /// `outside` is the ordinary route of the server, which finds the address of a server of the
     /// stub named outside it. With none, or with forwarders that have no upstream, such a server is
@@ -690,9 +690,8 @@ mod tests {
         reply
     }
 
-    /// A reply that holds a bare CNAME, or a bare DNAME with no CNAME made from it, is an alias,
-    /// so the probe fails on it and judges nothing. Any other reply is read, and none is silent
-    /// (NF-004).
+    /// A reply that holds a bare CNAME, or a bare DNAME with no CNAME made from it, is an alias, so
+    /// the probe fails on it and judges nothing. Any other reply is read, and none is silent.
     #[test]
     fn a_reply_with_an_alias_is_an_alias() {
         for alias in [

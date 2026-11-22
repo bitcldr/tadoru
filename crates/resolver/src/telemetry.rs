@@ -1,9 +1,8 @@
 //! Metric names for the upstream client.
 //!
-//! Same two rules as `pipeline::telemetry`, and for the same reasons: a name
-//! reads `dns_<subsystem>_<name>_<unit>`, a counter ends in `_total`, and the
-//! `dns_` prefix names the domain rather than this program. See
-//! `docs/01-wire-format-and-transports/09-observability-skeleton.md`.
+//! Same two rules as `pipeline::telemetry`, and for the same reasons: a name reads
+//! `dns_<subsystem>_<name>_<unit>`, a counter ends in `_total`, and the `dns_` prefix names the
+//! domain rather than this program.
 //!
 //! The names live here rather than at each call site so a typo cannot quietly
 //! create a second metric that looks like the first.
@@ -46,8 +45,8 @@ pub const UPSTREAM_MISMATCHES: &str = "dns_upstream_mismatched_replies_total";
 
 /// Answers that arrived truncated over UDP and were asked for again over TCP.
 ///
-/// `01-upstream-client.md` defers connection reuse on the assumption that this
-/// is the uncommon path. This counter is what tests that assumption.
+/// The upstream client defers connection reuse on the assumption that this is the uncommon path.
+/// This counter is what tests that assumption.
 pub const TCP_FALLBACKS: &str = "dns_upstream_tcp_fallbacks_total";
 
 /// Queries asked again without an OPT record, because the upstream answered
@@ -125,12 +124,10 @@ pub const INFLIGHT: &str = "dns_inflight_questions";
 /// How long an upstream took to answer, in seconds. Labelled by the configured
 /// address and by protocol.
 ///
-/// Labelled per address after all, which reverses what this comment said while
-/// `01-upstream-client.md` was the only file writing it. The worry was a time
-/// series per resolver in the world; the label here is a **configured**
-/// address, so the number of series is the size of the upstream list and an
-/// operator chose every one of them. Per-upstream latency is an exit criterion
-/// for phase 02, and it cannot be met without the label.
+/// Labelled per address after all, which reverses what this comment said while the upstream client
+/// was the only writer. The worry was a time series per resolver in the world; the label here is a
+/// **configured** address, so the number of series is the size of the upstream list and an operator
+/// chose every one of them. Per-upstream latency cannot be measured without the label.
 pub const UPSTREAM_DURATION: &str = "dns_upstream_duration_seconds";
 
 /// Queries sent to each configured upstream, labelled by its address.

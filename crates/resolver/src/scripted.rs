@@ -305,8 +305,7 @@ fn reply(query: &Message<'_>, act: Act) -> Option<Vec<u8>> {
 }
 
 /// Keep a second subscriber registered for the whole run of the tests, once. Every capture of a
-/// test of this crate that reads a log calls it first (task 31 of
-/// `11-console-parity/02-allow-and-block-lists.md`).
+/// test of this crate that reads a log calls it first.
 ///
 /// A line remembers whether any subscriber wants it, from the moment it is first met. Where the
 /// subscriber of a capture is the only one that exists, tracing asks only the subscriber of the

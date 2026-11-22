@@ -7,11 +7,11 @@ repository.workspace = true
 description = "Answers a question by asking somebody else: the upstream resolvers it is given, or the name servers of each zone from the root down. It keeps what it learns about zone cuts apart from the answer cache and serves none of it to a client. It checks DNSSEC signatures from the root's trust anchors down, proves each denial with the NSEC or NSEC3 records of the zone, and keeps the root keys current. It asks an upstream over UDP, TCP, DNS over TLS, DNS over HTTPS on HTTP/2 or HTTP/3, or DNS over QUIC, with one pooled connection per encrypted upstream. A forwarder whose route is a proxy is asked over TCP alone, through the HTTP or SOCKS5 proxy, and never direct. It also sends the NOTIFY of a zone to one secondary over UDP, with its retries. It reads no file: the binary hands it the roots of the trust store. ring is the only crypto it calls."
 
 # Rule: talks to upstream resolvers and to name servers, and nothing else. It depends on `dns-proto`,
-# `tadoru-core` and `outbound`, and never the reverse (`docs/00-project/01-architecture.md`).
+# `tadoru-core` and `outbound`, and never the reverse.
 [dependencies]
 tadoru-core.workspace = true
 # The connector of a connection to a forwarder through an HTTP or SOCKS5 proxy, and the password
-# that a tunnel sends (`11-console-parity/08-outbound-proxy.md`).
+# that a tunnel sends.
 outbound.workspace = true
 arc-swap.workspace = true
 cache.workspace = true
@@ -23,25 +23,25 @@ rand.workspace = true
 ring.workspace = true
 thiserror.workspace = true
 # The name an encrypted upstream's certificate must hold, parsed once, in the form the TLS client
-# takes (`08-encrypted-transports/04-encrypted-forwarders.md`).
+# takes.
 rustls.workspace = true
 # The TLS stream of DNS over TLS to an upstream, on the clients of `TlsClients`.
 tokio-rustls.workspace = true
-# The HTTP/2 client of DNS over HTTPS to an upstream (ADR-001 names hyper). The request and the
+# The HTTP/2 client of DNS over HTTPS to an upstream (the server uses hyper). The request and the
 # body types come from `http`, `bytes` and `http-body-util`, and `hyper-util` runs it on tokio.
 hyper = { workspace = true, features = ["client", "http2"] }
 hyper-util.workspace = true
 # The errors of HTTP/2 under hyper, which the DNS client reads for the error of TLS or of the
-# socket inside them (11.03 task 10a).
+# socket inside them.
 h2.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 bytes.workspace = true
-# The QUIC client of DNS over QUIC and of DNS over HTTPS on HTTP/3 to an upstream (ADR-001 names
-# quinn).
+# The QUIC client of DNS over QUIC and of DNS over HTTPS on HTTP/3 to an upstream (the server
+# uses quinn).
 quinn.workspace = true
-# The HTTP/3 client of DNS over HTTPS on HTTP/3 to an upstream (ADR-001 names h3). It runs on the
-# glue of `http3_quic.rs` over quinn, in place of `h3-quinn` (ADR-360). The feature is the one that
+# The HTTP/3 client of DNS over HTTPS on HTTP/3 to an upstream (the server uses h3). It runs on the
+# glue of `http3_quic.rs` over quinn, in place of `h3-quinn`. The feature is the one that
 # h3 gives such glue: it shows `ConnectionState`, whose `is_closing` says that a GOAWAY came, and
 # opts into the changes of those parts between releases of 0.0.
 h3 = { workspace = true, features = ["i-implement-a-third-party-backend-and-opt-into-breaking-changes"] }
@@ -76,7 +76,7 @@ hyper = { workspace = true, features = ["server", "http2"] }
 h3-quinn.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }
 # The cost of one signature check per algorithm, which
-# `docs/07-dnssec-validation/02-signature-validation.md` left open pending a number.
+# the design left open pending a number.
 criterion.workspace = true
 # To read a counter a test writes, for the budget that counts nothing.
 metrics-exporter-prometheus.workspace = true

@@ -1,6 +1,5 @@
 //! The route of each upstream of an entry: [`Upstream::routed`] selects once, on the whole target
-//! of the entry, and each address carries the result (`11-console-parity/08-outbound-proxy.md`,
-//! decision 675).
+//! of the entry, and each address carries the result.
 
 use std::net::SocketAddr;
 
@@ -13,8 +12,8 @@ fn entry(text: &str) -> Forwarder {
     Forwarder::parse(text).unwrap_or_else(|error| panic!("{text}: {error}"))
 }
 
-/// The entry of `Addresses::ByProxy` of `protocol` for `host`, at the port of the transport, as
-/// the cross-file check of task 14 makes it.
+/// The entry of `Addresses::ByProxy` of `protocol` for `host`, at the port of the transport, as the
+/// cross-file check makes it.
 fn named_entry(protocol: tadoru_core::Encryption, host: &str) -> Forwarder {
     let Some(tadoru_core::PeerName::Host(host)) = tadoru_core::PeerName::parse(host) else {
         panic!("{host} is no host name");
@@ -137,9 +136,8 @@ fn a_plain_entry_through_a_proxy_asks_over_tcp_alone() {
 ///   no proxy;
 /// - a split entry, whose control with no proxy makes its upstreams.
 ///
-/// An onion name with a listed address, whose route is direct, is asked at its address as before
-/// this task, until task 14 refuses it at the check of a revision. Through a
-/// SOCKS5 proxy it takes the proxy.
+/// An onion name with a listed address, whose route is direct, is asked at its address as before,
+/// until the check of a revision refuses it. Through a SOCKS5 proxy it takes the proxy.
 ///
 /// Break: keep the upstream of a QUIC entry with its route through the proxy, or make no upstream
 /// for a direct onion name.
@@ -395,16 +393,15 @@ fn random_routes(draw: &mut impl Rng) -> Routes {
     Routes::new(proxy, kinds, bypass, user).unwrap()
 }
 
-/// The sweep of decision 675 over 2,000 random entries and routes (more with
-/// `TADORU_ROUTE_SWEEP=<count>`): each address of `routed` carries the one route that `select`
-/// gives the whole target of its entry, and its peer is the raw socket of the entry. Where
-/// `select` refuses a split, or the route is a proxy for QUIC, there is no upstream at all. A
-/// direct onion name goes direct until task 14. An entry of `Addresses::ByProxy`
-/// is one upstream at its name where `select` gives a SOCKS5 proxy and its transport is TCP, and
-/// none on every other route. The sweep counts each outcome, those of the named form
-/// apart, and asserts that each one came up, so a sweep that never reaches a case fails. Break:
-/// select on the target of each address alone (a suffix entry then sends an address through the
-/// proxy where the whole entry goes direct).
+/// The sweep over 2,000 random entries and routes (more with `TADORU_ROUTE_SWEEP=<count>`): each
+/// address of `routed` carries the one route that `select` gives the whole target of its entry, and
+/// its peer is the raw socket of the entry. Where `select` refuses a split, or the route is a proxy
+/// for QUIC, there is no upstream at all. A direct onion name goes direct until the check of a
+/// revision refuses it. An entry of `Addresses::ByProxy` is one upstream at its name where `select`
+/// gives a SOCKS5 proxy and its transport is TCP, and none on every other route. The sweep counts
+/// each outcome, those of the named form apart, and asserts that each one came up, so a sweep that
+/// never reaches a case fails. Break: select on the target of each address alone (a suffix entry
+/// then sends an address through the proxy where the whole entry goes direct).
 #[test]
 fn a_sweep_of_entries_takes_the_route_of_each_whole_entry() {
     let count = std::env::var("TADORU_ROUTE_SWEEP")
@@ -428,7 +425,7 @@ fn a_sweep_of_entries_takes_the_route_of_each_whole_entry() {
         };
         let routes = random_routes(&mut draw);
         let upstreams = Upstream::routed(&entry, &routes);
-        // A direct onion name is asked at its addresses until task 14.
+        // A direct onion name is asked at its addresses until the check of a revision refuses it.
         let selected = match routes.select(RequestKind::Forwarders, &Target::forwarder(&entry)) {
             Err(tadoru_core::RouteProblem::OnionDirect(_)) => Ok(Route::Direct),
             selected => selected,
