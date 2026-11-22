@@ -403,3 +403,96 @@ fn a_start_refuses_a_door_whose_udp_port_a_dns_listener_holds() {
         Start::Refused(stderr) => panic!("the control did not start: {stderr}"),
     }
 }
+
+/// Write the zone `id` at `apex` into the config root of `data`, with `meta` after its name in
+/// `zone.toml` and `records` after its SOA, NS and the address of its name server.
+fn zone_in(data: &Path, id: &str, apex: &str, meta: &str, records: &str) {
+    let zone = data.join("config").join("zones").join(id);
+    std::fs::create_dir_all(&zone).expect("the zone directory can be made");
+    std::fs::write(zone.join("zone.toml"), format!("name = \"{apex}\"\n{meta}"))
+        .expect("zone.toml can be written");
+    std::fs::write(
+        zone.join("records.zone"),
+        format!(
+            "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+             ns IN A 192.0.2.1\n{records}"
+        ),
+    )
+    .expect("records.zone can be written");
+}
+
+/// The list of every address, which a zone took by default before the default narrowed.
+const EVERY_ADDRESS: &str = "query_from = [\"0.0.0.0/0\", \"::/0\"]\n";
+
+/// The files of an older build, where an ANAME's own zone writes every address and the zone of its
+/// target writes no `query_from`: the start of this build refuses them, because the default now
+/// holds the private ranges alone, narrower than the zone of the owner. The repair of the upgrade
+/// note, the same list in the `zone.toml` of the target with the server stopped, lets the next
+/// start on the same data directory publish its revision.
+#[test]
+fn a_start_refused_for_the_default_of_query_from_starts_after_the_repair() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let data = dir.path().join("data");
+    zone_in(
+        &data,
+        "home",
+        "home.example",
+        EVERY_ADDRESS,
+        "@ IN ANAME web.lab.example.\n",
+    );
+    zone_in(&data, "lab", "lab.example", "", "web IN A 192.0.2.20\n");
+    match start(&listening(), &data) {
+        Start::Refused(stderr) => {
+            assert!(stderr.contains("reaches the zone lab"), "{stderr}");
+            assert!(stderr.contains("query_from"), "{stderr}");
+        }
+        Start::Published => panic!("a target narrower than its owner published"),
+    }
+    zone_in(
+        &data,
+        "lab",
+        "lab.example",
+        EVERY_ADDRESS,
+        "web IN A 192.0.2.20\n",
+    );
+    match start(&listening(), &data) {
+        Start::Published => {}
+        Start::Refused(stderr) => panic!("the start after the repair was refused: {stderr}"),
+    }
+}
+
+/// The files of an older build with `acme_challenge = "dns-01"`, whose record goes into a zone that
+/// writes no `query_from`: the start of this build refuses them, because the authority asks from
+/// the internet and the default now holds the private ranges alone. The refusal names the line to
+/// write. With that line in the `zone.toml` of the zone, written with the server stopped, the next
+/// start on the same data directory publishes its revision. The directory of the authority is a
+/// closed port of loopback, so no order leaves the machine.
+#[test]
+fn a_start_refused_for_dns01_into_the_default_starts_after_the_repair() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let data = dir.path().join("data");
+    let node = format!(
+        "{}tls_listen = [\"127.0.0.1:{}\"]\nacme_terms_agreed = true\n\
+         acme_challenge = \"dns-01\"\nacme_names = [\"example.test\"]\n\
+         acme_directory = \"https://127.0.0.1:9/directory\"\n",
+        listening(),
+        common::port(),
+    );
+    zone_in(&data, "example", "example.test", "", "");
+    match start(&node, &data) {
+        Start::Refused(stderr) => {
+            assert!(
+                stderr.contains("answers only the networks of its query_from"),
+                "{stderr}"
+            );
+            // The line to write, whatever quoting the log gives its quotes.
+            assert!(stderr.contains("Write query_from = ["), "{stderr}");
+        }
+        Start::Published => panic!("dns-01 into a zone of the default published"),
+    }
+    zone_in(&data, "example", "example.test", EVERY_ADDRESS, "");
+    match start(&node, &data) {
+        Start::Published => {}
+        Start::Refused(stderr) => panic!("the start after the repair was refused: {stderr}"),
+    }
+}

@@ -121,7 +121,7 @@ pub(super) fn acme_serving() -> (
         Payload::Batch(vec![
             file(
                 "zones/example-test/zone.toml",
-                "name = \"example.test\"\nkind = \"primary\"\n",
+                "name = \"example.test\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n",
             ),
             file(
                 "zones/example-test/records.zone",

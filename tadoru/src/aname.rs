@@ -1153,7 +1153,15 @@ pub(crate) mod tests {
                          ns.host IN A 192.0.2.11\n"
                 }
             };
-            let zone = listed("example-test", "example.test", lines, None);
+            // Every address may ask the zone, which the default allow_recursion does not cover, so
+            // the rule of the forward refuses its chain once the cut comes. The default of
+            // query_from is that list now, so the zone writes its own.
+            let zone = listed(
+                "example-test",
+                "example.test",
+                lines,
+                Some(&["0.0.0.0/0", "::/0"]),
+            );
             Arc::new(zone::Zones::new(vec![zone], zone::Served::Upstream).unwrap())
         };
         let service = DnsService::new();

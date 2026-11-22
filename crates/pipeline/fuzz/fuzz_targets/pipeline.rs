@@ -50,8 +50,9 @@
 //!   list. Divided by 40, an odd byte makes the budget of a transfer tight.
 //! - Over plain UDP, an odd quotient of the first byte whose half of a half is even sends a query
 //!   that is not an update from a stranger, three times to one service with a bar of two. The third
-//!   answer is nothing, a bare REFUSED, or the empty answer with TC set and no longer than the
-//!   query. The checks live in `crates/pipeline/src/stranger_fuzzing.rs`.
+//!   answer is nothing, an answer with nothing in it and no Extended DNS Error, or the empty answer
+//!   with TC set, each no longer than the query. The checks live in
+//!   `crates/pipeline/src/stranger_fuzzing.rs`.
 
 #![no_main]
 
@@ -78,11 +79,13 @@ fn runtime() -> &'static Runtime {
     })
 }
 
-/// The client of an input: `192.168.0.1`, which the rule of [`zones`] names, or `198.51.100.7`.
+/// The client of an input: `192.168.0.1`, which the rule of [`zones`] names, or `192.168.0.2`,
+/// which it does not. Both are inside the default of `query_from`, so the rule decides, and not the
+/// list.
 fn sender(named: bool) -> [u8; 4] {
     match named {
         true => [192, 168, 0, 1],
-        false => [198, 51, 100, 7],
+        false => [192, 168, 0, 2],
     }
 }
 

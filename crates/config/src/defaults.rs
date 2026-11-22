@@ -1287,11 +1287,21 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 # minimum = 300
 
-#: The networks whose clients get answers from a zone, up to 64 entries. Every
-#: address by default. A zone of private names on a server that also answers the
-#: internet narrows it.
+#: The networks whose clients get answers from a zone, up to 64 entries. The
+#: private and local ranges by default, as allow_recursion has them. A zone that
+#: the internet asks, such as a public zone, a zone that a secondary outside them
+#: copies, or the zone of a dns-01 check, needs query_from = ["0.0.0.0/0", "::/0"].
 
-# query_from = ["0.0.0.0/0", "::/0"]
+# query_from = [
+#   "127.0.0.0/8",
+#   "::1",
+#   "10.0.0.0/8",
+#   "172.16.0.0/12",
+#   "192.168.0.0/16",
+#   "169.254.0.0/16",
+#   "fe80::/10",
+#   "fc00::/7",
+# ]
 
 #: The secondaries that a zone notifies when its serial changes, for every zone
 #: whose zone.toml names no list of its own. Up to 16 entries, each an address

@@ -168,7 +168,9 @@ fn service(fixture: &Fixture, tight: bool) -> DnsService {
             ..TransferLimits::default()
         });
     }
-    let service = service.with_zones(Arc::clone(&fixture.zones));
+    let service = service
+        .with_zones(Arc::clone(&fixture.zones))
+        .open_to_every_address();
     // No ceiling of the policy, so the limit of the input alone decides the size of an answer.
     let settings = Settings {
         ixfr: Ixfr::Incremental,

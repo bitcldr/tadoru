@@ -604,7 +604,8 @@ mod tests {
                     payload: config::Payload::Batch(vec![
                         file(
                             "zone.toml",
-                            "name = \"dynamic.test\"\nkind = \"primary\"\n[[update.allow]]\n\
+                            "name = \"dynamic.test\"\nkind = \"primary\"\n\
+                             query_from = [\"0.0.0.0/0\", \"::/0\"]\n[[update.allow]]\n\
                              from = [\"192.0.2.1\"]\nnames = [\"dynamic.test\"]\ntypes = [\"*\"]\n",
                         ),
                         file(

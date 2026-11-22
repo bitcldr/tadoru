@@ -76,6 +76,19 @@ async fn run(case: &Case) -> (Response, Vec<u8>) {
     };
     let mut out = Vec::new();
     let service = DnsService::new().with_zones(zones());
+    if case.open {
+        let running = service.settings();
+        service.reload(
+            1,
+            pipeline::Settings {
+                zone_query_from: ["0.0.0.0/0", "::/0"]
+                    .iter()
+                    .filter_map(|net| dns_proto::IpNet::parse(net))
+                    .collect(),
+                ..running
+            },
+        );
+    }
     let response = service.handle(&case.query, ctx, &mut out).await;
     (response, out)
 }
@@ -88,6 +101,8 @@ struct Case {
     transport: Transport,
     query: Vec<u8>,
     expected: Option<Vec<u8>>,
+    /// Whether every address may ask the zone, which `query_from` of `[zones]` writes.
+    open: bool,
 }
 
 impl Case {
@@ -99,6 +114,7 @@ impl Case {
             transport: Transport::Udp,
             query: hex(query),
             expected: Some(hex(expected)),
+            open: false,
         }
     }
 
@@ -121,6 +137,11 @@ impl Case {
     /// The same case from another client.
     fn sent_by(self, client: [u8; 4]) -> Self {
         Self { client, ..self }
+    }
+
+    /// The same case where `query_from` of `[zones]` holds every address.
+    fn open(self) -> Self {
+        Self { open: true, ..self }
     }
 }
 
@@ -327,7 +348,18 @@ fn cases() -> Vec<Case> {
         )
         .sent_by([203, 0, 113, 9]),
         Case::udp(
-            "the same client still gets the zone",
+            "the same client is REFUSED for the zone too, as the default query_from holds the \
+             private ranges alone",
+            &[QUERY, APEX, A_IN],
+            &[
+                "1234 8105 0001 0000 0000 0000", // QR RD, RCODE 5
+                APEX,
+                A_IN,
+            ],
+        )
+        .sent_by([203, 0, 113, 9]),
+        Case::udp(
+            "the same client gets the zone where query_from holds every address",
             &[QUERY, APEX, A_IN],
             &[
                 AUTHORITATIVE,
@@ -337,7 +369,8 @@ fn cases() -> Vec<Case> {
                 "c00c 0001 0001 0000012c 0004 c0a80101",
             ],
         )
-        .sent_by([203, 0, 113, 9]),
+        .sent_by([203, 0, 113, 9])
+        .open(),
         Case::udp(
             "an answer too big for 512 bytes is the question and TC",
             &[QUERY, "03 626967", APEX, A_IN],

@@ -12,8 +12,9 @@
 //! - Each answer keeps the rules of `answer_for_fuzzing`, which the mode of `handle` checks too.
 //! - An answer to ANY with records holds one type at the name of the question, its signatures
 //!   aside, and no record of another name.
-//! - The third answer is past the bar. It is nothing, a REFUSED with no record, or the empty answer
-//!   with TC set, no record and no longer than the query.
+//! - The third answer is past the bar. It is nothing, an answer with no record and no Extended DNS
+//!   Error that is no longer than the query, or the empty answer with TC set, no record and no
+//!   longer than the query.
 
 use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
@@ -176,7 +177,13 @@ fn past_the_bar(query: &[u8], outcome: &Response, out: &[u8]) -> Result<(), Stri
     let answer = Message::parse(out).map_err(|error| format!("an answer that reads: {error}"))?;
     let empty =
         answer.answers.is_empty() && answer.authorities.is_empty() && answer.additionals.is_empty();
-    if answer.rcode() == Rcode::REFUSED && empty {
+    // An answer with nothing in it, no Extended DNS Error and no longer than the query is not
+    // counted, whatever its code: a bare REFUSED, FORMERR or NOTIMP.
+    let coded = answer
+        .edns
+        .as_ref()
+        .is_some_and(|edns| edns.extended_errors().next().is_some());
+    if empty && !coded && out.len() <= query.len() {
         return Ok(());
     }
     if !answer.flags.truncated() || !empty {

@@ -651,7 +651,8 @@ pub struct Settings {
     /// The networks whose clients get answers from a zone an operator wrote, from `query_from` of
     /// `[zones]` in `server.toml`. Every other
     /// client gets REFUSED for the names of such a zone. The zones that this build serves itself
-    /// answer everybody. The default holds every address.
+    /// answer everybody. The default holds the ranges of [`tadoru_core::Recursion::DEFAULTS`], as
+    /// the default of `config` does.
     pub zone_query_from: Vec<dns_proto::IpNet>,
     /// Who can transfer a zone whose `zone.toml` names no `[[transfer.allow]]` of its own, from
     /// `[[zones.transfer.allow]]` of `server.toml`. A
@@ -980,7 +981,7 @@ impl Default for Settings {
             zones: Arc::default(),
             stubs: Arc::default(),
             stub_rules: Vec::new(),
-            zone_query_from: ["0.0.0.0/0", "::/0"]
+            zone_query_from: tadoru_core::Recursion::DEFAULTS
                 .iter()
                 .filter_map(|range| dns_proto::IpNet::parse(range))
                 .collect(),
@@ -4349,6 +4350,29 @@ impl DnsService {
         Some(limited_response(query, ctx, out))
     }
 
+    /// This service with every address in `zone_query_from`, as the default was before it narrowed
+    /// to the private ranges: for a test or a fuzz mode of another rule, whose clients are
+    /// documentation addresses (RFC 5737).
+    #[cfg(any(test, fuzzing))]
+    pub(crate) fn open_to_every_address(self) -> Self {
+        let settings = Settings {
+            zone_query_from: ["0.0.0.0/0", "::/0"]
+                .iter()
+                .filter_map(|range| dns_proto::IpNet::parse(range))
+                .collect(),
+            ..self.settings()
+        };
+        self.built_with(settings)
+    }
+
+    /// This service with `table` as its table of the clients it resolves for, for a test that
+    /// fills a small one.
+    #[cfg(test)]
+    fn with_rates_table(mut self, table: rate::RateTable) -> Self {
+        self.rates = Arc::new(table);
+        self
+    }
+
     /// This service with `table` as its table of strangers, for a test that fills a small one.
     #[cfg(test)]
     fn with_strangers(mut self, table: rate::RateTable) -> Self {
@@ -4357,17 +4381,22 @@ impl DnsService {
     }
 
     /// Charge one answer to `client`, a client outside the recursion list, to the table of
-    /// strangers, or say which key refused it. The same rules as [`rate::RateTable::charge_query`]
-    /// over plain UDP: the bar of UDP, `rate_bypass`, and nothing counted where both bars are off.
-    /// A method of its own, so a test charges it at a time it fixes.
+    /// strangers, or say which key refused it. The rules of [`rate::RateTable::charge_query`]: the
+    /// bar of UDP, or the other bar where the bar of UDP is 0, `rate_bypass`, and nothing counted
+    /// where both bars are off. A method of its own, so a test charges it at a time it fixes.
     fn charge_stranger(
         &self,
         client: std::net::IpAddr,
         rates: &tadoru_core::RateLimits,
         now: Instant,
     ) -> Result<(), rate::Over> {
-        self.strangers
-            .charge_query(client, Transport::Udp, rates, now)
+        // With the bar of UDP at 0, the other bar holds strangers, so only both bars at 0, or the
+        // bypass list, leave them unbounded.
+        let bar = match rates.udp_queries_per_minute() {
+            Some(_) => Transport::Udp,
+            None => Transport::Tcp,
+        };
+        self.strangers.charge_query(client, bar, rates, now)
     }
 
     /// Admit one TCP connection from `client`, or refuse it, before anything on it is read.
@@ -6003,19 +6032,28 @@ impl DnsService {
 
         // A client this server does not resolve for is counted on what it is answered, over plain
         // UDP, where a forged source makes the answer a reflection. It reads the zones alone, so in
-        // practice this is an answer of a zone. A bare REFUSED is no larger than its query and goes
-        // uncounted; a REFUSED that carries the aliases of a chase counts. Past the bar the client
-        // gets an empty answer with TC set, so a real client asks again over TCP, and no row, as
-        // for every query that a limit stops.
-        if !recursion
-            && ctx.transport.is_datagram()
-            && !answer.is_bare_refusal()
+        // practice this is an answer of a zone. An answer with no record and no extended code is
+        // about the size of its query and goes uncounted here: it is counted below, once written,
+        // where it came out longer than the query. A REFUSED that carries the aliases of a chase
+        // counts. Past the bar the client gets an empty answer with TC set and the code of the
+        // answer it replaces, so a real client asks again over TCP, and no row, as for every query
+        // that a limit stops.
+        let stranger = !recursion && ctx.transport.is_datagram();
+        let (slip_rcode, slip_authoritative) = (answer.rcode, answer.authoritative);
+        let carries_nothing = answer.carries_nothing(request.edns.is_some());
+        if stranger
+            && !carries_nothing
             && let Err(over) =
                 self.charge_stranger(ctx.client_ip(), &policy.settings.rates, Instant::now())
         {
             note_truncated(over);
-            let authoritative = answer.authoritative;
-            return Streamed::Once(truncated_reply(query, &request, authoritative, &ctx, out));
+            return Streamed::Once(truncated_reply(
+                query,
+                &request,
+                (slip_rcode, slip_authoritative),
+                &ctx,
+                out,
+            ));
         }
 
         // What the row needs from the answer, taken before the answer's records are
@@ -6171,6 +6209,26 @@ impl DnsService {
                 }
             }
         };
+
+        // An answer with nothing in it that still came out longer than its query, as a question
+        // that points into the header does, is counted after all, and past the bar it goes the way
+        // of every slip.
+        if stranger
+            && carries_nothing
+            && outcome == Response::Answered
+            && out.len() > query.len()
+            && let Err(over) =
+                self.charge_stranger(ctx.client_ip(), &policy.settings.rates, Instant::now())
+        {
+            note_truncated(over);
+            return Streamed::Once(truncated_reply(
+                query,
+                &request,
+                (slip_rcode, slip_authoritative),
+                &ctx,
+                out,
+            ));
+        }
 
         if outcome == Response::Answered {
             counter!(
@@ -11088,8 +11146,8 @@ enum AnySet {
 /// Of the other names, only a DNAME at an ancestor of the name stays, in the class of the
 /// question, with its signatures where DO is set: the synthesized CNAME at the name needs it
 /// (RFC 6672 section 3.2). That rule holds where the name holds no record too. The authority
-/// section keeps the proof of a wildcard, the NSEC, NSEC3 and RRSIG records, where DO is set, and
-/// nothing where it is clear. The additional section goes. An answer with no record, or with
+/// section keeps the proof of a wildcard, the NSEC and NSEC3 records and the RRSIG records that
+/// cover them, where DO is set, and nothing where it is clear. The additional section goes. An answer with no record, or with
 /// another code, is left as it is.
 fn one_set_of_any(answer: &mut Answer<'_>, question: &Question<'_>, dnssec_ok: bool) {
     if question.qtype != RecordType::ANY
@@ -11188,10 +11246,12 @@ fn one_set_of_any(answer: &mut Answer<'_>, question: &Question<'_>, dnssec_ok: b
             (AnySet::SignaturesOf(_), AnySet::Of(_)) => false,
         }
     });
+    // The proof of a wildcard: NSEC and NSEC3, and the RRSIG records that cover them.
     match dnssec_ok {
-        true => answer
-            .authorities
-            .retain(|record| meta(record.record_type())),
+        true => answer.authorities.retain(|record| {
+            matches!(record.record_type(), RecordType::NSEC | RecordType::NSEC3)
+                || matches!(covered(record), Some(RecordType::NSEC | RecordType::NSEC3))
+        }),
         false => answer.authorities.clear(),
     }
     answer.additionals.clear();
@@ -12036,23 +12096,24 @@ fn limited_response(query: &[u8], ctx: &QueryContext, out: &mut Vec<u8>) -> Resp
 }
 
 /// What a client outside the recursion list gets past its bar over UDP: an empty answer with TC
-/// set, so a real client asks again over TCP. The code that `response_to` gives (NOERROR, or
-/// BADVERS for a version this server does not speak), the question, AA where the answer it replaces
-/// had it, RA clear, and no record. An OPT record goes back where the query had one, with this
-/// server's payload size, the DO bit of the query and no option (RFC 6891 section 6.1.1, RFC 3225
-/// section 3).
+/// set, so a real client asks again over TCP. The code and AA of the answer it replaces
+/// (`replaced`), the opcode and the question of the query, RA clear, and no record. An OPT record
+/// goes back where the query had one, with this server's payload size, the DO bit of the query and
+/// no option (RFC 6891 section 6.1.1, RFC 3225 section 3).
 ///
 /// It is never longer than `query`, the datagram that asked: a question that pointed into the
 /// header grows when it is written out in full, and such an answer is dropped rather than sent.
 fn truncated_reply(
     query: &[u8],
     request: &Message<'_>,
-    authoritative: bool,
+    replaced: (Rcode, bool),
     ctx: &QueryContext,
     out: &mut Vec<u8>,
 ) -> Response {
+    let (rcode, authoritative) = replaced;
     out.clear();
     let mut response = Message::response_to(request, ctx.max_udp_payload);
+    response.set_rcode(rcode);
     response.flags = response
         .flags
         .with_authoritative(authoritative)
@@ -13953,14 +14014,16 @@ impl<'a> Answer<'a> {
         }
     }
 
-    /// Whether this is a REFUSED with no record in any section, which is no larger than its query
-    /// and so is never counted against a client outside the recursion list. A refusal of
-    /// [`Answer::refused_in_zone`] that carries aliases is not bare.
-    fn is_bare_refusal(&self) -> bool {
-        self.rcode == Rcode::REFUSED
-            && self.records.is_empty()
+    /// Whether this answer holds no record in any section and writes no Extended DNS Error: a bare
+    /// REFUSED, FORMERR or NOTIMP, which is about the size of its query, so a client outside the
+    /// recursion list is not counted for it before it is written. A code goes out only in an OPT
+    /// record, so `option`, whether the query had one, says whether the codes count. A refusal of
+    /// [`Answer::refused_in_zone`] that carries aliases holds records.
+    fn carries_nothing(&self, option: bool) -> bool {
+        self.records.is_empty()
             && self.authorities.is_empty()
             && self.additionals.is_empty()
+            && (self.extended.is_empty() || !option)
     }
 
     /// The same answer with one more Extended DNS Error, with no text. It goes after the codes the
@@ -14476,6 +14539,12 @@ mod tests {
     fn settings() -> Settings {
         Settings {
             recursion: everybody(),
+            // Every address asks the zones too, as every zone let it before the default narrowed.
+            // The tests of `query_from` write the list they mean.
+            zone_query_from: vec![
+                dns_proto::IpNet::parse("0.0.0.0/0").expect("a range"),
+                dns_proto::IpNet::parse("::/0").expect("a range"),
+            ],
             // No limit, for the same reason: a test that sends a hundred misses from one address
             // is about the misses. The tests of the limits write the limits they mean.
             rates: tadoru_core::RateLimits::off(),
@@ -35009,12 +35078,15 @@ mod tests {
         };
         metrics::with_local_recorder(&tally, || {
             runtime.block_on(async {
-                let idle = DnsService::new().with_zones(Arc::clone(&zones));
+                let idle = DnsService::new()
+                    .with_zones(Arc::clone(&zones))
+                    .open_to_every_address();
                 ask(&idle, "198.51.100.7").await;
                 ask(&idle, "192.0.2.1").await;
                 let (channel, mut requests) = tokio::sync::mpsc::unbounded_channel();
                 let applying = DnsService::new()
                     .with_zones(Arc::clone(&zones))
+                    .open_to_every_address()
                     .with_updates(channel);
                 let applied = |result| UpdateAnswer {
                     rcode: Rcode::NOERROR,
@@ -35045,6 +35117,7 @@ mod tests {
                 let (channel, mut logged_requests) = tokio::sync::mpsc::unbounded_channel();
                 let logged = DnsService::new()
                     .with_zones(Arc::clone(&zones))
+                    .open_to_every_address()
                     .with_query_log(telemetry.log.clone())
                     .with_updates(channel);
                 for (service, requests) in

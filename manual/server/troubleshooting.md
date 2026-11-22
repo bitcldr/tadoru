@@ -2611,7 +2611,7 @@ The refusal names `node.toml` and the setting. The old revision keeps serving.
 | `has a lifetime of` ... `seconds`                                                       | Give each TXT record at the name of the challenge a lifetime of 60 seconds, or point the challenge elsewhere with a CNAME. A TXT set keeps one lifetime, and the record of the challenge has 60 |
 | `is turned off`                                                                         | Turn the zone on, or let another zone hold the record                                                                                                                                           |
 | `is split by $INCLUDE`                                                                  | Put the records of the zone in `records.zone` alone, or give `_acme-challenge` a zone of its own                                                                                                |
-| `answers only the networks of its query_from`                                           | Write `query_from = ["0.0.0.0/0", "::/0"]` in the `zone.toml` of the zone                                                                                                                       |
+| `answers only the networks of its query_from`                                           | Write `query_from = ["0.0.0.0/0", "::/0"]` in the `zone.toml` of the zone. Since the default holds the private ranges alone, this comes after an upgrade too                                    |
 | `hands` ... `to other servers`                                                          | The owner is at or below a delegation. Hold the record in the zone below, or delete the NS records                                                                                              |
 | `maps every name below` ... `with a DNAME`                                              | Move the name out from under the DNAME                                                                                                                                                          |
 | `finds no address for it`                                                               | Give the name server an A or AAAA record in a zone of yours, add a `[[forward]]` for its name, or set `forwarders`                                                                              |
@@ -4683,23 +4683,6 @@ The log names the client once a window for each limit, not once per query.
 a client reached a rate limit, and this server drops what goes past it
 ```
 
-## A client gets empty answers with the TC bit set
-
-A client outside `allow_recursion` that asks your zones over plain UDP more often than its bar gets
-an empty answer with the TC bit set, until its window ends. `dig` then shows `flags: qr aa tc` with
-no answer, and asks again over TCP by itself, which answers. A resolver does the same. The bar is
-the one of [the section above](#a-client-that-stops-getting-answers-with-no-error), counted apart
-from the clients of your network. The log names the client once a window:
-
-```
-a client outside allow_recursion reached a rate limit, and this server answers what goes past it empty with TC set, so a real client asks again over TCP
-```
-
-`dns_rate_limited_total` counts each such answer, with `limit="queries"`. Many such lines for
-addresses you do not know mean that somebody sends queries with forged sources, and the empty
-answers are what keeps your server from flooding the addresses they name. If the client is one you
-trust, add it to `allow_recursion`, or to `rate_bypass` in `node.toml`.
-
 A client can also reach a limit on the questions the cache cannot answer:
 `rate_resolutions_per_minute`, 100 a minute by default, and `rate_resolutions_in_flight`, 100 at
 once. Such a client still gets answers for the names in the cache, and silence for the rest. The
@@ -4720,6 +4703,33 @@ server's own reason less than a second before.
 If the client is a machine you trust, such as a monitoring box, add its address to
 `rate_bypass` in `node.toml`. If the machine has no reason to ask that much, look at what
 runs on it. A browser and a laptop together ask tens of queries a minute.
+
+## A client gets empty answers with the TC bit set
+
+A client outside `allow_recursion` that asks your zones over plain UDP more often than its bar gets
+an empty answer with the TC bit set, until its window ends. The answer keeps the code that the
+client would have got, such as NOERROR or NXDOMAIN. `dig` sees the TC bit and asks again over TCP by
+itself, which answers, so its output shows the answer of TCP, with a line that says the reply was
+truncated and that it retries in TCP mode. To see the empty answer itself, ask with `+ignore`:
+
+```
+$ dig +ignore @192.0.2.53 nas.home.arpa
+;; flags: qr aa tc rd; QUERY: 1, ANSWER: 0, AUTHORITY: 0, ADDITIONAL: 1
+```
+
+A resolver does the same as `dig`. The bar is the one of
+[A client that stops getting answers](#a-client-that-stops-getting-answers-with-no-error), counted
+apart from the clients of your network. A client over TCP, DoT, DoH, DoQ or DoH over HTTP/3 is not
+held to it. The log names the client once a window:
+
+```
+a client outside allow_recursion reached a rate limit, and this server answers what goes past it empty with TC set, so a real client asks again over TCP
+```
+
+`dns_rate_limited_total` counts each such answer, with `limit="queries"`. Many such lines for
+addresses you do not know mean that somebody sends queries with forged sources, and the empty
+answers are what keeps your server from flooding the addresses they name. If the client is one you
+trust, add it to `allow_recursion`, or to `rate_bypass` in `node.toml`.
 
 ## A content network answers from the wrong continent
 
@@ -4889,7 +4899,9 @@ on your router, because this list holds nobody out of the machine.
 
 A name in a zone of your own is answered for any client that `query_from` of the zone holds. So an
 answer there, beside a refusal for another name, tells you that the list is the cause. Blocking
-does not run for such a client, because filtering is for the clients you resolve for.
+does not run for such a client, because filtering is for the clients you resolve for. By default
+`query_from` holds the private ranges alone, so a client outside them gets REFUSED for your zones
+too.
 
 A client on the list can clear the RD bit. It then gets REFUSED for a name that no zone holds
 and the cache does not hold. That client asked this server not to resolve for it. On a route
@@ -4902,6 +4914,30 @@ If every client on your network is refused, read the `listen` entry you wrote. T
 refuses an IPv4 address written as an IPv6 address. Every IPv6 listener is IPv6 only, so it takes
 no IPv4 traffic, and an IPv4 client reaches only a listener on an IPv4 address. Write the plain
 IPv4 address.
+
+## A zone stopped answering clients outside the house after an upgrade
+
+A zone that writes no `query_from`, in a `server.toml` whose `[zones]` writes none either, answers
+the private ranges alone since this build. A build before it let every address ask. Those ranges are
+the default ranges of `allow_recursion`, not the list you wrote there. The start logs one line while
+a zone takes that default, and so does a change of the configuration after which more zones take it:
+
+```
+these zones answer only the private and local ranges, because query_from is not set. To answer other networks, set query_from in [zones] of server.toml, or in the zone.toml of a zone
+```
+
+Its field `zones` counts them. While a zone takes the default, the start and each change of the
+configuration log a warning for each network of `allow_recursion` outside the default, such as the
+IPv6 prefix of your provider or a VPN range. Where the node has an encrypted listener, the warning
+names the networks of `encrypted_allow_recursion` too, such as the world of phones over TLS:
+
+```
+allow_recursion names 2001:db8:1234::/48, which the default of query_from leaves out, so these zones refuse those clients. Write the networks that may ask the zones in query_from of [zones] in server.toml
+```
+
+Write those networks in `query_from` of `[zones]`. If a zone is meant for the internet, write
+`query_from = ["0.0.0.0/0", "::/0"]` in its `zone.toml`, or in `[zones]` for every zone.
+[Install](install.md) lists what else the default changes.
 
 ## REFUSED for a name of your own zone
 

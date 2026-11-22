@@ -40,6 +40,7 @@ mod transfer_rules;
 mod trust_store;
 mod updates;
 mod zone_clock;
+mod zone_reach;
 
 use std::collections::HashSet;
 use std::net::SocketAddr;
@@ -3053,6 +3054,8 @@ impl Reload {
         // start, whose service runs revision 0.
         let enabled_before =
             (self.service.revision() != 0).then(|| self.service.settings().blocking.enabled);
+        let reach_before = (self.service.revision() != 0)
+            .then(|| zone_reach::took_default(&self.service.settings()));
         self.service
             .reload(snapshot.revision, self.settings_for(snapshot));
         warn_setting(
@@ -3060,6 +3063,8 @@ impl Reload {
             snapshot.blocking.enabled(),
             snapshot.revision,
         );
+        let reach = zone_reach::taking_default(&snapshot.server, &snapshot.zones);
+        zone_reach::note(reach_before, reach, &snapshot.node, snapshot.revision);
         let (limits, stale, bytes) = cache_policy(settings);
         self.cache.reload(limits, stale, bytes);
 
@@ -4648,7 +4653,16 @@ mod tests {
             dns_proto::Name::from_text("example.net").expect("a name"),
             "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\nns IN A 192.0.2.53\n",
         )
-        .expect("the zone this test wrote");
+        .expect("the zone this test wrote")
+        // The authority asks from the internet, so the zone answers every address.
+        .with_overrides(zone::Overrides::new(
+            None,
+            None,
+            Some(vec![
+                dns_proto::IpNet::parse("0.0.0.0/0").expect("a range"),
+                dns_proto::IpNet::parse("::/0").expect("a range"),
+            ]),
+        ));
         let zones = zone::Zones::new(vec![example], zone::Served::Locally).expect("one zone");
         for text in [
             on("\"dns.example.net\""),
@@ -4710,7 +4724,10 @@ mod tests {
                  acme_challenge = \"dns-01\"\nacme_names = [{names}]\n"
             )
         };
-        let zone = "name = \"example.test\"\nkind = \"primary\"\n";
+        // The authority asks from the internet, so the zone answers every address.
+        let plain = "name = \"example.test\"\nkind = \"primary\"\n";
+        let zone = format!("{plain}query_from = [\"0.0.0.0/0\", \"::/0\"]\n");
+        let zone = zone.as_str();
         let records = "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
                        ns IN A 192.0.2.1\n";
         let cases = [
@@ -4737,7 +4754,7 @@ mod tests {
             ),
             (
                 "query-from",
-                format!("{zone}query_from = [\"192.168.0.0/16\"]\n"),
+                format!("{plain}query_from = [\"192.168.0.0/16\"]\n"),
                 records.to_owned(),
                 node("\"example.test\""),
                 Some("query_from"),
@@ -6785,6 +6802,77 @@ mod tests {
         // And a start with the setting true says nothing about it.
         let fresh = reload_with_switch(&runtime, dir.path(), &switch);
         assert_eq!(lines(&fresh, 5, true), [""; 0]);
+    }
+
+    /// The lines of the default of `query_from`, end to end through the commit: a start whose zone
+    /// takes the default logs the info line and a warning for the network of `allow_recursion` that
+    /// the default leaves out, and not for the one it holds. A revision that keeps the zones logs
+    /// the warning again, and not the info line. Where `[zones]` writes the world, neither a
+    /// revision nor a start logs a line.
+    ///
+    /// Breaks it: drop the call of `zone_reach::note` from the commit, read the zones that took the
+    /// default before from the new revision, or warn with `[zones]` written.
+    #[test]
+    fn the_default_of_query_from_logs_at_a_start_and_warns_at_each_revision() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let kept = aname::tests::Kept::default();
+        let node = zone_reach::tests::node(
+            "allow_recursion = [\"192.168.1.0/24\", \"2001:db8:1234::/48\"]\n",
+        );
+        let zones = Arc::new(zone_reach::tests::zones(None));
+        let revision = |revision: u64, server: &str| {
+            let raw: config::raw::Server = toml::from_str(server).unwrap();
+            config::Snapshot::new(
+                revision,
+                node.clone(),
+                config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap(),
+                config::Blocking::default(),
+                Default::default(),
+                std::collections::BTreeMap::new(),
+                Arc::clone(&zones),
+            )
+        };
+        let lines = |reload: &Reload, snapshot: &config::Snapshot| {
+            let before = kept.text().len();
+            tracing::subscriber::with_default(kept.subscriber(tracing::Level::INFO), || {
+                reload.commit(snapshot);
+            });
+            kept.text()[before..]
+                .lines()
+                .filter(|line| line.contains("query_from"))
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        let warned = |line: &str| {
+            line.contains("WARN")
+                && line.contains("allow_recursion names 2001:db8:1234::/48")
+                && !line.contains("192.168.1.0/24")
+        };
+        let world = "[zones]\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n";
+
+        let reload = test_reload(&runtime, dir.path());
+        let start = lines(&reload, &revision(1, ""));
+        assert_eq!(start.len(), 2, "{start:?}");
+        assert!(
+            start[0].contains("INFO")
+                && start[0].contains("these zones answer only the private and local ranges"),
+            "{start:?}"
+        );
+        assert!(warned(&start[1]), "{start:?}");
+
+        let kept_zones = lines(&reload, &revision(2, ""));
+        assert_eq!(kept_zones.len(), 1, "{kept_zones:?}");
+        assert!(warned(&kept_zones[0]), "{kept_zones:?}");
+
+        assert_eq!(lines(&reload, &revision(3, world)), [""; 0], "a revision");
+        let fresh = test_reload(&runtime, dir.path());
+        assert_eq!(lines(&fresh, &revision(4, world)), [""; 0], "a start");
+        drop((reload, fresh));
+        runtime.shutdown_timeout(std::time::Duration::from_secs(5));
     }
 
     /// Each commit writes what runs, from the binds and the gate rather than from the revision,

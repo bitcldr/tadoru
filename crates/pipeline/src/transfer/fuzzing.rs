@@ -203,7 +203,8 @@ pub(crate) async fn checked(data: &[u8]) -> Option<Result<Outcome, String>> {
     // `edns_answer_payload`.
     let service = DnsService::new()
         .with_zones(Arc::clone(&fixture))
-        .with_answer_payload(u16::MAX);
+        .with_answer_payload(u16::MAX)
+        .open_to_every_address();
     let sender = if named { NAMED } else { STRANGER };
     let mut out = Vec::new();
     let streamed = entered(
@@ -218,7 +219,8 @@ pub(crate) async fn checked(data: &[u8]) -> Option<Result<Outcome, String>> {
         false => {
             let fresh = DnsService::new()
                 .with_zones(zones())
-                .with_answer_payload(u16::MAX);
+                .with_answer_payload(u16::MAX)
+                .open_to_every_address();
             outside_answer(&fresh, query, transport, server_limit).await
         }
     };
@@ -789,7 +791,9 @@ mod tests {
             gate: None,
         };
         let mut out = Vec::new();
-        let service = DnsService::new().with_zones(zones());
+        let service = DnsService::new()
+            .with_zones(zones())
+            .open_to_every_address();
         match service.handle_stream(query, context, &mut out).await {
             Streamed::Once(Response::Answered) => out,
             other => panic!("not one answer: {other:?}"),
@@ -858,7 +862,9 @@ mod tests {
     #[tokio::test]
     async fn a_stranger_learns_nothing_of_the_zone() {
         let query = wire(&query("nas.home.arpa", RecordType::AXFR, None));
-        let service = DnsService::new().with_zones(zones());
+        let service = DnsService::new()
+            .with_zones(zones())
+            .open_to_every_address();
         let outside = outside_answer(&service, &query, Transport::Tcp, 1232)
             .await
             .unwrap();
@@ -937,7 +943,9 @@ mod tests {
             gate: None,
         };
         let mut out = Vec::new();
-        let service = DnsService::new().with_zones(zones());
+        let service = DnsService::new()
+            .with_zones(zones())
+            .open_to_every_address();
         let Streamed::Transfer(transfer) = service.handle_stream(&query, context, &mut out).await
         else {
             panic!("no transfer");

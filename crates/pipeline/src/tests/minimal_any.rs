@@ -313,9 +313,10 @@ fn with_do_set_a_set_is_measured_with_its_signatures() {
     assert_eq!(first(false), RecordType::A);
 }
 
-/// The proof of a wildcard in the authority section stays where DO is set, and the authority
-/// section is empty where it is clear. The additional section goes. Break: clear the authority
-/// section whatever DO says.
+/// The proof of a wildcard in the authority section stays where DO is set: the NSEC set and the
+/// signature that covers it, and not a signature of another type. The authority section is empty
+/// where DO is clear. The additional section goes. Breaks: clear the authority section whatever DO
+/// says, or keep every RRSIG there.
 #[test]
 fn the_proof_of_a_wildcard_stays_with_do_set() {
     for dnssec_ok in [true, false] {
@@ -326,6 +327,8 @@ fn the_proof_of_a_wildcard_stays_with_do_set() {
         answer.authorities = vec![
             nsec_at("v.example.com"),
             signature_over("v.example.com", RecordType::NSEC),
+            // A signature of another type is no part of the proof.
+            signature_over("example.com", RecordType::SOA),
         ];
         answer.additionals = vec![a_record("ns.example.com")];
         answer.required = 1;

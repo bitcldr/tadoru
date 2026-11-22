@@ -1112,3 +1112,25 @@ async fn the_rounds_of_every_revision_share_the_sockets_of_the_run() {
     let serials: Vec<_> = other.got().into_iter().map(|got| got.serial).collect();
     assert_eq!(serials, [Some(2)], "the control");
 }
+
+/// With the default of `query_from`, which holds the private ranges alone, a target outside them
+/// stays a target: its NOTIFY still goes, with no SOA, and the transfer that it asks next is
+/// refused by the same list. A target on loopback gets the SOA. Break: the world as the default,
+/// which gives the public target its SOA.
+#[test]
+fn the_default_of_query_from_sends_a_public_target_no_soa() {
+    let public: SocketAddr = "192.0.2.53:53".parse().unwrap();
+    let local: SocketAddr = "127.0.0.1:5353".parse().unwrap();
+    let zone = notifying(read("home", 1, ""), &[public, local], None);
+    let snapshot = snapshot(1, config::Server::default(), vec![zone]);
+    let sending = senders(&snapshot);
+    assert_eq!(sending.len(), 1);
+    assert_eq!(sending[0].targets, vec![public, local]);
+    let aim = |target| Aim {
+        zone: ZoneId::new("home").unwrap(),
+        apex: Name::from_text("home.test.").unwrap(),
+        target,
+    };
+    assert!(soa_for(&snapshot, &aim(public)).is_none());
+    assert!(soa_for(&snapshot, &aim(local)).is_some());
+}

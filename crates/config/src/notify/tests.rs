@@ -284,8 +284,18 @@ mod warnings {
     use crate::zone_defaults::ZoneDefaults;
 
     /// `[zones]` of `text`, checked.
+    ///
+    /// Where `text` names no `query_from`, `[zones]` gets every address, as the default was before
+    /// it narrowed to the private ranges, so a target is refused by a rule or by a list that the
+    /// test writes.
     fn table(text: &str) -> ZoneDefaults {
-        let raw: crate::raw::Server = toml::from_str(text).unwrap();
+        let open = "query_from = [\"0.0.0.0/0\", \"::/0\"]\n";
+        let text = match (text.contains("query_from"), text.strip_prefix("[zones]\n")) {
+            (true, _) => text.to_owned(),
+            (false, Some(rest)) => format!("[zones]\n{open}{rest}"),
+            (false, None) => format!("[zones]\n{open}{text}"),
+        };
+        let raw: crate::raw::Server = toml::from_str(&text).unwrap();
         crate::Server::validate(raw, std::path::Path::new("server.toml"))
             .unwrap()
             .zone_defaults()
@@ -342,6 +352,32 @@ mod warnings {
             shown: targets.iter().map(|text| at(text)).collect(),
             more,
         }
+    }
+
+    /// The default of `query_from` holds the private ranges alone, so a public target that a rule
+    /// allows still warns: its NOTIFY goes, and the transfer that follows is refused. A private
+    /// target of the same rule warns nothing. Break: the world as the default.
+    #[test]
+    fn with_the_default_query_from_a_public_target_warns() {
+        let raw: crate::raw::Server =
+            toml::from_str("[[zones.transfer.allow]]\nfrom = [\"0.0.0.0/0\"]\n").unwrap();
+        let defaults = crate::Server::validate(raw, std::path::Path::new("server.toml"))
+            .unwrap()
+            .zone_defaults()
+            .clone();
+        let public = zone("home", "", Some(&["192.0.2.53:53"]), None);
+        let found = warnings(&defaults, &Node::default(), &set(vec![public]));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].1.to_string().contains("its query_from"),
+            "{}",
+            found[0].1
+        );
+        let private = zone("home", "", Some(&["192.168.1.53:53"]), None);
+        assert_eq!(
+            warnings(&defaults, &Node::default(), &set(vec![private])),
+            []
+        );
     }
 
     /// A target that no rule allows warns, with the file of its list and its words. The control,
@@ -531,8 +567,9 @@ mod warnings {
     fn the_log_shares_one_bound_with_the_transfers() {
         // Every address of IPv4 can transfer each zone, which is one warning of transfers, and
         // each notifies an IPv6 secondary that no rule allows, which is one of NOTIFY.
+        // Every address may ask the zones, so `query_from` adds no warning of its own.
         let raw: crate::raw::Server = toml::from_str(
-            "[zones]\nnotify = [\"2001:db8::53\"]\n\
+            "[zones]\nnotify = [\"2001:db8::53\"]\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n\
              [[zones.transfer.allow]]\nfrom = [\"0.0.0.0/0\"]\n",
         )
         .unwrap();

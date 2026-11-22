@@ -718,8 +718,10 @@ pub struct ZoneDefaults {
     /// The lifetime of a negative answer from a created zone, in seconds (RFC 2308 section 4). 0
     /// to 2147483647, and 300 by default.
     pub minimum: Option<u32>,
-    /// The networks whose clients get answers from a zone. Every address by default. 64 entries
-    /// at most.
+    /// The networks whose clients get answers from a zone. The private and local ranges of
+    /// `allow_recursion` by default: `127.0.0.0/8`, `::1`, `10.0.0.0/8`, `172.16.0.0/12`,
+    /// `192.168.0.0/16`, `169.254.0.0/16`, `fe80::/10` and `fc00::/7`. A zone that the internet
+    /// asks needs `["0.0.0.0/0", "::/0"]`. 64 entries at most.
     pub query_from: Option<Vec<String>>,
     /// The secondaries that a zone notifies when its serial changes, for every zone that names no
     /// list of its own. Up to 16 entries, each an address with a port after it or left out for

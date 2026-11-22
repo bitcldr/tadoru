@@ -15543,7 +15543,7 @@ mod tests {
                 Payload::Batch(vec![
                     file(
                         "zones/example-test/zone.toml",
-                        "name = \"example.test\"\nkind = \"primary\"\n[[update.allow]]\n\
+                        "name = \"example.test\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n[[update.allow]]\n\
                          from = [\"192.0.2.1\"]\nnames = [\"*.example.test\"]\ntypes = [\"NS\"]\n",
                     ),
                     file("zones/example-test/records.zone", ZONE),
@@ -15937,7 +15937,7 @@ mod tests {
                         payload: Payload::Batch(vec![
                             file(
                                 "zones/example-test/zone.toml",
-                                "name = \"example.test\"\nkind = \"primary\"\n",
+                                "name = \"example.test\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n",
                             ),
                             file("zones/example-test/records.zone", records),
                             Payload::ReplaceFile {
@@ -16501,7 +16501,7 @@ mod tests {
                         files(
                             "zone.toml",
                             &format!(
-                                "name = \"{name}\"\nkind = \"primary\"\n[[update.allow]]\n\
+                                "name = \"{name}\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n[[update.allow]]\n\
                                  from = [\"192.0.2.1\"]\nnames = [\"*.{name}\"]\ntypes = [\"A\"]\n"
                             ),
                         ),

@@ -31,10 +31,10 @@ const VALUE: &str = "JeUeUdF39EZk2D5NExf0aKLwhnjoNk6Pl4QuOeofDQk";
 const OTHER: &str = "AeUeUdF39EZk2D5NExf0aKLwhnjoNk6Pl4QuOeofDQk";
 
 /// The `zone.toml` of a zone at `apex` whose policy lets [`SENDER`] change every type at every
-/// name, with `extra` after it.
+/// name, with `extra` after it. It answers every address, so [`SENDER`] is inside its `query_from`.
 pub(in crate::command) fn policy(apex: &str, extra: &str) -> String {
     format!(
-        "name = \"{apex}\"\nkind = \"primary\"\n[[update.allow]]\nfrom = [\"192.0.2.1\"]\n\
+        "name = \"{apex}\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n[[update.allow]]\nfrom = [\"192.0.2.1\"]\n\
          names = [\"{apex}\", \"*.{apex}\"]\ntypes = [\"*\"]\n{extra}"
     )
 }
@@ -290,7 +290,10 @@ fn an_update_adds_one_difference_at_the_owners_of_its_change() {
 #[test]
 fn an_acme_record_adds_one_difference_and_its_removal_another() {
     let (_dir, manager, live) = manager_with(DifferenceLists::Kept);
-    let meta = "name = \"example.test\"\nkind = \"primary\"\n";
+    // The zone of the record of dns-01 answers every address, as the authority asks from the
+    // internet.
+    let meta =
+        "name = \"example.test\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n";
     let records = padded("example.test", 2);
     generation(
         &manager,

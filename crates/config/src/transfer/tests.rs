@@ -902,8 +902,11 @@ mod warnings {
             std::collections::BTreeMap::new(),
             std::sync::Arc::new(set(zones)),
         );
-        let raw: crate::raw::Server =
-            toml::from_str("[[zones.transfer.allow]]\nfrom = [\"0.0.0.0/0\"]\n").unwrap();
+        let raw: crate::raw::Server = toml::from_str(
+            "[zones]\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n\
+                 [[zones.transfer.allow]]\nfrom = [\"0.0.0.0/0\"]\n",
+        )
+        .unwrap();
         snapshot.server =
             crate::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
         let logged = crate::zones::tests::logged(|| super::super::log_warnings(&snapshot));

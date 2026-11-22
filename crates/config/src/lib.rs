@@ -993,7 +993,10 @@ mod tests {
                       to = [\"192.168.1.1\"]\n";
         let records = "$TTL 300\n@ IN SOA ns.other.test. admin.other.test. (1 3600 600 604800 300)\n\
                        @ IN NS ns.other.test.\nns IN A 192.0.2.2\n@ IN ANAME lb.example.net.\n";
-        let meta = "name = \"other.test\"\nkind = \"primary\"\n";
+        // Every address may ask the zone, which the default allow_recursion does not cover. The
+        // default of `query_from` is that list, so the zone writes its own.
+        let meta =
+            "name = \"other.test\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n";
         let set = |node: Option<&'static str>| {
             let mut files = vec![
                 (server::FILE, server),
@@ -1630,7 +1633,12 @@ mod tests {
         prepare(&roots).unwrap();
         let zone = roots.config.path.join(zones::DIR).join("other-test");
         std::fs::create_dir_all(&zone).unwrap();
-        std::fs::write(zone.join(zones::META), "name = \"other.test\"\n").unwrap();
+        // Every address may ask the zone, as every zone let it before the default narrowed.
+        std::fs::write(
+            zone.join(zones::META),
+            "name = \"other.test\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n",
+        )
+        .unwrap();
         std::fs::write(
             zone.join(zones::RECORDS),
             "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\

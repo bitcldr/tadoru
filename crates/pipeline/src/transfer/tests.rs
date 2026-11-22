@@ -85,7 +85,8 @@ pub(super) fn roomy() -> super::TransferLimits {
 pub(super) fn service(zones: Vec<zone::Zone>, transfer: zone::TransferRules) -> DnsService {
     let service = DnsService::new()
         .with_transfer_limits(roomy())
-        .with_zones(set(zones));
+        .with_zones(set(zones))
+        .open_to_every_address();
     let settings = crate::Settings {
         zone_transfer: transfer,
         ..service.settings()
@@ -274,6 +275,25 @@ async fn a_client_outside_query_from_is_refused_whatever_the_rules_say() {
             false => assert_eq!(coded(&asked), prohibited()),
         }
     }
+}
+
+/// With the default of `query_from`, the private ranges alone, a secondary outside them that a rule
+/// names is refused, and one inside them that the same rule names takes the zone. Break: the world
+/// as the default.
+#[tokio::test]
+async fn the_default_of_query_from_refuses_a_public_secondary_and_takes_a_private_one() {
+    let service = DnsService::new()
+        .with_transfer_limits(roomy())
+        .with_zones(set(vec![zone_of("example.test.", EXAMPLE, None, None)]));
+    let settings = crate::Settings {
+        zone_transfer: rules(&[&["192.0.2.1", "192.168.1.2"]]),
+        ..service.settings()
+    };
+    let service = service.built_with(settings);
+    let outside = ask(&service, &axfr(), context("192.0.2.1", Transport::Tcp)).await;
+    assert_eq!(coded(&outside), prohibited());
+    let inside = ask(&service, &axfr(), context("192.168.1.2", Transport::Tcp)).await;
+    reads_whole(&transfer(inside));
 }
 
 /// (AZ-006) The requester is the client that a trusted PROXY header names, read canonical. A relay

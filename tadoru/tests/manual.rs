@@ -717,3 +717,30 @@ fn the_link_check_fails_on_each_kind_of_broken_link() {
         ]
     );
 }
+
+/// `manual/server/install.md` holds the upgrade note of the default of `query_from` under its
+/// Upgrade section: the eight default ranges, the step to write the networks that the default
+/// leaves out, and the line for a zone that the internet asks. The words are read with the line
+/// breaks folded. Break: drop the note.
+#[test]
+fn the_install_page_names_the_default_of_query_from_under_its_upgrade() {
+    let page = std::fs::read_to_string(server().join("install.md")).expect("install.md reads");
+    let upgrade = page
+        .split("\n## ")
+        .find(|part| part.starts_with("Upgrade"))
+        .expect("an Upgrade section");
+    let folded = upgrade.split_whitespace().collect::<Vec<_>>().join(" ");
+    for words in [
+        "### Zones answer the private ranges",
+        "the default ranges of `allow_recursion` alone, not the list you wrote there",
+        "`127.0.0.0/8`, `::1`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `fe80::/10` and `fc00::/7`",
+        "Write into `query_from` of `[zones]`",
+        "query_from = [\"0.0.0.0/0\", \"::/0\"]",
+        "`acme_challenge = \"dns-01\"`",
+    ] {
+        assert!(
+            folded.contains(words),
+            "the Upgrade section of manual/server/install.md does not say {words:?}"
+        );
+    }
+}

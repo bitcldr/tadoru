@@ -510,7 +510,7 @@ fn orphan_or_waiting(kind: Kind, at: ArchiveAt) -> (tempfile::TempDir, Roots, Pa
                 payload: config::Payload::Batch(vec![
                     file(
                         "zone.toml",
-                        "name = \"home.arpa\"\nkind = \"primary\"\n[[update.allow]]\n\
+                        "name = \"home.arpa\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n[[update.allow]]\n\
                          from = [\"192.0.2.1\"]\nnames = [\"*.home.arpa\"]\ntypes = [\"A\"]\n",
                     ),
                     file("records.zone", ZONE),
@@ -976,7 +976,7 @@ fn a_thaw_after_marks_out_of_order_still_says_to_start_first() {
                 payload: config::Payload::Batch(vec![
                     file(
                         "zone.toml",
-                        "name = \"home.arpa\"\nkind = \"primary\"\n[[update.allow]]\n\
+                        "name = \"home.arpa\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n[[update.allow]]\n\
                          from = [\"192.0.2.1\"]\nnames = [\"*.home.arpa\"]\ntypes = [\"A\"]\n",
                     ),
                     file("records.zone", ZONE),
