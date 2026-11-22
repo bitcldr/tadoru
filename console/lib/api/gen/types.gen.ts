@@ -103,7 +103,7 @@ export type AccountRow = {
 };
 
 /**
- * One ANAME owner of a zone, and where its set stands (`09-authoritative-zones/03-aname.md`).
+ * One ANAME owner of a zone, and where its set stands.
  */
 export type AnameRow = {
     /**
@@ -218,8 +218,7 @@ export type Applied = {
      * privacy setting off.
      *
      * Turning `store_names` off stops new rows carrying the name. It does not erase
-     * the ones already there, so this field names what is left
-     * (`12-privacy-levels.md`).
+     * the ones already there, so this field names what is left.
      */
     still_stored?: Array<StillStored>;
     /**
@@ -408,8 +407,8 @@ export type BlockingEntry = {
 /**
  * Whether every list this server was told to block from is blocking.
  *
- * A dashboard showing green while nothing is blocked is a dashboard hiding this feature failing, so
- * a source serving no rules makes this not ok.
+ * A dashboard showing green while nothing is blocked is a dashboard hiding a failure of blocking,
+ * so a source serving no rules makes this not ok.
  */
 export type BlockingHealth = {
     /**
@@ -555,7 +554,7 @@ export type BlockingPatch = {
  *
  * Typed fields rather than the modifiers a common blocker writes inside the pattern string. Three
  * decisions inside one string cannot be checked one at a time, and a typo in the middle is a rule
- * that quietly means something else (`04-blocking-and-first-deploy/07-regex-rules.md`).
+ * that quietly means something else.
  */
 export type BlockingRegex = {
     /**
@@ -665,6 +664,15 @@ export type BlockingSource = {
      */
     path?: string | null;
     /**
+     * Whether the `url` may lead to an address inside this network: `true`, for a list served on a
+     * machine of the house or on this one. Off by default, so every hop of the fetch reaches a
+     * public address or the fetch ends. Only an admin sets it. It covers the host and the port that
+     * the `url` names; a redirect to another host reaches a public address alone. It never reaches
+     * the unspecified address, link-local, multicast or broadcast. A `path` source takes no
+     * `private = true`: it is refused with the setting `private`. A read gives `true` or `null`.
+     */
+    private?: boolean | null;
+    /**
      * How many hours between reads of this one source. It wins over the file's own number and
      * over the expiry the publisher declares.
      */
@@ -685,7 +693,7 @@ export type BlockingSource = {
 /**
  * The switch, the setting `enabled` of `blocking.toml`, and whether blocking is in force.
  *
- * Not tagged with a revision: the switch is runtime state a restart forgets, not a generation, so it has no entity tag to send back in `If-Match` (`04-blocking-responses.md`). The setting is part of the running revision, and `GET /api/blocking` carries its tag.
+ * Not tagged with a revision: the switch is runtime state a restart forgets, not a generation, so it has no entity tag to send back in `If-Match`. The setting is part of the running revision, and `GET /api/blocking` carries its tag.
  */
 export type BlockingState = {
     /**
@@ -1831,7 +1839,7 @@ export type DnsClientRecord = {
     class: string;
     /**
      * The data in its presentation form. Data of a class other than IN is in the generic form of
-     * RFC 3597 (decision 495).
+     * RFC 3597.
      */
     data: string;
     not_addable?: NotAddableReason | null;
@@ -1876,7 +1884,7 @@ export type DnsClientReply = {
      * - `malformed` from the conversion: why the octets do not read.
      * - `timeout` of the conversion: "no time was left to convert the reply".
      * - `unresolved` and `refused` of a host name: what the lookup gave, and the rule of each
-     * address (task 15).
+     * address.
      */
     problem?: string | null;
     server: DnsClientServer;
@@ -1977,8 +1985,10 @@ export type EmptySource = {
      */
     id: string;
     /**
-     * Why, in the words the log used. A gate's refusal with its numbers, or what could not be
-     * reached. Absent where the last pass worked, which is a source that holds nothing to serve.
+     * Why: a gate's refusal with its numbers, or what could not be reached. What could not be
+     * reached is the text, with addresses and ports, for an admin and for a caller on the socket
+     * with no credential, and the words of its kind, with no address, for every other caller.
+     * Absent where the last pass worked, which is a source that holds nothing to serve.
      */
     problem?: string | null;
     /**
@@ -2316,6 +2326,27 @@ export type FullReason = 'allowance' | 'mount' | 'sqlite' | 'checkpoint';
 export type GateWord = 'wrong' | 'unconfirmed';
 
 /**
+ * What a change gives that an admin alone gives, for one source.
+ *
+ * The set is closed: a client that meets another word reads it as a grant it does not know.
+ */
+export type Grant = 'private' | 'proxied' | 'proxy';
+
+/**
+ * One source of a `403 needs-admin`: its id, and what the change gives that an admin alone gives.
+ */
+export type GrantedSource = {
+    /**
+     * What the change gives for it.
+     */
+    grant: Grant;
+    /**
+     * The id of the source, as `blocking.toml` names it.
+     */
+    id: string;
+};
+
+/**
  * What the `sources` of a client group wrote: every enabled source, or a list of ids.
  */
 export type GroupSources = 'all' | 'named';
@@ -2327,8 +2358,8 @@ export type Health = {
     blocking?: BlockingHealth | null;
     blocking_disabled?: BlockingState | null;
     /**
-     * Each certificate that the encrypted listeners serve, or wait for
-     * (`08-encrypted-transports/01-dot.md`, `06-acme.md`). Absent where `node.toml` names no
+     * Each certificate that the encrypted listeners serve, or wait for.
+     * Absent where `node.toml` names no
      * certificate files and no ACME names.
      */
     certificates?: Array<CertificateHealth>;
@@ -2349,8 +2380,8 @@ export type Health = {
     listen: Array<string>;
     /**
      * Each served listener with a device whose sockets do not all hold the index of the device
-     * of the name of its entry, as the server last read them, every 10 seconds
-     * (`11-console-parity/06-transport-settings.md`). It lists the faults that a read saw, not
+     * of the name of its entry, as the server last read them, every 10 seconds.
+     * It lists the faults that a read saw, not
      * every listener. A socket on an index that no device has takes no query. A restart binds the
      * device of the name, once a device has it.
      * It gives the kernel index of the device of the sockets, the index of the device that has
@@ -2366,8 +2397,8 @@ export type Health = {
     live: boolean;
     /**
      * The state of the query log: `opening` while the database opens, `ready` once it is open,
-     * and `off` when it did not open or this build has no query log
-     * (`10-web-console/06-query-log.md`). The server answers DNS in all three. A write that
+     * and `off` when it did not open or this build has no query log.
+     * The server answers DNS in all three. A write that
      * fails after `ready` shows as lost rows in the server log, not in this field.
      */
     query_log: QueryLogHealth;
@@ -2383,7 +2414,7 @@ export type Health = {
     secrets?: Array<SecretHealth>;
     /**
      * Where the query log is asked to run and where it runs, and why it is off, full,
-     * unmeasured, started empty or beside an old copy (`11-console-parity/04-logs-and-stats.md`).
+     * unmeasured, started empty or beside an old copy.
      * Absent on the answer that needs no credential, and where this build has no query log.
      */
     telemetry?: TelemetryHealth;
@@ -2540,13 +2571,13 @@ export type Hour = {
  */
 export type HourTransports = {
     /**
-     * DNS over HTTPS on HTTP/3. 0 for an hour that a build before 11.05 task 21 counted, which
-     * counted those questions in `https`.
+     * DNS over HTTPS on HTTP/3. 0 for an hour that a build that counted HTTP/3 as `https` counted,
+     * which counted those questions in `https`.
      */
     h3: number;
     /**
-     * DNS over HTTPS on HTTP/2 or HTTP/1.1, `doh.sock` included. An hour that a build before
-     * 11.05 task 21 counted holds DNS over HTTPS on HTTP/3 here too.
+     * DNS over HTTPS on HTTP/2 or HTTP/1.1, `doh.sock` included. An hour that a build that counted
+     * HTTP/3 as `https` counted holds DNS over HTTPS on HTTP/3 here too.
      */
     https: number;
     /**
@@ -2655,7 +2686,9 @@ export type LastAttempt = {
     declared_expiry?: number | null;
     /**
      * Why that pass kept nothing, where it kept nothing. A gate's own numbers, or what could not be
-     * reached.
+     * reached. What could not be reached is the text, with addresses and ports, for an admin and for
+     * the server's own uid or root on the socket with no credential. Every other role reads the
+     * words of `unreached`, which name no address.
      */
     problem?: string | null;
     /**
@@ -2690,6 +2723,7 @@ export type LastAttempt = {
      * fresh.
      */
     succeeded_at?: number | null;
+    unreached?: UnreachedKind | null;
 };
 
 /**
@@ -3461,7 +3495,7 @@ export type Node = {
      * with a port after it, or without one to default to 8453. The rules of `console_listen`
      * apply: a non-empty list needs a certificate source, and a wildcard address is refused. Each
      * address serves TLS 1.3 alone. A caller there gets none of the trust that the socket gives
-     * its owner (ADR-018, ADR-087). Empty by default. The file also takes one address as a string,
+     * its owner. Empty by default. The file also takes one address as a string,
      * and `""` as an empty list.
      */
     api_listen?: Array<string> | null;
@@ -3920,7 +3954,7 @@ export type NodePatch = {
      * with a port after it, or without one to default to 8453. The rules of `console_listen`
      * apply: a non-empty list needs a certificate source, and a wildcard address is refused. Each
      * address serves TLS 1.3 alone. A caller there gets none of the trust that the socket gives
-     * its owner (ADR-018, ADR-087). Empty by default. The file also takes one address as a string,
+     * its owner. Empty by default. The file also takes one address as a string,
      * and `""` as an empty list.
      */
     api_listen?: Array<string> | null;
@@ -4487,6 +4521,11 @@ export type Problem = {
      */
     setting?: string | null;
     /**
+     * Each source of a `403 needs-admin`, with what its change gives that an admin alone gives.
+     * Absent on every other answer.
+     */
+    sources?: Array<GrantedSource> | null;
+    /**
      * The HTTP status, repeated here so a stored problem document still says what it
      * was answered with.
      */
@@ -4581,7 +4620,7 @@ export type Query = {
     /**
      * Which group's policy applied to a blocked query, and `default` where no group claims
      * the client. On a row that migration 11 or later wrote, it repeats `client_group`. An older blocked row has this and no `client_group`. Absent where the operator asked not to store which machine asked, because a
-     * group of one machine is that machine's name (`06-client-groups.md`).
+     * group of one machine is that machine's name.
      */
     block_group?: string | null;
     /**
@@ -4931,7 +4970,7 @@ export type RecordLine = {
      */
     record: string;
     /**
-     * The time of the `;refreshed=` mark of a record that ages (ADR-156), in seconds since 1970.
+     * The time of the `;refreshed=` mark of a record that ages, in seconds since 1970.
      * Absent on a record that does not age, and on a record that is turned off. A refresh moves
      * it and leaves `modified_at`. The mark is part of the files of the zone, so a refresh moves
      * the version and the entity tag, and one version gives one `refreshed_at`.
@@ -5183,7 +5222,7 @@ export type Redact = {
      * Also drop the aggregates built from that column. Off by default.
      *
      * A cleared row and a kept top list leave the value readable in the list. Somebody
-     * asking for a value to be gone means the list too (`13-stats.md`).
+     * asking for a value to be gone means the list too.
      *
      * A redaction of `client`, with or without `purge`, keeps the `devices` and `transports`
      * counts of `GET /api/stats/hourly`. A count names no address, so the counts of an hour stay
@@ -5285,14 +5324,15 @@ export type Revision = {
     at: number;
     /**
      * The files that the revision changed, and the settings of each, by name and with no value.
-     * A refused change has it too: what it tried to change. Absent for a row recorded by a
-     * version before 10.04, for a change refused before it built a set of files (such as a stale
-     * `If-Match`), and where the server could not record it, which it logs as a warning.
+     * A refused change has it too: what it tried to change. Absent for a row recorded before the
+     * ledger recorded what a revision changed, for a change refused before it built a set of files
+     * (such as a stale `If-Match`), and where the server could not record it, which it logs as a
+     * warning.
      */
     changed?: Changes;
     /**
      * The command that asked for it. A client whose change timed out with no key to
-     * retry with looks for this (`09-http-api.md`).
+     * retry with looks for this.
      */
     command: string;
     /**
@@ -5333,7 +5373,7 @@ export type Revision = {
     summary: string;
     /**
      * The entity tag of this revision, as a read of it carries in `ETag`, quotes and all: the
-     * value that `If-Match` takes (ADR-099). Absent for a change that made no generation, such as
+     * value that `If-Match` takes. Absent for a change that made no generation, such as
      * a refused one, and where the record does not read.
      */
     tag?: string | null;
@@ -5521,7 +5561,7 @@ export type SecretValue = {
 };
 
 /**
- * How the server moves the serial of a zone (`09-authoritative-zones/08-zone-defaults.md`).
+ * How the server moves the serial of a zone.
  */
 export type SerialScheme = 'increment' | 'unixtime' | 'date';
 
@@ -6391,8 +6431,10 @@ export type ServerPatch = {
      */
     'zones.ns_ttl'?: number | null;
     /**
-     * The networks whose clients get answers from a zone. Every address by default. 64 entries
-     * at most.
+     * The networks whose clients get answers from a zone. The private and local ranges of
+     * `allow_recursion` by default: `127.0.0.0/8`, `::1`, `10.0.0.0/8`, `172.16.0.0/12`,
+     * `192.168.0.0/16`, `169.254.0.0/16`, `fe80::/10` and `fc00::/7`. A zone that the internet
+     * asks needs `["0.0.0.0/0", "::/0"]`. 64 entries at most.
      */
     'zones.query_from'?: Array<string> | null;
     /**
@@ -7155,6 +7197,14 @@ export type UnfitHealth = {
 };
 
 /**
+ * Why a pass reached no body, by kind, as `LastAttempt.unreached` gives it.
+ *
+ * The set is closed: these 11 words and no other. A record of a build before the kinds gives no
+ * `unreached` at all.
+ */
+export type UnreachedKind = 'inside' | 'redirected_inside' | 'forbidden' | 'unresolved' | 'unconnected' | 'proxy' | 'status' | 'redirects' | 'answer' | 'file' | 'defect';
+
+/**
  * How many lines of each shape a body held that this build does not read.
  *
  * One number called `unsupported` cannot answer "nine modifier rules and 22 regular expressions",
@@ -7307,7 +7357,7 @@ export type ZoneClockResumed = {
 export type ZoneClockState = 'broken' | 'ended' | 'stopped' | 'held' | 'outage' | 'unsampled' | 'running';
 
 /**
- * `[zones]` of `server.toml`: the defaults of a zone (`09-authoritative-zones/08-zone-defaults.md`).
+ * `[zones]` of `server.toml`: the defaults of a zone.
  */
 export type ZoneDefaults = {
     /**
@@ -7347,8 +7397,10 @@ export type ZoneDefaults = {
      */
     ns_ttl?: number | null;
     /**
-     * The networks whose clients get answers from a zone. Every address by default. 64 entries
-     * at most.
+     * The networks whose clients get answers from a zone. The private and local ranges of
+     * `allow_recursion` by default: `127.0.0.0/8`, `::1`, `10.0.0.0/8`, `172.16.0.0/12`,
+     * `192.168.0.0/16`, `169.254.0.0/16`, `fe80::/10` and `fc00::/7`. A zone that the internet
+     * asks needs `["0.0.0.0/0", "::/0"]`. 64 entries at most.
      */
     query_from?: Array<string> | null;
     /**
@@ -8058,7 +8110,7 @@ export type PatchBlockingErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -8140,7 +8192,7 @@ export type ReplaceBlockingErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -8259,7 +8311,7 @@ export type CheckBlockingErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -9822,7 +9874,7 @@ export type PatchNodeErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -9904,7 +9956,7 @@ export type ReplaceNodeErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -9982,7 +10034,7 @@ export type CheckNodeErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -10586,7 +10638,7 @@ export type RollbackErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -10602,7 +10654,7 @@ export type RollbackErrors = {
      */
     413: Problem;
     /**
-     * The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, or that still says `staged` because the server could not write its refusal, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, a revision that an older build recorded with a file under a name that the walk of the config root skips (`Revision N was recorded with the file`, whose `file` is `generations/N/<path>` and whose `setting` is `generation`), or a directory of its configuration that is gone or does not match its record. A rollback that changes a stub zone which holds the journal of a primary zone, or turns it into a primary, is refused too, its deletion first being the way out: `this stub holds the journal of a primary zone, and this rollback changes it`, whose `file` is the directory of the zone in the configuration root and whose `setting` is `zones`, whether or not that journal ends in a freeze (ADR-332). A rollback to a revision whose `zone.toml` turns `record_expiry` on is refused where the zone, with the changes of its journal, holds an expiry time at or before now (`expiry-past-on`, `setting` `record_expiry`, the records in `detail`), and while the clock gate does not trust the clock (`invalid-configuration`, the same `setting`). A rollback that turns the key off is never refused for its expiry times. A rollback to files whose every NS record of the apex has an expiry time, which a build before that rule took, is refused (`apex-ns-expiry`, `setting` `zones`, the file `records.zone`). The `file` names the directory of the revision, relative to the state root (`generations/N`) for a row that says `failed`, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed`
+     * The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, or that still says `staged` because the server could not write its refusal, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, a revision that an older build recorded with a file under a name that the walk of the config root skips (`Revision N was recorded with the file`, whose `file` is `generations/N/<path>` and whose `setting` is `generation`), or a directory of its configuration that is gone or does not match its record. A rollback that changes a stub zone which holds the journal of a primary zone, or turns it into a primary, is refused too, its deletion first being the way out: `this stub holds the journal of a primary zone, and this rollback changes it`, whose `file` is the directory of the zone in the configuration root and whose `setting` is `zones`, whether or not that journal ends in a freeze. A rollback to a revision whose `zone.toml` turns `record_expiry` on is refused where the zone, with the changes of its journal, holds an expiry time at or before now (`expiry-past-on`, `setting` `record_expiry`, the records in `detail`), and while the clock gate does not trust the clock (`invalid-configuration`, the same `setting`). A rollback that turns the key off is never refused for its expiry times. A rollback to files whose every NS record of the apex has an expiry time, which a build before that rule took, is refused (`apex-ns-expiry`, `setting` `zones`, the file `records.zone`). The `file` names the directory of the revision, relative to the state root (`generations/N`) for a row that says `failed`, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed`
      */
     422: Problem;
     /**
