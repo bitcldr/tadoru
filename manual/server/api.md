@@ -6822,7 +6822,7 @@ One revision, as the history shows it.
 | --- | --- | --- | --- |
 | `actor` | string | no | Who or what inside that origin. Absent for an origin with nobody behind it. |
 | `at` | integer | yes | When it was recorded, in seconds since the Unix epoch. |
-| `changed` | [`Changes`](#schema-changes) | no | The files that the revision changed, and the settings of each, by name and with no value. A refused change has it too: what it tried to change. Absent for a row recorded by a version before 10.04, for a change refused before it built a set of files (such as a stale `If-Match`), and where the server could not record it, which it logs as a warning. |
+| `changed` | [`Changes`](#schema-changes) | no | The files that the revision changed, and the settings of each, by name and with no value. A refused change has it too: what it tried to change. Absent for a row recorded before the ledger recorded what a revision changed, for a change refused before it built a set of files (such as a stale `If-Match`), and where the server could not record it, which it logs as a warning. |
 | `command` | string | yes | The command that asked for it. A client whose change timed out with no key to retry with looks for this. |
 | `origin` | [`RevisionOrigin`](#schema-revisionorigin) | yes | Where it came from: `api`, `filesystem`, `cluster`, `dynamic-update`, `acme`, `witness` or `expiry`. An expiry sweep makes no revision, so no row of the history has `expiry`. |
 | `problem` | string | no | Why it was refused. Absent for a change that was applied. |
