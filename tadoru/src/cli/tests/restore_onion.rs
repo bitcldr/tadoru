@@ -1,5 +1,5 @@
-//! A restore of an archive whose active configuration holds a forwarder under onion with
-//! addresses, which a build before 11.08 task 14 took.
+//! A restore of an archive whose active configuration holds a forwarder under onion with addresses,
+//! which an earlier build took.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::sync::{Arc, Mutex};

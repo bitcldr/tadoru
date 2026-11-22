@@ -283,10 +283,10 @@ fn only_the_answers_that_ask_for_it_are_sent_again() {
     }
 }
 
-/// A 500 never says that nothing landed (R11-001): a stored `unknown` says the outcome is not
-/// known, and an `internal` can come after the change landed. A refusal after a lost try says the
-/// same, because a refusal of the guard before the lookup of the key proves nothing about the
-/// lost try. The control is a 409 after no lost try, which says that nothing landed.
+/// A 500 never says that nothing landed: a stored `unknown` says the outcome is not known, and an
+/// `internal` can come after the change landed. A refusal after a lost try says the same, because a
+/// refusal of the guard before the lookup of the key proves nothing about the lost try. The control
+/// is a 409 after no lost try, which says that nothing landed.
 #[test]
 fn a_500_or_a_refusal_after_a_lost_try_never_says_nothing_landed() {
     let none = serde_json::json!({});

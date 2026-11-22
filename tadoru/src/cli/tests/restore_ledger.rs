@@ -1,5 +1,4 @@
-//! The stamps of the prune of the ledger across a restore (ADR-166 point 8; task L2d5b of
-//! `10-dynamic-updates-later.md`, section 3 of plan 3). Whatever the archive holds, the next
+//! The stamps of the prune of the ledger across a restore. Whatever the archive holds, the next
 //! process stamps the rows with no stamp, caps the stamps past its frame time, and deletes no row
 //! in its first 7 days and 1 hour. The batch is the store's, with a frame of the test, as the
 //! ledger arm of config runs it.
@@ -97,7 +96,7 @@ fn first_process(root: &Path, tags: &[&str]) -> state::LedgerCounts {
 }
 
 /// The version of the ledger under `state_root`, read through a connection that reads alone and
-/// runs no migration, so the read leaves the version as it found it (review L2TF-002).
+/// runs no migration, so the read leaves the version as it found it.
 #[cfg(debug_assertions)]
 fn version_of(state_root: &Path) -> u32 {
     state::control::testing::version_read_only(state_root).unwrap()
@@ -106,10 +105,9 @@ fn version_of(state_root: &Path) -> u32 {
 /// An archive of the generations of `roots` whose ledger an older build wrote, with its first
 /// `version` migrations: the commands of the ledger here, and one finished row of each origin of
 /// the prune, tagged `old`, with the stamp `stamp` where the version has the column, then the SQL
-/// `more` on that ledger. A backup by
-/// this build would migrate the ledger, so the test writes the archive from a copy, as the test of
-/// migrations 11 and 12 in `restore_era.rs` does, and checks it at `version` once staged (review
-/// L2T-001).
+/// `more` on that ledger. A backup by this build would migrate the ledger, so the test writes the
+/// archive from a copy, as the test of migrations 11 and 12 in `restore_era.rs` does, and checks it
+/// at `version` once staged.
 #[cfg(debug_assertions)]
 fn archive_at(
     dir: &Path,
@@ -176,12 +174,12 @@ fn archive_at(
 }
 
 /// Archives whose ledger an older build wrote, at 12 and 13 with no stamps and at 14 with stamps
-/// 100 days ahead (12 by review L2c r1): the restore migrates each to the newest version, 18, before it puts it in place, its rows come in as the
-/// archive holds them, and the first process stamps or caps them at its frame time and keeps them
-/// through its hold (review L2T-001). A stop right after `control.sqlite` is in place, before the
-/// restore opens it, shows the file that the restore installed, read by a store that migrates
-/// nothing (review L2TF-001). Breaks: a migration 14 that stamps the rows of an old archive, and
-/// a restore that puts the staged ledger in place without migrating it.
+/// 100 days ahead: the restore migrates each to the newest version, 18, before it puts it in place,
+/// its rows come in as the archive holds them, and the first process stamps or caps them at its
+/// frame time and keeps them through its hold. A stop right after `control.sqlite` is in place,
+/// before the restore opens it, shows the file that the restore installed, read by a store that
+/// migrates nothing. Breaks: a migration 14 that stamps the rows of an old archive, and a restore
+/// that puts the staged ledger in place without migrating it.
 #[cfg(debug_assertions)]
 #[test]
 fn archives_before_15_come_in_as_they_were() {
@@ -315,7 +313,7 @@ fn count(root: &Path, condition: &str) -> i64 {
 }
 
 /// The rows that the ledger batches of `rounds` deleted and stamped, summed over its events, and
-/// the phase of the start hold of each of those events (review L2CA-004).
+/// the phase of the start hold of each of those events.
 #[cfg(debug_assertions)]
 fn ledger_of(
     rounds: &config::command::Rounds,
@@ -337,14 +335,14 @@ fn ledger_of(
         )
 }
 
-/// An archive whose ledger a build of migration 12 wrote, with old updates, a held add, an add
-/// that its removal let go with that removal, a sweep of aging with a revision, and the commands
-/// of the adoption (task L2c). The restore migrates it to the newest version, 18. The start
-/// recovers, then runs one batch, which stamps 1,000 rows and deletes none. The next tick stamps the rest. Each batch is
-/// in the start hold until it ends, and past it each is open (review L2CA-001). Then the ticks
-/// take the old rows, and the held add and the commands with a revision stay, the sweep of aging
-/// among them (review L2CA-002). Breaks: the cap of 1,000 rows of a batch, a held add taken, a
-/// hold that is never in force, and a prune that takes a command with a revision.
+/// An archive whose ledger a build of migration 12 wrote, with old updates, a held add, an add that
+/// its removal let go with that removal, a sweep of aging with a revision, and the commands of the
+/// adoption. The restore migrates it to the newest version, 18. The start recovers, then runs one
+/// batch, which stamps 1,000 rows and deletes none. The next tick stamps the rest. Each batch is in
+/// the start hold until it ends, and past it each is open. Then the ticks take the old rows, and
+/// the held add and the commands with a revision stay, the sweep of aging among them. Breaks: the
+/// cap of 1,000 rows of a batch, a held add taken, a hold that is never in force, and a prune that
+/// takes a command with a revision.
 #[cfg(debug_assertions)]
 #[test]
 fn an_archive_at_12_comes_in_and_the_ticks_take_its_old_rows_after_the_hold() {

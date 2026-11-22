@@ -1,5 +1,4 @@
-//! `tadoru zone witness` and `tadoru zone journal settle-freeze`, with the server stopped (tasks
-//! 13g, 13k, 15e and 15g of `docs/12-zone-replication/01-serial-witness.md`, ADR-312, ADR-315).
+//! `tadoru zone witness` and `tadoru zone journal settle-freeze`, with the server stopped.
 //!
 //! Each command holds the lock of the state root, so it refuses while a server runs, and each
 //! refuses while the mark of a restore that did not finish stands: its ledger can be the archive's,
@@ -82,10 +81,10 @@ fn list(roots: &Roots) -> Result<Vec<String>, String> {
 }
 
 /// The manager of the command `word`, with the lock of the state root that it holds, after the
-/// check of the mark of a restore under that lock. The lock comes first and with no file made, so
-/// a refusal makes no root, no file and no mode: only a start of the server makes the lock file,
-/// and a state root with none had no start, so no witness either (R-B8-001). The roots are made
-/// only once the command goes on.
+/// check of the mark of a restore under that lock. The lock comes first and with no file made, so a
+/// refusal makes no root, no file and no mode: only a start of the server makes the lock file, and
+/// a state root with none had no start, so no witness either. The roots are made only once the
+/// command goes on.
 fn claimed(
     roots: &Roots,
     no_lock: impl FnOnce() -> String,

@@ -1,7 +1,6 @@
-//! The commands of `tadoru zone witness` and `tadoru zone journal settle-freeze` (tasks 13g, 13k,
-//! 15e and 15g of `docs/12-zone-replication/01-serial-witness.md`). The words of each line are the
-//! tests of `config`. These hold what the command line adds: the claim, the refusal under the mark
-//! of a restore that did not finish, the message of the flags, and the actor.
+//! The commands of `tadoru zone witness` and `tadoru zone journal settle-freeze`. The words of each
+//! line are the tests of `config`. These hold what the command line adds: the claim, the refusal
+//! under the mark of a restore that did not finish, the message of the flags, and the actor.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
@@ -48,8 +47,8 @@ fn stores(roots: &Roots) -> Vec<Option<Vec<u8>>> {
         .collect()
 }
 
-/// Each entry under the data directory of `roots`, the roots themselves included, with its mode
-/// and its size: what a refused command must leave as it was (R-B8-001).
+/// Each entry under the data directory of `roots`, the roots themselves included, with its mode and
+/// its size: what a refused command must leave as it was.
 fn entries(roots: &Roots) -> Vec<(PathBuf, u32, u64)> {
     use std::os::unix::fs::MetadataExt as _;
     let top = roots
@@ -118,10 +117,10 @@ fn each(roots: &Roots) -> Vec<(&'static str, Result<(), String>)> {
     ]
 }
 
-/// 13k and 15g: under the mark of a restore that did not finish, each command refuses with the
-/// words of `tadoru zone export`, and changes no octet of the ledger or of the witness. The
-/// control, the same root once the restore finished: `list`, `raise`, `accept` and `reset` land
-/// in turn, and `settle-freeze` meets a refusal of its own. Break: drop the check of the mark.
+/// Under the mark of a restore that did not finish, each command refuses with the words of
+/// `tadoru zone export`, and changes no octet of the ledger or of the witness. The control, the
+/// same root once the restore finished: `list`, `raise`, `accept` and `reset` land in turn, and
+/// `settle-freeze` meets a refusal of its own. Break: drop the check of the mark.
 #[test]
 fn each_command_refuses_under_the_mark_of_a_restore_and_writes_nothing() {
     let (_dir, roots) = witnessed();
@@ -164,10 +163,10 @@ fn each_command_refuses_a_held_state_root_and_writes_nothing() {
     drop(held);
 }
 
-/// R-B8-001: on a data directory where no server ever ran, with a config root alone and a state
-/// root of mode 0700 with no lock file, each command refuses before it makes a root or changes a
-/// mode, and the audited ones with the words that no start made the witness. The control is the
-/// test above, whose root a start made. Break: make the roots before the lock.
+/// On a data directory where no server ever ran, with a config root alone and a state root of mode
+/// 0700 with no lock file, each command refuses before it makes a root or changes a mode, and the
+/// audited ones with the words that no start made the witness. The control is the test above, whose
+/// root a start made. Break: make the roots before the lock.
 #[test]
 fn a_command_on_a_root_that_no_start_made_changes_nothing() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -190,8 +189,8 @@ fn a_command_on_a_root_that_no_start_made_changes_nothing() {
     assert!(!roots.runtime.path.exists(), "a root was made");
 }
 
-/// 15e: neither flag and both give the message of ADR-315, before the command reads any root.
-/// The control: one flag reads the roots. Break: read the roots first.
+/// Neither flag and both give the message of the witness commands, before the command reads any
+/// root. The control: one flag reads the roots. Break: read the roots first.
 #[test]
 fn settle_freeze_takes_one_flag_before_it_reads_a_root() {
     for (not_frozen, frozen_at, reads) in [
@@ -224,10 +223,10 @@ fn settle_freeze_takes_one_flag_before_it_reads_a_root() {
     }
 }
 
-/// 15e: a cut of a damaged journal says that the freeze state of the zone is not certain, and
-/// names the statement. `settle-freeze --not-frozen` then records the statement with the actor
-/// `uid:<n>`, the real uid of the process, and no name of the environment. Its
-/// lines name what the next start does. Break: take the actor from `$USER`.
+/// A cut of a damaged journal says that the freeze state of the zone is not certain, and names the
+/// statement. `settle-freeze --not-frozen` then records the statement with the actor `uid:<n>`, the
+/// real uid of the process, and no name of the environment. Its lines name what the next start
+/// does. Break: take the actor from `$USER`.
 #[cfg(debug_assertions)]
 #[test]
 fn a_statement_after_a_cut_records_the_uid_of_the_process() {
@@ -274,10 +273,10 @@ fn a_statement_after_a_cut_records_the_uid_of_the_process() {
     assert!(again.is_err(), "{again:?}");
 }
 
-/// 14b9: `raise --old-serials A..B` reaches the quarantine row of the apex, which holds the stated
-/// arc, and the audit row of the command, whose intent names it. The control: a
-/// raise with no statement writes every serial. Break: drop the flag on its way to `config`, and
-/// the row holds every serial.
+/// `raise --old-serials A..B` reaches the quarantine row of the apex, which holds the stated arc,
+/// and the audit row of the command, whose intent names it. The control: a raise with no statement
+/// writes every serial. Break: drop the flag on its way to `config`, and the row holds every
+/// serial.
 #[test]
 fn the_stated_old_serials_reach_the_row_and_the_audit() {
     for stated in [Some(state::OldSerials::new(10, 39)), None] {

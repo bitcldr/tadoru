@@ -1,5 +1,4 @@
-//! A restore takes the query log of an archive only into the state root (task 18c of
-//! `11-console-parity/04-logs-and-stats.md`, decisions 717 and 720, ADR-368).
+//! A restore takes the query log of an archive only into the state root.
 
 use super::*;
 
@@ -103,8 +102,8 @@ fn a_restore_over_an_old_copy_in_the_state_root_refuses() {
 }
 
 /// A `telemetry.place` that does not read: the restore leaves the query log of the archive out,
-/// says why, goes on, and leaves the file and the query log here byte for byte (Q2). Break: put the
-/// log of the archive in place whatever the file says.
+/// says why, goes on, and leaves the file and the query log here byte for byte. Break: put the log
+/// of the archive in place whatever the file says.
 #[test]
 fn a_restore_with_a_damaged_place_leaves_the_query_log_out() {
     let (dir, roots) = adopted();

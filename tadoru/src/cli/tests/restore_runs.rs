@@ -1,8 +1,7 @@
-//! The tests of `tadoru restore` with the serial witness, after the call (task 17e2 of
-//! `docs/12-zone-replication/01-serial-witness.md`, ADR-317): the dry run changes nothing of the
-//! data directory, it says what the run then does, a union of rows past the limit refuses before
-//! the mark, and a stop at each step of a restore, then the same archive again, ends where a run
-//! with no stop ends.
+//! The tests of `tadoru restore` with the serial witness, after the call: the dry run changes
+//! nothing of the data directory, it says what the run then does, a union of rows past the limit
+//! refuses before the mark, and a stop at each step of a restore, then the same archive again, ends
+//! where a run with no stop ends.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::collections::BTreeMap;
@@ -419,10 +418,10 @@ const STEPS: [&str; 11] = [
 ];
 
 /// A stop at each step of a restore, as a crash there, then the same archive again, ends with the
-/// rows and the serial of a run with no stop. A stop after the revision of the restore can end
-/// one serial further, since the second revision judges against the row that the first one raised,
-/// and never behind (SWA-12, D12 of the plan of the batch). The control: the run with no stop.
-/// Break: a rerun that merges nothing where the mark of the restore stands.
+/// rows and the serial of a run with no stop. A stop after the revision of the restore can end one
+/// serial further, since the second revision judges against the row that the first one raised, and
+/// never behind. The control: the run with no stop. Break: a rerun that merges nothing where the
+/// mark of the restore stands.
 #[test]
 fn a_stop_at_each_step_then_the_same_archive_ends_as_a_run_with_no_stop() {
     let ended = |roots: &Roots| {

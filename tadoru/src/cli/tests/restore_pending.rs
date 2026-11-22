@@ -1,8 +1,7 @@
 //! The record of the lists that a pass of the watcher owes, `pending-lists.toml`, over a restore,
-//! and `tadoru config recover-pending` (task 10d of `11-console-parity/02-allow-and-block-lists.md`,
-//! reviews PL10-P-003 and PL10-P-004). A restore deletes the record and its new copy under its mark,
-//! at each run, so a list that it owed is owed no more, and the same bytes saved after the restore
-//! are a file that no source names.
+//! and `tadoru config recover-pending`. A restore deletes the record and its new copy under its
+//! mark, at each run, so a list that it owed is owed no more, and the same bytes saved after the
+//! restore are a file that no source names.
 
 use state::backup::{PENDING_LISTS, PENDING_LISTS_NEW};
 

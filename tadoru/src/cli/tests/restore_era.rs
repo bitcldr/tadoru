@@ -1,5 +1,5 @@
 //! Tests of the era of record changes that a restore moves up, so no stored answer of the archive
-//! answers again (ADR-095 Decision 10, task 2c4b of `07-zone-types.md`).
+//! answers again.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::num::NonZeroU64;
@@ -314,7 +314,7 @@ pub(super) fn archive_with_no_ledger(roots: &Roots, archive: &Path) {
 
 /// An archive with no `control.sqlite` replaces no ledger and deletes none, so the ledger here
 /// stays, and the restore closes its stored answers: rows of era 2 are closed at era 3, and the
-/// preview moves nothing. Review found them left open, because the test had no rows (E4-001).
+/// preview moves nothing. Review found them left open, because the test had no rows.
 #[cfg(debug_assertions)]
 #[test]
 fn an_archive_with_no_ledger_closes_the_answers_of_the_ledger_here() {
@@ -362,7 +362,7 @@ fn an_archive_with_no_ledger_over_a_ledger_at_its_maximum_is_refused() {
 
 /// Where `control.sqlite` here is a link, to a ledger elsewhere or to nothing, an archive with no
 /// ledger is refused before the mark, and the restore opens, makes and moves nothing through the
-/// link. Review found the link followed (F4-003).
+/// link. Review found the link followed.
 #[cfg(debug_assertions)]
 #[test]
 fn an_archive_with_no_ledger_over_a_linked_ledger_is_refused() {
@@ -446,9 +446,9 @@ fn an_archive_with_a_ledger_over_a_linked_ledger_is_refused() {
     }
 }
 
-/// An archive whose ledger has a trigger that aborts the move of the era, or ignores it, is
-/// refused before anything is replaced, on the preview and with `--yes`, with no mark left: the
-/// restore could not close its stored answers. Review found both passing the check (E4C-002).
+/// An archive whose ledger has a trigger that aborts the move of the era, or ignores it, is refused
+/// before anything is replaced, on the preview and with `--yes`, with no mark left: the restore
+/// could not close its stored answers. Review found both passing the check.
 #[cfg(debug_assertions)]
 #[test]
 fn an_archive_whose_ledger_keeps_the_era_from_moving_is_refused() {
@@ -632,11 +632,11 @@ pub(super) fn the_mark_refuses(roots: &Roots, dir: &Path) {
 }
 
 /// A restore that stops inside its files, right before and right after `control.sqlite` is in
-/// place, through the stop of `state::backup::put_in_place`: the mark stands, and refuses a
-/// backup. Before, the ledger here is as it was. After, the archive's ledger is in place before
-/// the era moves, and its rows answer again through the store, which reads no mark. A rerun of
-/// the same archive closes them, once. Review found the mark and the files written by the test
-/// rather than by the restore (E4C-004).
+/// place, through the stop of `state::backup::put_in_place`: the mark stands, and refuses a backup.
+/// Before, the ledger here is as it was. After, the archive's ledger is in place before the era
+/// moves, and its rows answer again through the store, which reads no mark. A rerun of the same
+/// archive closes them, once. Review found the mark and the files written by the test rather than
+/// by the restore.
 #[cfg(debug_assertions)]
 #[test]
 fn a_restore_that_stops_among_its_files_is_finished_by_a_rerun() {
@@ -734,8 +734,8 @@ fn a_restore_that_stops_after_the_era_is_finished_by_a_rerun() {
         super::super::RESTORE_STOPS_AT.with(|at| at.set(None));
         let stopped = stopped.unwrap_err();
         assert!(stopped.contains(step), "{stopped}");
-        // The session of the archive is gone at each stop past the step of the sessions, and
-        // still there at the stop before it. Review found the step unproven (F4-005).
+        // The session of the archive is gone at each stop past the step of the sessions, and still
+        // there at the stop before it. Review found the step unproven.
         let session = state::AuthStore::open(root)
             .unwrap()
             .session("a-session")
@@ -753,7 +753,7 @@ fn a_restore_that_stops_after_the_era_is_finished_by_a_rerun() {
 
 /// An archive whose ledger an older build wrote, at migration 10 or 11, with a settled row: the
 /// restore migrates the staged copy, puts it in place, and closes the row at era 2. Review asked
-/// for the restore of such an archive, not only of such a store (E4N-005).
+/// for the restore of such an archive, not only of such a store.
 #[cfg(debug_assertions)]
 #[test]
 fn an_archive_whose_ledger_is_from_before_migrations_11_and_12_is_closed() {
@@ -814,8 +814,8 @@ fn an_archive_whose_ledger_is_from_before_migrations_11_and_12_is_closed() {
 }
 
 /// What the preview of a restore of `archive` writes to its report, which passes. The plan of the
-/// files goes to the standard output, and the lines from the check of the ledger here to the end
-/// go to the report. Review found the preview line of the check untested (RLC-003).
+/// files goes to the standard output, and the lines from the check of the ledger here to the end go
+/// to the report. Review found the preview line of the check untested.
 fn previewed(roots: &Roots, archive: &Path) -> String {
     let mut report = Vec::new();
     restore_reporting(roots, archive, None, false, "0.1.0", &mut report).unwrap();
@@ -829,9 +829,9 @@ fn previewed(roots: &Roots, archive: &Path) -> String {
 }
 
 /// A link at `control.sqlite-wal` or `-shm` here, beside a regular `control.sqlite`, refuses the
-/// restore before the mark, with a frozen journal here and with none, for an archive that carries
-/// a ledger. The open of the frozen zones turned a failed open into a warning and went on, so the
-/// refusal of a zone that a thaw takes failed open (RLN-003). The files beside the target stay.
+/// restore before the mark, with a frozen journal here and with none, for an archive that carries a
+/// ledger. The open of the frozen zones turned a failed open into a warning and went on, so the
+/// refusal of a zone that a thaw takes failed open. The files beside the target stay.
 #[test]
 fn a_link_at_a_side_file_of_the_ledger_here_is_refused() {
     for (side, frozen) in [
@@ -871,11 +871,11 @@ fn a_link_at_a_side_file_of_the_ledger_here_is_refused() {
     }
 }
 
-/// A ledger here with a second name outside the state root refuses the restore before the mark:
-/// for an archive with no ledger, which would keep it and move its era, and for an archive with a
+/// A ledger here with a second name outside the state root refuses the restore before the mark: for
+/// an archive with no ledger, which would keep it and move its era, and for an archive with a
 /// ledger and a frozen journal here, whose check opens it. The file under the other name stays as
-/// it was. A directory at the name gets its own message. Review found a hard link passing the
-/// check (RLC-002) and one message for every kind (RLC-004).
+/// it was. A directory at the name gets its own message. Review found a hard link passing the check
+/// and one message for every kind.
 #[cfg(debug_assertions)]
 #[test]
 fn a_ledger_here_with_a_second_name_or_of_another_kind_is_refused() {
@@ -900,7 +900,7 @@ fn a_ledger_here_with_a_second_name_or_of_another_kind_is_refused() {
         assert!(!state::backup::unfinished(root));
         assert_eq!(std::fs::read(&other).unwrap(), before, "{carried}");
     }
-    // A second name of the `-wal` or the `-shm` is refused the same way (FL-003).
+    // A second name of the `-wal` or the `-shm` is refused the same way.
     for side in ["-wal", "-shm"] {
         let (dir, roots) = adopted();
         let root = &roots.state.path;

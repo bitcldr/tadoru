@@ -1,6 +1,5 @@
 //! `tadoru rewrite`: each state store rewritten with the server stopped, so the stale copies of
-//! deleted and cleared values that the pages still in use keep go with the old file (ADR-330,
-//! `docs/03-config-store-and-api/08-state-stores.md`, "The rewrite with the server stopped").
+//! deleted and cleared values that the pages still in use keep go with the old file.
 //!
 //! The locks come in the order of a restore: the claim of the state root, the mark of a
 //! restore, then the gate and the lock of the accounts where `auth.sqlite` is chosen. The state
@@ -93,8 +92,8 @@ fn rewrite_reporting(roots: &Roots, only: &[RewriteStore]) -> Result<(), String>
         }
     });
     // The claim, the mark of a restore and the locks of the accounts go through the descriptor of
-    // the opened root, so no directory moved above it sends one of them to another root
-    // (RW-002, RW-R2-002). The path that the operator gave is checked again once they are held.
+    // the opened root, so no directory moved above it sends one of them to another root. The path
+    // that the operator gave is checked again once they are held.
     let _claim = root.claim().map_err(|error| match error {
         state::StoreError::Owned { .. } => {
             format!("{error}\nthis needs the state root to itself. {REWRITE_WAY_OUT}")
@@ -345,12 +344,11 @@ mod tests {
         }
     }
 
-    /// RW-002. A state root under a link that changes between the open of the root and the claim:
-    /// the claim and the check of the mark of a restore go to the root that was opened, which here
-    /// holds the mark of a restore, so the rewrite refuses, and the other root gets no lock file.
-    /// Break: the locks by the path that the operator gave (the claim and the check go to the
-    /// other root, which has no mark, and the root that was opened is rewritten under no lock of
-    /// its own).
+    /// A state root under a link that changes between the open of the root and the claim: the claim
+    /// and the check of the mark of a restore go to the root that was opened, which here holds the
+    /// mark of a restore, so the rewrite refuses, and the other root gets no lock file. Break: the
+    /// locks by the path that the operator gave (the claim and the check go to the other root,
+    /// which has no mark, and the root that was opened is rewritten under no lock of its own).
     #[test]
     fn a_link_above_the_root_that_changes_sends_no_lock_elsewhere() {
         let dir = tempfile::tempdir().unwrap();
@@ -387,9 +385,9 @@ mod tests {
         assert!(!other.join("state").join(state::owner::FILE).exists());
     }
 
-    /// RW-002. A link above the root that changes after the locks are taken: the path that the
-    /// operator gave names another directory, and the rewrite refuses before any store. Break: no
-    /// check of the path after the locks.
+    /// A link above the root that changes after the locks are taken: the path that the operator
+    /// gave names another directory, and the rewrite refuses before any store. Break: no check of
+    /// the path after the locks.
     #[test]
     fn a_path_that_names_another_root_after_the_locks_is_refused() {
         let dir = tempfile::tempdir().unwrap();
@@ -504,10 +502,10 @@ mod tests {
         std::fs::rename(one.with_file_name("one-moved"), one).unwrap();
     }
 
-    /// RW-R2-002. A parent of the path with no link in it is replaced by a link to another root
-    /// between the open and the claim: the claim and the mark of the restore are those of the
-    /// opened root, whose mark refuses the run, and the other root gets no file. Break: the claim
-    /// or the check of the mark by a path.
+    /// A parent of the path with no link in it is replaced by a link to another root between the
+    /// open and the claim: the claim and the mark of the restore are those of the opened root,
+    /// whose mark refuses the run, and the other root gets no file. Break: the claim or the check
+    /// of the mark by a path.
     #[test]
     fn a_parent_replaced_after_the_open_sends_nothing_to_the_other_root() {
         let dir = tempfile::tempdir().unwrap();
@@ -534,11 +532,11 @@ mod tests {
         ));
     }
 
-    /// RW-R2-002. The same replacement, put back before the check of the path: the lock of the
-    /// accounts that the rewrite waits for is the one of the opened root, which an account command
-    /// holds there, and the other root gets no file. The rewrite of `auth.sqlite` runs once the
-    /// command lets go. Break: the locks of the accounts by a path (the rewrite takes those of
-    /// the other root, and does not wait).
+    /// The same replacement, put back before the check of the path: the lock of the accounts that
+    /// the rewrite waits for is the one of the opened root, which an account command holds there,
+    /// and the other root gets no file. The rewrite of `auth.sqlite` runs once the command lets go.
+    /// Break: the locks of the accounts by a path (the rewrite takes those of the other root, and
+    /// does not wait).
     #[test]
     fn a_parent_replaced_and_put_back_keeps_the_locks_of_the_opened_root() {
         let dir = tempfile::tempdir().unwrap();

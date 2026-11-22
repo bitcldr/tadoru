@@ -42,11 +42,11 @@ fn role_of_alice(roots: &Roots) -> tadoru_core::Role {
         .role
 }
 
-/// A restore that claims the state root between the first read of its mark by a start and the
-/// claim of that start, and stops after its files, leaves the mark: the start reads it again under
-/// its claim and refuses. The control has nothing in between, and the start takes the root. A hook
+/// A restore that claims the state root between the first read of its mark by a start and the claim
+/// of that start, and stops after its files, leaves the mark: the start reads it again under its
+/// claim and refuses. The control has nothing in between, and the start takes the root. A hook
 /// right after the claim holds that the second read comes under it: the claim is held there, and a
-/// read moved before the claim refuses before the hook runs (RAL-002).
+/// read moved before the claim refuses before the hook runs.
 #[test]
 fn a_start_reads_the_mark_again_under_its_claim() {
     for in_between in [false, true] {
@@ -96,8 +96,7 @@ fn a_start_reads_the_mark_again_under_its_claim() {
 
 /// A restore with the passphrase that stops before its credentials, and a run of the same archive
 /// without it, which would leave `auth.sqlite` as it was and clear the mark over that mixture: the
-/// second run is refused, and a run with the passphrase finishes. Older than ADR-176, found by its
-/// plan pass (AL-003).
+/// second run is refused, and a run with the passphrase finishes. Found by its plan pass.
 #[cfg(debug_assertions)]
 #[test]
 fn a_run_without_the_passphrase_does_not_finish_a_run_with_it() {
@@ -264,8 +263,7 @@ fn an_account_command_after_a_restore_that_stopped_is_refused() {
 /// started beside it waits before its mark and before any file, and goes on once the command ends.
 /// The change of the command is part of the installation that the restore then replaces. A second
 /// command that starts while the restore waits is refused, and says so: without the gate it took
-/// the lock beside the first, said that its change took, and the restore then replaced it
-/// (RAL-001).
+/// the lock beside the first, said that its change took, and the restore then replaced it.
 #[test]
 fn a_restore_waits_for_an_account_command_to_end() {
     let (_dir, roots, archive) = archived();
@@ -327,7 +325,7 @@ fn a_restore_waits_for_an_account_command_to_end() {
 }
 
 /// Account commands beside the claim of the state root, as a running server holds it, and with no
-/// restore: they run, as ADR-026 lets them.
+/// restore: they run.
 #[test]
 fn an_account_command_runs_beside_the_claim_of_the_state_root() {
     let (_dir, roots, _archive) = archived();
@@ -339,7 +337,7 @@ fn an_account_command_runs_beside_the_claim_of_the_state_root() {
 }
 
 /// A command reads its password file before it asks for the lock, so a restore never waits for a
-/// read or a hash, and a file that does not read is the answer even beside a restore (RALA-005).
+/// read or a hash, and a file that does not read is the answer even beside a restore.
 #[test]
 fn an_account_command_reads_its_password_before_the_lock() {
     let (dir, roots, _archive) = archived();

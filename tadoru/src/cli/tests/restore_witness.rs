@@ -1,8 +1,7 @@
-//! The serial witness of `tadoru restore` that the command line holds (task 17e1 of
-//! `docs/12-zone-replication/01-serial-witness.md`, ADR-317): the ledger that the restore puts in
-//! place carries what the preflight wrote into it, a log that does not fold refuses before the
-//! mark, and the dry run runs under the claim of the state root. The tests of the steps after the
-//! call are task 17e2.
+//! The serial witness of `tadoru restore` that the command line holds: the ledger that the restore
+//! puts in place carries what the preflight wrote into it, a log that does not fold refuses before
+//! the mark, and the dry run runs under the claim of the state root. The tests of the steps after
+//! the call are in other files.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
@@ -30,13 +29,13 @@ fn history_lost(roots: &Roots) -> Option<bool> {
     }
 }
 
-/// R-B14A-C01. Where the witness of this node is lost, the preflight writes the mark that a
-/// witness exists into the ledger of the archive, which held none, in its log. The restore folds
-/// that log into the file before it puts the file in place, so the restored ledger holds the mark,
-/// and the merge reads the loss: it makes the witness again with the mark of a lost history. The
-/// control: a node whose witness stands keeps it, with no lost history. Break: keep the staged
-/// ledger open until its file is in place, so the mark stays in the log of the staging directory,
-/// and no store stands after the restore.
+/// Where the witness of this node is lost, the preflight writes the mark that a witness exists into
+/// the ledger of the archive, which held none, in its log. The restore folds that log into the file
+/// before it puts the file in place, so the restored ledger holds the mark, and the merge reads the
+/// loss: it makes the witness again with the mark of a lost history. The control: a node whose
+/// witness stands keeps it, with no lost history. Break: keep the staged ledger open until its file
+/// is in place, so the mark stays in the log of the staging directory, and no store stands after
+/// the restore.
 #[test]
 fn the_mark_that_the_preflight_writes_reaches_the_state_root() {
     for lose in [true, false] {
@@ -49,9 +48,9 @@ fn the_mark_that_the_preflight_writes_reaches_the_state_root() {
     }
 }
 
-/// R-B14A-C01. A log of the staged ledger that does not fold into its file refuses the restore
-/// before its mark, and replaces nothing. The control: the same archive again restores. Break: put
-/// the file in place without the check of the fold.
+/// A log of the staged ledger that does not fold into its file refuses the restore before its mark,
+/// and replaces nothing. The control: the same archive again restores. Break: put the file in place
+/// without the check of the fold.
 #[cfg(debug_assertions)]
 #[test]
 fn a_ledger_whose_log_does_not_fold_refuses_before_the_mark() {
@@ -77,10 +76,10 @@ fn a_ledger_whose_log_does_not_fold_refuses_before_the_mark() {
     assert_eq!(history_lost(&roots), Some(true));
 }
 
-/// R-B14A-C02. The dry run copies the stores as plain files, which is sound only while no writer
-/// of SQLite runs, so it runs under the claim of the state root: a writer that tries to take the
-/// claim then, as a start does, is refused. The control: the claim is free once the dry run ends.
-/// Break: run the dry run before the claim.
+/// The dry run copies the stores as plain files, which is sound only while no writer of SQLite
+/// runs, so it runs under the claim of the state root: a writer that tries to take the claim then,
+/// as a start does, is refused. The control: the claim is free once the dry run ends. Break: run
+/// the dry run before the claim.
 #[test]
 fn the_dry_run_runs_under_the_claim_of_the_state_root() {
     let (_dir, roots, archive) = lost_after_the_backup(false);
@@ -118,11 +117,11 @@ pub(super) fn empty_roots(dir: &Path) -> Roots {
     }
 }
 
-/// Task 17d and ADR-317 point 6. The copy of the archive reaches the merge: a restore onto a new
-/// machine, with no witness of its own, makes one with the mark of a lost history, and the row of
-/// the zone of the archive comes in fenced. No file of the copy is placed. The control: an archive
-/// taken before the first start of the witness, with no copy and no mark, makes no witness there,
-/// so the next start is a first start (D5). Break: skip the merge of the copy.
+/// The copy of the archive reaches the merge: a restore onto a new machine, with no witness of its
+/// own, makes one with the mark of a lost history, and the row of the zone of the archive comes in
+/// fenced. No file of the copy is placed. The control: an archive taken before the first start of
+/// the witness, with no copy and no mark, makes no witness there, so the next start is a first
+/// start. Break: skip the merge of the copy.
 #[test]
 fn the_copy_of_an_archive_reaches_the_merge_on_a_new_machine() {
     for copied in [true, false] {
@@ -159,10 +158,10 @@ fn reported(roots: &Roots, archive: &Path) -> String {
     String::from_utf8(report).unwrap()
 }
 
-/// A-02 of r-b8. On a new machine, the merge says what the preflight found: the node had no
-/// serial witness of its own, and not that its witness was lost, although the ledger that the
-/// restore put in place holds the mark of the archive. The control: a node whose witness was
-/// deleted says that it was lost. Break: print the kind that the open of the merge found.
+/// On a new machine, the merge says what the preflight found: the node had no serial witness of its
+/// own, and not that its witness was lost, although the ledger that the restore put in place holds
+/// the mark of the archive. The control: a node whose witness was deleted says that it was lost.
+/// Break: print the kind that the open of the merge found.
 #[test]
 fn the_merge_on_a_new_machine_says_that_the_node_had_no_witness() {
     let (dir, roots) = adopted_with_zone(ZONE);

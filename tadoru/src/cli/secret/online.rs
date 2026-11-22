@@ -1,5 +1,4 @@
-//! `tadoru secret set`, `clear` and `list` against a running server, over the socket
-//! (`11-console-parity/07-web-service.md`, "The command", task 9, ADR-343 points 10 and 11).
+//! `tadoru secret set`, `clear` and `list` against a running server, over the socket.
 //!
 //! The command sends no credential: the kernel's word on the socket proves it. Before anything goes
 //! out, the kernel names the process that answers. Its user must be the owner of the state root,
@@ -9,8 +8,7 @@
 //!
 //! No text here holds a byte of an answer. An answer is read for closed words alone, by `reply`:
 //! the reload, the names and the words of the list, or the kind of a problem, never its sentence.
-//! So a process that sends back what it got cannot put the value on the screen (reviews SK-P-001,
-//! SK-X-001 and SK-Y-001).
+//! So a process that sends back what it got cannot put the value on the screen.
 
 use std::os::fd::BorrowedFd;
 
@@ -437,8 +435,8 @@ fn refused(answered: &Answered, about: About, command: &str) -> String {
     let status = answered.status;
     let kind = kind_of(answered);
     match (status, kind, about) {
-        // The socket's word, or a server that does not take it for these routes yet (review
-        // SK-P-007). The process that answers was checked already.
+        // The socket's word, or a server that does not take it for these routes yet. The process
+        // that answers was checked already.
         (401, _, _) => format!(
             "{nothing}the server proved nobody for this. For the secrets of the node, it takes the \
              word of root and of its own user on the socket, from the release that brought \

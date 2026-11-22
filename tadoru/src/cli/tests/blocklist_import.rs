@@ -296,8 +296,8 @@ fn online_again() -> &'static str {
     "Sending it again with the same key, which answers what a try that landed got"
 }
 
-/// A keyed import that adds nothing makes a revision of its own, and the run says so (ADR-337
-/// point 11, decision 674 Q1). Break: print the words of the path with no server, and it fails.
+/// A keyed import that adds nothing makes a revision of its own, and the run says so. Break: print
+/// the words of the path with no server, and it fails.
 #[test]
 fn a_keyed_import_that_adds_nothing_says_its_revision() {
     let dir = tempfile::tempdir().unwrap();
@@ -384,8 +384,8 @@ fn four_lost_answers_say_the_import_can_have_landed() {
 }
 
 /// The command to run again names each root that the run resolved, each quoted, so a run again
-/// after the server stopped writes to the same installation and to no other (reviews IC-X-001 and
-/// IC-A-001). Break: name `--runtime-dir` alone, and the words lose the config and the state.
+/// after the server stopped writes to the same installation and to no other. Break: name
+/// `--runtime-dir` alone, and the words lose the config and the state.
 #[test]
 fn the_command_to_run_again_names_every_root() {
     let dir = tempfile::tempdir().unwrap();
@@ -519,8 +519,8 @@ fn a_wait_past_the_cap_stops_the_run() {
     );
 }
 
-/// A moved revision ends the run, which the server kept nothing of (decision 674 Q2). Break: send
-/// it again, and the server sees two POSTs.
+/// A moved revision ends the run, which the server kept nothing of. Break: send it again, and the
+/// server sees two POSTs.
 #[test]
 fn a_moved_revision_says_to_run_again() {
     let dir = tempfile::tempdir().unwrap();

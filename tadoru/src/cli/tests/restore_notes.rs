@@ -1,8 +1,7 @@
-//! The notes of records and the zone clock over a backup and a restore (task 25 of
-//! `11-console-parity/01-zone-editing.md`, "The backup boundary", review ZE-P-011): an archive
-//! carries the notes of the files and none of the journal, a restore onto a root with no clock file
-//! holds the clock until the resume, a zone that a restore onto a new machine lists keeps a record
-//! past its time until the way out of its reason, and the manual says each of these.
+//! The notes of records and the zone clock over a backup and a restore: an archive carries the
+//! notes of the files and none of the journal, a restore onto a root with no clock file holds the
+//! clock until the resume, a zone that a restore onto a new machine lists keeps a record past its
+//! time until the way out of its reason, and the manual says each of these.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::sync::Arc;
@@ -213,9 +212,8 @@ fn an_archive_holds_the_notes_of_the_files_alone() {
 /// place, so a restore onto a fresh root starts with no file. The restored root's own starts give
 /// the reliance from its zones, `record_expiry`, after its first start and after the statement of
 /// its freeze state, and its clock is held until the resume, by the rule of failing closed. The
-/// resume with the server stopped ends the hold. A restore over the root of the node keeps its file,
-/// and the clock runs (reviews ZE-P-011, T25A-A-002, T25A-A-005). Break: a missing file read as a
-/// new clock.
+/// resume with the server stopped ends the hold. A restore over the root of the node keeps its
+/// file, and the clock runs. Break: a missing file read as a new clock.
 #[cfg(debug_assertions)]
 #[test]
 fn a_restore_onto_a_root_with_no_clock_file_holds_the_clock_until_the_resume() {
@@ -297,13 +295,12 @@ fn a_restore_onto_a_root_with_no_clock_file_holds_the_clock_until_the_resume() {
 
 /// A zone restored onto a new machine has no journal, and the revision lists it as unmarked. Its
 /// reason says the journal is missing, so its way out is a remake. The checkpoint that the reason
-/// of a listed zone with a journal names is refused, and a change of records is `409`
-/// `zone-listed` with the remake as its way out. The sweep passes over the zone at its files, and a
-/// record past its time stays. The way out of the reason, end to end: `tadoru zone journal remake`,
-/// the statement that the zone is not frozen, a start, and the resume of the clock of a stopped
-/// server. Then the sweep removes the record ("The backup boundary", decision 538). Breaks: the
-/// reason of a listed zone given whatever its journal; the detail of the checkpoint for a zone with
-/// no journal.
+/// of a listed zone with a journal names is refused, and a change of records is `409` `zone-listed`
+/// with the remake as its way out. The sweep passes over the zone at its files, and a record past
+/// its time stays. The way out of the reason, end to end: `tadoru zone journal remake`, the
+/// statement that the zone is not frozen, a start, and the resume of the clock of a stopped server.
+/// Then the sweep removes the record. Breaks: the reason of a listed zone given whatever its
+/// journal; the detail of the checkpoint for a zone with no journal.
 #[cfg(debug_assertions)]
 #[test]
 fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_time() {
@@ -447,13 +444,13 @@ fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_
     clock.stop().unwrap().unwrap();
 }
 
-/// `manual/server/backup.md` says each point of "The backup boundary" and of "A downgrade", so a later
-/// edit cannot drop one in silence (review T25A-A-003): the notes of the journal after the last
-/// checkpoint are not in the archive, and a checkpoint before a backup carries them; a restore keeps
-/// the clock file of its root, so a root with none holds the clock until the resume; a zone that a
-/// restore lists keeps a record past its expiry time until the way out of its reason; and a build
-/// before schema 24 refuses the root, so the way back takes the older binary and a fresh state root,
-/// as it does for a build of schema 24 from before the merge, which cannot read the rows of a merge.
+/// `manual/server/backup.md` says each point of "The backup boundary" and of "A downgrade", so a
+/// later edit cannot drop one in silence: the notes of the journal after the last checkpoint are
+/// not in the archive, and a checkpoint before a backup carries them; a restore keeps the clock
+/// file of its root, so a root with none holds the clock until the resume; a zone that a restore
+/// lists keeps a record past its expiry time until the way out of its reason; and a build before
+/// schema 24 refuses the root, so the way back takes the older binary and a fresh state root, as it
+/// does for a build of schema 24 from before the merge, which cannot read the rows of a merge.
 /// Break: a sentence of the section dropped.
 #[test]
 fn the_manual_says_what_the_backup_boundary_and_a_downgrade_say() {
