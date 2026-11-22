@@ -6,7 +6,7 @@ import { test } from "node:test"
 import { readForwarderCatalog } from "../../../lib/api/forwarders.ts"
 import { followsSignal, headersOf, heldFetch, json, problem, stubFetch } from "../../helpers.ts"
 
-// A shortened copy of the profile of the example of the route in manual/api.md of the server,
+// A shortened copy of the profile of the example of the route in manual/server/api.md of the server,
 // with two of its four addresses. A plain entry has its port, as the server writes it.
 const PROFILE = {
   id: "cloudflare",

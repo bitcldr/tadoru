@@ -17,9 +17,9 @@ You log in with an account of the server. The role of the account decides what y
 - An `admin` also manages the accounts.
 
 The console is early, and so is the server. A server that you build with the feature `console`
-serves the console on the addresses of `console_listen`, over TLS. [Console and remote API](../manual/console.md)
+serves the console on the addresses of `console_listen`, over TLS. [Console and remote API](../manual/server/console.md)
 says how to turn it on. To work on the console, you run it from its source against a local server.
-[Running the Console from Its Source](manual/local-development.md) has the steps.
+[Running the Console from Its Source](../manual/console/local-development.md) has the steps.
 
 ## Features
 
@@ -43,23 +43,22 @@ says how to turn it on. To work on the console, you run it from its source again
 The console comes with the Tadoru server, so you do not install it on its own. `just build-all` at
 the root of the repository builds this folder, then a server that embeds `out/`. A build of the
 server alone never builds this folder: it embeds what `out/` holds.
-[Build with the web console](../manual/building.md#build-with-the-web-console) in the server manual
+[Build with the web console](../manual/server/building.md#build-with-the-web-console) in the server manual
 says how.
 
 ## Build Instructions
 
 The console builds with Node and pnpm, in the versions that `mise.toml` at the root of the
 repository pins.
-[Building and Testing the Console from Its Source](manual/building.md) has the tools, the checks,
-and the build. Run its commands in this folder, `console/`. [Running the Console from Its Source](manual/local-development.md) runs
+[Building and Testing the Console from Its Source](../manual/console/building.md) has the tools, the checks,
+and the build. Run its commands in this folder, `console/`. [Running the Console from Its Source](../manual/console/local-development.md) runs
 the console against a local server while you change it.
 
 ## Documentation
 
-[The Tadoru Console Manual](manual/README.md) covers every page of the console.
-
-The manual of the server is [The Tadoru Manual](../manual/README.md). Its
-[API Reference](../manual/api.md) lists every route that the console calls.
+[The Tadoru Manual](../manual/README.md) covers the server and the console. Its part
+[The console](../manual/README.md#the-console) covers every page of the console. Its
+[API Reference](../manual/server/api.md) lists every route that the console calls.
 
 ## Contributing
 

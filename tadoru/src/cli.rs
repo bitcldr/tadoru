@@ -8961,7 +8961,7 @@ fn unix_time() -> i64 {
 /// answer differs per command. A configuration change has a path through the
 /// running server and a restore has none, so one sentence for both told
 /// somebody to use an API route that does not exist. Found by reading what the
-/// command prints beside what `manual/cli.md` promises.
+/// command prints beside what `manual/server/cli.md` promises.
 fn claim(roots: &Roots, way_out: &str) -> Result<Owner, String> {
     Owner::take(&roots.state.path).map_err(|error| match error {
         // Somebody holds it, so the advice is about them.
@@ -9384,7 +9384,7 @@ mod tests {
     #[test]
     fn the_health_line_keeps_the_order_of_the_manual() {
         let line = |health: serde_json::Value| super::health_line(12, &health);
-        // The two samples of `manual/cli.md`, word for word.
+        // The two samples of `manual/server/cli.md`, word for word.
         assert_eq!(
             line(serde_json::json!({
                 "blocking": {"serving": 3, "sources": 3},
@@ -9416,7 +9416,7 @@ mod tests {
     }
 
     /// The line names a query log in memory, the reason of a log that is off, a full log and an
-    /// old copy, as `manual/cli.md` gives them. Break: leave the place out of the line.
+    /// old copy, as `manual/server/cli.md` gives them. Break: leave the place out of the line.
     #[test]
     fn the_health_line_names_the_place_of_the_query_log() {
         let line = |health: serde_json::Value| super::health_line(12, &health);
@@ -10530,7 +10530,7 @@ mod tests {
                 && said.ends_with("the write path has held this for 20 seconds"),
             "{said}"
         );
-        // Four tries, as `manual/cli.md` says.
+        // Four tries, as `manual/server/cli.md` says.
         assert_eq!(seen.lock().unwrap().len(), 4);
     }
 
@@ -12815,7 +12815,7 @@ mod tests {
         );
 
         // Into an empty configuration, and the names compare equal. The note is a comment,
-        // so it does not come back, which `manual/blocking.md` says.
+        // so it does not come back, which `manual/server/blocking.md` says.
         let (_other, empty) = adopted();
         let list = dir.path().join("exported.txt");
         std::fs::write(&list, &exported).unwrap();

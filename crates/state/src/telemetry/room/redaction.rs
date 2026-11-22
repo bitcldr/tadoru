@@ -26,7 +26,7 @@ use crate::telemetry::{
 };
 
 /// The target of the events here. It is fixed, so that a move of the module keeps the target that
-/// `manual/observability.md` names.
+/// `manual/server/observability.md` names.
 const TARGET: &str = "state::telemetry::room::redaction";
 
 /// How long the exact measure may hold the writer.

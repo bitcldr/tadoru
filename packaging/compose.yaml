@@ -13,7 +13,7 @@ services:
       context: ..
       dockerfile: packaging/Dockerfile
     # To run a release, this replaces the block above, with its version. There is no `latest`
-    # tag. While the repository is private, log in to ghcr.io first (manual/install.md).
+    # tag. While the repository is private, log in to ghcr.io first (manual/server/install.md).
     # image: ghcr.io/bitcldr/tadoru:0.2.0
 
     # Host networking, because a bridge network does not answer yet. The server listens on

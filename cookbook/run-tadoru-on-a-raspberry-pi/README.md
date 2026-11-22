@@ -138,7 +138,7 @@ sudo chmod 0640 /etc/tadoru-update/backup-passphrase
 ### 6. Set up the server
 
 The first start writes the configuration files into `/etc/tadoru`, and a one-time setup token into the state root.
-The token lasts one day. Use it to make the first administrator, as [Accounts](../../manual/accounts.md) says:
+The token lasts one day. Use it to make the first administrator, as [Accounts](../../manual/server/accounts.md) says:
 
 ```bash
 sudo cat /var/lib/tadoru/setup-token
@@ -291,7 +291,7 @@ Ask these questions in this order. The first answer that looks wrong is the caus
 ### If the server does not start after you copied files from another server
 
 Move a server with `tadoru backup` on the old machine and `tadoru restore` on the Pi, as
-[Backup and restore](../../manual/backup.md) says. A plain copy brings three faults:
+[Backup and restore](../../manual/server/backup.md) says. A plain copy brings three faults:
 
 - The files belong to another account. The server runs as `tadoru`, so it cannot open files that belong to your own
   account. It says `unable to open database file` or `Permission denied`. Give the files to the server. The file
@@ -317,7 +317,7 @@ Move a server with `tadoru backup` on the old machine and `tadoru restore` on th
 
 The script does not go back on its own. A new build can bring the databases to a newer schema, and an older build
 refuses such a database. So the way back uses the backup, the binary in it, and fresh roots. "Going back to an older
-build" in [Backup and restore](../../manual/backup.md) has the same steps.
+build" in [Backup and restore](../../manual/server/backup.md) has the same steps.
 
 Use the name of the backup in place of `tadoru-0.1.0-dev.36-20261120T043012Z`:
 
@@ -392,7 +392,7 @@ A backup is three files with one name, such as `tadoru-0.1.0-dev.36-20261120T043
 - `.bin` is the binary that ran. Only that build can restore its own archive into a fresh root, and GitHub deletes a
   pre-release after 20 newer ones.
 
-The backup runs as the `tadoru` account, as [Backup and restore](../../manual/backup.md) says. Its `TMPDIR` is the
+The backup runs as the `tadoru` account, as [Backup and restore](../../manual/server/backup.md) says. Its `TMPDIR` is the
 backup directory, which has mode 0700. So the plain staging copies of the databases never land in a directory that
 others can read.
 

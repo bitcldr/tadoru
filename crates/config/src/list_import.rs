@@ -171,7 +171,7 @@ pub fn exported(blocking: &Blocking, which: Which) -> String {
     for (name, note) in lines {
         // A note is what somebody wrote for the next reader, so it goes where a reader sees
         // it. It is a comment, so reading this file back does not carry it into the
-        // configuration. `manual/blocking.md` says so.
+        // configuration. `manual/server/blocking.md` says so.
         if let Some(note) = note {
             for piece in note.lines() {
                 out.push_str("# ");

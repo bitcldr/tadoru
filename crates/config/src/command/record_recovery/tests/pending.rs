@@ -894,7 +894,7 @@ fn a_change_that_waits_holds_back_the_prune_of_its_journal() {
 #[test]
 fn the_manual_keeps_a_pending_change_of_an_archive_pending() {
     let page = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manual/backup.md"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manual/server/backup.md"),
     )
     .unwrap()
     .split_whitespace()
@@ -904,7 +904,7 @@ fn the_manual_keeps_a_pending_change_of_an_archive_pending() {
         page.contains(
             "a change of the archive that was still pending stays pending after the restore"
         ),
-        "manual/backup.md"
+        "manual/server/backup.md"
     );
     assert!(!page.contains("settles in the recovery of the next start"));
 }

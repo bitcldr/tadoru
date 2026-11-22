@@ -21,7 +21,7 @@ use super::share::{lists_bytes, lists_bytes_until};
 use super::{StoreError, pragma_number};
 
 /// The target of the events here. It is fixed, so that a move of the module keeps the target that
-/// `manual/observability.md` names.
+/// `manual/server/observability.md` names.
 const TARGET: &str = "state::telemetry::recount";
 
 /// The most live data a file holds for its lists to be measured on the writer: the lists are part

@@ -50,7 +50,7 @@ test("the line writes the parameters in the order of their keys, and mandatory b
 
 test("each line that the server writes reads into the fields and back, byte for byte", () => {
   for (const [type, data] of [
-    // From "The types you can write" of manual/zones.md of the server.
+    // From "The types you can write" of manual/server/zones.md of the server.
     ["SVCB", "1 svc.example.com. alpn=h2 port=8443"],
     ["HTTPS", "1 . alpn=h3,h2 no-default-alpn port=8443"],
     ["HTTPS", "1 . mandatory=alpn,port alpn=h2 port=443"],

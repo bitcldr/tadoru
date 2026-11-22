@@ -11,7 +11,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
 use crate::error::StoreError;
 
 /// The target of the events here. It is fixed, so that a move of the module keeps the target that
-/// `manual/observability.md` names.
+/// `manual/server/observability.md` names.
 const TARGET: &str = "state::open";
 
 /// How long a writer waits for another writer before it gives up.
@@ -424,7 +424,7 @@ fn open_with(
     Ok((connection, before))
 }
 
-/// What `manual/databases.md` says of each store, read from the connection that its constructor
+/// What `manual/server/databases.md` says of each store, read from the connection that its constructor
 /// configured, so a change of `Durability` or `Freed` in a store fails `page_tests`.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub mod seen {
@@ -1207,7 +1207,7 @@ mod tests {
         assert_eq!(mode & 0o077, 0, "somebody else can read it: {mode:o}");
     }
 
-    /// Each event of the open names its target, `state::open`, which `manual/observability.md` covers
+    /// Each event of the open names its target, `state::open`, which `manual/server/observability.md` covers
     /// under `state`, so a move of this file keeps the target. The scan reads the file by its place
     /// under `src/`, which the move keeps. Break: drop `target: TARGET,` from the line `migrating`.
     #[test]

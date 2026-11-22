@@ -1,6 +1,6 @@
 //! `tadoru blocklist import` against a running server: `POST /api/blocking/import` over the socket,
 //! with one key for each run and the same bytes at each try (11.02 task 27, ADR-337 point 8,
-//! ADR-150 point 9). `manual/cli.md` says what an operator sees.
+//! ADR-150 point 9). `manual/server/cli.md` says what an operator sees.
 
 use std::path::Path;
 

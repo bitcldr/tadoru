@@ -10,7 +10,7 @@ use super::{QueryRow, Reader, read_query_row};
 use crate::error::StoreError;
 
 /// The target of the events here. It is fixed, so that a move of the module keeps the target that
-/// `manual/observability.md` names.
+/// `manual/server/observability.md` names.
 const TARGET: &str = "state::telemetry::page";
 
 /// The most rows that one page holds. A larger `limit` reads as this.

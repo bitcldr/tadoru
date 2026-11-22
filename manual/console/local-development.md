@@ -9,7 +9,7 @@ the console.
 
 - A Tadoru server that runs on this computer. Its API listens on a Unix socket, `api.sock`, in its
   runtime root, the directory that holds the socket of the server. `--runtime-dir` names that
-  directory ([The command line](../../manual/cli.md)).
+  directory ([The command line](../server/cli.md)).
 - `mise`, which installs the versions of Node and pnpm that the console needs.
 - `socat`, which connects a TCP port to the socket of the server. On a Mac, install it with
   Homebrew: `brew install socat`.

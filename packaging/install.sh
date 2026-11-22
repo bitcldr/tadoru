@@ -11,7 +11,7 @@
 #
 # It fetches nothing. There is no `curl | sh` form and there will not be one. A script piped from a
 # URL runs whatever answers that URL at that moment, with no checksum and no chance to read it
-# first. manual/install.md has the steps that download a release and check it against SHA256SUMS.
+# first. manual/server/install.md has the steps that download a release and check it against SHA256SUMS.
 #
 # Running it twice is safe, and it is not a no-op. It creates the account and the two roots only
 # where they are absent, and it keeps an existing root's own owner and mode. It always replaces

@@ -1307,7 +1307,7 @@ fn blocking_health(blocking: &Blocking, sources: &[config::blocking::Source]) ->
 /// like one. What is serving, what the last pass did, and when the next one is. A row that mixed
 /// them said "224,572 rules" beside "the publisher declares 480 minutes" for two different bodies.
 //
-// The line above this one used to end "Found by review", and `manual/api.md` printed it. A page
+// The line above this one used to end "Found by review", and `manual/server/api.md` printed it. A page
 // for whoever runs the server carries the reason and not where the reason came from.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct SourceReport {
@@ -2060,7 +2060,7 @@ async fn blocking_state(
 /// and unset means off until an `enable`. A misspelling that turns a ten-minute disable into an
 /// unbounded one is worse than a refusal naming the field.
 //
-// This doc comment reaches `manual/api.md`, so it says why rather than where the rule came
+// This doc comment reaches `manual/server/api.md`, so it says why rather than where the rule came
 // from. Review found the typo case, and the manual is not the place for that.
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]

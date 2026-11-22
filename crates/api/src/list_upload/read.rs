@@ -34,7 +34,7 @@ pub const LARGE: u64 = 1024 * 1024;
 /// How long the body of an answer has to reach the client, from the moment it is ready (decision
 /// 520), in place of the 30 seconds of a page of the log. Past it, the watch drops the bytes and the
 /// place, and the body ends with an error: 16 MiB in 120 seconds is a rate of about 140 KiB a
-/// second, which `manual/blocking.md` states.
+/// second, which `manual/server/blocking.md` states.
 pub const DELIVERY: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// The type of a list file that is UTF-8.

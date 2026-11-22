@@ -1,5 +1,5 @@
 # The commands of the repository: the server is the Rust workspace at the root, and the web
-# console is in console/. Run `just` for the list. manual/building.md says what each one needs.
+# console is in console/. Run `just` for the list. manual/server/building.md says what each one needs.
 #
 # `cargo build` never builds the console. `--features console` embeds what console/out/ holds at
 # that moment, so after a pull `just build-all` is the way to a server with the console of the checkout.

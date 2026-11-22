@@ -69,7 +69,7 @@ fn tree(top: &Path, opened: Opened) -> BTreeMap<PathBuf, Entry> {
     found
 }
 
-/// Whether `path` is one of the roots, or one of the locks that `manual/backup.md` says a
+/// Whether `path` is one of the roots, or one of the locks that `manual/server/backup.md` says a
 /// restore takes: the lock of the state root, `auth.gate` and `auth.lock`, and with `--yes`
 /// `prune.lock`. Only those can be made or change in a restore that replaces nothing.
 fn allowed(path: &Path) -> bool {

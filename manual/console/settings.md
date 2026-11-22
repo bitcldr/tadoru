@@ -1146,7 +1146,7 @@ these cases:
   or off. The next request reads the new state.
 - The UDP door of the address does not serve, or has no certificate.
 - The UDP doors refuse every attempt. The server manual says why in
-  [The UDP doors refuse every attempt](../../manual/troubleshooting.md#the-udp-doors-refuse-every-attempt).
+  [The UDP doors refuse every attempt](../server/troubleshooting.md#the-udp-doors-refuse-every-attempt).
 
 The server cannot see three setups that send a browser to the wrong place:
 
@@ -1166,7 +1166,7 @@ The server sends no header that clears the old one. So for up to a day, a browse
 UDP port first. Where nothing answers there, it falls back to TCP. Give that UDP port to no other
 service for a day, because the browser can still send the requests of the console there. The server
 manual says what to do in
-[The console fails over HTTP/3 after a change of ports](../../manual/troubleshooting.md#the-console-fails-over-http3-after-a-change-of-ports).
+[The console fails over HTTP/3 after a change of ports](../server/troubleshooting.md#the-console-fails-over-http3-after-a-change-of-ports).
 
 ### The update check
 
@@ -1191,7 +1191,7 @@ This version of the console does not show what the check finds. The log of the s
 failure, in the warning `the update check failed` with its reason. For now, the list of releases of
 Tadoru does not answer a request with no login, so each check fails with the reason `unavailable`.
 The server manual lists each reason in
-[The update check fails](../../manual/troubleshooting.md#the-update-check-fails).
+[The update check fails](../server/troubleshooting.md#the-update-check-fails).
 
 ### The waits of a TCP connection
 
@@ -1250,7 +1250,7 @@ The kernel cuts the backlog at its cap with no warning, so the server writes a w
 setting is higher. Where the kernel gives a buffer less than the setting, the server writes a
 warning that names the cap, and the socket keeps the size that it got. The server cannot raise a
 cap, because its service has no right to pass the caps. Raise the cap on the host, as
-[The buffers of the kernel](../../manual/install.md#the-buffers-of-the-kernel) in the server manual
+[The buffers of the kernel](../server/install.md#the-buffers-of-the-kernel) in the server manual
 says. A cap is in bytes, so a receive buffer of 4096 KiB, which is 4 MiB, needs `net.core.rmem_max`
 of 4194304 or more. Then restart the server, so that each socket asks again. A save asks again only
 where it changes the setting. A container shares the caps with its host, so set them on the host.
@@ -1353,7 +1353,7 @@ A server build before this one took some lists that hold every public IPv4 addre
 IPv6 address, such as `2000::/3` in either list, or `0.0.0.0/0` in "Trusted proxies". After the
 upgrade, a `node.toml` with such a list stops the start, so you fix the file by hand. A rollback to
 a revision that holds such a list is refused too.
-[A list of proxies the server will not take](../../manual/troubleshooting.md#a-list-of-proxies-the-server-will-not-take)
+[A list of proxies the server will not take](../server/troubleshooting.md#a-list-of-proxies-the-server-will-not-take)
 in the server manual gives the message.
 
 If you do not know the addresses of your proxies yet, write `[]` in the list that the message

@@ -108,7 +108,7 @@ no renewal ran, because the server renews 30 days before the end. Read the log o
 output of `tadoru health`, make sure that `pki/self-signed/` of the state root is in place, or
 restart the server. The state root is the directory that holds the revisions, the databases and the
 secrets of the server. The server manual lists each cause in
-[A self-signed certificate that does not serve](../../manual/troubleshooting.md#a-self-signed-certificate-that-does-not-serve).
+[A self-signed certificate that does not serve](../server/troubleshooting.md#a-self-signed-certificate-that-does-not-serve).
 
 A secret of this node, such as a password, is a file under `secrets/node/` of the state root of the
 server. When the server cannot read one, the panel names the secret and the reason, for example "The
@@ -116,7 +116,7 @@ server cannot read the secret tls_pkcs12_password: the mode of its file is not 0
 needs your attention. Its link opens the row of the password on the This node page, where an admin
 can write it again. The gray line under it says what the reason means, and in most cases what to
 change on the machine of the server. The console never shows the value of a secret.
-[A secret of the node that is unreadable](../../manual/troubleshooting.md#a-secret-of-the-node-that-is-unreadable)
+[A secret of the node that is unreadable](../server/troubleshooting.md#a-secret-of-the-node-that-is-unreadable)
 in the server manual lists each reason.
 
 A problem with a link opens the page where you fix it. Click the words of the problem.

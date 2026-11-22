@@ -13,7 +13,7 @@ use super::recount::Recount;
 use super::{PRUNE_ROWS, Retention, StoreError, checkpoint_without_waiting, room};
 
 /// The target of the events here. It is fixed, so that a move of the module keeps the target that
-/// `manual/observability.md` names.
+/// `manual/server/observability.md` names.
 const TARGET: &str = "state::telemetry::share";
 
 /// The three lists of an hour, which ADR-320 holds to [`Retention::share`] together. The record

@@ -701,7 +701,7 @@ fn large_list() -> String {
 /// sends `enabled` as `null`, which leaves its line as a comment. An older build is before schema
 /// 24 of `control.sqlite` too, so it refuses the state root of this build. So the older build
 /// starts on a copy of the config root that this build wrote, with a fresh state root, as a first
-/// start, as "Going back to an older build" of `manual/backup.md` says. It blocks
+/// start, as "Going back to an older build" of `manual/server/backup.md` says. It blocks
 /// `tracker.example.com`, answers `ads.example.com` and `big.example.org` normally, and names no
 /// source of a removed file. Breaks:
 /// the way back without the delete of the large list, which the older build refuses to start on,

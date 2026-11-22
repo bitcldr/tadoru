@@ -459,11 +459,13 @@ fn no_page_says_that_every_transfer_is_refused() {
             std::fs::read_to_string(root.join("README.md")).expect("README.md reads"),
         ),
     ];
-    for entry in std::fs::read_dir(root.join("manual")).expect("manual/ is there") {
-        let path = entry.expect("a directory entry").path();
-        if path.extension().is_some_and(|kind| kind == "md") {
-            let text = std::fs::read_to_string(&path).expect("a page reads");
-            texts.push((path.display().to_string(), text));
+    for dir in ["manual", "manual/server", "manual/console"] {
+        for entry in std::fs::read_dir(root.join(dir)).expect("the manual directory is there") {
+            let path = entry.expect("a directory entry").path();
+            if path.extension().is_some_and(|kind| kind == "md") {
+                let text = std::fs::read_to_string(&path).expect("a page reads");
+                texts.push((path.display().to_string(), text));
+            }
         }
     }
     assert!(texts.len() > 5, "manual/ has almost nothing in it");

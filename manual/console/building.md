@@ -12,7 +12,7 @@ console against a server while you change it, read
 
 Run every command on this page in `console/`, not at the root of the repository. To build the server
 with this console, read
-[Build with the web console](../../manual/building.md#build-with-the-web-console) in the server
+[Build with the web console](../server/building.md#build-with-the-web-console) in the server
 manual.
 
 ## Install the tools and the packages
@@ -53,7 +53,7 @@ SHA-256 hashes of the styles that the server allows in its content security poli
 `out/` holds an inline script, an event handler attribute such as `onload`, or a `javascript:`
 link, the build stops. The policy of the server refuses each of them.
 
-The image of the server copies the code of the console, but not `tests/`, `docs/` or `manual/`.
+The image of the server copies the code of the console, but not `tests/` or `docs/`.
 Tailwind reads only the sources that `app/globals.css` names, and the image copies each of them.
 To see that the files of the image give the same `out/` as your checkout, run this command. It
 builds a copy of the checkout and a copy of the files of the image, with the Node of your

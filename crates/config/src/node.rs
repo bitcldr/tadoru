@@ -5191,7 +5191,7 @@ mod tests {
         assert_eq!(read(&parse(&edited).unwrap()), list, "{edited}");
     }
 
-    /// The lists of allow entries alone that `manual/configuration.md` gives for an older build
+    /// The lists of allow entries alone that `manual/server/configuration.md` gives for an older build
     /// allow the same addresses as the examples with a deny entry before them, no more (reviews
     /// AT-C-001, Z-001 and AT-C2-001). The test reads both from the page, so a change of the page
     /// alone that trusts one more address fails it. Deleting the deny entries alone would allow
@@ -5202,7 +5202,7 @@ mod tests {
             .parent()
             .and_then(Path::parent)
             .expect("the workspace root is two directories up")
-            .join("manual/configuration.md");
+            .join("manual/server/configuration.md");
         let text = std::fs::read_to_string(&page).expect("the manual page is there");
         // Each block of TOML, with the line of prose just before it.
         let mut blocks: Vec<(String, String)> = Vec::new();

@@ -5249,7 +5249,7 @@ mod tests {
         assert!(would_remove_record_times(root).is_empty());
         remove_record_times(&pinned).unwrap();
         // A directory at a name stops the delete, with the words and the path that
-        // `manual/troubleshooting.md` gives.
+        // `manual/server/troubleshooting.md` gives.
         std::fs::create_dir(&journal).unwrap();
         let error = remove_record_times(&pinned).unwrap_err().to_string();
         assert!(

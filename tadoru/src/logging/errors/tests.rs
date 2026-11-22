@@ -855,7 +855,7 @@ fn the_manual_gives_the_bounds() {
     let manual = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
-        .join("manual");
+        .join("manual/server");
     let page = std::fs::read_to_string(manual.join("observability.md")).unwrap();
     let folded = page.split_whitespace().collect::<Vec<_>>().join(" ");
     let words = [

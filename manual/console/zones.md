@@ -465,7 +465,7 @@ The table has one row for each record, in the order of the zone:
   file writes it, such as `2026-12-01T00:00:00Z`. The server removes the record at that time, or
   later while it holds removals, such as for a zone that is frozen or off. A time that has come
   shows "Past its expiry time" after it while the record is still in the zone. [When a record
-  leaves](../../manual/zones.md#when-a-record-leaves) says when the server holds removals. A record with a comment shows "Comment" and its
+  leaves](../server/zones.md#when-a-record-leaves) says when the server holds removals. A record with a comment shows "Comment" and its
   words, such as `the NAS in the hall`. A record with neither shows nothing more.
 
 A record that is turned off shows in gray, with the word "Off" at the end of its row. The table has

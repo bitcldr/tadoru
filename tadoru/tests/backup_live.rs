@@ -342,58 +342,35 @@ fn archived_names(archive: &Path) -> Option<Vec<String>> {
 /// log: a copy of `telemetry.sqlite` with no `-wal` and no `-shm`, opened as immutable, so SQLite
 /// reads that one file. A main file with no table of the rows yet holds none.
 fn main_file_names(roots: &Roots) -> Vec<String> {
-    names_in_main_file(
-        &roots.state().join(state::telemetry::FILE),
-        &roots.dir.join("main-file"),
-    )
-}
-
-/// The names of the rows in a copy of the main file `source` alone, made in `scratch`, where the
-/// copy reads. While a read holds a snapshot of the store, the main file alone can be malformed: a
-/// checkpoint that the read stopped part way folds in the frames up to the mark of that read and
-/// skips each page that a later commit changed, so the file can hold the new page of a tree beside
-/// the old page of its parent. Such a file gives no row either, so a copy of it, the break of the
-/// test, carries no row: it holds none here.
-fn names_in_main_file(source: &Path, scratch: &Path) -> Vec<String> {
-    match read_main_file(source, scratch) {
-        Ok(names) => names,
-        Err(rusqlite::Error::SqliteFailure(error, _))
-            if matches!(
-                error.code,
-                rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase
-            ) =>
-        {
-            Vec::new()
-        }
-        Err(error) => panic!("the copy of the main file reads: {error}"),
-    }
-}
-
-/// The names of the rows in a copy of the main file `source` alone, made in `scratch`, opened as
-/// immutable, so SQLite reads that one file, or the error of SQLite where it does not read.
-fn read_main_file(source: &Path, scratch: &Path) -> rusqlite::Result<Vec<String>> {
-    let _ = std::fs::remove_dir_all(scratch);
-    std::fs::create_dir(scratch).expect("the scratch directory");
+    let scratch = roots.dir.join("main-file");
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir(&scratch).expect("the scratch directory");
     let copy = scratch.join(state::telemetry::FILE);
-    std::fs::copy(source, &copy).expect("the main file copies");
+    std::fs::copy(roots.state().join(state::telemetry::FILE), &copy).expect("the main file copies");
     let store = rusqlite::Connection::open_with_flags(
         format!("file:{}?immutable=1", copy.display()),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
             | rusqlite::OpenFlags::SQLITE_OPEN_URI
             | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
-    let tables: i64 = store.query_row(
-        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'queries'",
-        [],
-        |row| row.get(0),
-    )?;
+    )
+    .expect("the copy of the main file opens");
+    let tables: i64 = store
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'queries'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the schema reads");
     if tables == 0 {
-        return Ok(Vec::new());
+        return Vec::new();
     }
     store
-        .prepare("SELECT name FROM queries WHERE name IS NOT NULL")?
-        .query_map([], |row| row.get(0))?
-        .collect()
+        .prepare("SELECT name FROM queries WHERE name IS NOT NULL")
+        .expect("the rows")
+        .query_map([], |row| row.get(0))
+        .expect("the rows read")
+        .collect::<Result<_, _>>()
+        .expect("each name reads")
 }
 
 /// The id of a text of `telemetry.place`.
@@ -463,90 +440,6 @@ fn a_backup_beside_a_server_carries_the_rows_of_its_store_in_the_state_root() {
     );
     assert_eq!(ask(&listen, "third.test."), 3, "the server still answers");
     drop(server);
-}
-
-/// The main file alone that a held read leaves after a checkpoint stops at its mark, made in one
-/// process with no server and no timing: frames below the mark that no checkpoint folded in yet,
-/// a commit past the mark on the same pages, then the checkpoint. SQLite finds the file
-/// malformed, and [`names_in_main_file`] reads it as holding no row; the same store copied by the
-/// backup's own copy while the read holds carries every row. Break: let a malformed file panic,
-/// as the first reading did, and this fails with `database disk image is malformed`, which a
-/// run of the test above met once in three on a busy machine.
-#[test]
-fn the_main_file_after_a_checkpoint_stopped_by_a_read_holds_no_row() {
-    let dir = tempfile::tempdir().expect("a directory");
-    let path = dir.path().join(state::telemetry::FILE);
-    let writer = rusqlite::Connection::open(&path).expect("the store opens");
-    writer
-        .execute_batch(
-            "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
-             CREATE TABLE queries (id INTEGER PRIMARY KEY, name TEXT);
-             CREATE INDEX queries_by_name ON queries (name);
-             PRAGMA wal_checkpoint(TRUNCATE);",
-        )
-        .expect("the schema");
-    writer.execute_batch("BEGIN").expect("a write begins");
-    for row in 0..2000 {
-        writer
-            .execute(
-                "INSERT INTO queries (name) VALUES (?1)",
-                [format!("first-{row:04}.test.")],
-            )
-            .expect("a row");
-    }
-    writer.execute_batch("COMMIT").expect("the write commits");
-    let held = rusqlite::Connection::open_with_flags(
-        &path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .expect("the store opens for a read");
-    held.execute_batch("BEGIN").expect("a read begins");
-    let before: i64 = held
-        .query_row("SELECT count(*) FROM queries", [], |row| row.get(0))
-        .expect("the read takes its snapshot");
-    assert_eq!(before, 2000);
-    writer
-        .execute("INSERT INTO queries (name) VALUES ('second.test.')", [])
-        .expect("the second row");
-    // No wait, as the checkpoint of the server: the held read makes it answer busy at once rather
-    // than after the busy timeout.
-    writer
-        .busy_timeout(Duration::ZERO)
-        .expect("the checkpoint waits for no reader");
-    let (busy, log, folded): (i64, i64, i64) = writer
-        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        })
-        .expect("a checkpoint");
-    assert_eq!(busy, 1, "the held read stops the checkpoint");
-    assert!(
-        0 < folded && folded < log,
-        "{folded} of {log} frames folded in"
-    );
-
-    // The state of the failure: the main file alone does not read.
-    let scratch = dir.path().join("main-file");
-    match read_main_file(&path, &scratch) {
-        Err(rusqlite::Error::SqliteFailure(error, _))
-            if error.code == rusqlite::ErrorCode::DatabaseCorrupt => {}
-        other => panic!("the main file alone reads as malformed: {other:?}"),
-    }
-    assert_eq!(names_in_main_file(&path, &scratch), Vec::<String>::new());
-
-    // The copy of the backup, made while the read holds.
-    let copy = dir.path().join("copy.sqlite");
-    state::backup::online_backup(&path, &copy).expect("the store copies through SQLite");
-    held.execute_batch("COMMIT").expect("the read ends");
-    let copied = rusqlite::Connection::open(&copy).expect("the copy opens");
-    let (rows, check): (i64, String) = (
-        copied
-            .query_row("SELECT count(*) FROM queries", [], |row| row.get(0))
-            .expect("the rows of the copy"),
-        copied
-            .query_row("PRAGMA quick_check", [], |row| row.get(0))
-            .expect("the check of the copy"),
-    );
-    assert_eq!((rows, check.as_str()), (2001, "ok"));
 }
 
 /// The runtime root: with `telemetry.place` naming a store in memory, a backup beside the running

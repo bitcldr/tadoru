@@ -753,7 +753,7 @@ fn a_backup_runs_while_the_server_runs() {
 
 /// A rollback to content that is gone is refused, and the message names the directory.
 ///
-/// `manual/cli.md` says a rollback reaches the last ten revisions the server ran, so the
+/// `manual/server/cli.md` says a rollback reaches the last ten revisions the server ran, so the
 /// answer past that has to be one a person can act on. Through the socket the answer used
 /// to be the problem document's `detail` on its own, which read as `No such file or
 /// directory (os error 2)` and named nothing at all. Found by review.
@@ -1157,7 +1157,7 @@ fn queries_are_answered_while_a_backup_runs() {
 ///
 /// The way out differs per command: a `config` change has a path through the running server
 /// and a restore has none. One sentence for both told an operator to use an API route
-/// that does not exist. Found by reading what the command prints beside what `manual/cli.md`
+/// that does not exist. Found by reading what the command prints beside what `manual/server/cli.md`
 /// promises.
 #[test]
 fn a_restore_beside_a_running_server_says_to_stop_it() {

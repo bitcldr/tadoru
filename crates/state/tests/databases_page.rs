@@ -1,4 +1,4 @@
-//! `manual/databases.md` names every store, every table, and each store's journal and sync.
+//! `manual/server/databases.md` names every store, every table, and each store's journal and sync.
 //!
 //! Each store is opened the way a fresh start makes it, in a temporary state root. The page has
 //! one section per store, which starts with a line `## `<file>``, and each table of that store is
@@ -49,7 +49,7 @@ fn section<'a>(page: &'a str, heading: &str) -> Vec<&'a str> {
     let starts = page.lines().filter(|line| *line == heading).count();
     assert_eq!(
         starts, 1,
-        "manual/databases.md has {starts} sections {heading}"
+        "manual/server/databases.md has {starts} sections {heading}"
     );
     page.lines()
         .skip_while(|line| *line != heading)
@@ -95,8 +95,8 @@ fn the_page_names_every_store_and_table() {
     drop(telemetry);
     drop(control);
 
-    let page_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manual/databases.md");
-    let page = std::fs::read_to_string(&page_path).expect("manual/databases.md is there");
+    let page_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manual/server/databases.md");
+    let page = std::fs::read_to_string(&page_path).expect("manual/server/databases.md is there");
 
     // The files a start makes are the stores of the page, and the page adds `leases.sqlite`.
     let made: BTreeSet<String> = std::fs::read_dir(path)
@@ -151,17 +151,17 @@ fn the_page_names_every_store_and_table() {
         assert_eq!(
             listed.len(),
             named.len(),
-            "manual/databases.md names a table of {file} twice"
+            "manual/server/databases.md names a table of {file} twice"
         );
         let missing: Vec<_> = made.difference(&named).collect();
         let invented: Vec<_> = named.difference(&made).collect();
         assert!(
             missing.is_empty(),
-            "manual/databases.md does not name the tables {missing:?} of {file}"
+            "manual/server/databases.md does not name the tables {missing:?} of {file}"
         );
         assert!(
             invented.is_empty(),
-            "manual/databases.md names the tables {invented:?}, which {file} does not make"
+            "manual/server/databases.md names the tables {invented:?}, which {file} does not make"
         );
 
         // The journal mode is kept in the file: WAL for every store but the lock.

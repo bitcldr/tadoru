@@ -6,7 +6,7 @@
 //!
 //! Rendered rather than written, because a written one drifts. The schema is generated
 //! from the handlers' own types, so this is a second rendering of the same source and not
-//! a second source. A test compares what this produces with `manual/api.md` and fails
+//! a second source. A test compares what this produces with `manual/server/api.md` and fails
 //! when they differ, and `TADORU_WRITE_API_REFERENCE=1 cargo test -p api` writes the
 //! file again.
 //!
@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 /// Where the rendered page lives, from the workspace root.
-pub const PAGE: &str = "manual/api.md";
+pub const PAGE: &str = "manual/server/api.md";
 
 /// How a decision is cited in a doc comment.
 const MARKER: &str = "ADR-";
@@ -921,7 +921,7 @@ description says which. `x-max-bytes` counts bytes, where `maxLength` counts cha
 mod tests {
     use super::*;
 
-    /// The page in `manual/` is what this build renders.
+    /// The page in `manual/server/` is what this build renders.
     ///
     /// The schema is generated from the handlers, and this page is generated from the
     /// schema, so a route that changes without the page changing is a page that lies.
