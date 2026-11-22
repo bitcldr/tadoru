@@ -416,10 +416,10 @@ fn the_whole_published_files_read_with_nothing_invalid() {
 
 /// A key for a name written the way an operator writes it.
 ///
-/// Built from the labels rather than from a `Name`, because `Key::from(&Name)` copies the bytes
-/// the compiler already made. Two encoders that share one mistake agree with each other, which
-/// is the symmetric test `00-project/06-rust-style.md` refuses. This is the path a query takes:
-/// labels off a wire name, encoded here. Found by review.
+/// Built from the labels rather than from a `Name`, because `Key::from(&Name)` copies the bytes the
+/// compiler already made. Two encoders that share one mistake agree with each other, which is the
+/// symmetric test that the Rust style refuses. This is the path a query takes: labels off a wire
+/// name, encoded here. Found by review.
 fn key(text: &str) -> Key {
     Key::new(text.split('.').map(str::as_bytes)).unwrap_or_else(|| panic!("a key for {text}"))
 }

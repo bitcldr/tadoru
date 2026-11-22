@@ -195,11 +195,10 @@ impl Default for TtlLimits {
 /// How long an answer outlives its time to live, and the time to live it is
 /// served with then (RFC 8767).
 ///
-/// One word in one atomic, for the reason [`TtlLimits`] gives: a lookup reads
-/// both, a reload writes both, and two atomics let a lookup read a pair that
-/// never held together. The fields are private, unlike those of `TtlLimits`,
-/// because a window with an answer time to live of zero is a pair RFC 8767
-/// section 4 forbids, and ADR-011 asks for a type that cannot hold it.
+/// One word in one atomic, for the reason [`TtlLimits`] gives: a lookup reads both, a reload writes
+/// both, and two atomics let a lookup read a pair that never held together. The fields are private,
+/// unlike those of `TtlLimits`, because a window with an answer time to live of zero is a pair RFC
+/// 8767 section 4 forbids, and the project asks for a type that cannot hold it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StaleLimits {
     /// How long past its time to live an answer is kept. Zero turns serve-stale
@@ -211,8 +210,8 @@ pub struct StaleLimits {
 }
 
 impl StaleLimits {
-    /// A zero window, which is serve-stale off. The tests of phases 02 to 05
-    /// pass it, so they keep testing what they tested.
+    /// A zero window, which is serve-stale off. The tests that do not serve stale pass it, so they
+    /// keep testing what they tested.
     pub const OFF: Self = Self {
         window: Ttl::ZERO,
         answer: Ttl::ZERO,
@@ -284,12 +283,11 @@ pub struct Cached {
     /// write stores a new `Cached`. Swapped under the shard's read lock, so a
     /// hit stays on it. A stale read ignores it.
     claimed: AtomicBool,
-    /// Whether a client's hit read this entry in its life, which the late counter of
-    /// `06-advanced-cache/02-prefetch.md` reads. False on every write, and set by
-    /// [`Cache::mark_asked`] alone: every other read, the walk's among them, leaves it. The mark
-    /// loads it first and stores only where it is false, so a popular entry costs no second write
-    /// per hit. Not the timestamp in `last_used`, because a hit in the millisecond of the write
-    /// reads as none there.
+    /// Whether a client's hit read this entry in its life, which the late counter of the prefetch
+    /// reads. False on every write, and set by [`Cache::mark_asked`] alone: every other read, the
+    /// walk's among them, leaves it. The mark loads it first and stores only where it is false, so
+    /// a popular entry costs no second write per hit. Not the timestamp in `last_used`, because a
+    /// hit in the millisecond of the write reads as none there.
     asked: AtomicBool,
 }
 
@@ -357,11 +355,8 @@ impl Cached {
 
 /// Everything cached about one name.
 ///
-/// One value per name rather than one per name and type, so a name-wide denial
-/// and a per-type answer are written together under one lock and cannot
-/// disagree. `03-negative-caching.md` adds the denial that needs it; this phase
-/// stores only the per-type entries, under the same shape so that adding it is
-/// not a migration.
+/// One value per name rather than one per name and type, so a name-wide denial and a per-type
+/// answer are written together under one lock and cannot disagree.
 ///
 /// The map is private. A caller that could reach in could store a set of one
 /// type under the key of another, and then a lookup for A would answer with
@@ -393,13 +388,11 @@ impl NameEntry {
     /// The type comes from the set rather than from an argument, so the two
     /// cannot disagree.
     ///
-    /// A CNAME excludes every other type at the same name (RFC 1034
-    /// section 3.6.2, restated in RFC 2181 section 10.1), so storing one clears
-    /// the rest and storing anything else clears the CNAME. Without that, a
-    /// name that changed from an address to an alias would keep answering with
-    /// the old address until the old entry expired. DNSSEC lets signatures and
-    /// denial records sit beside a CNAME; nothing stores those until phase 07,
-    /// and this rule is where the exception will go.
+    /// A CNAME excludes every other type at the same name (RFC 1034 section 3.6.2, restated in RFC
+    /// 2181 section 10.1), so storing one clears the rest and storing anything else clears the
+    /// CNAME. Without that, a name that changed from an address to an alias would keep answering
+    /// with the old address until the old entry expired. DNSSEC lets signatures and denial records
+    /// sit beside a CNAME, and this rule makes no exception for them.
     fn insert(&mut self, set: RecordSet, stored: Stored) {
         let rtype = set.rtype();
         self.put(rtype, Value::Positive(set), stored);
@@ -418,16 +411,13 @@ impl NameEntry {
             tick,
             validation,
         } = stored;
-        // A CNAME excludes every other type at the same name (RFC 1034
-        // section 3.6.2, restated in RFC 2181 section 10.1). So a positive
-        // CNAME set clears everything stored beside it, and every other write
-        // removes a positive CNAME set: records of another type and a NODATA
-        // of one both say the name is not an alias. Without that, a name that
-        // changed either way would answer one type as an alias and another
-        // with what it held before, until the older entry expired. DNSSEC
-        // lets signatures and denial records sit beside a CNAME; nothing
-        // stores those until phase 07, and this rule is where the exception
-        // will go.
+        // A CNAME excludes every other type at the same name (RFC 1034 section 3.6.2, restated in
+        // RFC 2181 section 10.1). So a positive CNAME set clears everything stored beside it, and
+        // every other write removes a positive CNAME set: records of another type and a NODATA of
+        // one both say the name is not an alias. Without that, a name that changed either way would
+        // answer one type as an alias and another with what it held before, until the older entry
+        // expired. DNSSEC lets signatures and denial records sit beside a CNAME, and this rule
+        // makes no exception for them.
         //
         // A write displaces what it contradicts, and only that. A NODATA for
         // the CNAME type contradicts nothing stored beside it, so it displaces
@@ -623,8 +613,8 @@ impl NameEntry {
 
     /// File a restored value beside what the name holds, without the rules of an ordinary write:
     /// under `slot`, or as the denial of the name where `slot` is `None`. The failures stay,
-    /// because they are newer than the file, and the restored value stands behind them as the
-    /// stale answer. Both marks of `02-prefetch.md` start clear, as for any write.
+    /// because they are newer than the file, and the restored value stands behind them as the stale
+    /// answer. Both marks of the prefetch start clear, as for any write.
     fn restore(
         &mut self,
         slot: Option<RecordType>,
@@ -888,8 +878,8 @@ impl NameEntry {
 
 /// Whether a hit was inside its time to live.
 ///
-/// An enum rather than a flag, because `stale: false` at a call site says
-/// nothing, and ADR-011 asks for the type.
+/// An enum rather than a flag, because `stale: false` at a call site says nothing, and the project
+/// asks for the type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Freshness {
     Fresh,
@@ -1233,9 +1223,8 @@ impl Cache {
 
     /// What the cache may account for, in bytes, when nobody says otherwise.
     ///
-    /// 64 mebibytes holds a homelab's working set several times over and is a
-    /// small part of the smallest machine this server targets. Configuration
-    /// replaces it in phase 03.
+    /// 64 mebibytes holds a homelab's working set several times over and is a small part of the
+    /// smallest machine this server targets. The setting `cache_bytes` replaces it.
     pub const DEFAULT_BYTES: usize = 64 * 1024 * 1024;
 
     /// Build a cache sized for this machine.
@@ -1849,8 +1838,8 @@ impl Cache {
     /// The lifetime of a bare denial by the limits in force, which only a holder of the write lock
     /// of its shard can read: the guard is the proof, and nothing else reads them for a bare
     /// denial. So no caller can read them before it takes the lock, where a reload can publish a
-    /// lower limit and run its pass over the shard in between (review BD-001). The pause of the
-    /// tests sits here, at the read itself.
+    /// lower limit and run its pass over the shard in between. The pause of the tests sits here, at
+    /// the read itself.
     fn bare_ttl(&self, _shard: &std::sync::RwLockWriteGuard<'_, Shard>, kept: Kept) -> Ttl {
         let ttl = kept_ttl(self.limits().bare(), kept);
         #[cfg(test)]
@@ -2324,13 +2313,13 @@ impl Cache {
 
     /// A trust epoch above `after` that this cache gave nobody before: one more than the higher of
     /// `after` and the last one it gave. A stub or a validating forward with a new chain store
-    /// takes its next epoch here, so two policies that move the epoch of one route over this
-    /// cache, such as two services built from one, never share one, and neither reads what the
-    /// other proved. Review found both given the epoch after `after` (FW1-001).
+    /// takes its next epoch here, so two policies that move the epoch of one route over this cache,
+    /// such as two services built from one, never share one, and neither reads what the other
+    /// proved. Review found both given the epoch after `after`.
     ///
-    /// `None` where no such epoch is left, past `u64::MAX`: the count neither stops nor goes
-    /// round, because either would give one epoch twice (FW2-002). The caller then builds its
-    /// policy under a generation that the cache gives anew, where every part is new.
+    /// `None` where no such epoch is left, past `u64::MAX`: the count neither stops nor goes round,
+    /// because either would give one epoch twice. The caller then builds its policy under a
+    /// generation that the cache gives anew, where every part is new.
     pub fn next_epoch(&self, after: u64) -> Option<u64> {
         let mut issued = self.epochs.load(Ordering::Relaxed);
         loop {
@@ -2518,10 +2507,10 @@ mod tests {
         CacheKey::new(name(wire), Class::IN, Generation::INITIAL)
     }
 
-    /// The wall clock a stale read judges a signature against, which no test of phase 06 needs.
+    /// The wall clock a stale read judges a signature against, which no test needs to move.
     const WALL: u32 = 1_790_000_000;
 
-    /// What a write of phase 06 stores beside its value: no DNSSEC state.
+    /// What a write stores beside its value in these tests: no DNSSEC state.
     fn stored(ttl: Ttl, expires_at: Instant, tick: u64) -> Stored {
         Stored {
             ttl,
@@ -2623,7 +2612,7 @@ mod tests {
 
     /// Each trust epoch that the cache gives is above the one asked after and above every one it
     /// gave, so two moves from one epoch get two. Past the last epoch the cache gives none, and
-    /// never one of before (FW2-002).
+    /// never one of before.
     #[test]
     fn each_epoch_given_is_new_and_none_past_the_last() {
         let cache = Cache::new(TtlLimits::default(), StaleLimits::OFF, Cache::DEFAULT_BYTES);
@@ -3758,9 +3747,8 @@ mod tests {
         assert_ne!(cache.counted(&internet), cache.counted(&chaos));
     }
 
-    /// ADR-004 makes an entry from an older configuration stale whatever its
-    /// TTL says, so the current generation has to be able to take a stale
-    /// entry's place in a full cache.
+    /// An entry from an older configuration is stale whatever its TTL says, so the current
+    /// generation has to be able to take a stale entry's place in a full cache.
     ///
     /// It cannot if the two generations share a count. Every lookup under the
     /// new generation would raise the old entry's count as well, the two would
@@ -4268,9 +4256,8 @@ mod tests {
         assert_eq!(cache.len(), 1);
     }
 
-    /// Two types at one name are one entry, written under one lock. This is the
-    /// shape `03-negative-caching.md` needs, so a denial and an answer cannot
-    /// disagree.
+    /// Two types at one name are one entry, written under one lock. This is the shape that a denial
+    /// and an answer need, so they cannot disagree.
     #[test]
     fn two_types_at_one_name_are_one_entry() {
         let cache = cache();
@@ -6410,9 +6397,9 @@ mod tests {
         );
     }
 
-    /// How long a write of a full cache of the default size takes, and the longest one shard's
-    /// read lock is held, for `docs/99-reference/benchmarks.md`. Ignored, because it fills 64
-    /// mebibytes: `cargo test --release -p cache --lib -- --ignored --nocapture measure`.
+    /// How long a write of a full cache of the default size takes, and the longest one shard's read
+    /// lock is held, for the benchmark record. Ignored, because it fills 64 mebibytes:
+    /// `cargo test --release -p cache --lib -- --ignored --nocapture measure`.
     #[test]
     #[ignore]
     fn measure_a_full_snapshot() {
@@ -6455,10 +6442,10 @@ mod tests {
         );
     }
 
-    /// How long a browse and a flush of everything hold each shard's lock at 200,000 names, for
-    /// `docs/99-reference/benchmarks.md`. Every name sits under `example.com`, so a browse of it
-    /// counts 200,000 labels, which is the most a browse can do. Ignored, because it fills about
-    /// 200 mebibytes: `cargo test --release -p cache --lib -- --ignored --nocapture measure`.
+    /// How long a browse and a flush of everything hold each shard's lock at 200,000 names, for the
+    /// benchmark record. Every name sits under `example.com`, so a browse of it counts 200,000
+    /// labels, which is the most a browse can do. Ignored, because it fills about 200 mebibytes:
+    /// `cargo test --release -p cache --lib -- --ignored --nocapture measure`.
     #[test]
     #[ignore]
     fn measure_a_browse_and_a_flush() {
@@ -6633,8 +6620,8 @@ mod tests {
         );
     }
 
-    /// ADR-004: an entry from an older configuration is stale whatever its TTL
-    /// says, and the lookup missing is what makes that true.
+    /// An entry from an older configuration is stale whatever its TTL says, and the lookup missing
+    /// is what makes that true.
     #[test]
     fn a_new_generation_does_not_see_the_old_entries() {
         let cache = cache();
@@ -7231,9 +7218,9 @@ mod tests {
             assert!(shard(&cache, 3).in_step());
         }
 
-        /// R1. A store paused before the write lock of its shard, while a reload lowers the limit
-        /// and runs its pass, reads the new limit once it holds the lock: to 0 it stores nothing,
-        /// and to 100 it stores 100 and not the 300 that ran when it started.
+        /// A store paused before the write lock of its shard, while a reload lowers the limit and
+        /// runs its pass, reads the new limit once it holds the lock: to 0 it stores nothing, and
+        /// to 100 it stores 100 and not the 300 that ran when it started.
         #[test]
         fn a_store_paused_before_its_lock_reads_the_limit_that_runs() {
             for (after, stored) in [(0, None), (100, Some(100))] {
@@ -7254,10 +7241,10 @@ mod tests {
             }
         }
 
-        /// R2. A store that holds the lock and read the old limit, while the reload publishes the
-        /// new one: the reload's pass waits for the lock and drops what the store wrote. At the
-        /// read the store holds the write lock of its shard, so no reload can publish and finish
-        /// its pass between the read and the lock (review BD-001).
+        /// A store that holds the lock and read the old limit, while the reload publishes the new
+        /// one: the reload's pass waits for the lock and drops what the store wrote. At the read
+        /// the store holds the write lock of its shard, so no reload can publish and finish its
+        /// pass between the read and the lock.
         #[test]
         fn a_store_that_read_the_old_limit_is_dropped_by_the_pass() {
             let cache = with(limits(0, 86_400, 300), 1);
@@ -7404,9 +7391,9 @@ mod tests {
             assert_eq!(cache.limits(), second);
         }
 
-        /// R3, stress beside R1 and R2 and no gate on its own: four threads store bare denials
-        /// across eight shards while the limit goes from 300 to 0. Once the reload returns and the
-        /// threads end, no bare denial is left, whatever the schedule was.
+        /// A stress test with no gate on its own: four threads store bare denials across eight
+        /// shards while the limit goes from 300 to 0. Once the reload returns and the threads end,
+        /// no bare denial is left, whatever the schedule was.
         #[test]
         fn no_bare_denial_outlives_a_reload_to_zero() {
             let cache = with(limits(0, 86_400, 300), 8);
@@ -8333,7 +8320,7 @@ mod tests {
 
         /// The part of a forward holds a name outside its suffix where an alias of its answers
         /// leads there, and a snapshot of it reads back and loads into the part of the forward.
-        /// Review found the reader refusing the whole file for it (FN1-001).
+        /// Review found the reader refusing the whole file for it.
         #[test]
         fn a_snapshot_keeps_a_name_of_a_forward_outside_its_suffix() {
             let cache = snapshot_cache();

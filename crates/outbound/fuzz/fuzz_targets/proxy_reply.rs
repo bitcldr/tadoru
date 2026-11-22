@@ -16,8 +16,6 @@
 //! the regressions hold too. cargo-fuzz sets `cfg(fuzzing)`, which builds that module. The
 //! property that a reader takes only its own length, and not the tunnel bytes after it, needs the
 //! length that a generator wrote, so the unit tests of the oracle hold it.
-//!
-//! `docs/11-console-parity/08-outbound-proxy.md`, "The oracle of the tests", has the rules.
 
 #![no_main]
 

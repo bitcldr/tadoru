@@ -2,10 +2,9 @@
 //!
 //! It writes three structures: the certificate signing request of an order (RFC 2986), the
 //! self-signed certificate of a TLS-ALPN-01 challenge (RFC 8737 section 3), and the self-signed
-//! certificate of a node that `tls_self_signed` turns on (`11-console-parity/07-web-service.md`,
-//! decision 347). It reads four fields of
-//! an issued certificate: the serial number, `notBefore`, `notAfter` and the key identifier of the
-//! Authority Key Identifier extension (RFC 5280 section 4.2.1.1). Renewal needs the dates, and the
+//! certificate of a node that `tls_self_signed` turns on. It reads four fields of an issued
+//! certificate: the serial number, `notBefore`, `notAfter` and the key identifier of the Authority
+//! Key Identifier extension (RFC 5280 section 4.2.1.1). Renewal needs the dates, and the
 //! certificate ID of RFC 9773 needs the serial number and the key identifier.
 //!
 //! The reader takes bytes from an authority, so it never panics, and a length past the input is an
@@ -281,7 +280,7 @@ pub fn node_certificate(
     }
     let names: Vec<&[u8]> = names.iter().map(Vec::as_slice).collect();
     // `digitalSignature` is bit 0: one octet, seven unused bits, and 0x80, the one named bit
-    // encoded with its trailing zeros removed (X.690 section 11.2.2, review SR-P-006).
+    // encoded with its trailing zeros removed (X.690 section 11.2.2).
     const DIGITAL_SIGNATURE: &[u8] = &[0x03, 0x02, 0x07, 0x80];
     let extensions = sequence(&[
         &extension(oid::BASIC_CONSTRAINTS, true, &sequence(&[])),

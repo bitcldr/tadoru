@@ -6,8 +6,7 @@ license.workspace = true
 repository.workspace = true
 description = "The server side of HTTP/3 over QUIC: the glue that lets the h3 library run on quinn, with bounds on what h3 holds of each stream and connection, a reader of the pseudo-header fields of the head of a request, which h3 folds, and a runtime of quinn that ties a value to the driver of each connection that an endpoint accepts, which every QUIC listener of server and api runs on. It holds no router, no setting, no listener, no metric and no DNS, and it opens no file."
 
-# Rule: no crate of the workspace, so `server` and `api` can both depend on it (ADR-367,
-# `docs/00-project/01-architecture.md`).
+# Rule: no crate of the workspace, so `server` and `api` can both depend on it.
 [features]
 default = ["glue", "tracking"]
 # The glue over quinn. The fuzz target needs the reader alone, so it builds with no default
@@ -20,16 +19,16 @@ tracking = ["dep:quinn"]
 test-support = ["tracking"]
 
 [dependencies]
-# The library of QUIC (ADR-001).
+# The library of QUIC.
 quinn = { workspace = true, optional = true }
-# The library of HTTP/3 (ADR-001). The feature shows the traits of `h3::quic` that this glue
-# implements, and the reader of frames that the harness of the tests runs.
+# The library of HTTP/3. The feature shows the traits of `h3::quic` that this glue implements, and
+# the reader of frames that the harness of the tests runs.
 h3 = { workspace = true, optional = true, features = ["i-implement-a-third-party-backend-and-opt-into-breaking-changes"] }
 bytes = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The harness runs the real reader of frames of `h3` over the reader of this crate, with or without
-# the glue, and measures what it holds (ADR-367 point 2).
+# the glue, and measures what it holds.
 h3 = { workspace = true, features = ["i-implement-a-third-party-backend-and-opt-into-breaking-changes"] }
 bytes.workspace = true
 quinn.workspace = true

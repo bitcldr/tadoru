@@ -36,7 +36,7 @@ pub enum RotateError {
     NoAccount { directory: String },
     #[error("the authority could not be reached: {0}")]
     Client(#[from] ClientError),
-    /// The step and a category, never the text of the authority (task 8s, kind K4).
+    /// The step and a category, never the text of the authority.
     #[error("{0}")]
     Problem(Problem),
     #[error(

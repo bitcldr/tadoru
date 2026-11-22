@@ -1,6 +1,5 @@
-//! The renewal task: it decides when an order runs, asks the authority for renewal information
-//! (RFC 9773), waits after a failure, and waits while the wall clock is not trusted
-//! (`08-encrypted-transports/06-acme.md`, When the server renews).
+//! The renewal task: it decides when an order runs, asks the authority for renewal information (RFC
+//! 9773), waits after a failure, and waits while the wall clock is not trusted.
 //!
 //! The decision is [`next`], a function of the time, the plan and the certificate that serves. It
 //! touches no socket and no clock. [`Task::turn`] reads the facts, acts on the decision, and says
@@ -634,8 +633,7 @@ fn json_of(status: u16, body: &[u8], what: &str) -> Result<serde_json::Value, St
     if status != 200 {
         return Err(format!("{what} answered {status}"));
     }
-    // The place of the error alone: the message of `serde_json` can quote a value of the
-    // authority (task 8s, review LS2-003).
+    // The place of the error alone: the message of `serde_json` can quote a value of the authority.
     serde_json::from_slice(body).map_err(|error| {
         format!(
             "{what} is not JSON, at line {} column {}",
@@ -1102,10 +1100,9 @@ mod tests {
         assert!(authority.seen().is_empty(), "{:?}", authority.seen());
     }
 
-    /// A directory or renewal information that is not JSON is logged by its line and column
-    /// through the real warning, in the text form and the JSON form, and no text of the answer
-    /// shows (review LS2-003). The line is there, so the capture reads it. Break: the message of
-    /// the parser kept.
+    /// A directory or renewal information that is not JSON is logged by its line and column through
+    /// the real warning, in the text form and the JSON form, and no text of the answer shows. The
+    /// line is there, so the capture reads it. Break: the message of the parser kept.
     #[tokio::test(flavor = "current_thread")]
     async fn renewal_information_that_is_not_json_is_logged_by_its_place() {
         for json in [false, true] {
@@ -1144,7 +1141,7 @@ mod tests {
                 assert!(log.contains(said), "{json}: {log}");
                 assert!(!log.contains("hunter2"), "{json}: {log}");
                 // The message of the parser, which reads "expected value at ..." here, is not in
-                // the line, though this parser quotes no input (review LS2-003).
+                // the line, though this parser quotes no input.
                 assert!(!log.contains("expected"), "{json}: {log}");
             }
         }
@@ -1336,14 +1333,13 @@ mod tests {
 
     /// An order that the authority refuses is logged by its step and a category, in the text form
     /// and the JSON form, and so is the problem of the health report. Each answer holds a detail
-    /// with a URL of its own and a user and a password, which never shows (task 8s, kind K4). A
-    /// known type shows by its name. A type that no list names, the type of this client sent by
-    /// the authority, a status that the authority names as a type, and a document with no type all
-    /// read as a problem that this server does not know, at the account, the challenge, the
-    /// authorization and the finalize (reviews LS2-001, LS2-002). An answer with no document shows
-    /// its own status. The line is there, so the capture reads it. Breaks: the detail in the text
-    /// of a problem; a type of this client that the authority sends read as one; a status read
-    /// from the type.
+    /// with a URL of its own and a user and a password, which never shows. A known type shows by
+    /// its name. A type that no list names, the type of this client sent by the authority, a status
+    /// that the authority names as a type, and a document with no type all read as a problem that
+    /// this server does not know, at the account, the challenge, the authorization and the
+    /// finalize. An answer with no document shows its own status. The line is there, so the capture
+    /// reads it. Breaks: the detail in the text of a problem; a type of this client that the
+    /// authority sends read as one; a status read from the type.
     #[tokio::test(flavor = "current_thread")]
     async fn a_refusal_of_the_authority_is_logged_by_its_category() {
         const DETAIL: &str = "hunter2-detail at https://user:hunter2@ca.test/x";
@@ -1811,13 +1807,12 @@ mod tests {
         assert_eq!(fake.lock().unwrap().requests.len(), 5);
     }
 
-    /// A store whose files do not read gives its warning through the real lines of the task, in
-    /// the text form and the JSON form, and the warning quotes no value of the files (reviews
-    /// LS1-001, LS1-A-007, LS1F-001). Each case has its own sentinel: a pointer `current` at no
-    /// certificate, an `order.toml` with a string where a list goes, an `account.toml` of
-    /// another directory with a user, a password, a path and a query, and an `order.toml` that
-    /// reads and names other names than the leaf. The line of each is there,
-    /// so the capture reads it. Breaks: the text of the pointer in the path of its error;
+    /// A store whose files do not read gives its warning through the real lines of the task, in the
+    /// text form and the JSON form, and the warning quotes no value of the files. Each case has its
+    /// own sentinel: a pointer `current` at no certificate, an `order.toml` with a string where a
+    /// list goes, an `account.toml` of another directory with a user, a password, a path and a
+    /// query, and an `order.toml` that reads and names other names than the leaf. The line of each
+    /// is there, so the capture reads it. Breaks: the text of the pointer in the path of its error;
     /// `unread_at` with the message of the parser; the stored directory shown whole.
     #[tokio::test(flavor = "current_thread")]
     async fn a_store_that_does_not_read_is_logged_with_no_value_of_it() {
@@ -1845,7 +1840,7 @@ mod tests {
                         "the ACME certificate that serves could not be read"
                     }
                     // An `order.toml` that reads, whose names are not those of the leaf, so the
-                    // check of the leaf refuses it (review LS1F-001).
+                    // check of the leaf refuses it.
                     3 => {
                         let current = serve_certificate(&task.store, &directory);
                         let order = acme

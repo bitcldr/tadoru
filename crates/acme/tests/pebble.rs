@@ -1,5 +1,4 @@
-//! An order against Pebble, the test authority of Let's Encrypt, with each challenge
-//! (`08-encrypted-transports/06-acme.md`, Testing).
+//! An order against Pebble, the test authority of Let's Encrypt, with each challenge.
 //!
 //! Ignored unless `TADORU_PEBBLE` names the directory of a running Pebble. `TADORU_PEBBLE_CA` names
 //! the PEM file of the authority that signed the HTTPS certificate of Pebble, which is

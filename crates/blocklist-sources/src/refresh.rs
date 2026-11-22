@@ -1,15 +1,12 @@
 //! The task that keeps the sources current.
 //!
 //! One pass per interval, one source at a time. A pass fetches a body, reads it with the
-//! `blocklist` reader, and says what it found. The gates, the artifact on disk, the compiled
-//! sets the query path reads and the records an operator asks about are
-//! `02-atomic-list-compilation.md`, and this is the shape they grow into.
+//! `blocklist` reader, and says what it found.
 //!
-//! What it does today: it fetches a source, reads it, gates it on six numbers, compiles it, makes
-//! the compiled set current and writes the pair to disk, so a name in a list is blocked from the
-//! pass that read it and from the first query after a restart. Each source has its own due time,
-//! from its own setting or from the expiry its publisher declares. What it does not do yet: one
-//! pass at a time with a manual refresh, and the two operator routes.
+//! What it does: it fetches a source, reads it, gates it on six numbers, compiles it, makes the
+//! compiled set current and writes the pair to disk, so a name in a list is blocked from the pass
+//! that read it and from the first query after a restart. Each source has its own due time, from
+//! its own setting or from the expiry its publisher declares.
 //!
 //! Sequential rather than parallel. Three lists are three fetches of a few megabytes and one
 //! sort each, and doing them together on a machine with one core is how a refresh becomes
@@ -31,8 +28,8 @@ use crate::store;
 
 /// How long to wait before trying a source that did not arrive.
 ///
-/// A boot often runs before the network is up. `02-atomic-list-compilation.md` makes this a
-/// backoff per source, and one short wait for the whole pass is what this slice has.
+/// A boot often runs before the network is up, so a source that did not arrive is tried again after
+/// this wait.
 pub const RETRY: Duration = Duration::from_secs(30);
 
 /// How long between passes, where nothing says otherwise.
@@ -177,8 +174,7 @@ fn declared_expiry(outcome: &Outcome) -> Option<u32> {
 /// Why a stored set of a source with a `path` is not the set of the list file of a revision.
 ///
 /// A start serves a stored set of a list file only where the file that the revision holds is the
-/// body that the set was compiled from (`11-console-parity/02-allow-and-block-lists.md`, "The
-/// start"). Each of these leaves the source to the first pass.
+/// body that the set was compiled from. Each of these leaves the source to the first pass.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum NotTheFile {
     /// The revision holds no file at the path of the source.
@@ -243,13 +239,13 @@ fn judged(
 /// The list files of one revision, as a start holds a stored set to them.
 ///
 /// One rule for [`load`] and for `tadoru blocklist status` with the server stopped, so the two
-/// cannot disagree (review LS2-C3-002, decisions 427 and 429). Where the stored body is in memory,
-/// the SHA-256 of the body against the digest of the file in the recorded manifest of the revision
-/// decides, with no read of the file. That manifest is what `verified_current` checked the
-/// generation against before a start loads. Where the body is not in memory, or the record does not
-/// read, the file is read with [`config::ConfigManager::file_of`] and its blake3 is compared with
-/// the `record.body` of the artifact. Each path is read once, so sources that share a file cost one
-/// read, and each source compares its own body.
+/// cannot disagree. Where the stored body is in memory, the SHA-256 of the body against the digest
+/// of the file in the recorded manifest of the revision decides, with no read of the file. That
+/// manifest is what `verified_current` checked the generation against before a start loads. Where
+/// the body is not in memory, or the record does not read, the file is read with
+/// [`config::ConfigManager::file_of`] and its blake3 is compared with the `record.body` of the
+/// artifact. Each path is read once, so sources that share a file cost one read, and each source
+/// compares its own body.
 ///
 /// It reads files of up to the bound of a list file, so a caller on a runtime runs it on a blocking
 /// thread.
@@ -307,7 +303,7 @@ impl RevisionFiles {
         // `store::held` gives the body only where its blake3 is `record.body`, so the body is the
         // one the set was compiled from. Not `list_digest`: `snapshot_of` reads the generation
         // again with no look at the manifest, so a file replaced after the check can be what that
-        // digest describes (review LS2-C2-001).
+        // digest describes.
         if let Some(bytes) = stored
             && let Some(digests) = self.recorded()
         {
@@ -326,10 +322,10 @@ impl RevisionFiles {
     ///
     /// It says that the two differ, and nothing of what the start makes of it: the reconcile can
     /// take the edit or refuse it, for a reason of this file or of another. The checkout is
-    /// compared with the recorded manifest, so a damaged file of the generation hides no edit
-    /// (review LS2-C3-003). Where the record does not read, it is compared with the file of the
-    /// generation, and a file there that does not read is no edit: that is damage, which
-    /// [`RevisionFiles::matches`] reports. Reads of up to the bound of a file at `path`.
+    /// compared with the recorded manifest, so a damaged file of the generation hides no edit.
+    /// Where the record does not read, it is compared with the file of the generation, and a file
+    /// there that does not read is no edit: that is damage, which [`RevisionFiles::matches`]
+    /// reports. Reads of up to the bound of a file at `path`.
     pub fn edit_waits(&mut self, path: &std::path::Path) -> bool {
         let checkout = checkout_file(&self.manager.roots().config.path, path);
         if let Some(digests) = self.recorded() {
@@ -925,9 +921,8 @@ impl Refresher {
             .unwrap_or(Refreshed::Failed)
     }
 
-    /// The pass of an upload that names `accept` (`11-console-parity/02-allow-and-block-lists.md`,
-    /// "A smaller list"): one pass over `id` that takes the body `checksum`, pinned to `revision`,
-    /// the revision of the upload.
+    /// The pass of an upload that names `accept`: one pass over `id` that takes the body
+    /// `checksum`, pinned to `revision`, the revision of the upload.
     ///
     /// It waits for the guard of the pass by `deadline`, where [`Refresher::one`] refuses at once,
     /// and reads the clock before the wait and once it holds the guard, because a wait with a timer
@@ -1256,12 +1251,12 @@ impl Refresher {
         });
         let published = replaced.is_some();
         drop(replaced);
-        // The prepared pair of a pinned pass, named where its set was published and removed where it
-        // was not, off the runtime and after the lock, while this pass still holds the guard of the
-        // passes, so no other pass writes the pair meanwhile (review UA2-001). A crash between the
-        // publish and the rename leaves the pair before the accept on disk: the next start serves
-        // nothing for the source, and its first pass refuses the list against that pair, so the
-        // accept is asked again.
+        // The prepared pair of a pinned pass, named where its set was published and removed where
+        // it was not, off the runtime and after the lock, while this pass still holds the guard of
+        // the passes, so no other pass writes the pair meanwhile. A crash between the publish and
+        // the rename leaves the pair before the accept on disk: the next start serves nothing for
+        // the source, and its first pass refuses the list against that pair, so the accept is asked
+        // again.
         let committed = match prepared {
             None => None,
             Some(prepared) => {
@@ -1385,9 +1380,8 @@ pub(crate) mod hooks {
 
 /// When one source is next due, and what settings that was decided under.
 ///
-/// The sweep keeps one for each source it read, and publishes them all as [`NextReads`], so a
-/// route can say when the next read is (`11-console-parity/02-allow-and-block-lists.md`, "The time
-/// of the next read").
+/// The sweep keeps one for each source it read, and publishes them all as [`NextReads`], so a route
+/// can say when the next read is.
 ///
 /// The settings travel with the time because a deadline is only good for the source it was set for.
 /// A URL edit, or a change to a setting the compiled bytes depend on, makes the source due now: the
@@ -1518,12 +1512,12 @@ pub async fn keep_current(
         // Taken before the revision and the sources are read. A sweep that waited through a refresh
         // of every source read them first, then swept a list from minutes before: it fetched a
         // source the revision had dropped, and narrowed the records to a list without the source
-        // the revision had added. Found by review.
-        // A test of the running binary holds the sweep here while a file it names exists, so a
-        // set that a revision no longer names stays in memory for as long as the test looks at the
-        // query path (`tadoru/tests/list_delete.rs`, reviews LD-F-002 and LD-G-004). The sweep
-        // says that it waits by a second file beside it, `<file>.held`, so the test knows that no
-        // run of the sweep is in progress. A build with debug assertions alone reads the variable.
+        // the revision had added. Found by review. A test of the running binary holds the sweep
+        // here while a file it names exists, so a set that a revision no longer names stays in
+        // memory for as long as the test looks at the query path (`tadoru/tests/list_delete.rs`).
+        // The sweep says that it waits by a second file beside it, `<file>.held`, so the test knows
+        // that no run of the sweep is in progress. A build with debug assertions alone reads the
+        // variable.
         #[cfg(debug_assertions)]
         if let Some(held) = std::env::var_os("TADORU_TEST_HOLD_SWEEP") {
             let held = std::path::PathBuf::from(held);
@@ -1766,7 +1760,7 @@ pub async fn keep_current(
             // address and these numbers, and the publish that follows from it. Both inside
             // `while_current`, so no revision lands between the answer and the store: one that did
             // made a set current under a revision that never asked for it, and the next pass over
-            // that source was a day away. That is the serialization point the design asks for.
+            // that source was a day away.
             //
             // A pass that started before a change publishes nothing, and it writes no record
             // either: a record saying a source was read is a record about the settings that read it.
@@ -1890,8 +1884,7 @@ pub async fn keep_current(
         // Which sources are named is read inside the deletion rather than before it. A revision can
         // land while this waits for a thread, and a list of names from before it can name a source
         // an operator just added back. What remains is the moment between reading the names and the
-        // unlink, which the serialization point of the manual refresh task closes for every writer
-        // at once. Found by review.
+        // unlink. Found by review.
         let state = roots.state.path.clone();
         let reading = Arc::clone(live);
         let gone = tokio::task::spawn_blocking(move || {
@@ -2345,9 +2338,9 @@ pub(crate) async fn pass_over(
             // The admission of the fetch, after the read of the artifact, which can take a while:
             // the last look at the revision before the fetch starts. A revision that went in force
             // meanwhile can carry other routes, so the pass fetches nothing under the way of its
-            // own revision, and the caller reads the source again later (reviews PW-Z-002 and
-            // PW-V-002). One that goes in force after this look is not seen by this fetch.
-            // A pass with no `Live`, as with the server stopped, has one revision only.
+            // own revision, and the caller reads the source again later. One that goes in force
+            // after this look is not seen by this fetch. A pass with no `Live`, as with the server
+            // stopped, has one revision only.
             if revision
                 .manager
                 .live()
@@ -2570,12 +2563,10 @@ async fn read_and_publish(
     // The read and the compile are on a blocking thread. Two million names is a sort that
     // takes seconds, and this runs beside the query path.
     //
-    // The cheap gate is inside, between the read and the sort. That is the order
-    // `02-atomic-list-compilation.md` sets, and the reason is that an HTML error page must not
-    // reach a sort. Running it after `finish` paid for the compile of every body that was
-    // never going to be used. Found by review.
-    // What the publisher says about their own file. It goes in the record an operator reads, and
-    // the count is a gate.
+    // The cheap gate is inside, between the read and the sort. That is the order, and the reason is
+    // that an HTML error page must not reach a sort. Running it after `finish` paid for the compile
+    // of every body that was never going to be used. Found by review. What the publisher says about
+    // their own file. It goes in the record an operator reads, and the count is a gate.
     let declared = blocklist::header::read(&body);
     record.declared = declared.declared;
     record.expires = declared.expires;
@@ -2787,11 +2778,11 @@ fn unix_time() -> i64 {
 ///
 /// One component at a time, each with `O_NOFOLLOW`, and each relative to the directory the last
 /// step opened. That is what closes the race a check-then-open cannot: below the config root, no
-/// step of the path is resolved twice, so there is no moment between a check and an open for a
-/// link to arrive in. The version before this one looked at each step with `lstat` and then
-/// opened the whole path, which a directory swapped in the meantime got past: the `lstat` and the
-/// open both resolved through the new link, so they agreed with each other. Review found that,
-/// and `openat` is what the design asked for.
+/// step of the path is resolved twice, so there is no moment between a check and an open for a link
+/// to arrive in. The version before this one looked at each step with `lstat` and then opened the
+/// whole path, which a directory swapped in the meantime got past: the `lstat` and the open both
+/// resolved through the new link, so they agreed with each other. Review found that, and `openat`
+/// is the fix.
 ///
 /// Three limits, stated because a reader deserves them as well as the guard.
 ///
@@ -2998,8 +2989,8 @@ fn next(waiting: Duration) -> Duration {
     waiting.saturating_add(Duration::from_secs(spread))
 }
 
-/// A task of this crate that ended without its result, by its id and how it ended, and never by
-/// the message of a panic, which the panic hook writes to standard error (task 8s, kind K5).
+/// A task of this crate that ended without its result, by its id and how it ended, and never by the
+/// message of a panic, which the panic hook writes to standard error.
 fn ended(error: &tokio::task::JoinError) -> tadoru_core::TaskEnded {
     let id = error.id().to_string().parse().unwrap_or_default();
     match error.is_panic() {
@@ -3979,9 +3970,8 @@ mod tests {
         pass_now(manager, None, &source, None, limits).await.0
     }
 
-    /// The pair that a build before task 12 wrote for the one source of `blocking` from `body`, a
-    /// hand edit of the checkout that no revision took: that build read the list file of the
-    /// checkout.
+    /// The pair that a build that read the list file of the checkout wrote for the one source of
+    /// `blocking` from `body`, a hand edit of the checkout that no revision took.
     async fn stored_from_checkout(
         manager: &Arc<config::ConfigManager>,
         blocking: &config::blocking::Blocking,
@@ -4041,8 +4031,8 @@ mod tests {
             "the newer stored set served after a rollback to an older file"
         );
 
-        // The stored set of a hand edit of the checkout that no revision took, as a build before
-        // task 12 wrote it.
+        // The stored set of a hand edit of the checkout that no revision took, as a build that read
+        // the list file of the checkout wrote it.
         std::fs::write(roots.config.path.join("blocklists/ours.txt"), names("f")).unwrap();
         let outcome = stored_from_checkout(&manager, &back, &names("f")).await;
         assert!(matches!(outcome, Outcome::Read { .. }), "{outcome:?}");
@@ -4087,9 +4077,8 @@ mod tests {
     }
 
     /// A list file of the revision that does not read as the manifest recorded it: `revision_file`
-    /// says why, and a start with no stored body in memory serves nothing for the source (review
-    /// LS2-A-004). Break: take a refused read of `file_of` as the file, or serve where the read
-    /// failed.
+    /// says why, and a start with no stored body in memory serves nothing for the source. Break:
+    /// take a refused read of `file_of` as the file, or serve where the read failed.
     #[tokio::test]
     async fn a_start_serves_nothing_from_a_damaged_list_file_of_the_revision() {
         let dir = tempfile::tempdir().unwrap();
@@ -4119,11 +4108,11 @@ mod tests {
         assert_eq!(served(&manager, 1, &blocking).await, Vec::<String>::new());
     }
 
-    /// A list file of the generation replaced after `verified_current` and before `snapshot_of`
-    /// (review LS2-C2-001, decision 429): the snapshot then reads the new file, and its
-    /// `list_digest` describes it. A stored set of the new file serves neither with its stored body
-    /// in memory, which the manifest of the revision judges, nor without it, which the read of
-    /// `file_of` judges. Break: compare the stored body with `list_digest` of the snapshot.
+    /// A list file of the generation replaced after `verified_current` and before `snapshot_of`:
+    /// the snapshot then reads the new file, and its `list_digest` describes it. A stored set of
+    /// the new file serves neither with its stored body in memory, which the manifest of the
+    /// revision judges, nor without it, which the read of `file_of` judges. Break: compare the
+    /// stored body with `list_digest` of the snapshot.
     #[tokio::test]
     async fn a_list_file_replaced_after_the_check_of_the_revision_does_not_serve() {
         let dir = tempfile::tempdir().unwrap();
@@ -4137,8 +4126,8 @@ mod tests {
             passed(&manager, &first).await,
             Outcome::Read { .. }
         ));
-        // A pass over a hand edit of the checkout by a build before task 12, so the stored set is
-        // of the other file.
+        // A pass over a hand edit of the checkout by a build that read the list file of the
+        // checkout, so the stored set is of the other file.
         let outcome = stored_from_checkout(&manager, &first, &four("e")).await;
         assert!(matches!(outcome, Outcome::Read { .. }), "{outcome:?}");
 
@@ -5458,10 +5447,9 @@ mod tests {
         drop(snapshot);
     }
 
-    /// A pass of the sweep held while a revision changes the list file alone (reviews LA-C-001
-    /// and AB-P-001): it reads the file of its own revision, so it publishes nothing and writes no
-    /// record, and the next sweep serves the new file. Break: the guard of the sweep without
-    /// `list_digest`.
+    /// A pass of the sweep held while a revision changes the list file alone: it reads the file of
+    /// its own revision, so it publishes nothing and writes no record, and the next sweep serves
+    /// the new file. Break: the guard of the sweep without `list_digest`.
     #[tokio::test]
     async fn a_sweep_over_a_file_that_a_revision_replaced_publishes_nothing() {
         let bench = Bench::new(&path_source("a"), None);
@@ -5546,8 +5534,8 @@ mod tests {
     }
 
     /// A refresh somebody asked for, held while a revision lands and the generation it read its
-    /// source under goes: it answers that the configuration moved, and writes no record (decision
-    /// 259). Break: record the read error of a revision that no longer runs.
+    /// source under goes: it answers that the configuration moved, and writes no record. Break:
+    /// record the read error of a revision that no longer runs.
     #[tokio::test]
     async fn a_refresh_over_a_pruned_generation_is_superseded() {
         let bench = Bench::new(&path_source("a"), None);
@@ -5576,11 +5564,11 @@ mod tests {
         assert!(bench.blocks("a", "a7.example.com"));
     }
 
-    /// A prune of the generation of a long sweep, with the digest of the source the same (review
-    /// AB-C-001, decision 259). The sweep is held at `u`, a revision lands that keeps the file of
-    /// `p`, and the generation of the sweep goes. The pass over `p` writes no record and keeps no
-    /// deadline, so the sweep of the revision that runs reads `p` again at once. Break: record the
-    /// read error whatever the revision, or keep a deadline of the stale pass.
+    /// A prune of the generation of a long sweep, with the digest of the source the same. The sweep
+    /// is held at `u`, a revision lands that keeps the file of `p`, and the generation of the sweep
+    /// goes. The pass over `p` writes no record and keeps no deadline, so the sweep of the revision
+    /// that runs reads `p` again at once. Break: record the read error whatever the revision, or
+    /// keep a deadline of the stale pass.
     #[tokio::test]
     async fn a_pass_over_a_pruned_generation_reads_again_under_the_revision_that_runs() {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
@@ -6085,9 +6073,8 @@ mod tests {
 
     /// A password that the kind cannot carry, 300 bytes under SOCKS5 with a user, or one that does
     /// not read, and none under SOCKS5 with a user: each pass fails with the words of the proxy,
-    /// keeps nothing new, and goes nowhere: no socket, no lookup, and no connection of the proxy
-    /// (task 15, "none goes direct", review PW-P-005). Break: fall back to a direct fetch, or read
-    /// an unreadable password as none.
+    /// keeps nothing new, and goes nowhere: no socket, no lookup, and no connection of the proxy.
+    /// Break: fall back to a direct fetch, or read an unreadable password as none.
     #[tokio::test]
     async fn a_password_that_cannot_go_fails_each_pass_and_goes_nowhere() {
         let node = "outbound_proxy = \"socks5://{proxy}\"\noutbound_proxy_user = \"dns\"\n";
@@ -6225,11 +6212,10 @@ mod tests {
     }
 
     /// A proxy that is down: the source keeps its body on disk and its set, its record names the
-    /// proxy and holds no byte of the credential, the sweep makes one attempt and sets the retry
-    /// of half a minute, with no socket before it and one when it is due, under a paused clock, and
-    /// nothing goes direct. Then a password cleared under a user: the pass
-    /// opens no socket, and the source keeps its body again (`08-outbound-proxy.md`, task 8,
-    /// reviews SP-P-003 and SP-P-005). Break: fall back to a direct fetch, or drop the proxy from the
+    /// proxy and holds no byte of the credential, the sweep makes one attempt and sets the retry of
+    /// half a minute, with no socket before it and one when it is due, under a paused clock, and
+    /// nothing goes direct. Then a password cleared under a user: the pass opens no socket, and the
+    /// source keeps its body again. Break: fall back to a direct fetch, or drop the proxy from the
     /// refusal.
     #[tokio::test]
     async fn a_proxy_that_is_down_keeps_the_body_and_names_the_proxy() {
@@ -6281,7 +6267,7 @@ mod tests {
 
         proxy.stop().await;
         // The proxy is down, and its sockets are refused with no IO, so the paused clock of the
-        // sweep outruns nothing (review SP-001).
+        // sweep outruns nothing.
         fixture.refuse(proxy.address());
         let opened = fixture.opened().len();
         tokio::time::pause();
@@ -6512,8 +6498,7 @@ mod tests {
     }
 
     /// A source `ours` that reads `blocklists/ours.txt` and keeps 75 percent of its rules, with a
-    /// refresher over a running manager (`11-console-parity/02-allow-and-block-lists.md`, "A smaller
-    /// list").
+    /// refresher over a running manager.
     struct Accepts {
         _dir: tempfile::TempDir,
         roots: Roots,
@@ -6839,9 +6824,9 @@ mod tests {
     }
 
     /// The disk write of an accept runs off the runtime: with the write held, a timeout on the one
-    /// thread of the runtime still fires, and the pass publishes once the write is let go (review
-    /// UA2-001). A write on the runtime thread blocks it for the 5 seconds of the hold, and the
-    /// timeout then finds the pass finished.
+    /// thread of the runtime still fires, and the pass publishes once the write is let go. A write
+    /// on the runtime thread blocks it for the 5 seconds of the hold, and the timeout then finds
+    /// the pass finished.
     #[tokio::test]
     async fn a_held_disk_write_of_an_accept_leaves_the_runtime_free() {
         let bench = accepts(40);
@@ -7179,8 +7164,8 @@ mod tests {
     }
 
     /// A damaged list file that a rollback mends with the same bytes is read at once, not at the
-    /// interval: the deadline after the damage stands for the damaged revision alone (review
-    /// RW-A-002). Break: drop the revision from the check of a deadline.
+    /// interval: the deadline after the damage stands for the damaged revision alone. Break: drop
+    /// the revision from the check of a deadline.
     #[tokio::test]
     async fn a_rollback_that_mends_a_damaged_file_is_read_at_once() {
         let bench = Bench::new(&path_source("mended"), None);

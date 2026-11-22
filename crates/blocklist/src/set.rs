@@ -10,9 +10,8 @@
 //! Two million `String` values cost their bytes again in
 //! pointers and capacity.
 //!
-//! A search over the buffer is a binary search, and every comparison is a byte comparison
-//! of whole labels. `02-atomic-list-compilation.md` bounds the bytes, and
-//! `01-blocklist-engine.md` says why the buffer rather than a hash table.
+//! A search over the buffer is a binary search, and every comparison is a byte comparison of whole
+//! labels. The gates bound the bytes.
 
 use crate::BlocklistError;
 

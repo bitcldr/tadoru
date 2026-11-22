@@ -21,8 +21,6 @@
 //!   `_acme-challenge.` and the name without `*.`, and its value is 43 base64url characters. The
 //!   value of a known key authorization is held by the unit test of `dns01_record`.
 //! - After `Issued` or `Failed`, every step is `Failed`.
-//!
-//! `docs/08-encrypted-transports/06-acme.md` has the machine.
 
 #![no_main]
 

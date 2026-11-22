@@ -10,8 +10,7 @@ pub const HITS: &str = "dns_cache_hits_total";
 
 /// Lookups that found nothing usable, an expired entry included.
 ///
-/// The hit ratio is `hits / (hits + misses)`, and it is an exit criterion for
-/// phase 02.
+/// The hit ratio is `hits / (hits + misses)`, and it is the number to watch.
 pub const MISSES: &str = "dns_cache_misses_total";
 
 /// Names dropped to stay inside the memory bound.
@@ -114,14 +113,13 @@ pub const STORE_SPANS: &str = "spans";
 
 /// Bytes the entries and the shards' own tables account for.
 ///
-/// The **accounted** number, which undercounts: it counts what the entries
-/// point at and not the allocator's own overhead. `02-l1-cache.md` names it
-/// apart from the resident bytes an operating system reports.
+/// The **accounted** number, which undercounts: it counts what the entries point at and not the
+/// allocator's own overhead. It is apart from the resident bytes an operating system reports.
 pub const BYTES: &str = "dns_cache_accounted_bytes";
 
 /// Answers that the spans of proven denials made, labelled by `kind`: `nxdomain`, `nodata` or
-/// `wildcard` (RFC 8198, `07-dnssec-validation/03-denial-of-existence.md`). Apart from [`HITS`],
-/// because the answer cache held nothing under the name asked.
+/// `wildcard` (RFC 8198). Apart from [`HITS`], because the answer cache held nothing under the name
+/// asked.
 pub const SYNTHESIZED: &str = "dns_cache_synthesized_total";
 
 /// Bytes the span store accounts for, apart from [`BYTES`]. The same accounted number, which

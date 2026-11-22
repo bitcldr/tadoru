@@ -247,8 +247,7 @@ pub enum Decision<'a> {
 
 /// One rule that covers a name, and what it did in the test of [`crate::decide`].
 ///
-/// What [`crate::matches`] answers, for the blocking search of
-/// `10-web-console/05-blocking-and-clients.md`.
+/// What [`crate::matches`] answers, for the blocking search of the console.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Match<'a> {
     /// Whether the rule allows the name or blocks it.
@@ -1146,10 +1145,7 @@ not a rule at all
             counts.candidates, 4,
             "two names, an Adblock rule and a line that is not a rule"
         );
-        assert_eq!(
-            counts.rules, 2,
-            "the name and the Adblock rule, which `03-abp-syntax.md` reads"
-        );
+        assert_eq!(counts.rules, 2, "the name and the Adblock rule");
         assert_eq!(counts.duplicates, 1);
         assert_eq!(
             counts.ignored, 3,

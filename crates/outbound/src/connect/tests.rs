@@ -67,7 +67,7 @@ fn later() -> Instant {
 }
 
 /// The longest wait of a test for a fake, so that a broken connector fails the test and does not
-/// hang it (review OC-002).
+/// hang it.
 const BOUND: Duration = Duration::from_secs(10);
 
 /// What a fake task gave, within [`BOUND`].
@@ -290,9 +290,9 @@ async fn a_reply_cut_at_each_length_is_closed_after_the_bytes_that_came() {
     }
 }
 
-/// Review OB-001: with a user and no password, the client never falls back to X'00'. A proxy that
-/// would accept X'00' is never reached, so it never sees `CONNECT`. The control, with the password,
-/// reaches the same kind of proxy.
+/// With a user and no password, the client never falls back to X'00'. A proxy that would accept
+/// X'00' is never reached, so it never sees `CONNECT`. The control, with the password, reaches the
+/// same kind of proxy.
 #[tokio::test]
 async fn a_user_with_no_readable_password_is_refused_before_any_socket_opens() {
     let cases = [
@@ -745,8 +745,7 @@ async fn a_head_that_comes_in_pieces_opens_the_tunnel() {
 }
 
 /// The bound of the connector: a head that ends at byte 8192, with tunnel bytes in the same write,
-/// opens the tunnel with those bytes in order. A head that ends at byte 8193 is too large (review
-/// OT-A-005).
+/// opens the tunnel with those bytes in order. A head that ends at byte 8193 is too large.
 #[tokio::test]
 async fn a_head_of_8192_bytes_opens_the_tunnel_and_one_of_8193_does_not() {
     for (length, opens) in [(8192, true), (8193, false)] {
@@ -832,8 +831,8 @@ async fn a_proxy_that_refuses_the_socket_is_named_with_the_kind_of_the_error() {
     assert_eq!(calls, [proxy]);
 }
 
-/// Review OC-P-001: the error of the caller's `open` can hold any text. The refusal keeps its kind
-/// and its code alone.
+/// The error of the caller's `open` can hold any text. The refusal keeps its kind and its code
+/// alone.
 #[tokio::test]
 async fn an_error_of_open_leaves_none_of_its_text_in_the_refusal() {
     /// An error whose text holds `0`, and whose source holds `1`.
@@ -909,8 +908,8 @@ async fn an_error_of_open_leaves_none_of_its_text_in_the_refusal() {
     );
 }
 
-/// Review OC-P-005: a deadline that has passed at the call wins over every other refusal, and
-/// opens nothing. A deadline still ahead lets the refusal of the credential through.
+/// A deadline that has passed at the call wins over every other refusal, and opens nothing. A
+/// deadline still ahead lets the refusal of the credential through.
 #[tokio::test]
 async fn a_deadline_passed_at_the_call_wins_and_opens_nothing() {
     let proxy: SocketAddr = "127.0.0.1:9".parse().unwrap();
@@ -969,9 +968,8 @@ async fn an_open_ready_after_the_deadline_writes_no_byte() {
     assert_eq!(within_bound(seen).await, b"");
 }
 
-/// A dropped `connect` closes its socket: the proxy reads the end of the stream at once. The
-/// proxy says that it has the offer before the cancel, and the end must come within the bound
-/// (review OC-002).
+/// A dropped `connect` closes its socket: the proxy reads the end of the stream at once. The proxy
+/// says that it has the offer before the cancel, and the end must come within the bound.
 #[tokio::test]
 async fn a_cancelled_connect_closes_its_socket_to_the_proxy() {
     let (offered, has_offer) = tokio::sync::oneshot::channel();
@@ -996,8 +994,8 @@ async fn a_cancelled_connect_closes_its_socket_to_the_proxy() {
     assert_eq!(rest, b"");
 }
 
-/// Review OC-001: the clock is checked before `open` is called, not only before its future is
-/// polled. An `open` reached after the deadline is never called.
+/// The clock is checked before `open` is called, not only before its future is polled. An `open`
+/// reached after the deadline is never called.
 #[tokio::test]
 async fn an_open_reached_after_the_deadline_is_never_called() {
     let called = std::cell::Cell::new(false);

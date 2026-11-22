@@ -41,15 +41,14 @@ use tadoru_core::{RecordSet, Unsigned, Validation};
 /// What the file starts with, so a file that is not one is refused before anything else.
 pub const MAGIC: [u8; 4] = *b"ARCS";
 
-/// The format this build writes and reads. A file of another version is refused, and that costs
-/// one cold start. A scheme of fields a reader can skip has to decide, per field, that skipping it
+/// The format this build writes and reads. A file of another version is refused, and that costs one
+/// cold start. A scheme of fields a reader can skip has to decide, per field, that skipping it
 /// changes no answer, and one wrong decision serves a wrong answer. Version 4 gives each name the
-/// part of the cache it is in: the shared part, or the part of a validating `[[forward]]`.
-/// Version 5 gives every `[[forward]]` its part. The
-/// shared part of a file of version 4 holds what each forward that did not validate answered, a
-/// router's answer for a public name among them, so loaded it would answer the ordinary route
-/// again. Such a file is refused at each start until a write of version 5 replaces it (ADR-178,
-/// `04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+/// part of the cache it is in: the shared part, or the part of a validating `[[forward]]`. Version
+/// 5 gives every `[[forward]]` its part. The shared part of a file of version 4 holds what each
+/// forward that did not validate answered, a router's answer for a public name among them, so
+/// loaded it would answer the ordinary route again. Such a file is refused at each start until a
+/// write of version 5 replaces it.
 pub const VERSION: u16 = 5;
 
 /// The length of the trailing checksum.
@@ -521,7 +520,7 @@ impl<'a> Reader<'a> {
                 self.at = next;
                 // No rule ties the name to the suffix: the part of a forward holds every name of
                 // its answers, an alias out of its suffix and its target included. Review found
-                // such a name refused, which made every start cold while it lived (FN1-001).
+                // such a name refused, which made every start cold while it lived.
                 Some(suffix.into_owned())
             }
             found => return Err(SnapshotProblem::Route { found }),
@@ -972,8 +971,8 @@ mod tests {
 
     /// A name in the part of a forward reads back with its suffix, beside the same name in the
     /// shared part, which is another entry. A name outside the suffix reads back too, because the
-    /// part of a forward holds the alias chain of its answers (FN1-001). A route other than 0 and 1
-    /// is refused.
+    /// part of a forward holds the alias chain of its answers. A route other than 0 and 1 is
+    /// refused.
     #[test]
     fn a_name_of_a_forward_reads_back_with_its_suffix() {
         let snapshot = with_a_forward();

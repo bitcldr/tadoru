@@ -1,8 +1,8 @@
 //! Rules that match a name by pattern rather than by name.
 //!
-//! A pattern is the answer to "block every host that starts with `ads`", which a list of
-//! names cannot express. A pattern runs after the sorted sets of `01-blocklist-engine.md` in
-//! its own stage, so an allow pattern still decides for a name a block list holds.
+//! A pattern is the answer to "block every host that starts with `ads`", which a list of names
+//! cannot express. A pattern runs after the sorted sets in its own stage, so an allow pattern still
+//! decides for a name a block list holds.
 //!
 //! The engine is the `regex` crate, which matches in time linear in the length of the name
 //! whatever the pattern. A backtracking engine takes exponential time on a pattern like
@@ -69,8 +69,8 @@ pub const REVISION_BYTES: usize = 32 * 1024 * 1024;
 
 /// What a rule does with the names it matches.
 ///
-/// The two stages of the order in `06-client-groups.md` run separately, so this decides
-/// which rule list a rule lands in rather than what happens after a match.
+/// The two stages of the order run separately, so this decides which rule list a rule lands in
+/// rather than what happens after a match.
 ///
 /// A refusal of the floor gate names it too, in the record of a source (`gate::Refusal`), with the
 /// word of `word`.
@@ -533,11 +533,11 @@ struct Held {
 impl Patterns {
     /// The rules of one group and one action, out of every rule of the revision.
     ///
-    /// The whole revision's rules go in, and this takes the ones that carry `action` and apply
-    /// to `group`. The type chooses them itself rather than trusting a caller to have filtered,
-    /// because a `Patterns` that holds an allow rule in the block stage is a policy nobody
-    /// wrote. The two stages are separate steps in `06-client-groups.md`, and a list holding
-    /// both actions cannot serve either.
+    /// The whole revision's rules go in, and this takes the ones that carry `action` and apply to
+    /// `group`. The type chooses them itself rather than trusting a caller to have filtered,
+    /// because a `Patterns` that holds an allow rule in the block stage is a policy nobody wrote.
+    /// The two stages are separate steps of the order, and a list holding both actions cannot serve
+    /// either.
     ///
     /// A rule this server cannot use is an error here, so a revision carries only what it can
     /// match. [`RegexRule::check`] is the list of them.
@@ -719,9 +719,8 @@ impl GroupPatterns {
 
     /// One search of the revision's program, which both halves then read.
     ///
-    /// One call per query. The allow half and the block half run at different points of the order
-    /// in `06-client-groups.md`, and a second search for the second half would be the same work
-    /// twice.
+    /// One call per query. The allow half and the block half run at different points of the order,
+    /// and a second search for the second half would be the same work twice.
     #[must_use]
     pub fn search(&self, name: &EscapedText) -> Search<'_> {
         Search {
@@ -763,8 +762,8 @@ impl GroupPatterns {
 /// The answer of the search beside the rules that read it, so the two cannot come apart. A borrow
 /// of the group rather than a copy of it: this lives for one query, inside the call that made it.
 ///
-/// Both halves read the same answer. Which one a query asks first is the order in
-/// `06-client-groups.md`, not something this type decides.
+/// Both halves read the same answer. Which one a query asks first is the order of the pipeline, not
+/// something this type decides.
 #[derive(Debug)]
 pub struct Search<'a> {
     /// The group whose program answered.
@@ -1709,10 +1708,11 @@ mod tests {
     /// A full revision of patterns nobody would call small fits the real limit.
     ///
     /// The refusal above uses a limit of its own, so nothing there says the shipped number is
-    /// usable. This is the other half of the claim in ADR-034: [`MAX_PATTERNS`] patterns of a
-    /// thousand repetitions each build one program under [`REVISION_BYTES`]. A thousand is far past
-    /// what a host pattern needs, so an operator who writes rules does not meet the limit. Review
-    /// asked for the accepting case, because a test of the refusal alone permits a limit of zero.
+    /// usable. This is the other half of the claim that the limit is usable: [`MAX_PATTERNS`]
+    /// patterns of a thousand repetitions each build one program under [`REVISION_BYTES`]. A
+    /// thousand is far past what a host pattern needs, so an operator who writes rules does not
+    /// meet the limit. Review asked for the accepting case, because a test of the refusal alone
+    /// permits a limit of zero.
     #[test]
     fn a_full_revision_of_heavy_patterns_fits_the_real_limit() {
         let heavy: Vec<String> = (0..MAX_PATTERNS)

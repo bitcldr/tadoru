@@ -251,7 +251,7 @@ fn digest(files: &[File<'_>]) -> [u8; 32] {
 }
 
 /// `csp-hashes.json`: the hashes of the inline styles of the console. It names no script, because
-/// the console runs no inline script (console ADR-045, ADR-351).
+/// the console runs no inline script.
 #[derive(Debug)]
 pub struct Hashes {
     style: Vec<String>,

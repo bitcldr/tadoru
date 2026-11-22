@@ -180,9 +180,9 @@ impl Prepared {
     /// Name the body, then the artifact, and flush their directory.
     ///
     /// The renames and the flush are file IO, so a caller on the runtime runs this on a blocking
-    /// thread, never under a lock that a runtime thread waits for (review UA2-001). Each temporary
-    /// file stays in `self` until its own rename: a rename that fails removes its file, and the
-    /// drop removes the one that was not reached (review UA2-002).
+    /// thread, never under a lock that a runtime thread waits for. Each temporary file stays in
+    /// `self` until its own rename: a rename that fails removes its file, and the drop removes the
+    /// one that was not reached.
     pub fn commit(mut self) -> Result<Paths, Problem> {
         let unwritable = |what: &Path, error: &std::io::Error| {
             Problem::Unreachable(
@@ -349,8 +349,8 @@ pub struct Forgotten {
 /// The temporary file of another process is not in flight, though. The name of a temporary file
 /// carries the process that writes it, one server holds a state root, and a server that stopped
 /// between the write of a temporary file and its rename leaves it for ever. So a temporary file of
-/// a source id whose process is not this one goes, whether or not the source is named (review
-/// UA2-A-003). A process that reuses the number of a dead one leaves that file for its successor.
+/// a source id whose process is not this one goes, whether or not the source is named. A process
+/// that reuses the number of a dead one leaves that file for its successor.
 ///
 /// The answer names only the sources whose files all went. A source whose deletion half worked is
 /// left for the next pass to try again, and the log carries the reason.
@@ -865,9 +865,8 @@ fn write_temporary(path: &Path, bytes: &[u8]) -> Result<PathBuf, Problem> {
     // makes the rename a copy, which is not atomic.
     //
     // The name carries the process and a count, so two writers cannot truncate each other's file.
-    // One pass at a time is a task in `02-atomic-list-compilation.md` and not built yet, and a
-    // shared name would make the manual refresh route that task adds a way to corrupt a pair.
-    // Found by review.
+    // Passes run one at a time, but a shared name would make any second writer, such as a manual
+    // refresh, a way to corrupt a pair. Found by review.
     static WRITING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let count = WRITING.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let temporary = parent.join(format!(
@@ -1020,8 +1019,8 @@ pub(crate) mod tests {
         assert_eq!(held(dir.path(), &id).unwrap().body, Some(old.to_vec()));
     }
 
-    /// A body rename that fails leaves the old pair and neither temporary file: the artifact's
-    /// file goes as the pair drops, though its rename was never tried (review UA2-002).
+    /// A body rename that fails leaves the old pair and neither temporary file: the artifact's file
+    /// goes as the pair drops, though its rename was never tried.
     #[test]
     fn a_commit_whose_body_does_not_rename_leaves_no_temporary_file() {
         let dir = tempfile::tempdir().unwrap();
@@ -1303,9 +1302,8 @@ pub(crate) mod tests {
     }
 
     /// A record of attempts that does not read is logged by its line, and a record of one source
-    /// that does not read with no reason, never by a value of the file, in both forms (review
-    /// LR-8S-006). The line of each is there, so the capture reads it. Break: the error of the
-    /// parser logged as the reason.
+    /// that does not read with no reason, never by a value of the file, in both forms. The line of
+    /// each is there, so the capture reads it. Break: the error of the parser logged as the reason.
     #[test]
     fn a_damaged_record_of_attempts_quotes_no_value() {
         // A record that this build wrote, with its state changed to a word that no build knows,

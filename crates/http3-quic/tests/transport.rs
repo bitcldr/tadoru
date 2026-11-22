@@ -242,9 +242,8 @@ async fn a_flood_of_small_control_frames_holds_one_frame_at_most() {
     assert!(connection.close_reason().is_none());
 }
 
-/// A frame that cannot be read closes the connection with `H3_FRAME_ERROR` on any stream: a
-/// padded GOAWAY, CANCEL_PUSH or MAX_PUSH_ID, and the type of a WebTransport stream (review
-/// H3-X-105).
+/// A frame that cannot be read closes the connection with `H3_FRAME_ERROR` on any stream: a padded
+/// GOAWAY, CANCEL_PUSH or MAX_PUSH_ID, and the type of a WebTransport stream.
 #[tokio::test]
 async fn a_frame_that_cannot_be_read_closes_the_connection_with_a_frame_error() {
     for kind in [0x03_u8, 0x07, 0x0d] {

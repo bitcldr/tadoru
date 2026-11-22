@@ -6,10 +6,9 @@ license.workspace = true
 repository.workspace = true
 description = "Checks the web console that `just build-console` built in console/out/, and writes its content security policy. It holds the table of the embedded files, and says which file the path of a request names. The library is pure: it opens no file and reads no socket. Only with the feature `embed` does its build script read the console and put its files into the build. It never builds the console."
 
-# Rule: pure, and depends on nothing in the workspace (`docs/00-project/01-architecture.md`).
-# `build.rs` takes `src/check.rs` and `src/walk.rs` with `#[path]`, so the build and the tests run
-# one file each (`docs/10-web-console/01-console-listener.md`). The library compiles them only for
-# its tests, so the crates they need are both build-dependencies and dev-dependencies.
+# Rule: pure, and depends on nothing in the workspace. `build.rs` takes `src/check.rs` and
+# `src/walk.rs` with `#[path]`, so the build and the tests run one file each. The library compiles
+# them only for its tests, so the crates they need are both build-dependencies and dev-dependencies.
 [features]
 # Check the console in `console/out/` in `build.rs` and embed its files.
 embed = []
@@ -21,7 +20,7 @@ sha2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-# The walk opens each step relative to the one above it, with `O_NOFOLLOW` (ADR-030).
+# The walk opens each step relative to the one above it, with `O_NOFOLLOW`.
 rustix.workspace = true
 
 [dev-dependencies]

@@ -1,10 +1,10 @@
 //! Whether a body that arrived is worth serving.
 //!
-//! Six gates, each with its numbers, from `04-blocking-and-first-deploy/02-atomic-list-compilation.md`.
-//! What they exist for is the failure nothing else notices: a source that answers with a
-//! maintenance page, a list that lost most of its names overnight, a download a proxy cut short.
-//! Each of those compiles into a set that blocks less than it should, and a name that is not in a
-//! set is a name this server forwards. Nobody finds out until the advertising comes back.
+//! Six gates, each with its numbers. What they exist for is the failure nothing else notices: a
+//! source that answers with a maintenance page, a list that lost most of its names overnight, a
+//! download a proxy cut short. Each of those compiles into a set that blocks less than it should,
+//! and a name that is not in a set is a name this server forwards. Nobody finds out until the
+//! advertising comes back.
 //!
 //! A function of its arguments and nothing else, so every gate is a unit test with no filesystem
 //! and no server.
@@ -17,9 +17,8 @@ use crate::compile::{Compiled, Counts, Rules};
 
 /// What a source is allowed to be.
 ///
-/// The defaults are the ones the design argues for. Every one of them is a number an operator can
-/// set per source as well, because a publisher who lists forty names is real and their floor is
-/// their own business.
+/// Every default is a number an operator can set per source as well, because a publisher who lists
+/// forty names is real and their floor is their own business.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     /// The most decoded bytes a body may hold.
@@ -69,8 +68,8 @@ impl Limits {
 
     /// The most bytes a compiled set may take.
     ///
-    /// At the 23.1 bytes per name measured in `01-blocklist-engine.md`, the 2.4 million entry feed
-    /// compiles to about 55 megabytes. So this holds it with room, and the offsets are `u32`.
+    /// At the 23.1 bytes per name measured on a real list, the 2.4 million entry feed compiles to
+    /// about 55 megabytes. So this holds it with room, and the offsets are `u32`.
     pub const COMPILED_BYTES: usize = 256 * 1024 * 1024;
 
     /// How far below a declared count a body may read, as a percentage.
@@ -356,12 +355,11 @@ pub fn admissible(
 
     // The declared count, against the **candidate** lines rather than the rules. A candidate is
     // everything the reader was meant to make a rule of, so this measures how much of the file
-    // arrived. Comparing the rules instead punishes a publisher for their own duplicates: a body
-    // of 1000 entries where 60 are repeats reads as 940 rules, which is six percent short of a
-    // count that is perfectly honest. It would also refuse a list for the exceptions in it once
-    // `03-abp-syntax.md` reads them, because an exception is an entry the publisher counted.
-    // Truncation, which is what this gate is for, takes lines away and so takes candidates away.
-    // Found by review.
+    // arrived. Comparing the rules instead punishes a publisher for their own duplicates: a body of
+    // 1000 entries where 60 are repeats reads as 940 rules, which is six percent short of a count
+    // that is perfectly honest. It would also refuse a list for the exceptions in it, because an
+    // exception is an entry the publisher counted. Truncation, which is what this gate is for,
+    // takes lines away and so takes candidates away. Found by review.
     //
     // It assumes a publisher counts names. Both this crate is built against do, one per line. A
     // publisher who counted lines while writing several names per line would read as more than
@@ -763,9 +761,8 @@ mod tests {
     /// A list whose entries include exceptions is measured against all of them.
     ///
     /// A publisher counts entries, and an entry can be an exception. Comparing the declared count
-    /// against the block rules alone would refuse such a list for the exceptions in it. Nothing a
-    /// source ships today compiles to an allow rule, so this is the gate holding its shape for
-    /// `03-abp-syntax.md` rather than a case in front of us. Found by review.
+    /// against the block rules alone would refuse such a list for the exceptions in it. Found by
+    /// review.
     #[test]
     fn a_declared_count_is_measured_against_every_rule() {
         let mut compiler = Compiler::new(Reading::default());
@@ -1108,7 +1105,7 @@ mod tests {
         }
     }
 
-    /// The gates run in the order the design sets, so the cheapest refusal is the one reported.
+    /// The gates run in a fixed order, so the cheapest refusal is the one reported.
     #[test]
     fn the_cheapest_refusal_is_the_one_reported() {
         let set = compiled(&[]);

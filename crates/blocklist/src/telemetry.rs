@@ -5,11 +5,9 @@
 //! twice is a name that gets misspelled once, and two metrics sharing a name add their values
 //! together, so the graph is wrong rather than missing.
 //!
-//! The convention is `01-wire-format-and-transports/09-observability-skeleton.md`: a name reads
-//! `dns_<subsystem>_<name>_<unit>`, and a counter ends in `_total`. The prefix names the domain
-//! rather than this program, so these are `dns_blocklist_` and not `tadoru_`.
-//! `02-atomic-list-compilation.md` wrote them with an `tadoru_` prefix, which is the older
-//! spelling from before that convention. The convention won, and the design file says so now.
+//! The convention is that a name reads `dns_<subsystem>_<name>_<unit>`, and a counter ends in
+//! `_total`. The prefix names the domain rather than this program, so these are `dns_blocklist_`
+//! and not `tadoru_`.
 
 /// Rules of the action of a source in the set it is serving, a gauge. Labelled by source and by
 /// action, `block` or `allow`, and the series of the other action reads 0.
@@ -26,18 +24,18 @@ pub const BYTES: &str = "dns_blocklist_bytes";
 /// The one to alert on. A source that cannot be reached keeps serving what it had, which is right
 /// for an afternoon and wrong for a month, and this is the number that says which.
 ///
-/// Named for what it measures. `02-atomic-list-compilation.md` called it the content's age, and the
-/// number this build has is the age of the last successful **check**: an origin that answers 304 for
-/// a year is checked every hour and its body is a year old. Both are worth knowing, and calling the
-/// first one the second would hide a dead publisher behind a fresh number. The body's own age is in
-/// the artifact's record, and it arrives with the route that reports a source.
+/// Named for what it measures. It is the age of the last successful **check**, not the age of the
+/// content: an origin that answers 304 for a year is checked every hour and its body is a year old.
+/// Both are worth knowing, and calling the first one the second would hide a dead publisher behind
+/// a fresh number. The body's own age is in the artifact's record, and it arrives with the route
+/// that reports a source.
 pub const CHECK_AGE: &str = "dns_blocklist_check_age_seconds";
 
 /// Passes over a source, a counter. Labelled by source and by what the pass ended as.
 ///
 /// The outcome label is `blocklist::record::State`, as the record spells it: `read`, `unchanged`,
-/// `recompiled`, `refused`, `unreachable` or `failed`. The design named four of those, from before
-/// the record had six. One name for one thing, so this follows the record.
+/// `recompiled`, `refused`, `unreachable` or `failed`. One name for one thing, so this follows the
+/// record.
 pub const PASSES: &str = "dns_blocklist_passes_total";
 
 /// Answers blocked, a counter. Labelled by the client group and by the source that held the rule.

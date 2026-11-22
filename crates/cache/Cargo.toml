@@ -9,7 +9,7 @@ description = "The answer cache. It holds what this server already knows, inside
 [dependencies]
 tadoru-core.workspace = true
 # The checksum of a snapshot, which catches a truncated or damaged file and is no defense against a
-# forger (ADR-037).
+# forger.
 blake3.workspace = true
 dns-proto.workspace = true
 metrics.workspace = true

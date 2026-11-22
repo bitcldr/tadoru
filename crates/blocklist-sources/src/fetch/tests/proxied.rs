@@ -1,7 +1,7 @@
-//! The fetch of a list through the routes of a revision (`11-console-parity/08-outbound-proxy.md`,
-//! task 8). Each proxied host is a name under `.invalid` that a fake proxy maps to its origin. Each
-//! direct host resolves through the lookup fixture, which counts each lookup and each socket, so a
-//! test can say that no proxied host was looked up here.
+//! The fetch of a list through the routes of a revision. Each proxied host is a name under
+//! `.invalid` that a fake proxy maps to its origin. Each direct host resolves through the lookup
+//! fixture, which counts each lookup and each socket, so a test can say that no proxied host was
+//! looked up here.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
@@ -358,7 +358,7 @@ async fn a_proxy_for_other_kinds_leaves_a_list_direct() {
 }
 
 /// A host under `onion` is refused in each form, with no proxy for lists, before any lookup and any
-/// socket (RFC 7686, review SP-P-001). Break: drop the check of a host that `PeerName` does not read.
+/// socket (RFC 7686). Break: drop the check of a host that `PeerName` does not read.
 #[tokio::test]
 async fn a_host_under_onion_is_refused_before_any_lookup() {
     let proxy = Proxy::socks5(&[], Act::Tunnel, None).await;
@@ -728,7 +728,7 @@ fn a_way_prints_no_credential() {
 }
 
 /// A direct connection that fails names the address, the kind and the code of the error, in the
-/// words of `did not accept a connection` (Q3 of the plan).
+/// words of `did not accept a connection`.
 #[tokio::test]
 async fn a_direct_connection_that_fails_names_its_kind() {
     // A port that refuses: bound, and never listening. A listener dropped is no such port, because

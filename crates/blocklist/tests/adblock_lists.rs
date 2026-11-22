@@ -9,11 +9,11 @@
 //! AdGuard filter keeps **every** line that is not a plain block, because those are what this reader
 //! is about and a sample of one in two hundred would hold none of them.
 //!
-//! Every number here was counted twice: once by this reader, and once by a script written from
-//! `docs/04-blocking-and-first-deploy/03-abp-syntax.md` rather than from the code. Where the two
-//! disagreed, the disagreement was read line by line. That is how the end anchor was found: 194 of
-//! the AdGuard filter's 207 exceptions are written `@@||name^|`, which the design's table did not
-//! list, and a reader without it called every one of them a rule about a URL.
+//! Every number here was counted twice: once by this reader, and once by a script written from the
+//! Adblock Plus syntax rather than from the code. Where the two disagreed, the disagreement was
+//! read line by line. That is how the end anchor was found: 194 of the AdGuard filter's 207
+//! exceptions are written `@@||name^|`, which the first table of forms did not list, and a reader
+//! without it called every one of them a rule about a URL.
 
 // A test panics where a program answers. A fixture it cannot read is a test that proves nothing.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -85,8 +85,8 @@ fn the_two_dns_lists_read_whole() {
 /// It is the list with the rare forms in it. Each number is what the sample holds: 924 blocks, 176
 /// exceptions, three cancellations, and 139 lines this build counts rather than reads.
 ///
-/// The regular expressions are 23 rather than the 22 the design measured, because one of them is
-/// written as an exception (`@@/.../`) and the design's count put that with the other shapes.
+/// The regular expressions are 23 rather than the 22 of a first count, because one of them is
+/// written as an exception (`@@/.../`) and that count put it with the other shapes.
 #[test]
 fn the_adguard_filter_reads_what_it_can_and_counts_the_rest() {
     let (rules, counts) = compiled("adguard-dns.txt");

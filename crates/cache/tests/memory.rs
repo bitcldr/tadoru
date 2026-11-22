@@ -3,8 +3,7 @@
 //!
 //! The cache bounds its accounted bytes, and the operating system bills the resident ones. The two
 //! differ by the headers and the size classes of the allocator, and by whatever the cache does not
-//! count. This file measures the gap so that the design can state it and a change cannot widen it
-//! unseen.
+//! count. This file measures the gap so that it can be stated and a change cannot widen it unseen.
 //!
 //! Each case runs in a fresh child process, which the test binary starts again with an environment
 //! variable that names the case. A fresh process has no freed memory to reuse, which would hide
@@ -283,13 +282,13 @@ fn the_measure_sees_a_buffer_that_is_held() {
 /// The resident memory of a filled cache stays within a band of its accounted bytes, for every
 /// shape of name.
 ///
-/// Measured on 2026-10-27, with the cache half full and one thread filling it, the process grows
-/// by 1.13 to 1.17 times the accounted bytes. The band is wider
-/// than that, so a change of allocator or of hash seed does not fail the test. It fails when the
-/// cache holds a large table that it does not count, such as the map of names: with that map left
-/// out of the count, the case of one address reached 1.65. A smaller uncounted table can pass. The
-/// lower edge says the count is not above what the process pays. A count above it would waste the
-/// limit, and the design says the count falls short.
+/// Measured on 2026-10-27, with the cache half full and one thread filling it, the process grows by
+/// 1.13 to 1.17 times the accounted bytes. The band is wider than that, so a change of allocator or
+/// of hash seed does not fail the test. It fails when the cache holds a large table that it does
+/// not count, such as the map of names: with that map left out of the count, the case of one
+/// address reached 1.65. A smaller uncounted table can pass. The lower edge says the count is not
+/// above what the process pays. A count above it would waste the limit, and the count is meant to
+/// fall short.
 #[test]
 fn the_resident_bytes_of_a_filled_cache_stay_near_the_accounted_bytes() {
     const TEST: &str = "the_resident_bytes_of_a_filled_cache_stay_near_the_accounted_bytes";
@@ -311,9 +310,9 @@ fn the_resident_bytes_of_a_filled_cache_stay_near_the_accounted_bytes() {
     }
 }
 
-/// The gap for each shape, for `docs/99-reference/benchmarks.md`. It prints a table row for each
-/// shape. Its children run as the first case, because the harness starts a child without
-/// `--ignored`. Run by hand, in a release build:
+/// The gap for each shape, for the benchmark record. It prints a table row for each shape. Its
+/// children run as the first case, because the harness starts a child without `--ignored`. Run by
+/// hand, in a release build:
 /// `cargo test -p cache --release --test memory -- --ignored --nocapture measure_the_gap`.
 #[test]
 #[ignore = "a measure for the benchmark page, run by hand"]

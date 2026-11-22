@@ -6,23 +6,21 @@ license.workspace = true
 repository.workspace = true
 description = "Gets the body of a blocklist source and keeps the compiled sets current: the HTTPS client, the file reader and the refresh timer. The impure half of blocking, kept out of the crates the query path depends on."
 
-# Rule: this crate touches the world, and `blocklist` does not. `pipeline` depends on
-# `blocklist` and never on this, so a TLS client stays out of the request path's dependency
-# graph (`docs/00-project/01-architecture.md`).
+# Rule: this crate touches the world, and `blocklist` does not. `pipeline` depends on `blocklist`
+# and never on this, so a TLS client stays out of the request path's dependency graph.
 [dependencies]
 blocklist.workspace = true
-# The sources and their settings come from a checked configuration, which is what makes this
-# crate's values already right (`04-blocking-and-first-deploy/01-blocklist-engine.md`).
+# The sources and their settings come from a checked configuration, which is what makes this crate's
+# values already right.
 config.workspace = true
-# `TaskEnded`, which names a task that ended by its id and never by the message of a panic
-# (`11-console-parity/04-logs-and-stats.md`, task 8s).
+# `TaskEnded`, which names a task that ended by its id and never by the message of a panic.
 tadoru-core.workspace = true
 # The connection of each hop of a fetch, direct or through the outbound proxy, which looks up no
-# name (`11-console-parity/08-outbound-proxy.md`, task 8).
+# name.
 outbound.workspace = true
-# The fetch: TLS through rustls with `ring`, and HTTP/1.1 through hyper (ADR-001). The code
-# reaches rustls through `tokio_rustls::rustls`, so the stream crate is the one named here and
-# the features come with it.
+# The fetch: TLS through rustls with `ring`, and HTTP/1.1 through hyper. The code reaches rustls
+# through `tokio_rustls::rustls`, so the stream crate is the one named here and the features come
+# with it.
 tokio-rustls.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
@@ -31,33 +29,30 @@ http-body-util.workspace = true
 # out of the decoder.
 flate2.workspace = true
 
-# A `path` source is opened one component at a time, each with `O_NOFOLLOW`, so no step of the
-# path is resolved twice (ADR-030).
+# A `path` source is opened one component at a time, each with `O_NOFOLLOW`, so no step of the path
+# is resolved twice.
 rustix.workspace = true
 # The pass counter, whose name is `blocklist::telemetry`.
 metrics.workspace = true
 
-# The checksum that says an artifact and the body beside it are a matched pair
-# (`docs/04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+# The checksum that says an artifact and the body beside it are a matched pair.
 blake3.workspace = true
 # The SHA-256 that the check of a generation records for a list file (`Source::list_digest`), which
-# a start compares with a stored body in place of a read of the file
-# (`11-console-parity/02-allow-and-block-lists.md`, "The start").
+# a start compares with a stored body in place of a read of the file.
 sha2.workspace = true
 
 # `attempts.toml` is a record an operator reads, so it is TOML like every other file this server
-# writes for a person (`docs/04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+# writes for a person.
 toml.workspace = true
 serde.workspace = true
 
-# One error enum for the crate (`00-project/06-rust-style.md`).
+# One error enum for the crate.
 thiserror.workspace = true
 # `macros` for the `select!` in the refresh loop, which the workspace's own feature list was
 # hiding. Found by review.
 tokio = { workspace = true, features = ["time", "rt", "net", "macros"] }
 tracing.workspace = true
-# The compiled sets, published with one pointer swap and read without a lock
-# (`02-atomic-list-compilation.md`).
+# The compiled sets, published with one pointer swap and read without a lock.
 arc-swap.workspace = true
 
 [features]
@@ -74,7 +69,7 @@ rcgen.workspace = true
 tempfile.workspace = true
 # A paused clock, for the test of a guard that comes free after the deadline of its wait.
 tokio = { workspace = true, features = ["test-util"] }
-# The log of a test, in both forms, to hold that a line quotes no value of a file (task 8s).
+# The log of a test, in both forms, to hold that a line quotes no value of a file.
 tracing-subscriber.workspace = true
 
 [lints]

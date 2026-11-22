@@ -165,15 +165,14 @@ pub fn text_of(encoded: &[u8]) -> String {
 /// `evil.example` and `com` and answered for a name that is not under `example.com`. Review
 /// found that, and the first version of this function was the RFC form.
 ///
-/// The encoding is injective, because `%` is not a name byte and so is itself encoded. Two
-/// names are never one text. The reverse does not follow, and review found the claim that it
-/// did: an escape puts hex digits into the text, so `%ad` holds the characters `a` and `d`,
-/// and a pattern spelling `ad` matches the escape of the byte `0xad`. Every readable escape
-/// has that property, because its characters come from the alphabet the text already uses.
-/// What holds is the boundary: such a match stays inside the label that holds the byte, and a
-/// pattern ending `\.example\.com$` still means that name. The cost is an escape an operator
-/// writes for a name that holds such a byte, which is a name nobody registers. See
-/// `07-regex-rules.md`.
+/// The encoding is injective, because `%` is not a name byte and so is itself encoded. Two names
+/// are never one text. The reverse does not follow, and review found the claim that it did: an
+/// escape puts hex digits into the text, so `%ad` holds the characters `a` and `d`, and a pattern
+/// spelling `ad` matches the escape of the byte `0xad`. Every readable escape has that property,
+/// because its characters come from the alphabet the text already uses. What holds is the boundary:
+/// such a match stays inside the label that holds the byte, and a pattern ending `\.example\.com$`
+/// still means that name. The cost is an escape an operator writes for a name that holds such a
+/// byte, which is a name nobody registers.
 pub fn escaped_text_of(encoded: &[u8]) -> EscapedText {
     let mut labels: Vec<&[u8]> = labels(encoded).collect();
     labels.reverse();

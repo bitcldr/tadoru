@@ -15,8 +15,6 @@
 //!   as bytes nothing searches for is a rule that blocks nothing.
 //! - A source that asks for the subtree gets it. A `*.name` line asks for it as well, so the
 //!   flag is never weaker than the setting.
-//!
-//! `docs/04-blocking-and-first-deploy/01-blocklist-engine.md` has the forms.
 
 #![no_main]
 

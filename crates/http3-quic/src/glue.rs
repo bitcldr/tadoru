@@ -358,9 +358,9 @@ impl Request {
     }
 
     /// The send side dropped, with `partial` where a frame was still going out. Before the head
-    /// resolved, an answer that `h3` wrote whole itself, such as 431, ends with FIN (review
-    /// H3-A-104). Any other drop before the end resets, a frame cut in the middle too, so a client
-    /// never takes a cut frame for an answer.
+    /// resolved, an answer that `h3` wrote whole itself, such as 431, ends with FIN. Any other drop
+    /// before the end resets, a frame cut in the middle too, so a client never takes a cut frame
+    /// for an answer.
     fn send_dropped(&self, partial: bool) {
         let taken = self.taken.load(Ordering::SeqCst);
         let mut send = self.send();
@@ -480,7 +480,7 @@ impl Progress {
 
     /// Whether the pseudo-header fields of the head are malformed, as [`crate::head`] reads them
     /// before `h3` folds them. The caller refuses such a request with `H3_MESSAGE_ERROR` (RFC 9114
-    /// section 4.3, review H3-X-202).
+    /// section 4.3).
     #[must_use]
     pub fn malformed_head(&self) -> bool {
         self.0.malformed_head.load(Ordering::SeqCst)

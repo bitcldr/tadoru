@@ -1,9 +1,7 @@
 //! One slice of the cache, with its own lock and its own share of the budget.
 //!
-//! A shard owns whole names. Every type at a name lives in one entry, so the
-//! shard is chosen by the name and a write that touches two types touches one
-//! lock. `02-l1-cache.md` says why that matters, and
-//! `03-negative-caching.md` is what needs it.
+//! A shard owns whole names. Every type at a name lives in one entry, so the shard is chosen by the
+//! name and a write that touches two types touches one lock.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -1038,12 +1036,10 @@ impl Shard {
     /// The least valuable of a sample of names: the one asked for least often,
     /// and the least recently used of those.
     ///
-    /// Recency alone is not enough, which the flood test showed. A name in
-    /// constant use is still less recent than a name inserted a moment ago, so
-    /// under a flood of new names the working set is the oldest thing in the
-    /// cache and pure recency hands it to the flood. Frequency first, recency
-    /// as the tie-break, is what keeps it. `02-l1-cache.md` said "lowest recent
-    /// use", and this is where that turned out to be too little.
+    /// Recency alone is not enough, which the flood test showed. A name in constant use is still
+    /// less recent than a name inserted a moment ago, so under a flood of new names the working set
+    /// is the oldest thing in the cache and pure recency hands it to the flood. Frequency first,
+    /// recency as the tie-break, is what keeps it.
     ///
     /// Every key in the list names an entry that is there, so a draw always
     /// lands on something. Eight draws can collide, which makes the sample
