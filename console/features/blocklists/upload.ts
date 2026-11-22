@@ -1,10 +1,8 @@
 // The rules of "A file from this computer" and of "Upload a new version": the
 // checks of the name and of the file, the wait for the draft and the runs of
 // the page, the review, the place and the words of each refusal, and the
-// toast. The design is in docs/07-parity/03-blocklists.md, under "Upload a
-// list from this computer" and "The review of a write". The
-// component calls `t`, so this file gives keys of common.json and no
-// English, apart from the words of the server.
+// toast. The component calls `t`, so this file gives keys of common.json and
+// no English, apart from the words of the server.
 
 import type { WriteFact } from "../../components/forms/write-review.tsx"
 import type { ListUploaded, SourceReport } from "../../lib/api/blocklists.ts"
@@ -29,7 +27,7 @@ export type PendingUpload = PendingSend<UploadRequest>
 // its checksum, where the pending upload is an accept of the same id, action
 // and text, else null. After an unknown outcome of "Upload it anyway", "Back"
 // and "Review and save" give the same request, so it keeps its key and its
-// tag (nextSend), and gets the first answer (ADR-069.3).
+// tag (nextSend), and gets the first answer.
 export function acceptOf(
   pending: PendingWrite<UploadRequest> | null,
   request: Pick<UploadRequest, "id" | "action" | "text">,
@@ -50,8 +48,8 @@ export function acceptAfter(accept: string | null, problem: Problem): string | n
 const SOURCE_ID = /^[a-z0-9-]{1,40}$/
 
 // What the server names the command of an upload by, and so the pending
-// identity of its key (ADR-069.3): the id of the path, the action, the text,
-// and `accept`, the checksum of a 409 list-shrinks that "Upload it anyway"
+// identity of its key: the id of the path, the action, the text, and
+// `accept`, the checksum of a 409 list-shrinks that "Upload it anyway"
 // sends. A request with no accept has no key `accept`.
 export type UploadRequest = { id: string; action: Action; text: string; accept?: string }
 
@@ -121,13 +119,13 @@ function fileError(file: FileText): Phrase | null {
   }
 }
 
-// Why an upload, a new version or a delete waits, or null (ADR-069.4,
-// decision 366): a change in the draft first, then "Refresh all", then a
-// save. The line of the draft of the form of a new list says that an upload
-// saves at once. A row, for "Upload a new version" and "Delete", gives the
-// short line. Last, a write needs the tag of a read of blocking.toml for
-// If-Match: after a save, the page reads the file again, and the write waits
-// for that read (`read` is false until it comes).
+// Why an upload, a new version or a delete waits, or null: a change in the
+// draft first, then "Refresh all", then a save. The line of the draft of the
+// form of a new list says that an upload saves at once. A row, for "Upload a
+// new version" and "Delete", gives the short line. Last, a write needs the
+// tag of a read of blocking.toml for If-Match: after a save, the page reads
+// the file again, and the write waits for that read (`read` is false until
+// it comes).
 export function writeWaits(
   draft: boolean,
   running: boolean,
@@ -198,12 +196,12 @@ export type UploadRefusal = { field: "id" | "file" | null; phrase: Phrase | null
 // of its row, so the same refusal shows under the review: list-shared says
 // to change the path of the other list, and the others give the words of
 // the server. A 409 already-refused and any other problem show the words of
-// the server under the review. The console reads no name from `detail`
-// (ADR-040.6). `source` of a 409 list-shared is in no plan of the server
-// yet (server-requests.md), so the page says it plainly until it comes. A
-// 409 list-shrinks shows under the review in both forms, with the numbers
-// of the gate in the words of the server, and its checksum for "Upload it
-// anyway". Without a checksum, the line shows with no button.
+// the server under the review. The console reads no name from `detail`.
+// `source` of a 409 list-shared is in no plan of the server yet, so the page
+// says it plainly until it comes. A 409 list-shrinks shows under the review
+// in both forms, with the numbers of the gate in the words of the server,
+// and its checksum for "Upload it anyway". Without a checksum, the line
+// shows with no button.
 export function uploadProblem(problem: Problem, id: string, kind: UploadForm["kind"]): UploadRefusal {
   const type = problem.type
   const add = kind === "add"

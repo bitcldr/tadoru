@@ -46,8 +46,7 @@ type CatalogDrawerProps = {
 // "Add a known list" in the form drawer. The picker shows first,
 // and "Use this list" puts the form of a new source in its place. "Done" adds
 // the entry to the draft and shows the picker again, with no pick. The back
-// of the form keeps the pick and the search. The design is in
-// docs/07-parity/03-blocklists.md, under "Add a known list".
+// of the form keeps the pick and the search.
 export function CatalogDrawer({ open, draft, taken, onClose, onAdd }: CatalogDrawerProps) {
   const { t } = useTranslation()
   const [view, setView] = useState<KnownView>("picker")
@@ -143,7 +142,7 @@ type PickerProps = {
 
 // The picker: "Find a list", the radio group "Lists", the facts of the
 // picked row, and the footer. It has no <form> element, so Enter in the
-// search sends nothing and picks nothing (ADR-070.1).
+// search sends nothing and picks nothing.
 function Picker({ rows, catalog, problem, retry, search, onSearch, pick, onPick, focus, onUse }: PickerProps) {
   const { t } = useTranslation()
   const id = useId()
@@ -151,7 +150,7 @@ function Picker({ rows, catalog, problem, retry, search, onSearch, pick, onPick,
   const use = useRef<HTMLButtonElement>(null)
   const [missing, setMissing] = useState(false)
   const mobile = useIsMobile()
-  // After "Done", the focus goes to the search, and after a back to "Use this list" (ADR-070.3).
+  // After "Done", the focus goes to the search, and after a back to "Use this list".
   // On a phone, "Done" gives the focus to the drawer, as its open does, so the keyboard of the
   // phone does not rise over the rows.
   useEffect(() => {

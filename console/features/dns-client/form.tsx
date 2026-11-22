@@ -134,10 +134,10 @@ export function AskForm({ id, refusal, busy, onAsk, onLockChange }: AskFormProps
           the first row, and Transport and Type the second, with Ask at its end. The source keeps
           the order Name, Server, Transport, Type, Ask, which is the order of the keyboard and of a
           screen reader, and no class moves a field out of it. The two columns share the full width
-          of the form, as the answer under them does (ADR-085). Options has the same gap of 3rem
-          and no indent, so both of its columns start and end on the lines of these (ADR-086).
+          of the form, as the answer under them does. Options has the same gap of 3rem
+          and no indent, so both of its columns start and end on the lines of these.
           Narrower, the fields and Ask stand in one column, at most 42rem wide, and Options opens
-          under them, so Ask never moves (ADR-083). */}
+          under them, so Ask never moves. */}
       <ColumnLayout columns={2} className="max-w-2xl @4xl:gap-x-12">
         <Field data-invalid={invalid("name")}>
           <FieldHead id={fieldId(id, "name")} label={t("dnsClient.name")} help={t("dnsClient.nameHelp")} />
@@ -225,15 +225,15 @@ export function AskForm({ id, refusal, busy, onAsk, onLockChange }: AskFormProps
           </div>
         </div>
       </ColumnLayout>
-      {/* The options stand in three groups, each a fieldset with its heading, in a fixed order
-          (ADR-086): the question, EDNS and the attempts. From 56rem of the form, the groups fill two
+      {/* The options stand in three groups, each a fieldset with its heading, in a fixed order:
+          the question, EDNS and the attempts. From 56rem of the form, the groups fill two
           columns row by row, in the order of the source, which is the order of the keyboard and of
           a screen reader: the question and EDNS side by side, then the attempts. Each cell holds a
           whole group, so the fields that belong together stay together. In each group the switches
           come first and the field with an input last, and the DO bit and the payload size stand
           under "Send EDNS", at the start of its label. While EDNS is off, those two are disabled,
           so no field moves. Options has no border and no indent, and the gap of the main fields,
-          so its columns are theirs. Narrower, the groups stand in one column (ADR-082, ADR-085). */}
+          so its columns are theirs. Narrower, the groups stand in one column. */}
       <div className="flex flex-col gap-4">
         <Button
           type="button"
@@ -296,7 +296,7 @@ export function AskForm({ id, refusal, busy, onAsk, onLockChange }: AskFormProps
               onChange={(on) => set("edns", on)}
             />
             {/* The DO bit and the payload size live in the OPT record, so they stand under "Send
-                EDNS", on its edge, with no indent (ADR-087). Without EDNS they stay in place,
+                EDNS", on its edge, with no indent. Without EDNS they stay in place,
                 disabled, and the query does not send them. */}
             <div className="flex flex-col gap-5">
               <Toggle

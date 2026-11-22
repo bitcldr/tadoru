@@ -1,10 +1,10 @@
 // The files and the settings that a revision changed, as the What column of
-// the History page shows them under the summary of the server. The design
-// is in docs/04-server/04-history.md. The server gives `changed` with at
-// most 64 files and 32 settings of each, and counts the rest in `more` and
-// `more_settings`. The short form shows fewer, and counts what it leaves out
-// in the same "and N more". The component calls `t`, so this file gives keys
-// of common.json and no English. A file name and a setting name are data.
+// the History page shows them under the summary of the server. The server
+// gives `changed` with at most 64 files and 32 settings of each, and counts
+// the rest in `more` and `more_settings`. The short form shows fewer, and
+// counts what it leaves out in the same "and N more". The component calls
+// `t`, so this file gives keys of common.json and no English. A file name
+// and a setting name are data.
 import type { Changes, FileChange } from "../../lib/api/revisions.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 

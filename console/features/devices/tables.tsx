@@ -179,9 +179,9 @@ function pickedCount(device: Named): number {
 
 // The addresses and the subnets of a device in the order of the entry, then
 // its listening addresses after the words "Arrived on". An address that the
-// server uses for the device opens its queries on the query log (decision
-// 157). A subnet and a listening address are no link, because the query log
-// filters by one address.
+// server uses for the device opens its queries on the query log. A subnet
+// and a listening address are no link, because the query log filters by one
+// address.
 function Selectors({ device }: { device: DeviceRow }) {
   const { t } = useTranslation()
   if (device.kind !== "named") return null

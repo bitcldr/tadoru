@@ -1,5 +1,4 @@
-// The parts of a donut and of its legend. The rules are in
-// docs/02-monitor/02-overview.md.
+// The parts of a donut and of its legend.
 import type { Hour, HourTransports } from "../../lib/api/stats.ts"
 import { formatCount, formatShare } from "../../lib/format.ts"
 import type { Phrase } from "../../lib/phrase.ts"
@@ -296,8 +295,8 @@ export type TransportPart = TransportKey | "other"
 // The settings of the node where the server answers each transport, and the port that an address
 // there takes where it names none. The server answers plain DNS on port 5300 by default, not 53.
 // DNS over HTTPS also comes over plain HTTP from a proxy. DNS over HTTPS on HTTP/3 is `h3`, a
-// transport of its own since server 11.05 task 21. A test holds each port to the description of
-// its setting in the OpenAPI document.
+// transport of its own. A test holds each port to the description of its setting in the OpenAPI
+// document.
 export const TRANSPORT_LISTENERS: Readonly<Record<TransportKey, readonly { setting: string; port: number }[]>> = {
   udp: [{ setting: "listen", port: 5300 }],
   tcp: [{ setting: "listen", port: 5300 }],

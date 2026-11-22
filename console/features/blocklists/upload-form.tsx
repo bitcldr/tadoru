@@ -72,16 +72,14 @@ type Sent =
   | null
 
 // "A file from this computer" of "Add a list": the fields "Name", "File" and
-// "What the list does", then the review of the upload in the same drawer
-// (ADR-069.2). "Review and save" checks the name and the file before any
-// request. "Upload and save" sends the file at once, as its own revision. The
-// review goes back to the form with its inputs, and a refusal that names a
-// field moves under that field. A 409 list-shrinks offers "Upload it anyway"
-// under its words, which sends the file again with `accept`. The design is
-// in docs/07-parity/03-blocklists.md, under "Upload a list from this
-// computer" and "A list shrinks". "Upload a new version" of a row shows the
-// same form with the name of the row as text, and its review names what the
-// new version changes ("The row of an uploaded list").
+// "What the list does", then the review of the upload in the same drawer.
+// "Review and save" checks the name and the file before any request. "Upload
+// and save" sends the file at once, as its own revision. The review goes back
+// to the form with its inputs, and a refusal that names a field moves under
+// that field. A 409 list-shrinks offers "Upload it anyway" under its words,
+// which sends the file again with `accept`. "Upload a new version" of a row
+// shows the same form with the name of the row as text, and its review names
+// what the new version changes.
 export function UploadForm({
   open,
   kind,
@@ -112,9 +110,8 @@ export function UploadForm({
   const nameInput = useRef<HTMLInputElement>(null)
   const fileButton = useRef<HTMLButtonElement>(null)
   const reviewButton = useRef<HTMLButtonElement>(null)
-  // What takes the focus as the form comes back after "Back": the field
-  // that a refusal names, else "Review and save", which opened the review
-  // (ADR-070.3).
+  // What takes the focus as the form comes back after "Back": the field that a
+  // refusal names, else "Review and save", which opened the review.
   const focusAfter = useRef<"id" | "file" | "review" | null>(null)
   const name = String(inputs.id ?? "")
   const chosen = actionOf(inputs.action)

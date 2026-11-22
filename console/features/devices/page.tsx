@@ -111,10 +111,9 @@ const PANEL =
   "focus-visible:outline-ring flex flex-col gap-4 rounded-md focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-solid"
 
 // The devices page: the devices that clients.toml names, with the addresses
-// that pick each one and its group, and the policy of each group, in the tabs
-// "Devices" and "Groups". The design is in
-// docs/03-filter/03-devices.md. The tab, the search and the page of
-// the devices table are in the address. The page keeps the draft of the two
+// that pick each one and its group, and the policy of each group, in the
+// tabs "Devices" and "Groups". The tab, the search and the page of the
+// devices table are in the address. The page keeps the draft of the two
 // lists of the file, with one save and one review for both tabs. It
 // does not poll. It reads on open, on "Read again" and after each
 // save. Only an operator and an admin see "Add a group", "Add a device", the

@@ -1,7 +1,6 @@
-// The reads and the changes of the Accounts page and of Your account on the cache of queries
-// (07-server-state.md, "Query keys" and "Changes"). The history is an infinite query, newest
-// first, with `before` as the page parameter. Each change is a mutation. Tests give their own
-// fetch as the last parameter.
+// The reads and the changes of the Accounts page and of Your account on the cache of queries.
+// The history is an infinite query, newest first, with `before` as the page parameter. Each
+// change is a mutation. Tests give their own fetch as the last parameter.
 import type { MutationFunctionContext, QueryFunctionContext, QueryKey } from "@tanstack/query-core"
 
 import {

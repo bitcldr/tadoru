@@ -1,8 +1,8 @@
 // The tabs of a name on the cache page: "Names below", "Answers" and "Zone
-// cut". A tab with nothing in it is not shown. The tab of the
-// address (?tab=) opens when it shows, and else the default tab opens. The
-// design is in docs/02-monitor/04-cache.md. The component calls `t`, so this
-// file gives keys of common.json and no English.
+// cut". A tab with nothing in it is not shown. The tab of the address
+// (?tab=) opens when it shows, and else the default tab opens. The
+// component calls `t`, so this file gives keys of common.json and no
+// English.
 import type { CacheView } from "../../lib/api/cache.ts"
 import { ROOT } from "../../lib/dns-name.ts"
 import type { Phrase } from "../../lib/phrase.ts"

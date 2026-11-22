@@ -19,12 +19,12 @@ type PartsProps = {
 }
 
 // What the cache holds for the name, under its heading (NameHeading of
-// page.tsx), in the tabs "Names below", "Answers" and "Zone cut" (decision
-// 482). Only the tabs with something in them show. One tab shows as its
-// content under its label, with no tab bar. The root holds nothing of its
-// own on most servers, so an empty root shows no empty box. Where the
-// privacy settings hide the names below a name other than the root, a line
-// under the name says so, and no tab holds only that line.
+// page.tsx), in the tabs "Names below", "Answers" and "Zone cut". Only the
+// tabs with something in them show. One tab shows as its content under its
+// label, with no tab bar. The root holds nothing of its own on most
+// servers, so an empty root shows no empty box. Where the privacy settings
+// hide the names below a name other than the root, a line under the name
+// says so, and no tab holds only that line.
 export function NameParts({ view, busy, onMore }: PartsProps) {
   const { t } = useTranslation()
   const requested = useSearch({ from: "/dashboard/cache", select: (search) => search.tab })

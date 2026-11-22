@@ -1,9 +1,8 @@
 // The draft of the sources of blocking.toml on the Blocklists page. It is the
-// draft of lists of lib/drafts/lists-draft.ts with one list, `source`: a
-// list that the user reorders, whose entries keep their id (ADR-040.5,
-// ADR-042). This file adds what is the sources' own: the state of each row
-// and the ids that a dialog cannot take. The design is in
-// docs/03-filter/02-blocklists.md, under "Change the sources".
+// draft of lists of lib/drafts/lists-draft.ts with one list, `source`: a list
+// that the user reorders, whose entries keep their id. This file adds what is
+// the sources' own: the state of each row and the ids that a dialog cannot
+// take.
 
 import type { SourceReport } from "../../lib/api/blocklists.ts"
 import type { Entry } from "../../lib/drafts/list-changes.ts"
@@ -62,9 +61,9 @@ export function aboutDevices(refusal: SourceRefusal | null): boolean {
 // in it, not uploaded in the base of the draft (the read before), and not
 // kept as uploaded lists by the draft. Another session uploaded them while
 // this page held a change, so "Keep your list" would remove them and leave
-// their files in the configuration folder (ADR-069.5). A list of the base
-// that the draft removed is no list that the revision adds. A draft entry of
-// the same id that reads another place does not keep the upload.
+// their files in the configuration folder. A list of the base that the draft
+// removed is no list that the revision adds. A draft entry of the same id
+// that reads another place does not keep the upload.
 export function addedUploads(theirs: readonly Entry[], base: readonly Entry[], draft: readonly Entry[]): string[] {
   const known = new Set([...base, ...draft].filter(isUploaded).map((entry) => String(entry.id)))
   return theirs.filter((entry) => isUploaded(entry) && !known.has(String(entry.id))).map((entry) => String(entry.id))

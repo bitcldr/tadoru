@@ -109,13 +109,11 @@ type DeleteProps = {
 type DeleteSent = { kind: "notice"; notice: WriteNotice } | { kind: "refused"; problem: Problem } | null
 
 // The review of "Delete" of an uploaded list, in a drawer of its own, with
-// no form before it (ADR-069.2). It names the list, what it does, its file,
-// what the delete stops and the groups that name the list, which it reads as
-// it opens. "Delete list and file" sends the delete at once, as its own
+// no form before it. It names the list, what it does, its file, what the
+// delete stops and the groups that name the list, which it reads as it
+// opens. "Delete list and file" sends the delete at once, as its own
 // revision. "Back" and each close close it, because it holds nothing that
-// the user typed. A refusal of clients.toml links to the Devices page. The
-// design is in docs/07-parity/03-blocklists.md, "The row of an uploaded
-// list".
+// the user typed. A refusal of clients.toml links to the Devices page.
 export function DeleteReview({ entry, deletes, waits, onReadAgain, onClose, onGone, finalFocus }: DeleteProps) {
   const { t } = useTranslation()
   const navigate = useNavigate()

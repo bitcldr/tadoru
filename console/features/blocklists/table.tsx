@@ -71,8 +71,8 @@ const ReceivedAt = createContext(0)
 // a phone, the header goes and each row stacks its parts. `receivedAt` is
 // when the answer of the reports came. `actions` gives the buttons and the
 // menu of a row, or null for a row with none. The row of `busy` waits for its
-// pass. The row that `refusal` names shows the words of the
-// server under it, and takes the error mark (ADR-040.6).
+// pass. The row that `refusal` names shows the words of the server under it,
+// and takes the error mark.
 export function BlocklistTable({ receivedAt, ...rest }: TableProps & { receivedAt: number }) {
   return (
     <ReceivedAt value={receivedAt}>
@@ -204,7 +204,7 @@ function Table({ rows, stateKnown, refusal = null, actions, busy = null }: Table
       ]),
     [t, lang, nameId, stateKnown],
   )
-  // The key of the console names each row, also a new one (ADR-040.3).
+  // The key of the console names each row, also a new one.
   const table = useTable({ features, columns, data: rows, getRowId: (row) => row.key })
   return (
     <DataTable

@@ -53,10 +53,10 @@ type SourceDialogProps = {
 
 // One source of blocking.toml in the form drawer. "Done" puts it
 // in the draft, and "Save changes" sends it. The id of a source of the read
-// does not change (ADR-040.5), so only a new source has "Name". The line
-// under the title follows what the list does, so the dialog keeps the action
-// that the form picked. Each open starts from the action of the entry. The
-// review of an upload takes the place of the form, with its own title.
+// does not change, so only a new source has "Name". The line under the title
+// follows what the list does, so the dialog keeps the action that the form
+// picked. Each open starts from the action of the entry. The review of an
+// upload takes the place of the form, with its own title.
 export function SourceDialog({ open, onClose, ...rest }: SourceDialogProps) {
   const { t } = useTranslation()
   const { entry } = rest
@@ -92,8 +92,8 @@ type SourceFormProps = Omit<SourceDialogProps, "onClose"> & {
   start?: Entry
   // The places that "Where the list is" offers.
   places?: readonly Place[]
-  // The form shows second in its drawer, after the picker of a known list.
-  // Its "Back" goes back to the picker, and loses the inputs (ADR-070.3).
+  // The form shows second in its drawer, after the picker of a known list. Its
+  // "Back" goes back to the picker, and loses the inputs.
   back?: { onBack: () => void }
   onReview?: (reviewing: boolean) => void
   onUploaded?: () => void
@@ -209,8 +209,8 @@ export function SourceForm({
     )
   }
 
-  // The place and the path of an uploaded list stay as they are, so its
-  // edit never leaves its file behind (ADR-069.6).
+  // The place and the path of an uploaded list stay as they are, so its edit
+  // never leaves its file behind.
   const fixed = inputs.fixedOrigin === true && !version
   const placeField =
     places.length === 1 || fixed ? (
@@ -288,7 +288,7 @@ export function SourceForm({
         {actionField}
         {/* An allowlist takes no "Its allow rules cancel", so the field stands
             under the action and is disabled for one, in place of a hide, so no
-            field moves (ADR-086). The inputs keep its value, and sourceOf sends
+            field moves. The inputs keep its value, and sourceOf sends
             none for an allowlist. */}
         <Row
           id={`${id}-exceptions`}

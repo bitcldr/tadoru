@@ -1,8 +1,8 @@
 // The rules of the Accounts page and of Your account: the rows of the
-// accounts, the tokens and the history, and the check of a new password. The
-// design is in docs/04-server/05-accounts.md. The component calls `t`, so
-// this file gives keys of common.json and no English. The server gives each
-// time in seconds since the Unix epoch, and each account by its id.
+// accounts, the tokens and the history, and the check of a new password.
+// The component calls `t`, so this file gives keys of common.json and no
+// English. The server gives each time in seconds since the Unix epoch, and
+// each account by its id.
 import type { AccountChangeRow, AccountRow, ChangeAccount, NewAccount } from "../../lib/api/accounts.ts"
 import type { Problem } from "../../lib/api/problem.ts"
 import type { TokenRow } from "../../lib/api/tokens.ts"

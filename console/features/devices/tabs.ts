@@ -1,8 +1,7 @@
 // The tabs of the devices page, "Devices" and "Groups", and the view that
-// the address holds: the tab, the search and the page of the devices table.
-// The design is in docs/03-filter/03-devices.md. The
-// component calls `t`, so this file gives keys of common.json and no
-// English.
+// the address holds: the tab, the search and the page of the devices
+// table. The component calls `t`, so this file gives keys of common.json
+// and no English.
 import type { DevicePolicy } from "../../lib/api/devices.ts"
 import { draftOf, entryChanges, type ListsState, rowsOf } from "../../lib/drafts/lists-draft.ts"
 import type { TabMark } from "../../lib/drafts/tabs.ts"
@@ -74,10 +73,10 @@ export function tabOfKey(state: ListsState, key: string): DevicesTab | null {
   return DEVICE_TABS.find((tab) => rowsOf(state, tab.list).some((row) => row.key === key))?.id ?? null
 }
 
-// The mark of each tab with a refusal, a conflict or a change, so a change
-// on the other tab is never out of sight (ADR-024.5). One tab shows one
-// mark: the refusal of an entry of its list first, then a read that waits
-// for a pick, then a change.
+// The mark of each tab with a refusal, a conflict or a change, so a
+// change on the other tab is never out of sight. One tab shows one mark:
+// the refusal of an entry of its list first, then a read that waits for a
+// pick, then a change.
 export function deviceTabMarks(state: ListsState): Partial<Record<DevicesTab, TabMark>> {
   const key = state.refusal?.key ?? null
   const refused = key === null ? null : tabOfKey(state, key)

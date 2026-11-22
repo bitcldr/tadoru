@@ -24,10 +24,9 @@ export function DnsClientPage() {
   return <DnsClient />
 }
 
-// The DNS client: the form, and the result of the last ask (docs/07-parity/04-tools.md, "DNS
-// client"). The form and the result live in the state of the page alone, because the answer shows
-// parts of the server text that can hold a token. The page has no query string, makes no toast and
-// does not poll.
+// The DNS client: the form, and the result of the last ask. The form and the result live in the
+// state of the page alone, because the answer shows parts of the server text that can hold a
+// token. The page has no query string, makes no toast and does not poll.
 function DnsClient() {
   const { t } = useTranslation()
   const id = useId()

@@ -1,8 +1,7 @@
 // The members of a [[client]] and of a [[group]] of clients.toml, the inputs
 // of the form of a device and of a group, the entry that each form gives
 // back, and the checks of "Done". A test holds the members to the schemas
-// ClientsClient and ClientsGroup of tests/fixtures/openapi.json. The design
-// is in docs/03-filter/03-devices.md.
+// ClientsClient and ClientsGroup of tests/fixtures/openapi.json.
 
 import { type Built, putMember, textOf } from "../../lib/blocking/names.ts"
 import type { Entry } from "../../lib/drafts/list-changes.ts"

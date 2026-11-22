@@ -1,6 +1,5 @@
-// The start of the server in the popup of the status icon, from GET
-// /api/info. The design is in docs/02-monitor/02-overview.md, under "What
-// runs". The version goes to the sidebar (versionPhrase in lib/version.ts).
+// The start of the server in the popup of the status icon, from GET /api/info.
+// The version goes to the sidebar (versionPhrase in lib/version.ts).
 
 import type { Info } from "../../lib/api/info.ts"
 import { formatHourOfDate } from "../../lib/format.ts"

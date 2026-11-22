@@ -3,9 +3,8 @@
 // any case. The link of a group of the groups table keeps the devices of
 // that group alone, by its exact name. It filters the rows of the draft in the browser, because the read
 // holds the whole list. A page holds PAGE_SIZE rows of named devices, and
-// the row of every other device follows the last one, because it is not one
-// device. The design is in docs/03-filter/03-devices.md. The component calls
-// `t`, so this file gives keys of common.json and no English.
+// the row of every other device follows the last one, because it is not one device. The component
+// calls `t`, so this file gives keys of common.json and no English.
 import { type PagePlace, pagePlace } from "../../lib/pages.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import type { DeviceRow } from "./view.ts"

@@ -1,9 +1,6 @@
 // The members of one [[source]] of blocking.toml, the inputs of its dialog,
 // and the entry that the dialog gives back. A test holds the members to the
-// schema BlockingSource of tests/fixtures/openapi.json. The design is in
-// docs/03-filter/02-blocklists.md, under "Change the sources", and
-// the action of a source in docs/07-parity/03-blocklists.md, under "What the
-// list does".
+// schema BlockingSource of tests/fixtures/openapi.json.
 
 import type { DevicePolicy } from "../../lib/api/devices.ts"
 import type { Phrase } from "../../lib/phrase.ts"
@@ -51,9 +48,9 @@ export type Where = "url" | "path"
 export type Place = Where | "upload"
 
 // The places that "Where the list is" offers. The form of a known list
-// offers only a web address, so "Done" is its one write (ADR-070.3). `upload`
-// says that the form of a new list offers "A file from this computer": the
-// user can write.
+// offers only a web address, so "Done" is its one write. `upload` says
+// that the form of a new list offers "A file from this computer": the user
+// can write.
 export function placesOf(fromCatalog: boolean, upload = false): readonly Place[] {
   if (fromCatalog) return ["url"]
   return upload ? ["url", "path", "upload"] : ["url", "path"]
@@ -137,9 +134,9 @@ const RESTORED = new Set(["action", "exceptions"])
 // of the read for the same source, or none for a source that the draft
 // added. An allow entry holds no `exceptions`, so its inputs take the pick of
 // the read, and a switch back to block shows it. An uploaded list of the read
-// gets `fixedOrigin`, so an edit cannot move it to a web address or to another
-// file and leave its file behind (ADR-069.6). A list that the draft added has
-// no file on the server yet, so its path stays free.
+// gets `fixedOrigin`, so an edit cannot move it to a web address or to
+// another file and leave its file behind. A list that the draft added has no
+// file on the server yet, so its path stays free.
 export function sourceInputs(entry: Entry = {}, base?: Entry): SourceInputs {
   const path = typeof entry.path === "string" ? entry.path : null
   const url = typeof entry.url === "string" ? entry.url : ""

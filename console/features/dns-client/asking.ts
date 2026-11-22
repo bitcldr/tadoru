@@ -1,7 +1,6 @@
 // The ask of the DNS client, with its one more try after a busy answer. The server runs one query
 // of the DNS client at a time, for every account, and answers a second one with a 429 of type
-// `dns-client-busy` and `Retry-After: 1`. The design is in docs/07-parity/04-tools.md, under
-// "The ask".
+// `dns-client-busy` and `Retry-After: 1`.
 import type { Result } from "../../lib/api/client.ts"
 import type { DnsClientQuery, DnsClientReply } from "../../lib/api/dns-client.ts"
 import type { Problem } from "../../lib/api/problem.ts"

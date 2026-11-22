@@ -1,5 +1,4 @@
-// The tabs of Your account, and the tab of the ?tab= parameter. The design
-// is in docs/04-server/05-accounts.md, under "Your account".
+// The tabs of Your account, and the tab of the ?tab= parameter.
 
 export type AccountTabId = "password" | "tokens"
 

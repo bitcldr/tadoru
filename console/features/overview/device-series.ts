@@ -1,5 +1,5 @@
-// The points of the chart "Active devices per hour". The server answers only the hours that have a
-// bucket, so this file fills the holes. The rules are in docs/02-monitor/02-overview.md.
+// The points of the chart "Active devices per hour". The server answers only
+// the hours that have a bucket, so this file fills the holes.
 import type { Hour } from "../../lib/api/stats.ts"
 import { HOUR_MS } from "../../lib/hours.ts"
 import type { Phrase } from "../../lib/phrase.ts"

@@ -1,9 +1,8 @@
 // The rules of the History page: the rows of the table, the running
 // revision, the rows that offer "Roll back to this" and the words of a
-// rollback. The design is in
-// docs/04-server/04-history.md. The component calls `t`, so this file gives
-// keys of common.json and no English. The server gives each time in seconds
-// since the Unix epoch.
+// rollback. The component calls `t`, so this file gives keys of common.json
+// and no English. The server gives each time in seconds since the Unix
+// epoch.
 import type { Revision } from "../../lib/api/revisions.ts"
 import type { Notice } from "../../lib/feedback/toast.ts"
 import { type What, whatOf } from "./changes.ts"
@@ -96,8 +95,8 @@ function whoOf(revision: Revision): Phrase | string {
 // The revision that runs is the row that the server marks `running`.
 // With no such row in the rows loaded, nothing is known to run.
 // An older server of contract 2 sends no `running` on any row. Then the
-// newest `activated` row runs, as ADR-026 guessed: a newer row can be
-// refused or interrupted, and then the older one still runs.
+// newest `activated` row runs, as a guess: a newer row can be refused
+// or interrupted, and then the older one still runs.
 export function runningRevision(revisions: readonly Revision[]): Revision | null {
   if (marksRunning(revisions)) return revisions.find((revision) => revision.running) ?? null
   let running: Revision | null = null
@@ -134,8 +133,8 @@ export function marksRestorable(revisions: readonly Revision[]): boolean {
 // "Roll back to this" is for an `operator` or an `admin`, on a row that the
 // server marks `restorable`. A running row with no tag leaves the
 // rollback nothing to send in If-Match, so no row offers it.
-// An older server sends no `restorable` on any row. Then the offer keeps the
-// guess of ADR-026: one of the 10 newest `activated` rows below the running
+// An older server sends no `restorable` on any row. Then the offer keeps
+// the old guess: one of the 10 newest `activated` rows below the running
 // revision, because the server keeps only those generations. Either way, a
 // 422 of the server stays the fallback.
 export function canRollBack(row: Revision, revisions: readonly Revision[], role: Role): boolean {

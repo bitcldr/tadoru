@@ -1,6 +1,6 @@
-// The names of the top devices. The server counts the addresses that asked, and the overview names
-// each one by the device of clients.toml whose `addresses` or `subnets` pick it. The rule is in
-// docs/02-monitor/02-overview.md, "The names of the top devices".
+// The names of the top devices. The server counts the addresses that asked, and
+// the overview names each one by the device of clients.toml whose `addresses` or
+// `subnets` pick it.
 import { addressForm, isAddress } from "../../lib/address-form.ts"
 import type { DevicePolicy } from "../../lib/api/devices.ts"
 

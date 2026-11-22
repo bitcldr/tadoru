@@ -1,7 +1,6 @@
-// The known servers that the field "Server" of the DNS client offers: the public services of three
-// providers, and the DNS listeners of this node. The design, with the source of each address, name
-// and path, is in docs/07-parity/04-tools.md, under "The known servers". This file gives keys of
-// common.json and no English.
+// The known servers that the field "Server" of the DNS client offers:
+// the public services of three providers, and the DNS listeners of this
+// node. This file gives keys of common.json and no English.
 import type { DnsClientTransport } from "../../lib/api/dns-client.ts"
 import type { NodeSettings } from "../../lib/api/settings.ts"
 
