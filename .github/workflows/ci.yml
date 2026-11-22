@@ -88,8 +88,12 @@ jobs:
 
       # Only a push saves the cache. A pull request restores it, and does not
       # fill the 10 GB of the repository with caches that `main` never reads.
+      # `cache-bin: false` on every use on the self-hosted runner. By default the action removes, when it saves a
+      # cache, each file that was in `~/.cargo/bin` when it started. On a runner that keeps its home between jobs,
+      # that deletes `rustup` itself, and every later job fails with `rustup: command not found`.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          cache-bin: false
           save-if: ${{ github.event_name == 'push' }}
 
       # Formatting first, because it is the fastest way to fail and an
@@ -330,8 +334,12 @@ jobs:
       # key holds the version of nightly, which moves each day. So the night reads it only where no
       # new nightly came out since the push, which is rare, and a push after a new nightly builds
       # cold too.
+      # `cache-bin: false` on every use on the self-hosted runner. By default the action removes, when it saves a
+      # cache, each file that was in `~/.cargo/bin` when it started. On a runner that keeps its home between jobs,
+      # that deletes `rustup` itself, and every later job fails with `rustup: command not found`.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          cache-bin: false
           workspaces: ${{ matrix.dir || format('crates/{0}', matrix.crate) }}/fuzz
           shared-key: fuzz-${{ matrix.crate }}
           save-if: ${{ github.event_name == 'push' }}
