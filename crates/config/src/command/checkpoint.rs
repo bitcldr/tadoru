@@ -4,7 +4,7 @@
 //! The command applier builds the file under its lock, with [`zone::Document::apply`], so the
 //! comments and the layout of the file stay. The zone it writes is the zone that this process
 //! serves at the head of the journal, where the head of the zone proves it, or else the journal
-//! replayed onto the files. See `09-authoritative-zones/05-dynamic-updates.md`.
+//! replayed onto the files.
 
 pub use crate::journal::prune::{
     CHECKPOINT_BYTES, CHECKPOINT_TRANSACTIONS, CHECKPOINT_WAIT_SECONDS,
@@ -291,8 +291,7 @@ impl ConfigManager {
         }
         // Right after the lock: the same check again, so a writer that published while this waited
         // for the lock is seen before anything is tried, then a zone that owes the result of a
-        // change of records, and then the try of every other result (ADR-095 Decision 6, task
-        // 7a4).
+        // change of records, and then the try of every other result.
         let mut tried = self.hold_applying_tried_for(zone, live)?;
         self.nothing_unfinished(zone, ". Start the server once, stop it, and run this again")?;
         let current = self.verified_current()?;
@@ -622,15 +621,14 @@ impl ConfigManager {
 
     /// The last whole transaction of the journal of `zone`, or its header base where it holds none.
     /// A journal that is missing, does not read, is of another zone or does not end whole has no
-    /// head to checkpoint. It reads the outline, with the refusals of the checkpoint (review
-    /// RAVA-005).
+    /// head to checkpoint. It reads the outline, with the refusals of the checkpoint.
     pub(super) fn journal_head(&self, zone: &zone::ZoneId) -> Result<JournalMark, CommandError> {
         self.journal_outline(zone).map(|reading| mark_of(&reading))
     }
 
     /// The journal of `zone` as [`ConfigManager::journal_outline`] reads it and refuses it, with
-    /// every record: the build of the files of a checkpoint keeps its full reading (plan pass
-    /// AUP-002), and its helpers take the outline of the same pass.
+    /// every record: the build of the files of a checkpoint keeps its full reading, and its helpers
+    /// take the outline of the same pass.
     pub(super) fn journal_decoded(
         &self,
         zone: &zone::ZoneId,
@@ -1123,10 +1121,10 @@ fn added_by(counts: zone::journal::Counts) -> u64 {
     u64::from(counts.new).saturating_add(u64::from(counts.added_off))
 }
 
-/// The records that a frame of `counts` took from the zone, the records turned off counted with
-/// it: a record deleted, or deleted while off. A record turned off stays in the zone, in its list
-/// of records turned off. Review found the two counted as a removal and an add, so a zone that
-/// turns records off read smaller than its replay (OF1-003).
+/// The records that a frame of `counts` took from the zone, the records turned off counted with it:
+/// a record deleted, or deleted while off. A record turned off stays in the zone, in its list of
+/// records turned off. Review found the two counted as a removal and an add, so a zone that turns
+/// records off read smaller than its replay.
 fn removed_by(counts: zone::journal::Counts) -> u64 {
     u64::from(counts.deleted).saturating_add(u64::from(counts.deleted_while_off))
 }
@@ -1950,15 +1948,13 @@ impl ConfigManager {
                     .remove(&zone);
                 (zone, due)
             };
-            // The barrier of a change of records, before any read of the zone (ADR-095
-            // Decision 6).
+            // The barrier of a change of records, before any read of the zone.
             if let Some((_, reason)) = self.owed_barrier(&zone) {
                 break (zone, due, Some(reason));
             }
             // A zone that waits for the serial witness takes no checkpoint: its head lies behind
-            // its row until its move lands, and a checkpoint moves no serial (task 10f, W10-005).
-            // Its entry goes back one retry wait ahead, with no failure kept, and the tick goes on
-            // to the next zone.
+            // its row until its move lands, and a checkpoint moves no serial. Its entry goes back
+            // one retry wait ahead, with no failure kept, and the tick goes on to the next zone.
             if self.witness_wait_of(&zone).is_some() {
                 tracing::debug!(
                     %zone,
@@ -2558,8 +2554,8 @@ mod tests {
     }
 
     /// A frame past `MAX_FRAME` counts all its octets in the triggers, as the file holds them, and
-    /// so does a frame of `MAX_FRAME` octets. A zone with such a frame is due past 4 MiB, as
-    /// ADR-070 and ADR-081 say. The summaries are built here, so no frame of 512 MiB is written.
+    /// so does a frame of `MAX_FRAME` octets. A zone with such a frame is due past 4 MiB. The
+    /// summaries are built here, so no frame of 512 MiB is written.
     #[test]
     fn a_frame_past_the_largest_counts_its_real_octets_in_the_triggers() {
         let largest = u64::try_from(zone::journal::MAX_FRAME).unwrap();
@@ -2674,7 +2670,7 @@ mod tests {
 
     /// The size of the zone counts its records turned off: a record turned off or on moves no
     /// record in or out of what a replay copies, one added off adds one, and one deleted while off
-    /// takes one away. The same holds read back from the journal (OF1-003).
+    /// takes one away. The same holds read back from the journal.
     #[test]
     fn the_work_of_the_replay_counts_each_flag() {
         use zone::journal::{Addition, Removal, Removed};
@@ -2721,8 +2717,8 @@ mod tests {
         }
     }
 
-    /// The size that the work of a replay counts from holds the records turned off, which a
-    /// replay copies as it copies the rest (OF2-002).
+    /// The size that the work of a replay counts from holds the records turned off, which a replay
+    /// copies as it copies the rest.
     #[test]
     fn the_size_of_a_zone_counts_its_records_turned_off() {
         // A hand edit of a zone that takes updates, which the check refuses outside a test.

@@ -1,8 +1,7 @@
-//! The count of a new set and the record of a generation agree with what the ledger holds: task 10e
-//! of `11-console-parity/02-allow-and-block-lists.md` (decisions 645, 680 and 681, reviews FL-P-001
-//! to FL-P-006). A new set holds [`MAX_FILES`], a set that a build before it left with more keeps its
-//! count or shrinks, and a record past `state::MAX_GENERATION_BYTES` is refused before the stage, by
-//! a dry run and a save alike.
+//! The count of a new set and the record of a generation agree with what the ledger holds. A new
+//! set holds [`MAX_FILES`], a set that a build before it left with more keeps its count or shrinks,
+//! and a record past `state::MAX_GENERATION_BYTES` is refused before the stage, by a dry run and a
+//! save alike.
 
 use std::path::{Path, PathBuf};
 
@@ -46,8 +45,8 @@ fn running_count(manager: &ConfigManager) -> usize {
         .len()
 }
 
-/// Make the running set of `manager` hold `total` files with notes, as a build before task 10e
-/// could, and give its revision.
+/// Make the running set of `manager` hold `total` files with notes, as a build before the file
+/// limit could, and give its revision.
 fn older_set_of(manager: &ConfigManager, total: usize, prefix: &str) -> u64 {
     admit_any_count_for_tests(true);
     if manager.generations.current().unwrap().is_none() {
@@ -81,8 +80,8 @@ fn invalid(error: CommandError) -> String {
     }
 }
 
-/// FL-P-001. A start of a server that an older build left with 2,500 files builds its snapshot and
-/// opens again. Break: `validate` with the count of a new set, and the snapshot is refused.
+/// A start of a server that an older build left with 2,500 files builds its snapshot and opens
+/// again. Break: `validate` with the count of a new set, and the snapshot is refused.
 #[test]
 fn an_older_set_past_the_count_still_starts() {
     let (dir, manager) = manager();
@@ -97,8 +96,8 @@ fn an_older_set_past_the_count_still_starts() {
         .expect("and again after a stop");
 }
 
-/// FL-P-001. A record of 2,500 files that an older build left staged, with a stop before its flip,
-/// is finished by the recovery of this build. Break: the recovery with the count of a new set.
+/// A record of 2,500 files that an older build left staged, with a stop before its flip, is
+/// finished by the recovery of this build. Break: the recovery with the count of a new set.
 #[test]
 fn an_older_staged_record_past_the_count_is_finished() {
     let (dir, manager) = manager();
@@ -141,14 +140,14 @@ fn a_new_set_holds_the_count_and_no_more() {
     assert_eq!(running_count(&manager), MAX_FILES);
 }
 
-/// FL-P-003 and decision 681 (b). A server that an older build left with 2,500 files keeps its
-/// count: an edit by hand and a checkpoint of a zone pass, and a growth to 2,501 is refused. A pass
-/// of the watcher that removes five notes takes each one out with a command of its own, and a
-/// change that removes 495 more brings the set down to 2,000, each step under the bound of its
-/// record. `record_bound` of the parts of each record is never below the record that the ledger
-/// holds, and at most 32 bytes past it. Then the count of a new set holds again. Break: no room for a
-/// larger set that keeps its count or shrinks, and the edit, the checkpoint and the first deletion
-/// are refused. Break: the nonce of the bound at its shortest, and the bound falls below a record.
+/// A server that an older build left with 2,500 files keeps its count: an edit by hand and a
+/// checkpoint of a zone pass, and a growth to 2,501 is refused. A pass of the watcher that removes
+/// five notes takes each one out with a command of its own, and a change that removes 495 more
+/// brings the set down to 2,000, each step under the bound of its record. `record_bound` of the
+/// parts of each record is never below the record that the ledger holds, and at most 32 bytes past
+/// it. Then the count of a new set holds again. Break: no room for a larger set that keeps its
+/// count or shrinks, and the edit, the checkpoint and the first deletion are refused. Break: the
+/// nonce of the bound at its shortest, and the bound falls below a record.
 #[test]
 fn an_older_set_keeps_its_count_or_shrinks_and_never_grows() {
     let (dir, manager, _live) = super::updates::tests::serving();
@@ -244,9 +243,9 @@ fn an_older_set_keeps_its_count_or_shrinks_and_never_grows() {
     }
 }
 
-/// FL-A-001 and decision 696. A rollback has the room of any command: from 2,600 files to a target
-/// of 2,500 it passes, and from 1,000 files to that target it is refused, because the set would
-/// grow. Break: the strict rollback of decision 683, and the first rollback is refused.
+/// A rollback has the room of any command: from 2,600 files to a target of 2,500 it passes, and
+/// from 1,000 files to that target it is refused, because the set would grow. Break: the strict
+/// rollback, and the first rollback is refused.
 #[test]
 fn a_rollback_keeps_the_room_of_a_command_and_never_grows() {
     let (_dir, manager) = manager();
@@ -276,10 +275,10 @@ fn a_rollback_keeps_the_room_of_a_command_and_never_grows() {
     assert_eq!(running_count(&manager), 1_000);
 }
 
-/// FL-A-001. A server that an older build left with 2,500 files, whose running directory is
-/// damaged, refuses an edit, and a rollback to an earlier revision of as many files is the way
-/// out: the count of the running set comes from its record in the ledger, not from the directory.
-/// Then the server starts. Break: the strict rollback of decision 683, and the rollback is refused.
+/// A server that an older build left with 2,500 files, whose running directory is damaged, refuses
+/// an edit, and a rollback to an earlier revision of as many files is the way out: the count of the
+/// running set comes from its record in the ledger, not from the directory. Then the server starts.
+/// Break: the strict rollback, and the rollback is refused.
 #[test]
 fn a_rollback_is_the_way_out_of_a_damaged_set_past_the_count() {
     let (dir, manager) = manager();
@@ -322,8 +321,8 @@ fn a_rollback_is_the_way_out_of_a_damaged_set_past_the_count() {
     manager.snapshot_of(back).expect("the start reads it");
 }
 
-/// FL-P-006. The ledger's bound holds a record of exactly its size, and refuses one byte more.
-/// Break: `>=` in place of `>`.
+/// The ledger's bound holds a record of exactly its size, and refuses one byte more. Break: `>=` in
+/// place of `>`.
 #[test]
 fn the_record_holds_its_bound_and_not_a_byte_more() {
     let store = Path::new("state/generations");
@@ -363,10 +362,10 @@ fn bound_of(manager: &ConfigManager, files: &FileSet, deletions: &[PathBuf]) -> 
     .unwrap()
 }
 
-/// FL-P-004, FL-P-005 and FL-P-006. 200 files under names that TOML escapes need a record past
-/// the bound of the ledger. A dry run and a save of the same change refuse it with the same words:
-/// the dry run writes nothing, and the save leaves no directory, the same pointer and a failed row.
-/// Break: no check of the record in the judgment, and the dry run passes.
+/// 200 files under names that TOML escapes need a record past the bound of the ledger. A dry run
+/// and a save of the same change refuse it with the same words: the dry run writes nothing, and the
+/// save leaves no directory, the same pointer and a failed row. Break: no check of the record in
+/// the judgment, and the dry run passes.
 #[test]
 fn a_record_past_the_bound_is_refused_by_a_dry_run_and_a_save_alike() {
     let (dir, manager) = manager();
@@ -423,10 +422,9 @@ fn a_record_past_the_bound_is_refused_by_a_dry_run_and_a_save_alike() {
     assert!(row.problem.unwrap().contains(words));
 }
 
-/// FL-P-005. A step down from 2,500 files of long paths to 1,000 other files deletes more than
-/// 2,000 files, and the deletions take the record past the bound where its manifest alone fits.
-/// A dry run says so before the stage. Break: the deletions left out of the bound, and the dry run
-/// passes.
+/// A step down from 2,500 files of long paths to 1,000 other files deletes more than 2,000 files,
+/// and the deletions take the record past the bound where its manifest alone fits. A dry run says
+/// so before the stage. Break: the deletions left out of the bound, and the dry run passes.
 #[test]
 fn the_deletions_of_a_step_down_count_in_the_record() {
     let (_dir, manager) = manager();
@@ -516,10 +514,10 @@ fn a_stage_refuses_a_record_past_the_bound() {
     assert_eq!(manager.generations.current().unwrap(), current);
 }
 
-/// FL-P-005 and FL-A-004, a test of the TOML alone: the longest record that `MAX_FILES` files at
-/// paths of 71 bytes write, with as many deletions, 200 zones of ids of 40 at their longest marks, a thaw and a
-/// move each, the longest digests, nonce, revision and parent, and files of 134,217 bytes, which
-/// keep the set within its 256 MiB. It fits the ledger. Break: `MAX_FILES` at 4,000.
+/// A test of the TOML alone: the longest record that `MAX_FILES` files at paths of 71 bytes write,
+/// with as many deletions, 200 zones of ids of 40 at their longest marks, a thaw and a move each,
+/// the longest digests, nonce, revision and parent, and files of 134,217 bytes, which keep the set
+/// within its 256 MiB. It fits the ledger. Break: `MAX_FILES` at 4,000.
 #[test]
 fn the_longest_record_of_short_paths_fits_the_ledger() {
     let path = |kind: &str, at: usize| PathBuf::from(format!("{kind}/{}{at:05}", "p".repeat(64)));
@@ -576,10 +574,10 @@ fn the_longest_record_of_short_paths_fits_the_ledger() {
     assert!(bound <= state::MAX_GENERATION_BYTES, "{bound}");
 }
 
-/// FL-P-002 and FL-A-001. A restore admits an active set of `MAX_FILES` files, refuses one more,
-/// and refuses a set under the count whose adoption record passes the bound. It admits a larger
-/// set that the record of the archive names. Break: no count, or no record, in `admit_restored`,
-/// or no room for a recorded set.
+/// A restore admits an active set of `MAX_FILES` files, refuses one more, and refuses a set under
+/// the count whose adoption record passes the bound. It admits a larger set that the record of the
+/// archive names. Break: no count, or no record, in `admit_restored`, or no room for a recorded
+/// set.
 #[test]
 fn a_restored_set_holds_the_count_and_the_record() {
     let name = Path::new("generations/7");
@@ -602,8 +600,8 @@ fn a_restored_set_holds_the_count_and_the_record() {
         "generations/7, setting configuration: holds 2001 files, and a restored configuration \
          holds 2000 at most where the ledger of the archive does not record them"
     );
-    // Decision 696: a set that the record of the archive names, as an older build left it, at the
-    // count of a set already recorded. A record that leaves out one file of the set holds no room.
+    // A set that the record of the archive names, as an older build left it, at the count of a set
+    // already recorded. A record that leaves out one file of the set holds no room.
     let record = |files: &FileSet| ConfigGeneration {
         revision: 7,
         parent_revision: None,
@@ -673,10 +671,10 @@ fn a_restore_counts_the_marks_of_each_zone() {
     assert!(error.contains("would need a record of up to"), "{error}");
 }
 
-/// FL-X-001 and FL-A-002. The adoption of a restore carries each move of the record of the archive
-/// that no projection landed, so the bound counts them: a record of four moves for each of 200
-/// zones takes the bound past the ledger's, where one move for each zone fits. Break: the moves of
-/// the record left out of the bound, and the set passes.
+/// The adoption of a restore carries each move of the record of the archive that no projection
+/// landed, so the bound counts them: a record of four moves for each of 200 zones takes the bound
+/// past the ledger's, where one move for each zone fits. Break: the moves of the record left out of
+/// the bound, and the set passes.
 #[test]
 fn a_restore_counts_the_moves_that_its_record_carries() {
     let name = Path::new("generations/7");

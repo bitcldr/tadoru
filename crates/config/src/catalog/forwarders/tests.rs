@@ -95,7 +95,7 @@ enum Destination {
 }
 
 /// The transport and the destination of `entry`, as the reader of an entry gives them. An `h3://`
-/// entry is of `Transport::Http3` since task 21 of `05-resolver-and-forwarders.md`.
+/// entry is of `Transport::Http3`.
 fn read(entry: &str) -> Option<(Option<Transport>, Destination)> {
     let read = match Forwarder::parse(entry).ok()? {
         Forwarder::Plain(socket) => (
@@ -382,7 +382,7 @@ fn an_entry_of_another_transport_is_refused() {
             "https://dns.example.net/dns-query (192.0.2.1)",
         ),
         // An entry of HTTP/3 under HTTPS, and one of HTTPS under HTTP/3: the two versions of DoH
-        // are two transports since task 21.
+        // are two transports.
         (
             Transport::Https,
             "h3://dns.example.net/dns-query (192.0.2.1)",
@@ -756,7 +756,7 @@ fn the_transports_of_a_profile_keep_their_rules() {
         ..GOOD
     };
     assert_eq!(faults(&[empty], ""), [Fault::NoEntries { id, transport }]);
-    // Literal counts, so a smaller bound than the design's 4 fails as a larger one does.
+    // Literal counts, so a smaller bound than 4 fails as a larger one does.
     let plain = |count: usize| ForwarderProfile {
         entries: entries(vec![over(
             Transport::Udp,
@@ -843,7 +843,7 @@ fn more_than_sixty_profiles_are_refused() {
             })
             .collect()
     };
-    // Literal counts, so a smaller bound than the design's 60 fails as a larger one does.
+    // Literal counts, so a smaller bound than 60 fails as a larger one does.
     assert_eq!(faults(&table(60), ""), []);
     assert_eq!(faults(&table(61), ""), [Fault::TooMany(61)]);
 }

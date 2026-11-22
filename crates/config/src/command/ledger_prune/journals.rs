@@ -1,5 +1,4 @@
-//! The ledger arm against real journals and ACME records (ADR-079, ADR-082, ADR-157, ADR-166;
-//! tasks L2a2 and L2d4 of `10-dynamic-updates-later.md`): what the prune of the ledger leaves for
+//! The ledger arm against real journals and ACME records: what the prune of the ledger leaves for
 //! the lost rule, the recovery and a repeat of an id.
 
 #![allow(clippy::unwrap_used)]
@@ -43,9 +42,9 @@ fn pruned() -> (tempfile::TempDir, ConfigManager, u64, state::JournalPlace) {
 }
 
 /// After a prune of two updates, their rows and places are gone and `journal_highest` keeps the
-/// sequence of the second (review LPP-002). A new update takes the next sequence, not a freed
-/// one. A restart with the journal whole replays it, claims no command and makes none. Break: a
-/// prune that deletes `journal_highest` with the places.
+/// sequence of the second. A new update takes the next sequence, not a freed one. A restart with
+/// the journal whole replays it, claims no command and makes none. Break: a prune that deletes
+/// `journal_highest` with the places.
 #[test]
 fn a_pruned_update_leaves_the_highest_sequence_and_the_journal_replays() {
     let (dir, manager, _, place) = pruned();
@@ -72,8 +71,8 @@ fn a_pruned_update_leaves_the_highest_sequence_and_the_journal_replays() {
 }
 
 /// After the prune, a journal cut short below the highest sequence that the ledger keeps reads as
-/// lost at the next start, though the place of its last transaction is gone with its command
-/// (review LPP-002, ADR-079). Break: the same prune that deletes `journal_highest`.
+/// lost at the next start, though the place of its last transaction is gone with its command.
+/// Break: the same prune that deletes `journal_highest`.
 #[test]
 fn a_journal_cut_short_after_a_prune_reads_as_lost() {
     let (dir, manager, short, _) = pruned();
@@ -156,10 +155,10 @@ fn repeat(manager: &ConfigManager, add: &CommandId) -> Option<AcmeOutcome> {
 }
 
 /// An ACME add that the task retries with its id answers from its row across a prune and a
-/// recovery (review LPP-001): a held add, 8 days of real time later; an add refused before its
-/// append, which let itself go, 6 days later; and the same add a minute later with a wall clock 8
-/// days ahead, which the frame does not read. The last two run inside the start hold; the test
-/// below holds a refused add past it. Break: a prune that takes a held add.
+/// recovery: a held add, 8 days of real time later; an add refused before its append, which let
+/// itself go, 6 days later; and the same add a minute later with a wall clock 8 days ahead, which
+/// the frame does not read. The last two run inside the start hold; the test below holds a refused
+/// add past it. Break: a prune that takes a held add.
 #[test]
 fn an_acme_add_retried_with_its_id_answers_from_its_row() {
     let start = Instant::now();
@@ -207,13 +206,12 @@ fn an_acme_add_retried_with_its_id_answers_from_its_row() {
     }
 }
 
-/// L2-001 with a real ACME add (reviews L2S-004 and L2SN-001). The frame is set while the wall
-/// clock reads 8 days behind. At real day 1, still behind, the add is refused while the zone is
-/// frozen, and a batch stamps it 10 s later; a minute later the wall clock is right. Past the
-/// start hold, a minute before 7 days of real time after the add, the repeat answers from its row
-/// with the first answer, and a second past 7 days and 1 hour after its stamp the row goes.
-/// Breaks: the cutoff by the wall clock, which takes the row once the clock is right, and the
-/// cutoff by the time of finish.
+/// A repeat of a real ACME add. The frame is set while the wall clock reads 8 days behind. At real
+/// day 1, still behind, the add is refused while the zone is frozen, and a batch stamps it 10 s
+/// later; a minute later the wall clock is right. Past the start hold, a minute before 7 days of
+/// real time after the add, the repeat answers from its row with the first answer, and a second
+/// past 7 days and 1 hour after its stamp the row goes. Breaks: the cutoff by the wall clock, which
+/// takes the row once the clock is right, and the cutoff by the time of finish.
 #[test]
 fn an_acme_add_refused_under_a_clock_behind_answers_for_7_days() {
     let start = Instant::now();
@@ -246,8 +244,8 @@ fn an_acme_add_refused_under_a_clock_behind_answers_for_7_days() {
 }
 
 /// A removal that finished 3 days after its add, whose add the prune took, answers its repeat from
-/// its row, and the TXT set stays as the removal left it (review LPP-003). Break: a repeat that
-/// follows `removes` to the add that went.
+/// its row, and the TXT set stays as the removal left it. Break: a repeat that follows `removes` to
+/// the add that went.
 #[test]
 fn a_finished_removal_whose_add_went_answers_its_repeat() {
     let start = Instant::now();

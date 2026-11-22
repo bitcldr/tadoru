@@ -1,6 +1,5 @@
-//! Tests of the walk of the config root through held directories (`05-file-watcher.md`,
-//! ADR-030). A hook makes each change in the window itself, between one step of the walk and the
-//! next, so no test sleeps or races a thread.
+//! Tests of the walk of the config root through held directories. A hook makes each change in the
+//! window itself, between one step of the walk and the next, so no test sleeps or races a thread.
 
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};

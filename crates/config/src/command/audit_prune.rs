@@ -1,5 +1,4 @@
-//! The audit arm of the rounds that prune the record changes (ADR-095 Decision 10, ADR-161,
-//! ADR-162; task 9a3 of `07-zone-types.md`).
+//! The audit arm of the rounds that prune the record changes.
 //!
 //! One batch a tick. It builds the bases of the journals of the running revision in the same hold
 //! of the lock of the applier as its delete, so no generation and no rollback comes between the
@@ -186,7 +185,7 @@ mod tests {
     /// The clock of the audit is read with the lock held, and the lock is held right before the
     /// delete and right after it, with no other thread and no sleep: the delete is the one call
     /// between the two, so the lock is held through its commit. Breaks: the clock read before the
-    /// lock; the lock let go between the bases and the delete (T9P-003, T9P-007, review R9C-004).
+    /// lock; the lock let go between the bases and the delete.
     #[cfg(debug_assertions)]
     #[test]
     fn the_audit_holds_the_lock_from_its_bases_to_its_commit() {
@@ -224,7 +223,7 @@ mod tests {
 
     /// One tick builds the bases once and runs one batch of the audit, whatever its backlog, while
     /// the window takes its batches. Breaks: the audit again in a round; the bases built for each
-    /// batch (T9P-006).
+    /// batch.
     #[cfg(debug_assertions)]
     #[test]
     fn a_tick_builds_the_bases_once_and_takes_one_audit_batch() {
@@ -274,8 +273,9 @@ mod tests {
 
     /// The shape of a restore: the journal of the zone is gone from the disk, and the adoption of
     /// the configuration, which a restore submits, lists the zone with no anchor. The journal that
-    /// the ledger still knows pins from 0, so its old command stays, as ADR-162 has it (review
-    /// R9C-002). Break: the rule of ADR-095 that such a journal pins nothing.
+    /// the ledger still knows pins from 0, so its old command stays, as the rule that a zone listed
+    /// with no anchor pins every journal of its own from 0 has it. Break: the rule that such a
+    /// journal pins nothing.
     #[cfg(debug_assertions)]
     #[test]
     fn a_zone_listed_by_an_adoption_keeps_the_commands_of_its_lost_journal() {
@@ -306,8 +306,8 @@ mod tests {
 
     /// Where the bases do not read, the audit deletes nothing and gives a failure, and the window
     /// goes on: a journal whose header does not read, and no configuration published. The failure
-    /// carries the detail of the bases, not the text of a Rust type (review R9N-007). Break: an
-    /// audit with the bases it could read.
+    /// carries the detail of the bases, not the text of a Rust type. Break: an audit with the bases
+    /// it could read.
     #[cfg(debug_assertions)]
     #[test]
     fn bases_that_do_not_read_keep_every_audit_command() {
@@ -355,7 +355,7 @@ mod tests {
     }
 
     /// A batch that panics with the lock held lets the lock go as it unwinds, the rounds give its
-    /// event, and the next batch takes the lock and runs (plan 2 of task 9, section 3).
+    /// event, and the next batch takes the lock and runs.
     #[cfg(debug_assertions)]
     #[test]
     fn a_batch_that_panics_lets_the_next_batch_run() {
@@ -452,7 +452,7 @@ mod tests {
 
     /// A real batch of the audit that panics after its commit, with the lock still held, as the
     /// drop that publishes the view can: the rounds keep the count of the commit, and end with the
-    /// panic (review F9-002). Break: the batch built after the lock goes.
+    /// panic. Break: the batch built after the lock goes.
     #[cfg(debug_assertions)]
     #[test]
     fn a_panic_after_the_commit_of_the_audit_keeps_its_count() {
@@ -490,9 +490,8 @@ mod tests {
         assert!(manager.hold_applying().is_ok(), "the lock went");
     }
 
-    /// A zone listed with no anchor pins its old commands from 0, and they count against the
-    /// pinned bound of the whole server: a change of the journal of another zone meets
-    /// `PinnedServer` (ADR-162, review F9-005).
+    /// A zone listed with no anchor pins its old commands from 0, and they count against the pinned
+    /// bound of the whole server: a change of the journal of another zone meets `PinnedServer`.
     #[cfg(debug_assertions)]
     #[test]
     fn a_listed_zone_counts_against_the_pinned_bound_of_the_server() {

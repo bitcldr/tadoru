@@ -5,7 +5,6 @@
 //! text keeps every byte outside the blocks of the setting. The n-th block is written where the
 //! n-th block of the file stood, so the comment lines above it stay, and the lines inside it go. A
 //! list equal to the one of the file after the check keeps the file as it is.
-//! `docs/10-web-console/03-settings-forms.md` says why.
 //!
 //! An array inside a table, such as `[[transfer.allow]]` of `zone.toml`, goes by its dotted name.
 //! Where its table means something with no entry in it, an empty list keeps that table and an
@@ -38,7 +37,7 @@ pub(super) fn replace_blocks(
     // The check reads some keys by their presence, as `exceptions` on an allow source, whose
     // default the blocks leave out. So the entries as they were sent, with every key they wrote,
     // are checked too, before anything compares with the file. A refusal of them alone is the
-    // answer, so one request gets one answer whatever the file held before (review LK-001).
+    // answer, so one request gets one answer whatever the file held before.
     let sent = blocks_in_text(file, text, array, value, Defaults::AsSent)?;
     if sent != changed
         && let Some(refused) = refusal_of(file, &sent, array)
@@ -812,8 +811,7 @@ mod tests {
     /// source with no `exceptions`, where the text with the default left out is the file as it is.
     /// Each word is refused, each refusal names the setting and the source, and the revision and
     /// the file stay. The control: a block source takes the key at its default. Break: check only
-    /// the text with defaults left out, or compare with the file before the check of what was sent
-    /// (review LK-001).
+    /// the text with defaults left out, or compare with the file before the check of what was sent.
     #[test]
     fn an_allow_source_with_exceptions_is_refused_whatever_the_file_held() {
         use crate::command::tests::{command, manager};

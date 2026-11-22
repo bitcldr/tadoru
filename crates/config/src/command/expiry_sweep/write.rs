@@ -2,12 +2,11 @@
 //! the ledger, the first journal of a zone that has none, the row of the serial witness, the
 //! append, the publish and the finish of the ledger.
 //!
-//! The row of the witness is the last write before the append, as for every
-//! writer of a journal that serves at once. A crash before the row of the ledger leaves nothing. A
-//! crash after it and before the append leaves the row at `received` with no frame, which the next
-//! start fails, and where the row of the witness is written, the zone behind it, which the serve
-//! gate moves past. A crash after the append leaves a frame that the next start replays and
-//! finishes the row from (crash point 2 of the feature file).
+//! The row of the witness is the last write before the append, as for every writer of a journal
+//! that serves at once. A crash before the row of the ledger leaves nothing. A crash after it and
+//! before the append leaves the row at `received` with no frame, which the next start fails, and
+//! where the row of the witness is written, the zone behind it, which the serve gate moves past. A
+//! crash after the append leaves a frame that the next start replays and finishes the row from.
 
 use tadoru_core::{CommandId, CommandState};
 
@@ -173,7 +172,7 @@ impl ConfigManager {
             recorded: self.settle_failed(&command.id, &reason, now),
             reason,
         };
-        // A zone with no journal gets its first one after the row of the ledger (W8-002).
+        // A zone with no journal gets its first one after the row of the ledger.
         let mut journal = match journal_bound {
             Bound::Journal(journal) => journal,
             Bound::None => match self.made_journal(id, revision) {

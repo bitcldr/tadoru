@@ -1,6 +1,6 @@
-//! Tests of the copies of overwritten edits through held directories (`05-file-watcher.md`,
-//! ADR-030). A copy is kept in `overwritten` of the state root, a link there or at the root is
-//! refused, and a copy never replaces another one.
+//! Tests of the copies of overwritten edits through held directories. A copy is kept in
+//! `overwritten` of the state root, a link there or at the root is refused, and a copy never
+//! replaces another one.
 
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};

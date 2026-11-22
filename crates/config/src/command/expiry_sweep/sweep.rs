@@ -87,8 +87,8 @@ impl ConfigManager {
             Barrier::Stopped { .. } => return ExpiryOutcome::Passed(PassedOver::Stopped),
         }
         // A command of the zone that waits at `received`, which no result owes: a sweep or an
-        // update whose finish did not take, which the next start settles (ADR-156 point 14,
-        // review SW-P-002). A ledger that cannot say holds the zone too.
+        // update whose finish did not take, which the next start settles. A ledger that cannot say
+        // holds the zone too.
         if self.waiting_names(id) {
             return ExpiryOutcome::Passed(PassedOver::Received);
         }
@@ -121,9 +121,8 @@ impl ConfigManager {
         outcome
     }
 
-    /// The outcome of zone `id` where the sweep passes over its state, in the order of ADR-156
-    /// point 14, or fails because the record of the revision does not read, or `None` where it can
-    /// sweep.
+    /// The outcome of zone `id` where the sweep passes over its state, in its order of checks, or
+    /// fails because the record of the revision does not read, or `None` where it can sweep.
     fn unswept(&self, id: &zone::ZoneId) -> Option<ExpiryOutcome> {
         let Some(published) = self.live.as_ref().map(|live| live.snapshot()) else {
             return Some(ExpiryOutcome::Passed(PassedOver::NotHeld));
@@ -289,9 +288,9 @@ impl ConfigManager {
             },
         };
         // The frame of the sweep, encoded and held to the bound of the writer before anything is
-        // written, so a frame that the append would refuse writes no row and no witness (review
-        // SW-002). The selection holds the same bound, so this refuses only where its count of
-        // the frame falls short of the encoding.
+        // written, so a frame that the append would refuse writes no row and no witness. The
+        // selection holds the same bound, so this refuses only where its count of the frame falls
+        // short of the encoding.
         let sequence = match &bound {
             Bound::Journal(open) => open.place().sequence.checked_add(1),
             Bound::None => Some(1),
@@ -374,8 +373,8 @@ fn change_of(id: &zone::ZoneId, sweep: zone::ExpirySweep) -> Result<zone::Applie
 
 /// Whether the frame of `change` of zone `id`, at `sequence` with `digest`, `serials` and the time
 /// `now`, is one that the writer takes, encoded with nothing written. A frame past the bound of the
-/// writer is a refusal for the bound, which keeps `kept` due records (review SW-002, decision 522).
-/// Any other refusal of the encoding is a failure, and a journal at its highest sequence too.
+/// writer is a refusal for the bound, which keeps `kept` due records. Any other refusal of the
+/// encoding is a failure, and a journal at its highest sequence too.
 fn frame_fits(
     id: &zone::ZoneId,
     (sequence, digest, serials, now): (Option<u64>, [u8; 16], (u32, u32), i64),

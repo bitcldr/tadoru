@@ -1,5 +1,4 @@
-//! `Payload::RecordExpiry`, the writer of the expiry sweep (ADR-334 point 7, task 20 of
-//! `11-console-parity/01-zone-editing.md`, "The expiry sweep").
+//! `Payload::RecordExpiry`, the writer of the expiry sweep.
 //!
 //! A sweep removes the records of one zone whose expiry time is at or before the limit of the
 //! zone clock, as one transaction of its journal. It runs under one hold of the lock of the
@@ -11,8 +10,8 @@
 //! and no frame.
 //!
 //! The limit is read under the lock of the clock, and that lock is held through the publish, so no
-//! hold and no stop of the clock lands between the limit and the commit of the sweep (review
-//! SW-P-001). The locks go in one order: the applier, then the clock.
+//! hold and no stop of the clock lands between the limit and the commit of the sweep. The locks go
+//! in one order: the applier, then the clock.
 
 use tadoru_core::Clock;
 
@@ -52,7 +51,7 @@ pub enum ExpiryOutcome {
     /// The writer passes over the zone in its state: no row, no frame.
     Passed(PassedOver),
     /// A check refused the zone after the sweep, so every record stays: no row, no frame. The
-    /// scheduler tries again after one hour (crash point 4 of the feature file).
+    /// scheduler tries again after one hour.
     Refused {
         check: SweepCheck,
         reason: String,
@@ -60,7 +59,7 @@ pub enum ExpiryOutcome {
         kept: usize,
     },
     /// A read or a write failed. `recorded` says what the ledger holds of the sweep. The scheduler
-    /// tries again after its wait (crash point 5).
+    /// tries again after its wait.
     Failed {
         reason: String,
         recorded: SweepRecorded,
@@ -119,12 +118,12 @@ impl PassedOver {
 }
 
 /// Which check refused a sweep. `CrossFile` is the reason `cross-file`, and the rest the reason
-/// `rule` (decision 522 for `Bound`).
+/// `rule`, `Bound` included: it refuses a sweep whose due records pass what one frame can hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SweepCheck {
     /// A rule of a zone, on the zone after the sweep.
     Rule,
-    /// The room of ADR-094 for the file of the zone.
+    /// The room that a writer leaves for the checkpoint of the zone, for the file of the zone.
     Room,
     /// A check across files.
     CrossFile,

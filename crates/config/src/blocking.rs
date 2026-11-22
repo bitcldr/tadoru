@@ -49,16 +49,15 @@ pub const MAX_PATH_PARTS: usize = 8;
 
 /// How many entries one of the operator's own lists may hold.
 ///
-/// An import of a blocker allow list is what reaches this, and the refusal names the count
-/// and the limit. Phase 03 left the bound for the first file with thousands of entries in
-/// it, and this is that file.
+/// An import of a blocker allow list is what reaches this, and the refusal names the count and the
+/// limit. This bound is for the first file with thousands of entries in it.
 pub const MAX_ENTRIES: usize = 10_000;
 
 /// How many addresses and subnets `bypass` may hold.
 ///
-/// Every query checks the whole list, so it stays small on purpose: `bypass` is the smallest
-/// form of the client model, meant for one machine at a time, and an operator who wants more
-/// than a few wants `06-client-groups.md` instead.
+/// Every query checks the whole list, so it stays small on purpose: `bypass` is the smallest form
+/// of the client model, meant for one machine at a time, and an operator who wants more than a few
+/// wants client groups in `clients.toml` instead.
 pub const MAX_BYPASS: usize = 64;
 
 /// Where a source's body comes from.
@@ -194,16 +193,15 @@ impl Source {
     /// the old ones is a set nobody is running, and a request finds no set rather than the wrong
     /// one.
     ///
-    /// What is **not** in it, and the reason for each. The URL: the compiled bytes do not
-    /// depend on where the body came from, and a URL edit has to leave the old content serving
-    /// while the new URL is fetched. Putting it in emptied a source the moment somebody fixed
-    /// a typo in its address, which review found. The id: the key a set answers to carries it
-    /// (`SourceKey`), so hashing it as well says the same thing twice. The body's own checksum:
-    /// the body is what the set is made of rather than a setting it was made under, and
-    /// feature 02 records that number beside this one.
+    /// What is **not** in it, and the reason for each. The URL: the compiled bytes do not depend on
+    /// where the body came from, and a URL edit has to leave the old content serving while the new
+    /// URL is fetched. Putting it in emptied a source the moment somebody fixed a typo in its
+    /// address, which review found. The id: the key a set answers to carries it (`SourceKey`), so
+    /// hashing it as well says the same thing twice. The body's own checksum: the body is what the
+    /// set is made of rather than a setting it was made under, and the compiled artifact records
+    /// that number beside this one.
     pub fn inputs(&self) -> Checksum {
-        // blake3, which is what the artifact's own checksum uses.
-        // One hash in one feature rather than two.
+        // blake3, which is what the artifact's own checksum uses. One hash rather than two.
         let mut hasher = blake3::Hasher::new();
         // Each part with its length in front, so two settings cannot run together into one
         // string that another pair also spells.
@@ -715,8 +713,8 @@ impl Blocking {
 
     /// [`Blocking::validate`] for the file of a generation that `held` says. A generation of the
     /// history takes a `path` whose name the walk skips, which the build before took: a restore
-    /// keeps such an archive, and a rollback to that generation refuses it (ADR-349 does the same
-    /// for a list of proxies).
+    /// keeps such an archive, and a rollback to that generation refuses it. The history of a list
+    /// of proxies is taken the same way.
     pub(crate) fn validate_held(
         raw: raw::Blocking,
         file: &Path,
@@ -801,13 +799,12 @@ impl Blocking {
                     )
                 })?;
                 crate::check::not_a_mapped_range(file, "bypass", text, net)?;
-                // A prefix of zero is allowed here, and `clients.toml` refuses the same
-                // prefix. The difference is deliberate: ADR-032 reads `bypass = ["0.0.0.0/0",
-                // "::/0"]` as the durable way to stop blocking for everybody, and that is half
-                // of why the disable switch may be called over the socket without an account.
-                // A review read it as a typo that turns blocking off by accident. It is that
-                // too, and the manual says so, but refusing it would take away a tool a
-                // decision is built on.
+                // A prefix of zero is allowed here, and `clients.toml` refuses the same prefix. The
+                // difference is deliberate: `bypass = ["0.0.0.0/0", "::/0"]` is the durable way to
+                // stop blocking for everybody, and that is half of why the disable switch may be
+                // called over the socket without an account. A review read it as a typo that turns
+                // blocking off by accident. It is that too, and the manual says so, but refusing it
+                // would take away a tool a decision is built on.
                 Ok(net)
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -1403,7 +1400,7 @@ fn case_alias_in<'f>(files: &'f crate::generation::FileSet, path: &Path) -> Opti
 /// whose `path` the walk skips, or names a file of `files` in another case, or `None`. A build
 /// before this one took such a path, so a generation of the history can hold one. The revision
 /// cannot change, so the words say to choose another revision, or to write the path again in a new
-/// one, rather than to rename a file (review LP-C2-002).
+/// one, rather than to rename a file.
 pub(crate) fn rollback_refusal(
     files: &crate::generation::FileSet,
     revision: u64,
@@ -1448,9 +1445,8 @@ pub(crate) fn rollback_refusal(
 
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 thread_local! {
-    /// Whether this thread takes the `path` of a source that task 10 of
-    /// `11-console-parity/02-allow-and-block-lists.md` refuses, as a build before it did
-    /// ([`without_list_path_refusals`]).
+    /// Whether this thread takes the `path` of a source that the path refusals reject, as a build
+    /// before them did ([`without_list_path_refusals`]).
     static SKIPPED_PATHS_TAKEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -1466,11 +1462,12 @@ fn skipped_paths_taken() -> bool {
     false
 }
 
-/// Run `run` with none of the refusals of a source `path` that task 10 added on this thread: a name
-/// that the walk skips, `.` alone, a path that the zones directory does not take, and a file of the
-/// set in another case. Refuse again when `run` returns or panics. For a test that needs the revision that a build before the refusal
-/// wrote, such as a config root of today at an upgrade. Every other check still runs, and another
-/// thread still refuses. The feature `test-support` turns it on in a build with debug assertions.
+/// Run `run` with none of the newer refusals of a source `path` on this thread: a name that the
+/// walk skips, `.` alone, a path that the zones directory does not take, and a file of the set in
+/// another case. Refuse again when `run` returns or panics. For a test that needs the revision that
+/// a build before the refusal wrote, such as a config root of today at an upgrade. Every other
+/// check still runs, and another thread still refuses. The feature `test-support` turns it on in a
+/// build with debug assertions.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub fn without_list_path_refusals<T>(run: impl FnOnce() -> T) -> T {
     /// Gives the state before it back on its drop, a panic included.
@@ -1711,11 +1708,11 @@ fn url_of(url: &str, file: &Path, id: &SourceId) -> Result<String, ConfigError> 
         ));
     }
 
-    // The fetch itself is `02-atomic-list-compilation.md`, and the authority is the part a file
+    // The fetch itself belongs to the compilation of a list, and the authority is the part a file
     // can be wrong about. A password in a URL is a secret in configuration, which replicates and
-    // goes into every backup, and secrets are never in configuration, so the userinfo
-    // was refused above. A private list behind a credential waits for a setting that keeps it
-    // somewhere else. Found by review.
+    // goes into every backup, and secrets are never in configuration, so the userinfo was refused
+    // above. A private list behind a credential waits for a setting that keeps it somewhere else.
+    // Found by review.
 
     // A host, and a port that is a number if it has one. An IPv6 literal is in brackets
     // (RFC 3986 section 3.2.2), so inside them a colon is part of the address and the port is
@@ -1779,11 +1776,10 @@ fn bad_authority(file: &Path, id: &SourceId) -> ConfigError {
 
 /// One source path, checked against the config root.
 ///
-/// Phase 03 left this for the first setting that names a path, and this is that setting.
-/// Two checks, and they answer different
-/// questions. The lexical one refuses a path that leaves the root, and it needs no
-/// filesystem. The other refuses a symbolic link along the path, which does need one: a link
-/// inside the root can point anywhere, so the shape of the path proves nothing by itself.
+/// This is the first setting that names a path. Two checks, and they answer different questions.
+/// The lexical one refuses a path that leaves the root, and it needs no filesystem. The other
+/// refuses a symbolic link along the path, which does need one: a link inside the root can point
+/// anywhere, so the shape of the path proves nothing by itself.
 ///
 /// What this cannot answer, and the reader has to:
 ///
@@ -1845,8 +1841,9 @@ fn path_of(
         }
     }
 
-    // The three refusals of task 10, for the generation that runs alone, because the build before
-    // took each of them: a generation of the history keeps them, and a rollback to it refuses it.
+    // The refusals of a source `path` that follow, for the generation that runs alone, because the
+    // build before them took each of them: a generation of the history keeps them, and a rollback
+    // to it refuses it.
     if held == crate::Held::Active && !skipped_paths_taken() {
         // The plain steps, as the set of a revision names the file. A path of `.` steps alone names
         // the config root, and a path that the zones directory refuses is no file a revision holds.
@@ -1935,8 +1932,7 @@ impl raw::Source {
             .with_default("false")
             .left_out_at_default(),
         // Left out at `block` even where the file wrote it, so a file that a route writes back
-        // keeps no key that an older build refuses (`11-console-parity/02-allow-and-block-lists.md`,
-        // "A downgrade").
+        // keeps no key that an older build refuses.
         Rule::of("action", &[Limit::Choices(ACTIONS)])
             .with_default("\"block\"")
             .left_out_at_default(),
@@ -2165,10 +2161,9 @@ mod tests {
     }
 
     /// A refused source URL never shows a user, a password, a path or a query, plain or
-    /// percent-encoded, and names the source (decision 478, review LR-8S-002). A URL with a
-    /// userinfo is refused for it before any refusal that shows the URL. Breaks: the scheme
-    /// checked before the userinfo, and the refusal of `ftp://user:...` shows the whole URL; the
-    /// URL of a refusal shown whole.
+    /// percent-encoded, and names the source. A URL with a userinfo is refused for it before any
+    /// refusal that shows the URL. Breaks: the scheme checked before the userinfo, and the refusal
+    /// of `ftp://user:...` shows the whole URL; the URL of a refusal shown whole.
     #[test]
     fn a_refused_source_url_shows_its_scheme_and_host_alone() {
         let cases = [
@@ -2773,9 +2768,8 @@ name = "clicks.example.com"
     /// The fingerprint of a block source is the one of the build before the key `action`, for each
     /// setting that it hashes, whether the file writes `action = "block"` or nothing. So a stored
     /// set of today loads after the upgrade, and nothing is compiled again. The literals are those
-    /// of the build of task 4 of `11-console-parity/02-allow-and-block-lists.md`, before the key.
-    /// An allow source has a fingerprint of its own for each setting. Break: hash the action of a
-    /// block source too, or leave it out of an allow source.
+    /// of the build before the key. An allow source has a fingerprint of its own for each setting.
+    /// Break: hash the action of a block source too, or leave it out of an allow source.
     #[test]
     fn the_fingerprint_of_a_block_source_is_the_one_of_the_build_before() {
         let of = |text: &str| {
@@ -2957,7 +2951,7 @@ name = "clicks.example.com"
         }
     }
 
-    /// The path checks phase 03 deferred to the first setting that names a path.
+    /// The path checks, for the first setting that names a path.
     #[test]
     fn a_path_stays_inside_the_config_root() {
         for path in ["../outside.txt", "/etc/passwd", "a/../../b.txt", ""] {
@@ -3135,7 +3129,7 @@ name = "clicks.example.com"
         assert!(said.contains("empty label"), "{said}");
     }
 
-    /// The bounds phase 03 deferred, with the count and the limit in the message.
+    /// The bounds of a list, with the count and the limit in the message.
     #[test]
     fn the_counts_are_bounded_and_the_refusal_names_both_numbers() {
         let mut text = String::new();

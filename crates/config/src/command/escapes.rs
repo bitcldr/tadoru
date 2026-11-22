@@ -1,7 +1,6 @@
-//! The check of the escapes of a new text of a zone file: the refusal of a backslash right before
-//! a CRLF line end, and of a backslash at the very end that escapes nothing (ADR-173,
-//! `09-authoritative-zones/04-zone-files.md`). The names of this module say "escapes", not
-//! "dangling", so that both rules fit them (review ECP-005 of the plan of ADR-174).
+//! The check of the escapes of a new text of a zone file: the refusal of a backslash right before a
+//! CRLF line end, and of a backslash at the very end that escapes nothing. The names of this module
+//! say "escapes", not "dangling", so that both rules fit them.
 //!
 //! Every build before these rules read such a backslash with no word, so a file that runs can hold
 //! one. The reader of a zone takes it with a warning, and the start, a rollback, a restore and the
@@ -114,7 +113,7 @@ pub(super) fn refuse_escapes(payload: &Payload, root: &Path) -> Result<(), Comma
 }
 
 /// [`refuse_escapes`] of each payload of `files`: the files that the operator wrote for a thaw,
-/// before its bump rewrites `records.zone` (ADR-174 point 4, review ECR-007).
+/// before its bump rewrites `records.zone`.
 pub(super) fn refuse_escapes_of(files: &[Payload], root: &Path) -> Result<(), CommandError> {
     files
         .iter()
@@ -128,13 +127,12 @@ impl ConfigManager {
     /// set that the command makes, and `parent` the record of the running generation.
     ///
     /// Only a zone whose `.zone` files the payload writes can read a new file, and the files that
-    /// the payload writes passed [`refuse_escapes`]. A file that it does not write has the
-    /// bytes of the running generation, and its escapes come from those bytes alone. So the file
-    /// is old where the reading of the zone in the running generation warns of an escape for it,
-    /// and new otherwise: where that zone is not there, does not read, or no record of the running
-    /// generation does. That reading is made once for each zone, the first time a warning needs
-    /// it, and logs nothing: a zone of 64 files that end so would read and log 63 times otherwise
-    /// (review RBS-002).
+    /// the payload writes passed [`refuse_escapes`]. A file that it does not write has the bytes of
+    /// the running generation, and its escapes come from those bytes alone. So the file is old
+    /// where the reading of the zone in the running generation warns of an escape for it, and new
+    /// otherwise: where that zone is not there, does not read, or no record of the running
+    /// generation does. That reading is made once for each zone, the first time a warning needs it,
+    /// and logs nothing: a zone of 64 files that end so would read and log 63 times otherwise.
     pub(super) fn check_newly_read(
         &self,
         payload: &Payload,

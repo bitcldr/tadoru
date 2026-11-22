@@ -1,5 +1,4 @@
-//! The ledger arm of the rounds of the prunes (ADR-157, ADR-163, ADR-166; tasks L2a1a, L2a1b and
-//! L2d4 of `09-authoritative-zones/10-dynamic-updates-later.md`).
+//! The ledger arm of the rounds of the prunes.
 //!
 //! A row of the ledger answers a repeat of its id while it stands, and an ACME add retries with
 //! the same id, so a row must stay 7 days of real time after it finishes. The
@@ -97,9 +96,9 @@ impl ConfigManager {
     }
 
     /// The phase of the start hold now, the one rule of the gauge of the hold for every event of
-    /// the ledger, committed, failed or panicked (reviews L2B-001, L2BF-001, L2BF-002): from the
-    /// frame of the process at the instant that `timer` gives, and [`HoldPhase::Held`] where no
-    /// batch set a frame yet, because the hold starts with the first frame.
+    /// the ledger, committed, failed or panicked: from the frame of the process at the instant that
+    /// `timer` gives, and [`HoldPhase::Held`] where no batch set a frame yet, because the hold
+    /// starts with the first frame.
     pub(super) fn ledger_phase(&self, timer: &dyn Fn() -> Instant) -> HoldPhase {
         let frame = *self
             .ledger_frame

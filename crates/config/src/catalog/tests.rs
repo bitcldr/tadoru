@@ -1,5 +1,5 @@
-//! The rules of the table that a test can hold (`11-console-parity/02-allow-and-block-lists.md`,
-//! "The catalog"). `faults` is the check, and each rule has a broken entry that it refuses.
+//! The rules of the table that a test can hold. `faults` is the check, and each rule has a broken
+//! entry that it refuses.
 //!
 //! The test of the public forwarders reads the same rules of a page, a date and a rival name, so
 //! those helpers are `pub(super)`.
@@ -649,7 +649,7 @@ fn more_than_forty_entries_are_refused() {
             })
             .collect()
     };
-    // Literal counts, so a smaller bound than the design's 40 fails as a larger one does.
+    // Literal counts, so a smaller bound than 40 fails as a larger one does.
     assert_eq!(faults(&table(40), ""), []);
     assert_eq!(faults(&table(41), ""), [Fault::TooMany(41)]);
 }
