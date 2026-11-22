@@ -31,15 +31,8 @@ fn root() -> PathBuf {
 /// This file, which holds every pattern as a sample.
 const SELF: &str = "tadoru/tests/docs_pointers.rs";
 
-/// The files whose tail the scan leaves out, from the first line that is the marker, each with why.
-const SKIPPED_TAILS: [(&str, &str, &str); 1] = [(
-    "crates/api/src/reference.rs",
-    "#[cfg(test)]",
-    "its tests feed the stripper of the API reference page with fake citations to remove",
-)];
-
 /// Text that stays in a file although it reads as a pointer, each with why.
-const ALLOWED: [(&str, &str, &str); 15] = [
+const ALLOWED: [(&str, &str, &str); 9] = [
     (
         "tadoru/tests/packaging.rs",
         "\"AGENTS.md\"",
@@ -70,36 +63,6 @@ const ALLOWED: [(&str, &str, &str); 15] = [
         "(ADR-340)",
         "the header that servers before the one of today wrote in telemetry.place, which the \
          reader still takes",
-    ),
-    (
-        "crates/api/src/reference.rs",
-        "`ADR-013`",
-        "an example of a citation that the stripper of the API reference page removes",
-    ),
-    (
-        "crates/api/src/reference.rs",
-        "`ADR-024draft`",
-        "an example of a word that the stripper keeps",
-    ),
-    (
-        "crates/api/src/reference.rs",
-        "`11-query-log.md`",
-        "an example of a citation that the stripper removes",
-    ),
-    (
-        "crates/api/src/reference.rs",
-        "`07-dnssec-validation/04-trust-anchors.md`",
-        "an example of a citation that the stripper removes",
-    ),
-    (
-        "crates/api/src/reference.rs",
-        "`04-trust-anchors.md`",
-        "an example of a citation that the stripper removes",
-    ),
-    (
-        "crates/api/src/reference.rs",
-        "`12-privacy-levels.md`",
-        "an example of a citation that the stripper removes",
     ),
     (
         "crates/core/src/task_ended.rs",
@@ -726,13 +689,8 @@ fn pointer(line: &str) -> Option<&str> {
 
 /// Each line of `source` that holds a pointer, as "<file>:<line>: <pointer>".
 fn pointers(path: &str, source: &str) -> Vec<String> {
-    let tail = SKIPPED_TAILS
-        .iter()
-        .find(|(file, ..)| *file == path)
-        .map(|(_, marker, _)| *marker);
     source
         .lines()
-        .take_while(|line| tail.is_none_or(|marker| line.trim() != marker))
         .enumerate()
         .filter_map(|(index, line)| {
             let line = ALLOWED
@@ -827,15 +785,7 @@ fn the_scan_leaves_out_the_build_the_console_the_manual_and_the_fuzz_data() {
         );
     }
     assert!(!files.iter().any(|file| file == SELF));
-    // Each file of the skip list and of the allowed text still holds its marker or its text, so the
-    // list does not outlive its reason.
-    for (path, marker, _) in SKIPPED_TAILS {
-        let source = fs::read_to_string(root().join(path)).unwrap();
-        assert!(
-            source.lines().any(|line| line.trim() == marker),
-            "{path} no longer holds the line {marker}"
-        );
-    }
+    // Each file of the allowed text still holds its text, so the list does not outlive its reason.
     for (path, text, _) in ALLOWED {
         let source = fs::read_to_string(root().join(path)).unwrap();
         assert!(
@@ -1053,14 +1003,6 @@ fn the_scan_passes_the_facts_of_dns_and_of_the_code() {
 
 #[test]
 fn a_pointer_names_its_file_and_its_line() {
-    // Above the marker of a skipped tail, a pointer still counts.
-    assert_eq!(
-        pointers(
-            "crates/api/src/reference.rs",
-            "// Kept (ADR-9).\n#[cfg(test)]\nmod tests {\n    // Fake (ADR-8).\n"
-        ),
-        ["crates/api/src/reference.rs:1: ADR-9"]
-    );
     assert_eq!(
         pointers(
             "crates/x/src/lib.rs",
