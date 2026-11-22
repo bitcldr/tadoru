@@ -1,5 +1,4 @@
-//! The accept loop of a TCP door (`10-web-console/01-console-listener.md`, "The limits of a
-//! request").
+//! The accept loop of a TCP door.
 //!
 //! It follows the accept loop of `server` where the two face the same problem, and shares no code
 //! with it, because `api` never depends on `server`. Each connection takes a place of the door,
@@ -127,9 +126,9 @@ pub fn bind(address: SocketAddr) -> io::Result<Bound> {
     Ok(Bound { listener })
 }
 
-/// The router of `door`. With the feature `console`, a door of `console_listen` serves the files
-/// of the embedded console beside the API (`10-web-console/01-console-listener.md`, "The doors in
-/// code"). Without it, the binary refuses `console_listen`, and every door serves the API alone.
+/// The router of `door`. With the feature `console`, a door of `console_listen` serves the files of
+/// the embedded console beside the API. Without it, the binary refuses `console_listen`, and every
+/// door serves the API alone.
 pub(crate) fn router(state: ApiState, door: Door) -> axum::Router {
     #[cfg(feature = "console")]
     if door == Door::Console {
@@ -1876,10 +1875,10 @@ pub(crate) mod tests {
     }
 
     /// A slow download of a list larger than 1 MiB is not cut by the idle close of its connection:
-    /// the body that the watch holds counts as activity until it is sent (decision 520, review
-    /// LD-A-001). The client takes 64 KiB at a time with a pause, so the download outlasts the
-    /// idle bound and the shutdown bound together several times over, and gets every byte. Break:
-    /// the idle arm that looks at the requests in flight alone.
+    /// the body that the watch holds counts as activity until it is sent. The client takes 64 KiB
+    /// at a time with a pause, so the download outlasts the idle bound and the shutdown bound
+    /// together several times over, and gets every byte. Break: the idle arm that looks at the
+    /// requests in flight alone.
     #[tokio::test]
     async fn a_slow_download_of_a_large_list_is_not_cut_by_the_idle_close() {
         const AT_MOST: Duration = Duration::from_secs(60);
@@ -1918,8 +1917,8 @@ pub(crate) mod tests {
     }
 
     /// A large list that a stream of HTTP/2 does not take gives the place of the large bodies back
-    /// at its delivery deadline, long before the idle bound of the door (decision 520, reviews
-    /// LD-A-002 and LD-A-007). Break: a delivery with no deadline.
+    /// at its delivery deadline, long before the idle bound of the door. Break: a delivery with no
+    /// deadline.
     #[tokio::test]
     async fn a_large_list_held_unread_gives_the_place_back_at_its_deadline() {
         const DEADLINE: Duration = Duration::from_secs(1);

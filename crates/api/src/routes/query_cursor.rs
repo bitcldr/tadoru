@@ -1,5 +1,4 @@
-//! The text form of the cursor of `GET /api/queries`, and the words of its order
-//! (`docs/10-web-console/06-query-log.md`, "The cursor" and "The sort").
+//! The text form of the cursor of `GET /api/queries`, and the words of its order.
 //!
 //! A cursor is a version and then parts with dots between them. The walk newest first, the order
 //! of every page before the sort, writes `v1.at.id.ceiling` for `before`, so a cursor that a

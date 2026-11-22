@@ -227,7 +227,7 @@ fn fill_component(
         }
     }
     // Such a key never reads as `null` either, so its schema takes no `null`, and a client
-    // generated from the document gets its plain kind (review A-ZR-002).
+    // generated from the document gets its plain kind.
     if let Some(properties) = written.get_mut("properties").and_then(Value::as_object_mut) {
         for key in marked.iter().filter_map(Value::as_str) {
             if let Some(property) = properties.get_mut(key) {
@@ -472,7 +472,7 @@ mod tests {
         }
     }
 
-    /// The values of the Testing section of `03-settings-forms.md`, written by hand.
+    /// The test values of the settings forms, written by hand.
     #[test]
     fn the_schema_says_what_the_rule_says() {
         let document = document();
@@ -568,8 +568,8 @@ mod tests {
     }
 
     /// The two settings of the log file keep their bounds and their default in the schema that the
-    /// console reads, a body keeps the bounds alone, and neither waits for a restart (11.04 task
-    /// 11, as console-lead agreed). Break: a rule of the settings that names no bound.
+    /// console reads, a body keeps the bounds alone, and neither waits for a restart. Break: a rule
+    /// of the settings that names no bound.
     #[test]
     fn the_schema_of_the_log_file_settings() {
         let document = document();
@@ -686,9 +686,9 @@ mod tests {
         assert_eq!(at("NodePatch", "default"), None);
     }
 
-    /// `http_help_page` is a boolean of `GET` and `PATCH /api/node`, `true` by default in the
-    /// read and with no default in a body, and it waits for no restart (11.07 task 4, as
-    /// console-lead agreed). Break: a default of `false` in the rules of `config`.
+    /// `http_help_page` is a boolean of `GET` and `PATCH /api/node`, `true` by default in the read
+    /// and with no default in a body, and it waits for no restart. Break: a default of `false` in
+    /// the rules of `config`.
     #[test]
     fn the_schema_of_the_help_page_setting() {
         let document = document();
@@ -759,10 +759,10 @@ mod tests {
     }
 
     /// `rate_udp_queries_per_minute` of `GET` and `PATCH /api/server` holds 0 to 1000000, with no
-    /// default in the read or in a body, because without it UDP takes `rate_queries_per_minute`.
-    /// It waits for no restart, and its description says which transports each bar holds (11.06
-    /// task 17). Breaks: a range of 1 to 1000000 in the rule of `config`; a commented line with a
-    /// default in the default `server.toml`.
+    /// default in the read or in a body, because without it UDP takes `rate_queries_per_minute`. It
+    /// waits for no restart, and its description says which transports each bar holds. Breaks: a
+    /// range of 1 to 1000000 in the rule of `config`; a commented line with a default in the
+    /// default `server.toml`.
     #[test]
     fn the_schema_of_the_bar_of_udp() {
         let document = document();
@@ -985,9 +985,9 @@ mod tests {
         ]
     }
 
-    /// The keywords each kind of limit gives, written by hand from the Design (`03-settings-forms.md`,
-    /// "The schema"), each with the number or the text the rule holds. `enum` is compared on its
-    /// own, below, because the type decides whether it holds `null`.
+    /// The keywords each kind of limit gives, written by hand from the Design, each with the number
+    /// or the text the rule holds. `enum` is compared on its own, below, because the type decides
+    /// whether it holds `null`.
     fn keywords(limit: &Limit) -> Vec<(&'static str, Option<Value>)> {
         match *limit {
             Limit::Range { least, most } => vec![
@@ -1280,7 +1280,7 @@ mod tests {
             let schema = &document["components"]["schemas"][component];
             let held = required_of(schema);
             assert_eq!(held, wanted, "{component}");
-            // A key that the component requires never takes `null` (review A-ZR-002).
+            // A key that the component requires never takes `null`.
             for key in &held {
                 let property = &schema["properties"][key.as_str()];
                 assert!(
@@ -1412,9 +1412,8 @@ mod tests {
         }
     }
 
-    /// `x-restart` is on exactly the eleven settings that `03-settings-forms.md` and task 19d of
-    /// `11-console-parity/04-logs-and-stats.md` name, in the read of `node.toml` and in its body,
-    /// and on no other property of any component.
+    /// `x-restart` is on exactly the eleven settings that need a restart, in the read of
+    /// `node.toml` and in its body, and on no other property of any component.
     #[test]
     fn a_restart_is_named_on_exactly_its_settings() {
         let document = document();

@@ -48,7 +48,7 @@ pub type Live = Arc<ArcSwapOption<ServerConfig>>;
 /// The server name of the handshake is not read, because one certificate serves every name.
 pub fn server_config(certified: CertifiedKey) -> Result<ServerConfig, rustls::Error> {
     // Named rather than taken from the process, because a provider another crate installed is not
-    // the one ADR-001 names.
+    // the one that the server uses.
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut config = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])?

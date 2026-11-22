@@ -1,5 +1,4 @@
-//! The path of an answer in a row of `GET /api/queries` (`docs/10-web-console/06-query-log.md`,
-//! "What the row records").
+//! The path of an answer in a row of `GET /api/queries`.
 //!
 //! The column holds the path as JSON text, which `pipeline` writes from the path that `resolver`
 //! records. This reads it back into the types of the schema, so a caller reads an object rather

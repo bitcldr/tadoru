@@ -1,9 +1,8 @@
 //! A write made from a body keeps the charge of the body until the task that holds it ends, also
-//! past its answer (task 26d of `11-console-parity/02-allow-and-block-lists.md`, review IR-K-001,
-//! decision 650). Each test holds the lock of the applier with a change of its own, sends one
-//! request, lets the deadline pass, and reads the protected budget: the bytes stay taken after
-//! the `503`, and come back once the held change lets the task end. The writes of the accounts,
-//! the tokens and the setup stall their task with a test hook instead, and let the timeout of the
+//! past its answer. Each test holds the lock of the applier with a change of its own, sends one
+//! request, lets the deadline pass, and reads the protected budget: the bytes stay taken after the
+//! `503`, and come back once the held change lets the task end. The writes of the accounts, the
+//! tokens and the setup stall their task with a test hook instead, and let the timeout of the
 //! request pass.
 
 use std::sync::Arc;

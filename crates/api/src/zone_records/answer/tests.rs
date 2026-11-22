@@ -222,8 +222,7 @@ async fn a_store_error_of_a_start_answers_by_its_name() {
 }
 
 /// `recovery-owed` has one title, which names no way out, and the detail that config gives: the
-/// next start, or a later build that a restart of this build does not reach (review of task 10,
-/// R10B-4).
+/// next start, or a later build that a restart of this build does not reach.
 #[tokio::test]
 async fn recovery_owed_has_a_neutral_title_and_the_detail_of_what_decides_it() {
     for detail in [RECOVERY_OWED, RECOVERY_LATER_BUILD] {

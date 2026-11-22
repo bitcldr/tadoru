@@ -1546,8 +1546,8 @@ mod tests {
         );
     }
 
-    /// On a TCP door of phase 10, an account alone proves a caller: a request with no credential
-    /// is a 401, whatever kernel's word it carries, and the token of an operator passes.
+    /// On a TCP door, an account alone proves a caller: a request with no credential is a 401,
+    /// whatever kernel's word it carries, and the token of an operator passes.
     #[tokio::test]
     async fn a_tcp_door_takes_an_account_alone() {
         let (_dir, state, manager) = crate::zones::tests::four_zones_state(Role::Operator);

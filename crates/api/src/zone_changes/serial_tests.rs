@@ -1,6 +1,5 @@
-//! The serial scheme of a new zone in `POST /api/zones` (`11-console-parity/01-zone-editing.md`,
-//! "A new zone takes its serial scheme"). Each test reads the files of the zone, the serial that a
-//! change of its records gives, or the identity of the request as its literal text.
+//! The serial scheme of a new zone in `POST /api/zones`. Each test reads the files of the zone, the
+//! serial that a change of its records gives, or the identity of the request as its literal text.
 
 use axum::http::StatusCode;
 use tadoru_core::Role;

@@ -1,6 +1,5 @@
 //! The two settings of the place of the query log through `PATCH /api/node` and `PATCH
-//! /api/server` (task 19d of `11-console-parity/04-logs-and-stats.md`, reviews SP-A-001 and
-//! QP-P-004).
+//! /api/server`.
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -128,10 +127,10 @@ async fn a_change_of_the_room_in_memory_waits_for_a_restart() {
     }
 }
 
-/// SP-A-001: a change of `stats_retention_days` in `server.toml` whose counts outgrow the room of
-/// this node in memory is taken: the shared file is never refused for one node, and the store
-/// turns off at its next pass (`state`, task 19b). A change of `node.toml` to a room that the days
-/// outgrow is refused. Break: judge a change of `server.toml` alone against the room.
+/// A change of `stats_retention_days` in `server.toml` whose counts outgrow the room of this node
+/// in memory is taken: the shared file is never refused for one node, and the store turns off at
+/// its next pass (`state`). A change of `node.toml` to a room that the days outgrow is refused.
+/// Break: judge a change of `server.toml` alone against the room.
 #[tokio::test]
 async fn a_change_of_the_days_that_outgrows_the_room_of_the_node_is_taken() {
     let (_dir, router) = router_serving(tadoru_core::TelemetryServed::Memory { mib: 64 });

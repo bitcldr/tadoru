@@ -18,7 +18,7 @@
 //!
 //! The caller needs the role `operator` or `admin`. The kernel's word on the socket proves an
 //! operator here too, for the server's own uid and root, and a credential that arrives wins over
-//! it (ADR-087, extending ADR-025).
+//! it.
 
 use std::path::{Path as FilePath, PathBuf};
 use std::sync::Arc;
@@ -33,7 +33,7 @@ use crate::problem::Problem;
 use crate::routes::{Step, now_seconds};
 use crate::{ApiState, auth};
 
-// The defaults are those of `09-authoritative-zones/08-zone-defaults.md`.
+// The defaults are those of an authoritative zone.
 /// A new zone: a primary, whose `records.zone` comes from `[zones]` of `server.toml`, or a stub
 /// zone, whose servers the request names or whose primaries it learns them from.
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
@@ -2015,7 +2015,7 @@ mod tests {
                 r#"{"id": "corp", "name": "corp.example", "kind": "secondary"}"#.to_owned(),
                 "",
             ),
-            // An empty list is a key that is there (ZK1-003).
+            // An empty list is a key that is there.
             (
                 r#"{"id": "corp", "name": "corp.example", "kind": "stub", "primaries": ["10.0.0.53"], "servers": []}"#.to_owned(),
                 "invalid-zone",
@@ -2043,9 +2043,9 @@ mod tests {
             assert_eq!(files_of(&manager, "corp"), (None, None), "{body}");
             assert_eq!(manager.generations().current().unwrap(), before, "{body}");
         }
-        // The kind comes before the bounds, so each refusal speaks of the kind asked for
-        // (ZKN1-02): a stub with too many addresses names the keys of a primary, and a primary
-        // with too many primaries names the keys of a stub.
+        // The kind comes before the bounds, so each refusal speaks of the kind asked for: a stub
+        // with too many addresses names the keys of a primary, and a primary with too many
+        // primaries names the keys of a stub.
         let addresses: Vec<String> = (0..17).map(|n| format!("10.0.0.{n}")).collect();
         let list: Vec<String> = (0..9).map(|n| format!("10.0.0.{n}")).collect();
         for (body, words) in [
@@ -2151,7 +2151,7 @@ mod tests {
     /// The command of a primary is named by the text it had before stubs, with `kind` or without
     /// it, so a key sent before an upgrade names the same command after it. Every other request
     /// takes form 3, with every key that is there, an empty list included, whatever the kind: a
-    /// primary with `primaries` is another command than the primary without them (ZK1-002).
+    /// primary with `primaries` is another command than the primary without them.
     #[test]
     fn a_primary_keeps_the_identity_it_had() {
         let read = |body: &str| -> super::NewZone { serde_json::from_str(body).unwrap() };
@@ -2204,7 +2204,7 @@ mod tests {
 
     /// Under one key, a valid and an invalid request are two commands, in either order. The first
     /// answer stands for its own request alone: the second gets the answer of its own body, a 422
-    /// after a success, and a success after a 422 (ZK1-002, ZKN1-01).
+    /// after a success, and a success after a 422.
     #[tokio::test]
     async fn one_key_with_a_valid_and_an_invalid_body_is_two_commands() {
         let (_dir, router, manager) = four_zones_as(Role::Operator);
@@ -2283,8 +2283,8 @@ mod tests {
     }
 
     /// A name outside ASCII is a 422 that writes nothing, for the apex and for a server: a label
-    /// outside ASCII is an A-label in the DNS, and the route converts none (ZK1-004). The A-label
-    /// of the same server makes the stub.
+    /// outside ASCII is an A-label in the DNS, and the route converts none. The A-label of the same
+    /// server makes the stub.
     #[tokio::test]
     async fn a_name_outside_ascii_is_refused_and_its_a_label_is_taken() {
         let (_dir, router, manager) = four_zones_as(Role::Operator);
@@ -2411,8 +2411,8 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{answer}");
         assert_eq!(manager.generations().current().unwrap(), held);
         // A read sent back: the file writes each entry without its port, and the read answers it
-        // with its port. The PATCH of that answer leaves the file and the revision as they were
-        // (review R-NT8-002). The control above, another list, spends a revision.
+        // with its port. The PATCH of that answer leaves the file and the revision as they were.
+        // The control above, another list, spends a revision.
         let file = manager.roots().config.path.join("server.toml");
         let text = "[zones]\nnotify = [\"192.0.2.53\", \"2001:db8::53\"]\n";
         written(&manager, "notify-bare", "server.toml", text);
@@ -2493,8 +2493,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{answer}");
         assert_eq!(manager.generations().current().unwrap(), held);
         // The list as `GET /api/zones/{id}` answers it, each entry with its port, sent back to a
-        // file that writes the entry without one, leaves the file and the revision as they were
-        // (review R-NT8-002).
+        // file that writes the entry without one, leaves the file and the revision as they were.
         let text = "name = \"static.test\"\nkind = \"primary\"\nnotify = [\"198.51.100.53\"]\n";
         written(
             &manager,
@@ -2718,8 +2717,7 @@ mod tests {
 
     /// The key of a deletion answers its first deletion when the id names a zone of another kind
     /// now: a primary deleted and made again as a stub, and a stub deleted and made again as a
-    /// primary. The repeat gives the first command and revision, and the new zone keeps every file
-    /// (SD1-004).
+    /// primary. The repeat gives the first command and revision, and the new zone keeps every file.
     #[tokio::test]
     async fn a_repeat_of_a_deletion_keeps_a_zone_of_another_kind() {
         let (_dir, router, manager) = four_zones_as(Role::Operator);
@@ -2762,9 +2760,8 @@ mod tests {
         }
     }
 
-    /// The kernel's word on the socket deletes a stub, as it deletes a zone, under ADR-087, as
-    /// ADR-152 says for the deletion of a stub, and the ledger records the uid of the peer. On a
-    /// TCP door the same request is a 401 that writes nothing.
+    /// The kernel's word on the socket deletes a stub, as it deletes a zone, and the ledger records
+    /// the uid of the peer. On a TCP door the same request is a 401 that writes nothing.
     #[tokio::test]
     async fn the_socket_deletes_a_stub_and_a_tcp_door_does_not() {
         let (_dir, state, manager) = crate::zones::tests::four_zones_state(Role::Viewer);
@@ -3217,7 +3214,7 @@ mod tests {
     /// Replace the primary `static-zone` with a learned stub of the same id, as another writer can
     /// between the check of a route and its submit. The stub holds `zone.toml` alone, so a list of
     /// the files of the primary is not the list of the stub: a deletion that submitted the list it
-    /// checked would ask for a `records.zone` that is gone (SD1-003, SDN1-01).
+    /// checked would ask for a `records.zone` that is gone.
     #[cfg(debug_assertions)]
     fn turn_into_a_stub(manager: &config::ConfigManager) {
         let path = |name: &str| std::path::PathBuf::from(format!("zones/static-zone/{name}"));
@@ -3470,9 +3467,9 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 
-        // A bare revision, and the running revision with another record, meet the applier under
-        // its lock on this path too, with a key and without one. A keyed refusal is recorded, so a
-        // retry of its key gets the same answer (ADR-099, ETN1-09).
+        // A bare revision, and the running revision with another record, meet the applier under its
+        // lock on this path too, with a key and without one. A keyed refusal is recorded, so a
+        // retry of its key gets the same answer.
         let running = crate::entity_tag::tag_of_for_tests(&manager, current);
         let mut other = running.clone().into_bytes();
         let last = other.len() - 2;

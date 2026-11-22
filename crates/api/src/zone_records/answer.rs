@@ -25,8 +25,7 @@ fn title_of(token: &str) -> &'static str {
         "stopping" => "The server is stopping",
         "unsettled" => "A change of records has not settled",
         // Neutral: the detail says what decides it, the next start or a later build, and a title
-        // that named a start sent a client to restart for a change that a restart does not clear
-        // (review of task 10, R10B-4).
+        // that named a start sent a client to restart for a change that a restart does not clear.
         "recovery-owed" => "A change with this key waits for its recovery",
         "ids-taken" => "No free command id was drawn",
         "audit-full" => "The audit of changes of records is full",

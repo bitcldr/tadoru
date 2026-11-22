@@ -1,5 +1,4 @@
-//! The field `telemetry` of the full health (task 19e of `11-console-parity/04-logs-and-stats.md`,
-//! reviews QP-P-005 and QP-P-006, and the role tests of the plan pass QP-P).
+//! The field `telemetry` of the full health.
 
 use std::path::PathBuf;
 
@@ -361,8 +360,7 @@ fn the_states_of_an_old_copy() {
                 "problem": "refused"
             }),
         ),
-        // A runtime root that is not the one that held the copy: no directory (task 17d, review
-        // PI-A-102).
+        // A runtime root that is not the one that held the copy: no directory.
         (
             OldCopy::Unread {
                 place: Place::new(Root::Runtime, id),
@@ -389,9 +387,9 @@ fn the_states_of_an_old_copy() {
     }
 }
 
-/// QP-A-102: a directory whose bytes are not UTF-8 is given as text for a person, with the
-/// replacement character, and the field serializes. Break: serialize the path itself, and the
-/// health of such a server fails.
+/// A directory whose bytes are not UTF-8 is given as text for a person, with the replacement
+/// character, and the field serializes. Break: serialize the path itself, and the health of such a
+/// server fails.
 #[test]
 fn a_directory_that_is_not_utf8_reads_as_text() {
     use std::os::unix::ffi::OsStrExt as _;
@@ -415,9 +413,9 @@ fn a_directory_that_is_not_utf8_reads_as_text() {
     assert_eq!(read["old_copy"]["directory"], "/run/tadoru/t\u{fffd}-x");
 }
 
-/// QP-Z-005 and QP-V-004: `OffReason::ALL` comes from the declaration of the enum, so it holds
-/// every reason, each once, and its words are the words that the health gives. A client of this
-/// build is held to it (`tadoru health`). Break: write the list apart from the enum.
+/// `OffReason::ALL` comes from the declaration of the enum, so it holds every reason, each once,
+/// and its words are the words that the health gives. A client of this build is held to it (`tadoru
+/// health`). Break: write the list apart from the enum.
 #[test]
 fn every_reason_of_off_is_in_its_list() {
     let words: Vec<serde_json::Value> = crate::telemetry_health::OffReason::ALL
