@@ -20,7 +20,7 @@ plain bytes.
 | `crates/zone`              | The authoritative engine. It compiles a master file, then answers from it. Pure          |
 | `crates/resolver`          | The upstream client, retries and failover, the walk from the root, and DNSSEC validation |
 | `crates/config`            | The configuration manager: files, revisions, the watcher and the write path              |
-| `crates/state`             | The SQLite stores, and backup and restore                                                |
+| `crates/state`             | The SQLite stores but the query log, with the backup, the restore and the rewrite        |
 | `crates/sqlite-base`       | What every SQLite store shares: the open and the migration of a file, and its error      |
 | `crates/query-log`         | The query log and its statistics: the writer, the folds, the reads, where the store runs |
 | `crates/pipeline`          | The request pipeline that every transport shares                                         |
