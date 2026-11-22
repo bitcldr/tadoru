@@ -209,14 +209,14 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     // `command_zones` holds the zones of each command without a revision. The migration writes
     // none, so such a command with no zone is one from before this migration.
     //
-    // `journal_links` holds the link from a journal to the journal that replaces it. In the terms
-    // of ADR-079, the link goes out of `replaces` and into `journal`. `UNIQUE` on `replaces` keeps
-    // a journal to at most one link out, and the key on `journal` to at most one link in. The
-    // foreign key ties the link to the row of the journal it goes into, with its `remake`, so the
-    // two flags cannot disagree. A check keeps the point of a remake at 0. A later rebuild of
-    // `journals` must keep `UNIQUE (journal, remake)`, because the foreign key needs it.
-    // `replaces` has no foreign key, because a header can name a journal that the ledger never
-    // recorded. A remake with no journal to replace has no link.
+    // `journal_links` holds the link from a journal to the journal that replaces it. The link goes
+    // out of `replaces` and into `journal`. `UNIQUE` on `replaces` keeps a journal to at most one
+    // link out, and the key on `journal` to at most one link in. The foreign key ties the link to
+    // the row of the journal it goes into, with its `remake`, so the two flags cannot disagree. A
+    // check keeps the point of a remake at 0. A later rebuild of `journals` must keep
+    // `UNIQUE (journal, remake)`, because the foreign key needs it. `replaces` has no foreign key,
+    // because a header can name a journal that the ledger never recorded. A remake with no journal
+    // to replace has no link.
     //
     // No column but `recorded` and `zone` has a default, so a writer that forgets `in_place`
     // fails instead of recording a journal as in place. `zone` is NULL only for a row from before
@@ -366,7 +366,7 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: 17,
         statements: witness_commands::MIGRATION_17,
     },
-    // The prune of the ledger takes the finished moves of the serial witness too (R-W8-006).
+    // The prune of the ledger takes the finished moves of the serial witness too.
     Migration {
         version: 18,
         statements: ledger_prune::MIGRATION_18,
@@ -388,8 +388,8 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: 20,
         statements: witness_commands::MIGRATION_20,
     },
-    // The statements of a freeze state of `tadoru zone journal settle-freeze` (ADR-194 Decision
-    // 10, ADR-315). An older build refuses the file after it, as after any migration.
+    // The statements of a freeze state of `tadoru zone journal settle-freeze`. A build before this
+    // migration refuses the file after it, as after any migration.
     Migration {
         version: 21,
         statements: freeze_statements::MIGRATION_21,
@@ -401,8 +401,8 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: 22,
         statements: witness_commands::MIGRATION_22,
     },
-    // The lists `replace`, `notes` and `file`, the kind of a row and the counts of an import
-    // (ADR-334 points 9 and 10). SQLite changes no `CHECK` in place, so the table is built again.
+    // The lists `replace`, `notes` and `file`, the kind of a row and the counts of an import.
+    // SQLite changes no `CHECK` in place, so the table is built again.
     Migration {
         version: 23,
         statements: record_changes::MIGRATION_23,
@@ -510,9 +510,9 @@ impl ControlStore {
     }
 
     /// Close the store, and fold its write-ahead log into its file first: for the ledger that a
-    /// restore stages, writes in its preflight and then puts in place, which copies the file alone
-    /// (task 17e1 of `12-zone-replication/01-serial-witness.md`, R-B14A-C01). A write that stayed
-    /// in the `-wal` would not reach the state root, such as the mark that the witness exists.
+    /// restore stages, writes in its preflight and then puts in place, which copies the file alone.
+    /// A write that stayed in the `-wal` would not reach the state root, such as the mark that the
+    /// witness exists.
     ///
     /// # Errors
     ///
@@ -691,11 +691,11 @@ impl ControlStore {
     /// where the word belongs: staging a directory and moving a pointer are
     /// other durability domains and cannot join them.
     ///
-    /// A repeated identifier returns what was recorded the first time, without
-    /// writing anything. That is what makes a retry after a timeout safe. The row that answers is
-    /// the newest attempt of the identifier, and where it was refused, `again` can ask for a new
-    /// attempt, recorded as `<id>#<revision>` ([`ControlStore::answer_of`], ADR-200). The lookup
-    /// and the write are one transaction, so nothing comes between them, from any process.
+    /// A repeated identifier returns what was recorded the first time, without writing anything.
+    /// That is what makes a retry after a timeout safe. The row that answers is the newest attempt
+    /// of the identifier, and where it was refused, `again` can ask for a new attempt, recorded as
+    /// `<id>#<revision>` ([`ControlStore::answer_of`]). The lookup and the write are one
+    /// transaction, so nothing comes between them, from any process.
     pub fn record_attempt(
         &self,
         id: &CommandId,
@@ -706,7 +706,7 @@ impl ControlStore {
     ) -> Result<Outcome<Attempt>, StoreError> {
         not_a_record_change(id)?;
         // `#` is kept for the names of attempts, so a name that holds one cannot be chosen: it
-        // could read as an attempt of another command (ADR-200, review DI-A06).
+        // could read as an attempt of another command.
         if id.as_str().contains('#') {
             return Err(StoreError::refused(&format!(
                 "command {id} holds `#`, which is kept for the names of attempts"
@@ -784,7 +784,7 @@ impl ControlStore {
     /// states first and then the newest row in full, two queries, and another connection, such as
     /// an offline command line or a restore, could add a row between them: the answer would pair a
     /// row with a ledger that has moved on. One transaction reads one snapshot. Inside
-    /// [`ControlStore::record_attempt`] the same reads run in its `BEGIN IMMEDIATE` (review DI-K01).
+    /// [`ControlStore::record_attempt`] the same reads run in its `BEGIN IMMEDIATE`.
     fn reading<T>(
         &self,
         read: impl FnOnce(&Connection) -> Result<T, StoreError>,
@@ -826,8 +826,8 @@ impl ControlStore {
         now: i64,
     ) -> Result<Outcome<()>, StoreError> {
         // An ACME record goes through record_acme, with its entry: the prune of the ledger trusts
-        // that a row of origin `acme` has one (ADR-082, ADR-157 point 1, review L2R-002). The
-        // match names every origin, so a new one does not compile until it is placed (L2F-001).
+        // that a row of origin `acme` has one. The match names every origin, so a new one does not
+        // compile until it is placed.
         match origin {
             ChangeOrigin::Acme { .. } => {
                 return Err(StoreError::refused(
@@ -857,8 +857,7 @@ impl ControlStore {
         record: &AcmeTxt,
         now: i64,
     ) -> Result<Outcome<()>, StoreError> {
-        // The origin of an ACME record alone, so a row with an entry is a row of origin `acme`
-        // (review L2R-002).
+        // The origin of an ACME record alone, so a row with an entry is a row of origin `acme`.
         if !matches!(origin, ChangeOrigin::Acme { .. }) {
             return Err(StoreError::refused(
                 &"the record of an ACME challenge takes the origin of ACME",
@@ -1137,9 +1136,9 @@ impl ControlStore {
     ///
     /// Once, and only from `received`: a command whose record is written already is refused, and
     /// its record stays, and so is a command that is refused or finished. The entity tag of a read
-    /// names the record of its revision, and a check of a tag rests on the record not changing while
-    /// the server runs. Review found the update unbounded (ET1-004), and then a refused
-    /// command that could still be staged (ETC2-004).
+    /// names the record of its revision, and a check of a tag rests on the record not changing
+    /// while the server runs. Review found the update unbounded, and then a refused command that
+    /// could still be staged.
     pub fn stage(&self, id: &CommandId, generation: &[u8]) -> Result<(), StoreError> {
         if generation.len() > MAX_GENERATION_BYTES {
             return Err(StoreError::Failed {
@@ -1500,8 +1499,8 @@ impl ControlStore {
     /// `journals` holds is refused, because an id names one journal. A revision of 0 or past
     /// `i64::MAX` is refused too.
     ///
-    /// ADR-079 records a journal after its new file is written and before the move into place.
-    /// The caller records it in place after the move, with `record_in_place`.
+    /// A journal is recorded after its new file is written and before the move into place. The
+    /// caller records it in place after the move, with `record_in_place`.
     pub fn record_journal(
         &self,
         journal: [u8; 16],
@@ -1641,10 +1640,9 @@ impl ControlStore {
             )));
         }
         // An update and an ACME record are commands of their own, whose ids are random and which
-        // the prune of the ledger deletes by their origin (ADR-157 point 1, review L2R-002). A move
-        // of the serial witness and an expiry sweep are writers of the server, and no command of an
-        // operator. The match names every origin, so a new one does not
-        // compile until it is placed (L2F-001).
+        // the prune of the ledger deletes by their origin. A move of the serial witness and an
+        // expiry sweep are writers of the server, and no command of an operator. The match names
+        // every origin, so a new one does not compile until it is placed.
         match command.map(|command| command.origin) {
             Some(
                 ChangeOrigin::DynamicUpdate { .. }
@@ -2277,8 +2275,7 @@ fn hex(octets: &[u8]) -> String {
     octets.iter().map(|octet| format!("{octet:02x}")).collect()
 }
 
-/// How a header base of a file stands to the base that the ledger records for its journal
-/// (ADR-151, point 5).
+/// How a header base of a file stands to the base that the ledger records for its journal.
 enum Raised {
     /// The same base, with the same checksum.
     Same,
@@ -2552,10 +2549,10 @@ pub struct JournalCommand<'a> {
 }
 
 /// The names and states of the rows of `id` and of its attempts, newest first: `id` itself, and
-/// every id from `id#` up to `id$`, the byte after `#`, as a range of the primary key, each then held
-/// to [`CommandId::is_attempt_of`]. Three narrow columns, so a lookup under the lock of the applier
-/// reads no `changes` and no `generation`, and an old row that does not read in full does not stop
-/// it. Only the newest is read in full ([`newest_of`]). Review DI-A01.
+/// every id from `id#` up to `id$`, the byte after `#`, as a range of the primary key, each then
+/// held to [`CommandId::is_attempt_of`]. Three narrow columns, so a lookup under the lock of the
+/// applier reads no `changes` and no `generation`, and an old row that does not read in full does
+/// not stop it. Only the newest is read in full ([`newest_of`]). Found by review.
 const ATTEMPTS: &str = "SELECT id, state FROM commands
      WHERE id = ?1 OR (id >= ?2 AND id < ?3)
      ORDER BY revision DESC";
@@ -2844,8 +2841,8 @@ pub mod testing {
 
     /// Draw `octets` as the random part of the id of each change of records that this thread
     /// starts, or draw at random again with `None`. Two copies of a root then start one change
-    /// under one command id, so a test can hold the answer that a start recovers to the answer of
-    /// a landing (R8B-004).
+    /// under one command id, so a test can hold the answer that a start recovers to the answer of a
+    /// landing.
     pub fn draw_record_ids(octets: Option<[u8; 16]>) {
         DRAWN.with(|drawn| drawn.set(octets));
     }
@@ -2900,8 +2897,8 @@ mod testing {}
 mod tests {
     use super::*;
 
-    /// The ledger zeroes the cells that a delete drops, and adds no write for it: FAST (ADR-328
-    /// point 6). Break: open it with the default of SQLite.
+    /// The ledger zeroes the cells that a delete drops, and adds no write for it: FAST. Break: open
+    /// it with the default of SQLite.
     #[test]
     fn the_ledger_zeroes_the_cells_that_it_drops() {
         let dir = tempfile::tempdir().unwrap();
@@ -2914,9 +2911,9 @@ mod tests {
     }
 
     /// A write that the log holds is in the file after [`ControlStore::close`], so a copy of the
-    /// file alone carries it, and no log stays (R-B14A-C01). A close that fails says so. The
-    /// control: a copy of the file alone while the store is open misses the write. Break: close
-    /// with no checkpoint, with a connection open beside it.
+    /// file alone carries it, and no log stays. A close that fails says so. The control: a copy of
+    /// the file alone while the store is open misses the write. Break: close with no checkpoint,
+    /// with a connection open beside it.
     #[test]
     fn a_closed_ledger_holds_in_its_file_what_its_log_held() {
         let dir = tempfile::tempdir().unwrap();
@@ -3499,9 +3496,9 @@ mod tests {
     }
 
     /// The lookup of an id with many refused attempts reads their names and states only, and the
-    /// newest in full. An old attempt that does not read in full stops neither the next attempt
-    /// nor the answer of the newest. Review DI-A01 found every attempt read in full, `changes`
-    /// included, inside the transaction of the record.
+    /// newest in full. An old attempt that does not read in full stops neither the next attempt nor
+    /// the answer of the newest. Review found every attempt read in full, `changes` included,
+    /// inside the transaction of the record.
     #[test]
     fn many_attempts_are_read_by_name_and_state() {
         let (_dir, store) = store();
@@ -3543,7 +3540,7 @@ mod tests {
     }
 
     /// A chosen identifier cannot hold `#`, which ends the name of an attempt, so it can never read
-    /// as an attempt of another command. Review DI-A06.
+    /// as an attempt of another command. Found by review.
     #[test]
     fn a_chosen_identifier_holds_no_hash() {
         let (_dir, store) = store();
@@ -3621,8 +3618,8 @@ mod tests {
         assert_eq!((row.revision, row.state), (None, CommandState::Activated));
 
         // The audit leaves out an RFC 2136 update and keeps a change of records through the API,
-        // and a move of the serial witness, which the operator reads as the history of a serial
-        // (W8-008). The last failure is a change of the configuration, so it is none of them.
+        // and a move of the serial witness, which the operator reads as the history of a serial.
+        // The last failure is a change of the configuration, so it is none of them.
         store
             .record_without_revision(&id("u2"), &update, "refused", &["example-test"], 150)
             .unwrap();
@@ -4313,7 +4310,7 @@ mod tests {
     }
 
     /// A record is written once: a second stage of the same command is refused and keeps the first
-    /// record, and a command that is not there is refused too (ADR-099, ET1-004).
+    /// record, and a command that is not there is refused too.
     #[test]
     fn a_record_is_written_once() {
         let (_dir, store) = store();

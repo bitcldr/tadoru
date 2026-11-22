@@ -1,5 +1,5 @@
-//! The ledger batch of ADR-166 at the store (task L2d2a): the cap and the start hold. L2d2b holds
-//! the rest of its tests.
+//! The ledger batch at the store: the cap and the start hold. `bounds.rs` holds the rest of its
+//! tests.
 
 #![allow(clippy::unwrap_used)]
 
@@ -64,8 +64,8 @@ pub(super) fn stamp(store: &ControlStore, id: &str, kept: Option<i64>) {
         .unwrap();
 }
 
-/// The cap sets a stamp past F to F exactly, and leaves a stamp at F as it is and uncounted
-/// (review L2K-011 B2). Break B2: a cap that assigns F - 1.
+/// The cap sets a stamp past F to F exactly, and leaves a stamp at F as it is and uncounted. Break:
+/// a cap that assigns F - 1.
 #[test]
 fn the_cap_sets_exactly_the_frame_time() {
     let (_dir, store) = fresh();
@@ -92,10 +92,10 @@ fn the_cap_sets_exactly_the_frame_time() {
     }
 }
 
-/// Inside the start hold the batch caps and stamps, and deletes nothing, however old a stamp is
-/// (review L2K-011 B3). A second before the end of the hold it still deletes nothing; at the end it
-/// deletes. The counts say whether the hold was in force. Breaks: B3, a hold that returns before
-/// the whole batch, and counts that say no hold.
+/// Inside the start hold the batch caps and stamps, and deletes nothing, however old a stamp is. A
+/// second before the end of the hold it still deletes nothing; at the end it deletes. The counts
+/// say whether the hold was in force. Breaks: a batch that deletes inside the hold, a hold that
+/// returns before the whole batch, and counts that say no hold.
 #[test]
 fn the_hold_caps_and_stamps_and_deletes_nothing() {
     let (_dir, store) = fresh();

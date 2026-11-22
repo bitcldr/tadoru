@@ -218,7 +218,7 @@ pub(super) fn raw_record_change(
     }
     // The current era, held to its type in this transaction before a row is compared with it:
     // SQLite counts an integer between 1 and a TEXT, a REAL or a BLOB that reads as a number, so a
-    // damaged era would let a row of any era through (review B4C-001).
+    // damaged era would let a row of any era through.
     let era: Option<i64> = connection
         .query_row(
             "SELECT CASE WHEN typeof(era) = 'integer' AND era >= 1 THEN era END
@@ -457,7 +457,7 @@ impl Raw {
             }),
             false => None,
         };
-        // An unchanged merge adds and removes nothing (migration 23, review ZI24-002).
+        // An unchanged merge adds and removes nothing (migration 23).
         if self.result == "unchanged"
             && counts.is_some_and(|counts| counts.added > 0 || counts.removed > 0)
         {
@@ -1142,8 +1142,8 @@ mod tests {
 
     /// The read of one row by its key takes a row past its window and a row of an earlier era,
     /// which answer no repeat, and keeps every other rule of the read: a key with no row is none,
-    /// and a row that breaks a bound is unreadable (task 7a, L-A3). Breaks: the window or the era
-    /// of the repeat lookup in this read.
+    /// and a row that breaks a bound is unreadable. Breaks: the window or the era of the repeat
+    /// lookup in this read.
     #[test]
     fn the_read_by_key_takes_any_window_and_any_era() {
         let dir = tempfile::tempdir().unwrap();
@@ -1289,9 +1289,9 @@ mod tests {
         assert!(applied, "{read:?}");
     }
 
-    /// A row whose era is past the current one of the ledger is unreadable to the read by key, as
-    /// a row past the era that the ledger has had (review B4C-002). Break: a probe of the era that
-    /// takes `era >= 1` alone.
+    /// A row whose era is past the current one of the ledger is unreadable to the read by key, as a
+    /// row past the era that the ledger has had. Break: a probe of the era that takes `era >= 1`
+    /// alone.
     #[test]
     fn the_read_by_key_refuses_a_row_of_an_era_to_come() {
         let dir = tempfile::tempdir().unwrap();
@@ -1321,8 +1321,7 @@ mod tests {
 
     /// A current era stored as TEXT, as REAL or as a BLOB is no era: SQLite would count an integer
     /// era of a row between 1 and it, so the read by key refuses the ledger, and the read of a
-    /// repeat gives no row either (review B4C-001). Break: the era compared with no check of its
-    /// type.
+    /// repeat gives no row either. Break: the era compared with no check of its type.
     #[test]
     fn a_current_era_of_another_type_gives_no_row() {
         for (label, value) in [("TEXT", "'1'"), ("REAL", "1.0"), ("BLOB", "x'01'")] {

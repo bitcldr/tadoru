@@ -1,5 +1,5 @@
 //! The stamp of the prune against the writers of a terminal state, failures inside a batch, and
-//! another connection that holds the writer lock (ADR-166, task L2d3).
+//! another connection that holds the writer lock.
 
 #![allow(clippy::unwrap_used)]
 
@@ -17,10 +17,9 @@ fn id(text: &str) -> CommandId {
     CommandId::new(text).unwrap()
 }
 
-/// Each write of a terminal state clears the stamp, so the next batch stamps the row at its own
-/// F (ADR-166 point 1, review L2K-002): terminal to terminal, terminal to `received` to terminal,
-/// the finish in the journals, and the failures of ACME that release or not. Break: a writer that
-/// keeps the stamp.
+/// Each write of a terminal state clears the stamp, so the next batch stamps the row at its own F:
+/// terminal to terminal, terminal to `received` to terminal, the finish in the journals, and the
+/// failures of ACME that release or not. Break: a writer that keeps the stamp.
 #[test]
 fn a_terminal_state_written_again_is_stamped_again() {
     let (_dir, store) = fresh();
@@ -155,9 +154,9 @@ fn every_step(store: &ControlStore) {
 }
 
 /// An abort at the cap, at the stamp or at the delete, and a failure at the commit itself by a
-/// deferred key, each fail the whole batch: every table, and so every stamp, is as it was
-/// (review L2K-009). The batch that follows, with the fault gone, does all three. Break: a commit
-/// between the steps, which keeps the steps before the fault.
+/// deferred key, each fail the whole batch: every table, and so every stamp, is as it was. The
+/// batch that follows, with the fault gone, does all three. Break: a commit between the steps,
+/// which keeps the steps before the fault.
 #[test]
 fn a_failure_at_any_step_or_at_the_commit_writes_nothing() {
     let start = Instant::now();
@@ -194,11 +193,10 @@ fn a_failure_at_any_step_or_at_the_commit_writes_nothing() {
     }
 }
 
-/// Another connection holds the writer lock and commits a terminal row while a batch waits for
-/// it: the batch reads its instant after the lock, so the row's stamp is the frame time of a
-/// moment after its commit (review L2K-001). The clock says when it is read, and the test waits
-/// for that before it commits, so a read before the lock is seen at once (L2R-004). Break B4: the
-/// instant read before BEGIN IMMEDIATE.
+/// Another connection holds the writer lock and commits a terminal row while a batch waits for it:
+/// the batch reads its instant after the lock, so the row's stamp is the frame time of a moment
+/// after its commit. The clock says when it is read, and the test waits for that before it commits,
+/// so a read before the lock is seen at once. Break B4: the instant read before BEGIN IMMEDIATE.
 #[test]
 fn a_batch_reads_its_instant_after_the_writer_lock() {
     let (dir, store) = fresh();
@@ -246,11 +244,11 @@ fn a_batch_reads_its_instant_after_the_writer_lock() {
     assert_eq!(kept_from(&store, "update:waits"), Some(WALL + 500));
 }
 
-/// A write of the state of a command that keeps its stamp is refused, from this connection and
-/// from another one, with its time or alone, and a new row with a stamp is refused (reviews
-/// L2R-001 and L2F-002). A write of the time alone, or of another column, passes and keeps the
-/// stamp. A write through the store, which clears the stamp, passes, and the next batch stamps the
-/// row again. Breaks: either trigger left out of migration 14, and a trigger on any update.
+/// A write of the state of a command that keeps its stamp is refused, from this connection and from
+/// another one, with its time or alone, and a new row with a stamp is refused. A write of the time
+/// alone, or of another column, passes and keeps the stamp. A write through the store, which clears
+/// the stamp, passes, and the next batch stamps the row again. Breaks: either trigger left out of
+/// migration 14, and a trigger on any update.
 #[test]
 fn a_write_of_state_that_keeps_a_stamp_is_refused() {
     let (dir, store) = fresh();
@@ -298,11 +296,11 @@ fn a_write_of_state_that_keeps_a_stamp_is_refused() {
     assert_eq!(kept_from(&store, "update:a"), Some(WALL + 40));
 }
 
-/// The store takes the origin that fits each writer, so the prune can trust an origin of a row
-/// (ADR-157 point 1, review L2R-002, older than ADR-166): a command with no revision cannot take
-/// the origin of ACME without its entry, an ACME record cannot take another origin, and a journal
-/// command cannot take the origin of an update or of ACME. Each refusal writes no command, no zone,
-/// no ACME row and no journal. Breaks: each check left out.
+/// The store takes the origin that fits each writer, so the prune can trust an origin of a row, a
+/// rule older than the stamp: a command with no revision cannot take the origin of ACME without its
+/// entry, an ACME record cannot take another origin, and a journal command cannot take the origin
+/// of an update or of ACME. Each refusal writes no command, no zone, no ACME row and no journal.
+/// Breaks: each check left out.
 #[test]
 fn each_writer_takes_the_origin_that_fits_it() {
     let (_dir, store) = fresh();

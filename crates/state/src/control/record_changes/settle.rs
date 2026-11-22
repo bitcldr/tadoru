@@ -120,11 +120,10 @@ impl Canonical {
 
 impl ControlStore {
     /// Settle the pending record change of `key` and of the command `command` as `settle` gives it
-    /// from the row, in one SQL transaction, in the order of ADR-095 Decision 6: the witnesses of
-    /// `applied`, its place in `journal_places` and the highest sequence of its journal, then the
-    /// result and the answer, then the state and the problem of the command. A place that another
-    /// command holds is [`StoreError::PlaceHeld`], and a place that the command holds already
-    /// stays.
+    /// from the row, in one SQL transaction, in this order: the witnesses of `applied`, its place
+    /// in `journal_places` and the highest sequence of its journal, then the result and the answer,
+    /// then the state and the problem of the command. A place that another command holds is
+    /// [`StoreError::PlaceHeld`], and a place that the command holds already stays.
     ///
     /// A key with no row of `command` is [`SettledRecordChange::Gone`], before `settle` runs: a key
     /// names a later command once the row of an earlier one left its window, so a late settlement

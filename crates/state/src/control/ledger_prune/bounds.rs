@@ -1,6 +1,5 @@
-//! The ledger batch of ADR-166 by its rows and at its limits (task L2d2b): each kind of row, the
-//! margin, the three origins, the shared allowance, the bounds of an i64, and the plans of its
-//! three queries.
+//! The ledger batch by its rows and at its limits: each kind of row, the margin, the three origins,
+//! the shared allowance, the bounds of an i64, and the plans of its three queries.
 
 #![allow(clippy::unwrap_used)]
 
@@ -48,13 +47,13 @@ type Row = (
     bool,
 );
 
-/// Each kind of row by its stamp, past the start hold (ADR-166 point 3, review L2K-011 B1). A
-/// row whose stamp is before the cutoff goes, whatever its `finished_at`; a row at the cutoff
-/// stays; a row with no stamp gets F and stays; a row at `received`, a row with a revision, a row
-/// of another origin and a held add stay, however old their stamps. Break B1: the delete that
-/// also asks `finished_at < cutoff`, which the old row with a new `finished_at` fails.
+/// Each kind of row by its stamp, past the start hold. A row whose stamp is before the cutoff goes,
+/// whatever its `finished_at`; a row at the cutoff stays; a row with no stamp gets F and stays; a
+/// row at `received`, a row with a revision, a row of another origin and a held add stay, however
+/// old their stamps. Break: the delete that also asks `finished_at < cutoff`, which the old row
+/// with a new `finished_at` fails.
 #[test]
-fn the_batch_takes_exactly_the_rows_that_adr_166_names() {
+fn the_batch_takes_exactly_the_rows_past_the_cutoff_of_their_stamp() {
     let (_dir, store) = fresh();
     let start = Instant::now();
     let (at, time) = past_hold(start);
@@ -175,8 +174,8 @@ fn the_cutoff_keeps_the_margin_of_an_hour() {
 
 /// Unstamped terminal rows of the three origins of the prune get the same stamp in one batch, and
 /// across the edge of the allowance: 400 of each origin give 1,000 stamps and full in one batch,
-/// and the other 200 in the next (review L2R-003). Break: the query of rows with no stamp that
-/// asks one origin alone.
+/// and the other 200 in the next. Break: the query of rows with no stamp that asks one origin
+/// alone.
 #[test]
 fn the_three_origins_are_stamped_alike() {
     let start = Instant::now();
@@ -213,13 +212,13 @@ fn the_three_origins_are_stamped_alike() {
     assert_eq!(unstamped, 0);
 }
 
-/// The three steps share one allowance of 1,000 rows, of which the delete takes at most 100
-/// (ADR-166 point 3, review L2K-005). `full` says that the allowance is spent or that the delete
-/// took its 100: the cap or the stamp full alone; 1,000 old rows give 100 deletes and full; 300
-/// caps, 300 stamps and 50 deletes are not full; 450 caps and 500 stamps leave 50 deletes and are
-/// full. 1,000 rows at F and one with no stamp: the cap takes none of them, so the stamp takes the
-/// row (review L2K-011 B10). Breaks B10 (the cap asks `kept_from >= F`), an allowance for each
-/// step, deletes up to 1,000, and a `full` that misses the cap of the deletes.
+/// The three steps share one allowance of 1,000 rows, of which the delete takes at most 100. `full`
+/// says that the allowance is spent or that the delete took its 100: the cap or the stamp full
+/// alone; 1,000 old rows give 100 deletes and full; 300 caps, 300 stamps and 50 deletes are not
+/// full; 450 caps and 500 stamps leave 50 deletes and are full. 1,000 rows at F and one with no
+/// stamp: the cap takes none of them, so the stamp takes the row. Breaks: the cap asks
+/// `kept_from >= F`, an allowance for each step, deletes up to 1,000, and a `full` that misses the
+/// cap of the deletes.
 #[test]
 fn the_allowance_is_shared_and_full_says_when_it_is_spent() {
     let start = Instant::now();
@@ -261,12 +260,11 @@ fn the_allowance_is_shared_and_full_says_when_it_is_spent() {
     assert_eq!((counts.capped, counts.stamped), (0, 1));
 }
 
-/// At the bounds of an i64 (review L2K-003, L2K-006): a frame near `i64::MAX` saturates F, and
-/// the hold still counts the monotonic clock, so a batch 200 s after the frame deletes nothing;
-/// past the hold, F stays at `i64::MAX` and a row stamped at `i64::MAX` stays. A frame at
-/// `i64::MIN` has a cutoff of `i64::MIN` past the hold, below every stamp, so it deletes nothing, and
-/// stamps its F. Break: the hold
-/// as a time of the wall clock, which saturates and ends after 100 s.
+/// At the bounds of an i64: a frame near `i64::MAX` saturates F, and the hold still counts the
+/// monotonic clock, so a batch 200 s after the frame deletes nothing; past the hold, F stays at
+/// `i64::MAX` and a row stamped at `i64::MAX` stays. A frame at `i64::MIN` has a cutoff of
+/// `i64::MIN` past the hold, below every stamp, so it deletes nothing, and stamps its F. Break: the
+/// hold as a time of the wall clock, which saturates and ends after 100 s.
 #[test]
 fn the_batch_holds_at_the_bounds_of_an_i64() {
     let (_dir, store) = fresh();
@@ -321,8 +319,8 @@ fn the_batch_holds_at_the_bounds_of_an_i64() {
 }
 
 /// The three queries, the very constants that the batch runs, read their own index in its order,
-/// with no scan of the table and no sort, on a dense ledger (every row of the prune) and on a
-/// mixed one (review L2K-008).
+/// with no scan of the table and no sort, on a dense ledger (every row of the prune) and on a mixed
+/// one.
 #[test]
 fn the_three_queries_read_their_indexes() {
     for dense in [true, false] {
@@ -380,8 +378,8 @@ fn the_three_queries_read_their_indexes() {
 }
 
 /// A finished move of the serial witness shows in the audit, and the prune deletes it once its
-/// stamp is before the cutoff, as it deletes an update (R-W8-006). The control: a move stamped at
-/// the cutoff stays, and stays in the audit. Break: the queries of the prune without `witness`.
+/// stamp is before the cutoff, as it deletes an update. The control: a move stamped at the cutoff
+/// stays, and stays in the audit. Break: the queries of the prune without `witness`.
 #[test]
 fn a_finished_move_of_the_witness_is_audited_and_then_pruned() {
     use tadoru_core::{ChangeOrigin, CommandId, CommandState};

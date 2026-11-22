@@ -1,4 +1,4 @@
-//! Tests of the quotas of record changes (ADR-095 Decision 10, task 2c1b of `07-zone-types.md`).
+//! Tests of the quotas of record changes.
 
 #![allow(clippy::unwrap_used)]
 

@@ -343,8 +343,8 @@ fn a_row_that_does_not_read_is_its_own_error_in_its_place() {
 /// Each column of a row is read by the rules of the read of one row, so a damaged column is an
 /// error of its row, named by its key, in its place in the list: the caller, the fingerprint, the
 /// precondition, a column that its result needs or does not hold, the status, the body, the
-/// version, the outcomes and the serial (R8A-001). A row of a quiet result that holds a place is
-/// listed too, as an error (R8A-002).
+/// version, the outcomes and the serial. A row of a quiet result that holds a place is listed too,
+/// as an error.
 #[test]
 fn each_column_that_does_not_read_is_an_error_of_its_row() {
     let hex = |octet: u8| format!("{:032x}", u128::from_be_bytes([octet; 16]));
