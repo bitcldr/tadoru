@@ -539,7 +539,7 @@ fn edge(byte: u8) -> bool {
 
 /// The phrases that stand in for a design page, a process or the people of the process, each with
 /// whether a `_` may join its words, as in a test name.
-const PHRASES: [(&[&str], bool); 10] = [
+const PHRASES: [(&[&str], bool); 15] = [
     (&["the", "design"], true),
     (&["the", "feature", "file"], true),
     (&["exit", "criterion"], true),
@@ -550,7 +550,28 @@ const PHRASES: [(&[&str], bool); 10] = [
     (&["codex"], true),
     (&["the", "lane"], true),
     (&["the", "lanes"], true),
+    (&["open", "task"], true),
+    (&["open", "tasks"], true),
+    (&["the", "layout", "allows"], false),
+    (&["the", "layout", "mode"], false),
+    (&["the", "layout's"], false),
 ];
+
+/// The agents of the process, by name, wherever they stand.
+const AGENTS: [&str; 9] = [
+    "Zeus",
+    "Athena",
+    "Artemis",
+    "Argus",
+    "Hermes",
+    "backend-dev",
+    "console-dev",
+    "backend-lead",
+    "console-lead",
+];
+
+/// The agents whose names are words of data too, which count in a comment alone.
+const AGENTS_IN_COMMENTS: [&str; 2] = ["Apollo", "Iris"];
 
 /// The words after "the design" that name the design docs as a whole, the other repository, which
 /// a sentence may name: "the design docs", "the design tree".
@@ -558,8 +579,9 @@ const WHOLE_DESIGN: [&str; 2] = ["docs", "tree"];
 
 /// A phrase that stands in for a design page or names the process, from `at`: "the design" (but not
 /// "the design docs" or "the design tree"), "the feature file", "exit criterion", "task list",
-/// "this feature", "storage layout", "Codex", "the lane" and "Zeus". The first letter of each word
-/// may be a capital. The end of the match.
+/// "this feature", "storage layout", "Codex", "the lane", "open task" and "the layout" that allows
+/// or gives a mode, and the name of an agent of the process. The first letter of each word of a
+/// phrase may be a capital, and an agent is named as it is written. The end of the match.
 fn phrase(line: &[u8], at: usize) -> Option<usize> {
     if at > 0 && !edge(line[at - 1]) {
         return None;
@@ -572,7 +594,16 @@ fn phrase(line: &[u8], at: usize) -> Option<usize> {
         (found[0].eq_ignore_ascii_case(first) && &found[1..] == rest).then_some(end)
     };
     let ends = |end: usize| line.get(end).is_none_or(|b| edge(*b));
-    if let Some(end) = word(at, "Zeus").filter(|end| line[at] == b'Z' && ends(*end)) {
+    let named = |name: &str| {
+        let end = at + name.len();
+        (line.get(at..end) == Some(name.as_bytes()) && ends(end)).then_some(end)
+    };
+    if let Some(end) = AGENTS.iter().find_map(|name| named(name)) {
+        return Some(end);
+    }
+    if in_comment(line, at)
+        && let Some(end) = AGENTS_IN_COMMENTS.iter().find_map(|name| named(name))
+    {
         return Some(end);
     }
     for (words, joined) in PHRASES {
@@ -646,17 +677,33 @@ fn process_label(line: &[u8], at: usize) -> Option<usize> {
     None
 }
 
-/// A quoted heading in brackets in a comment, such as `("What blocks a sweep")`, from `at`: three
-/// words or more, the first with a capital, and most of the rest with a small letter or a code
-/// span, as a heading of a page is written. A label of the screen of one or two words, such as
-/// `("Save")`, passes, and so does a name with a capital in each word. The end of the match.
+/// A quoted heading in a comment, from `at`: in brackets, such as `("What blocks a sweep")`, or after
+/// "of" or "in", such as `in the order of "The work"`. Two words or more, the first with a capital,
+/// and most of the rest with a small letter or a code span, as a heading of a page is written. A
+/// label of one word, such as `("Save")`, passes, and so does a name with a capital in each word,
+/// a text that the server or the console shows, and a heading of the manual. The end of the match.
 fn quoted_heading(line: &[u8], at: usize) -> Option<usize> {
-    if !line[at..].starts_with(b"(\"") || !line.get(at + 2)?.is_ascii_uppercase() {
+    let open = if line[at..].starts_with(b"(\"") {
+        at + 1
+    } else if starts_word(line, at)
+        && (line[at..].starts_with(b"of \"") || line[at..].starts_with(b"in \""))
+    {
+        at + 3
+    } else {
+        return None;
+    };
+    if !line.get(open + 1)?.is_ascii_uppercase() || !in_comment(line, at) {
         return None;
     }
-    let length = line[at + 2..].iter().position(|b| *b == b'"')?;
-    let text = &line[at + 2..at + 2 + length];
-    let end = at + 2 + length + 1;
+    let length = line[open + 1..].iter().position(|b| *b == b'"')?;
+    let text = &line[open + 1..open + 1 + length];
+    let mut end = open + 1 + length + 1;
+    if line[at] == b'(' {
+        if line.get(end) != Some(&b')') {
+            return None;
+        }
+        end += 1;
+    }
     let words: Vec<&[u8]> = text
         .split(|b| *b == b' ')
         .filter(|part| !part.is_empty())
@@ -665,8 +712,133 @@ fn quoted_heading(line: &[u8], at: usize) -> Option<usize> {
         .iter()
         .filter(|word| word[0].is_ascii_lowercase() || word[0] == b'`')
         .count();
-    let heading = words.len() >= 3 && 2 * small > words.len() - 1;
-    (heading && line.get(end) == Some(&b')') && in_comment(line, at)).then_some(end + 1)
+    let heading = words.len() >= 2 && 2 * small > words.len() - 1;
+    let shown = std::str::from_utf8(text).is_ok_and(|text| shown_texts().contains(text));
+    (heading && !shown).then_some(end)
+}
+
+/// The texts that a quote in a comment may name: each string of the code of the server outside a
+/// comment, each text of the console in `common.json`, and each heading of the manual. This file is
+/// left out, so a sample here passes only where the tree holds its text.
+fn shown_texts() -> &'static std::collections::HashSet<String> {
+    static TEXTS: std::sync::OnceLock<std::collections::HashSet<String>> =
+        std::sync::OnceLock::new();
+    TEXTS.get_or_init(|| {
+        let top = root();
+        let mut texts = std::collections::HashSet::new();
+        for path in scanned() {
+            let Ok(source) = fs::read_to_string(top.join(&path)) else {
+                continue;
+            };
+            for line in source.lines().filter(|line| comment_text(line).is_none()) {
+                texts.extend(quoted(line));
+            }
+        }
+        let locales = top.join("console/i18n/locales");
+        for entry in fs::read_dir(&locales).into_iter().flatten().flatten() {
+            if let Ok(text) = fs::read_to_string(entry.path().join("common.json")) {
+                texts.extend(text.lines().flat_map(quoted));
+            }
+        }
+        let mut pages = vec![top.join("manual")];
+        while let Some(folder) = pages.pop() {
+            for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    pages.push(path);
+                } else if path.extension().is_some_and(|kind| kind == "md")
+                    && let Ok(page) = fs::read_to_string(&path)
+                {
+                    texts.extend(
+                        page.lines()
+                            .filter_map(|line| line.strip_prefix('#'))
+                            .map(|heading| heading.trim_start_matches('#').trim().to_string()),
+                    );
+                }
+            }
+        }
+        texts
+    })
+}
+
+/// Each text between two quotes of `line`, a backslash escaping the next character.
+fn quoted(line: &str) -> Vec<String> {
+    let mut texts = Vec::new();
+    let mut current: Option<String> = None;
+    let mut escaped = false;
+    for character in line.chars() {
+        match (&mut current, character) {
+            (Some(text), _) if escaped => {
+                text.push(character);
+                escaped = false;
+            }
+            (Some(_), '\\') => escaped = true,
+            (Some(text), '"') => {
+                texts.push(std::mem::take(text));
+                current = None;
+            }
+            (Some(text), _) => text.push(character),
+            (None, '"') => current = Some(String::new()),
+            (None, _) => {}
+        }
+    }
+    texts
+}
+
+/// The mark of a comment line with its indentation, and the text after the mark: `///`, `//!`,
+/// `//`, `#` (not an attribute) or `*`. `None` for a line of code.
+fn comment_text(line: &str) -> Option<(&str, &str)> {
+    let trimmed = line.trim_start();
+    let indent = line.len() - trimmed.len();
+    ["///", "//!", "//", "#", "*"].iter().find_map(|mark| {
+        let rest = trimmed.strip_prefix(mark)?;
+        (!(mark == &"#" && rest.starts_with('[')))
+            .then(|| (&line[..indent + mark.len()], rest.trim()))
+    })
+}
+
+/// The quoted headings and the phrases that a comment wraps over two lines, which no line holds
+/// whole: each as the index of the line where it starts and its text. The lines of one paragraph
+/// share a mark and its indentation, and a line with no text ends a paragraph.
+fn wrapped(lines: &[String]) -> Vec<(usize, String)> {
+    let mut found = Vec::new();
+    let mut first = 0;
+    while first < lines.len() {
+        let Some((mark, _)) = comment_text(&lines[first]) else {
+            first += 1;
+            continue;
+        };
+        // The paragraph from `first`, joined after a mark of a comment, with the offset of each
+        // line in the joined text.
+        let mut joined = String::from("// ");
+        let mut starts = Vec::new();
+        let mut last = first;
+        while let Some((other, text)) = lines.get(last).and_then(|line| comment_text(line))
+            && other == mark
+            && !text.is_empty()
+        {
+            if last > first {
+                joined.push(' ');
+            }
+            starts.push(joined.len());
+            joined.push_str(text);
+            last += 1;
+        }
+        let line_of = |offset: usize| starts.iter().rposition(|start| *start <= offset);
+        let bytes = joined.as_bytes();
+        for at in 3..bytes.len() {
+            let Some(end) = phrase(bytes, at).or_else(|| quoted_heading(bytes, at)) else {
+                continue;
+            };
+            if let (Some(from), Some(to)) = (line_of(at), line_of(end - 1))
+                && from != to
+            {
+                found.push((first + from, joined[at..end].to_string()));
+            }
+        }
+        first = last.max(first + 1);
+    }
+    found
 }
 
 /// The first pointer in `line`, if it holds one.
@@ -684,20 +856,31 @@ fn pointer(line: &str) -> Option<&str> {
     })
 }
 
-/// Each line of `source` that holds a pointer, as "<file>:<line>: <pointer>".
+/// Each line of `source` that holds a pointer, as "<file>:<line>: <pointer>", and each that starts
+/// a pointer that a comment wraps over two lines.
 fn pointers(path: &str, source: &str) -> Vec<String> {
-    source
+    let lines: Vec<String> = source
         .lines()
-        .enumerate()
-        .filter_map(|(index, line)| {
-            let line = ALLOWED
+        .map(|line| {
+            ALLOWED
                 .iter()
                 .filter(|(file, ..)| *file == path)
                 .fold(line.to_string(), |line, (_, text, _)| {
                     line.replace(text, "")
-                });
-            pointer(&line).map(|found| format!("{path}:{}: {found}", index + 1))
+                })
         })
+        .collect();
+    let mut found: Vec<(usize, String)> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(index, line)| pointer(line).map(|found| (index, found.to_string())))
+        .collect();
+    found.extend(wrapped(&lines));
+    found.sort();
+    found.dedup();
+    found
+        .into_iter()
+        .map(|(index, found)| format!("{path}:{}: {found}", index + 1))
         .collect()
 }
 
@@ -927,6 +1110,28 @@ fn the_scan_finds_each_kind_of_pointer() {
             "    # have a design of their own (\"Limits while the repository is private\").",
             "(\"Limits while the repository is private\")",
         ),
+        (
+            "//! runs the parts in the order of \"The work\".",
+            "of \"The work\"",
+        ),
+        (
+            "/// The word of `state` in \"What blocks a sweep\", for the states.",
+            "in \"What blocks a sweep\"",
+        ),
+        (
+            "// The headers of an answer (\"The headers\").",
+            "(\"The headers\")",
+        ),
+        ("// Athena found it in the review.", "Athena"),
+        ("// The brief of backend-dev says so.", "backend-dev"),
+        ("// Ask console-lead first.", "console-lead"),
+        ("// Apollo looked it up.", "Apollo"),
+        ("    # which is still an open task.", "open task"),
+        (
+            "/// Narrowed to what the layout allows.",
+            "the layout allows",
+        ),
+        ("/// Each with the layout's mode.", "the layout's"),
     ] {
         assert_eq!(pointer(line), Some(found), "{line}");
     }
@@ -987,6 +1192,11 @@ fn the_scan_passes_the_facts_of_dns_and_of_the_code() {
         "// The card \"How answered\" of the console, and the text \"The journal took no change\".",
         "// The button (\"Save\") and the link (\"Turn off\").",
         "// The title (\"Multi PRO Plus\") of a list.",
+        "// The console offers it in \"Add a known list\", and the parts of \"How answered\".",
+        "/// Each refusal of the section in \"The expiry time of a record\" of the manual.",
+        "    // Programmatic edits keep the comments and the layout somebody wrote.",
+        "    let god = \"Apollo\"; let iris = \"Iris\";",
+        "// The task that it opens, and a list of the tasks.",
         "            *zone = String::from(\"Not An Id\");",
         "    let pair = (\"The zone is not held\", 404);",
         "// The steps 1 to 5 of the DNS-01 challenge, which the module comment lists.",
@@ -1019,6 +1229,26 @@ fn a_pointer_names_its_file_and_its_line() {
         ),
         [".github/workflows/x.yml:2: task 12"]
     );
+    // A heading or a phrase that a comment wraps over two lines counts at the line where it
+    // starts, and a line with no text ends the paragraph.
+    assert_eq!(
+        pointers(
+            "crates/x/src/lib.rs",
+            "/// The word of `state` in \"What blocks a\n/// sweep\", and the\n/// design names it.\n"
+        ),
+        [
+            "crates/x/src/lib.rs:1: in \"What blocks a sweep\"",
+            "crates/x/src/lib.rs:2: the design",
+        ]
+    );
+    assert!(
+        pointers(
+            "crates/x/src/lib.rs",
+            "// It ends in the\n//\n// design docs.\n"
+        )
+        .is_empty()
+    );
+    assert!(pointers("crates/x/src/lib.rs", "// It ends in the\n\n// design.\n").is_empty());
 }
 
 #[test]
