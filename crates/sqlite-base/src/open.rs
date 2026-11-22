@@ -148,7 +148,34 @@ pub const COPY_SUFFIX: &str = ".rewrite";
 /// SQLite's own backup interface, not a file copy. With write-ahead logging, the
 /// file on disk is missing whatever is in the log, so a copy of it opens and is
 /// wrong.
+///
+/// Every page goes in one step, inside one read transaction of the source that lasts until the
+/// copy commits, so the copy is one state of the database. A copy in many small steps starts
+/// again from its first page each time another connection commits between two steps, so beside
+/// a server that writes more often than one pass takes, it never ended. A writer of the source
+/// goes on during the copy: a read in write-ahead logging takes no write lock. A checkpoint
+/// during the copy folds in only the frames up to the snapshot of the copy, so the log of the
+/// source grows by what is written meanwhile, until the next checkpoint after the copy.
+///
+/// The copy keeps the page layout, the free pages and the header of the source, so it opens in
+/// write-ahead logging as the source does. The commit of the copy sets the counters of its
+/// header, such as its change counter.
+///
+/// # Errors
+///
+/// [`StoreError::Unopenable`] where either file does not open, and [`StoreError::Failed`] where
+/// the copy does not finish: the source or the destination stayed busy or locked through the wait
+/// of its connection, or SQLite failed, as on a full disk or a directory that the copy cannot
+/// write. SQLite does not say which side held the lock or failed, so the refusal names both paths.
+/// The copy is then never a backup: its unfinished transaction is rolled back, and the file stays
+/// for the caller to remove.
 pub fn online_backup(from: &Path, to: &Path) -> Result<(), StoreError> {
+    copy_waiting(from, to, BUSY_TIMEOUT)
+}
+
+/// [`online_backup`] with `wait` as the wait of each lock, so that a test can hold a lock for
+/// longer than [`BUSY_TIMEOUT`] without a slow machine making the copy give up.
+fn copy_waiting(from: &Path, to: &Path, wait: std::time::Duration) -> Result<(), StoreError> {
     let source = Connection::open_with_flags(
         resolved(from)?,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
@@ -158,13 +185,54 @@ pub fn online_backup(from: &Path, to: &Path) -> Result<(), StoreError> {
     .map_err(|error| StoreError::unopenable(from, &error))?;
     let mut destination = Connection::open_with_flags(resolved(to)?, flags())
         .map_err(|error| StoreError::unopenable(to, &error))?;
+    // The wait of each lock, named here rather than left to the default of the library.
+    source
+        .busy_timeout(wait)
+        .and_then(|()| destination.busy_timeout(wait))
+        .map_err(|error| StoreError::failed("copying a database", &error))?;
 
     let backup = rusqlite::backup::Backup::new(&source, &mut destination)
         .map_err(|error| StoreError::failed("starting a database backup", &error))?;
-    backup
-        .run_to_completion(64, std::time::Duration::from_millis(10), None)
-        .map_err(|error| StoreError::failed("copying a database", &error))?;
-    Ok(())
+    // One try: a person runs the backup again, and a loop would hide a store that somebody holds.
+    copied(from, to, backup.step(-1))
+}
+
+/// What a lock that the copy did not get says, after the two paths.
+const HELD: &str = "the database or its copy was busy or locked, so the backup did not finish. \
+                    Run it again once nothing else holds the database";
+
+/// The answer of one step of every page from `from` to `to`. A lock comes as the step result
+/// `Busy` or `Locked`, or as an error with an extended code of either, such as a busy recovery of
+/// the write-ahead log; each is the refusal of a held lock. Anything but done is refused rather
+/// than taken for a copy.
+fn copied(
+    from: &Path,
+    to: &Path,
+    step: rusqlite::Result<rusqlite::backup::StepResult>,
+) -> Result<(), StoreError> {
+    let failed = |problem: String| StoreError::Failed {
+        operation: "copying a database",
+        problem: format!("{} to {}: {problem}", from.display(), to.display()),
+    };
+    match step {
+        Ok(rusqlite::backup::StepResult::Done) => Ok(()),
+        Ok(rusqlite::backup::StepResult::Busy | rusqlite::backup::StepResult::Locked) => {
+            Err(failed(String::from(HELD)))
+        }
+        Err(rusqlite::Error::SqliteFailure(error, message))
+            if matches!(
+                error.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            ) =>
+        {
+            let said = message.unwrap_or_else(|| error.to_string());
+            Err(failed(format!("{HELD} ({said})")))
+        }
+        // One step of every page ends done, held or in an error, so a step that stopped part way
+        // is no copy.
+        Ok(_) => Err(failed(String::from("the copy stopped part way"))),
+        Err(error) => Err(failed(error.to_string())),
+    }
 }
 
 /// The device and the inode of a file.
@@ -1231,5 +1299,436 @@ mod tests {
         }
         assert!(named >= 2, "the scan found {named} events");
         assert_eq!(TARGET, "state::open");
+    }
+}
+
+/// The copy of a live database beside a writer: one snapshot, a writer that goes on, an end, and
+/// a refusal that frees the source.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod copy_tests {
+    use std::collections::BTreeSet;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, mpsc};
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    /// The rows that every writer transaction changes, spread through the store.
+    const MARKERS: i64 = 64;
+
+    /// The outer limit of each wait. It only stops a test that hangs.
+    const OUTER: Duration = Duration::from_secs(60);
+
+    /// The variable that hands the two paths of a copy to [`copy_in_a_child`].
+    const CHILD: &str = "SQLITE_BASE_COPY_IN_A_CHILD";
+
+    /// A store in write-ahead logging with `rows` rows of filler, each of about one page, and a
+    /// row of `generation`. Each writer transaction sets the generation and every marker to one
+    /// new value, so the store holds one value wherever it is read, and a copy that mixes two
+    /// states of it holds two. No checkpoint runs by itself.
+    fn store(dir: &Path, rows: i64) -> PathBuf {
+        let path = dir.join("store.sqlite");
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .execute_batch(
+                "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
+                 CREATE TABLE filler (id INTEGER PRIMARY KEY, g INTEGER NOT NULL, pad BLOB NOT NULL);
+                 CREATE TABLE generation (g INTEGER NOT NULL);
+                 INSERT INTO generation VALUES (0);",
+            )
+            .unwrap();
+        connection
+            .execute(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+                 INSERT INTO filler SELECT i, 0, zeroblob(3000) FROM n",
+                [rows],
+            )
+            .unwrap();
+        connection
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .unwrap();
+        path
+    }
+
+    /// The ids of the markers of a store of `rows` rows, from its start to its end.
+    fn markers(rows: i64) -> impl Iterator<Item = i64> {
+        (1..=MARKERS).map(move |marker| marker * rows / MARKERS)
+    }
+
+    /// A writer of the store that waits for no lock, so a lock that it meets is an error, that
+    /// runs no checkpoint by itself, and that does not wait for the disk at a commit, so a slow
+    /// disk does not stretch a test.
+    fn writer(path: &Path) -> Connection {
+        let connection = Connection::open(path).unwrap();
+        connection.busy_timeout(Duration::ZERO).unwrap();
+        connection
+            .execute_batch("PRAGMA synchronous = OFF")
+            .unwrap();
+        connection
+            .query_row("PRAGMA wal_autocheckpoint = 0", [], |_| Ok(()))
+            .unwrap();
+        connection
+    }
+
+    /// One writer transaction: the generation `g` in `generation` and in every marker.
+    fn commit(connection: &Connection, rows: i64, g: i64) -> rusqlite::Result<()> {
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute("UPDATE generation SET g = ?1", [g])?;
+        for id in markers(rows) {
+            transaction.execute("UPDATE filler SET g = ?1 WHERE id = ?2", [g, id])?;
+        }
+        transaction.commit()
+    }
+
+    /// The generations that the store at `path` holds, in `generation` and in its markers.
+    fn generations(path: &Path, rows: i64) -> BTreeSet<i64> {
+        let connection = Connection::open(path).unwrap();
+        let mut found: BTreeSet<i64> = BTreeSet::new();
+        found.insert(
+            connection
+                .query_row("SELECT g FROM generation", [], |row| row.get(0))
+                .unwrap(),
+        );
+        for id in markers(rows) {
+            found.insert(
+                connection
+                    .query_row("SELECT g FROM filler WHERE id = ?1", [id], |row| row.get(0))
+                    .unwrap(),
+            );
+        }
+        found
+    }
+
+    fn integrity(path: &Path) -> String {
+        Connection::open(path)
+            .unwrap()
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    /// `PRAGMA wal_checkpoint(TRUNCATE)` with no wait: whether a reader kept it from the end.
+    fn checkpoint_busy(connection: &Connection) -> i64 {
+        connection
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    /// A copy holds the snapshot from its start while a writer commits and a checkpoint runs. The
+    /// test holds a read of the destination. The copy begins its read of the source, which fixes
+    /// its snapshot, and then waits for the destination before it copies a page; a probe sees it
+    /// hold the destination for writing. Meanwhile the writer commits twice with no wait, and
+    /// between them a checkpoint answers busy and lets the write lock go. Then the test lets the
+    /// destination go, and the copy holds the generation from before, in write-ahead logging as
+    /// its source. The copy waits for a lock up to the outer limit of the test rather than the
+    /// 5 s of a backup, so a slow machine does not make it give up, and the test checks that it
+    /// let the destination go within that wait. Break: copy in steps of 64 pages again, and the
+    /// commits after the first step start the copy again, so it ends with a later generation.
+    #[test]
+    fn a_copy_holds_its_snapshot_while_a_writer_and_a_checkpoint_go_on() {
+        const ROWS: i64 = 400;
+        let dir = tempfile::tempdir().unwrap();
+        let path = store(dir.path(), ROWS);
+        let writer = writer(&path);
+        commit(&writer, ROWS, 1).unwrap();
+        let copy = dir.path().join("copy.sqlite");
+        let held = Connection::open(&copy).unwrap();
+        held.execute_batch("BEGIN").unwrap();
+        let _: i64 = held
+            .query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get(0))
+            .unwrap();
+
+        let (done, copied) = mpsc::channel();
+        let (from, to) = (path.clone(), copy.clone());
+        std::thread::spawn(move || {
+            let _ = done.send(copy_waiting(&from, &to, OUTER));
+        });
+        let probe = Connection::open(&copy).unwrap();
+        probe.busy_timeout(Duration::ZERO).unwrap();
+        let began = Instant::now();
+        loop {
+            match probe.execute_batch("BEGIN IMMEDIATE") {
+                Ok(()) => probe.execute_batch("ROLLBACK").unwrap(),
+                Err(rusqlite::Error::SqliteFailure(error, _))
+                    if error.code == rusqlite::ErrorCode::DatabaseBusy =>
+                {
+                    break;
+                }
+                Err(error) => panic!("the probe of the destination: {error}"),
+            }
+            if let Ok(result) = copied.try_recv() {
+                panic!("the copy ended before it held the destination: {result:?}");
+            }
+            assert!(
+                began.elapsed() < OUTER,
+                "the copy never held the destination"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let holding = Instant::now();
+
+        commit(&writer, ROWS, 2).expect("a writer commits while the copy holds its snapshot");
+        assert_eq!(
+            checkpoint_busy(&writer),
+            1,
+            "the snapshot of the copy holds the log"
+        );
+        commit(&writer, ROWS, 3).expect("the checkpoint let the write lock go");
+        held.execute_batch("COMMIT").unwrap();
+        drop(held);
+        let waited = holding.elapsed();
+        assert!(
+            waited < OUTER,
+            "the test let the destination go after {waited:?}, past the wait of the copy"
+        );
+        copied
+            .recv_timeout(OUTER)
+            .expect("the copy ends")
+            .expect("the copy works");
+
+        assert_eq!(generations(&copy, ROWS), BTreeSet::from([1]));
+        assert_eq!(integrity(&copy), "ok");
+        let mode: String = Connection::open(&copy)
+            .unwrap()
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode, "wal", "the copy keeps the header of its source");
+        assert_eq!(generations(&path, ROWS), BTreeSet::from([3]));
+    }
+
+    /// The copy of [`a_copy_beside_a_writer_of_five_commits_a_second_ends`], in a child process
+    /// that the test can kill. It does nothing where the test did not start it.
+    #[test]
+    #[ignore = "a child process of a_copy_beside_a_writer_of_five_commits_a_second_ends"]
+    fn copy_in_a_child() {
+        let Ok(paths) = std::env::var(CHILD) else {
+            return;
+        };
+        let (from, to) = paths.split_once('\n').unwrap();
+        online_backup(Path::new(from), Path::new(to)).unwrap();
+    }
+
+    /// A store of 12,800 pages, about 50 MB, copied in a child process while a writer commits a
+    /// generation every 200 ms. The copy ends with one generation, and no commit of the writer
+    /// failed. The writer commits once before the copy starts, and stops on every way out of the
+    /// test and at its own deadline. A copy in one step can end before the next commit, so the
+    /// test does not hold that a commit falls inside the copy; it holds that the copy ends beside
+    /// the writer. Break: copy in steps of 64 pages with a pause of 10 ms again. A pass then takes
+    /// 2 s, each commit starts it again, and the test kills the child at its limit and fails. A
+    /// writer that stops for a whole pass lets that break pass, so the test of the snapshot above
+    /// is the one that holds the order of the commits and the copy.
+    #[test]
+    fn a_copy_beside_a_writer_of_five_commits_a_second_ends() {
+        const ROWS: i64 = 12_800;
+        let dir = tempfile::tempdir().unwrap();
+        let path = store(dir.path(), ROWS);
+        let copy = dir.path().join("copy.sqlite");
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let (ready, started) = mpsc::channel();
+        let writing = {
+            let (stop, path) = (Arc::clone(&stop), path.clone());
+            std::thread::spawn(move || {
+                let writer = writer(&path);
+                let mut failures = Vec::new();
+                let mut g = 1;
+                if let Err(error) = commit(&writer, ROWS, g) {
+                    failures.push(error.to_string());
+                }
+                let _ = ready.send(());
+                let began = Instant::now();
+                while !stop.load(Ordering::Relaxed) && began.elapsed() < OUTER * 2 {
+                    std::thread::sleep(Duration::from_millis(200));
+                    g += 1;
+                    if let Err(error) = commit(&writer, ROWS, g) {
+                        failures.push(error.to_string());
+                    }
+                }
+                failures
+            })
+        };
+        /// Stops the writer on every way out of the test.
+        struct Stop(Arc<AtomicBool>);
+        impl Drop for Stop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        let stopping = Stop(Arc::clone(&stop));
+        started.recv_timeout(OUTER).expect("the writer starts");
+
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "open::copy_tests::copy_in_a_child",
+                "--ignored",
+                "--test-threads=1",
+            ])
+            .env(CHILD, format!("{}\n{}", path.display(), copy.display()))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let began = Instant::now();
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if began.elapsed() > OUTER {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the copy beside the writer did not end in {OUTER:?}");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let mut said = String::new();
+        if let Some(mut stderr) = child.stderr.take() {
+            let _ = std::io::Read::read_to_string(&mut stderr, &mut said);
+        }
+        drop(stopping);
+        let failures = writing.join().unwrap();
+        assert!(status.success(), "the copy failed: {said}");
+        assert!(failures.is_empty(), "the writer failed: {failures:?}");
+        assert_eq!(generations(&copy, ROWS).len(), 1);
+        assert_eq!(integrity(&copy), "ok");
+    }
+
+    /// A source that another connection holds in exclusive locking mode is refused after the
+    /// wait of the copy, with the paths of the source and of the copy, and nothing of it is
+    /// copied. Once the holder closes, the
+    /// copy works. Break: retry a busy step without end, and the copy never answers.
+    #[test]
+    fn a_source_that_stays_locked_is_refused_after_its_wait() {
+        const ROWS: i64 = 100;
+        let dir = tempfile::tempdir().unwrap();
+        let path = store(dir.path(), ROWS);
+        let holder = Connection::open(&path).unwrap();
+        holder
+            .execute_batch("PRAGMA locking_mode = EXCLUSIVE; UPDATE generation SET g = 1;")
+            .unwrap();
+        let copy = dir.path().join("copy.sqlite");
+
+        let (done, copied) = mpsc::channel();
+        let (from, to) = (path.clone(), copy.clone());
+        let began = Instant::now();
+        std::thread::spawn(move || {
+            let _ = done.send(online_backup(&from, &to));
+        });
+        let refused = copied
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the copy answers");
+        let waited = began.elapsed();
+        let Err(StoreError::Failed { problem, .. }) = refused else {
+            panic!("a locked source is refused, not {refused:?}");
+        };
+        assert!(problem.contains("was busy or locked"), "{problem}");
+        assert!(problem.contains(&path.display().to_string()), "{problem}");
+        assert!(problem.contains(&copy.display().to_string()), "{problem}");
+        assert!(
+            waited >= BUSY_TIMEOUT - Duration::from_secs(1),
+            "the copy waited {waited:?} for the lock"
+        );
+        let tables: i64 = Connection::open(&copy)
+            .unwrap()
+            .query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(tables, 0, "nothing of the source was copied");
+
+        drop(holder);
+        std::fs::remove_file(&copy).unwrap();
+        online_backup(&path, &copy).unwrap();
+        assert_eq!(generations(&copy, ROWS), BTreeSet::from([0, 1]));
+        assert_eq!(integrity(&copy), "ok");
+    }
+
+    /// A copy whose destination cannot be written, in a directory made read-only, is refused
+    /// with the paths of the source and of the copy, as SQLite does not say which side failed,
+    /// and leaves the source free: a writer commits with no wait,
+    /// a checkpoint folds in the whole log, and the source reads whole. A user that writes into
+    /// a read-only directory anyway, as root does, cannot meet the failure, so the test says so
+    /// and stops there.
+    #[test]
+    fn a_copy_whose_destination_fails_is_refused_and_frees_the_source() {
+        use std::os::unix::fs::PermissionsExt as _;
+        const ROWS: i64 = 400;
+        let dir = tempfile::tempdir().unwrap();
+        let path = store(dir.path(), ROWS);
+        let writer = writer(&path);
+        commit(&writer, ROWS, 1).unwrap();
+        let out = dir.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        let copy = out.join("copy.sqlite");
+        std::fs::File::create(&copy).unwrap();
+        std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o500)).unwrap();
+        if std::fs::File::create(out.join("probe")).is_ok() {
+            std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o700)).unwrap();
+            eprintln!("this user writes into a read-only directory, so no copy fails there");
+            return;
+        }
+        let refused = online_backup(&path, &copy);
+        std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let Err(StoreError::Failed { problem, .. }) = refused else {
+            panic!("a destination that cannot be written is refused, not {refused:?}");
+        };
+        assert!(problem.contains(&path.display().to_string()), "{problem}");
+        assert!(problem.contains(&copy.display().to_string()), "{problem}");
+        assert!(!problem.contains("busy or locked"), "{problem}");
+
+        commit(&writer, ROWS, 2).expect("the source is free for a writer");
+        assert_eq!(checkpoint_busy(&writer), 0, "no reader holds the log");
+        assert_eq!(integrity(&path), "ok");
+        assert_eq!(generations(&path, ROWS), BTreeSet::from([2]));
+    }
+
+    /// Each answer of the step but done is refused with both paths. A held lock says so, whether
+    /// it comes as the step result `Busy` or `Locked` or as an error with any extended code of
+    /// either, such as a busy recovery of the log, and no other failure says so. Break: read only
+    /// the step results as a held lock, and the extended codes come out as other failures.
+    #[test]
+    fn each_refusal_of_a_copy_names_both_paths_and_a_lock_by_any_code() {
+        use rusqlite::backup::StepResult;
+        use rusqlite::ffi;
+        let (from, to) = (
+            Path::new("/state/control.sqlite"),
+            Path::new("/stage/control.sqlite"),
+        );
+        let error = |code| Err(rusqlite::Error::SqliteFailure(ffi::Error::new(code), None));
+        let refusal = |step| match copied(from, to, step) {
+            Err(StoreError::Failed { operation, problem }) => {
+                assert_eq!(operation, "copying a database");
+                assert!(
+                    problem.starts_with("/state/control.sqlite to /stage/control.sqlite: "),
+                    "{problem}"
+                );
+                problem
+            }
+            other => panic!("a step that is not done is refused, not {other:?}"),
+        };
+
+        assert!(copied(from, to, Ok(StepResult::Done)).is_ok());
+        let held = [
+            Ok(StepResult::Busy),
+            Ok(StepResult::Locked),
+            error(ffi::SQLITE_BUSY),
+            error(ffi::SQLITE_BUSY_RECOVERY),
+            error(ffi::SQLITE_BUSY_SNAPSHOT),
+            error(ffi::SQLITE_LOCKED),
+            error(ffi::SQLITE_LOCKED_SHAREDCACHE),
+        ];
+        for step in held {
+            let problem = refusal(step);
+            assert!(problem.contains("was busy or locked"), "{problem}");
+        }
+        let other = [
+            Ok(StepResult::More),
+            error(ffi::SQLITE_FULL),
+            error(ffi::SQLITE_CANTOPEN),
+            error(ffi::SQLITE_IOERR_WRITE),
+            error(ffi::SQLITE_READONLY),
+        ];
+        for step in other {
+            let problem = refusal(step);
+            assert!(!problem.contains("busy or locked"), "{problem}");
+        }
     }
 }

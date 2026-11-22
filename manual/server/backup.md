@@ -26,6 +26,38 @@ tadoru restore tadoru-backup.tar.gz --data-dir ./data \
 Nothing has to stop. Each database is copied through SQLite's own backup interface, which
 is consistent against a live one, and a generation never changes after it is written.
 
+Each database is copied in one pass, from one snapshot: the copy holds the database as it was when
+its pass began. The server keeps answering and writing meanwhile, so a busy query log does not hold
+the backup up. What the server writes during the pass stays in the write-ahead log (the `-wal` file
+beside the database) until the pass ends, and the server folds it in afterwards. A pass reads the
+whole file, so a large query log takes seconds to copy, and longer on a slow disk.
+
+The backup needs free space while it runs:
+
+- In `$TMPDIR`, where it stages all that goes into the archive:
+  - for each database that it copies, the size of its file and of its `-wal` file together, because
+    pages that are only in the `-wal` file go into the copy too. The databases are
+    `control.sqlite`, `auth.sqlite`, the query log `telemetry.sqlite` where the archive carries it,
+    and the serial witness `serials.sqlite`;
+  - the size of each revision of the configuration that it carries, at most the `generations`
+    directory of the state root;
+  - with a passphrase, the size of the secrets, which it stages sealed, and the size of the copy of
+    `auth.sqlite` once more, its file and its `-wal` file together, for its sealed copy beside the
+    plain one. Each sealed file is 40 bytes larger than what it seals.
+
+  Where `$TMPDIR` is in memory, such as a `tmpfs`, all of it takes memory.
+- Where the archive goes: the size of the archive, beside the old archive until the new one replaces
+  it.
+- On the disk of the state root: room for what the server writes during the copy, which stays in
+  the `-wal` files until the copy ends.
+
+Where two of these places are on one file system, add their sizes.
+
+Until the new archive is renamed onto the output path, the archive that was already there stays as
+it was. After the rename, the output path holds the new archive, whole. A backup that is killed
+before the rename can leave its staging directory and a `.partial-<number>` file behind, as the end
+of this section says.
+
 There is one difference from a backup taken with the server stopped, and the output says
 it. With the server stopped the archive carries every revision on disk. With it running, the
 archive carries the revisions whose content is what was recorded for them. A revision can

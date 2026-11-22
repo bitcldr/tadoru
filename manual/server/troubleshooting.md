@@ -3405,6 +3405,20 @@ server makes it at its start, as its own user, with mode 0644. These refusals na
 Delete `prune.lock` only with no server, backup or restore running. A process that holds the
 lock holds that file, and a new file under the name is another lock.
 
+## A database that a backup cannot copy
+
+A backup copies each database in one pass, into `$TMPDIR`. These refusals name the database and
+then its copy, because SQLite does not say which of the two held a lock or failed:
+
+| The refusal says | What to change |
+| ---------------- | -------------- |
+| `copying a database: ... the database or its copy was busy or locked, so the backup did not finish` | Another program held a lock that the copy needed, such as `tadoru rewrite`, or `sqlite3` with `PRAGMA locking_mode = EXCLUSIVE`. The copy waits up to 5 seconds for most locks, and for some it does not wait at all. Let that program end, and run the backup again. A running server does not hold a database that way |
+| `copying a database: ...: database or disk is full` | The copy filled `$TMPDIR`. Free space there, as [Backup and restore](backup.md#a-backup-beside-a-running-server) says, or set `TMPDIR` to a place with more room, and run the backup again |
+| `copying a database: ...: attempt to write a readonly database` or `unable to open database file` | Most often, the user that runs the backup cannot write the copy in `$TMPDIR`. Give that user a `TMPDIR` that it can write, and run the backup again |
+| `copying a database: ...` with another reason | SQLite failed to read the database or to write its copy, as on an error of a disk. Check the disks of the state root and of `$TMPDIR`, and run the backup again |
+
+In each case the backup writes no archive, and an archive that was already at the output path stays as it was.
+
 ## The lock of the certificate that the node makes, in a backup
 
 A backup holds `pki/self-signed/lock` shared while it copies the store of the certificate that the
