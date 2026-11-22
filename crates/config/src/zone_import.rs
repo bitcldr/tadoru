@@ -1,5 +1,5 @@
-//! The import of a master file as the records of a zone (`09-authoritative-zones/04-zone-files.md`,
-//! ADR-150): the check of its text, and the change of the files of the zone that it makes.
+//! The import of a master file as the records of a zone: the check of its text, and the change of
+//! the files of the zone that it makes.
 //!
 //! `tadoru zone import` with the server stopped and `PUT /api/zones/{id}/import` share both, so
 //! the two give the same refusals and send the same `Batch` through the command write path.
@@ -41,7 +41,7 @@ pub fn checked(
     use zone::Problem;
     // The check of a new text comes before the reader, which takes a backslash before a CRLF line
     // end of an earlier line with a warning and refuses one before an LF of a later line, so the
-    // first such line is the one named (review RECC-001).
+    // first such line is the one named.
     let read = zone::Zone::check_new_text(id, crate::zones::RECORDS, text)
         .and_then(|()| zone::Zone::read(id.clone(), apex, text).map(drop));
     match read {

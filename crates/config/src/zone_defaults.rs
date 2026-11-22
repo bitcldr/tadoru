@@ -1,10 +1,9 @@
 //! `[zones]` of `server.toml`: the values a zone gets where nobody wrote one.
 //!
 //! The lifetime of a record that the API adds without one and of an NS set, the SOA of a zone that
-//! the API creates,
-//! the scheme of the serial, and the networks whose clients a zone answers. Each value is read and
-//! bounded here, so a revision that holds one out of its range is refused with the setting it
-//! names. See `09-authoritative-zones/08-zone-defaults.md`.
+//! the API creates, the scheme of the serial, and the networks whose clients a zone answers. Each
+//! value is read and bounded here, so a revision that holds one out of its range is refused with
+//! the setting it names.
 
 use std::path::Path;
 
@@ -13,11 +12,11 @@ use crate::error::ConfigError;
 use crate::raw;
 use crate::rules::{Limit, Rule, between};
 
-/// The largest lifetime a record can carry: RFC 2181 section 8 reads a TTL as an unsigned number
-/// of 31 bits. The timers of a SOA, `refresh`, `retry` and `expire`, are fields of 32 bits in RFC
-/// 1035, and no RFC bounds them at 31. Holding them to the same bound is a choice of
-/// `08-zone-defaults.md`: one rule for every time of the table, and no timer past what a secondary
-/// reads as a lifetime.
+/// The largest lifetime a record can carry: RFC 2181 section 8 reads a TTL as an unsigned number of
+/// 31 bits. The timers of a SOA, `refresh`, `retry` and `expire`, are fields of 32 bits in RFC
+/// 1035, and no RFC bounds them at 31. Holding them to the same bound is a choice of the zone
+/// defaults: one rule for every time of the table, and no timer past what a secondary reads as a
+/// lifetime.
 pub const MAX_LIFETIME: u32 = (1 << 31) - 1;
 
 /// What the table allows for each time, in seconds, as the default file writes it.
@@ -719,7 +718,7 @@ mod tests {
         read(text).expect_err("refused")
     }
 
-    /// A file without the table, and an empty table, give the defaults of the design.
+    /// A file without the table, and an empty table, give the defaults.
     #[test]
     fn no_table_gives_the_defaults() {
         assert_eq!(read("").unwrap(), ZoneDefaults::default());

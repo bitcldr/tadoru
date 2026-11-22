@@ -106,7 +106,7 @@ fn a_forward_step_holds_the_clock() {
     assert_eq!(clock.now(host.reading()), at(T + 60));
     assert_eq!(
         text(dir.path()),
-        "# The state of the zone clock of this node (ADR-156, ADR-334). The server writes this file.
+        "# The state of the zone clock of this node. The server writes this file.
 version = 1
 time = 2026-11-11T15:01:00Z
 running = true
@@ -644,11 +644,11 @@ fn a_restart_after_a_failed_write_sees_what_reached_the_disk() {
     }
 }
 
-/// A power loss after a failed repair (review ZC-003). The disk holds a hold of the resume, synced.
-/// The resume renames its clear, and the sync of the directory fails. The repair renames the hold
-/// of the resume again, and its sync of the directory fails too. The file that a process restart
-/// sees is the repair. A power loss can bring back any file since the last synced one: the hold
-/// before, which holds until the resume, or the clear between, which holds only a quiet hour.
+/// A power loss after a failed repair. The disk holds a hold of the resume, synced. The resume
+/// renames its clear, and the sync of the directory fails. The repair renames the hold of the
+/// resume again, and its sync of the directory fails too. The file that a process restart sees is
+/// the repair. A power loss can bring back any file since the last synced one: the hold before,
+/// which holds until the resume, or the clear between, which holds only a quiet hour.
 #[test]
 fn a_power_loss_after_a_failed_repair_can_show_the_clear() {
     use Found::{Kept, Unclean};
@@ -684,10 +684,10 @@ fn a_power_loss_after_a_failed_repair_can_show_the_clear() {
     }
 }
 
-/// A pause inside a sample: between the first read of the boot clock and the read of the wall,
-/// or between the wall and the second read. The bracket of one second rejects the try, and the
-/// next try reads both clocks again (review ZC-001). A pause in every try gives an incoherent
-/// sample, which pairs the wall with the later boot read, so the clock is behind the wall.
+/// A pause inside a sample: between the first read of the boot clock and the read of the wall, or
+/// between the wall and the second read. The bracket of one second rejects the try, and the next
+/// try reads both clocks again. A pause in every try gives an incoherent sample, which pairs the
+/// wall with the later boot read, so the clock is behind the wall.
 #[test]
 fn a_pause_inside_a_sample_is_tried_again() {
     let pause = 8 * HOUR;
@@ -1107,11 +1107,11 @@ fn a_file_that_does_not_read_holds_and_is_kept() {
     }
 }
 
-/// The resume over a file that did not read, at each result of its move aside (review
-/// ZC2-P-001). A failed rename moves nothing, and a second resume moves the file. A failed sync of
-/// the directory leaves the file aside, holds until the resume, and writes that hold. A process
-/// restart then holds, and a power loss that brings the old file back holds too. A second resume
-/// does not move the copy again.
+/// The resume over a file that did not read, at each result of its move aside. A failed rename
+/// moves nothing, and a second resume moves the file. A failed sync of the directory leaves the
+/// file aside, holds until the resume, and writes that hold. A process restart then holds, and a
+/// power loss that brings the old file back holds too. A second resume does not move the copy
+/// again.
 #[test]
 fn a_resume_over_a_file_that_did_not_read_survives_each_failure() {
     let damaged = "version = 1\ntime = 2026-11";
@@ -1191,9 +1191,9 @@ fn a_resume_over_a_file_that_did_not_read_survives_each_failure() {
 }
 
 /// A crash after each step of the move aside, and a failure of the new file or of its repair after
-/// a good move. Each disk image restarts under both values of `Reliance` (review ZC2-001). The copy
-/// keeps its octets, a second resume leaves a copy that it did not make, and a restart never runs
-/// a clock that a hold should stop.
+/// a good move. Each disk image restarts under both values of `Reliance`. The copy keeps its
+/// octets, a second resume leaves a copy that it did not make, and a restart never runs a clock
+/// that a hold should stop.
 #[test]
 fn a_resume_over_a_file_that_did_not_read_survives_each_crash() {
     let damaged = "version = 1\ntime = 2026-11";
@@ -1547,9 +1547,9 @@ fn the_limit_takes_the_gate_then_the_clock_then_the_outage() {
 /// hold, in whole seconds.
 type Published = (u64, bool, Option<(u64, u64, HoldEnd)>);
 
-/// The model of the generated test: the rules of the Design, written again from the inputs
-/// alone. It never reads the clock under test, so a clock that moves its anchor, its hold or its
-/// file in any other way fails the test (reviews ZC-004 and ZC-A-007).
+/// The model of the generated test: the rules of the clock, written again from the inputs alone. It
+/// never reads the clock under test, so a clock that moves its anchor, its hold or its file in any
+/// other way fails the test.
 #[derive(Debug)]
 struct Model {
     anchor: (SystemTime, Duration),

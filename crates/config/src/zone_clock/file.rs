@@ -3,8 +3,8 @@
 //! It holds the time of the file, the running mark and the hold. The time is the start of an open
 //! outage of expiry, and otherwise the last time of the clock. The server writes it whole:
 //! `aging.clock.new`, a sync, a rename over the file and a sync of the directory. The name of the
-//! `.new` is fixed, because a start reads one that it finds as a crash during a write. The graces of
-//! aging add their fields as version 2 (task A6a of `10-dynamic-updates-later.md`).
+//! `.new` is fixed, because a start reads one that it finds as a crash during a write. The graces
+//! of aging add their fields as version 2.
 
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
@@ -36,8 +36,7 @@ const MODE: u32 = 0o644;
 const LONGEST: u64 = 64 * 1024;
 
 /// The first line of the file.
-const HEADER: &str =
-    "# The state of the zone clock of this node (ADR-156, ADR-334). The server writes this file.\n";
+const HEADER: &str = "# The state of the zone clock of this node. The server writes this file.\n";
 
 /// What ends a hold of the clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -276,8 +275,7 @@ fn version_line(bytes: &[u8]) -> Option<i64> {
 /// `Ok` means that each step is done, the sync of the directory included. A failure before the
 /// rename removes the `.new` and leaves the file as it was. A failure of the sync of the directory
 /// comes after the rename: the file then holds `stored`, and a power loss can bring back the file
-/// before it. Either way the caller holds the clock (ADR-156 point 10: "cannot be written or
-/// synced").
+/// before it. Either way the caller holds the clock.
 pub fn write(state_root: &Path, stored: &Stored) -> Result<(), Unwritten> {
     let path = state_root.join(FILE);
     let new = state_root.join(NEW);
@@ -325,13 +323,13 @@ pub enum Failed {
     /// The move aside of a file that did not read: the rename failed, and the file stays.
     AsideRename,
     /// The move aside: the file is at `aging.clock.damaged`, and the sync of the directory failed,
-    /// so a power loss can bring it back (review ZC3-004).
+    /// so a power loss can bring it back.
     AsideSync,
 }
 
 impl Failed {
-    /// What failed, in the words of this server and with no text of the system, for the answer of
-    /// a route, the health report and a log line (task 22, review ES22-P-002).
+    /// What failed, in the words of this server and with no text of the system, for the answer of a
+    /// route, the health report and a log line.
     pub fn detail(self) -> &'static str {
         match self {
             Failed::BeforeRename => {
@@ -354,7 +352,7 @@ impl Failed {
     }
 
     /// What to change before `tadoru zone clock resume`, for the way out of a failed write: a
-    /// resume on a mount that refuses the sync of a directory fails again (review ES22-005).
+    /// resume on a mount that refuses the sync of a directory fails again.
     pub fn fix(self) -> &'static str {
         match self {
             Failed::DirectorySync | Failed::AsideSync => {
@@ -393,7 +391,7 @@ impl Unwritten {
     }
 
     /// What a failed clear of the running mark leaves, for the stop of a server and the resume with
-    /// the server stopped (review ZC3-003).
+    /// the server stopped.
     pub fn clear_detail(&self) -> &'static str {
         match self.failed {
             Failed::DirectorySync => {

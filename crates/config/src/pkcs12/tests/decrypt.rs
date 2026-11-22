@@ -810,7 +810,7 @@ fn generated_contents_behind_a_valid_mac_never_panic_the_reader() {
                 // With nothing changed, a key is the one that OpenSSL wrote, decrypted, or a clear
                 // key bag copied whole out of the contents. A changed byte under a MAC that passes
                 // can decrypt to a key that is wrong but still one SEQUENCE: CBC garbles one block
-                // and keeps the frame. The judge of task 15 refuses such a key.
+                // and keeps the frame. The judge of the key refuses such a key.
                 for key in keys_and_certificates(&opened).0 {
                     let copied = contents.windows(key.len()).any(|window| window == key);
                     if !changed {

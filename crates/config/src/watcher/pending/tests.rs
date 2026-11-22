@@ -1,5 +1,5 @@
 //! The record of the lists that a pass owes, on its own: written and read back, its bounds, and
-//! each form that does not read (task 10d, review PL10-P-006).
+//! each form that does not read.
 
 use super::*;
 

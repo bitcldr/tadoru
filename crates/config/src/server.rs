@@ -3,9 +3,8 @@
 //! Shared. In a cluster every node runs the same copy of this file, because
 //! nothing in it is about one machine.
 //!
-//! The numbers here are the ones phase 02 left as constants. Each was chosen
-//! with a reason written next to it, and each is now a value an operator can
-//! disagree with.
+//! The numbers here were constants before they were settings. Each was chosen with a reason written
+//! next to it, and each is now a value an operator can disagree with.
 
 use std::net::IpAddr;
 use std::path::Path;
@@ -21,12 +20,11 @@ pub const FILE: &str = "server.toml";
 
 /// How this server resolves, with every value checked.
 ///
-/// The fields are private and the accessors return what is inside. `validate`
-/// is the only way to make one, so a value of this type has been through every
-/// check: `06-rust-style.md` asks for invariants enforced at construction, and a
-/// public field is a way around them. That matters most for the pairs, because
-/// a `minimum_ttl` written over a valid value can leave a floor above its
-/// ceiling, and nothing downstream checks again.
+/// The fields are private and the accessors return what is inside. `validate` is the only way to
+/// make one, so a value of this type has been through every check: an invariant is enforced at
+/// construction, and a public field is a way around it. That matters most for the pairs, because a
+/// `minimum_ttl` written over a valid value can leave a floor above its ceiling, and nothing
+/// downstream checks again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Server {
     resolving: Resolving,
@@ -107,7 +105,7 @@ pub enum Resolving {
 /// How much of a name the recursive mode tells each server on the way down (RFC 9156).
 ///
 /// The resolver's own type holds the schedule. This one is the setting, because `config` does not
-/// depend on the resolver. See `docs/05-recursive-resolver/03-qname-minimization.md`.
+/// depend on the resolver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Minimization {
     /// Shorten, and ask the whole name once where a server denies a name in the middle of a chain.
@@ -121,8 +119,8 @@ pub enum Minimization {
 
 /// How many forwarders one question asks at once: `forwarder_concurrency`, 1 or 2.
 ///
-/// The pipeline's own type runs the race. This one is the setting, because `config` does not
-/// depend on the pipeline. See `docs/11-console-parity/05-resolver-and-forwarders.md`.
+/// The pipeline's own type runs the race. This one is the setting, because `config` does not depend
+/// on the pipeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Concurrency {
     /// One forwarder at a time, as before.
@@ -147,8 +145,7 @@ impl Concurrency {
 /// `recursion_parallel`, 1 to 3.
 ///
 /// The resolver's own type runs the group. This one is the setting, because `config` does not
-/// depend on the resolver. See "Parallel queries of the walk" in
-/// `docs/11-console-parity/05-resolver-and-forwarders.md`.
+/// depend on the resolver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RecursionParallel {
     /// One address, with the hedge, as before.
@@ -194,7 +191,7 @@ impl Ipv6 {
 /// What a signature of DNSSEC algorithm 5 or 7, RSA with SHA-1, proves (RFC 9905).
 ///
 /// The resolver's own type holds the rule, and this one is the setting, for the reason
-/// [`Minimization`] gives. See `docs/07-dnssec-validation/02-signature-validation.md`.
+/// [`Minimization`] gives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Sha1 {
     /// The two algorithms are unsupported, so a zone signed only with them is insecure.
@@ -244,9 +241,8 @@ impl Server {
         self.dnssec_sha1
     }
 
-    /// Whether proven denials answer the other names they cover (RFC 8198,
-    /// `07-dnssec-validation/03-denial-of-existence.md`). It moves no cache generation, because
-    /// no answer in the cache depends on it.
+    /// Whether proven denials answer the other names they cover (RFC 8198). It moves no cache
+    /// generation, because no answer in the cache depends on it.
     pub fn aggressive_nsec(&self) -> bool {
         self.aggressive_nsec
     }
@@ -297,15 +293,13 @@ impl Server {
     }
 
     /// The largest answer over UDP that this server sends to a client, and the size that the OPT
-    /// record of each answer offers (RFC 6891 section 6.2.5,
-    /// `11-console-parity/06-transport-settings.md`).
+    /// record of each answer offers (RFC 6891 section 6.2.5).
     pub fn edns_answer_payload(&self) -> u16 {
         self.edns_answer_payload
     }
 
     /// The size that this server offers in the OPT record of each query that it sends: to a
-    /// forwarder, and to each server of the walk (RFC 6891 section 6.2.3,
-    /// `11-console-parity/06-transport-settings.md`).
+    /// forwarder, and to each server of the walk (RFC 6891 section 6.2.3).
     pub fn edns_upstream_payload(&self) -> u16 {
         self.edns_upstream_payload
     }
@@ -551,7 +545,7 @@ impl Server {
     const RETRIES: (u32, u32) = (0, 10);
     /// Forwarders asked at once. A third doubles the queries again and seldom wins.
     const CONCURRENCY: (u32, u32) = (1, 2);
-    /// Addresses of a zone asked at once by the walk. Three is the bound of ADR-341 point 3.
+    /// Addresses of a zone asked at once by the walk. Three is the bound.
     const PARALLEL: (u32, u32) = (1, 3);
     /// Hundredths. Zero would freeze every average at its first sample.
     const ALPHA: (u32, u32) = (1, 100);
@@ -571,8 +565,7 @@ impl Server {
     const MAXIMUM_TTL: (u32, u32) = (60, 604_800);
     /// RFC 9520 section 3.2 allows one second to five minutes.
     const FAILURE_TTL: (u32, u32) = (1, 300);
-    /// Zero keeps none. Five minutes bounds what one copy of a bare denial adds, which ADR-341 point 5
-    /// sets.
+    /// Zero keeps none. Five minutes bounds what one copy of a bare denial adds.
     const DENIAL_WITHOUT_SOA_TTL: (u32, u32) = (0, 300);
     /// Seven days is the longest RFC 8767 section 6 names, and zero is off.
     const STALE_TTL: (u32, u32) = (0, 604_800);
@@ -874,10 +867,9 @@ impl Server {
         )
     }
 
-    /// [`Server::validate`] with the routes of `routing`, for the generation that `judged` names.
-    /// A generation of the history, and the one that a restore makes active, are not refused for a
-    /// forwarder under `onion` with addresses, which a build before this one took (review
-    /// PS-A-001, decision 776).
+    /// [`Server::validate`] with the routes of `routing`, for the generation that `judged` names. A
+    /// generation of the history, and the one that a restore makes active, are not refused for a
+    /// forwarder under `onion` with addresses, which a build before this one took.
     pub(crate) fn validate_routed(
         raw: raw::Server,
         file: &Path,
@@ -2043,8 +2035,8 @@ fn forwards(raw: Option<Vec<raw::Forward>>, file: &Path) -> Result<Vec<HeldForwa
             // refusal that names the entry alone leaves the operator counting.
             let one = format!("{setting}[{which}]");
             // A destination takes every form of `forwarders`: a plain address, most often the
-            // router of the house, or `tls://`, `https://` and `quic://` with the certificate check
-            // of `08-encrypted-transports/04-encrypted-forwarders.md`.
+            // router of the house, or `tls://`, `https://` and `quic://` with the certificate
+            // check.
             to.push(unrouted_entry(file, one, text)?);
         }
 
@@ -2550,7 +2542,8 @@ impl Default for Server {
             stale_reset_ttl: 30,
             stale_max_wait_ms: 1_800,
             // Hit prefetch on by default, which is the reference server's choice and not Unbound's.
-            // The budget rules of ADR-039 bound its cost.
+            // The rule that background resolution spends at most the first half of any budget
+            // bounds its cost.
             prefetch_trigger_percent: 10,
             prefetch_minimum_ttl: 10,
             rebinding: tadoru_core::Rebinding::default(),
@@ -2809,11 +2802,11 @@ fn not_a_network(entry: &str) -> String {
 
 /// One entry of `forwarders`, read by [`tadoru_core::Forwarder::parse`]. An encrypted refusal
 /// follows the entry it refuses, and a plain one starts with its own words. An encrypted entry is
-/// shown by the scheme and the host of its part before the list of addresses, because it can hold
-/// a user, a password, a path token and a query. The scheme is
-/// shown only where it is one that the reader knows: any other text shows "the entry", because
-/// the user and the password of `user:password@host`, or a prefix such as `secret123://`, stand
-/// where a scheme would (decision 584, as the DNS client shows its target).
+/// shown by the scheme and the host of its part before the list of addresses, because it can hold a
+/// user, a password, a path token and a query. The scheme is shown only where it is one that the
+/// reader knows: any other text shows "the entry", because the user and the password of
+/// `user:password@host`, or a prefix such as `secret123://`, stand where a scheme would (as the DNS
+/// client shows its target).
 ///
 /// An encrypted entry refused for no list of addresses alone is held as its text, for the check
 /// across the files to give it its route ([`Entry`]).
@@ -4071,8 +4064,8 @@ mod tests {
 
     /// `forwarder_concurrency` reads 1 where the file names none and 2 where it says so, and the
     /// shape of the file writes the value back, so a file with the key parses, writes back and
-    /// parses to the same value (RACE-11). 0 and 3 are refused by the test of every range. Break:
-    /// read 2 as one at a time.
+    /// parses to the same value. 0 and 3 are refused by the test of every range. Break: read 2 as
+    /// one at a time.
     #[test]
     fn forwarder_concurrency_is_one_by_default_and_two_where_set() {
         let fresh = parse("").unwrap();
@@ -4807,8 +4800,8 @@ mod tests {
         );
     }
 
-    /// Each of the eight refusals of the design, by the words its message carries, and naming the
-    /// entry.
+    /// Each of the eight refusals of an encrypted forwarder, by the words its message carries, and
+    /// naming the entry.
     #[test]
     fn each_refusal_of_an_encrypted_forwarder_names_the_entry() {
         let refused = |entry: &str, words: &str| {
@@ -4903,8 +4896,8 @@ mod tests {
     /// A refused encrypted entry of `forwarders` and of `[[forward]] to` shows its scheme and its
     /// host alone, never a user, a password, a path token, a query or a percent-encoded form of
     /// one, each with its own sentinel, whatever the rule that refuses it, a scheme that does not
-    /// read included (decision 478, reviews LS1-A-003 and LS1F-002). Breaks: the entry quoted
-    /// whole before the rule; the scheme, the name, the port or the path quoted in the rule.
+    /// read included. Breaks: the entry quoted whole before the rule; the scheme, the name, the
+    /// port or the path quoted in the rule.
     #[test]
     fn a_refused_forwarder_shows_its_scheme_and_host_alone() {
         let entries = [
@@ -4950,7 +4943,7 @@ mod tests {
                 "tls://user(hunter2-n:x@dns.example:0 (192.0.2.1)",
                 "tls://dns.example:0",
             ),
-            // A scheme that holds a credential or a control character (review LS1F-002).
+            // A scheme that holds a credential or a control character.
             ("user:hunter2-j@://dns.example (192.0.2.1)", "the entry"),
             ("hunter2-k\t://dns.example (192.0.2.1)", "the entry"),
             (
@@ -5190,7 +5183,7 @@ mod tests {
         );
     }
 
-    /// Every plain entry of phase 02 reads as before, and a plain list holds no encrypted entry.
+    /// Every plain entry reads as before, and a plain list holds no encrypted entry.
     #[test]
     fn a_plain_list_reads_as_before() {
         let server =

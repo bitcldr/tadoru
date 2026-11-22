@@ -1,6 +1,5 @@
-//! The outcome of the expiry sweep, read from outside `config` as the scheduler of task 21 and the
-//! reasons of task 22 read it (task 20 of `11-console-parity/01-zone-editing.md`, review SW-001).
-//! Every type of the outcome is named here, and each variant has its word.
+//! The outcome of the expiry sweep, read from outside `config` as the scheduler and the reasons
+//! read it. Every type of the outcome is named here, and each variant has its word.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

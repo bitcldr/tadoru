@@ -1,8 +1,8 @@
 //! The serial witness holds its rules twice: `zone::Witnessed::judge` judges a serial, and
 //! `state::SerialWitness` refuses a row that breaks the table of transitions. Both read RFC 1982
 //! order from `dns_proto::is_ahead`, but each crate keeps its own copy of the bound of 2^31,
-//! because `state` cannot name `zone`. `config`
-//! depends on both, so this test holds the two to one answer at the edges of the circle (RS-005).
+//! because `state` cannot name `zone`. `config` depends on both, so this test holds the two to one
+//! answer at the edges of the circle.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 // The seam it uses is not in a build without debug assertions.

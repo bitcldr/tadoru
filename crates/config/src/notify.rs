@@ -84,8 +84,8 @@ pub(crate) fn list_of(
 /// The text of a file after a `Set` of `setting`, where [`crate::edit_text`] wrote `changed` from
 /// `text`. For a notify list, `zones.notify` of `server.toml` and `notify` of `zone.toml`, the text
 /// stays as it was where both texts check to the same list: `GET /api/server` answers
-/// `192.0.2.53:53` for an entry written `192.0.2.53`, and a `PATCH` of that answer changes nothing
-/// (review R-NT8-002). Any other setting, and a text that the check refuses, gets `changed`.
+/// `192.0.2.53:53` for an entry written `192.0.2.53`, and a `PATCH` of that answer changes nothing.
+/// Any other setting, and a text that the check refuses, gets `changed`.
 pub(crate) fn kept(file: &Path, path: &Path, setting: &str, text: &str, changed: String) -> String {
     let named = |name: &str, keys: &[&str]| {
         path.file_name().and_then(std::ffi::OsStr::to_str) == Some(name)
@@ -235,9 +235,8 @@ fn written(text: &str) -> Option<SocketAddr> {
 pub const TARGETS_IN_A_WARNING: usize = 8;
 
 /// Something about the NOTIFY of a zone that a revision passes and an operator wants to know.
-/// Nothing here refuses a revision (ADR-313
-/// point 7): a secondary can transfer from another address than the one it listens on, and a node
-/// can gain an address later.
+/// Nothing here refuses a revision: a secondary can transfer from another address than the one it
+/// listens on, and a node can gain an address later.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum NotifyWarning {
     /// Targets whose address no transfer rule of the zone allows, or that the `query_from` of the
@@ -255,8 +254,7 @@ pub enum NotifyWarning {
     #[error("zone {id} holds an ANAME, which no transfer carries, so it sends no NOTIFY")]
     Aname { id: ZoneId },
     /// Targets of a family that `outbound_addresses` of `node.toml` does not name, where it names
-    /// addresses. A round to one of them fails before any send, by the source rule (ADR-313
-    /// point 4).
+    /// addresses. A round to one of them fails before any send, by the source rule.
     #[error(
         "zone {id} notifies {targets}, and outbound_addresses names no {family} address, so no \
          NOTIFY goes there"

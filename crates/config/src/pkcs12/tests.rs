@@ -698,7 +698,7 @@ fn a_length_not_stated_inside_the_authenticated_safe_is_ber_too() {
     let file = Edit::of(OPENSSL3).write_content(content, &terminated(SECRET));
     assert_eq!(refused_before_any_kdf(&file, SECRET), Unopened::Ber);
     // An OCTET STRING in pieces, as BER can write it, has a tag that DER does not know, which `der`
-    // refuses before it reads the length. It is unreadable, and not BER (decision 642, Q3).
+    // refuses before it reads the length. It is unreadable, and not BER.
     let mut string = vec![0x24, 0x80];
     string.extend(tlv(0x04, plain.as_bytes()));
     string.extend([0, 0]);

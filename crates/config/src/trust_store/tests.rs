@@ -609,8 +609,8 @@ fn a_bad_line_of_a_private_key_is_named_without_its_bytes() {
     );
 }
 
-/// A file whose file system cannot be told is not read, and the words name it (review
-/// TB-Y-001). Break: read the file where the look fails.
+/// A file whose file system cannot be told is not read, and the words name it. Break: read the file
+/// where the look fails.
 #[test]
 fn a_file_whose_file_system_cannot_be_told_is_not_read() {
     let dir = tempfile::tempdir().unwrap();

@@ -2,9 +2,8 @@
 //! with the server stopped.
 //!
 //! One lock holds the clock. Each call takes its sample and its verdict of the gate under that
-//! lock, so a call that waited never acts on a reading older than the one before it (review
-//! ZC3-P-002). The stop takes the clock out under the same lock, so no tick and no resume that
-//! waited writes after it.
+//! lock, so a call that waited never acts on a reading older than the one before it. The stop takes
+//! the clock out under the same lock, so no tick and no resume that waited writes after it.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -34,7 +33,7 @@ pub struct SharedClock {
     /// What the clock says after the last call that held its lock, which a reader takes with no
     /// lock.
     snapshot: arc_swap::ArcSwap<ClockSnapshot>,
-    /// A test waits here, right before the lock of a resume (review ZC3-002).
+    /// A test waits here, right before the lock of a resume.
     #[cfg(test)]
     before_lock: Option<Box<dyn Fn() + Send + Sync>>,
 }
@@ -44,8 +43,8 @@ pub struct SharedClock {
 pub enum ClockGone {
     /// The stop took the clock.
     Stopped,
-    /// A panic left the lock poisoned, so nothing writes the file again in this run (review
-    /// ZC3-A-002). The next start finds the running mark and holds for a quiet hour.
+    /// A panic left the lock poisoned, so nothing writes the file again in this run. The next start
+    /// finds the running mark and holds for a quiet hour.
     Poisoned,
 }
 
@@ -103,9 +102,9 @@ impl SharedClock {
     pub(crate) fn locked() {}
 
     /// The count of the calls that can change the clock: each tick, each resume, refused or not,
-    /// and the stop. It goes up once the call lets the lock go, a call that panicked included, so
-    /// a reader that waits on it reads the clock after the change, or finds it broken (task 21,
-    /// review SC21-P-011). A read of the limit does not move it.
+    /// and the stop. It goes up once the call lets the lock go, a call that panicked included, so a
+    /// reader that waits on it reads the clock after the change, or finds it broken. A read of the
+    /// limit does not move it.
     pub fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
         self.changes.subscribe()
     }
@@ -144,12 +143,11 @@ impl SharedClock {
 
     /// Run `f` with the limit of a sweep, sampled and judged under the lock of the clock, and with
     /// the lock held until `f` returns. So no tick, no resume and no stop lands between the limit
-    /// and what `f` writes with it. The caller holds the lock of the
-    /// applier: the locks go in that order, and nothing here takes a lock of `config`. A panic of
-    /// `f` lets the lock go before it goes on, so it leaves the clock whole rather than poisoned:
-    /// `f` changes nothing of the clock. The scheduler of the sweep reads the
-    /// limit with a closure that copies it, with no lock of the applier, for its wakes alone; the
-    /// writer reads it again under both locks (task 21, review SC21-P-004).
+    /// and what `f` writes with it. The caller holds the lock of the applier: the locks go in that
+    /// order, and nothing here takes a lock of `config`. A panic of `f` lets the lock go before it
+    /// goes on, so it leaves the clock whole rather than poisoned: `f` changes nothing of the
+    /// clock. The scheduler of the sweep reads the limit with a closure that copies it, with no
+    /// lock of the applier, for its wakes alone; the writer reads it again under both locks.
     pub fn with_limit<T>(
         &self,
         f: impl FnOnce(Result<Limit, Blocked>) -> T,
@@ -164,8 +162,8 @@ impl SharedClock {
         f: impl FnOnce(Result<Limit, Blocked>, SystemTime) -> T,
     ) -> Result<T, ClockGone> {
         // A panic of the sampler, the gate or the limit poisons the lock: the guard marks the
-        // snapshot broken on that unwind and wakes the scheduler, so the health report says it
-        // (review ES22-A-002). A panic of `f` lets the lock go first, and the guard is off by then.
+        // snapshot broken on that unwind and wakes the scheduler, so the health report says it. A
+        // panic of `f` lets the lock go first, and the guard is off by then.
         let mut poisoning = Poisoning {
             changes: &self.changes,
             snapshot: &self.snapshot,
@@ -200,8 +198,7 @@ impl SharedClock {
         let written = stopped.stop((self.sample)());
         self.snapshot.store(Arc::new(ClockSnapshot {
             stopped: true,
-            // The failure of this write alone: a stop whose write took ends an earlier failure
-            // (review ES22-A-008).
+            // The failure of this write alone: a stop whose write took ends an earlier failure.
             failed: written.as_ref().err().map(Unwritten::failed),
             ..held
         }));
@@ -209,8 +206,7 @@ impl SharedClock {
     }
 }
 
-/// What the zone clock said after a call, for a reader that takes no lock (task 22, review
-/// ES22-P-007).
+/// What the zone clock said after a call, for a reader that takes no lock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ClockSnapshot {
     /// The hold, with how it ends, where the clock holds.

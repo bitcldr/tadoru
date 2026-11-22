@@ -1,8 +1,6 @@
 //! A list of bytes whose source the same save takes away enters after a stop between its command
-//! and the command of `blocking.toml`, by the record of the lists that a pass owes (task 10d of
-//! `11-console-parity/02-allow-and-block-lists.md`, decision 644, reviews WP-P-001, WP-K-001 to
-//! WP-K-003 and PL10-P-001 to PL10-P-005). Each case runs once with no stop, as the control, and
-//! once for each stop, and the two end the same.
+//! and the command of `blocking.toml`, by the record of the lists that a pass owes. Each case runs
+//! once with no stop, as the control, and once for each stop, and the two end the same.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -195,11 +193,11 @@ fn stops_at(at: usize) -> Vec<Stop> {
     ]
 }
 
-/// The running source names `blocklists/x.txt`. One save makes the list Latin-1 and takes the source
-/// away, or points it at another list. Each stop between `blocking.toml` and the list, and in the
-/// list, ends as the pass with no stop: the list runs byte for byte (review WP-P-001, PL10-P-005).
-/// Break: write the record after the commands, or take the list out of it before its command, and
-/// the start leaves the list out.
+/// The running source names `blocklists/x.txt`. One save makes the list Latin-1 and takes the
+/// source away, or points it at another list. Each stop between `blocking.toml` and the list, and
+/// in the list, ends as the pass with no stop: the list runs byte for byte. Break: write the record
+/// after the commands, or take the list out of it before its command, and the start leaves the list
+/// out.
 #[test]
 fn a_list_whose_source_the_save_takes_away_survives_a_stop() {
     let made = || running_with(&source(X), Some(OLD));
@@ -461,11 +459,10 @@ fn a_refused_list_leaves_the_record_with_its_outcome() {
     }
 }
 
-/// After a stop, the list is saved again with other bytes, then with the bytes of the record
-/// again, or deleted and made again. The walk that sees it changed or gone retires it, so the bytes
-/// of the record that come back later are a list that no source names, left out with the warning
-/// of task 10b (review PL10-P-002). Break: no retirement in a pass with no command, and the bytes
-/// that come back enter.
+/// After a stop, the list is saved again with other bytes, then with the bytes of the record again,
+/// or deleted and made again. The walk that sees it changed or gone retires it, so the bytes of the
+/// record that come back later are a list that no source names, left out with the warning of task
+/// 10b. Break: no retirement in a pass with no command, and the bytes that come back enter.
 #[test]
 fn a_list_changed_or_deleted_after_the_stop_is_owed_no_more() {
     for deleted in [false, true] {
@@ -497,10 +494,9 @@ fn a_list_changed_or_deleted_after_the_stop_is_owed_no_more() {
 
 /// The list applies and its removal from the record fails, so the record still names it. This
 /// process takes it as spent, and the next pass writes the record without it. A change of the API
-/// after that writes the generation over the root, and its row in the ledger spends the record,
-/// so after a restart the bytes of the record saved again are no list that a pass owes (reviews
-/// PL10-P-002, PL10-C-002). Break: take the row of the change of the API as one of a pass, and the
-/// bytes saved again enter.
+/// after that writes the generation over the root, and its row in the ledger spends the record, so
+/// after a restart the bytes of the record saved again are no list that a pass owes. Break: take
+/// the row of the change of the API as one of a pass, and the bytes saved again enter.
 #[test]
 fn a_judged_list_whose_removal_failed_is_not_owed_again() {
     let (dir, manager) = running_with(&source(X), Some(OLD));
@@ -568,9 +564,9 @@ fn a_judged_list_whose_removal_failed_is_not_owed_again() {
     assert!(!manager.list_spent(Path::new(X), &digest_of(LATIN)));
 }
 
-/// A refused list whose removal from the record fails: this process takes it as spent, so the
-/// next pass does not judge it again, writes the record without it, and forgets it, as a pass with
-/// no failure (review PL10-P-002). Break: no spent set, and the next pass judges it again.
+/// A refused list whose removal from the record fails: this process takes it as spent, so the next
+/// pass does not judge it again, writes the record without it, and forgets it, as a pass with no
+/// failure. Break: no spent set, and the next pass judges it again.
 #[test]
 fn a_refused_list_whose_removal_failed_is_not_judged_again() {
     let both = format!(
@@ -609,9 +605,9 @@ fn a_refused_list_whose_removal_failed_is_not_judged_again() {
 /// pass starts no command, so no revision and no row, and the root keeps the save. Where the flush
 /// failed, the record that readers see is unconfirmed: the next pass flushes before its first
 /// command, and where that flush fails too, it starts no command either. Once the disk takes it,
-/// the next pass flushes first and then takes the save (reviews PL10-P-001, PL10-A-002,
-/// PL10-C-001). Breaks: go on where the write fails, and the change of `blocking.toml` runs; skip
-/// the flush where the record on disk is the one wanted, and the second pass runs its commands.
+/// the next pass flushes first and then takes the save. Breaks: go on where the write fails, and
+/// the change of `blocking.toml` runs; skip the flush where the record on disk is the one wanted,
+/// and the second pass runs its commands.
 #[test]
 fn a_record_that_does_not_last_starts_no_command() {
     for flush in [false, true] {
@@ -670,15 +666,15 @@ fn a_record_that_does_not_last_starts_no_command() {
 /// A damage done to the record in a state root.
 type Damage<'d> = &'d dyn Fn(&Path);
 
-/// After the source goes and before the list, the record is damaged, made too large, made a link, or
-/// made of another history (another command at its revision, or a revision past the one that
-/// runs), and a note added by hand waits too. The start runs no command:
-/// the revision, the ledger, the list, the note and the record stay as they are, and the warning
-/// names `tadoru config recover-pending`. A change of the API leaves the record, and its projection
-/// leaves the list and the note, as any file that this server does not read as text. Once the record
-/// is set aside, the next pass takes the note, and the list is a file that no source names, with its
-/// warning: the projection of the note writes over it and keeps its copy (review PL10-P-004).
-/// Break: read a record that does not read as empty, and the note applies at the start.
+/// After the source goes and before the list, the record is damaged, made too large, made a link,
+/// or made of another history (another command at its revision, or a revision past the one that
+/// runs), and a note added by hand waits too. The start runs no command: the revision, the ledger,
+/// the list, the note and the record stay as they are, and the warning names `tadoru config
+/// recover-pending`. A change of the API leaves the record, and its projection leaves the list and
+/// the note, as any file that this server does not read as text. Once the record is set aside, the
+/// next pass takes the note, and the list is a file that no source names, with its warning: the
+/// projection of the note writes over it and keeps its copy. Break: read a record that does not
+/// read as empty, and the note applies at the start.
 #[cfg(unix)]
 #[test]
 fn a_record_that_does_not_read_holds_every_file() {
@@ -897,7 +893,7 @@ fn a_pass_owes_the_lists_after_a_change_of_blocking_toml() {
 
 /// After a stop, the list is renamed in case alone while the server is stopped. The record names
 /// the old spelling, so the new one inherits nothing: the start leaves it out with its warning, and
-/// retires the record (review WP-K-003 and the plan pass).
+/// retires the record.
 #[test]
 fn a_rename_in_case_while_stopped_inherits_nothing() {
     let (dir, manager) = running_with(&source(X), None);
@@ -926,9 +922,9 @@ fn a_rename_in_case_while_stopped_inherits_nothing() {
 /// After the source goes and before the list, a change of the API replaces the list, and a stop
 /// comes after its flip and before its projection, or after its row says `activated`. Recovery
 /// finishes the change, and the ledger then says that a change that is no part of a pass ran after
-/// the record: the start owes the list no more, and the replacement stays what runs (review
-/// PL10-C-002). Break: take every activated row as one of a pass, and the start imports the saved
-/// bytes over the replacement.
+/// the record: the start owes the list no more, and the replacement stays what runs. Break: take
+/// every activated row as one of a pass, and the start imports the saved bytes over the
+/// replacement.
 #[test]
 fn a_change_of_the_api_that_recovery_finishes_spends_the_owed_list() {
     for point in [CrashBefore::UnmovedWarning, CrashBefore::Projection] {
@@ -988,11 +984,10 @@ fn copied(from: &Path, to: &Path) {
     }
 }
 
-/// After a stop between `blocking.toml` and the list, the whole data directory, the config root
-/// and the state root, is copied to another place, which a reboot does to the device number of a
-/// volume too. The record names the history and no device, so the start there takes the list
-/// (review PL10-A-001). Break: bind the record to the device and the inode of the state root, and
-/// the copy holds the watcher.
+/// After a stop between `blocking.toml` and the list, the whole data directory, the config root and
+/// the state root, is copied to another place, which a reboot does to the device number of a volume
+/// too. The record names the history and no device, so the start there takes the list. Break: bind
+/// the record to the device and the inode of the state root, and the copy holds the watcher.
 #[test]
 fn a_copy_of_the_data_directory_keeps_the_owed_list() {
     let (dir, manager) = running_with(&source(X), Some(OLD));
@@ -1013,8 +1008,8 @@ fn a_copy_of_the_data_directory_keeps_the_owed_list() {
 
 /// After a stop, the read of the record fails once, as a state root fails to open with too many
 /// files open. The start starts no command and gives no advice to set the record aside, and the
-/// next pass takes the list (review PL10-A-003). Break: take a read that fails as a record that
-/// does not read, and the start holds the watcher.
+/// next pass takes the list. Break: take a read that fails as a record that does not read, and the
+/// start holds the watcher.
 #[test]
 fn a_record_that_cannot_be_read_now_starts_no_command() {
     let (dir, manager) = running_with(&source(X), Some(OLD));
@@ -1042,9 +1037,8 @@ fn a_record_that_cannot_be_read_now_starts_no_command() {
 
 /// After a stop, the projection record says that this server wrote the bytes of the owed list, so
 /// the walk takes the list as stale, and another file that is not text waits beside it. The start
-/// does not say that the list enters. The control, with the record as it was, says it (review
-/// PL10-K-001). Break: take every owed list that no source names as one that enters, and the line
-/// is said for the stale one.
+/// does not say that the list enters. The control, with the record as it was, says it. Break: take
+/// every owed list that no source names as one that enters, and the line is said for the stale one.
 #[test]
 fn a_stale_owed_list_is_not_said_to_enter() {
     for stale in [false, true] {

@@ -12,7 +12,7 @@ fn at(seconds: u64, nanos: u32) -> SystemTime {
 }
 
 const HELD: &str = "\
-# The state of the zone clock of this node (ADR-156, ADR-334). The server writes this file.
+# The state of the zone clock of this node. The server writes this file.
 version = 1
 time = 2026-11-11T15:00:00Z
 running = true
@@ -25,7 +25,7 @@ ends = \"quiet\"
 ";
 
 const RUNS: &str = "\
-# The state of the zone clock of this node (ADR-156, ADR-334). The server writes this file.
+# The state of the zone clock of this node. The server writes this file.
 version = 1
 time = 2026-11-11T15:00:00Z
 running = false

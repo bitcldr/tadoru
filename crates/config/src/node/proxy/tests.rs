@@ -49,8 +49,8 @@ fn the_default_is_no_proxy_and_three_kinds() {
     assert_eq!(read("outbound_proxy = \"\"").unwrap().routes(), routes);
 }
 
-/// A proxy is read, with the defaults of the other three settings (task 15 of
-/// `08-outbound-proxy.md`). Break: refuse a proxy that is not empty.
+/// A proxy is read, with the defaults of the other three settings. Break: refuse a proxy that is
+/// not empty.
 #[test]
 fn a_proxy_is_read() {
     let node = read("outbound_proxy = \"socks5://127.0.0.1:9050\"\n").unwrap();

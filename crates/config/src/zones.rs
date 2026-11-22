@@ -10,9 +10,9 @@
 //! a fact about one machine.
 //!
 //! The directory name is the zone's identity, and the zone's own name is a field inside it. So
-//! `zones/home-arpa/` holds a zone called `home.arpa`, and the two are not the same string.
-//! ADR-022 is the reason: an identity stays while the content changes, so a zone renamed from
-//! `home.arpa` to `house.arpa` keeps its history and its rollbacks.
+//! `zones/home-arpa/` holds a zone called `home.arpa`, and the two are not the same string. The
+//! reason is that an identity stays while the content changes, so a zone renamed from `home.arpa`
+//! to `house.arpa` keeps its history and its rollbacks.
 //!
 //! The files of a zone are validated together, because none means anything alone. The records are
 //! read against the apex that `zone.toml` names, so a file without its partner is a refused
@@ -488,7 +488,7 @@ pub fn parts_in_root(root: &Path, id: &ZoneId) -> Result<Parts<'static>, ConfigE
     // Each directory opens relative to the one before it with no link followed, so a directory
     // swapped for a link between a look and the reads leads nowhere outside the root. The reads by
     // path that came before followed one, and the comparison then missed an edit that the import
-    // wrote over. Found by the plan pass of the walk through held directories.
+    // wrote over. The plan pass of the walk through held directories found it.
     let top = match crate::walk::Directory::root(root) {
         Ok(top) => top,
         Err(crate::walk::Refused::Missing(_)) => return Ok(Parts::default()),
@@ -598,8 +598,8 @@ pub(crate) fn one_with_expiry(
 }
 
 /// [`one`], with no warning in the log: for a comparison with the zone of the running generation,
-/// whose reading logged its warnings when it ran. Review RBSA-002 found an edit that logged each
-/// old warning again.
+/// whose reading logged its warnings when it ran. Review found an edit that logged each old warning
+/// again.
 pub(crate) fn one_quietly(
     root: &Path,
     id: &ZoneId,
@@ -1128,10 +1128,9 @@ fn stub_of(raw: &raw::Zone, meta: &Path) -> Result<Stub, ConfigError> {
             for (at, text) in written.iter().enumerate() {
                 let setting = format!("primaries[{at}]");
                 // A primary answers the plain questions of a refresh, as the destination of a
-                // `[[forward]]` does.
-                // Any text with a scheme is a URL, which can carry a credential, so it is shown
-                // by its scheme and host alone, whatever the scheme and its case (decision 478,
-                // review LS1-002).
+                // `[[forward]]` does. Any text with a scheme is a URL, which can carry a
+                // credential, so it is shown by its scheme and host alone, whatever the scheme and
+                // its case.
                 if text.contains("://") {
                     return Err(ConfigError::invalid(
                         meta,
@@ -1725,10 +1724,9 @@ pub fn check_one(directory: &Path) -> Result<(), ConfigError> {
         .unwrap_or(Path::new(""));
     // Each `.zone` file of the directory is a text that the operator asks about before a command
     // brings it, read by the zone or not yet, so it meets the check of a new text: a backslash
-    // before a line end, a CRLF or an LF, and one at the very end. A stub holds
-    // `records.zone` alone. The check comes before the reader, which takes a CRLF case of an
-    // earlier line with a warning and refuses an LF case of a later one, so the first such line is
-    // the one named (review RECC-001).
+    // before a line end, a CRLF or an LF, and one at the very end. A stub holds `records.zone`
+    // alone. The check comes before the reader, which takes a CRLF case of an earlier line with a
+    // warning and refuses an LF case of a later one, so the first such line is the one named.
     let directory_of = root.join(DIR).join(id.as_str());
     let texts = parts.records.iter().map(|text| (RECORDS, text)).chain(
         parts
@@ -1763,8 +1761,8 @@ pub enum Rewritten {
 }
 
 /// The text of the `records.zone` of zone `id` that holds `at_head`, from the files `parts` of the
-/// zone, for its checkpoint, with the bound of the
-/// text of the zone that it reads back as ([`zone::Zone::text_bound`], ADR-094).
+/// zone, for its checkpoint, with the bound of the text of the zone that it reads back as
+/// ([`zone::Zone::text_bound`]).
 ///
 /// The change from the zone that `parts` hold to `at_head` goes into the text through
 /// [`zone::Document::apply`]. Where that gives [`zone::Rewrite::Canonical`], a text longer than
@@ -1878,11 +1876,11 @@ fn identity(record: &dns_proto::Record<'_>) -> (Vec<u8>, u16, Vec<u8>, u32) {
 /// turned off go the same way, so a record turned off or on between the two is in both lists, and
 /// the text keeps it in its place.
 ///
-/// The times go with it, in the forms of the frames (ADR-156, A2b-4): each added record, a new one,
-/// one of a new lifetime or one turned on, with its time in `after` where it has one; and each
-/// record that both serve as written whose time differs, as an add alone with its time in `after`,
-/// or none for a clear. So the text of a checkpoint writes the time of each record of `after`. The
-/// notes go with it too, a note for each record of `after` whose notes differ by its identity
+/// The times go with it, in the forms of the frames: each added record, a new one, one of a new
+/// lifetime or one turned on, with its time in `after` where it has one; and each record that both
+/// serve as written whose time differs, as an add alone with its time in `after`, or none for a
+/// clear. So the text of a checkpoint writes the time of each record of `after`. The notes go with
+/// it too, a note for each record of `after` whose notes differ by its identity
 /// ([`zone::Zone::noted_to`]), so the text keeps the notes of `after` in place (rule 11).
 fn change_between(before: &Zone, after: &Zone) -> zone::Change {
     let ids = |records: &mut dyn Iterator<Item = &dns_proto::Record<'static>>| {
@@ -1941,17 +1939,17 @@ fn change_between(before: &Zone, after: &Zone) -> zone::Change {
     }
 }
 
-/// Whether the text of a checkpoint holds `at_head`: the same records ([`same_records`]), the
-/// same time of each served record, by its key (ADR-156, A2b-4), and the same notes of each record,
-/// its comment and its expiry time, and the same comment of the SOA (ADR-334 points 1 and 2). A
-/// kept line keeps an `;expires=` mark that a note of the journal cleared, and the record would go
-/// at a time that was removed, so that text gives way too. A kept text can hold a comment that the head
-/// dropped, or lose one that the head keeps, where the change of the checkpoint does not carry
-/// the notes that the head changed. Either gives way to the export (reviews CR-002, CR-A-001).
-/// Since rule 11, the change carries them, and `Document::apply` writes them in place. Each comment compares as the export writes it
-/// ([`zone::Zone::comment_as_written`]), so a word `;refreshed=` that the export writes as
-/// `; refreshed=` after a mark reads back as the same comment. For the checkpoint alone: a thaw, a rollback and the warning of a serial
-/// that stays compare records, and a change of times alone is no change of records for them.
+/// Whether the text of a checkpoint holds `at_head`: the same records ([`same_records`]), the same
+/// time of each served record, by its key, and the same notes of each record, its comment and its
+/// expiry time, and the same comment of the SOA. A kept line keeps an `;expires=` mark that a note
+/// of the journal cleared, and the record would go at a time that was removed, so that text gives
+/// way too. A kept text can hold a comment that the head dropped, or lose one that the head keeps,
+/// where the change of the checkpoint does not carry the notes that the head changed. Either gives
+/// way to the export. Since rule 11, the change carries them, and `Document::apply` writes them in
+/// place. Each comment compares as the export writes it ([`zone::Zone::comment_as_written`]), so a
+/// word `;refreshed=` that the export writes as `; refreshed=` after a mark reads back as the same
+/// comment. For the checkpoint alone: a thaw, a rollback and the warning of a serial that stays
+/// compare records, and a change of times alone is no change of records for them.
 pub(crate) fn same_checkpoint_state(one: &Zone, other: &Zone) -> bool {
     let (ones, others) = (one.times(), other.times());
     let (one_notes, other_notes) = (one.notes(), other.notes());
@@ -2249,10 +2247,9 @@ pub(crate) mod tests {
     }
 
     /// A primary of a stub written as a URL is refused with its scheme and host alone, never a
-    /// user, a password, a path or a query, whatever its scheme and the case of it (decision 478,
-    /// reviews LR-8S-002 and LS1-002). A plain address that does not read keeps its text, which
-    /// is no URL. Break: a URL of another scheme than tls, https and quic left to the check of an
-    /// address, which quotes it whole.
+    /// user, a password, a path or a query, whatever its scheme and the case of it. A plain address
+    /// that does not read keeps its text, which is no URL. Break: a URL of another scheme than tls,
+    /// https and quic left to the check of an address, which quotes it whole.
     #[test]
     fn a_stub_primary_url_shows_its_scheme_and_host_alone() {
         for (url, shown) in [
@@ -2527,7 +2524,7 @@ pub(crate) mod tests {
     }
 
     /// The quiet read of a zone gives the zone with its warnings and logs none of them, where the
-    /// read for the server logs each (review RBSA-002).
+    /// read for the server logs each.
     #[test]
     fn a_quiet_read_logs_no_warning() {
         let records = format!("{RECORDS_TEXT}note IN TXT a\\");
@@ -2551,8 +2548,7 @@ pub(crate) mod tests {
         assert!(logged_aloud.contains("ends on line 6"), "{logged_aloud}");
     }
 
-    /// A stub is read once where a set is read, so a warning of its servers is logged once
-    /// (STT1-003).
+    /// A stub is read once where a set is read, so a warning of its servers is logged once.
     #[test]
     fn a_warning_of_a_stub_is_logged_once() {
         let logged = logged(|| {
@@ -2827,7 +2823,7 @@ pub(crate) mod tests {
             (refused.file, refused.line),
             (directory.join("spare.zone"), Some(1))
         );
-        // An error before the end hides nothing (review RBS-001).
+        // An error before the end hides nothing.
         let earlier = "bad IN TXT \"open\nspare IN A 192.0.2.8\\";
         std::fs::write(directory.join("spare.zone"), earlier).unwrap();
         let refused = check_one(&directory).expect_err("an earlier error");
@@ -2859,7 +2855,7 @@ pub(crate) mod tests {
         );
         std::fs::write(directory.join("spare.zone"), "spare IN TXT a\\013\r\n").unwrap();
         check_one(&directory).expect("a decimal escape");
-        // A backslash before an LF too, at the first line of either line end (review REC-001).
+        // A backslash before an LF too, at the first line of either line end.
         let both = "ok IN A 192.0.2.8\nspare IN TXT a\\\nmore IN TXT b\\\r\n";
         std::fs::write(directory.join("spare.zone"), both).unwrap();
         let refused = check_one(&directory).expect_err("both line ends");
@@ -2868,8 +2864,7 @@ pub(crate) mod tests {
             (directory.join("spare.zone"), Some(2))
         );
         // A `records.zone` that the zone reads, with the CRLF case on line 6 and an LF case on line
-        // 7: the reader would refuse line 7, so the check comes first and names line 6 (review
-        // RECC-001).
+        // 7: the reader would refuse line 7, so the check comes first and names line 6.
         std::fs::remove_file(directory.join("spare.zone")).unwrap();
         let read = format!("{RECORDS_TEXT}note IN TXT a\\\r\nmore IN TXT b\\\n");
         std::fs::write(directory.join(RECORDS), read).unwrap();
@@ -2903,7 +2898,7 @@ pub(crate) mod tests {
             ),
             (&format!("{DIR}/home-arpa/{RECORDS}"), RECORDS_TEXT),
         ])
-        .expect_err("a kind phase 12 adds");
+        .expect_err("a kind that is refused");
         assert_eq!(refused.setting.as_deref(), Some("kind"));
         assert!(refused.to_string().contains("secondary"), "{refused}");
     }
@@ -3958,8 +3953,8 @@ pub(crate) mod tests {
         assert_eq!(all.serial(), Some(zone::SerialScheme::Date));
         assert_eq!(all.query_from().map(<[_]>::len), Some(2));
         assert_eq!(read_meta("query_from = []\n").query_from(), Some(&[][..]));
-        // No table lets `[zones]` decide. A table, with rules or with none, names the rules of
-        // the zone, so `[transfer]` alone closes it as `allow = []` does (review AC-003).
+        // No table lets `[zones]` decide. A table, with rules or with none, names the rules of the
+        // zone, so `[transfer]` alone closes it as `allow = []` does.
         assert_eq!(read_meta("").transfer(), None);
         let one = read_meta("[[transfer.allow]]\nfrom = [\"192.0.2.53\"]\n");
         assert_eq!(one.transfer().map(|rules| rules.rules().len()), Some(1));
@@ -4207,7 +4202,7 @@ pub(crate) mod tests {
 
     /// A checkpoint of a text with a backslash right before a CRLF line end keeps the text and its
     /// comments, and writes the backslash as `\013` in place, so the word keeps the CR. The text
-    /// reads as the zone at the head, and warns no more (ADR-174, review ECP-001).
+    /// reads as the zone at the head, and warns no more.
     #[test]
     fn a_checkpoint_writes_a_backslash_before_a_crlf_line_end_as_a_decimal_escape() {
         let files_text = format!("{FILES}note IN TXT a\\\r\n");
@@ -4276,8 +4271,8 @@ pub(crate) mod tests {
     }
 
     /// A record that the zone at the head holds turned off takes the mark `;off ` in its line, and
-    /// a record turned on loses it, each with its comment and its lifetime as written.
-    /// Review found the line written anew and its comment gone (OF1-002).
+    /// a record turned on loses it, each with its comment and its lifetime as written. Review found
+    /// the line written anew and its comment gone.
     #[test]
     fn a_checkpoint_turns_a_record_off_and_on_in_its_place() {
         let files_text = format!("{FILES};off www 60 IN A 192.0.2.7 ; the old one\n");
@@ -4309,11 +4304,11 @@ pub(crate) mod tests {
 
     /// A record turned on in another case, with another lifetime, or with a name of its data in
     /// another case is the record of its `;off` line by the identity of a record of a set. The
-    /// change between the files and the head names it, and its transaction turns it on (OF1-001).
-    /// The record keeps the comment of its `;off` line, and `Document::apply` writes its line anew
-    /// with it, as the replay keeps the notes of its identity (rule 11, review CR-002), so the
-    /// checkpoint keeps the layout. Break: carry no notes in `Document::carried`, and the line
-    /// comes without its comment, so the export comes.
+    /// change between the files and the head names it, and its transaction turns it on. The record
+    /// keeps the comment of its `;off` line, and `Document::apply` writes its line anew with it, as
+    /// the replay keeps the notes of its identity (rule 11), so the checkpoint keeps the layout.
+    /// Break: carry no notes in `Document::carried`, and the line comes without its comment, so the
+    /// export comes.
     #[test]
     fn a_checkpoint_turns_on_a_record_by_its_identity() {
         let files_text = format!(
@@ -4441,9 +4436,9 @@ pub(crate) mod tests {
 
     /// `change_between` writes the times in the forms of the frames, each case with its lists
     /// written out: a time set and one changed on a record that both serve are an add alone with
-    /// the time of the head; a clear is an add alone with no time; a new lifetime with a time is the
-    /// removal and the add with the time; a turn on with a time at the head is in `off_removed` and
-    /// `added` with the time; a record that both hold with one time adds nothing (A2b-4). Break:
+    /// the time of the head; a clear is an add alone with no time; a new lifetime with a time is
+    /// the removal and the add with the time; a turn on with a time at the head is in `off_removed`
+    /// and `added` with the time; a record that both hold with one time adds nothing. Break:
     /// `times` left empty, or the add alone of a record whose time moved left out.
     #[test]
     fn the_change_of_a_checkpoint_carries_the_times_of_the_head() {
@@ -4494,9 +4489,9 @@ pub(crate) mod tests {
         );
     }
 
-    /// A text that keeps a mark whose time the head dropped is no checkpoint of the head, while
-    /// it holds the same records: so `checkpoint_text` takes the export there, never that text
-    /// (review B4N-001). Break: `same_records` in `checkpoint_reads_as`.
+    /// A text that keeps a mark whose time the head dropped is no checkpoint of the head, while it
+    /// holds the same records: so `checkpoint_text` takes the export there, never that text. Break:
+    /// `same_records` in `checkpoint_reads_as`.
     #[test]
     fn a_text_with_a_stale_mark_is_no_checkpoint_of_the_head() {
         let stale = format!("{TIMED_HEAD}www IN A 192.0.2.80 ;refreshed=2026-10-01T00:00:00Z\n");
@@ -4514,7 +4509,7 @@ pub(crate) mod tests {
 
     /// Two zones of the same records with one time apart are not the same state of a checkpoint,
     /// and they still hold the same records for the thaw, the rollback and the warning of a serial,
-    /// which compare records alone (A2BP-001). Break: the times compared in `same_records`.
+    /// which compare records alone. Break: the times compared in `same_records`.
     #[test]
     fn a_time_apart_is_another_checkpoint_and_the_same_records() {
         let one = timed(&format!(
@@ -4533,8 +4528,8 @@ pub(crate) mod tests {
 
     /// A checkpoint of a change of times alone keeps the layout: each line whose time moved takes
     /// its mark in place, a cleared one loses it, and every other byte of the file stays, comments
-    /// and spacing included (A2b-4). Break: rule 5 giving `Canonical` for every edit, which writes
-    /// the export.
+    /// and spacing included. Break: rule 5 giving `Canonical` for every edit, which writes the
+    /// export.
     #[test]
     fn a_checkpoint_of_times_keeps_every_other_byte() {
         let files_text = String::from(
@@ -4715,12 +4710,11 @@ pub(crate) mod tests {
     }
 
     /// A record that one frame removes and a later one adds again has lost its comment, as the
-    /// replay one by one gives it, though the file still holds its old line. The
-    /// change of the checkpoint clears its notes, so the kept text takes the comment away in place
-    /// (rule 11). It reads back with no comment on the record, and keeps the comments of the
-    /// others. The bound that it gives holds the zone that the text reads back as (review
-    /// CR-A-001). Break: give the change no notes in `change_between`, and the kept text brings
-    /// the comment back, so the export comes.
+    /// replay one by one gives it, though the file still holds its old line. The change of the
+    /// checkpoint clears its notes, so the kept text takes the comment away in place (rule 11). It
+    /// reads back with no comment on the record, and keeps the comments of the others. The bound
+    /// that it gives holds the zone that the text reads back as. Break: give the change no notes in
+    /// `change_between`, and the kept text brings the comment back, so the export comes.
     #[test]
     fn a_comment_that_the_journal_dropped_does_not_come_back_at_the_checkpoint() {
         let files_text = format!("{FILES}www IN A 192.0.2.80 ; the web\n");
@@ -4993,8 +4987,8 @@ pub(crate) mod tests {
 
     /// A record of several lines with its comment after the `)`, turned off. The head keeps the
     /// comment of the record turned off, and the kept text writes its `;off` line anew with that
-    /// comment, carried from the line that went (rule 11, review CR-A-002). Break: carry no notes
-    /// in `Document::carried`, and the export comes.
+    /// comment, carried from the line that went (rule 11). Break: carry no notes in
+    /// `Document::carried`, and the export comes.
     #[test]
     fn a_record_of_several_lines_turned_off_keeps_its_comment_at_the_checkpoint() {
         let files_text = format!("{FILES}txt IN TXT ( \"one\"\n\t\"two\" ) ; the set\n");
@@ -5142,8 +5136,8 @@ mod reads_as_stub_tests {
     /// `reads_as_stub` reads a stub with every check of a stub. A learned stub with a
     /// `records.zone`, a static stub with another master file beside it, and a static stub with a
     /// record that is neither its NS set nor the address of a server inside it each say no, as a
-    /// primary does. A valid stub of each kind says yes (review A-STB-004). Break: the kind read
-    /// from `zone.toml` alone, which takes the three as stubs.
+    /// primary does. A valid stub of each kind says yes. Break: the kind read from `zone.toml`
+    /// alone, which takes the three as stubs.
     #[test]
     fn a_stub_reads_as_a_stub_with_every_check_of_a_stub() {
         let root = Path::new("/config");

@@ -127,10 +127,9 @@ impl TlsFiles {
 
 /// What this machine does, with every value checked.
 ///
-/// The fields are private and the accessors return what is inside. `validate`
-/// is the only way to make one, so a value of this type has been through every
-/// check: `06-rust-style.md` asks for invariants enforced at construction, and a
-/// public field is a way around them. `listen` cannot be emptied after the fact,
+/// The fields are private and the accessors return what is inside. `validate` is the only way to
+/// make one, so a value of this type has been through every check: an invariant is enforced at
+/// construction, and a public field is a way around it. `listen` cannot be emptied after the fact,
 /// and the metrics address cannot be moved on top of a DNS listener.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Node {
@@ -229,14 +228,13 @@ impl Node {
     }
 
     /// Whether the log keeps the four lines that report the fault of one resolution, the ones of
-    /// the target `resolution` (`11-console-parity/04-logs-and-stats.md`, "The errors of a
-    /// resolution").
+    /// the target `resolution`.
     pub fn log_resolution_errors(&self) -> bool {
         self.log_resolution_errors
     }
 
-    /// Where this node asks the telemetry store to run (`11-console-parity/04-logs-and-stats.md`,
-    /// "Statistics in memory"). The disk for every file until the setting comes.
+    /// Where this node asks the telemetry store to run: the disk by default, and memory where
+    /// `telemetry_storage` says so.
     pub fn telemetry_storage(&self) -> state::telemetry::Storage {
         self.telemetry_storage
     }
@@ -947,9 +945,9 @@ impl Node {
     }
 
     /// [`Node::validate`] for `held`. A generation of the history, which a restore carries, is not
-    /// refused for a list of proxies that trusts a whole family: a build before decision 321 took
-    /// such an `http_trust`, and a rollback to that generation runs [`Node::validate`] and refuses
-    /// it then.
+    /// refused for a list of proxies that trusts a whole family: a build from before the refusal of
+    /// such a list took such an `http_trust`, and a rollback to that generation runs
+    /// [`Node::validate`] and refuses it then.
     pub(crate) fn validate_held(
         raw: raw::Node,
         file: &Path,
@@ -1315,10 +1313,9 @@ impl Node {
         }
 
         // A host name with no encrypted listener names nothing a client can reach, so the entry
-        // would do nothing. The doors of the console and of the API count, because decision 324
-        // makes the name the name of the certificate that the server makes for those doors (task
-        // 18 of `11-console-parity/07-web-service.md`). Discovery reads the four DNS lists alone,
-        // so a node with only those doors advertises nothing.
+        // would do nothing. The doors of the console and of the API count, because the name is the
+        // name of the certificate that the server makes for those doors. Discovery reads the four
+        // DNS lists alone, so a node with only those doors advertises nothing.
         if tls_server_name.is_some()
             && tls_listen.is_empty()
             && https_listen.is_empty()
@@ -1589,10 +1586,9 @@ impl Node {
 }
 
 /// The place of the telemetry store that a `node.toml` asks for: `telemetry_storage`, `disk` by
-/// default, and `telemetry_memory_mib`, 64 by default (task 19d of
-/// `11-console-parity/04-logs-and-stats.md`). [`Node::validate`] passes its refusal on, and the
-/// write path reads a refusal as a place that is not known (`ConfigManager::place_asked_by`,
-/// review SP-A-004).
+/// default, and `telemetry_memory_mib`, 64 by default. [`Node::validate`] passes its refusal on,
+/// and the write path reads a refusal as a place that is not known
+/// (`ConfigManager::place_asked_by`).
 pub(crate) fn requested_place(
     raw: &raw::Node,
     file: &Path,
@@ -1956,11 +1952,11 @@ fn listen_entries(
     Ok(entries)
 }
 
-/// The rules of the device of `entry`, read from `text` of `setting`. A device binds a listener
-/// on Linux alone (`linux`), because the kernels of other systems give `SO_BINDTODEVICE` no such
-/// form. An address with a scope and a device is refused, because the scope of an address names a
-/// device too, and the bind takes the scope in place of the device with no error (review
-/// LD-P-002). The server refuses the same at its bind.
+/// The rules of the device of `entry`, read from `text` of `setting`. A device binds a listener on
+/// Linux alone (`linux`), because the kernels of other systems give `SO_BINDTODEVICE` no such form.
+/// An address with a scope and a device is refused, because the scope of an address names a device
+/// too, and the bind takes the scope in place of the device with no error. The server refuses the
+/// same at its bind.
 fn device_rules(
     file: &Path,
     setting: &str,
@@ -2035,9 +2031,9 @@ fn listener_address(
 }
 
 /// Refuse an address and port of `doors`, the list `console_listen`, that a UDP list of DNS in
-/// `taken` also holds. A browser keeps an `Alt-Svc` for a day, so it must not
-/// reach a DNS listener at the UDP port of a door, even in a later revision. Two spellings of one
-/// socket meet ([`same_udp_socket`], reviews HD-P-004 and HD-X-101).
+/// `taken` also holds. A browser keeps an `Alt-Svc` for a day, so it must not reach a DNS listener
+/// at the UDP port of a door, even in a later revision. Two spellings of one socket meet
+/// ([`same_udp_socket`]).
 fn door_ports_kept(
     file: &Path,
     doors: &[SocketAddr],
@@ -2389,16 +2385,15 @@ fn public_of(v4: bool) -> &'static str {
 /// entries and refusals of [`access_list`], and no list whose allow entries hold every public
 /// address of a family ([`no_whole_family`]). Such a list lets any machine choose the address that its failed logins count under.
 ///
-/// The count comes first, so a long list never reaches [`tadoru_core::AccessList::new`] (review
-/// AL-A-005). The refusal of a whole family reads [`tadoru_core::AccessList::allow_entries`],
-/// with no deny applied. So `["0.0.0.0/0", "!192.168.0.0/16"]` is refused, as
-/// `["0.0.0.0/0"]` is. A list with no deny entry gets the answer of before.
+/// The count comes first, so a long list never reaches [`tadoru_core::AccessList::new`]. The
+/// refusal of a whole family reads [`tadoru_core::AccessList::allow_entries`], with no deny
+/// applied. So `["0.0.0.0/0", "!192.168.0.0/16"]` is refused, as `["0.0.0.0/0"]` is. A list with no
+/// deny entry gets the answer of before.
 ///
-/// The refusal reads every public address of a family, not only the whole family (ADR-349, which
-/// closes decision 399). So `["2000::/4"]`, which holds every IPv6 address that the registries
-/// allocate, and a list that holds every public IPv4 address and leaves out `10.0.0.0/8` are
-/// refused as `["0.0.0.0/0"]` is. It
-/// still does not bound a narrower list: `["0.0.0.0/1"]` trusts half of the IPv4 addresses and
+/// The refusal reads every public address of a family, not only the whole family. So
+/// `["2000::/4"]`, which holds every IPv6 address that the registries allocate, and a list that
+/// holds every public IPv4 address and leaves out `10.0.0.0/8` are refused as `["0.0.0.0/0"]` is.
+/// It still does not bound a narrower list: `["0.0.0.0/1"]` trusts half of the IPv4 addresses and
 /// loads. A deny entry adds no way around it, because the refusal reads the allow entries alone.
 fn trusted_proxies(
     file: &Path,
@@ -2426,9 +2421,9 @@ fn trusted_proxies(
 /// name its own client address: in `api_trust` the address that its failed logins count under,
 /// and in `http_trust` the client of its DNS queries. Any other list is given back.
 ///
-/// The refusal reads [`tadoru_core::AccessList::allow_entries`], with no deny applied (ADR-342
-/// point 4), so a deny entry cannot get past it. It runs after [`tadoru_core::AccessList::new`],
-/// so a list that `new` refuses gives the message of `new`.
+/// The refusal reads [`tadoru_core::AccessList::allow_entries`], with no deny applied, so a deny
+/// entry cannot get past it. It runs after [`tadoru_core::AccessList::new`], so a list that `new`
+/// refuses gives the message of `new`.
 ///
 /// A generation of the history ([`crate::Held::History`]) skips it, so a restore takes an archive
 /// whose earlier generations an older build wrote. A rollback to one checks it as
@@ -2479,9 +2474,10 @@ fn whole_family_unchecked() -> bool {
 
 /// Run `run` with no refusal of a list of proxies that trusts a whole family on this thread, and
 /// refuse again when `run` returns or panics. For a test of another crate that needs what a build
-/// before decision 321 wrote, such as a generation with `http_trust = ["0.0.0.0/0"]` in the history
-/// of an archive. Every other check of `node.toml` still runs, and another thread still refuses.
-/// The feature `test-support` turns it on in a build with debug assertions.
+/// from before the refusal of such a list wrote, such as a generation with `http_trust =
+/// ["0.0.0.0/0"]` in the history of an archive. Every other check of `node.toml` still runs, and
+/// another thread still refuses. The feature `test-support` turns it on in a build with debug
+/// assertions.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub fn without_whole_family_refusal<T>(run: impl FnOnce() -> T) -> T {
     /// Gives the state before it back on its drop, a panic included.
@@ -2651,9 +2647,9 @@ fn recursion_list(
 
 /// `http_trust`, read and checked: [`MAX_ALLOW_RECURSION`] entries at most, deny entries counted,
 /// read by [`access_list`], and no list whose allow entries hold every public address of a family
-/// ([`no_whole_family`], ADR-349). Such a list lets any machine on a public DoH listener name a
-/// client of the LAN, and so get past `encrypted_allow_recursion`, the client rules, the bypass
-/// list of blocking and the limits of each client.
+/// ([`no_whole_family`]). Such a list lets any machine on a public DoH listener name a client of
+/// the LAN, and so get past `encrypted_allow_recursion`, the client rules, the bypass list of
+/// blocking and the limits of each client.
 ///
 /// The count comes first, so a long list never reaches [`tadoru_core::AccessList::new`], which
 /// compares every pair of entries.
@@ -3201,10 +3197,9 @@ mod tests {
     }
 
     /// A name loads beside the door of the console or of the API alone, with no encrypted DNS
-    /// listener, because decision 324 makes it the name of the certificate that the server makes
-    /// for those doors. The refusal of a name with none of the six names the two doors.
-    /// Break: `console_listen` and `api_listen` left out of the check, or the refusal that does
-    /// not name them.
+    /// listener, because it is the name of the certificate that the server makes for those doors.
+    /// The refusal of a name with none of the six names the two doors. Break: `console_listen` and
+    /// `api_listen` left out of the check, or the refusal that does not name them.
     #[test]
     fn a_console_only_node_with_a_name_loads() {
         let files = "tls_certificate_file = \"/etc/tadoru/cert.pem\"\n\
@@ -3672,8 +3667,7 @@ mod tests {
         }
     }
 
-    /// Each refusal of the ACME entries of `08-encrypted-transports/06-acme.md`, by the words its
-    /// message carries.
+    /// Each refusal of the ACME entries, by the words its message carries.
     #[test]
     fn what_the_acme_entries_refuse() {
         let refused = |text: &str, words: &str| {
@@ -3816,7 +3810,7 @@ mod tests {
         assert!(error.contains("also in https_listen"), "{error}");
 
         // A wildcard of `http_listen` holds no address of the challenge: the list refuses a
-        // wildcard, so an address of both lists is always the same one (O1 of the plan pass).
+        // wildcard, so an address of both lists is always the same one.
         let error = with("\"0.0.0.0:80\"", "\"192.168.1.2:80\"")
             .unwrap_err()
             .to_string();
@@ -3824,8 +3818,7 @@ mod tests {
         assert!(with("\"192.168.1.3:80\"", "\"192.168.1.2:80\"").is_ok());
     }
 
-    /// Each refusal of the Configuration section of `08-encrypted-transports/01-dot.md`, by the
-    /// words its message carries.
+    /// Each refusal of the DoT entries, by the words its message carries.
     #[test]
     fn what_a_tls_listener_refuses() {
         let refused = |text: &str, words: &str| {
@@ -3989,8 +3982,7 @@ mod tests {
         assert!(defaults.http_help_page());
     }
 
-    /// Each refusal of the Configuration section of `08-encrypted-transports/02-doh.md`, by the
-    /// words its message carries.
+    /// Each refusal of the DoH entries, by the words its message carries.
     #[test]
     fn what_the_http_settings_refuse() {
         let refused = |text: &str, words: &str| {
@@ -4128,8 +4120,7 @@ mod tests {
         assert_eq!(defaults.quic_backlog(), 256);
     }
 
-    /// Each refusal of the Configuration section of `08-encrypted-transports/03-doq.md`, by the
-    /// words its message carries.
+    /// Each refusal of the DoQ entries, by the words its message carries.
     #[test]
     fn what_the_quic_settings_refuse() {
         let refused = |text: &str, words: &str| {
@@ -4964,8 +4955,7 @@ mod tests {
     const FROM_ONE_TO_223: &str = r#""1.0.0.0/8", "2.0.0.0/7", "4.0.0.0/6", "8.0.0.0/5", "16.0.0.0/4", "32.0.0.0/3", "64.0.0.0/2", "128.0.0.0/2", "192.0.0.0/3""#;
 
     /// The same, less `10.0.0.0/8`: every public IPv4 address, with a gap inside the IPv4 space
-    /// where no public address is, so the cover runs across a range that is not public
-    /// (review UC-C2-001).
+    /// where no public address is, so the cover runs across a range that is not public.
     const ALL_BUT_TEN: &str = r#""1.0.0.0/8", "2.0.0.0/7", "4.0.0.0/6", "8.0.0.0/7", "11.0.0.0/8", "12.0.0.0/6", "16.0.0.0/4", "32.0.0.0/3", "64.0.0.0/2", "128.0.0.0/2", "192.0.0.0/3""#;
 
     /// Lists that each of the three lists of proxies reads: named proxies, private and special
@@ -4984,10 +4974,11 @@ mod tests {
         r#""2000::/5""#,
     ];
 
-    /// The public IPv4 spans are `0.0.0.0/0` less the ranges of ADR-349, worked out by hand, and
-    /// the IPv6 span is `2000::/4`.
+    /// The public IPv4 spans are `0.0.0.0/0` less `224.0.0.0/3`, `0.0.0.0/8`, `10.0.0.0/8`,
+    /// `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12` and `192.168.0.0/16`,
+    /// worked out by hand, and the IPv6 span is `2000::/4`.
     #[test]
-    fn the_public_spans_are_those_of_the_adr() {
+    fn the_public_spans_are_worked_out_by_hand() {
         let v4: Vec<(u128, u128)> = [
             (0x0100_0000, 0x09ff_ffff),
             (0x0b00_0000, 0x643f_ffff),
@@ -5109,11 +5100,10 @@ mod tests {
         }
     }
 
-    /// A list of named proxies with a deny entry inside one of their ranges is read, in
-    /// `api_trust` and in `http_trust`. The denied address is not believed, the rest of the range
-    /// is, and the list survives a write and a read of a generation with every sign, through the
-    /// file shape, the value that `GET /api/node` shows, and a `PATCH` of that value (ADR-342
-    /// point 6).
+    /// A list of named proxies with a deny entry inside one of their ranges is read, in `api_trust`
+    /// and in `http_trust`. The denied address is not believed, the rest of the range is, and the
+    /// list survives a write and a read of a generation with every sign, through the file shape,
+    /// the value that `GET /api/node` shows, and a `PATCH` of that value.
     #[test]
     fn the_lists_of_proxies_take_a_deny_entry_inside_a_proxy_range() {
         for (setting, read) in [
@@ -5191,11 +5181,11 @@ mod tests {
         assert_eq!(read(&parse(&edited).unwrap()), list, "{edited}");
     }
 
-    /// The lists of allow entries alone that `manual/server/configuration.md` gives for an older build
-    /// allow the same addresses as the examples with a deny entry before them, no more (reviews
-    /// AT-C-001, Z-001 and AT-C2-001). The test reads both from the page, so a change of the page
-    /// alone that trusts one more address fails it. Deleting the deny entries alone would allow
-    /// more. The recursion example holds for both recursion lists, which share one reader.
+    /// The lists of allow entries alone that `manual/server/configuration.md` gives for an older
+    /// build allow the same addresses as the examples with a deny entry before them, no more. The
+    /// test reads both from the page, so a change of the page alone that trusts one more address
+    /// fails it. Deleting the deny entries alone would allow more. The recursion example holds for
+    /// both recursion lists, which share one reader.
     #[test]
     fn the_lists_for_an_older_build_keep_what_a_deny_entry_leaves_out() {
         let page = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -6103,7 +6093,7 @@ mod tests {
     }
 
     /// The doors and the responder of ACME take no device: an entry with one is not an address
-    /// there, as before (review Q4 of decision 576).
+    /// there, as before.
     #[test]
     fn the_doors_take_no_device() {
         for (setting, port) in [
