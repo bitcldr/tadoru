@@ -1,16 +1,16 @@
 //! Which zones' servers hear part of a client's address (RFC 7871 section 12.1).
 //!
 //! Never a server of the root, of a top-level domain, or of an effective top-level domain. The
-//! depth of a zone does not decide it: `co.uk` and `example.com` both have two labels, and only
-//! one of them is somebody's own. So the rule reads the apex of the zone asked, and refuses three
-//! cases. See `docs/05-recursive-resolver/08-ecs.md`.
+//! depth of a zone does not decide it: `co.uk` and `example.com` both have two labels, and only one
+//! of them is somebody's own. So the rule reads the apex of the zone asked, and refuses three
+//! cases.
 
 use dns_proto::Name;
 
 /// Multi-label public suffixes this build knows. A short list of the common ones rather than the
 /// whole Public Suffix List, which is a data file of thousands of entries with wildcard and
-/// exception rules. Taking that on is a decision about a dependency, which the feature file
-/// records. An operator adds a suffix this list misses with `ecs_exclude`.
+/// exception rules. Taking that on is a decision about a dependency. An operator adds a suffix this
+/// list misses with `ecs_exclude`.
 pub const MULTI_LABEL_SUFFIXES: &[&str] = &[
     "ac.jp", "ac.uk", "co.il", "co.in", "co.jp", "co.kr", "co.nz", "co.uk", "co.za", "com.ar",
     "com.au", "com.br", "com.cn", "com.hk", "com.mx", "com.pl", "com.sg", "com.tr", "com.tw",

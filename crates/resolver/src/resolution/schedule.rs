@@ -42,9 +42,8 @@ use crate::upstream::{Upstream, UpstreamAddress};
 
 /// How an attempt follows the attempts before it.
 ///
-/// A race starts its exchanges in pairs (`11-console-parity/05-resolver-and-forwarders.md`, "The
-/// scheduler of a route"). The backoff comes once before a pair, so only its first member waits,
-/// and no member of the first pair is a retry.
+/// A race starts its exchanges in pairs. The backoff comes once before a pair, so only its first
+/// member waits, and no member of the first pair is a retry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Turn {
     /// The first attempt of the resolution: it waits for no backoff and is no retry.
@@ -166,9 +165,9 @@ pub(super) struct Schedule<'a> {
     /// The length of the order, and at least one.
     ordered: usize,
     /// Where the next attempt stands in the order, counted on past its end so the turns of the
-    /// addresses follow it. A move to an open connection puts it there, and the attempts after
-    /// the move go on from it. They started again from the number of the attempt, which asked
-    /// the moved-to upstream twice and skipped the next one (R-UF-002).
+    /// addresses follow it. A move to an open connection puts it there, and the attempts after the
+    /// move go on from it. They started again from the number of the attempt, which asked the
+    /// moved-to upstream twice and skipped the next one.
     cursor: usize,
     /// Where the next attempt goes instead of the turn order, with the turn of its address,
     /// after a connect found no socket left.
@@ -281,9 +280,9 @@ impl<'a> Schedule<'a> {
         };
         // A suspect upstream, or one whose rest is over, gets the server's own probe first, and the
         // order is read again after it, with no second claim. A client question never settles a
-        // rest, so no client chooses which upstream rests (R-UFA-001). A probe that could not be
-        // sent gave its claims back, and where the route is at rest its cause is the answer: the
-        // budget, the sockets or the deadline of this machine, not `resting` (R-UF2-001).
+        // rest, so no client chooses which upstream rests. A probe that could not be sent gave its
+        // claims back, and where the route is at rest its cause is the answer: the budget, the
+        // sockets or the deadline of this machine, not `resting`.
         if let Some(probe) = order.probe.take() {
             let sent = resolution
                 .probe(
@@ -354,7 +353,7 @@ impl<'a> Schedule<'a> {
         let moving = self.moved.is_some();
         let place = self.moved.take().unwrap_or(self.cursor);
         // A move goes on from the place it moved to, and never back behind the cursor, where a
-        // member of a race that ended meanwhile already took its place (review A-01).
+        // member of a race that ended meanwhile already took its place.
         self.cursor = self.cursor.max(place + 1);
         let (chosen, address, rotated, target) = self.spot(place);
 
@@ -404,8 +403,8 @@ impl<'a> Schedule<'a> {
     }
 
     /// The member that the next [`Self::place`] takes, without taking it: the move where there is
-    /// one, and the cursor otherwise. A race reads it to admit the member, or to defer the place
-    /// to the next pair with no attempt used (review RACE-01).
+    /// one, and the cursor otherwise. A race reads it to admit the member, or to defer the place to
+    /// the next pair with no attempt used.
     pub(super) fn peek(&self) -> Busy {
         let (upstream, _, _, target) = self.spot(self.moved.unwrap_or(self.cursor));
         Busy { upstream, target }
@@ -474,7 +473,7 @@ impl<'a> Schedule<'a> {
         };
         // The rests again, before each send. Where every upstream of the route rests by now, a
         // probe that another resolution sent heard nothing, and no question may go to a route at
-        // rest but its probe. The order was read before that (R-UF-001).
+        // rest but its probe. The order was read before that.
         if self
             .health
             .every_upstream_rests(self.upstreams, Instant::now())
@@ -634,12 +633,12 @@ impl<'a> Schedule<'a> {
                 | UpstreamError::Http { .. }
                 | UpstreamError::Unwalkable { .. },
             ) => health.record_unanswered(chosen, address, target, protocol.label(), timeout),
-            // A socket error after a query left is the network saying the server is not there,
-            // such as an ICMP port unreachable on the connected datagram socket (RFC 9520
-            // section 2.3). It sinks the upstream as a timeout does. Without it, a router whose
-            // DNS port closed kept its last average and took the first attempt of every
-            // resolution. A socket error before anything left, such as a bind that failed, is
-            // this machine's own and records nothing. Found by review of the plan.
+            // A socket error after a query left is the network saying the server is not there, such
+            // as an ICMP port unreachable on the connected datagram socket (RFC 9520 section 2.3).
+            // It sinks the upstream as a timeout does. Without it, a router whose DNS port closed
+            // kept its last average and took the first attempt of every resolution. A socket error
+            // before anything left, such as a bind that failed, is this machine's own and records
+            // nothing.
             Err(UpstreamError::Socket { .. }) if exchange.used.total() > 0 => {
                 health.record_unanswered(chosen, address, target, protocol.label(), timeout);
             }
@@ -684,24 +683,22 @@ impl<'a> Schedule<'a> {
                 self.rejected = Some(reply);
             }
             Ok(answer) => return Verdict::Answer(answer),
-            // A full socket budget is ours, not the upstream's. A new socket elsewhere would
-            // meet the same refusal, so retrying would spend the backoff and the deadline to
-            // reach the same answer. An upstream with an open pooled connection needs no new
-            // socket, so the next attempt goes to the first such upstream after this one in
-            // the turn order, with no backoff. The move counts as an attempt, so the bound
-            // on attempts stays the same.
+            // A full socket budget is ours, not the upstream's. A new socket elsewhere would meet
+            // the same refusal, so retrying would spend the backoff and the deadline to reach the
+            // same answer. An upstream with an open pooled connection needs no new socket, so the
+            // next attempt goes to the first such upstream after this one in the turn order, with
+            // no backoff. The move counts as an attempt, so the bound on attempts stays the same.
             // The search follows the order from where this attempt stands, so it reaches an
-            // upstream at rest only after every other one. The numbers of the list took a
-            // resting upstream ahead of one that answers. Found by the plan pass.
-            // In a race it passes over each upstream and each address of a member that is out
-            // (`busy`), so the move never asks one upstream or one address twice in a pair, and
-            // two attempts never charge the allowance of one address at once (review RACE-01).
-            // The single path passes no member, and searches as it did.
+            // upstream at rest only after every other one. The numbers of the list took a resting
+            // upstream ahead of one that answers. In a race it passes over each upstream and each
+            // address of a member that is out (`busy`), so the move never asks one upstream or one
+            // address twice in a pair, and two attempts never charge the allowance of one address
+            // at once. The single path passes no member, and searches as it did.
             Err(error @ UpstreamError::NoSocketsLeft { .. }) => {
                 let ordered = self.ordered;
                 // From the cursor where it went past this place: in a race, a member started after
-                // this one can have ended already, and its upstream was asked (review A-01). One
-                // attempt at a time has its cursor right after this place, as before.
+                // this one can have ended already, and its upstream was asked. One attempt at a
+                // time has its cursor right after this place, as before.
                 let from = self.cursor.max(place + 1);
                 let next = (0..ordered - 1).map(|step| from + step).find(|next| {
                     self.order
@@ -747,8 +744,7 @@ impl<'a> Schedule<'a> {
     /// no rest and no failure. It never reaches the end of `UpstreamClient::resolve_within`, which
     /// counts each exchange, so it is counted here, once: one question in
     /// `dns_upstream_queries_total` under its protocol, and one choice of its upstream in
-    /// `dns_upstream_chosen_total` (`11-console-parity/05-resolver-and-forwarders.md`,
-    /// "Accounting").
+    /// `dns_upstream_chosen_total`.
     ///
     /// It takes `exchange`, the future of the attempt, and drops it first, so the count of what
     /// left is read after every query the drop gives back went back, and never before. Before the
@@ -1138,10 +1134,10 @@ mod tests {
         }
     }
 
-    /// `lose` drops the exchange before it reads what left (review 5A-06). A DoT query whose frame
-    /// the connection wrote is counted as sent only when its exchange drops, so a read before the
-    /// drop sees nothing. The server reads nothing and never answers, so the exchange still waits
-    /// when it is lost: it is charged its one query over TLS, and it is a lost step. Break: read
+    /// `lose` drops the exchange before it reads what left. A DoT query whose frame the connection
+    /// wrote is counted as sent only when its exchange drops, so a read before the drop sees
+    /// nothing. The server reads nothing and never answers, so the exchange still waits when it is
+    /// lost: it is charged its one query over TLS, and it is a lost step. Break: read
     /// `sends.left()` before `drop(exchange)` in `lose`, and the query is charged nothing and is no
     /// step.
     #[tokio::test]
@@ -1186,7 +1182,7 @@ mod tests {
         schedule.lose(&attempt, exchange, &mut path);
         assert!(
             attempt.sends.settled(),
-            "a lost exchange is marked settled, so its connection keeps it apart (task 6)"
+            "a lost exchange is marked settled, so its connection keeps it apart"
         );
         let left = schedule
             .allowances
@@ -1280,7 +1276,7 @@ mod tests {
     }
 
     /// A move after a socket shortage passes over the members of a race that are out, at their
-    /// upstream and at their address (reviews RACE-01, 5A-02). Each member out is a real attempt.
+    /// upstream and at their address. Each member out is a real attempt.
     ///
     /// - A, B, C, with open connections to B and C, which hold the budget. A finds no socket. With
     ///   nobody out the move goes to B, with B out to C, and with B and C out it ends with no socket.
@@ -1347,11 +1343,11 @@ mod tests {
         }
     }
 
-    /// A move goes on from the cursor, never back to a place that a member started after it
-    /// already took (review A-01). A, B and C, with open connections to B and C, which hold the
-    /// budget. A and B go out as a pair, B answers first, and A then finds no socket: the move
-    /// goes to C, and B, asked already, is not asked again. Break: search from the place of A, as
-    /// one attempt at a time did, and the move goes to B.
+    /// A move goes on from the cursor, never back to a place that a member started after it already
+    /// took. A, B and C, with open connections to B and C, which hold the budget. A and B go out as
+    /// a pair, B answers first, and A then finds no socket: the move goes to C, and B, asked
+    /// already, is not asked again. Break: search from the place of A, as one attempt at a time
+    /// did, and the move goes to B.
     #[tokio::test]
     async fn a_move_goes_on_from_the_cursor() {
         let (_peers, upstreams, client) = dot_peers(3, 2).await;
@@ -1406,8 +1402,8 @@ mod tests {
         );
     }
 
-    /// `lose` sets the settle mark before it drops the exchange (review T6-01): an exchange that
-    /// reads the mark of its `Sends` as it drops sees it set. Break: set the mark after the drop.
+    /// `lose` sets the settle mark before it drops the exchange: an exchange that reads the mark of
+    /// its `Sends` as it drops sees it set. Break: set the mark after the drop.
     #[tokio::test]
     async fn lose_marks_the_exchange_before_it_drops_it() {
         struct Watch {
@@ -1468,14 +1464,14 @@ mod tests {
     }
 
     /// Each turn waits the backoff and counts a retry as the single path of today does, and the
-    /// turns of a pair as the race needs them (RACE-03). An address with no allowance left is
-    /// skipped after the backoff and the count of its retry, and an unwalkable one before both. A
-    /// second member waits for nothing and counts nothing in the first pair, and counts a retry
-    /// in a later one. A retry with 60 ms left of a deadline waits those 60 ms, not the backoff,
-    /// and then stops with no retry counted (review 5A-01). The clock is paused, so a wait is
-    /// exactly the backoff of 100 ms or what is left. Breaks: check the allowance in `place`,
-    /// before the wait (the skip then waits 0 ms); check the unwalkable address in `ready` (it then
-    /// waits 100 ms); count `Beside` as a retry; count the retry in `place` (the stop counts one).
+    /// turns of a pair as the race needs them. An address with no allowance left is skipped after
+    /// the backoff and the count of its retry, and an unwalkable one before both. A second member
+    /// waits for nothing and counts nothing in the first pair, and counts a retry in a later one. A
+    /// retry with 60 ms left of a deadline waits those 60 ms, not the backoff, and then stops with
+    /// no retry counted. The clock is paused, so a wait is exactly the backoff of 100 ms or what is
+    /// left. Breaks: check the allowance in `place`, before the wait (the skip then waits 0 ms);
+    /// check the unwalkable address in `ready` (it then waits 100 ms); count `Beside` as a retry;
+    /// count the retry in `place` (the stop counts one).
     #[tokio::test(start_paused = true)]
     async fn the_turns_wait_and_count_as_the_single_path_and_a_pair_need() {
         let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();

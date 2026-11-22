@@ -1,8 +1,8 @@
 //! One check of one record set: its signatures against the keys of its zone, and the bounds on the
 //! crypto work that check can spend.
 //!
-//! No IO, no lock, and no clock: the time comes in as an argument. So every rule is a unit test with
-//! hand-written records. See `docs/07-dnssec-validation/02-signature-validation.md`.
+//! No IO, no lock, and no clock: the time comes in as an argument. So every rule is a unit test
+//! with hand-written records.
 
 use dns_proto::{Algorithm, Dnskey, Name, ProtoError, Rrsig, Ttl};
 use tadoru_core::{CryptoLimit, RecordSet};
@@ -25,7 +25,8 @@ pub struct CryptoLimits {
     pub calls: u32,
     /// Failed crypto calls for one resolution. A failed call is pure waste, and KeyTrap is failures.
     pub failures: u32,
-    /// SHA-1 calls of NSEC3 hashing for one resolution. `03-denial-of-existence.md` sets the number.
+    /// SHA-1 calls of NSEC3 hashing for one resolution. 2400, which is sixteen names hashed at the
+    /// 150 iterations that are the most NSEC3 allows.
     pub hashes: u32,
 }
 
@@ -217,7 +218,7 @@ pub struct Verified {
     /// The expiration of the signature that verified, so a stale answer is never served as secure
     /// past it.
     pub expiration: SerialTime,
-    /// Whether a wildcard made this set, which `03-denial-of-existence.md` proves.
+    /// Whether a wildcard made this set, which the denial proof proves.
     pub expansion: Expansion,
     pub key_tag: u16,
     pub algorithm: Algorithm,

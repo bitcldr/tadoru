@@ -46,10 +46,9 @@ pub struct Candidate {
     pub entrant: Entrant,
     pub reply: Message<'static>,
     /// When the poll of its exchange completed, not when its judgement starts. A reply that waits
-    /// while another is judged is aged from here (review RACE-04). The pipeline polls the race all
-    /// the time beside a judgement, so this is when the reply came. Where the race is not polled
-    /// for a while, replies that came meanwhile complete in one poll, and they come out in the
-    /// order of the members (review R5D-V2-01).
+    /// while another is judged is aged from here. The pipeline polls the race all the time beside a
+    /// judgement, so this is when the reply came. Where the race is not polled for a while, replies
+    /// that came meanwhile complete in one poll, and they come out in the order of the members.
     pub arrived: std::time::Instant,
 }
 
@@ -87,8 +86,7 @@ struct Out<'a> {
     exchange: Pin<Box<dyn Future<Output = Exchange> + Send + 'a>>,
     path: Path,
     /// The exchange and the moment its poll completed, kept until the race ends the member, so a
-    /// member that completed stays out until its result and its charges are taken (review
-    /// R5D-V2-02).
+    /// member that completed stays out until its result and its charges are taken.
     done: Option<(Exchange, std::time::Instant)>,
 }
 
@@ -225,8 +223,7 @@ impl<'a> Race<'a> {
     /// [`Race::join`] ends the path with its step.
     ///
     /// Call it once, after `next` answered `None`. It takes what it answers out of the race, so a
-    /// second call answers what is left: an error of the schedule, never the failure reply again
-    /// (review A-08).
+    /// second call answers what is left: an error of the schedule, never the failure reply again.
     pub fn unanswered(&mut self) -> (Option<Entrant>, Result<Message<'static>, UpstreamError>) {
         if let Some(error) = self.ends.take() {
             return (None, Err(error));
@@ -238,8 +235,8 @@ impl<'a> Race<'a> {
     }
 
     /// Whether two members of the race were out at once at some point, and each of them sent a
-    /// query, so it counts as a race. A member that found no socket sent nothing, and does not
-    /// make a race (review A-02).
+    /// query, so it counts as a race. A member that found no socket sent nothing, and does not make
+    /// a race.
     pub fn raced(&self) -> bool {
         let sent = |entrant: Entrant| {
             self.sent.contains(&entrant)
@@ -467,9 +464,9 @@ impl<'a> Race<'a> {
     /// moment it completed, and end the first one that completed, by that moment and then by the
     /// order of the members. Answers whether one ended. A member that completed stays out until it
     /// is ended, so the pair is not over and no new pair starts while its result waits, and its
-    /// allowance is charged before any member after it reads one (review R5D-V2-02). The caller
-    /// fills the pair again before it ends the next, so the refill of a member that moved to an
-    /// open connection comes before the next member is taken.
+    /// allowance is charged before any member after it reads one. The caller fills the pair again
+    /// before it ends the next, so the refill of a member that moved to an open connection comes
+    /// before the next member is taken.
     fn take_one(&mut self, cx: &mut Context<'_>) -> bool {
         for out in self.out.iter_mut().filter(|out| out.done.is_none()) {
             if let Poll::Ready(exchange) = out.exchange.as_mut().poll(cx) {
@@ -596,8 +593,8 @@ pub(super) struct Member {
 /// each step is kept or counted once.
 ///
 /// Pass `selected` as `None` only where no member's step is a reply. A member that failed keeps a
-/// reply step, such as REFUSED, and [`Path::answered`] then reads that step (review R5C-02). The
-/// race selects the failure reply of the schedule where it goes out, so its step is last.
+/// reply step, such as REFUSED, and [`Path::answered`] then reads that step. The race selects the
+/// failure reply of the schedule where it goes out, so its step is last.
 ///
 /// A judgement path keeps the purposes of its steps, the chain questions of a validation, and a
 /// step of it with the purpose `Answer` becomes `Chain`, so it is never the answer.
@@ -706,12 +703,12 @@ mod tests {
     /// The selected member comes last with its own outcome, and `answered` reads it. The other
     /// candidate is lost, a member that failed keeps its code, a dropped one stays lost, and the
     /// judgement of the other candidate comes after its own step. The selected member started
-    /// first, so the order of `members` is not the order of the path. Breaks (review R5C-03): join
-    /// the members in their order with no move of the selected one, and the literal of the path
-    /// fails first, and `answered` then reads the SERVFAIL of member 2, because member 1 went in
-    /// first and was marked lost; skip `lose_replies`, and the literal of the path fails, as
-    /// member 3 keeps its answer, while `answered` still reads member 1, the last step. The test of
-    /// the control with nothing selected is the one where that break changes `answered`.
+    /// first, so the order of `members` is not the order of the path. Breaks: join the members in
+    /// their order with no move of the selected one, and the literal of the path fails first, and
+    /// `answered` then reads the SERVFAIL of member 2, because member 1 went in first and was
+    /// marked lost; skip `lose_replies`, and the literal of the path fails, as member 3 keeps its
+    /// answer, while `answered` still reads member 1, the last step. The test of the control with
+    /// nothing selected is the one where that break changes `answered`.
     #[test]
     fn the_selected_step_is_last_and_is_the_answer() {
         let members = vec![
@@ -747,13 +744,13 @@ mod tests {
         IpAddr::V4(Ipv4Addr::new(192, 0, 2, last))
     }
 
-    /// A failure reply that the schedule kept is the selected one where no candidate passed, so
-    /// the path ends with its code and `answered` reads it, though a candidate replied after it.
+    /// A failure reply that the schedule kept is the selected one where no candidate passed, so the
+    /// path ends with its code and `answered` reads it, though a candidate replied after it.
     /// Controls: the same members with nothing selected, and `answered` reads the REFUSED of the
-    /// member that failed, the last reply step, so `None` is only for members with no reply step
-    /// (review R5C-02). A candidate and a timeout with nothing selected, and `answered` finds
-    /// nothing at all, because the candidate is lost and the timeout is no reply. Break: skip
-    /// `lose_replies`, and `answered` reads the candidate in both controls.
+    /// member that failed, the last reply step, so `None` is only for members with no reply step. A
+    /// candidate and a timeout with nothing selected, and `answered` finds nothing at all, because
+    /// the candidate is lost and the timeout is no reply. Break: skip `lose_replies`, and
+    /// `answered` reads the candidate in both controls.
     #[test]
     fn a_failure_reply_is_the_answer_where_it_is_selected() {
         let members = || {
@@ -1037,9 +1034,9 @@ mod tests {
 
         /// After `settle`, no query of the loser leaves: no stream after a truncated datagram, and
         /// no retry without the OPT record after FORMERR. Its server hears one datagram. A silent
-        /// loser that is settled takes no sample and no silence, so its average stays (review
-        /// A-03). Controls: with no `settle`, the truncated loser asks over TCP, the loser with
-        /// FORMERR asks again without the OPT record, and the silent one is sampled at the timeout.
+        /// loser that is settled takes no sample and no silence, so its average stays. Controls:
+        /// with no `settle`, the truncated loser asks over TCP, the loser with FORMERR asks again
+        /// without the OPT record, and the silent one is sampled at the timeout.
         ///
         /// The clock orders nothing. Both servers hold their replies at a gate. The
         /// winner's opens once both servers heard their query, and the loser's only after the
@@ -1367,10 +1364,10 @@ mod tests {
             );
         }
 
-        /// `next` dropped at each point and made again loses nothing (review RACE-02):
+        /// `next` dropped at each point and made again loses nothing:
         ///
         /// - during the backoff before the second pair: the third upstream is asked once, after one
-        ///   backoff of 500 ms, not two, which would take 1 s (review R5D-V2-03);
+        ///   backoff of 500 ms, not two, which would take 1 s;
         /// - while every member is out and waits: each server hears one datagram;
         /// - with a candidate in the queue: the next call gives it at once.
         ///
@@ -1421,7 +1418,7 @@ mod tests {
             );
             assert_eq!(count(&handle, UPSTREAM_RETRIES), 1);
 
-            // Two delays apart, so the winner is the first whatever the load (review A-06).
+            // Two delays apart, so the winner is the first whatever the load.
             let one = server(answer(1), 60).await;
             let two = server(answer(2), 120).await;
             let upstreams = [Upstream::udp([one.address]), Upstream::udp([two.address])];
@@ -1694,18 +1691,18 @@ mod tests {
             }
         }
 
-        /// The property of the accounting and of admission. For every set of what three servers
-        /// do (answer, fail, keep silent, or truncate and answer over TCP), in two orders of
-        /// arrival, settled at the first candidate or run to the end, each exchange begun counts
-        /// once in `dns_upstream_queries_total`, each server hears what the members' steps say
-        /// they sent it, its allowance is charged that much, nothing leaves after the end, and no
-        /// member went out beside one of its upstream or its address (the log of `send`). The
-        /// same holds where two servers are one upstream of two addresses, where one address is
-        /// listed twice, and where the attempts pass the upstreams (reviews A-04, Codex-03). 418
-        /// cases on sixteen threads, each with a recorder of its own and its servers made once, so the
-        /// property binds few sockets beside the other tests. Breaks: count a dropped
-        /// member twice in `lose`; drop the check of a clash in `admits` (the log, and the
-        /// assertion in `send`); charge a dropped member nothing in `lose`.
+        /// The property of the accounting and of admission. For every set of what three servers do
+        /// (answer, fail, keep silent, or truncate and answer over TCP), in two orders of arrival,
+        /// settled at the first candidate or run to the end, each exchange begun counts once in
+        /// `dns_upstream_queries_total`, each server hears what the members' steps say they sent
+        /// it, its allowance is charged that much, nothing leaves after the end, and no member went
+        /// out beside one of its upstream or its address (the log of `send`). The same holds where
+        /// two servers are one upstream of two addresses, where one address is listed twice, and
+        /// where the attempts pass the upstreams. 418 cases on sixteen threads, each with a
+        /// recorder of its own and its servers made once, so the property binds few sockets beside
+        /// the other tests. Breaks: count a dropped member twice in `lose`; drop the check of a
+        /// clash in `admits` (the log, and the assertion in `send`); charge a dropped member
+        /// nothing in `lose`.
         #[test]
         fn every_case_counts_each_exchange_once() {
             let four = [Does::Answers, Does::Fails, Does::Silent, Does::Truncates];
@@ -1793,12 +1790,12 @@ mod tests {
         }
 
         /// A candidate's `arrived` is when its exchange completed, not when its member was first
-        /// woken (review R5D-V2-01). The first member hears a datagram of another ID at 10 ms and
-        /// its answer at 60 ms, the second its answer at 30 ms: polled all the time, as the
-        /// pipeline polls it, the second comes out first, with the earlier `arrived`. Replies that
-        /// came while the race was not polled at all complete in one poll and come out in the
-        /// order of the members, as the doc of `Candidate::arrived` says. Break: stamp the first
-        /// wake of a member, and the first member, woken at 10 ms, comes out first.
+        /// woken. The first member hears a datagram of another ID at 10 ms and its answer at 60 ms,
+        /// the second its answer at 30 ms: polled all the time, as the pipeline polls it, the
+        /// second comes out first, with the earlier `arrived`. Replies that came while the race was
+        /// not polled at all complete in one poll and come out in the order of the members, as the
+        /// doc of `Candidate::arrived` says. Break: stamp the first wake of a member, and the first
+        /// member, woken at 10 ms, comes out first.
         #[tokio::test]
         async fn a_candidate_arrives_when_its_exchange_completes() {
             let first = noisy(1, 10, 60).await;
@@ -1864,14 +1861,14 @@ mod tests {
             );
         }
 
-        /// Members that complete together are ended one at a time, and each stays out until it
-        /// is ended (review R5D-V2-02). A fails and B answers, both before the race is polled
-        /// again: B comes out, and no new pair asks C, with no backoff. A and B both fail together
-        /// twice: each server hears two queries and is charged two, in order. While B waits to be
-        /// ended, no pair and no attempt is reserved: the race used two attempts in one pair, which
-        /// the count of pairs and of attempts reads at the end, whatever the timer of a backoff
-        /// does (review R5D-V3-01). Break: let the pair end while a member that completed waits
-        /// (`fill` reads only the members that have not completed), and a second pair is reserved.
+        /// Members that complete together are ended one at a time, and each stays out until it is
+        /// ended. A fails and B answers, both before the race is polled again: B comes out, and no
+        /// new pair asks C, with no backoff. A and B both fail together twice: each server hears
+        /// two queries and is charged two, in order. While B waits to be ended, no pair and no
+        /// attempt is reserved: the race used two attempts in one pair, which the count of pairs
+        /// and of attempts reads at the end, whatever the timer of a backoff does. Break: let the
+        /// pair end while a member that completed waits (`fill` reads only the members that have
+        /// not completed), and a second pair is reserved.
         ///
         /// A refill after a move to an open connection waits for no backoff, but it cannot find a
         /// member of its pair that completed and waits: a member meets no socket in its first poll,
@@ -1910,7 +1907,7 @@ mod tests {
             assert_eq!(
                 (race.pairs, race.used),
                 (1, 2),
-                "no pair and no attempt was reserved while B waited (review R5D-V3-01)"
+                "no pair and no attempt was reserved while B waited"
             );
 
             let a = server(Act::Code(Rcode::SERVFAIL), 0).await;
@@ -1950,8 +1947,8 @@ mod tests {
         }
 
         /// The rest of an upstream keeps it from the place beside another: one upstream awake and
-        /// one at rest send one query, to the awake one (review A-05). Break: drop the check of a
-        /// rest in `admits`, and the resting one is asked too.
+        /// one at rest send one query, to the awake one. Break: drop the check of a rest in
+        /// `admits`, and the resting one is asked too.
         #[tokio::test]
         async fn an_upstream_at_rest_goes_beside_nobody() {
             let awake = server(answer(1), 30).await;
@@ -2002,15 +1999,15 @@ mod tests {
             assert!(!race.raced());
         }
 
-        /// A place skipped because its chain cannot be walked is filled again in its pair: in
-        /// the first pair with no wait and no retry, and in a later pair once the pair waited its
+        /// A place skipped because its chain cannot be walked is filled again in its pair: in the
+        /// first pair with no wait and no retry, and in a later pair once the pair waited its
         /// backoff, counted as one retry. A `next` dropped every millisecond around the refill
         /// changes none of it: the same servers hear one query each, the attempts used are the
-        /// same, and so is the count (review A-05). Every server answers, at once or after 20 ms,
-        /// so the client waits up to 2 s: a stall of a loaded machine is no timeout, where 300 ms
-        /// once was one in a run of the suite. Breaks: give the refill of a later pair the turn
-        /// `RetryBeside` before it waited (no backoff and the retry counts differ); count the skip
-        /// as no attempt (a fifth place goes out).
+        /// same, and so is the count. Every server answers, at once or after 20 ms, so the client
+        /// waits up to 2 s: a stall of a loaded machine is no timeout, where 300 ms once was one in
+        /// a run of the suite. Breaks: give the refill of a later pair the turn `RetryBeside`
+        /// before it waited (no backoff and the retry counts differ); count the skip as no attempt
+        /// (a fifth place goes out).
         #[tokio::test]
         async fn a_skipped_place_is_filled_again_in_its_pair() {
             let patient = |retries, backoff| {
@@ -2117,8 +2114,8 @@ mod tests {
             );
         }
 
-        /// Two upstreams that list one address are one server, and never go in one pair: one
-        /// query at a time (review A-05). Break: drop the check of the address in `admits`.
+        /// Two upstreams that list one address are one server, and never go in one pair: one query
+        /// at a time. Break: drop the check of the address in `admits`.
         #[tokio::test]
         async fn one_address_listed_twice_is_one_server() {
             let one = server(answer(1), 30).await;
@@ -2172,7 +2169,7 @@ mod tests {
         /// A member that finds no socket moves to an upstream with an open connection, and its
         /// place in the pair is filled with that move: A has no connection, B and C hold the two
         /// sockets of the budget, so the pair is B and C, as `Beside`, with no retry and no new
-        /// connection (review A-05). Break: fill no place after a move, and C is not asked.
+        /// connection. Break: fill no place after a move, and C is not asked.
         #[tokio::test]
         async fn a_move_fills_its_place_in_the_pair() {
             let (peers, upstreams, client) = dot_peers(3, 2).await;
@@ -2215,9 +2212,9 @@ mod tests {
 
         /// An upstream with no sample that keeps meeting a shortage of this machine goes alone,
         /// gets no sample, and stays first, while the next upstream answers each question by the
-        /// move (RACE-08, review A-05). A has no connection and no socket is free, and B holds
-        /// the one socket. Break: give the upstream with no sample a place beside, and B is asked
-        /// beside A as well as by the move.
+        /// move. A has no connection and no socket is free, and B holds the one socket. Break: give
+        /// the upstream with no sample a place beside, and B is asked beside A as well as by the
+        /// move.
         #[tokio::test]
         async fn an_unknown_upstream_short_of_sockets_stays_alone() {
             let (_peers, upstreams, client) = dot_peers(2, 1).await;

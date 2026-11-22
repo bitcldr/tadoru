@@ -1,6 +1,5 @@
 //! Plain DNS over TCP to a `tcp://` forwarder: one connection per key, shared by every query, as
-//! RFC 7766 section 6.2.1 asks (`11-console-parity/05-resolver-and-forwarders.md`, "`tcp://`
-//! forwarders").
+//! RFC 7766 section 6.2.1 asks.
 //!
 //! The connection is the one of DoT, [`StreamConnection`], over a plain TCP stream: the length of
 //! two octets in front of each message, several queries at once with an ID each, and the rules of

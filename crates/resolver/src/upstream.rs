@@ -192,10 +192,9 @@ impl UpstreamAddress {
 /// The fields are private. [`Upstream::udp`], [`Upstream::tls`], [`Upstream::https`] and
 /// [`Upstream::quic`] make one, so an encrypted upstream without its name cannot exist.
 ///
-/// The addresses are alternates for one operator, usually a primary and a
-/// secondary. They are separate machines that fail separately, so
-/// `05-latency-based-selection.md` measures each one on its own rather than
-/// averaging them together.
+/// The addresses are alternates for one operator, usually a primary and a secondary. They are
+/// separate machines that fail separately, so the latency selection measures each one on its own
+/// rather than averaging them together.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Upstream {
     protocol: UpstreamProtocol,
@@ -310,8 +309,8 @@ impl Upstream {
     /// so here it fails closed with an error line: nothing is asked and nothing goes direct.
     ///
     /// A name under `onion` with listed addresses, whose route is direct, is asked at its addresses
-    /// as before this task. Task 14 refuses it at the check of a revision, and
-    /// then the selector's refusal can make no upstream here too.
+    /// as before. The check of a revision refuses it, and then the selector's refusal can make no
+    /// upstream here too.
     #[must_use]
     pub fn routed(forwarder: &tadoru_core::Forwarder, routes: &Routes) -> Vec<Self> {
         let route = match routes.select(RequestKind::Forwarders, &Target::forwarder(forwarder)) {
