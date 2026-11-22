@@ -720,6 +720,17 @@ by its data is the exception: once a prune ends over the size, the next one remo
 came in since, even past the 100 ms, so the data does not keep growing past its size. On a disk
 that deletes slower than queries come, rows can then drop as `queue_full`.
 
+A measure of the writer on one test machine (16 cores, a network disk) gives these rates. The
+file was near the default `retention_mib`, and its hourly counts were behind. On the disk, the
+writer stopped for 12 to 14 seconds at a time, and the log dropped rows at 500 queries a second and
+above. The same file on a tmpfs kept every row up to 2,000 queries a second, and dropped some at
+4,000. Why the writer stops for that long on the disk is not known yet.
+
+You see the dropped rows in `dns_querylog_dropped_total{reason="queue_full"}`, and a read of a
+range says how many rows it dropped. If that counter grows on a busy server, run the log in memory
+with `telemetry_storage = "memory"`, which kept up with at least four times that rate in the
+measure.
+
 Nothing is pruned until the server has read its configuration, so a start never prunes to
 limits that you did not set. Where the counts and the lists of the hours take all the room and
 no row is left to remove, the log says once: `the query log is over its size limit and has no
