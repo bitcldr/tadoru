@@ -111,7 +111,7 @@ fn each_shape_reads_back_as_itself() {
     }
     // The whole text, the header included: it is part of the one form, so a change of its words
     // makes every file that a server wrote read as damage, unless the reader keeps the old header
-    // too, as it keeps the one of `place_file_old_header.txt`.
+    // too, as it keeps the one that a server before this one wrote.
     assert_eq!(
         with_cleanup().to_text(),
         "# The place of the telemetry store of this state root. The server writes it at\n\
@@ -174,9 +174,15 @@ fn each_shape_reads_back_as_itself() {
 /// read only the text that `to_text` writes, and a file of an older server reads as damage.
 #[test]
 fn a_file_with_the_old_header_reads_and_a_new_file_holds_the_new_header() {
-    let old_header = include_str!("place_file_old_header.txt");
-    let header = "# The place of the telemetry store of this state root. The server writes it at\n\
-         # each start where it changes. Delete it only with the server stopped.\n";
+    // The first line of the old header held a note in brackets before its full stop, between the
+    // words that both headers share. Any such note reads, so the test puts another.
+    let start = "# The place of the telemetry store of this state root";
+    let rest = ". The server writes it at\n# each start where it changes. Delete it only with the \
+         server stopped.\n";
+    let old_header = format!("{start} (an older note){rest}");
+    let old_header = old_header.as_str();
+    let header = format!("{start}{rest}");
+    let header = header.as_str();
     assert_ne!(old_header, header);
     for recorded in [
         plain(),
@@ -203,6 +209,19 @@ fn a_file_with_the_old_header_reads_and_a_new_file_holds_the_new_header() {
         // Both headers, or the old one twice, are no form that a server wrote.
         let both = format!("{old_header}{header}{values}");
         assert!(parse(both.as_bytes()).is_err(), "{both}");
+        // The words at the start alone are not enough: the first line ends with the words of both,
+        // and what stands between them is one note in brackets.
+        let ended = old.replacen(". The server writes it at", ". It writes it at", 1);
+        assert!(parse(ended.as_bytes()).is_err(), "{ended}");
+        for middle in [
+            " an older note",
+            " ()",
+            " (an (older) note)",
+            "(an older note)",
+        ] {
+            let edited = format!("{start}{middle}{rest}{values}");
+            assert!(parse(edited.as_bytes()).is_err(), "{edited}");
+        }
     }
 }
 
