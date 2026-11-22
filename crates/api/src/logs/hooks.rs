@@ -2,10 +2,10 @@
 //! with the feature `test-support`, which the tests of the binary turn on. A release build never
 //! has it.
 //!
-//! The writer never waits on a hook: it records a step only after a test armed the probe, takes
-//! the record with `try_lock`, skips it where a reader of the record holds it, and keeps at most
+//! The writer never waits on a hook: it records a step only after a test armed the probe, takes the
+//! record with `try_lock`, skips it where a reader of the record holds it, and keeps at most
 //! [`SEEN`] steps. The close records nothing. The octets of the copies that are alive are one
-//! counter, which each copy changes as it is made and as it drops (review LR-7A-003).
+//! counter, which each copy changes as it is made and as it drops.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

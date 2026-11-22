@@ -461,10 +461,10 @@ async fn shows(metrics: &metrics_exporter_prometheus::PrometheusHandle, needle: 
     }
 }
 
-/// The transport holds the bounds of the feature file: the windows, a send window of 256 KiB
-/// rather than the 10 MB of quinn, no datagrams, and the buffers of attempts. An
-/// install keeps migration off on a configuration that asked for it. Break: drop the call that
-/// sets each, or `fixed` in [`Live::install`].
+/// The transport holds its bounds: the windows, a send window of 256 KiB rather than the 10 MB of
+/// quinn, no datagrams, and the buffers of attempts. An install keeps migration off on a
+/// configuration that asked for it. Break: drop the call that sets each, or `fixed` in
+/// [`Live::install`].
 #[tokio::test]
 async fn the_transport_holds_its_bounds_and_keeps_migration_off() {
     let (certified, _) = certificate();

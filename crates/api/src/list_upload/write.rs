@@ -1,13 +1,12 @@
 //! The steps of an upload that wait: the text, the record of the tag, the manifest, the batch, the
 //! submit and the record of a refusal.
 //!
-//! Each runs by the one deadline of the request, and each blocking task that holds the text keeps
-//! a clone of the [`Charge`] of the body. The submit and the record of a refusal take the steps of
+//! Each runs by the one deadline of the request, and each blocking task that holds the text keeps a
+//! clone of the [`Charge`] of the body. The submit and the record of a refusal take the steps of
 //! `routes::change_on` and `routes::refuse_keyed_as`, with no answer of their own: their outcome is
-//! a [`Landed`], so a repeat of the key stays a repeat up to the answer of the upload (review
-//! UP-P-001), and a revision that moved is the `409` of the upload. A thread that
-//! does not end is answered with its task id alone, never with the text of its panic (decision
-//! 469).
+//! a [`Landed`], so a repeat of the key stays a repeat up to the answer of the upload, and a
+//! revision that moved is the `409` of the upload. A thread that does not end is answered with its
+//! task id alone, never with the text of its panic.
 
 use std::sync::Arc;
 
@@ -135,9 +134,9 @@ pub async fn stale_for(
 }
 
 /// The files of revision `base`, from its record, by `deadline`. A record that does not read where
-/// `base` no longer runs is the `409` of a moved base, and the route does not read again (review
-/// UP-P-002). Where `base` still runs, it is a `500`, and nothing is submitted. The words of the
-/// error name the state root, so they go to the log and not into the answer.
+/// `base` no longer runs is the `409` of a moved base, and the route does not read again. Where
+/// `base` still runs, it is a `500`, and nothing is submitted. The words of the error name the
+/// state root, so they go to the log and not into the answer.
 pub async fn held_at(
     config: &Arc<ConfigManager>,
     base: u64,
@@ -368,9 +367,9 @@ pub async fn refuse<R>(
 
 /// Hold that the base of `request` still runs and that its `If-Match` names it, under the lock of
 /// the applier, for a request with no key that submits nothing: the import of a file that adds
-/// nothing (`crate::list_import`, review IR-P-001). Nothing is recorded. A base that moved is the
-/// `409` of the route, and a stale `If-Match` is the conflict that it always is. The check takes a
-/// place among the changes that wait, and waits until the deadline at most, as a refusal does.
+/// nothing (`crate::list_import`). Nothing is recorded. A base that moved is the `409` of the
+/// route, and a stale `If-Match` is the conflict that it always is. The check takes a place among
+/// the changes that wait, and waits until the deadline at most, as a refusal does.
 pub async fn confirm(request: &Request<'_>) -> Result<(), Problem> {
     let Request {
         state,

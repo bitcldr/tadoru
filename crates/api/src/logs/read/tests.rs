@@ -193,9 +193,9 @@ fn a_filtered_poll_names_the_newest_it_looked_at() {
 /// A case of the filters: the level, `since_ms`, `until_ms`, and the seqs of the read.
 type Case = (Level, Option<u64>, Option<u64>, &'static [u64]);
 
-/// The filters read the time and the level of each entry by hand-written cases (review
-/// LR-7B-005): lines at 10, 20, 20 and 30 ms, at `Error`, `Warn`, `Info` and `Debug`. Breaks: R1,
-/// `until` taken as inclusive, and the line at 30 comes; R9, the level filter turned around.
+/// The filters read the time and the level of each entry by hand-written cases: lines at 10, 20, 20
+/// and 30 ms, at `Error`, `Warn`, `Info` and `Debug`. Breaks: R1, `until` taken as inclusive, and
+/// the line at 30 comes; R9, the level filter turned around.
 #[test]
 fn the_filters_take_the_time_and_the_level_of_each_line() {
     let (mut writer, reader) = ring(100);
@@ -224,9 +224,8 @@ fn the_filters_take_the_time_and_the_level_of_each_line() {
     }
 }
 
-/// The cursor for the next poll moves past each line that a read looked at (review LR-7B-002),
-/// on a ring of seqs 1 to 10. Breaks: `newer` as the last line of each page, and a poll after the
-/// newest line moves back.
+/// The cursor for the next poll moves past each line that a read looked at, on a ring of seqs 1 to
+/// 10. Breaks: `newer` as the last line of each page, and a poll after the newest line moves back.
 #[test]
 fn newer_names_the_cursor_of_the_next_poll() {
     let (_writer, reader) = ring(100);
@@ -254,10 +253,10 @@ fn newer_names_the_cursor_of_the_next_poll() {
     }
 }
 
-/// A snapshot gives the epoch, the lines lost and whether the writer stopped, as they are (review
-/// LR-7B-003). With a reader holding the ring, 256 lines wait and 44 are lost, and the writer ends
-/// in a panic with its backlog: 300 lost, stopped, epoch 7. The control: 3 lines, none lost, not
-/// stopped. Break: `stopped` read as false, or `lost` as 0.
+/// A snapshot gives the epoch, the lines lost and whether the writer stopped, as they are. With a
+/// reader holding the ring, 256 lines wait and 44 are lost, and the writer ends in a panic with its
+/// backlog: 300 lost, stopped, epoch 7. The control: 3 lines, none lost, not stopped. Break:
+/// `stopped` read as false, or `lost` as 0.
 #[test]
 fn a_snapshot_says_what_the_ring_lost_and_whether_it_stopped() {
     let (mut writer, reader) = ring(100);
@@ -299,10 +298,10 @@ fn a_snapshot_says_what_the_ring_lost_and_whether_it_stopped() {
     );
 }
 
-/// A read takes a lock that a panic of the writer poisoned (review LR-7B-004). The writer of a
-/// ring of 3 lines panics while it evicts seq 1 for a fourth line, and a reader holds the ring
-/// while the writer closes, so the poison stays. The read gives seqs 3 and 2, and says that the
-/// writer stopped. Break R11: a read that gives an empty snapshot on a poisoned lock.
+/// A read takes a lock that a panic of the writer poisoned. The writer of a ring of 3 lines panics
+/// while it evicts seq 1 for a fourth line, and a reader holds the ring while the writer closes, so
+/// the poison stays. The read gives seqs 3 and 2, and says that the writer stopped. Break R11: a
+/// read that gives an empty snapshot on a poisoned lock.
 #[test]
 fn a_read_takes_a_poisoned_ring() {
     /// The writer of the thread, which waits for the test before it closes.
@@ -507,7 +506,7 @@ fn reads_follow_the_model() {
 }
 
 /// The text of a cursor reads back as the cursor, over 4096 seeds of epochs and seqs from 1 to
-/// `u64::MAX` (review LR-8P-006). Break: a text of upper-case hex, which the read refuses.
+/// `u64::MAX`. Break: a text of upper-case hex, which the read refuses.
 #[test]
 fn a_cursor_reads_its_own_text() {
     for seed in 1..=4096_u64 {
@@ -522,8 +521,8 @@ fn a_cursor_reads_its_own_text() {
     }
 }
 
-/// The text of a cursor is canonical: one text for each cursor, by hand-written cases (review
-/// LR-8P-006). Breaks: a leading zero read; a seq of 0 read; upper-case hex read.
+/// The text of a cursor is canonical: one text for each cursor, by hand-written cases. Breaks: a
+/// leading zero read; a seq of 0 read; upper-case hex read.
 #[test]
 fn a_cursor_text_is_canonical() {
     let good = [
@@ -565,8 +564,8 @@ fn a_cursor_text_is_canonical() {
 }
 
 /// A mangled text of a cursor never panics, and reads only where it is the text of the cursor it
-/// reads as, over 4096 seeds of cuts, insertions and replacements of octets (review LR-8P-006).
-/// Break: a read that indexes the text, and panics on a short one.
+/// reads as, over 4096 seeds of cuts, insertions and replacements of octets. Break: a read that
+/// indexes the text, and panics on a short one.
 #[test]
 fn a_mangled_cursor_never_panics() {
     let pieces = ["-", "0", "9", "a", "f", "g", "A", "é", " ", "+", "\u{0}"];

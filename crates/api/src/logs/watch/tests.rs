@@ -163,9 +163,9 @@ async fn a_body_registered_while_the_wait_sleeps_wakes_it() {
 }
 
 /// A body registered in the gap between the read of the deadlines, which found none, and the wait
-/// still wakes the wait, because the notification is kept for it (reviews LB1-001 and LB1-A-001).
-/// The wait is held at that gap by a gate of the test. Break: `notify_waiters`, which wakes only
-/// the waits that already wait, in place of `notify_one`.
+/// still wakes the wait, because the notification is kept for it. The wait is held at that gap by a
+/// gate of the test. Break: `notify_waiters`, which wakes only the waits that already wait, in
+/// place of `notify_one`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_body_registered_in_the_gap_wakes_the_wait() {
     let watch = Watch::new();

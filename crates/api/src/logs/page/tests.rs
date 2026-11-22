@@ -83,11 +83,11 @@ fn a_page_of_one_line_has_the_form_of_the_answer() {
     assert_eq!(paged.lines, 1);
 }
 
-/// The pages of an empty ring and of an empty page, written by hand (reviews LR-8A-A-004 and
-/// LR-8A-002). An empty ring with no cursor leaves out `older`, `newer` and `oldest_at_ms`. A
-/// `before` that finds nothing below its cursor leaves out `older` and `newer`, though the ring
-/// holds lines. An `after` over an empty ring keeps its cursor in `newer`. Breaks: `newer` from the
-/// newest of the ring for `before`; an `after` that loses its cursor where the ring is empty.
+/// The pages of an empty ring and of an empty page, written by hand. An empty ring with no cursor
+/// leaves out `older`, `newer` and `oldest_at_ms`. A `before` that finds nothing below its cursor
+/// leaves out `older` and `newer`, though the ring holds lines. An `after` over an empty ring keeps
+/// its cursor in `newer`. Breaks: `newer` from the newest of the ring for `before`; an `after` that
+/// loses its cursor where the ring is empty.
 #[test]
 fn empty_pages_leave_out_what_they_lack() {
     let (_writer, reader) = ring(16);
@@ -140,11 +140,11 @@ fn a_line_has_no_line_end() {
 
 /// The cut of a page by its whole JSON, swept over each bound from 1 octet to past the whole page,
 /// for each anchor, with the longest metadata: a seq of 20 digits, `lost` and `oldest_at_ms` at
-/// `u64::MAX` and a `gap` of 20 digits (review LR-8P-008). At each bound, the page stops at the
-/// first line that takes the whole JSON to the bound: each page of `k` lines that the bound cut
-/// holds at least `bound` octets, and the page of one line less held fewer. Where the envelope
-/// alone reaches the bound, the page holds no line. The cursor names the
-/// last line written. Break: the bound counted on the lines alone, with no envelope.
+/// `u64::MAX` and a `gap` of 20 digits. At each bound, the page stops at the first line that takes
+/// the whole JSON to the bound: each page of `k` lines that the bound cut holds at least `bound`
+/// octets, and the page of one line less held fewer. Where the envelope alone reaches the bound,
+/// the page holds no line. The cursor names the last line written. Break: the bound counted on the
+/// lines alone, with no envelope.
 #[test]
 fn a_page_counts_its_whole_json() {
     let (mut writer, reader) = ring(16);
@@ -238,8 +238,8 @@ fn a_page_of_long_lines_stops_at_the_escapes() {
 }
 
 /// The page is one buffer of exactly its size, and a page of `limit=1000` over long lines holds no
-/// more lines than the bound of a snapshot lets the reader copy (review LR-8P-007). The ring of the
-/// server keeps the newest 60 of 1000 lines of 65,535 octets and their line ends, seqs 941 to
+/// more lines than the bound of a snapshot lets the reader copy. The ring of the server keeps the
+/// newest 60 of 1000 lines of 65,535 octets and their line ends, seqs 941 to
 /// 1000. Each costs 65,536 with its target, so the reader stops at 16 lines (1,048,576 octets),
 /// seqs 1000 down to 985. Each line object is 56 octets and its seq around its 65,535 octets:
 /// 16 x 65,591, the digits 15 x 3 + 4, and 15 commas, 1,049,520. The envelope with `older` at
@@ -264,10 +264,9 @@ fn a_page_is_one_buffer_of_its_size() {
 }
 
 /// A cursor of another run reads as the newest page, and its page takes the rules of the newest
-/// page in both directions, also where the bound cuts it (review LR-8P-005): `newer` is the newest
-/// line of the ring, which a read at `info` did not take. Breaks: the page built from the anchor
-/// that was asked, and `newer` names the oldest line of a cut poll, or the newest line of the page
-/// for `before`.
+/// page in both directions, also where the bound cuts it: `newer` is the newest line of the ring,
+/// which a read at `info` did not take. Breaks: the page built from the anchor that was asked, and
+/// `newer` names the oldest line of a cut poll, or the newest line of the page for `before`.
 #[test]
 fn a_reset_page_takes_the_newest_rules() {
     let (mut writer, reader) = ring(64);
@@ -462,11 +461,11 @@ fn encoded(text: &str, random: &mut Seeded) -> String {
 /// The whole decode, from the text of the query through the extractor of axum and [`decode`],
 /// follows a model written apart over 4096 random queries: each key, unknown keys, duplicate keys,
 /// percent-encoded values, numbers at and past each bound, both orders of `since` and `until`, and
-/// cursors that read, that do not and of another epoch (decision 473, Q4). Each accepted query is
-/// the model's, each refusal names the key that the model refuses first, and the extractor refuses
-/// the duplicates. The model reads no cursor through the code under test (review LR-8A-A-007). Breaks: `until`
-/// taken as inclusive of `since` (a `since` past `until` read); both cursors read; a duplicate key
-/// read; a limit of 1001 read.
+/// cursors that read, that do not and of another epoch. Each accepted query is the model's, each
+/// refusal names the key that the model refuses first, and the extractor refuses the duplicates.
+/// The model reads no cursor through the code under test. Breaks: `until` taken as inclusive of
+/// `since` (a `since` past `until` read); both cursors read; a duplicate key read; a limit of 1001
+/// read.
 #[test]
 fn the_whole_decode_follows_its_model() {
     let keys = [

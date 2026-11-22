@@ -1,13 +1,13 @@
 //! The deadline of the delivery of a body that the server holds in memory, such as a page of the
 //! log.
 //!
-//! A page of `GET /api/logs`, which task 8b2 adds, holds a permit of the reads and up to 1.38 MiB.
-//! A client that takes no byte of it, or a stream of HTTP/2 whose window stays shut, would hold
-//! both for as long as its connection lives. So each connection of the two transports, the socket
-//! and the doors, carries a [`Watch`] in the extensions of its requests. A route that answers such
-//! a body gives the bytes to the watch of its connection, which hands back a [`Delivery`]: the body
-//! of the answer, which reads the bytes from the watch in chunks. The task of the connection waits
-//! on [`Watch::expired`] beside the connection itself.
+//! A page of `GET /api/logs` holds a permit of the reads and up to 1.38 MiB. A client that takes no
+//! byte of it, or a stream of HTTP/2 whose window stays shut, would hold both for as long as its
+//! connection lives. So each connection of the two transports, the socket and the doors, carries a
+//! [`Watch`] in the extensions of its requests. A route that answers such a body gives the bytes to
+//! the watch of its connection, which hands back a [`Delivery`]: the body of the answer, which
+//! reads the bytes from the watch in chunks. The task of the connection waits on [`Watch::expired`]
+//! beside the connection itself.
 //!
 //! Where a body is still not sent at its deadline, the watch drops its bytes at once, so their
 //! memory and anything they hold, such as a permit, go back. The body then ends with an error the

@@ -1,14 +1,12 @@
 //! `GET /api/blocking/sources/{id}/list`: the list file of a source, as the running revision holds
-//! it (`11-console-parity/02-allow-and-block-lists.md`, "The list file of a source: read and
-//! delete").
+//! it.
 //!
 //! The bytes are those of the generation, never converted, so a file that a person wrote by hand
-//! downloads as it is. A file can be 16 MiB, so the read of a file larger than
-//! 1 MiB takes the one place of the large bodies first, and the body of the answer keeps it until it
-//! is sent, or until its delivery deadline, whichever comes first (decision 520, reviews LD-P-001,
-//! LD-A-001 to LD-A-003). The file and the tag of its revision are read by one task, by one deadline.
-//! No answer carries a path of the state root or of the config root, or the
-//! words of a `ConfigError`, which name them.
+//! downloads as it is. A file can be 16 MiB, so the read of a file larger than 1 MiB takes the one
+//! place of the large bodies first, and the body of the answer keeps it until it is sent, or until
+//! its delivery deadline, whichever comes first. The file and the tag of its revision are read by
+//! one task, by one deadline. No answer carries a path of the state root or of the config root, or
+//! the words of a `ConfigError`, which name them.
 
 use std::sync::Arc;
 
@@ -31,10 +29,10 @@ pub const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10)
 /// of this size or less is in flight beside an upload.
 pub const LARGE: u64 = 1024 * 1024;
 
-/// How long the body of an answer has to reach the client, from the moment it is ready (decision
-/// 520), in place of the 30 seconds of a page of the log. Past it, the watch drops the bytes and the
-/// place, and the body ends with an error: 16 MiB in 120 seconds is a rate of about 140 KiB a
-/// second, which `manual/server/blocking.md` states.
+/// How long the body of an answer has to reach the client, from the moment it is ready, in place of
+/// the 30 seconds of a page of the log. Past it, the watch drops the bytes and the place, and the
+/// body ends with an error: 16 MiB in 120 seconds is a rate of about 140 KiB a second, which
+/// `manual/server/blocking.md` states.
 pub const DELIVERY: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// The type of a list file that is UTF-8.

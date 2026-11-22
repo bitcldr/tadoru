@@ -10,10 +10,9 @@
 //! when they differ, and `TADORU_WRITE_API_REFERENCE=1 cargo test -p api` writes the
 //! file again.
 //!
-//! It goes in `manual/`, which is what somebody running this server reads. A doc comment
-//! that cites a feature file or a decision loses that citation on the way here: the page
-//! never points into `docs/` (`AGENTS.md`). The pointer stays in the code, where the
-//! reader who wants it is.
+//! It goes in `manual/`, which is what somebody running this server reads. A doc comment should not
+//! cite the design docs. A citation that slips in is taken out on the way here, so the page never
+//! points into the design docs.
 
 use std::collections::BTreeMap;
 
@@ -352,7 +351,7 @@ fn example(method: &str, path: &str, operation: &Value) -> String {
         );
     }
     // A header that the route requires goes into the call, with its example where it has one, so
-    // the call runs as it is shown (review of task 10, R10B-7). The credential above sends its own.
+    // the call runs as it is shown. The credential above sends its own.
     for (name, value) in required_headers(operation) {
         curl.push_str(&format!("  -H '{name}: {value}' \\\n"));
     }
@@ -531,9 +530,9 @@ fn field_rows(schema: &Value) -> Vec<[String; 5]> {
         .collect()
 }
 
-/// The kind of a property of a schema. A required property that can be `null` says so, because
-/// the answer always holds it and `null` is one of its values. An optional one is its kind alone,
-/// because the required column already says that it can be left out (review A-ZR-002).
+/// The kind of a property of a schema. A required property that can be `null` says so, because the
+/// answer always holds it and `null` is one of its values. An optional one is its kind alone,
+/// because the required column already says that it can be left out.
 fn kind_of_field(property: &Value, required: bool) -> String {
     let kind = kind_of(Some(property));
     match required && nullable(property) {
@@ -597,7 +596,7 @@ fn kind_of(schema: Option<&Value>) -> String {
     }
     // `Option<T>` becomes a `oneOf` of T and `null`. What a reader wants is T, and the required
     // column already says whether it can be left out. Found by review. A `oneOf` of more than one
-    // real branch is each of them, as `anyOf` is (review of task 10, R10C-003).
+    // real branch is each of them, as `anyOf` is.
     if let Some(one_of) = schema.get("oneOf").and_then(Value::as_array) {
         let real: Vec<String> = one_of
             .iter()
@@ -649,10 +648,9 @@ fn sentence(text: &str) -> String {
 
 /// The page with the design citations taken out.
 ///
-/// A route's own doc comment cites the design: a feature file, or a decision in the log.
-/// The reader of the code needs that pointer, and the reader of the manual does not have
-/// the tree it names. `manual/` points into `docs/` nowhere (`AGENTS.md`), so a citation
-/// stops here.
+/// A doc comment should not cite the design, but one that does is cleaned here: the reader of the
+/// manual does not have the tree that a citation names. `manual/` points into the design docs
+/// nowhere, so a citation stops here.
 ///
 /// The pass runs over the whole page rather than per field, because the same citation
 /// arrives through a summary, a parameter and a schema field. It takes a parenthesis whose
@@ -961,9 +959,9 @@ mod tests {
 
     /// The page names no design file and no decision.
     ///
-    /// `manual/` never points into `docs/` (`AGENTS.md`). A doc comment that cites the
-    /// design loses the citation on the way here, and one this pass cannot take out
-    /// cleanly fails here instead. The fix is to reword that doc comment.
+    /// `manual/` never points into the design docs. A doc comment that cites the design loses the
+    /// citation on the way here, and one this pass cannot take out cleanly fails here instead. The
+    /// fix is to reword that doc comment.
     #[test]
     fn the_page_names_no_design_file() {
         let rendered = page();
@@ -1123,8 +1121,8 @@ mod tests {
         assert!(!decision("ADR-13"));
     }
 
-    /// The call of each route holds each header that the route requires, so a call runs as the
-    /// page shows it (review of task 10, R10B-7).
+    /// The call of each route holds each header that the route requires, so a call runs as the page
+    /// shows it.
     #[test]
     fn the_call_of_a_route_sends_the_headers_it_requires() {
         use utoipa::OpenApi as _;
@@ -1168,7 +1166,7 @@ mod tests {
     }
 
     /// A `oneOf` is each of its real branches, and an `Option<T>`, a `oneOf` of null and T, is T
-    /// alone (review of task 10, R10C-003).
+    /// alone.
     #[test]
     fn a_one_of_is_each_of_its_kinds() {
         let two = serde_json::json!({"oneOf": [{"type": "object"}, {"type": "string", "enum": ["pending"]}]});

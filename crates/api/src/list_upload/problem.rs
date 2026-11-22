@@ -1,5 +1,4 @@
-//! The answer to a list that the check refuses (`11-console-parity/02-allow-and-block-lists.md`, "A
-//! malformed file" and "A smaller list").
+//! The answer to a list that the check refuses.
 //!
 //! A gate that says the list is no list this server can use is `422 list-unusable`, and the
 //! continuity gate alone is `409 list-shrinks`, because the operator can take a smaller list with

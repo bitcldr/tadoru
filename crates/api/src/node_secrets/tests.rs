@@ -1,8 +1,7 @@
-//! The three routes of the secrets of the node, against a scripted task in place of the binary:
-//! the roles, the forgery token, the checks of each handler with no guard, the grammar of a body,
-//! the answers, one change at a time, and no value in any answer or line of the log, at `trace`
-//! and over a real connection (11.07 task 8c, reviews SR-P-001 to SR-P-010, SR-C-001 to SR-C-003
-//! and SR-A-001 to SR-A-007).
+//! The three routes of the secrets of the node, against a scripted task in place of the binary: the
+//! roles, the forgery token, the checks of each handler with no guard, the grammar of a body, the
+//! answers, one change at a time, and no value in any answer or line of the log, at `trace` and
+//! over a real connection.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -1101,10 +1100,10 @@ async fn a_channel_that_stays_full_refuses_with_the_value_of_before() {
     drop(lists);
 }
 
-/// A channel that nothing reads any more, as after the stop of the task of the binary while the
-/// API still serves: a write and a clear are 503 `secret-unwritten`, the list is 503 `unavailable`
-/// with the stop in its words, and the permit goes back each time (reviews SR-C-001 and
-/// SR-A-001). Break: answer an ask that was not sent as not answered.
+/// A channel that nothing reads any more, as after the stop of the task of the binary while the API
+/// still serves: a write and a clear are 503 `secret-unwritten`, the list is 503 `unavailable` with
+/// the stop in its words, and the permit goes back each time. Break: answer an ask that was not
+/// sent as not answered.
 #[tokio::test]
 async fn a_channel_that_nothing_reads_refuses_with_the_value_of_before() {
     let (_dir, state, _manager, token) = crate::testing::served_as(Role::Admin);
@@ -1390,8 +1389,7 @@ async fn send_marked<B>(
     assert_eq!(script.seen().len(), before + 2);
 }
 
-/// The head and the whole body of one answer, all within `bound`, or `None` past it (review
-/// SR-C-003).
+/// The head and the whole body of one answer, all within `bound`, or `None` past it.
 async fn whole<B, F>(bound: Duration, answer: F) -> Option<(String, axum::body::Bytes)>
 where
     F: std::future::Future<Output = hyper::Result<hyper::Response<B>>>,

@@ -28,11 +28,11 @@
 //! A place, a seat and the count of an unproven attempt come back only once quinn dropped the
 //! connection, three probe timeouts after its close, and its task ended. quinn says nowhere when
 //! one connection drained, so the endpoint runs on a runtime of [`http3_quic::tracking`], which
-//! ties them to the driver of the connection, and each request of the connection holds them too,
-//! so they come back only once the last request dropped. A closed connection, a handshake
-//! that failed and a door that stopped still count until then (reviews HD-X-102, HD-Y-102,
-//! HD-Y-103). Where an accept starts a connection whose driver took none of them, the doors latch:
-//! they close it, refuse every later attempt before its accept, and log one `ERROR` line.
+//! ties them to the driver of the connection, and each request of the connection holds them too, so
+//! they come back only once the last request dropped. A closed connection, a handshake that failed
+//! and a door that stopped still count until then. Where an accept starts a connection whose driver
+//! took none of them, the doors latch: they close it, refuse every later attempt before its accept,
+//! and log one `ERROR` line.
 //!
 //! Each door serves the router of a TCP door of `console_listen`, through the adapter of
 //! [`crate::http3`]. At its stop it takes no new handshake, every connection drains with a GOAWAY,
@@ -135,10 +135,10 @@ impl Default for Limits {
     }
 }
 
-/// The places that every UDP door of the process shares: its connections, its handshakes, the
-/// seats of each peer, its requests and those of each peer, and the endpoints that run or drain.
-/// One value for the life of the process, so a door that drains still holds its places while a new
-/// one serves (decision 814, Q2).
+/// The places that every UDP door of the process shares: its connections, its handshakes, the seats
+/// of each peer, its requests and those of each peer, and the endpoints that run or drain. One
+/// value for the life of the process, so a door that drains still holds its places while a new one
+/// serves.
 #[derive(Debug, Clone)]
 pub struct Places {
     /// The connections that hold a place: open, in their handshake, and closed but not yet dropped
@@ -170,8 +170,7 @@ pub struct Places {
 struct Doors {
     next: u64,
     endpoints: std::collections::BTreeMap<u64, quinn::Endpoint>,
-    /// Set by [`Places::close`], after which a door that enlists closes at once (review
-    /// AS-Y-101).
+    /// Set by [`Places::close`], after which a door that enlists closes at once.
     closed: bool,
 }
 
@@ -263,10 +262,10 @@ impl Places {
         *lock(&self.pressing)
     }
 
-    /// Close every door that runs or drains with `H3_NO_ERROR` at once, at the stop of the
-    /// process, a door that a revision removed and that still drains among them (review
-    /// HD-X-103). A door whose loop starts after this closes at once. The future
-    /// resolves once each endpoint is idle, which the caller bounds.
+    /// Close every door that runs or drains with `H3_NO_ERROR` at once, at the stop of the process,
+    /// a door that a revision removed and that still drains among them. A door whose loop starts
+    /// after this closes at once. The future resolves once each endpoint is idle, which the caller
+    /// bounds.
     pub fn close(&self) -> impl Future<Output = ()> + Send + use<> {
         let endpoints: Vec<quinn::Endpoint> = {
             let mut doors = lock(&self.doors);
@@ -290,10 +289,10 @@ impl Default for Places {
     }
 }
 
-/// The quinn configuration of a UDP door: the TLS of `crypto` ([`crate::tls::quic_config`]) and
-/// the bounds of the feature file. Connection migration is off, so the address of a connection
-/// stays the one that its handshake proved. Datagrams are off: HTTP/3 takes
-/// none, and quinn would keep about 1.25 MB of them for each connection.
+/// The quinn configuration of a UDP door: the TLS of `crypto` ([`crate::tls::quic_config`]) and the
+/// bounds of this door: the idle time, the streams and the windows. Connection migration is off, so
+/// the address of a connection stays the one that its handshake proved. Datagrams are off: HTTP/3
+/// takes none, and quinn would keep about 1.25 MB of them for each connection.
 pub fn server_config(crypto: Arc<QuicServerConfig>) -> quinn::ServerConfig {
     let mut transport = quinn::TransportConfig::default();
     let idle = u32::try_from(QUIC_IDLE.as_millis()).unwrap_or(u32::MAX);

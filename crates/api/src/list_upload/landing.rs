@@ -1,6 +1,5 @@
 //! How the command of an upload stands: the look for a repeat, the submit and the record of a
-//! refusal, each as one typed outcome (`11-console-parity/02-allow-and-block-lists.md`, "The work"
-//! and "The answer").
+//! refusal, each as one typed outcome.
 //!
 //! The answer of an upload is `ListUploaded`, with `repeat: true` for a keyed repeat and
 //! `unchanged: true` for the same text with no key. A repeat can come from the look before the
@@ -15,9 +14,9 @@ use config::{Applied, CommandError, CommandId, ConfigManager};
 
 use crate::problem::Problem;
 
-/// Which route a command of a list file, or of the entries, is: the upload, the delete of task 20,
-/// or the import of task 26. It picks the words of an answer, so a delete never says "upload". The
-/// upload's words are as they were.
+/// Which route a command of a list file, or of the entries, is: the upload, the delete, or the
+/// import. It picks the words of an answer, so a delete never says "upload". The upload's words are
+/// as they were.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Act {
     /// `PUT /api/blocking/sources/{id}/list`.
@@ -75,8 +74,7 @@ impl Repeated {
 }
 
 /// A batch that writes what runs, as the applier decided under its lock. Only [`applied`] makes
-/// one, from that answer, so a route cannot answer `unchanged` from its snapshot alone (reviews
-/// UP-P-003 and UP-A-002).
+/// one, from that answer, so a route cannot answer `unchanged` from its snapshot alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoChange {
     revision: u64,
@@ -152,10 +150,10 @@ pub fn unjoined(error: &tokio::task::JoinError, what: &str, act: Act) -> Problem
     )
 }
 
-/// The `500` of the thread of the write of command `name`, or of the record of its refusal, that did
-/// not end. The write path can have recorded or applied it before the thread ended, so the answer
-/// names the command and says that its outcome is not known, as `still-writing` does (review
-/// UR-A-002). The `JoinError` itself is never formatted.
+/// The `500` of the thread of the write of command `name`, or of the record of its refusal, that
+/// did not end. The write path can have recorded or applied it before the thread ended, so the
+/// answer names the command and says that its outcome is not known, as `still-writing` does. The
+/// `JoinError` itself is never formatted.
 pub fn unsettled(error: &tokio::task::JoinError, what: &str, name: &str, act: Act) -> Problem {
     let became = match error.is_cancelled() {
         true => "was cancelled",
@@ -188,8 +186,8 @@ pub fn applied(
         }
         // With no key, the test that the batch writes what runs answers the base itself, under the
         // lock and after the check of its generation. The ledger is read before the base, so an
-        // answer of another revision is an equal request against the same base that landed
-        // first, and other changes can have landed after it: the base moved (review UP-001).
+        // answer of another revision is an equal request against the same base that landed first,
+        // and other changes can have landed after it: the base moved.
         (Sent::Unkeyed, Err(CommandError::AlreadyApplied(running))) if running.revision == base => {
             Ok(Landed::Unchanged(NoChange { revision: base }))
         }

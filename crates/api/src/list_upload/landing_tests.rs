@@ -406,9 +406,9 @@ async fn a_panic_of_the_read_never_carries_its_payload() {
     );
 }
 
-/// With no key, an equal request against the same base that landed first is answered by the
-/// ledger, before the base. Where another change landed after it, the base moved, and the answer
-/// is the `409` of the upload, never `Unchanged` of a revision that no longer runs (review UP-001).
+/// With no key, an equal request against the same base that landed first is answered by the ledger,
+/// before the base. Where another change landed after it, the base moved, and the answer is the
+/// `409` of the upload, never `Unchanged` of a revision that no longer runs.
 #[tokio::test]
 async fn an_equal_request_that_landed_first_is_a_conflict_and_not_unchanged() {
     let (_dir, _state, manager, _token) = crate::testing::served();

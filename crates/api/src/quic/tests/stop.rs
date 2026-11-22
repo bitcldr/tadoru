@@ -1,6 +1,5 @@
 //! The stop of a UDP door at its deadline: each connection closes with `H3_NO_ERROR`, by the one
-//! deadline of the stop, and no abort or panic lets quinn close it with code 0 (task 20a, review
-//! HD-Y-104, DB-P-002, DB-P-003).
+//! deadline of the stop, and no abort or panic lets quinn close it with code 0.
 
 use super::*;
 

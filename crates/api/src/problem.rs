@@ -75,7 +75,7 @@ pub enum Grant {
 
 /// A task of the API that ended without its result, by its id and how it ended. A `500` and a log
 /// line name it so, and never by the message of a panic, which the panic hook writes to standard
-/// error (task 8s, kinds K5 and K6).
+/// error.
 pub(crate) fn ended(error: &tokio::task::JoinError) -> tadoru_core::TaskEnded {
     let id = error.id().to_string().parse().unwrap_or_default();
     match error.is_panic() {
@@ -674,10 +674,9 @@ mod tests {
 
     /// The dry run of a change whose record of its revision passes the bound of the ledger is a 422
     /// of an invalid configuration, as `application/problem+json`, that names the directory of the
-    /// generations, the setting `generation` and the bound (task 10e of
-    /// `11-console-parity/02-allow-and-block-lists.md`, review FL-P-006). 200 files under names
-    /// that TOML escapes need such a record. Break: the refusal of the record as a fault of the
-    /// store, and the answer is a 500.
+    /// generations, the setting `generation` and the bound. 200 files under names that TOML escapes
+    /// need such a record. Break: the refusal of the record as a fault of the store, and the answer
+    /// is a 500.
     #[test]
     fn a_record_past_the_bound_of_the_ledger_is_an_invalid_configuration() {
         let (_dir, _state, manager, _token) = crate::testing::fresh();
