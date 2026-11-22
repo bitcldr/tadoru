@@ -15,12 +15,12 @@
 //! or an extended attribute, moves its change time as well, so it stops the walk too. That is on
 //! purpose: the walk refuses and reads again rather than tell a harmless change from a real one.
 //!
-//! The limits of ADR-030 stay. The path of the root is resolved once, and `O_NOFOLLOW` covers
-//! only its last part, so a link above the root points the whole walk elsewhere. A hard link reads
-//! its target, because it is that file under a second name. A mount under the root redirects the
-//! walk. And `O_NONBLOCK` keeps the open of a pipe from waiting, but the open of a device node can
-//! still wait or act: a file is judged by its descriptor after the open, so a device swapped in
-//! after the look is opened before it is refused.
+//! These limits stay. The path of the root is resolved once, and `O_NOFOLLOW` covers only its last
+//! part, so a link above the root points the whole walk elsewhere. A hard link reads its target,
+//! because it is that file under a second name. A mount under the root redirects the walk. And
+//! `O_NONBLOCK` keeps the open of a pipe from waiting, but the open of a device node can still wait
+//! or act: a file is judged by its descriptor after the open, so a device swapped in after the look
+//! is opened before it is refused.
 //!
 //! On a platform without `openat` the same calls look at each step by its path and then open it,
 //! which leaves the race. The server is built for Unix, and this says so.

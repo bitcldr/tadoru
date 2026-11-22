@@ -1,6 +1,5 @@
 //! The two settings of the place of the query log in `node.toml`, and the wait for a restart
-//! against the place that the start asked for (task 19d of `11-console-parity/04-logs-and-stats.md`,
-//! reviews SP-A-004 and QP-P-004).
+//! against the place that the start asked for.
 
 use std::path::Path;
 
@@ -71,9 +70,8 @@ fn a_bad_value_is_refused_by_its_key() {
     }
 }
 
-/// QP-P-004: the wait is judged against the place that the start asked for, whatever revision
-/// runs since. Break: judge it against the revision before, or name the room where it means
-/// nothing.
+/// The wait is judged against the place that the start asked for, whatever revision runs since.
+/// Break: judge it against the revision before, or name the room where it means nothing.
 #[test]
 fn the_place_waits_against_what_the_start_asked_for() {
     let disk = Some(TelemetryServed::Disk);

@@ -69,7 +69,7 @@ fn each_entry_that_is_no_target_is_refused_at_its_place() {
         assert!(problem.contains(words), "{entry}: {problem}");
         assert!(problem.contains("secondary"), "{entry}: {problem}");
         assert!(!problem.contains("resolver"), "{entry}: {problem}");
-        // A URL shows its scheme and its host alone (decision 478, review LS1-002).
+        // A URL shows its scheme and its host alone.
         assert!(!problem.contains("hunter2"), "{entry}: {problem}");
     }
 }
@@ -509,10 +509,10 @@ mod warnings {
         );
     }
 
-    /// The source rule (R-NT-003). An IPv4 target with `outbound_addresses` that names IPv6 alone
-    /// warns, with `node.toml`. The controls warn nothing: an IPv4 entry, an empty list, where the
-    /// system picks the source, and a list of IPv6 then IPv4, whose second entry is the source.
-    /// An IPv6 target with IPv4 alone warns for IPv6.
+    /// The source rule. An IPv4 target with `outbound_addresses` that names IPv6 alone warns, with
+    /// `node.toml`. The controls warn nothing: an IPv4 entry, an empty list, where the system picks
+    /// the source, and a list of IPv6 then IPv4, whose second entry is the source. An IPv6 target
+    /// with IPv4 alone warns for IPv6.
     #[test]
     fn a_target_of_a_family_with_no_source_warns() {
         let zones = set(vec![zone("home", "", Some(&["192.0.2.53:53"]), None)]);
@@ -608,9 +608,8 @@ mod warnings {
 }
 
 /// The text of `zones.notify` stays where both texts check to the same list, also beside a named
-/// forwarder, whose route is the set's to judge (`11-console-parity/08-outbound-proxy.md`, task
-/// 15). Break: check the text with `Server::validate`, whose direct routes refuse the named entry,
-/// so the changed text is written.
+/// forwarder, whose route is the set's to judge. Break: check the text with `Server::validate`,
+/// whose direct routes refuse the named entry, so the changed text is written.
 #[test]
 fn the_same_list_keeps_its_text_beside_a_named_forwarder() {
     let file = Path::new("/c/server.toml");

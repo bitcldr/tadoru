@@ -112,8 +112,8 @@ fn each_refusal_of_a_rule_names_its_place() {
         .unwrap_err();
         assert!(refused.problem.contains("is named twice"), "{refused}");
 
-        // A key that a rule does not take, such as the `key` that `05-tsig.md` adds, is refused
-        // by the reader of the file, with its line.
+        // A key that a rule does not take, such as the `key` that a TSIG entry adds, is refused by
+        // the reader of the file, with its line.
         let refused = check(
             file,
             &text(head, table, &[format!("{ok}key = \"secondary\"\n")]),
@@ -408,10 +408,9 @@ mod warnings {
         );
     }
 
-    /// A hosted zone below the zone, at a cut, below a cut that this server does not hold, or
-    /// with no cut, whose `query_from` does not hold a network of the rules whole, warns in one
-    /// line for the zone (ADR-303, review AC-002). A stopped zone below counts, and a zone turned
-    /// off does not.
+    /// A hosted zone below the zone, at a cut, below a cut that this server does not hold, or with
+    /// no cut, whose `query_from` does not hold a network of the rules whole, warns in one line for
+    /// the zone. A stopped zone below counts, and a zone turned off does not.
     #[test]
     fn a_rule_past_a_descendant_warns() {
         let parent = "lab IN NS ns.lab\nns.lab IN A 192.0.2.7\nedge IN NS ns.edge\n\
@@ -489,8 +488,8 @@ mod warnings {
     }
 
     /// A zone that no rule reaches warns nothing: one closed by `allow = []` under open rules of
-    /// `[zones]`, a zone turned off, and the zones that this build serves itself (review AC-009).
-    /// The control is the same zone open.
+    /// `[zones]`, a zone turned off, and the zones that this build serves itself. The control is
+    /// the same zone open.
     #[test]
     fn a_zone_reached_by_no_rule_warns_nothing() {
         let open = defaults(EVERY, &[&["0.0.0.0/0"]]);
@@ -651,17 +650,17 @@ mod warnings {
         }
     }
 
-    /// The work of the largest legal set is bounded, for warnings that run once per revision
-    /// (reviews AC-001 and R-AC-002). A zone searches its networks in its own list and in that of
-    /// each zone below it, so the work grows with the zones above each zone. A name holds 127
-    /// labels at most (255 octets), so a zone has 126 zones above it at most. The largest sum
-    /// takes 126 zones nested as `a`, `a.a` and so on, and the 74 left as zones of one octet of a
-    /// label each below the deepest, at the deepest name. Each zone has 16 rules of 64 networks,
-    /// 1,024 in all, and its own `query_from` of 64 entries. Each list becomes intervals once, so
-    /// the builds are 200. The zone of the chain at depth d searches in 1 + (126 - d) + 74 lists,
-    /// which is 201 - d, and each leaf in its own: 1,024 x ((200 + 199 + ... + 75) + 74) =
-    /// 1,024 x (17,325 + 74) = 17,816,576 probes. Where every zone takes the list of `[zones]`, one
-    /// list serves every zone: one build, and 1,024 probes per zone.
+    /// The work of the largest legal set is bounded, for warnings that run once per revision. A
+    /// zone searches its networks in its own list and in that of each zone below it, so the work
+    /// grows with the zones above each zone. A name holds 127 labels at most (255 octets), so a
+    /// zone has 126 zones above it at most. The largest sum takes 126 zones nested as `a`, `a.a`
+    /// and so on, and the 74 left as zones of one octet of a label each below the deepest, at the
+    /// deepest name. Each zone has 16 rules of 64 networks, 1,024 in all, and its own `query_from`
+    /// of 64 entries. Each list becomes intervals once, so the builds are 200. The zone of the
+    /// chain at depth d searches in 1 + (126 - d) + 74 lists, which is 201 - d, and each leaf in
+    /// its own: 1,024 x ((200 + 199 + ... + 75) + 74) = 1,024 x (17,325 + 74) = 17,816,576 probes.
+    /// Where every zone takes the list of `[zones]`, one list serves every zone: one build, and
+    /// 1,024 probes per zone.
     #[test]
     fn the_work_of_the_largest_set_is_bounded() {
         let rule_nets: Vec<Vec<String>> = (0..16)
@@ -857,8 +856,7 @@ mod warnings {
     }
 
     /// A record of a file that `records.zone` includes is named by `records.zone`, because a zone
-    /// keeps no file of a record (review AC-006). Two such records give one line that counts the
-    /// second.
+    /// keeps no file of a record. Two such records give one line that counts the second.
     #[test]
     fn a_record_of_an_included_file_names_records_zone() {
         let head = "$TTL 300\n@ IN SOA ns.example. admin.example. ( 1 3600 600 604800 300 )\n\
@@ -887,7 +885,7 @@ mod warnings {
     }
 
     /// The log of a revision writes 64 warnings about transfers one by one, and one line for the
-    /// rest (review AC-002).
+    /// rest.
     #[test]
     fn the_log_of_a_revision_counts_what_it_does_not_name() {
         let zones: Vec<Zone> = (0..70)

@@ -10,9 +10,9 @@
 //! path carries a program that is built already. That is also why the result is a value rather
 //! than a check: validating is building what the server will run (`command::validate`).
 //!
-//! One of the limits of `07-regex-rules.md` lands here: the size of the revision's compiled
-//! program. Every pattern of the revision goes into one program, and the engine refuses to build
-//! past a size, so this is the only place that number can be held.
+//! One of the limits of the patterns lands here: the size of the revision's compiled program. Every
+//! pattern of the revision goes into one program, and the engine refuses to build past a size, so
+//! this is the only place that number can be held.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -364,8 +364,8 @@ mod tests {
 
     /// Every group of a revision reads the same program, and that program holds every pattern.
     ///
-    /// The point of ADR-034. The engine bounds one program, so one program per revision is what
-    /// makes the bound a bound on the revision.
+    /// The engine bounds one program, so one program per revision is what makes the bound a bound
+    /// on the revision.
     #[test]
     fn every_group_reads_the_one_program() {
         let clients = clients("[[group]]\nname = \"kids\"\nsources = \"all\"\n");

@@ -297,7 +297,7 @@ impl Reconciler {
         // each new zone and each vanished zone.
         let first = self.manager.first_moves(&pass.moves);
         // A vanished zone whose freeze state is in doubt waits for a statement, not a thaw, so it
-        // gets a line of its own and stays out of the line of the frozen zones (A-006).
+        // gets a line of its own and stays out of the line of the frozen zones.
         let (doubted, first): (Vec<_>, Vec<_>) = first
             .into_iter()
             .partition(|(_, from)| matches!(pass.waiting.get(from), Some(Held::Doubted(_))));
@@ -418,8 +418,8 @@ impl Reconciler {
                 || String::from("refused before, as the ledger says"),
                 |logged| logged.to_string(),
             );
-            // A refusal that the ledger answered under a bound is one that reached that bound,
-            // the one this pass used, which says so with the way out (review DI-K02).
+            // A refusal that the ledger answered under a bound is one that reached that bound, the
+            // one this pass used, which says so with the way out.
             if let (true, Again::Below(bound)) = (answered, again) {
                 tracing::warn!(
                     command = %id,
@@ -439,8 +439,8 @@ impl Reconciler {
                 );
             }
             // Only a refused **deletion** leaves the config root without a file. A refused edit
-            // keeps the person's text. A start that no longer judges a deletion puts the file
-            // back too (review DI-A03).
+            // keeps the person's text. A start that no longer judges a deletion puts the file back
+            // too.
             if let Some(paths) = of_command(&deleted, &id) {
                 refused_deletions.extend(paths.iter().cloned());
             }
@@ -636,7 +636,7 @@ fn decide(
     let written = manager.written_at(revision)?;
     manager.publish_owed(&written, on_disk.as_ref(), &owes)?;
     manager.forget_spent_lists();
-    // A list that enters only from the record, said once its command is made (review PL10-A-004).
+    // A list that enters only from the record, said once its command is made.
     for path in &changes.entered {
         tracing::info!(
             file = %path.display(),
@@ -875,10 +875,9 @@ fn changes(
         if waiting.waits(&path).is_some() {
             return Ok(());
         }
-        // It differs. Whether it is a person's or this server's unfinished work
-        // is the question `03-generations.md` answers, and the answer is the
-        // record of what this server last wrote. A record that cannot answer it
-        // never reaches here: the pass judges nothing instead.
+        // It differs. Whether it is a person's or this server's unfinished work is a question that
+        // the record answers: it is the record of what this server last wrote. A record that cannot
+        // answer it never reaches here: the pass judges nothing instead.
         if record.matches(&path, Some(&contents)) || bound.binds(&path, &digest_of(&contents)) {
             // This server's. Nothing here turns it into a command, or the
             // server would keep undoing its own configuration. The projection
@@ -946,8 +945,7 @@ fn changes(
     let (lists, not_text): (Vec<_>, Vec<_>) = not_text
         .into_iter()
         .partition(|(path, _, _)| named.contains(path));
-    // Only a list that becomes a change here enters, so a stale one is no list that enters (review
-    // PL10-K-001).
+    // Only a list that becomes a change here enters, so a stale one is no list that enters.
     let entered: Vec<PathBuf> = lists
         .iter()
         .filter(|(path, _, _)| from_record.contains(path))
@@ -960,10 +958,9 @@ fn changes(
         };
         found.insert(path, change);
     }
-    // Said after the walk, which can still refuse the whole root after it handed a file over. A file
-    // that this server reads as text keeps the words it had. Any other file is a list that no
-    // source names, and a source that names it in another case is said on its own (review
-    // LY-A-002, LY-A-003).
+    // Said after the walk, which can still refuse the whole root after it handed a file over. A
+    // file that this server reads as text keeps the words it had. Any other file is a list that no
+    // source names, and a source that names it in another case is said on its own.
     for (path, edited, _) in not_text {
         let folded = path.to_string_lossy().to_ascii_lowercase();
         let in_another_case = named
@@ -1238,13 +1235,11 @@ impl std::fmt::Display for Skipped {
 /// Anything beginning with a dot, which covers `.swp` files and `.#lock` links, plus the tilde
 /// files editors leave and the temporary names this server's own atomic write uses.
 pub(crate) fn skipped(path: &Path) -> Option<Skipped> {
-    // `bootstrap.toml` says where everything lives and nothing else. It is
-    // root-owned and read-only to the service account,
-    // so it is not a file this server writes:
-    // outside the generation model, no revision carries it, and a rollback or a
-    // restore cannot move the roots underneath a running server. Found by review.
-    // The first component, and not the whole path: the walk skips a top-level entry of that
-    // name before it looks inside, so `bootstrap.toml/x` is skipped too. Review WN-001.
+    // `bootstrap.toml` says where everything lives and nothing else. It is root-owned and read-only
+    // to the service account, so it is not a file this server writes: outside the generation model,
+    // no revision carries it, and a rollback or a restore cannot move the roots underneath a
+    // running server. Found by review. The first component, and not the whole path: the walk skips
+    // a top-level entry of that name before it looks inside, so `bootstrap.toml/x` is skipped too.
     let mut components = path.components();
     if components.next().map(|first| first.as_os_str())
         == Some(std::ffi::OsStr::new(crate::Bootstrap::FILE))
@@ -1513,12 +1508,11 @@ mod tests {
     }
 
     /// A removal and an addition whose paths differ in ASCII case alone make one command, and a
-    /// directory renamed that way makes one command with all its files, and with a rename below it
-    /// (A-A3-003 of task 17a3). Two renames that share no entry are two commands, so a refused one
-    /// does not hold up the other (R-A3B-001). A rename whose one side is in a zone, `zones/`
-    /// renamed to `Zones/`, goes with the zones, so the removal of the zone never lands without
-    /// its other side. Other changes keep a command each. Break: one group for every rename of the
-    /// pass, and `Notes.md` joins `Docs/`.
+    /// directory renamed that way makes one command with all its files, and with a rename below it.
+    /// Two renames that share no entry are two commands, so a refused one does not hold up the
+    /// other. A rename whose one side is in a zone, `zones/` renamed to `Zones/`, goes with the
+    /// zones, so the removal of the zone never lands without its other side. Other changes keep a
+    /// command each. Break: one group for every rename of the pass, and `Notes.md` joins `Docs/`.
     #[test]
     fn a_rename_in_case_alone_makes_one_command() {
         let added = |path: &str| Change::Added(PathBuf::from(path), String::new());
@@ -1701,8 +1695,8 @@ mod tests {
     }
 
     /// An edit that the machine refused is judged again by the pass of the next start, and lands
-    /// once the machine takes it. Before ADR-200 the start answered "already refused" with the old
-    /// reason, for as long as the file and the revision stayed.
+    /// once the machine takes it. Before a refused edit was judged again, the start answered
+    /// "already refused" with the old reason, for as long as the file and the revision stayed.
     #[test]
     fn a_refused_edit_is_judged_again_at_the_next_start() {
         let (dir, manager, _) = setup();
@@ -1779,10 +1773,10 @@ mod tests {
     }
 
     /// An edit that stays refused is judged again at a start until it was refused
-    /// [`START_ATTEMPTS`] times, a refusal of a pass of the watcher counted too. The start after that
-    /// answers with its newest refusal, records nothing and says the way out, and so does the
+    /// [`START_ATTEMPTS`] times, a refusal of a pass of the watcher counted too. The start after
+    /// that answers with its newest refusal, records nothing and says the way out, and so does the
     /// watcher after the start pass. Each refusal names the row that holds it, an attempt with a
-    /// name of its own after the first (reviews DI-A02 and DI-A04).
+    /// name of its own after the first.
     #[test]
     fn a_lasting_refusal_stops_at_five_refusals() {
         let (dir, manager, _) = setup();
@@ -1833,8 +1827,7 @@ mod tests {
         assert!(last.contains("tadoru config apply"), "{last}");
     }
 
-    /// The line of the bound names the bound that the pass used, not the bound of a start. Review
-    /// DI-K02.
+    /// The line of the bound names the bound that the pass used, not the bound of a start.
     #[test]
     fn the_line_of_the_bound_names_the_bound_of_the_pass() {
         let (dir, manager, _) = setup();
@@ -1857,7 +1850,7 @@ mod tests {
     }
 
     /// A refused deletion is put back at every start, the start that no longer judges it too.
-    /// Review DI-A03 found the file left out of the config root once the bound was reached.
+    /// Review found the file left out of the config root once the bound was reached.
     #[test]
     fn a_refused_deletion_comes_back_once_it_is_no_longer_judged() {
         let (dir, manager, _) = setup();
@@ -2062,10 +2055,10 @@ mod tests {
         let done = reconciler.reconcile(200).unwrap();
         assert_eq!(done.applied.len(), 1, "{done:?}");
 
-        // The same zone under a new identity, which is what ADR-022 says a rename is. The new
-        // name sorts before the old one on purpose: a pass that judged each zone on its own
-        // would judge the arrival first, see `home.arpa` twice and refuse it, and then apply
-        // the departure and lose the zone.
+        // The same zone under a new identity, which is what a rename is: the identity changes while
+        // the content stays. The new name sorts before the old one on purpose: a pass that judged
+        // each zone on its own would judge the arrival first, see `home.arpa` twice and refuse it,
+        // and then apply the departure and lose the zone.
         let after = config(&dir).join("zones").join("attic-arpa");
         std::fs::rename(&before, &after).unwrap();
 
@@ -3272,12 +3265,12 @@ mod tests {
     }
 
     /// A refused edit is logged by its file, its setting and its rule, never by a value of the
-    /// file (task 8s, review LR-8S-001): a level that is no level, a string where a boolean goes,
-    /// and a source URL with a user, a password, a path and a query, each with its own sentinel.
-    /// In both forms of the log the line of the refusal is there and names the file, and no
-    /// sentinel is in the log. The reason that the pass gives back quotes the level and the string,
-    /// so a line that logged it would show them; the reason of the URL quotes none of its parts.
-    /// Break: the reason logged in place of the summary.
+    /// file: a level that is no level, a string where a boolean goes, and a source URL with a user,
+    /// a password, a path and a query, each with its own sentinel. In both forms of the log the
+    /// line of the refusal is there and names the file, and no sentinel is in the log. The reason
+    /// that the pass gives back quotes the level and the string, so a line that logged it would
+    /// show them; the reason of the URL quotes none of its parts. Break: the reason logged in place
+    /// of the summary.
     #[test]
     fn a_refused_edit_logs_no_value_of_the_file() {
         let edits = [

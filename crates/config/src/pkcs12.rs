@@ -1,14 +1,14 @@
 //! The reader of a PKCS #12 file: the container of a certificate chain and its key (RFC 7292).
 //!
-//! The format logic is ours, over the parts of RustCrypto. `der` decodes, the
-//! types of `pkcs12`, `pkcs5` and `spki` name the fields, and the KDF of `pkcs12` and `hmac` check
-//! the MAC. `pbkdf2` with `aes` and `cbc`, and the KDF of `pkcs12` with `cbc`, `des` and `rc2`,
-//! decrypt. This file holds the rules of `11-console-parity/07-web-service.md` from the PFX to the
-//! chain: the PFX in DER (rule 1), its MAC (rules 2 and 3), the safes (rule 4), the schemes and the
-//! budget (rules 5 and 7), the bags (rules 4b and 6), and no key under RC2 (rule 8). It decrypts
-//! each safe and each key. Then it judges the bags: no bag of another type (rule 11), one key (rule
-//! 9), and the chain ordered by the names (rule 10). It hands on the chain and the key. The reader
-//! does no IO, and it judges no certificate: `tadoru/src/certificates.rs` does that.
+//! The format logic is ours, over the parts of RustCrypto. `der` decodes, the types of `pkcs12`,
+//! `pkcs5` and `spki` name the fields, and the KDF of `pkcs12` and `hmac` check the MAC. `pbkdf2`
+//! with `aes` and `cbc`, and the KDF of `pkcs12` with `cbc`, `des` and `rc2`, decrypt. This file
+//! holds the rules from the PFX to the chain: the PFX in DER (rule 1), its MAC (rules 2 and 3), the
+//! safes (rule 4), the schemes and the budget (rules 5 and 7), the bags (rules 4b and 6), and no
+//! key under RC2 (rule 8). It decrypts each safe and each key. Then it judges the bags: no bag of
+//! another type (rule 11), one key (rule 9), and the chain ordered by the names (rule 10). It hands
+//! on the chain and the key. The reader does no IO, and it judges no certificate:
+//! `tadoru/src/certificates.rs` does that.
 //!
 //! **The order.** A preflight reads the values of the MAC, the count and type of each safe, the
 //! scheme, salt and iterations of each encrypted safe, and the bags of each plain safe with the
@@ -24,13 +24,13 @@
 //! password, which the secret of a node bounds (`NodeSecret::LARGEST`, 1,024 bytes).
 //!
 //! **The copies of a key.** The reader decodes the file in place, so a clear key bag stays in the
-//! buffer of the caller (which task 15 makes of its full size and wipes). Every key that the reader
-//! hands out sits in its own buffer that is wiped: a clear key bag copied whole, or a shrouded key
-//! decrypted. The reader also wipes the password as a KDF takes it, each derived key and IV, each
-//! decrypted safe, and, through the feature `zeroize` of the ciphers, each key schedule and the
-//! state of CBC. These are not wiped: the output of the PRF inside `pbkdf2`, which holds the whole
-//! key where a count is 1, the state of HMAC and of the KDF of `pkcs12`, and the temporaries of the
-//! ciphers on the stack.
+//! buffer of the caller (which the judge of the key makes of its full size and wipes). Every key
+//! that the reader hands out sits in its own buffer that is wiped: a clear key bag copied whole, or
+//! a shrouded key decrypted. The reader also wipes the password as a KDF takes it, each derived key
+//! and IV, each decrypted safe, and, through the feature `zeroize` of the ciphers, each key
+//! schedule and the state of CBC. These are not wiped: the output of the PRF inside `pbkdf2`, which
+//! holds the whole key where a count is 1, the state of HMAC and of the KDF of `pkcs12`, and the
+//! temporaries of the ciphers on the stack.
 
 use std::num::NonZeroU32;
 
@@ -578,7 +578,7 @@ fn decrypt_key(
 }
 
 /// Whether the bytes are exactly one DER SEQUENCE, as a PKCS #8 `PrivateKeyInfo` is. Its fields are
-/// for the judge of task 15.
+/// for the judge of the key.
 fn is_one_sequence(bytes: &[u8]) -> bool {
     AnyRef::from_der(bytes).is_ok_and(|any| any.tag() == Tag::Sequence)
 }
@@ -656,7 +656,7 @@ where
 
 /// PBKDF2 for the key of a safe or of a shrouded key. Each call goes through here, so a test counts
 /// them. The output of the PRF inside `pbkdf2` is not wiped, and with one iteration it holds the
-/// whole key (PK12-P-008).
+/// whole key.
 fn pbkdf2(prf: Prf, password: &[u8], salt: &[u8], rounds: Rounds, key: &mut [u8]) {
     #[cfg(test)]
     tests::trace::record("pbkdf2", key.len(), rounds.0.get());
@@ -1036,7 +1036,7 @@ fn shrouded<'a>(value: &'a [u8], budget: &mut Budget) -> Result<Sealed<'a>, Unop
 }
 
 /// A `CertBag` of RFC 7292, in place. Its `certValue` is read as an OCTET STRING only for an X.509
-/// certificate, so a bag of another kind reaches task 13 as a kind to refuse.
+/// certificate, so a bag of another kind reaches the chain as a kind to refuse.
 fn certificate(value: &[u8]) -> Result<Item<'_>, Unopened> {
     let (kind, cert_value) = in_place(value, |bag| {
         Ok((ObjectIdentifier::decode(bag)?, explicit_value(bag)?))

@@ -3,7 +3,7 @@
 //! Each file has its table beside the consts that its checks read, such as [`Server::RULES`], so a
 //! limit names the const and does not copy its number. The tests below hold each rule to the check
 //! of its file: a limit that drifts from the check fails the build, and so does a setting with no
-//! rule. See `docs/10-web-console/03-settings-forms.md`.
+//! rule.
 //!
 //! [`Server::RULES`]: crate::Server::RULES
 
@@ -1222,10 +1222,10 @@ mod tests {
         assert_eq!(properties, ruled, "{table:?}: rules of no setting");
     }
 
-    /// An array of tables inside a table of a file, such as `[[zones.transfer.allow]]`, is named
-    /// by `arrays_of` with its dotted name and the rules of its table, so the writer of blocks
-    /// writes it. `array_inside` gives it for the table that holds it, in any spelling of the
-    /// key, so the API refuses that table and names the array (review AC-007, ZRP-P-003).
+    /// An array of tables inside a table of a file, such as `[[zones.transfer.allow]]`, is named by
+    /// `arrays_of` with its dotted name and the rules of its table, so the writer of blocks writes
+    /// it. `array_inside` gives it for the table that holds it, in any spelling of the key, so the
+    /// API refuses that table and names the array.
     #[test]
     fn each_array_inside_a_table_is_written_by_name() {
         // The tables inside a table of a file, by the dotted name of the inner table.

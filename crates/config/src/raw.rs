@@ -14,10 +14,9 @@
 //! almost always a typo in a key it does know. Ignoring it means the setting
 //! silently does nothing, which is the failure this crate exists to prevent.
 //!
-//! These types also serialize. Writing a file is not this crate's job
-//! (`04-command-write-path.md` owns that), but turning a domain value back into
-//! the shape of the file is: it is how the test proves the default file names
-//! every setting the code has, and it is what the write path will need.
+//! These types also serialize. The write path of this crate writes a file, not these types, but
+//! turning a domain value back into the shape of the file is their job: it is how the test proves
+//! the default file names every setting the code has, and it is what the write path needs.
 
 use serde::{Deserialize, Serialize};
 
@@ -1106,9 +1105,6 @@ pub struct Regex {
 /// `[[group]]` is a policy a client joins, and the file carries no settings of its own.
 ///
 /// Both in one file because a group is what a client is for.
-//
-// The design is `04-blocking-and-first-deploy/06-client-groups.md`. A plain comment, because the
-// doc comment reaches the generated reference page, which names no design file.
 #[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Clients {

@@ -88,13 +88,12 @@ fn held(dir: &Path, host: &Host) -> SharedClock {
     clock
 }
 
-/// A resume samples after it gets the lock (review ZC3-P-002, ZC3-002, ZC3-F-001). The sampler and
-/// the gate of this clock each check that the call holds the lock of the clock, so a sample or a
-/// verdict taken anywhere before the lock fails the test, right above the lock too. The resume
-/// also waits right before the lock, at a rendezvous with the test. The test moves the wall below
-/// the floor of the build there, and lets it go. A resume that samples after the lock reads that
-/// wall and is refused, and the clock stays held. The control: the same with no move ends the
-/// hold.
+/// A resume samples after it gets the lock. The sampler and the gate of this clock each check that
+/// the call holds the lock of the clock, so a sample or a verdict taken anywhere before the lock
+/// fails the test, right above the lock too. The resume also waits right before the lock, at a
+/// rendezvous with the test. The test moves the wall below the floor of the build there, and lets
+/// it go. A resume that samples after the lock reads that wall and is refused, and the clock stays
+/// held. The control: the same with no move ends the hold.
 #[test]
 fn a_resume_samples_after_it_gets_the_lock() {
     for wall_moves in [true, false] {
@@ -450,9 +449,8 @@ fn a_crash_inside_the_stopped_resume_over_a_missing_or_damaged_file() {
     }
 }
 
-/// A clear of the mark that fails at the sync of its directory: the clear is in place, so a
-/// process restart runs, and the answer says that a power loss can bring the mark back (review
-/// ZC3-003).
+/// A clear of the mark that fails at the sync of its directory: the clear is in place, so a process
+/// restart runs, and the answer says that a power loss can bring the mark back.
 #[test]
 fn a_clear_that_fails_at_its_directory_is_in_place() {
     let dir = tempfile::tempdir().unwrap();
@@ -476,7 +474,7 @@ fn a_clear_that_fails_at_its_directory_is_in_place() {
 }
 
 /// A move aside whose sync fails, and a repair that fails before its rename: the answer names the
-/// move, not a write, and no `aging.clock` is left (review ZC3-004).
+/// move, not a write, and no `aging.clock` is left.
 #[test]
 fn a_failed_move_aside_names_the_move() {
     let dir = tempfile::tempdir().unwrap();
@@ -558,9 +556,9 @@ fn the_hook_of_a_state_root_fails_a_write_on_another_thread() {
     assert_eq!(super::super::clock_failures_left_for_tests(&mine_path), 0);
 }
 
-/// The count of the changes goes up after each tick, each resume, refused or not, and the stop,
-/// and not for a read of the limit (task 21, Q1 of its plan pass). It goes up after a tick whose
-/// sampler panicked too, so a reader that waits on it finds the clock broken (review SC21-P-011).
+/// The count of the changes goes up after each tick, each resume, refused or not, and the stop, and
+/// not for a read of the limit. It goes up after a tick whose sampler panicked too, so a reader
+/// that waits on it finds the clock broken.
 #[test]
 fn the_count_of_the_changes_follows_each_call_that_can_change_the_clock() {
     let dir = tempfile::tempdir().unwrap();
@@ -617,7 +615,7 @@ fn the_count_of_the_changes_follows_each_call_that_can_change_the_clock() {
 }
 
 /// The count moves once the call lets the lock go: the sampler of a tick and of a resume, which
-/// runs under the lock, finds it unmoved (review SC21-A-003).
+/// runs under the lock, finds it unmoved.
 #[test]
 fn the_count_moves_after_the_lock_goes() {
     let dir = tempfile::tempdir().unwrap();
@@ -667,10 +665,10 @@ fn the_count_moves_after_the_lock_goes() {
     );
 }
 
-/// The snapshot says what the clock said after the last call that held its lock, with no lock
-/// (task 22, review ES22-P-007). A failed write of the start shows, a tick that writes nothing keeps
-/// it, a resume that the gate refuses keeps it, a resume that writes clears it, a stop whose write
-/// fails says so with the stop, and a panic under the lock shows as broken.
+/// The snapshot says what the clock said after the last call that held its lock, with no lock. A
+/// failed write of the start shows, a tick that writes nothing keeps it, a resume that the gate
+/// refuses keeps it, a resume that writes clears it, a stop whose write fails says so with the
+/// stop, and a panic under the lock shows as broken.
 #[test]
 fn the_snapshot_follows_the_writes_of_the_clock() {
     let dir = tempfile::tempdir().unwrap();
@@ -735,7 +733,7 @@ fn the_snapshot_follows_the_writes_of_the_clock() {
     assert!(ticking.join().is_err());
     assert!(broken.snapshot().broken);
 
-    // A stop whose write takes ends an earlier failure (review ES22-A-008).
+    // A stop whose write takes ends an earlier failure.
     let dir = tempfile::tempdir().unwrap();
     super::super::fail_next_write_for_tests(dir.path());
     let (clock, _) = ZoneClock::start(dir.path(), host.reading(), Reliance::Nothing);
@@ -752,9 +750,9 @@ fn the_snapshot_follows_the_writes_of_the_clock() {
 }
 
 /// A panic of the sampler under the lock of a read of the limit poisons the clock: the snapshot
-/// says broken and the count moves, so the scheduler wakes and the health report says it (review
-/// ES22-A-002). A panic of the closure lets the lock go first: the clock stays whole, and the
-/// snapshot and the count do not move. Break: no guard, and the first read leaves no broken mark.
+/// says broken and the count moves, so the scheduler wakes and the health report says it. A panic
+/// of the closure lets the lock go first: the clock stays whole, and the snapshot and the count do
+/// not move. Break: no guard, and the first read leaves no broken mark.
 #[test]
 fn a_panic_under_the_lock_of_a_read_of_the_limit_marks_the_clock_broken() {
     let dir = tempfile::tempdir().unwrap();

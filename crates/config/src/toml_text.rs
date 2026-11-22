@@ -8,13 +8,12 @@
 //! too, because an `Unset` reads the lines that comment a setting out as TOML of their own, so two
 //! comment lines such as `# max_retries = =` and `# max_retries.a = 1` panicked the write path.
 //!
-//! The reader of the `toml` crate refuses each such text with an error, and keeps a place for
-//! every value it reads. So every document that the write path, and the import of `tadoru
-//! blocklist`, reads with `toml_edit` goes through here: a text that either reader refuses is
-//! refused, with the words of the reader that refused it. What passes is a text that both readers
-//! take. This guards against the defect of the pinned versions. It does not prove `toml_edit` free
-//! of every panic. Its move to a version that keeps a place for such a value is a task of
-//! `docs/03-config-store-and-api/04-command-write-path.md`.
+//! The reader of the `toml` crate refuses each such text with an error, and keeps a place for every
+//! value it reads. So every document that the write path, and the import of `tadoru blocklist`,
+//! reads with `toml_edit` goes through here: a text that either reader refuses is refused, with the
+//! words of the reader that refused it. What passes is a text that both readers take. This guards
+//! against the defect of the pinned versions. It does not prove `toml_edit` free of every panic. A
+//! move to a version that keeps a place for such a value would end the need.
 
 /// Why a text does not read as a TOML document.
 #[derive(Debug, thiserror::Error)]

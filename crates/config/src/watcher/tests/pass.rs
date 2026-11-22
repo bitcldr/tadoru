@@ -1,8 +1,7 @@
 //! A pass of the watcher makes one command for each file, and the projection after one command
 //! leaves the files of every other command of the pass, which that command decides. So a stop
 //! between two commands loses no file of the pass, and the next start takes the rest. A list of
-//! bytes whose source the pass took away is the business of `owed.rs`. Task 10c of
-//! `11-console-parity/02-allow-and-block-lists.md`, reviews LY-P-001, WP-P-002 and WP-P-003.
+//! bytes whose source the pass took away is the business of `owed.rs`.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 

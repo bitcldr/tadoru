@@ -14,11 +14,11 @@ pub const SERIAL_MOVES: &str = "dns_zone_serial_moves_total";
 /// the reason of the stop: `witness-bound`, `witness-fenced`, `witness-history-lost`,
 /// `freeze-uncertain` or `witness`. Each publish of a new view of the zones sets all five.
 pub const WITNESS_STOPS: &str = "dns_zone_witness_stops";
-/// 1 while the zone clock is held, and 0 otherwise: no record expires while it holds (ADR-334
-/// point 7). The clock sets it at its start, at each tick and at each resume.
+/// 1 while the zone clock is held, and 0 otherwise: no record expires while it holds. The clock
+/// sets it at its start, at each tick and at each resume.
 pub const ZONE_CLOCK_HELD: &str = "dns_zone_clock_held";
-/// The records that the expiry sweep removed, by zone id (task 22 of
-/// `11-console-parity/01-zone-editing.md`). The scheduler of the binary counts each removal.
+/// The records that the expiry sweep removed, by zone id. The scheduler of the binary counts each
+/// removal.
 pub const RECORDS_EXPIRED: &str = "dns_records_expired_total";
 /// What holds a record of a zone past its expiry time, by zone id and reason: 1 for its reason
 /// now, and 0 for a reason that it had ("What blocks a sweep"). The scheduler of the binary sets it

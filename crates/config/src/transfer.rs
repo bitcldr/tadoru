@@ -16,8 +16,8 @@ use crate::raw;
 use crate::rules::{Limit, Rule};
 use crate::zone_defaults::ZoneDefaults;
 
-// The count of a rule is checked here before `client_ranges` reads the entries, so the bound that
-// a client list of the file carries must not be below the bound of a rule (review AC-011).
+// The count of a rule is checked here before `client_ranges` reads the entries, so the bound that a
+// client list of the file carries must not be below the bound of a rule.
 const _: () = assert!(TransferRule::MAX_NETWORKS <= crate::node::MAX_ALLOW_RECURSION);
 
 impl raw::ZoneTransfer {
@@ -46,8 +46,8 @@ impl raw::TransferAllow {
 /// `transfer.allow[1].from`.
 ///
 /// A table that writes no `allow` holds no rule, as `allow = []` does. In `zone.toml` that closes
-/// the zone, rather than letting the rules of `[zones]` decide: a table that is there says that
-/// the zone names its own rules (review AC-003).
+/// the zone, rather than letting the rules of `[zones]` decide: a table that is there says that the
+/// zone names its own rules.
 pub(crate) fn rules_of(
     file: &Path,
     setting: &str,
@@ -82,7 +82,7 @@ pub(crate) fn rules_of(
             ));
         }
         // The bound of a rule, with the words that `client_ranges` uses for its own, so the two
-        // bounds cannot drift apart (review AC-011).
+        // bounds cannot drift apart.
         if entries.len() > TransferRule::MAX_NETWORKS {
             return Err(ConfigError::invalid(
                 file,
@@ -291,10 +291,10 @@ fn more_records(more: usize) -> String {
 pub const LOGGED_WARNINGS: usize = 64;
 
 /// Log the warnings about the transfers of `snapshot`, and then those about its NOTIFY
-/// ([`crate::notify::warnings`]), at the level `warn`, each with its file (`02-axfr.md`,
-/// `04-notify.md`). At most [`LOGGED_WARNINGS`] of the two together, then one line that counts the
-/// rest, so a large set cannot fill the log at each revision (review AC-002).
-/// [`crate::Live::publish_after`] calls it once for each new revision, after the revision runs.
+/// ([`crate::notify::warnings`]), at the level `warn`, each with its file. At most
+/// [`LOGGED_WARNINGS`] of the two together, then one line that counts the rest, so a large set
+/// cannot fill the log at each revision. [`crate::Live::publish_after`] calls it once for each new
+/// revision, after the revision runs.
 pub fn log_warnings(snapshot: &crate::Snapshot) {
     let defaults = snapshot.server.zone_defaults();
     let transfers = warnings(defaults, &snapshot.zones);
@@ -341,7 +341,7 @@ pub(crate) fn warnings_with(
     work: &mut Work,
 ) -> Vec<(PathBuf, TransferWarning)> {
     // Each list of `query_from` becomes intervals once: the list of `[zones]`, built where a zone
-    // takes it, and the own list of each zone (review AC-001).
+    // takes it, and the own list of each zone.
     let mut lists = Lists::new(defaults.query_from());
     let mut out = Vec::new();
     for zone in zones
@@ -419,7 +419,7 @@ pub(crate) fn warnings_with(
             ));
         }
         // The records name `records.zone`, also where a file that it includes holds them: a zone
-        // keeps no file of a record (review AC-006).
+        // keeps no file of a record.
         let records = Path::new(crate::zones::DIR)
             .join(id.as_str())
             .join(crate::zones::RECORDS);
@@ -487,9 +487,9 @@ fn networks_of(rules: &TransferRules) -> Vec<IpNet> {
 }
 
 /// The warnings of a family that the rules reach whole or nearly: the whole family where the
-/// networks together hold it, and else the first network wider than the floor of its family. One
-/// at most per family. The rules are OR'd, so their reach is the union of their networks
-/// (`02-axfr.md`; `05-tsig.md` decides what a rule with a key reaches).
+/// networks together hold it, and else the first network wider than the floor of its family. One at
+/// most per family. The rules are OR'd, so their reach is the union of their networks (the TSIG key
+/// rules decide what a rule with a key reaches).
 fn family_warnings(id: &ZoneId, networks: &[IpNet]) -> Vec<TransferWarning> {
     let reach = Coverage::of(networks);
     let mut out = Vec::new();
@@ -571,7 +571,7 @@ impl<'z> Lists<'z> {
 }
 
 /// The addresses of a list of networks, as sorted intervals of numbers of each family, with the
-/// ranges that overlap or touch merged (review AC-001). [`Coverage::holds`] answers the question of
+/// ranges that overlap or touch merged. [`Coverage::holds`] answers the question of
 /// [`IpNet::union_covers`] for one network, with one search and no allocation, and a property test
 /// holds the two to each other.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

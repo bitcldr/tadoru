@@ -1,5 +1,4 @@
-//! The zone clock: the clock that the expiry sweep of a record reads, and later the sweep of aging
-//! (ADR-156 points 9 and 10, ADR-334 point 7, `docs/11-console-parity/01-zone-editing.md`).
+//! The zone clock: the clock that the expiry sweep of a record reads, and later the sweep of aging.
 //!
 //! A restart or a jump of the wall clock must not make records go early. So the clock follows the
 //! boot-time clock of the host from a trusted wall reading, and its state is on the disk in
@@ -56,10 +55,10 @@ impl Reading {
         Self::sample(boot::now, SystemTime::now)
     }
 
-    /// A sample of `wall` between two reads of `boot`, tried up to [`Reading::TRIES`] times
-    /// (review ZC-001). The reading pairs the wall time with the later read of the boot clock. So
-    /// a pause before the read of the wall moves both, and a pause after it puts the clock behind
-    /// the wall, never ahead of it.
+    /// A sample of `wall` between two reads of `boot`, tried up to [`Reading::TRIES`] times. The
+    /// reading pairs the wall time with the later read of the boot clock. So a pause before the
+    /// read of the wall moves both, and a pause after it puts the clock behind the wall, never
+    /// ahead of it.
     pub fn sample(
         mut boot: impl FnMut() -> Duration,
         mut wall: impl FnMut() -> SystemTime,
@@ -143,8 +142,8 @@ pub struct ZoneClock {
     written_at: Duration,
     /// The last write failed, so the next tick writes again.
     unwritten: bool,
-    /// Where the last write that this clock meant failed, until a later write takes: the write
-    /// that `failed` makes at once to keep the hold does not clear it (task 22, review ES22-P-007).
+    /// Where the last write that this clock meant failed, until a later write takes: the write that
+    /// `failed` makes at once to keep the hold does not clear it.
     last_failed: Option<Failed>,
     /// The state of the last good write. Only the tests read it, to hold the disk to it.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -603,8 +602,8 @@ impl ZoneClock {
     }
 
     /// Set the gauge `dns_zone_clock_held` from the hold. A start, each tick and each resume set
-    /// it, so a recorder that a later generation installs reads it within a tick (review
-    /// ZC3-P-005). An open outage alone gives 0.
+    /// it, so a recorder that a later generation installs reads it within a tick. An open outage
+    /// alone gives 0.
     fn show_held(&self) {
         metrics::gauge!(crate::telemetry::ZONE_CLOCK_HELD)
             .set(f64::from(u8::from(self.hold.is_some())));
@@ -619,7 +618,7 @@ pub fn fail_next_directory_sync_for_tests(state_root: &Path) {
 }
 
 /// The next write of the zone clock in `state_root` fails before its rename, at its first step, on
-/// any thread, so the file stays as it was (review ZC3-001).
+/// any thread, so the file stays as it was.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub fn fail_next_write_for_tests(state_root: &Path) {
     file::by_root::arm(state_root, file::WriteStep::Write);

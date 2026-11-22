@@ -338,11 +338,11 @@ fn frozen_journal() -> Vec<u8> {
     bytes
 }
 
-/// The frozen journals of a restore read no record (review JFFP-007). Over a journal of a change of
-/// 500,000 short records and a freeze after it, the reading holds the file and no more: below twice
-/// the file and 4 MiB, where it held every record, about ten times the file. The control, the
-/// reading of the whole journal, keeps the records and reaches four times the file. Linux with
-/// glibc only, because the threshold of `malloc` that the harness sets is that of glibc.
+/// The frozen journals of a restore read no record. Over a journal of a change of 500,000 short
+/// records and a freeze after it, the reading holds the file and no more: below twice the file and
+/// 4 MiB, where it held every record, about ten times the file. The control, the reading of the
+/// whole journal, keeps the records and reaches four times the file. Linux with glibc only, because
+/// the threshold of `malloc` that the harness sets is that of glibc.
 #[cfg(target_env = "gnu")]
 #[test]
 fn the_frozen_journals_hold_no_record() {

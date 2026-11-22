@@ -400,8 +400,8 @@ fn a_chain_that_does_not_order_is_refused() {
     );
 }
 
-/// PB-P-001: two roots of one name after an intermediate fit one place; the walk prefers neither.
-/// The stop before the search holds only where the current link issued itself.
+/// Two roots of one name after an intermediate fit one place; the walk prefers neither. The stop
+/// before the search holds only where the current link issued itself.
 #[test]
 fn a_cross_signed_root_fits_the_place_of_the_root_too() {
     let certificates = [
@@ -430,8 +430,8 @@ fn a_cross_signed_root_fits_the_place_of_the_root_too() {
     );
 }
 
-/// PB-P-005 and decision 663: two certificates of one name and a cycle, both off the chain, are
-/// left out. A refusal of two subjects anywhere in the file would refuse this.
+/// Two certificates of one name and a cycle, both off the chain, are left out. A refusal of two
+/// subjects anywhere in the file would refuse this.
 #[test]
 fn certificates_off_the_chain_are_left_out_whatever_they_hold() {
     let certificates = [
@@ -450,7 +450,7 @@ fn certificates_off_the_chain_are_left_out_whatever_they_hold() {
     );
 }
 
-/// Decision 663: a copy byte for byte folds into the first, at every place of the chain.
+/// A copy byte for byte folds into the first, at every place of the chain.
 #[test]
 fn a_copy_of_a_certificate_folds_into_the_first() {
     let (leaf, ca, root) = (
@@ -517,8 +517,8 @@ fn a_copy_of_a_certificate_folds_into_the_first() {
     );
 }
 
-/// PB-P-002: names are the bytes of the file. Two encodings of one name in the view of RFC 5280 are
-/// two names here, as they are to `webpki`.
+/// Names are the bytes of the file. Two encodings of one name in the view of RFC 5280 are two names
+/// here, as they are to `webpki`.
 #[test]
 fn names_compare_as_the_bytes_of_the_file() {
     let (cn_a, o_b) = (value(CN, &utf8("a")), value(O, &utf8("b")));
@@ -554,8 +554,8 @@ fn names_compare_as_the_bytes_of_the_file() {
     }
 }
 
-/// PB-P-003: a serial is an INTEGER of any length, as `webpki` reads it. RFC 5280 bounds it to 20
-/// bytes, and a decoder of that profile refuses 22.
+/// A serial is an INTEGER of any length, as `webpki` reads it. RFC 5280 bounds it to 20 bytes, and
+/// a decoder of that profile refuses 22.
 #[test]
 fn a_serial_past_20_bytes_reads() {
     for length in [20, 22] {
@@ -583,8 +583,8 @@ pub(super) fn large_names() -> Vec<u8> {
     file_of(&[key(), certificate(&leaf), certificate(&ca)], SECRET)
 }
 
-/// PB-P-004: hostile names behind a valid MAC. No SET is decoded or sorted, so each is bytes to
-/// compare, and the cost of a file stays the walk of its bytes and the compares of its names.
+/// Hostile names behind a valid MAC. No SET is decoded or sorted, so each is bytes to compare, and
+/// the cost of a file stays the walk of its bytes and the compares of its names.
 #[test]
 fn hostile_names_behind_a_valid_mac_order_by_their_bytes() {
     let file = large_names();

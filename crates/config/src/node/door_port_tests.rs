@@ -1,6 +1,5 @@
 //! The UDP port of a door of the console is its own: no DNS listener of UDP takes it, in any
-//! spelling of the address (ADR-345 point 6, task 20 of `11-console-parity/07-web-service.md`,
-//! review HD-P-004).
+//! spelling of the address.
 
 use std::path::Path;
 
@@ -150,8 +149,8 @@ fn a_dns_entry_with_a_device_meets_a_door() {
     }
 }
 
-/// `console_http3` is off by default, reads `true`, and the writer of a generation keeps it.
-/// With no address in `console_listen`, it loads and binds nothing (decision 814, Q8).
+/// `console_http3` is off by default, reads `true`, and the writer of a generation keeps it. With
+/// no address in `console_listen`, it loads and binds nothing.
 #[test]
 fn console_http3_reads_and_writes_back() {
     let default = parse("").unwrap();
