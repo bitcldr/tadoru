@@ -1,14 +1,11 @@
-//! The merge of a zone file into a zone that exists, `POST /api/zones/{id}/records/import`
-//! (`11-console-parity/01-zone-editing.md`, "The import into a zone that exists", ADR-334 point
-//! 10).
+//! The merge of a zone file into a zone that exists, `POST /api/zones/{id}/records/import`.
 //!
 //! A merge is a change of records: the steps of [`super::change`] after the reading, the key and
 //! its stored answer, the place among the writers and the journal path of the zone. The reading
-//! comes in two parts, each on a blocking thread under the bound of the readings. First the
-//! request alone, which names the merge by the text as sent, so a settled row of the key answers
-//! whatever the zone is now (the plan of task 24, ZI2-P-001). Then the file, read against the apex
-//! of the zone that the snapshot holds. Under the lock, an apex that moved is a `503`, so the parse
-//! stays outside the lock.
+//! comes in two parts, each on a blocking thread under the bound of the readings. First the request
+//! alone, which names the merge by the text as sent, so a settled row of the key answers whatever
+//! the zone is now. Then the file, read against the apex of the zone that the snapshot holds. Under
+//! the lock, an apex that moved is a `503`, so the parse stays outside the lock.
 
 use std::sync::Arc;
 
@@ -195,8 +192,8 @@ pub async fn merge(
                     Ok(read) => Ok(Parsed::Read(Box::new(read))),
                     // A refusal of the file depends on the apex now, so the row of the key answers
                     // first: a settled exact retry gets its stored answer, though the lookup before
-                    // the parse did not run, as where every place among the lookups is taken
-                    // (review ZI24-001). A ledger that does not answer says to send it again.
+                    // the parse did not run, as where every place among the lookups is taken. A
+                    // ledger that does not answer says to send it again.
                     Err(refused) => match config.record_answer_now(&sent, now_seconds()) {
                         Some(answer) => Ok(Parsed::Answered(answer)),
                         None => Err(refusal_of(&zone, refused)),
@@ -223,7 +220,7 @@ enum Parsed {
 #[cfg(test)]
 thread_local! {
     /// How many requests of this thread read their file against an apex, so a test sees that a
-    /// settled repeat answers before any parse (review ZI24-A-004).
+    /// settled repeat answers before any parse.
     pub(crate) static PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -272,7 +269,7 @@ fn refusal_of(zone: &zone::ZoneId, refused: ImportRefused) -> RecordProblem {
         .with_rule(),
         _ => match error.rule() {
             // The title of `invalid-import` of `PUT /api/zones/{id}/import`, so one type has one
-            // title (review ZI24-A-005).
+            // title.
             Some("invalid-import") => RecordProblem::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "invalid-import",

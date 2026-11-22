@@ -1,7 +1,6 @@
 //! `PUT /api/blocking`: who may replace the file, the headers of a change, what the file must be,
-//! the bytes as sent, an absent file, and two writers (`10-web-console/05-blocking-and-clients.md`,
-//! ADR-093). The helpers of `patch_blocking_tests.rs` take the method and the headers from the
-//! test, so they serve a `PUT` as they serve a `PATCH`.
+//! the bytes as sent, an absent file, and two writers. The helpers of `patch_blocking_tests.rs`
+//! take the method and the headers from the test, so they serve a `PUT` as they serve a `PATCH`.
 
 use std::path::PathBuf;
 

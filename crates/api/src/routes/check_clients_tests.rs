@@ -1,9 +1,8 @@
-//! `POST /api/clients/check`: the dry run of a change of `clients.toml`
-//! (`10-web-console/05-blocking-and-clients.md`, `03-settings-forms.md` "A dry run", ADR-093).
-//! A JSON body is checked as `PATCH /api/clients` applies it, and a `text/plain` body as
-//! `PUT /api/clients` applies the same text. So each test sends a check, then its save, and
-//! compares the two answers. A check writes no row and leaves the file as it was. The checks that
-//! read `blocking.toml` too run in a check as in a save.
+//! `POST /api/clients/check`: the dry run of a change of `clients.toml`. A JSON body is checked as
+//! `PATCH /api/clients` applies it, and a `text/plain` body as `PUT /api/clients` applies the same
+//! text. So each test sends a check, then its save, and compares the two answers. A check writes no
+//! row and leaves the file as it was. The checks that read `blocking.toml` too run in a check as in
+//! a save.
 
 use std::path::PathBuf;
 
@@ -311,11 +310,11 @@ async fn the_check_says_what_its_save_says() {
     }
 }
 
-/// `Idempotency-Key` as the save reads it (DRY-001). A key that is empty, blank or not text is the
-/// 400 of the save. A key of an applied change answers `unchanged` with that command and its
-/// revision. A key of a refused change answers `already-refused`. A new key on a change that
-/// writes what runs is not `unchanged`, as its save makes a revision, while the same change with
-/// no key is. No check writes a row, so each key stays free for its save.
+/// `Idempotency-Key` as the save reads it. A key that is empty, blank or not text is the 400 of the
+/// save. A key of an applied change answers `unchanged` with that command and its revision. A key
+/// of a refused change answers `already-refused`. A new key on a change that writes what runs is
+/// not `unchanged`, as its save makes a revision, while the same change with no key is. No check
+/// writes a row, so each key stays free for its save.
 #[tokio::test]
 async fn a_key_is_read_as_the_save_reads_it() {
     let (_dir, state, manager, _) = crate::testing::served();

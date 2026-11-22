@@ -358,10 +358,10 @@ async fn a_change_read_on_a_stub_that_became_a_primary_lands_on_the_primary() {
 
 /// A `PATCH` of a stub over a journal of a primary zone, here one that ends in a freeze, as a
 /// rollback, a restore or files moved by hand leave one under its id, is a 422 with the words of a
-/// stub that holds a journal, and writes nothing. A change equal to the file is
-/// refused the same way, with a key and without one (review R-SN-001). Its `DELETE` then lands.
-/// Breaks: the journal file left out of the traces; the answer of no change before the traces.
-/// Control: the stub with no journal takes the same body.
+/// stub that holds a journal, and writes nothing. A change equal to the file is refused the same
+/// way, with a key and without one. Its `DELETE` then lands. Breaks: the journal file left out of
+/// the traces; the answer of no change before the traces. Control: the stub with no journal takes
+/// the same body.
 #[tokio::test]
 async fn a_patch_of_a_stub_that_holds_a_journal_is_refused() {
     let (_dir, router, manager) = four_zones_as(Role::Operator);
@@ -396,7 +396,7 @@ async fn a_patch_of_a_stub_that_holds_a_journal_is_refused() {
     assert_eq!(files_of(&manager, "corp-stub"), files);
     assert!(stub(&manager, "corp-stub").enabled());
     // A change that equals the file, an equal key and a `null` of a key the file does not hold,
-    // meets the same refusal, with a key and without one (review R-SN-001).
+    // meets the same refusal, with a key and without one.
     for (step, body) in [
         r#"{"primaries": ["192.0.2.9"]}"#,
         r#"{"transfer.allow": null}"#,
@@ -432,11 +432,12 @@ async fn a_patch_of_a_stub_that_holds_a_journal_is_refused() {
 }
 
 /// A rollback that changes a stub over a journal of a primary zone, here back to the revision
-/// before its `PATCH`, is `422 /problems/invalid-configuration` with the words of ADR-332 and the
-/// file and setting of a refused configuration, and runs nothing new; the same request with a key
-/// sent again is `409 /problems/already-refused`. Controls: a rollback over the frozen primary
-/// keeps `409 /problems/zone-frozen`; with no journal, the same rollback lands. A viewer gets 403.
-/// Break: the rule of a stub left out of the rollback, which answers 200.
+/// before its `PATCH`, is `422 /problems/invalid-configuration` with the words of the rule that a
+/// stub with a trace of a journal of a primary takes no change but its deletion, and the file and
+/// setting of a refused configuration, and runs nothing new; the same request with a key sent again
+/// is `409 /problems/already-refused`. Controls: a rollback over the frozen primary keeps `409
+/// /problems/zone-frozen`; with no journal, the same rollback lands. A viewer gets 403. Break: the
+/// rule of a stub left out of the rollback, which answers 200.
 #[tokio::test]
 async fn a_rollback_over_a_stub_that_holds_a_journal_is_refused() {
     let (_dir, router, manager) = four_zones_as(Role::Operator);

@@ -142,7 +142,7 @@ pub fn router() -> Router<ApiState> {
         .route("/stats/latency", get(latency))
         .route("/logs", get(crate::logs::route::logs))
         .route("/blocking/search", get(crate::search::search))
-        // The import and the export of the operator's own entries (gap C10).
+        // The import and the export of the operator's own entries.
         .route("/blocking/import", post(crate::list_import::import_entries))
         .route(
             "/blocking/export",
@@ -2492,7 +2492,7 @@ fn clients_file_at(
 fn clients_file_of(contents: &[u8]) -> Result<config::raw::Clients, String> {
     let text = std::str::from_utf8(contents).map_err(|error| error.to_string())?;
     // Its line alone, as a log line shows it: the message of the parser can quote a value of the
-    // file (task 8s, kind K2).
+    // file.
     toml::from_str(text).map_err(|error| config::error::unread_at(text, &error))
 }
 
@@ -3254,10 +3254,9 @@ async fn found(state: &ApiState, id: &str) -> Result<state::Account, Problem> {
 }
 
 /// What the blocking task of a write of the accounts or the tokens holds until it ends: the charge
-/// of the body that its fields are copied from (task 26e of
-/// `11-console-parity/02-allow-and-block-lists.md`). The handler awaits the task with no deadline
-/// of its own, but the timeout of the request, or a client that goes away, drops the handler while
-/// the task runs on. So the bytes stay counted until the task ends.
+/// of the body that its fields are copied from. The handler awaits the task with no deadline of its
+/// own, but the timeout of the request, or a client that goes away, drops the handler while the
+/// task runs on. So the bytes stay counted until the task ends.
 struct Held {
     _charge: Option<Arc<Charge>>,
     #[cfg(test)]
@@ -3817,8 +3816,8 @@ pub(crate) fn replace_payload(file: SettingsFile, body: &[u8]) -> Result<Payload
 }
 
 /// What a first boot is asked for: the token, and who the first administrator is.
-// Its `Debug` shows neither the token, nor the name, nor the password (task 8s, kind K9). The
-// name is text of the caller, which can be a password typed into the wrong field.
+// Its `Debug` shows neither the token, nor the name, nor the password. The name is text of the
+// caller, which can be a password typed into the wrong field.
 #[derive(serde::Deserialize, utoipa::ToSchema)]
 pub struct Setup {
     /// The token from the file in the state root.
@@ -4203,7 +4202,7 @@ impl From<state::StoreError> for Refusal {
 }
 
 /// What a login is asked for.
-// Its `Debug` shows neither the name nor the password (task 8s, kind K9, review LS4-A-004).
+// Its `Debug` shows neither the name nor the password.
 #[derive(serde::Deserialize, utoipa::ToSchema)]
 pub struct Login {
     /// The name the account logs in with.
@@ -4304,7 +4303,7 @@ async fn log_in(
         Err(problem) => return problem.into_response(),
     };
     // The name of the stored account, which the line of a failed login names. The typed name is
-    // text of the caller, so the line never holds it (decision 475, task 8s, kind K8).
+    // text of the caller, so the line never holds it.
     let stored = account.as_ref().map(|account| account.name.clone());
     let checked = tokio::task::spawn_blocking(move || {
         let _permit = permit;
@@ -4698,8 +4697,8 @@ async fn clients(
     client: crate::guard::Client,
 ) -> axum::response::Response {
     // The kernel's word on the socket proves a reader here, for `tadoru config show clients.toml`
-    // against a running server. ADR-093 admits it for the eight routes of `blocking.toml` and
-    // `clients.toml`, and for no other route.
+    // against a running server. Of the routes of `blocking.toml` and `clients.toml`, the socket's
+    // word counts for these eight alone.
     if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds).await
     {
         return problem.into_response();
@@ -5142,11 +5141,11 @@ pub struct Query {
     pub path: Option<QueryPath>,
     /// The transport that the query or the update came over: `udp`, `tcp`, `tls` (DNS over TLS),
     /// `https` (DNS over HTTPS on HTTP/2 or HTTP/1.1, `doh.sock` included), `quic` (DNS over QUIC)
-    /// or `h3` (DNS over HTTPS on HTTP/3). A row over HTTP/3 that a build before 11.05 task 21
-    /// wrote says `https`. Absent for a row
-    /// written with `store_clients` off, and for a row an older build wrote. It follows
-    /// `store_clients`, because on a network with one client of DNS over HTTPS it names that
-    /// machine, and the redaction of `client` clears it.
+    /// or `h3` (DNS over HTTPS on HTTP/3). A row over HTTP/3 that a build that counted HTTP/3 as
+    /// `https` wrote says `https`. Absent for a row written with `store_clients` off, and for a row
+    /// that a build that wrote no transport wrote. It follows `store_clients`, because on a network
+    /// with one client of DNS over HTTPS it names that machine, and the redaction of `client`
+    /// clears it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transport: Option<QueryTransport>,
     /// Whether the response that the client got has the AA bit. A zone of this server sets it,
@@ -5744,13 +5743,13 @@ pub struct HourTransports {
     pub tcp: u64,
     /// DNS over TLS.
     pub tls: u64,
-    /// DNS over HTTPS on HTTP/2 or HTTP/1.1, `doh.sock` included. An hour that a build before
-    /// 11.05 task 21 counted holds DNS over HTTPS on HTTP/3 here too.
+    /// DNS over HTTPS on HTTP/2 or HTTP/1.1, `doh.sock` included. An hour that a build that counted
+    /// HTTP/3 as `https` counted holds DNS over HTTPS on HTTP/3 here too.
     pub https: u64,
     /// DNS over QUIC.
     pub quic: u64,
-    /// DNS over HTTPS on HTTP/3. 0 for an hour that a build before 11.05 task 21 counted, which
-    /// counted those questions in `https`.
+    /// DNS over HTTPS on HTTP/3. 0 for an hour that a build that counted HTTP/3 as `https` counted,
+    /// which counted those questions in `https`.
     pub h3: u64,
 }
 
@@ -6459,7 +6458,7 @@ const NOTHING_TO_AGGREGATE: &str = "the query log is not running, so there is no
                                     says why";
 
 /// What a password change is asked for.
-// Its `Debug` shows neither password (task 8s, kind K9).
+// Its `Debug` shows neither password.
 #[derive(serde::Deserialize, utoipa::ToSchema)]
 pub struct NewPassword {
     /// The new password, at least 12 characters.
@@ -6947,7 +6946,7 @@ fn refuse_setup() -> Problem {
         "unauthenticated",
         "This server does not know that token",
         "the setup token is the one in the state root, it works once, and it lasts \
-         a day (ADR-008)",
+         a day",
     )
 }
 
@@ -7020,7 +7019,7 @@ impl RevisionPage {
 
     /// The page as numbers, or the problem that a parameter which does not read answers. Each
     /// parameter is taken as text and read here, so a bad one answers a problem document and not
-    /// the plain text 400 of the extractor (gap F2).
+    /// the plain text 400 of the extractor.
     fn read(&self) -> Result<(Option<u64>, usize), Problem> {
         let before = match self.before.as_deref() {
             None => None,
@@ -7204,7 +7203,7 @@ fn changed_of(row: &state::Recorded) -> Option<config::changes::Changes> {
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused, a key that names a change of the records of a zone, or a rollback that changes the files of a frozen primary zone (`zone-frozen`). A request with a key that was refused goes again with a new key, or with none"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, or that still says `staged` because the server could not write its refusal, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, a revision that an older build recorded with a file under a name that the walk of the config root skips (`Revision N was recorded with the file`, whose `file` is `generations/N/<path>` and whose `setting` is `generation`), or a directory of its configuration that is gone or does not match its record. A rollback that changes a stub zone which holds the journal of a primary zone, or turns it into a primary, is refused too, its deletion first being the way out: `this stub holds the journal of a primary zone, and this rollback changes it`, whose `file` is the directory of the zone in the configuration root and whose `setting` is `zones`, whether or not that journal ends in a freeze (ADR-332). A rollback to a revision whose `zone.toml` turns `record_expiry` on is refused where the zone, with the changes of its journal, holds an expiry time at or before now (`expiry-past-on`, `setting` `record_expiry`, the records in `detail`), and while the clock gate does not trust the clock (`invalid-configuration`, the same `setting`). A rollback that turns the key off is never refused for its expiry times. A rollback to files whose every NS record of the apex has an expiry time, which a build before that rule took, is refused (`apex-ns-expiry`, `setting` `zones`, the file `records.zone`). The `file` names the directory of the revision, relative to the state root (`generations/N`) for a row that says `failed`, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed`", example = json!({"type": "/problems/invalid-configuration", "title": "The configuration would not be valid", "status": 422, "detail": "revision 4 failed, so a rollback cannot reach it", "file": "generations/4", "setting": "payload"})),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, or that still says `staged` because the server could not write its refusal, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, a revision that an older build recorded with a file under a name that the walk of the config root skips (`Revision N was recorded with the file`, whose `file` is `generations/N/<path>` and whose `setting` is `generation`), or a directory of its configuration that is gone or does not match its record. A rollback that changes a stub zone which holds the journal of a primary zone, or turns it into a primary, is refused too, its deletion first being the way out: `this stub holds the journal of a primary zone, and this rollback changes it`, whose `file` is the directory of the zone in the configuration root and whose `setting` is `zones`, whether or not that journal ends in a freeze. A rollback to a revision whose `zone.toml` turns `record_expiry` on is refused where the zone, with the changes of its journal, holds an expiry time at or before now (`expiry-past-on`, `setting` `record_expiry`, the records in `detail`), and while the clock gate does not trust the clock (`invalid-configuration`, the same `setting`). A rollback that turns the key off is never refused for its expiry times. A rollback to files whose every NS record of the apex has an expiry time, which a build before that rule took, is refused (`apex-ns-expiry`, `setting` `zones`, the file `records.zone`). The `file` names the directory of the revision, relative to the state root (`generations/N`) for a row that says `failed`, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed`", example = json!({"type": "/problems/invalid-configuration", "title": "The configuration would not be valid", "status": 422, "detail": "revision 4 failed, so a rollback cannot reach it", "file": "generations/4", "setting": "payload"})),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
@@ -7229,12 +7228,11 @@ async fn rollback(
     // the record of its revision, so an operator's rollback to a revision that held one is
     // refused with `needs-admin`.
     //
-    // It used to need the role that changes who exists, because `users.toml` was one
-    // of the files it restored: rolling back was a way to restore somebody's old
-    // role, or their old password verifier, without the role for either. Accounts
-    // left the configuration in ADR-021, so that whole class of escalation went with
-    // them. Two earlier attempts at guarding it, one comparing the revisions outside
-    // the write lock, are both gone.
+    // It used to need the role that changes who exists, because `users.toml` was one of the files
+    // it restored: rolling back was a way to restore somebody's old role, or their old password
+    // verifier, without the role for either. Accounts left the configuration, so that whole class
+    // of escalation went with them. Two earlier attempts at guarding it, one comparing the
+    // revisions outside the write lock, are both gone.
 
     // The payload is the number in the path, so nothing of the body reaches the write.
     let payload = Payload::Rollback { to: revision };
@@ -8618,12 +8616,10 @@ impl utoipa::Modify for HealthIsEither {
 
 /// The number a client checks to know what shape it is talking to.
 ///
-/// The path carries no version, so this field is the whole
-/// discriminator. It goes up on a change that breaks a client, and never for a
-/// release that does not. The crate version cannot do this job: it moves for every
-/// release and it does not move during development, so a client watching it learns
-/// both too much and nothing. Review was right that the first version of ADR-020
-/// promised a discriminator the default did not give.
+/// The path carries no version, so this field is the whole discriminator. It goes up on a change
+/// that breaks a client, and never for a release that does not. The crate version cannot do this
+/// job: it moves for every release and it does not move during development, so a client watching it
+/// learns both too much and nothing.
 ///
 /// - 2: the entity tag of a read names the revision and its record, `If-Match` takes a list of
 ///   such tags and a bare revision matches nothing, only the reads of the configuration carry a
@@ -8811,9 +8807,9 @@ mod tests {
         );
     }
 
-    /// The mount is `/api`, and the old versioned prefix is gone rather than
-    /// answering both ways. A move that leaves the old paths working leaves two
-    /// interfaces, which is the thing ADR-020 decided against.
+    /// The mount is `/api`, and the old versioned prefix is gone rather than answering both ways. A
+    /// move that leaves the old paths working leaves two interfaces, which is the thing that this
+    /// mount avoids.
     #[tokio::test]
     async fn the_mount_is_api_and_nothing_else() {
         let (_dir, router, _) = served();
@@ -8854,8 +8850,8 @@ mod tests {
         let (_, body) = call(&router, get("/api/openapi.json")).await;
         let document: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(document["info"]["version"], CONTRACT_VERSION);
-        // ADR-099 changed the entity tag and `If-Match`, and ADR-320 the answer of
-        // `GET /api/stats/top`, which each break a client.
+        // The entity tag and `If-Match` changed, and so did the answer of `GET /api/stats/top`, and
+        // each of the two breaks a client.
         assert_eq!(CONTRACT_VERSION, "3");
     }
 
@@ -10055,8 +10051,8 @@ mod tests {
     /// above it. Reading it takes any role, the same as `/api/blocking/sources`.
     ///
     /// Three callers, because a test that only refuses a viewer passes on a route that refuses
-    /// everybody. The socket caller is the one ADR-032 is about: no credential at all, and the
-    /// kernel's word is what makes them an operator. Found by review.
+    /// everybody. The socket caller is the one with no credential at all, and the kernel's word is
+    /// what makes them an operator. Found by review.
     #[tokio::test]
     async fn changing_the_switch_needs_more_than_a_reader() {
         let (_dir, state, _manager, _token) = crate::testing::served_as(Role::Viewer);
@@ -10532,7 +10528,7 @@ mod tests {
 
     /// A tag of the running revision with another record, as a tag from before a restore that
     /// brought the revision number back, is the conflict of a stale tag, for each digit of its
-    /// record, and nothing is applied. The applier decides it under its lock (ADR-099, ET1-001).
+    /// record, and nothing is applied. The applier decides it under its lock.
     #[tokio::test]
     async fn a_tag_of_another_record_is_a_conflict() {
         let (_dir, router, manager) = served();
@@ -10578,8 +10574,8 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
     }
 
-    /// A bare revision, as a server before ADR-099 gave it, is the conflict of a stale tag even
-    /// where it is the running revision, and nothing is applied.
+    /// A bare revision, as an older server gave it, is the conflict of a stale tag even where it is
+    /// the running revision, and nothing is applied.
     #[tokio::test]
     async fn a_bare_revision_is_a_conflict() {
         let (_dir, router, manager) = served();
@@ -10671,8 +10667,8 @@ mod tests {
     }
 
     /// A first adoption that the build refused, and the next one that it took, are both in the
-    /// history: the refused one with its reason, and the one that runs as revision 2, with names
-    /// of their own (ADR-199, review AP-04).
+    /// history: the refused one with its reason, and the one that runs as revision 2, with names of
+    /// their own.
     #[tokio::test]
     async fn the_history_holds_a_refused_adoption_and_the_one_after_it() {
         let hold = std::sync::Arc::new(crate::testing::Hold::default());
@@ -11121,9 +11117,9 @@ mod tests {
     }
 
     /// A kept directory replaced by a symbolic link to a copy of itself reads `restorable` false,
-    /// and a rollback to it answers 422: the rollback opens the directory as ADR-030 opens a path,
-    /// with `O_NOFOLLOW`, and does not read the copy that the link points at. The difference of
-    /// it answers 404, as for a revision that is not kept, and the revision that ran still runs.
+    /// and a rollback to it answers 422: the rollback opens the directory as the server opens a
+    /// path, with `O_NOFOLLOW`, and does not read the copy that the link points at. The difference
+    /// of it answers 404, as for a revision that is not kept, and the revision that ran still runs.
     /// Control: the row below it, a directory, reads true.
     #[cfg(unix)]
     #[tokio::test]
@@ -11960,8 +11956,7 @@ mod tests {
     }
 
     /// The row of the running revision in `/api/revisions` carries the tag that a read of the
-    /// configuration carries, and a change against it applies. A refused change has no tag
-    /// (ADR-099, ETN1-07).
+    /// configuration carries, and a change against it applies. A refused change has no tag.
     #[tokio::test]
     async fn the_running_row_carries_the_tag_of_a_read() {
         let (_dir, router, _manager) = served();
@@ -12003,8 +11998,8 @@ mod tests {
         }
     }
 
-    /// A keyed change that applied gets its first answer from a retry of its key, whatever tag
-    /// the retry sends: the ledger answers a repeat before the tag is compared (ET1-001).
+    /// A keyed change that applied gets its first answer from a retry of its key, whatever tag the
+    /// retry sends: the ledger answers a repeat before the tag is compared.
     #[tokio::test]
     async fn a_keyed_retry_gets_its_first_answer_whatever_its_tag() {
         let (_dir, router, manager) = served();
@@ -14034,11 +14029,11 @@ mod tests {
     }
 
     /// A login name is the caller's, so the line of a failed login never holds it: it names the
-    /// stored account where the login found one, and "an unknown name" where it found none
-    /// (decision 475, task 8s, kind K8). Each typed name holds a sentinel: a newline that would
-    /// forge a line, an escape of a terminal, a name of 10 KiB, a wide character and the override
-    /// of the direction of text. The line is there for each, so the capture reads it. The control:
-    /// the stored name of an account with a wrong password. Break: the typed name in the line.
+    /// stored account where the login found one, and "an unknown name" where it found none. Each
+    /// typed name holds a sentinel: a newline that would forge a line, an escape of a terminal, a
+    /// name of 10 KiB, a wide character and the override of the direction of text. The line is
+    /// there for each, so the capture reads it. The control: the stored name of an account with a
+    /// wrong password. Break: the typed name in the line.
     #[tokio::test]
     async fn a_failed_login_names_no_typed_name() {
         for json in [false, true] {
@@ -14153,9 +14148,9 @@ mod tests {
             .unwrap()
     }
 
-    /// The `Debug` of the bodies of setup, a login and a new password shows none of their secrets: the token, the name and the
-    /// password of a setup, the name and the password of a login, and both passwords of a change
-    /// (task 8s, kind K9, review LS4-A-004). Break: a derived `Debug`.
+    /// The `Debug` of the bodies of setup, a login and a new password shows none of their secrets:
+    /// the token, the name and the password of a setup, the name and the password of a login, and
+    /// both passwords of a change. Break: a derived `Debug`.
     #[test]
     fn the_debug_of_a_body_shows_no_secret() {
         let setup = Setup {
@@ -14182,11 +14177,10 @@ mod tests {
     }
 
     /// A setup with a wrong token is refused in silence, so its log holds no part of the token, of
-    /// the name or of the password that it sent (task 8s, kind K9). Two tokens: one that does not
-    /// read as a token, `400`, and one with the identifier of the real token and a wrong secret,
-    /// which goes through the lookup and the check of the secret, `401` (review LS4-003). A failed
-    /// login after them writes its line into the same capture, so the capture is live. Break: the
-    /// body logged.
+    /// the name or of the password that it sent. Two tokens: one that does not read as a token,
+    /// `400`, and one with the identifier of the real token and a wrong secret, which goes through
+    /// the lookup and the check of the secret, `401`. A failed login after them writes its line
+    /// into the same capture, so the capture is live. Break: the body logged.
     #[tokio::test]
     async fn a_setup_with_a_wrong_token_logs_no_secret() {
         for json in [false, true] {
@@ -14747,13 +14741,12 @@ mod tests {
 
     /// An operator can roll back, and a viewer cannot.
     ///
-    /// A rollback restores configuration files, and every one of those is a file an
-    /// operator can change one setting at a time, so it reaches no state an operator
-    /// could not write. It used to need the role that changes who exists, because
-    /// `users.toml` was one of the files it restored: rolling back was a way to
-    /// restore an old role or an old password verifier without the role for either.
-    /// Accounts left the configuration in ADR-021 and that class of escalation went
-    /// with them.
+    /// A rollback restores configuration files, and every one of those is a file an operator can
+    /// change one setting at a time, so it reaches no state an operator could not write. It used to
+    /// need the role that changes who exists, because `users.toml` was one of the files it
+    /// restored: rolling back was a way to restore an old role or an old password verifier without
+    /// the role for either. Accounts left the configuration and that class of escalation went with
+    /// them.
     #[tokio::test]
     async fn an_operator_can_roll_back_and_a_viewer_cannot() {
         let (_dir, state, manager, _) = crate::testing::served_as(Role::Operator);
@@ -15863,9 +15856,9 @@ mod tests {
     }
 
     /// Each filter of the query log on the two rows of the test server: a blocked query for
-    /// `one.example.` at 1000 and a forwarded one for `two.example.` at 2000, both type A,
-    /// NOERROR, `applied`, from `kids-tablet` of the group `kids` (`06-query-log.md`, "The
-    /// filters"). The matching of each column is the test of `state`; this one holds the wiring.
+    /// `one.example.` at 1000 and a forwarded one for `two.example.` at 2000, both type A, NOERROR,
+    /// `applied`, from `kids-tablet` of the group `kids`. The matching of each column is the test
+    /// of `state`; this one holds the wiring.
     #[tokio::test]
     async fn the_query_log_reads_each_filter() {
         let (_dir, router, _) = served();
@@ -16263,8 +16256,8 @@ mod tests {
             "after=v1.0&from=1",
             "after=v1.0&to=5",
             "after=v1.1099511627776&rcode=SERVFAIL",
-            // Review RL-A-001: a `before` with a ceiling below every row, made by hand, one far
-            // above them, and one as a walk makes it. Each takes a place, whatever its filter.
+            // A `before` with a ceiling below every row, made by hand, one far above them, and one
+            // as a walk makes it. Each takes a place, whatever its filter.
             "before=v1.9223372036854775807.9223372036854775807.0",
             "before=v1.2000.2.9223372036854775807",
             "before=v1.2000.2.2&client=192.0.2.10",
@@ -16370,13 +16363,12 @@ mod tests {
         }
     }
 
-    /// The reads that wait for a place get one in the order that they came, as places are freed
-    /// one at a time: an older waiter, then a page, then the count of new rows of the same
-    /// filter. Each is in the queue before a place is freed, and two places held by the test
-    /// between them show the order. A read that gave up left the queue and took no place, and
-    /// every place comes back. Breaks: refuse at once where no
-    /// place is free, and the older read answers 429. Give `qtype` no place, as task 21 did, and
-    /// the first read answers 200.
+    /// The reads that wait for a place get one in the order that they came, as places are freed one
+    /// at a time: an older waiter, then a page, then the count of new rows of the same filter. Each
+    /// is in the queue before a place is freed, and two places held by the test between them show
+    /// the order. A read that gave up left the queue and took no place, and every place comes back.
+    /// Breaks: refuse at once where no place is free, and the older read answers 429. Give `qtype`
+    /// no place, as an earlier change did, and the first read answers 200.
     #[tokio::test]
     async fn a_read_waits_its_turn_for_a_place() {
         let (waits, _seen) = waits_seen();
@@ -16445,12 +16437,11 @@ mod tests {
         assert_eq!(scanning.available_permits(), crate::SCANNING_AT_ONCE);
     }
 
-    /// Two reads that scan hold both places while they read, on real readers that wait at the
-    /// gate of the reader: one with a filter that took no place before task 22, and one with
-    /// `name_contains`. A third waits and is refused. A caller that goes away keeps its place
-    /// until its read ends: the blocking read is not stopped.
-    /// Breaks: drop the place before the read, and a place is free while the gate holds; give
-    /// `qtype` no place, and the third read answers.
+    /// Two reads that scan hold both places while they read, on real readers that wait at the gate
+    /// of the reader: one with a filter that once took no place, and one with `name_contains`. A
+    /// third waits and is refused. A caller that goes away keeps its place until its read ends: the
+    /// blocking read is not stopped. Breaks: drop the place before the read, and a place is free
+    /// while the gate holds; give `qtype` no place, and the third read answers.
     #[cfg(debug_assertions)]
     #[tokio::test]
     async fn reads_hold_their_places_while_they_read() {
@@ -17307,15 +17298,14 @@ mod tests {
         drop(writer);
     }
 
-    /// A purge reaches the count that the statistics share at once, over HTTP (R-LT-005). The test
-    /// waits until the writer's first fold took the two rows of the fixture, an hour of 1970, so
-    /// the next fold is five minutes away. Then a blocked row of `secret.example.` from 192.0.2.7
-    /// in the hour of now. `top?kind=domains`, `top-blocked` and `top?kind=clients` list it, and
-    /// the count in memory lists it from the rows (R-LT2-002). After a purge of `name`, the name
-    /// reads are asked at once and list no name. After a purge of `client`, the clients list no
-    /// address. Each read after a purge comes within `LIVE_EVERY` of the read that filled the
-    /// count. Break: void the count neither in the writer nor in `QueryLog::redact`, and the name
-    /// comes back from memory.
+    /// A purge reaches the count that the statistics share at once, over HTTP. The test waits until
+    /// the writer's first fold took the two rows of the fixture, an hour of 1970, so the next fold
+    /// is five minutes away. Then a blocked row of `secret.example.` from 192.0.2.7 in the hour of
+    /// now. `top?kind=domains`, `top-blocked` and `top?kind=clients` list it, and the count in
+    /// memory lists it from the rows. After a purge of `name`, the name reads are asked at once and
+    /// list no name. After a purge of `client`, the clients list no address. Each read after a
+    /// purge comes within `LIVE_EVERY` of the read that filled the count. Break: void the count
+    /// neither in the writer nor in `QueryLog::redact`, and the name comes back from memory.
     #[cfg(debug_assertions)]
     #[tokio::test]
     async fn a_purge_reaches_the_shared_count_of_the_statistics() {

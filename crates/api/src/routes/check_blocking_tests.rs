@@ -1,8 +1,7 @@
-//! `POST /api/blocking/check`: the dry run of a change of `blocking.toml`
-//! (`10-web-console/05-blocking-and-clients.md`, `03-settings-forms.md` "A dry run", ADR-093).
-//! A JSON body is checked as `PATCH /api/blocking` applies it, and a `text/plain` body as
-//! `PUT /api/blocking` applies the same text. So each test sends a check, then its save, and
-//! compares the two answers. A check writes no row and leaves the file as it was.
+//! `POST /api/blocking/check`: the dry run of a change of `blocking.toml`. A JSON body is checked
+//! as `PATCH /api/blocking` applies it, and a `text/plain` body as `PUT /api/blocking` applies the
+//! same text. So each test sends a check, then its save, and compares the two answers. A check
+//! writes no row and leaves the file as it was.
 
 use std::path::{Path, PathBuf};
 
@@ -66,7 +65,7 @@ async fn tag(router: &axum::Router) -> String {
 /// and an operator and an admin get the answer. On the socket the uid needs no credential, and a
 /// credential that arrives wins over it: a viewer's token or session, an unknown token or session,
 /// and an operator's session without its forgery token are refused, with no fall back to the
-/// socket (PLAN-K04). The kernel's word counts on the socket alone. No answer writes anything.
+/// socket. The kernel's word counts on the socket alone. No answer writes anything.
 #[tokio::test]
 async fn the_check_has_the_callers_of_the_save() {
     let body = r#"{"refresh_hours": 6}"#;
@@ -153,12 +152,12 @@ async fn the_check_has_the_callers_of_the_save() {
     assert!(actors(&manager).iter().all(|actor| !actor.contains("uid:")));
 }
 
-/// The check says what its save says (PLAN-K02). Each body is checked, which writes nothing, then
-/// saved: a JSON body with `PATCH`, a text body with `PUT`. A refusal is the same problem, with
-/// the same `setting`, apart from its `instance`. A rule of `regex` is named by its place, and an
-/// entry of `source` by its list. The repeat of a refused save, without a key, is judged again by
-/// the check and by the save, which give the refusal of the change. A change that passes is checked against the running revision
-/// and is not `unchanged`.
+/// The check says what its save says. Each body is checked, which writes nothing, then saved: a
+/// JSON body with `PATCH`, a text body with `PUT`. A refusal is the same problem, with the same
+/// `setting`, apart from its `instance`. A rule of `regex` is named by its place, and an entry of
+/// `source` by its list. The repeat of a refused save, without a key, is judged again by the check
+/// and by the save, which give the refusal of the change. A change that passes is checked against
+/// the running revision and is not `unchanged`.
 #[tokio::test]
 async fn the_check_says_what_its_save_says() {
     let (_dir, state, manager, _) = crate::testing::served();
@@ -258,9 +257,9 @@ async fn the_check_says_what_its_save_says() {
     }
 }
 
-/// The line of a refused `PATCH` is a line of the file that the change makes, which the caller
-/// did not send: the body is one line, and the line names the setting in the edited file (Q2 of
-/// the plan pass). The check and the save give the same line.
+/// The line of a refused `PATCH` is a line of the file that the change makes, which the caller did
+/// not send: the body is one line, and the line names the setting in the edited file. The check and
+/// the save give the same line.
 #[tokio::test]
 async fn the_line_of_a_patch_is_a_line_of_the_file_it_makes() {
     let (_dir, state, manager, _) = crate::testing::served();
@@ -292,11 +291,11 @@ async fn the_line_of_a_patch_is_a_line_of_the_file_it_makes() {
     assert!(named.starts_with("refresh_hours"), "{line}: {made}");
 }
 
-/// `Idempotency-Key` as the save reads it (DRY-001, PLAN-K03). A key that is empty, blank or not
-/// text is the 400 of the save. A key of an applied change answers `unchanged` with that command
-/// and its revision. A key of a refused change answers `already-refused`. A new key on a change
-/// that writes what runs is not `unchanged`, as its save makes a revision, while the same change
-/// with no key is. No check writes a row, so each key stays free for its save.
+/// `Idempotency-Key` as the save reads it. A key that is empty, blank or not text is the 400 of the
+/// save. A key of an applied change answers `unchanged` with that command and its revision. A key
+/// of a refused change answers `already-refused`. A new key on a change that writes what runs is
+/// not `unchanged`, as its save makes a revision, while the same change with no key is. No check
+/// writes a row, so each key stays free for its save.
 #[tokio::test]
 async fn a_key_is_read_as_the_save_reads_it() {
     let (_dir, state, manager, _) = crate::testing::served();
@@ -368,11 +367,11 @@ async fn a_key_is_read_as_the_save_reads_it() {
     assert!(running(&manager) > before.1);
 }
 
-/// `If-Match` as the save reads it (PLAN-K03): `*`, the tag of the running revision, a list that
-/// holds it, a tag from before a write, a tag of another record, a weak tag, a revision alone, an
-/// empty list and a field that is no list of tags. For each form, the check and the save of the
-/// same change answer alike, and a refusal leaves the file. A check that passed with a tag says
-/// nothing of a write that lands after it: the save with that tag is then 409.
+/// `If-Match` as the save reads it: `*`, the tag of the running revision, a list that holds it, a
+/// tag from before a write, a tag of another record, a weak tag, a revision alone, an empty list
+/// and a field that is no list of tags. For each form, the check and the save of the same change
+/// answer alike, and a refusal leaves the file. A check that passed with a tag says nothing of a
+/// write that lands after it: the save with that tag is then 409.
 #[tokio::test]
 async fn if_match_is_read_as_the_save_reads_it() {
     let (_dir, state, manager, _) = crate::testing::served();
@@ -427,13 +426,13 @@ async fn if_match_is_read_as_the_save_reads_it() {
     assert_eq!(saved.json()["type"], "/problems/stale-revision");
 }
 
-/// The content type picks the save that a check speaks for (PLAN-K02, PLAN-K03). A check takes
-/// `application/json` and `text/plain` alone, with any parameter and in any case, and the browser's
+/// The content type picks the save that a check speaks for. A check takes `application/json` and
+/// `text/plain` alone, with any parameter and in any case, and the browser's
 /// `text/plain;charset=UTF-8` is text. Any other type, or none, is 415, as `PATCH` answers a JSON
 /// body under it, while `PUT` takes the text under it. A JSON object sent as text is read as TOML,
 /// as `PUT` reads it. A body that is not UTF-8 and an empty object are the 400 of the save. Under
-/// another type, a body that is not UTF-8 is 415 before it is decoded (CK-C01), where `PATCH`
-/// decodes it first and answers 400.
+/// another type, a body that is not UTF-8 is 415 before it is decoded, where `PATCH` decodes it
+/// first and answers 400.
 #[tokio::test]
 async fn the_content_type_picks_the_save() {
     let (_dir, state, manager, _) = crate::testing::served();

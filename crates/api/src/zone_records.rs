@@ -1,5 +1,4 @@
-//! The change of records through the API, `POST /api/zones/{id}/records` (ADR-095,
-//! `09-authoritative-zones/07-zone-types.md`).
+//! The change of records through the API, `POST /api/zones/{id}/records`.
 //!
 //! A change states the records that the operator wants, in seven lists, and the journal path of
 //! the zone applies it, under a key that names it ([`config::ConfigManager::submit_record_change`]).
@@ -34,24 +33,24 @@ use crate::{ApiState, WRITE_TIMEOUT, auth};
 static LOOKUPS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(crate::WRITING_AT_ONCE);
 
 /// How many requests of the route are read at once, each on a blocking thread, so a long body of
-/// lines never holds a worker of the runtime (review of task 10, R10A-1). Past it, a request is
-/// `503` `too-many-changes`, as a change past the places among the writers is.
+/// lines never holds a worker of the runtime. Past it, a request is `503` `too-many-changes`, as a
+/// change past the places among the writers is.
 static READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(crate::WRITING_AT_ONCE);
 
 #[cfg(test)]
 thread_local! {
     /// How many requests of this thread took a place among the writers, so a test sees that a
-    /// settled repeat takes none (review of the plan of task 10, T10P-002).
+    /// settled repeat takes none.
     pub(crate) static ADMITTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// A wait of the next repeat lookup of this thread, so a test makes a lookup take the whole
-    /// deadline (review of task 10, R10B-1).
+    /// deadline.
     pub(crate) static LOOKUP_WAIT: std::cell::Cell<Option<std::time::Duration>> =
         const { std::cell::Cell::new(None) };
     /// Whether the next reading of this thread panics on its blocking thread, so a test sees that
     /// the panic stays there and the request answers `500`.
     pub(crate) static READ_PANICS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Whether every place among the repeat lookups is taken for the requests of this thread, so
-    /// a test sees what a request does when no lookup runs before the lock (review ZI24-001).
+    /// Whether every place among the repeat lookups is taken for the requests of this thread, so a
+    /// test sees what a request does when no lookup runs before the lock.
     pub(crate) static LOOKUPS_FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A stall of the next blocking task of this thread at one stage, so a test holds a read or a
     /// lookup inside its task past the deadline of its handler.
@@ -121,8 +120,8 @@ pub struct RecordsChanged {
 
 /// The `422` of this route. A rule refuses the change, and `rule` names it. Or the key names a
 /// request with other lines (`key-reused`), and `first` holds the first answer of the key.
-// A schema for the reference alone: config writes the stored answers, and `RecordProblem` the
-// rest. It names `first`, which a `key-reused` body holds (review of task 10, R10B-3).
+// A schema for the reference alone: config writes the stored answers, and `RecordProblem` the rest.
+// It names `first`, which a `key-reused` body holds.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct RecordRefusal {
     /// A stable identifier for the kind of failure, as a relative reference.
@@ -163,8 +162,8 @@ pub struct RecordRefusal {
     pub first: Option<serde_json::Value>,
 }
 
-/// The schema of `first`: the first answer as an object, or the string `pending` (review of task
-/// 10, R10C-003). A schema of its own carries no doc comment, so it holds the description.
+/// The schema of `first`: the first answer as an object, or the string `pending`. A schema of its
+/// own carries no doc comment, so it holds the description.
 fn first_answer() -> utoipa::openapi::schema::OneOfBuilder {
     use utoipa::openapi::schema::{ObjectBuilder, OneOfBuilder, Type};
     OneOfBuilder::new()
@@ -262,9 +261,9 @@ impl Drop for Wanted {
     }
 }
 
-/// Whether a change is still wanted: its handler waits for it, and its `deadline` has not come.
-/// So a change that the lock lets in past the deadline writes nothing, whether or not the handler
-/// has answered yet (review of task 10, R10B-1).
+/// Whether a change is still wanted: its handler waits for it, and its `deadline` has not come. So
+/// a change that the lock lets in past the deadline writes nothing, whether or not the handler has
+/// answered yet.
 fn still_wanted(wanted: &AtomicBool, deadline: tokio::time::Instant) -> bool {
     wanted.load(Ordering::SeqCst) && tokio::time::Instant::now() < deadline
 }
@@ -322,8 +321,8 @@ fn still_writing() -> RecordProblem {
 }
 
 /// The answer where every place among the readings is taken: the token and the title of a change
-/// that cannot go in now, which a client already handles, with a detail of its own, because
-/// nothing waits for the write path here (review of task 10, R10C-001).
+/// that cannot go in now, which a client already handles, with a detail of its own, because nothing
+/// waits for the write path here.
 fn too_many_readings() -> RecordProblem {
     RecordProblem::new(
         StatusCode::SERVICE_UNAVAILABLE,
@@ -335,10 +334,10 @@ fn too_many_readings() -> RecordProblem {
 }
 
 /// Run `read` on a blocking thread under a place of `reads`, by `deadline`, so a long body never
-/// holds a worker of the runtime (review of task 10, R10A-1). The place goes back when `read` ends:
-/// where it answers, where it panics, and where it ends after the deadline. A full bound is `503`
-/// `too-many-changes`, a panic `500` `internal`, and the deadline `503` `out-of-time`. The bound
-/// comes in as an argument, so a test holds a bound of its own (review of task 10, R10C-002).
+/// holds a worker of the runtime. The place goes back when `read` ends: where it answers, where it
+/// panics, and where it ends after the deadline. A full bound is `503` `too-many-changes`, a panic
+/// `500` `internal`, and the deadline `503` `out-of-time`. The bound comes in as an argument, so a
+/// test holds a bound of its own.
 async fn read_on_a_place<T: Send + 'static>(
     reads: &'static tokio::sync::Semaphore,
     deadline: tokio::time::Instant,
@@ -497,8 +496,7 @@ async fn submitted(
     deadline: tokio::time::Instant,
 ) -> Response {
     // Where the reading and the lookup took the whole deadline, the change takes no place and
-    // starts nothing, so nothing of it is recorded, and it is safe to send again (review of task
-    // 10, R10B-1).
+    // starts nothing, so nothing of it is recorded, and it is safe to send again.
     if tokio::time::Instant::now() >= deadline {
         return crate::routes::out_of_time().into_response();
     }
@@ -582,7 +580,7 @@ pub struct RecordProblem {
 
 /// The most octets of the `detail` of a [`RecordProblem`]. A detail can quote the request, as the
 /// error of the JSON reader quotes a string of the wrong type, and an answer stays small whatever
-/// the body held (review of task 10, R10BA-006).
+/// the body held.
 const DETAIL_OCTETS: usize = 1024;
 
 impl RecordProblem {

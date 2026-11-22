@@ -1,11 +1,10 @@
-//! The resume of the zone clock through the API: `POST /api/zone-clock/resume` (ADR-334 point 7,
-//! task 18 of `11-console-parity/01-zone-editing.md`).
+//! The resume of the zone clock through the API: `POST /api/zone-clock/resume`.
 //!
 //! The resume trusts the wall clock as it is and ends a hold of the clock, and an open outage of a
 //! stopped server. The gate `Wrong` refuses it. It sits outside `/api/zones/{id}`, because `clock`
-//! is a valid zone id. The caller needs the role `operator` or `admin`, and the
-//! kernel's word on the socket proves an operator for it, as ADR-156 point 15 decided, and a
-//! credential that arrives wins over it.
+//! is a valid zone id. The caller needs the role `operator` or `admin`, and the kernel's word on
+//! the socket proves an operator for it, as for the other writes of the zones, and a credential
+//! that arrives wins over it.
 //!
 //! A resume changes the state of the clock of this node and no configuration, so it makes no
 //! command in the ledger. It has no durable audit and no replay by a key: a second resume trusts

@@ -1,7 +1,6 @@
-//! Metric names for the TCP doors of the API (`10-web-console/01-console-listener.md`, "Metrics
-//! and logs"), for the UDP doors of the console,
-//! and for the reads of the accounts by the API. A UDP door counts its connections and
-//! its failed handshakes in the counts of the door `console`, and the counts of QUIC are its own.
+//! Metric names for the TCP doors of the API, for the UDP doors of the console, and for the reads
+//! of the accounts by the API. A UDP door counts its connections and its failed handshakes in the
+//! counts of the door `console`, and the counts of QUIC are its own.
 //!
 //! Same rules as the other telemetry modules: a name reads `dns_<subsystem>_<name>_<unit>`, a
 //! counter ends in `_total`, and the `dns_` prefix names the domain rather than this program. The
@@ -26,8 +25,8 @@ pub const ATTEMPTS_REFUSED: &str = "dns_api_attempts_refused_total";
 pub const BODIES_WAITING: &str = "dns_api_bodies_waiting_total";
 
 /// Reads of `auth.sqlite` whose request stopped waiting for them, at the end of the budget of the
-/// request, labelled `stage`: `place`, `thread` or `read` (`auth::Reads`, ADR-336). It has no label
-/// `door`, because the store is one for every door, the socket included.
+/// request, labelled `stage`: `place`, `thread` or `read` (`auth::Reads`). It has no label `door`,
+/// because the store is one for every door, the socket included.
 pub const AUTH_READS_LATE: &str = "dns_auth_reads_late_total";
 
 /// Connections of a door closed at the accept because the peer was an IPv4 address written as

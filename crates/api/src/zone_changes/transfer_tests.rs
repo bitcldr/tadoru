@@ -1,7 +1,6 @@
 //! `PATCH /api/server` with `zones.transfer.allow` and `PATCH /api/zones/{id}` with
-//! `transfer.allow`: the rules of zone transfers as `[[...]]` blocks (ADR-092, ADR-310,
-//! `12-zone-replication/02-axfr.md`). Each test reads the change back from the file and from the
-//! revision that runs, never from a read of the API.
+//! `transfer.allow`: the rules of zone transfers as `[[...]]` blocks. Each test reads the change
+//! back from the file and from the revision that runs, never from a read of the API.
 //!
 //! Each test names the break of the code that fails it and its control.
 
@@ -167,10 +166,10 @@ async fn a_quoted_name_of_the_list_takes_its_rules() {
     assert_eq!(revision(&manager), before);
 }
 
-/// The table that holds the list, by its own name in any spelling and with any value, is a 400
-/// that names the list, and nothing is written (Q1 of the plan). Break: take out
-/// `held_table_refusal`, so `null` reaches the applier as the unset of a table, a 422. Control: a
-/// sibling key of the same table, `zones.notify`, and `enabled` of the zone are written.
+/// The table that holds the list, by its own name in any spelling and with any value, is a 400 that
+/// names the list, and nothing is written. Break: take out `held_table_refusal`, so `null` reaches
+/// the applier as the unset of a table, a 422. Control: a sibling key of the same table,
+/// `zones.notify`, and `enabled` of the zone are written.
 #[tokio::test]
 async fn the_table_of_the_rules_by_its_own_name_is_refused() {
     let (_dir, router, manager) = four_zones_as(Role::Operator);
@@ -282,13 +281,13 @@ async fn a_patch_of_a_zone_writes_its_rules_from_each_state() {
     assert_eq!(default_rules(&manager), [vec!["203.0.113.0/24"]]);
 }
 
-/// `POST /api/server/check` takes `zones.transfer.allow` as its save takes it, and records nothing
-/// (review R-ZRP-002). Each body goes to the check, then to the save, from the same file: a list,
-/// the list of the file in another spelling, `[]`, `null`, 17 rules and the held table. The check
-/// answers `unchanged` where the save spends no revision, and the refusal of the save where the
-/// save refuses. The check leaves the file, the revision, `GET /api/revisions` and the rows of the
-/// audit as they were (review R-ZRP2-002). Breaks: the gate back, a check that never answers
-/// `unchanged`, and a check that records a refused row and leaves the revision alone.
+/// `POST /api/server/check` takes `zones.transfer.allow` as its save takes it, and records nothing.
+/// Each body goes to the check, then to the save, from the same file: a list, the list of the file
+/// in another spelling, `[]`, `null`, 17 rules and the held table. The check answers `unchanged`
+/// where the save spends no revision, and the refusal of the save where the save refuses. The check
+/// leaves the file, the revision, `GET /api/revisions` and the rows of the audit as they were.
+/// Breaks: the gate back, a check that never answers `unchanged`, and a check that records a
+/// refused row and leaves the revision alone.
 #[tokio::test]
 async fn the_check_of_the_rules_says_what_the_save_does() {
     let (_dir, router, manager) = four_zones_as(Role::Operator);
@@ -366,8 +365,8 @@ async fn the_check_of_the_rules_says_what_the_save_does() {
 
 /// `PATCH /api/server` with the rules on the file as it ships, then a key of `[zones]`: the
 /// commented `# [zones]` comes to life where it stood, the text above it stays as it shipped, and
-/// the revision holds both (review A-ZRP-001). The header of the table landed above the banner.
-/// Break: `holds_only_tables` that never holds, in `config`.
+/// the revision holds both. The header of the table landed above the banner. Break:
+/// `holds_only_tables` that never holds, in `config`.
 #[tokio::test]
 async fn the_rules_then_a_key_of_zones_keep_the_shipped_file_in_order() {
     let (_dir, router, manager) = four_zones_as(Role::Operator);
@@ -400,11 +399,10 @@ async fn the_rules_then_a_key_of_zones_keep_the_shipped_file_in_order() {
 
 /// The check bounds the rules: 17 rules, a rule with an empty `from`, a rule with no `from`, a rule
 /// with an unknown key, and a rule of 65 networks are each 422 on both routes, with nothing
-/// written. Each rule case names its own setting under the list and its own detail, so a refusal
-/// of one kind cannot stand in for another (review R-ZRP-003). Control: 16 rules, and 64
-/// networks, are written. Breaks: `TransferRules::MAX_RULES` of 17, a rule with no `from` let
-/// through, and no check of the keys of a block, which the check of the file then refuses with
-/// other words.
+/// written. Each rule case names its own setting under the list and its own detail, so a refusal of
+/// one kind cannot stand in for another. Control: 16 rules, and 64 networks, are written. Breaks:
+/// `TransferRules::MAX_RULES` of 17, a rule with no `from` let through, and no check of the keys of
+/// a block, which the check of the file then refuses with other words.
 #[tokio::test]
 async fn the_check_bounds_the_rules_of_a_patch() {
     let (_dir, router, manager) = four_zones_as(Role::Operator);
@@ -478,15 +476,15 @@ async fn the_check_bounds_the_rules_of_a_patch() {
 /// The rules of the file sent again, in another spelling, spend no revision without a key, on the
 /// server and on a zone. With a key they spend one, recorded, and a repeat of the key answers the
 /// same. A stale `If-Match` is 409 though the list is equal. A frozen zone refuses a list that
-/// changes its rules with 409, and takes a `null` that changes nothing with no revision (review
-/// ZRP-P-005). Breaks: a compare of the rules of `[zones]`, and one of the rules of a zone, that
-/// never holds them equal; a check of the frozen zone before the compare. Control: a list that
-/// differs spends one revision, on each route.
+/// changes its rules with 409, and takes a `null` that changes nothing with no revision. Breaks: a
+/// compare of the rules of `[zones]`, and one of the rules of a zone, that never holds them equal;
+/// a check of the frozen zone before the compare. Control: a list that differs spends one revision,
+/// on each route.
 #[tokio::test]
 async fn an_equal_list_and_the_headers_of_a_change() {
     let (_dir, router, manager) = four_zones_as(Role::Operator);
-    // The server first: the rules of `server.toml` in another spelling spend no revision and
-    // keep the bytes, and a list that differs spends one (review A-ZRP-004).
+    // The server first: the rules of `server.toml` in another spelling spend no revision and keep
+    // the bytes, and a list that differs spends one.
     let rules = "[zones]\n\n[[zones.transfer.allow]]\nfrom = [\"192.0.2.53\"]\n";
     written(&manager, "server-rules", "server.toml", rules);
     let file = manager.roots().config.path.join("server.toml");

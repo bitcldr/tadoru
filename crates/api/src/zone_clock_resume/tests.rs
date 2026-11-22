@@ -250,8 +250,7 @@ async fn a_session_without_its_forgery_token_is_refused_on_the_socket() {
     assert_eq!(clock.held(), Some(false));
 }
 
-/// A panic under the lock of the clock breaks it, and the route answers 500 `clock-broken` (review
-/// ZC3-A-002).
+/// A panic under the lock of the clock breaks it, and the route answers 500 `clock-broken`.
 #[tokio::test]
 async fn a_broken_clock_answers_clock_broken() {
     let (_dir, mut state, _manager, token) = crate::testing::served_as(Role::Operator);

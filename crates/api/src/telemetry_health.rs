@@ -1,6 +1,5 @@
 //! The field `telemetry` of the full health: where the query log is asked to run, where it runs,
-//! and why it is off, full, unmeasured, started empty or beside an old copy (task 19e of
-//! `11-console-parity/04-logs-and-stats.md`, reviews QP-P-005 and QP-P-006).
+//! and why it is off, full, unmeasured, started empty or beside an old copy.
 //!
 //! Words of closed sets for a program, and the text of the store for a person. A directory is a
 //! path of this machine, which the full report gives as it gives the file of a certificate: to the
@@ -367,8 +366,8 @@ impl From<&OldCopy> for OldCopyHealth {
 }
 
 impl TelemetryHealth {
-    /// The field for `node` of the running revision and the reports of its store, read in one
-    /// step ([`state::TelemetryStore::reports`], review QP-X-101).
+    /// The field for `node` of the running revision and the reports of its store, read in one step
+    /// ([`state::TelemetryStore::reports`]).
     pub(crate) fn of(node: &config::Node, reports: &Reports) -> Self {
         Self {
             requested: RequestedPlace {

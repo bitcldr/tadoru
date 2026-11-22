@@ -496,7 +496,7 @@ async fn a_body_that_blocking_cannot_take_is_refused() {
 /// A `PATCH` of an allow source with `exceptions` is `422` naming the setting and the source,
 /// whatever the file held at that place: no source, or a source with or without an `exceptions`
 /// line. The file and the revision stay. Break: check the entries only with their defaults left
-/// out, so `exceptions = "source"` goes in silence where the file wrote none (review LK-001).
+/// out, so `exceptions = "source"` goes in silence where the file wrote none.
 #[tokio::test]
 async fn an_allow_source_with_exceptions_is_refused_whatever_the_file_held() {
     let source = "[[source]]\nid = \"fixes\"\nurl = \"https://lists.example/f.txt\"\n";
@@ -528,9 +528,8 @@ async fn an_allow_source_with_exceptions_is_refused_whatever_the_file_held() {
     }
 }
 
-/// The comment above a block stays at its place in the list, not with its entry (ADR-092 point
-/// 4): with the first entry taken out, the comment above the first block sits above the entry
-/// that is first now.
+/// The comment above a block stays at its place in the list, not with its entry: with the first
+/// entry taken out, the comment above the first block sits above the entry that is first now.
 #[tokio::test]
 async fn a_comment_stays_at_its_place_when_an_entry_goes() {
     let (_dir, state, manager, _) = crate::testing::served();
@@ -556,8 +555,8 @@ name = \"CDN.example\"\n"
     );
 }
 
-/// An empty list and `null` take every block of the list out, and the comment above the first
-/// block stays (ADR-092 points 4 and 5). Both give the same file.
+/// An empty list and `null` take every block of the list out, and the comment above the first block
+/// stays. Both give the same file.
 #[tokio::test]
 async fn an_empty_list_or_null_takes_every_block_out() {
     let mut written = Vec::new();

@@ -5,11 +5,11 @@
 //! script. So a first boot writes a secret to a file in the state root at mode
 //! 0600, and prints it only when it is started from a terminal.
 //!
-//! Not to the log. That is the whole of ADR-008: a secret printed to standard
-//! output lives in `journalctl` and in `docker logs` for as long as those are
-//! kept, which is usually for ever, and it is readable by anybody who can read
-//! logs rather than only by somebody who can read a mode-0600 file. In a container
-//! the operator reads it with `docker exec tadoru cat /data/state/setup-token`.
+//! Not to the log. That is the whole rule: a secret printed to standard output lives in
+//! `journalctl` and in `docker logs` for as long as those are kept, which is usually for ever, and
+//! it is readable by anybody who can read logs rather than only by somebody who can read a
+//! mode-0600 file. In a container the operator reads it with `docker exec tadoru cat
+//! /data/state/setup-token`.
 
 use std::path::{Path, PathBuf};
 
@@ -397,10 +397,10 @@ mod tests {
         assert!(!row.verifier.contains(presented.secret.expose()));
     }
 
-    /// The token is not in the log. This is the test that keeps ADR-008 from being
-    /// reversed: a secret on standard output lives in `journalctl` and in
-    /// `docker logs` for as long as those are kept, and it is readable by anybody
-    /// who can read logs rather than only by somebody who can read the file.
+    /// The token is not in the log. This is the test that keeps that rule from being reversed: a
+    /// secret on standard output lives in `journalctl` and in `docker logs` for as long as those
+    /// are kept, and it is readable by anybody who can read logs rather than only by somebody who
+    /// can read the file.
     #[test]
     fn the_token_is_not_in_the_log() {
         use std::io::Write;

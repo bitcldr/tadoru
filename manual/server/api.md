@@ -5673,8 +5673,8 @@ question written with `store_clients` off. So the sum can be less than `queries`
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `h3` | integer | yes | DNS over HTTPS on HTTP/3. 0 for an hour that a build before 11.05 task 21 counted, which counted those questions in `https`. |
-| `https` | integer | yes | DNS over HTTPS on HTTP/2 or HTTP/1.1, `doh.sock` included. An hour that a build before 11.05 task 21 counted holds DNS over HTTPS on HTTP/3 here too. |
+| `h3` | integer | yes | DNS over HTTPS on HTTP/3. 0 for an hour that a build that counted HTTP/3 as `https` counted, which counted those questions in `https`. |
+| `https` | integer | yes | DNS over HTTPS on HTTP/2 or HTTP/1.1, `doh.sock` included. An hour that a build that counted HTTP/3 as `https` counted holds DNS over HTTPS on HTTP/3 here too. |
 | `quic` | integer | yes | DNS over QUIC. |
 | `tcp` | integer | yes | DNS over TCP. |
 | `tls` | integer | yes | DNS over TLS. |
@@ -6460,7 +6460,7 @@ One row of the query log, as the API answers it.
 | `qtype` | integer | yes | The record type asked for, as its number: 1 is A, 28 is AAAA, 15 is MX. |
 | `rcode` | integer | yes | The response code answered: 0 is NOERROR, 2 is SERVFAIL, 3 is NXDOMAIN. |
 | `source` | [`QuerySource`](#schema-querysource) | yes | `cache`, `stale`, `synthesized`, `forwarded`, `recursed`, `local` or `blocked`. |
-| `transport` | [`QueryTransport`](#schema-querytransport) | no | The transport that the query or the update came over: `udp`, `tcp`, `tls` (DNS over TLS), `https` (DNS over HTTPS on HTTP/2 or HTTP/1.1, `doh.sock` included), `quic` (DNS over QUIC) or `h3` (DNS over HTTPS on HTTP/3). A row over HTTP/3 that a build before 11.05 task 21 wrote says `https`. Absent for a row written with `store_clients` off, and for a row an older build wrote. It follows `store_clients`, because on a network with one client of DNS over HTTPS it names that machine, and the redaction of `client` clears it. |
+| `transport` | [`QueryTransport`](#schema-querytransport) | no | The transport that the query or the update came over: `udp`, `tcp`, `tls` (DNS over TLS), `https` (DNS over HTTPS on HTTP/2 or HTTP/1.1, `doh.sock` included), `quic` (DNS over QUIC) or `h3` (DNS over HTTPS on HTTP/3). A row over HTTP/3 that a build that counted HTTP/3 as `https` wrote says `https`. Absent for a row written with `store_clients` off, and for a row that a build that wrote no transport wrote. It follows `store_clients`, because on a network with one client of DNS over HTTPS it names that machine, and the redaction of `client` clears it. |
 | `upstream` | string | no | Which upstream answered a forwarded or a recursed query: the address and port of the server whose reply the client got, such as `9.9.9.9:853`, a failure code included, or its name and port, such as `dns.example:853`, for a forwarder with no addresses that a SOCKS5 proxy reaches by its name. For a recursed query it is the server whose reply ended the walk, not one that referred the walk on. Absent where no upstream replied, for an answer this server gave from its cache or its zones, for a failure that this server wrote, for a walk with more steps than its path keeps, for a row written with `store_names` off, and for a row an older build wrote. It follows `store_names`, because the servers of a `[[forward]]` name the suffix that the name is under, and the redaction of `name` clears it. |
 | `via` | string | no | The machine that relayed the query, where a load balancer or a proxy named the client in `client`. Absent for a query that came from its client, for a row written with `store_clients` off, and for a row an older build wrote. |
 
