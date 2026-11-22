@@ -1,0 +1,2 @@
+# The place of the telemetry store of this state root (ADR-340). The server writes it at
+# each start where it changes. Delete it only with the server stopped.
