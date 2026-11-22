@@ -5,8 +5,7 @@
 //! its last refresh stands. One zone with ANAME records gives where the set of each owner stands.
 //!
 //! A credential of any role reads them. The kernel's word on the socket proves a caller here too,
-//! for the server's own uid and root, and a credential that arrives wins over it (ADR-087,
-//! extending ADR-025).
+//! for the server's own uid and root, and a credential that arrives wins over it.
 
 use std::sync::Arc;
 
@@ -439,7 +438,7 @@ pub async fn one(
                 });
                 row.record_expiry = zone.map(zone::Zone::record_expiry);
                 // From the zone that the route serves, and the report of the scheduler where it
-                // read the zone at the same version (review ES22-P-003).
+                // read the zone at the same version.
                 let report = state.expiry.as_ref().map(crate::Published::load);
                 row.expiry = zone.filter(|zone| zone.record_expiry()).map(|zone| {
                     crate::expiry::row_of(
@@ -1562,9 +1561,9 @@ pub(crate) mod tests {
         assert!(read(&body).get("stub").is_none(), "{body}");
     }
 
-    /// A stub shows its servers only where its route of the revision of the view is in force at
-    /// its apex: a static one with no route, or with a route at another apex, is pending with no
-    /// server, as a learned one is, and a static stub that is off shows no server (ZS2-002).
+    /// A stub shows its servers only where its route of the revision of the view is in force at its
+    /// apex: a static one with no route, or with a route at another apex, is pending with no
+    /// server, as a learned one is, and a static stub that is off shows no server.
     #[test]
     fn a_stub_shows_its_servers_only_where_its_route_is_in_force() {
         let apex = dns_proto::Name::from_text("corp.example").unwrap();
@@ -1890,11 +1889,11 @@ pub(crate) mod tests {
     }
 
     /// One zone gives the first serial and the last served serial of the row of its apex in the
-    /// serial witness, once a start seeds the row from the serial that the zone serves (task 19
-    /// of `12-zone-replication/01-serial-witness.md`). The list carries neither, and a later
-    /// serial of the zone moves the served serial and keeps the first. The controls: before the
-    /// server holds a witness, and while it holds one with no row for the apex, one zone carries
-    /// neither. Break: leave the fields out of the answer, or swap them, and this fails.
+    /// serial witness, once a start seeds the row from the serial that the zone serves. The list
+    /// carries neither, and a later serial of the zone moves the served serial and keeps the first.
+    /// The controls: before the server holds a witness, and while it holds one with no row for the
+    /// apex, one zone carries neither. Break: leave the fields out of the answer, or swap them, and
+    /// this fails.
     #[tokio::test]
     async fn one_zone_gives_the_serials_of_its_row_in_the_witness() {
         let (_dir, state, manager) = four_zones_state(Role::Viewer);
@@ -1959,10 +1958,10 @@ pub(crate) mod tests {
         assert_eq!(row["first_serial"], 7, "{body}");
     }
 
-    /// The read of one zone takes no lock of the serial witness (R-W19-001). Another thread holds
-    /// the lock, as a writer holds it through a slow sync. Three reads at once and one read that
-    /// is given up all answer, with the serials, and other blocking work still runs. Break: read
-    /// the row under the lock of the witness, and the reads miss their time limit.
+    /// The read of one zone takes no lock of the serial witness. Another thread holds the lock, as
+    /// a writer holds it through a slow sync. Three reads at once and one read that is given up all
+    /// answer, with the serials, and other blocking work still runs. Break: read the row under the
+    /// lock of the witness, and the reads miss their time limit.
     #[cfg(debug_assertions)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
     async fn one_zone_reads_its_serials_while_a_writer_holds_the_witness() {
@@ -2444,7 +2443,7 @@ pub(crate) mod tests {
     }
 
     /// Two zones of one revision that both serve their files have two versions, so the version of
-    /// one zone passes no precondition of another (RCN1-06).
+    /// one zone passes no precondition of another.
     #[tokio::test]
     async fn two_zones_of_one_revision_have_two_versions() {
         let (_dir, router) = four_zones();
@@ -2538,8 +2537,8 @@ pub(crate) mod tests {
     }
 
     /// A walk through the pages of one zone goes on where another zone changes: a revision that
-    /// turns another zone off moves no version of this one, so its next page is no 409 (ADR-095
-    /// Decision 7). Review found the version moving at every revision.
+    /// turns another zone off moves no version of this one, so its next page is no 409. Review
+    /// found the version moving at every revision.
     #[tokio::test]
     async fn a_change_of_another_zone_moves_no_version() {
         let (_dir, router, manager) = four_zones_with_manager();
@@ -2852,10 +2851,9 @@ pub(crate) mod tests {
         assert!(!crate::reference::nullable(&row["properties"]["in_force"]));
     }
 
-    /// A zone without `record_expiry` can hold an expiry time all the same: the replay of a
-    /// journal frame keeps the time of its note whatever the key. The page then gives
-    /// the comment of the record and no `expires_at` (review RR15-A-003). Break: the expiry time
-    /// read with no check of the key.
+    /// A zone without `record_expiry` can hold an expiry time all the same: the replay of a journal
+    /// frame keeps the time of its note whatever the key. The page then gives the comment of the
+    /// record and no `expires_at`. Break: the expiry time read with no check of the key.
     #[test]
     fn a_time_of_the_journal_in_a_zone_without_the_key_is_no_expires_at() {
         let zone = zone::Zone::read(

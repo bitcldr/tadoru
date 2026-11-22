@@ -1,5 +1,5 @@
-//! The reading of a change of records alone, before any lock (ADR-095 Decisions 2 to 4). Each
-//! refusal here records nothing and gives the same answer each time, so no row keeps it.
+//! The reading of a change of records alone, before any lock. Each refusal here records nothing and
+//! gives the same answer each time, so no row keeps it.
 //!
 //! The checks run in a fixed order: the key, then `If-Match`, then the body. So a request with no
 //! key is refused before its body becomes lines.
@@ -18,8 +18,7 @@ use zone::{EditList, Line, RequestError};
 use super::RecordProblem;
 use crate::auth;
 
-/// The most lines and items of one request, all seven lists together (ADR-095 Decision 3, ADR-334
-/// point 8).
+/// The most lines and items of one request, all seven lists together.
 pub const MAX_LINES: usize = state::MAX_RECORD_LINES;
 
 /// The body of a change of records: the records that the operator wants, in seven lists. Each line
@@ -66,9 +65,9 @@ pub struct RecordChange {
 }
 
 /// An item of `replace` or `notes` as sent, read apart from the body so an item of another form is
-/// refused at its index: an object with each member in the order sent, a key sent twice kept
-/// twice, or any other JSON value. A `serde_json::Value` keeps the last of two members of one key,
-/// where every other object of the body refuses the second (review RL14-A-001).
+/// refused at its index: an object with each member in the order sent, a key sent twice kept twice,
+/// or any other JSON value. A `serde_json::Value` keeps the last of two members of one key, where
+/// every other object of the body refuses the second.
 #[derive(Debug)]
 pub enum SentItem {
     Object(Vec<(String, serde_json::Value)>),
@@ -200,9 +199,9 @@ fn note_field<T>(field: Option<Option<T>>) -> zone::NoteField<T> {
     }
 }
 
-/// The text of an item of `replace` or `notes` for the excerpt of a refusal of the route: the
-/// owner and the type of a replace item, and the record of a note, each where the item holds it as
-/// a string. Never the comment of a note (review RL14-P-001).
+/// The text of an item of `replace` or `notes` for the excerpt of a refusal of the route: the owner
+/// and the type of a replace item, and the record of a note, each where the item holds it as a
+/// string. Never the comment of a note.
 fn item_text(list: EditList, item: &SentItem) -> String {
     let text = |key: &str| item.text(key);
     match list {
@@ -421,7 +420,7 @@ fn lists_of(sent: RecordChange) -> Result<zone::Lists, RecordProblem> {
         set_ttl.push(zone::SetTtl { owner, rtype, ttl });
     }
     // An item of `replace` or `notes` reads apart from the body, so an item of another form is a
-    // `400` at its index, with an excerpt that never quotes a comment (review RL14-P-001).
+    // `400` at its index, with an excerpt that never quotes a comment.
     let item_of = |list: EditList, index: usize, item: &SentItem| {
         let text = item_text(list, item);
         let refused = move |detail: String| {
@@ -447,7 +446,7 @@ fn lists_of(sent: RecordChange) -> Result<zone::Lists, RecordProblem> {
         let (refused, _) = item_of(EditList::Notes, index, &value);
         let item: NoteItem = value.read().map_err(&refused)?;
         // The excerpt of a `422` of the note, in the form that `zone::Edit::text` gives a note,
-        // with the record as sent, which reads as no record here (review RL14-A-004).
+        // with the record as sent, which reads as no record here.
         let noted = || {
             let state = |field: &Option<Option<String>>| match field {
                 None => String::from("keep"),
@@ -552,10 +551,10 @@ pub fn key_of(headers: &HeaderMap) -> Result<IdempotencyKey, RecordProblem> {
     })
 }
 
-/// The precondition of the `If-Match` of a request, or `None` where it sends none (ADR-095
-/// Decision 4, ADR-160). A field line of an octet outside visible ASCII, a joined form past 1,024
-/// octets, and a field that is neither `*` nor a list of entity tags are each a `400`. A list of no
-/// tag is a precondition that holds for no version.
+/// The precondition of the `If-Match` of a request, or `None` where it sends none. A field line of
+/// an octet outside visible ASCII, a joined form past 1,024 octets, and a field that is neither `*`
+/// nor a list of entity tags are each a `400`. A list of no tag is a precondition that holds for no
+/// version.
 pub fn precondition_of(headers: &HeaderMap) -> Result<Option<Precondition>, RecordProblem> {
     let mut lines = Vec::new();
     for line in headers.get_all(header::IF_MATCH) {

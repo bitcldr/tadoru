@@ -484,8 +484,8 @@ fn a_first_byte_without_own_lists_picks_the_file_and_type_it_picked_before() {
 }
 
 /// The seeds `blocking-empty-list` and `blocking-null-list` take every `[[block]]` out of a file,
-/// alike, and the comment above the first block stays (ADR-092 points 4 and 5). The model of the
-/// target says nothing of the blocks, so this says it.
+/// alike, and the comment above the first block stays. The model of the target says nothing of the
+/// blocks, so this says it.
 #[test]
 fn an_empty_list_and_null_take_every_block_out() {
     let text = "mode = \"nxdomain\"\n\n# what this house blocks\n[[block]]\nname = \"ads.example.com\"\n\n[[block]]\nname = \"b.example\"\nnote = \"the banner\"\n";

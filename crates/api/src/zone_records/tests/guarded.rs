@@ -1,6 +1,6 @@
-//! Tests of the record route through the guard of the real router: every caller that
-//! the route refuses is refused before any byte of the body, with nothing written and the version
-//! of the records as it was (review of the plan of task 10, T10P-006), and the body is bounded.
+//! Tests of the record route through the guard of the real router: every caller that the route
+//! refuses is refused before any byte of the body, with nothing written and the version of the
+//! records as it was, and the body is bounded.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::sync::{Arc, Mutex};

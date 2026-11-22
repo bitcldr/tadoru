@@ -150,8 +150,7 @@ fn members(document: &serde_json::Value, name: &str) -> Vec<String> {
 
 /// The document of the API names the problems of this route, and not the shared problem of the
 /// guard, for every answer the handler declares; the `422` names a schema with `first`. A real
-/// `key-reused` and a real `400` hold only members of their schemas (review of task 10, R10B-2,
-/// R10B-3).
+/// `key-reused` and a real `400` hold only members of their schemas.
 #[tokio::test]
 async fn the_document_names_the_problems_of_the_route() {
     use utoipa::OpenApi as _;
@@ -177,7 +176,7 @@ async fn the_document_names_the_problems_of_the_route() {
     let refusal = members(&document, "RecordRefusal");
     assert!(refusal.contains(&String::from("first")), "{refusal:?}");
     // `first` is an answer or the string `pending`, so its schema names no one type: it is one of
-    // an object and the string `pending`, and the page says so (review of task 10, R10C-003).
+    // an object and the string `pending`, and the page says so.
     let first = &document["components"]["schemas"]["RecordRefusal"]["properties"]["first"];
     assert_eq!(first.get("type"), None, "{first}");
     assert_eq!(first["oneOf"][0]["type"], "object", "{first}");
@@ -254,7 +253,7 @@ async fn the_kernels_word_counts_on_the_socket_alone() {
 }
 
 /// A change is wanted while its handler waits and its deadline has not come: not once the handler
-/// ends, and not at the deadline, though the handler still waits (review of task 10, R10B-1).
+/// ends, and not at the deadline, though the handler still waits.
 #[tokio::test(start_paused = true)]
 async fn a_change_is_wanted_until_its_handler_ends_or_its_deadline() {
     use std::sync::atomic::AtomicBool;

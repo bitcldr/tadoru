@@ -399,9 +399,9 @@ async fn the_document_names_the_route() {
 
 /// A settled merge answers an exact retry with its stored octets, also where its text no longer
 /// reads against the apex of the zone now, and also where no lookup runs before the parse because
-/// every place among the lookups is taken: the row of the key answers before a refusal of the file
-/// (review ZI24-001). With a place free, the lookup answers before any parse. The text holds `www2`
-/// and `www2.child.static.test.`, two records under `static.test`, and one record named twice under
+/// every place among the lookups is taken: the row of the key answers before a refusal of the file.
+/// With a place free, the lookup answers before any parse. The text holds `www2` and
+/// `www2.child.static.test.`, two records under `static.test`, and one record named twice under
 /// `child.static.test`. Breaks: the row not asked before a refusal of the file; the lookup moved
 /// after the parse.
 #[tokio::test]
@@ -461,9 +461,9 @@ async fn a_settled_merge_answers_its_retry_whatever_the_apex_now() {
 /// A refusal of the zone at a note, at a record of three lines and at a line past 65,535 is kept
 /// with the line of the file and its excerpt, and a repeat of the key gets the same octets: an
 /// expiry time in a zone without `record_expiry` (`expiry-off`, the line of its record), a record
-/// whose excerpt is the first of its lines, and a line that no `u16` holds (review ZI24-A-004). A
-/// replace item of a merge comes from a record of the file, whose add ranks before it, so no
-/// refusal of the zone names a replace item first.
+/// whose excerpt is the first of its lines, and a line that no `u16` holds. A replace item of a
+/// merge comes from a record of the file, whose add ranks before it, so no refusal of the zone
+/// names a replace item first.
 #[tokio::test]
 async fn a_refusal_at_a_note_and_at_far_lines_is_kept_in_exact_bytes() {
     let (_dir, state, _manager) = four_zones_state(Role::Operator);

@@ -1,5 +1,4 @@
-//! The notes of each record of a page, `comment` and `expires_at` (task 15 of
-//! `11-console-parity/01-zone-editing.md`, "The records page").
+//! The notes of each record of a page, `comment` and `expires_at`.
 
 use axum::http::StatusCode;
 use tadoru_core::Role;
