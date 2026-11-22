@@ -47,10 +47,14 @@ const LONGEST: u64 = 4096;
 const HEADER: &str = "# The place of the telemetry store of this state root. The server writes it at\n\
 # each start where it changes. Delete it only with the server stopped.\n";
 
-/// The header that a server before this one wrote above the same values. A file with it still
-/// reads, and the next write of the file gives it [`HEADER`]. The bytes are a file of their own, as
-/// that server wrote them.
-const OLD_HEADER: &str = include_str!("place_file_old_header.txt");
+/// The words that the first line of each header starts with: of [`HEADER`], and of the header that
+/// a server before this one wrote above the same values, whose first line also held a note in
+/// brackets before its full stop. A file with that header still reads, and the next write of the
+/// file gives it [`HEADER`].
+const HEADER_START: &str = "# The place of the telemetry store of this state root";
+
+/// The words that the first line of each header ends with.
+const HEADER_END: &str = ". The server writes it at";
 
 /// The device and the inode of a directory.
 pub type Identity = (u64, u64);
@@ -357,9 +361,21 @@ pub fn parse(bytes: &[u8]) -> Result<Recorded, PlaceUnread> {
     }
     let recorded = keys.recorded()?;
     let written = recorded.to_text();
+    // The header of a server before this one: a first line with the words of both headers at its
+    // start and its end and one note in brackets between them, and then the rest of the text as
+    // this build writes it. So an edit of the shared words, or words between them outside a note,
+    // still read as damage.
     let old_form = text
-        .strip_prefix(OLD_HEADER)
-        .is_some_and(|values| written.strip_prefix(HEADER) == Some(values));
+        .split_once('\n')
+        .zip(written.split_once('\n'))
+        .is_some_and(|((first, rest), (_, after))| {
+            let note = first
+                .strip_prefix(HEADER_START)
+                .and_then(|line| line.strip_suffix(HEADER_END))
+                .and_then(|middle| middle.strip_prefix(" ("))
+                .and_then(|middle| middle.strip_suffix(')'));
+            rest == after && note.is_some_and(|note| !note.is_empty() && !note.contains(['(', ')']))
+        });
     match text == written || old_form {
         true => Ok(recorded),
         false => Err(PlaceUnread::Damaged(

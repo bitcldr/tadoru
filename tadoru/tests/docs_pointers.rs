@@ -32,7 +32,7 @@ fn root() -> PathBuf {
 const SELF: &str = "tadoru/tests/docs_pointers.rs";
 
 /// Text that stays in a file although it reads as a pointer, each with why.
-const ALLOWED: [(&str, &str, &str); 9] = [
+const ALLOWED: [(&str, &str, &str); 8] = [
     (
         "tadoru/tests/packaging.rs",
         "\"AGENTS.md\"",
@@ -57,12 +57,6 @@ const ALLOWED: [(&str, &str, &str); 9] = [
         "crates/resolver/src/chase.rs",
         "(T2)",
         "the name of a moment that the comment of the test defines and uses",
-    ),
-    (
-        "crates/query-log/src/place_file_old_header.txt",
-        "(ADR-340)",
-        "the header that servers before the one of today wrote in telemetry.place, which the \
-         reader still takes",
     ),
     (
         "crates/core/src/task_ended.rs",
@@ -738,7 +732,7 @@ fn no_source_file_of_the_server_points_at_the_design_docs() {
         "packaging/tadoru.service",
         "differential/zones/example-test/records.zone",
         "crates/config/testdata/pkcs12/write.c",
-        "crates/query-log/src/place_file_old_header.txt",
+        "differential/questions.txt",
     ] {
         assert!(
             files.iter().any(|file| file == path),
@@ -1049,7 +1043,7 @@ fn the_scan_keeps_the_source_files_and_leaves_out_the_rest() {
         "packaging/tadoru.service",
         "differential/zones/example-test/records.zone",
         "crates/config/testdata/pkcs12/write.c",
-        "crates/query-log/src/place_file_old_header.txt",
+        "differential/questions.txt",
     ] {
         assert!(kept(path), "{path}");
     }
