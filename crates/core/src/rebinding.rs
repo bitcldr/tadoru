@@ -27,9 +27,10 @@ use crate::destination;
 /// reads `0.0.0.0` as its own machine makes the exception a way in, and the answer to that is the
 /// blocked-answer mode of this server rather than a rule that breaks every upstream filter.
 ///
-/// Only A and AAAA records carry an address this reads. A SVCB or HTTPS record carries address
-/// hints, and `dns-proto` keeps those types as opaque bytes, so a private hint passes: this check
-/// does not read a hint.
+/// The addresses this reads are those a client connects to: the one of an A or AAAA record, and
+/// each `ipv4hint` and `ipv6hint` of an SVCB or HTTPS record in ServiceMode (RFC 9460 section
+/// 7.3), whatever type the question asked for. A record in AliasMode is not read: a client ignores
+/// its keys.
 ///
 /// In `core` for the reason [`crate::Recursion`] is: `config` checks what an operator wrote, and
 /// `pipeline` asks about an answer that arrived.
