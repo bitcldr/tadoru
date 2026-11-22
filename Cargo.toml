@@ -113,7 +113,7 @@ pbkdf2 = "0.12.2"
 aes = { version = "0.8.4", features = ["zeroize"] }
 cbc = { version = "0.1.2", features = ["zeroize"] }
 des = { version = "0.8.1", features = ["zeroize"] }
-rc2 = { version = "0.8.1", features = ["zeroize"] }
+rc2 = { version = "0.9.0", features = ["zeroize"] }
 # The types of an encrypted safe, for the encoder of the tests of the reader, which writes the files
 # that no exporter writes.
 cms = "0.2.3"
