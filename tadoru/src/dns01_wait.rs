@@ -284,7 +284,7 @@ mod tests {
     }
 
     /// The rows of the query log, once the writer took them.
-    fn rows(store: &state::TelemetryStore) -> usize {
+    fn rows(store: &query_log::TelemetryStore) -> usize {
         store
             .reader()
             .unwrap()
@@ -300,8 +300,8 @@ mod tests {
     #[tokio::test]
     async fn the_name_servers_come_from_the_ns_set_and_leave_no_row() {
         let dir = tempfile::tempdir().unwrap();
-        let retention = state::telemetry::Retention::default();
-        let telemetry = state::TelemetryStore::open(dir.path(), retention).unwrap();
+        let retention = query_log::Retention::default();
+        let telemetry = query_log::TelemetryStore::open(dir.path(), retention).unwrap();
         telemetry.store.reload(retention, true, true);
         let zones = zones();
         let service = DnsService::new()

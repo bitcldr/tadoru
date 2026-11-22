@@ -55,8 +55,8 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use state::telemetry::Root;
-use state::telemetry::place_file::{self, PlaceFile};
+use query_log::Root;
+use query_log::place_file::{self, PlaceFile};
 
 /// The binary that the unit runs.
 const BINARY: &str = "/usr/bin/tadoru";
@@ -789,7 +789,7 @@ fn the_service_keeps_the_query_log_in_memory_across_a_restart_and_a_stop() {
 /// that `TelemetryStore::open` just made passes, and a store with one count row does not.
 #[test]
 fn a_fresh_store_holds_no_counts_and_a_store_with_a_count_does() {
-    use state::telemetry::{Retention, TelemetryStore};
+    use query_log::{Retention, TelemetryStore};
 
     let root = tempfile::tempdir().expect("a state root");
     let scratch = tempfile::tempdir().expect("a scratch directory");

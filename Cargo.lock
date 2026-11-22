@@ -2823,6 +2823,7 @@ dependencies = [
  "metrics-exporter-prometheus",
  "outbound",
  "pipeline",
+ "query-log",
  "quinn",
  "rcgen",
  "resolver",

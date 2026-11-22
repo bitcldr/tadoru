@@ -107,8 +107,8 @@ mod tests {
 
     use blocklist::Effect;
     use dns_proto::{Name, RecordType};
+    use query_log::{Origin, Policy};
     use serde_json::json;
-    use state::telemetry::{Origin, Policy};
     use tadoru_core::{ClientName, GroupName};
     use tokio::sync::{Semaphore, oneshot};
 

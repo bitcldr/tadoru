@@ -311,12 +311,8 @@ fn archived_names(archive: &Path) -> Option<Vec<String>> {
         .manifest
         .entries
         .iter()
-        .any(|entry| entry.path == Path::new(state::telemetry::FILE));
-    let file = staged
-        .directory
-        .path()
-        .join("state")
-        .join(state::telemetry::FILE);
+        .any(|entry| entry.path == Path::new(query_log::FILE));
+    let file = staged.directory.path().join("state").join(query_log::FILE);
     assert_eq!(file.exists(), carries, "the manifest names what is staged");
     if !carries {
         return None;
@@ -344,8 +340,8 @@ fn main_file_names(roots: &Roots) -> Vec<String> {
     let scratch = roots.dir.join("main-file");
     let _ = std::fs::remove_dir_all(&scratch);
     std::fs::create_dir(&scratch).expect("the scratch directory");
-    let copy = scratch.join(state::telemetry::FILE);
-    std::fs::copy(roots.state().join(state::telemetry::FILE), &copy).expect("the main file copies");
+    let copy = scratch.join(query_log::FILE);
+    std::fs::copy(roots.state().join(query_log::FILE), &copy).expect("the main file copies");
     let store = rusqlite::Connection::open_with_flags(
         format!("file:{}?immutable=1", copy.display()),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
@@ -410,7 +406,7 @@ fn a_backup_beside_a_server_carries_the_rows_of_its_store_in_the_state_root() {
     // copies no frame past the snapshot of a reader, so the fold of the server, which checkpoints,
     // cannot move that row into the main file until this read ends, after the second backup.
     let held = rusqlite::Connection::open_with_flags(
-        roots.state().join(state::telemetry::FILE),
+        roots.state().join(query_log::FILE),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .expect("the running store opens for a read");
@@ -453,17 +449,17 @@ fn a_backup_beside_a_server_leaves_out_a_query_log_in_memory_and_says_why() {
     let (server, listen) = roots.start();
     roots.record(&listen, "first.test.");
     let text = std::fs::read_to_string(roots.place()).expect("telemetry.place is written");
-    let id: state::telemetry::StoreId = id_of(&text).parse().expect("an id");
+    let id: query_log::StoreId = id_of(&text).parse().expect("an id");
     let memory = roots.runtime.join(id.directory_name());
     std::fs::create_dir(&memory).expect("the directory in memory");
     std::fs::set_permissions(&memory, std::fs::Permissions::from_mode(0o700)).expect("its mode");
     let directory = std::fs::metadata(&memory).expect("the directory");
-    state::telemetry::place_file::write(
+    query_log::place_file::write(
         &roots.state(),
-        &state::telemetry::place_file::Recorded {
-            place: state::telemetry::Place::new(state::telemetry::Root::Runtime, id),
+        &query_log::place_file::Recorded {
+            place: query_log::Place::new(query_log::Root::Runtime, id),
             identity: (directory.dev(), directory.ino()),
-            boot: state::telemetry::place_file::BootId::current(),
+            boot: query_log::place_file::BootId::current(),
             runtime_root: None,
             state_root: Some({
                 let state = std::fs::metadata(roots.state()).expect("the state root");
@@ -473,7 +469,7 @@ fn a_backup_beside_a_server_leaves_out_a_query_log_in_memory_and_says_why() {
         },
     )
     .expect("the record of a store in memory");
-    assert!(roots.state().join(state::telemetry::FILE).exists());
+    assert!(roots.state().join(query_log::FILE).exists());
 
     let archive = roots.dir.join("memory.tar.gz");
     let said = roots.backup(&archive);
@@ -503,7 +499,7 @@ fn a_backup_beside_a_server_leaves_out_the_log_where_the_place_does_not_read() {
     let (server, listen) = roots.start();
     roots.record(&listen, "first.test.");
     assert!(
-        roots.state().join(state::telemetry::FILE).exists(),
+        roots.state().join(query_log::FILE).exists(),
         "the log runs in the state root"
     );
 

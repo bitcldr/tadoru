@@ -98,7 +98,7 @@ fn stores(dir: &Path) -> std::path::PathBuf {
     std::fs::create_dir_all(dir.join("run")).unwrap();
     drop(state::AuthStore::open(&state).unwrap());
     drop(state::ControlStore::open(&state).unwrap());
-    drop(state::TelemetryStore::open(&state, state::Retention::default()).unwrap());
+    drop(query_log::TelemetryStore::open(&state, query_log::Retention::default()).unwrap());
     state
 }
 
@@ -600,19 +600,16 @@ fn a_sweep_that_cannot_take_the_lock_of_the_accounts_stops_the_start() {
 }
 
 /// `telemetry.place` in `state`, naming `root`, with the identity of the state root.
-fn place_naming(state: &Path, root: state::telemetry::Root) {
+fn place_naming(state: &Path, root: query_log::Root) {
     let metadata = std::fs::metadata(state).unwrap();
-    state::telemetry::place_file::write(
+    query_log::place_file::write(
         state,
-        &state::telemetry::place_file::Recorded {
-            place: state::telemetry::Place::new(
-                root,
-                state::telemetry::StoreId::from_bytes([0x42; 16]),
-            ),
+        &query_log::place_file::Recorded {
+            place: query_log::Place::new(root, query_log::StoreId::from_bytes([0x42; 16])),
             identity: (metadata.dev(), metadata.ino()),
             boot: None,
             runtime_root: None,
-            state_root: (root == state::telemetry::Root::Runtime)
+            state_root: (root == query_log::Root::Runtime)
                 .then_some((metadata.dev(), metadata.ino())),
             cleanup: None,
         },
@@ -629,7 +626,7 @@ fn query_log_files(state: &Path) -> Vec<(String, Vec<u8>)> {
             entry
                 .file_name()
                 .to_string_lossy()
-                .starts_with(state::telemetry::FILE)
+                .starts_with(query_log::FILE)
         })
         .map(|entry| {
             (
@@ -657,10 +654,10 @@ fn a_query_log_under_a_record_in_memory_that_is_not_bound_is_not_rewritten() {
     ] {
         let dir = tempfile::tempdir().unwrap();
         let state = stores(dir.path());
-        let record = state::telemetry::place_file::Recorded {
-            place: state::telemetry::Place::new(
-                state::telemetry::Root::Runtime,
-                state::telemetry::StoreId::from_bytes([0x42; 16]),
+        let record = query_log::place_file::Recorded {
+            place: query_log::Place::new(
+                query_log::Root::Runtime,
+                query_log::StoreId::from_bytes([0x42; 16]),
             ),
             identity: (1, 2),
             boot: None,
@@ -672,9 +669,9 @@ fn a_query_log_under_a_record_in_memory_that_is_not_bound_is_not_rewritten() {
             record.to_text().contains(&format!("version = {version}\n")),
             "{version}"
         );
-        state::telemetry::place_file::write(&state, &record).unwrap();
+        query_log::place_file::write(&state, &record).unwrap();
         let before = query_log_files(&state);
-        let place = std::fs::read(state.join(state::telemetry::place_file::PLACE_FILE)).unwrap();
+        let place = std::fs::read(state.join(query_log::place_file::PLACE_FILE)).unwrap();
         let refused = rewrite_within(dir.path(), &["--only", "telemetry"]);
         assert!(!refused.status.success(), "{state_root:?}");
         let said = text(&refused.stderr);
@@ -687,7 +684,7 @@ fn a_query_log_under_a_record_in_memory_that_is_not_bound_is_not_rewritten() {
         );
         assert_eq!(query_log_files(&state), before, "{state_root:?}");
         assert_eq!(
-            std::fs::read(state.join(state::telemetry::place_file::PLACE_FILE)).unwrap(),
+            std::fs::read(state.join(query_log::place_file::PLACE_FILE)).unwrap(),
             place,
             "{state_root:?}"
         );
@@ -705,7 +702,7 @@ fn a_query_log_in_memory_is_not_rewritten() {
     let dir = tempfile::tempdir().unwrap();
     let state = stores(dir.path());
     std::fs::write(state.join("telemetry.sqlite.rewrite"), b"a copy").unwrap();
-    place_naming(&state, state::telemetry::Root::Runtime);
+    place_naming(&state, query_log::Root::Runtime);
     let before = query_log_files(&state);
     for args in [&[][..], &["--only", "telemetry"][..]] {
         let refused = rewrite(dir.path(), args);
@@ -728,11 +725,7 @@ fn a_query_log_in_memory_is_not_rewritten() {
     assert_eq!(inodes(&state)[4].1, telemetry);
     assert_eq!(query_log_files(&state), before);
 
-    std::fs::write(
-        state.join(state::telemetry::place_file::PLACE_FILE),
-        b"damaged\n",
-    )
-    .unwrap();
+    std::fs::write(state.join(query_log::place_file::PLACE_FILE), b"damaged\n").unwrap();
     let refused = rewrite(dir.path(), &["--only", "telemetry"]);
     assert!(!refused.status.success());
     assert!(
@@ -742,7 +735,7 @@ fn a_query_log_in_memory_is_not_rewritten() {
     );
     assert_eq!(query_log_files(&state), before);
 
-    place_naming(&state, state::telemetry::Root::State);
+    place_naming(&state, query_log::Root::State);
     let telemetry = inodes(&state)[4].1;
     let done = rewrite(dir.path(), &["--only", "telemetry"]);
     assert!(done.status.success(), "{}", text(&done.stderr));

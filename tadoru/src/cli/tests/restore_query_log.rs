@@ -1,14 +1,14 @@
 //! What a restore says of the query log of an archive from an older build, at versions 9 to 15.
 //! The check runs on the staged copy, as the restore runs it.
 
-use state::telemetry::gate::{self, Reported, Room};
+use query_log::gate::{self, Reported, Room};
 
 use super::*;
 
 /// A staged state root holding a query log at `version` with some rows.
 fn staged_at(version: usize) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    state::telemetry::write_old_log(dir.path(), version, 50);
+    query_log::write_old_log(dir.path(), version, 50);
     dir
 }
 
@@ -56,8 +56,7 @@ fn an_archive_at_12_upgrades_with_no_room() {
     let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
     assert_eq!(query_log_warning(dir.path()).unwrap(), None);
     assert!(gate::version(dir.path()).unwrap() > 12);
-    let log =
-        state::TelemetryStore::open(dir.path(), state::telemetry::Retention::default()).unwrap();
+    let log = query_log::TelemetryStore::open(dir.path(), query_log::Retention::default()).unwrap();
     assert_eq!(log.store.reader().unwrap().count().unwrap(), 50);
 }
 
@@ -71,8 +70,7 @@ fn an_archive_at_13_upgrades_with_no_room() {
     let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
     assert_eq!(query_log_warning(dir.path()).unwrap(), None);
     assert!(gate::version(dir.path()).unwrap() > 13);
-    let log =
-        state::TelemetryStore::open(dir.path(), state::telemetry::Retention::default()).unwrap();
+    let log = query_log::TelemetryStore::open(dir.path(), query_log::Retention::default()).unwrap();
     assert_eq!(log.store.reader().unwrap().count().unwrap(), 50);
 }
 
@@ -85,8 +83,7 @@ fn an_archive_at_14_upgrades_with_no_room() {
     let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
     assert_eq!(query_log_warning(dir.path()).unwrap(), None);
     assert!(gate::version(dir.path()).unwrap() > 14);
-    let log =
-        state::TelemetryStore::open(dir.path(), state::telemetry::Retention::default()).unwrap();
+    let log = query_log::TelemetryStore::open(dir.path(), query_log::Retention::default()).unwrap();
     assert_eq!(log.store.reader().unwrap().count().unwrap(), 50);
 }
 
@@ -96,7 +93,7 @@ fn an_archive_at_14_upgrades_with_no_room() {
 fn an_archive_with_no_query_log_gives_no_note() {
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(query_log_warning(dir.path()).unwrap(), None);
-    assert!(!dir.path().join(state::telemetry::FILE).exists());
+    assert!(!dir.path().join(query_log::FILE).exists());
 }
 
 /// An upgrade that fails on a real fixture says so and names the version it stopped at. A trigger
@@ -106,7 +103,7 @@ fn an_archive_with_no_query_log_gives_no_note() {
 #[test]
 fn an_upgrade_that_fails_says_where_the_file_stands() {
     let dir = staged_at(9);
-    state::telemetry::alter_log(
+    query_log::alter_log(
         dir.path(),
         "CREATE TRIGGER t_count AFTER INSERT ON queries BEGIN DELETE FROM drops WHERE 0; END",
     );
@@ -119,7 +116,7 @@ fn an_upgrade_that_fails_says_where_the_file_stands() {
     assert_eq!(gate::version(dir.path()).unwrap(), 9);
 
     let dir = staged_at(10);
-    state::telemetry::alter_log(
+    query_log::alter_log(
         dir.path(),
         "ALTER TABLE queries ADD COLUMN client_group TEXT",
     );
@@ -133,19 +130,18 @@ fn an_upgrade_that_fails_says_where_the_file_stands() {
 #[test]
 fn a_restore_of_an_archive_at_version_9_installs_an_upgraded_log() {
     let (dir, roots) = adopted();
-    state::telemetry::write_old_log(&roots.state.path, 9, 50);
+    query_log::write_old_log(&roots.state.path, 9, 50);
     let archive = dir.path().join("backup.tar.gz");
     backup(&roots, Some(archive.clone()), true, None, "0.1.0").unwrap();
-    std::fs::remove_file(roots.state.path.join(state::telemetry::FILE)).unwrap();
+    std::fs::remove_file(roots.state.path.join(query_log::FILE)).unwrap();
 
     let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
     usable(&staged).unwrap();
     drop(staged);
     restore(&roots, &archive, None, true, "0.1.0").unwrap();
     assert!(gate::version(&roots.state.path).unwrap() > 9);
-    let log =
-        state::TelemetryStore::open(&roots.state.path, state::telemetry::Retention::default())
-            .unwrap();
+    let log = query_log::TelemetryStore::open(&roots.state.path, query_log::Retention::default())
+        .unwrap();
     assert_eq!(log.store.reader().unwrap().count().unwrap(), 50);
 }
 
@@ -162,13 +158,13 @@ fn wal_of(root: &Path) -> u64 {
 #[test]
 fn frames_left_in_the_staged_log_stop_the_checks() {
     let (dir, roots) = adopted();
-    state::telemetry::write_old_log(&roots.state.path, 9, 50);
+    query_log::write_old_log(&roots.state.path, 9, 50);
     let archive = dir.path().join("backup.tar.gz");
     backup(&roots, Some(archive.clone()), true, None, "0.1.0").unwrap();
 
     let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
     let root = staged.directory.path().join("state");
-    let held = state::telemetry::hold_read(&root);
+    let held = query_log::hold_read(&root);
     let refused = usable(&staged).expect_err("frames are left");
     assert!(
         refused.contains("Free space on the disk of TMPDIR"),
@@ -191,18 +187,17 @@ fn frames_left_in_the_staged_log_stop_the_checks() {
 #[test]
 fn a_restore_with_frames_left_in_the_staged_log_changes_nothing() {
     let (dir, roots) = adopted();
-    state::telemetry::write_old_log(&roots.state.path, 9, 50);
+    query_log::write_old_log(&roots.state.path, 9, 50);
     let archive = dir.path().join("backup.tar.gz");
     backup(&roots, Some(archive.clone()), true, None, "0.1.0").unwrap();
-    let log = std::fs::read(roots.state.path.join(state::telemetry::FILE)).unwrap();
+    let log = std::fs::read(roots.state.path.join(query_log::FILE)).unwrap();
     let ledger = std::fs::read(roots.state.path.join(state::control::FILE)).unwrap();
 
     let held = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Box<dyn std::any::Any>>::new()));
     let keep = std::rc::Rc::clone(&held);
     STAGED_HOOK.with(|hook| {
         *hook.borrow_mut() = Some(Box::new(move |root: &Path| {
-            keep.borrow_mut()
-                .push(Box::new(state::telemetry::hold_read(root)));
+            keep.borrow_mut().push(Box::new(query_log::hold_read(root)));
         }));
     });
     let refused = restore(&roots, &archive, None, true, "0.1.0").expect_err("frames are left");
@@ -210,7 +205,7 @@ fn a_restore_with_frames_left_in_the_staged_log_changes_nothing() {
     held.borrow_mut().clear();
 
     assert!(!state::backup::unfinished(&roots.state.path));
-    let after = std::fs::read(roots.state.path.join(state::telemetry::FILE)).unwrap();
+    let after = std::fs::read(roots.state.path.join(query_log::FILE)).unwrap();
     assert_eq!(after, log);
     let after = std::fs::read(roots.state.path.join(state::control::FILE)).unwrap();
     assert_eq!(after, ledger);
@@ -224,7 +219,7 @@ fn a_restore_with_frames_left_in_the_staged_log_changes_nothing() {
 fn a_staged_log_that_is_not_a_database_gets_its_note_and_the_restore_goes_on() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
-        dir.path().join(state::telemetry::FILE),
+        dir.path().join(query_log::FILE),
         b"this is not a database, and it is longer than a header of one",
     )
     .unwrap();
