@@ -1,5 +1,4 @@
-//! The DNS listeners that serve now, which the rule of the target of the DNS client reads
-//! (`11-console-parity/03-dns-client.md`, "The rule of the target", step 4, review CT-P-002).
+//! The DNS listeners that serve now, which the rule of the target of the DNS client reads.
 //!
 //! The list is not worked out from the set of running listeners. Each task that serves DNS holds
 //! a [`Lease`] of its transport at its address, and the list is the set of the leases alive. A

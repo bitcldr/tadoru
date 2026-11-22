@@ -497,10 +497,9 @@ async fn a_new_device_of_a_served_address_keeps_the_socket() {
 }
 
 /// In a namespace: a VRF that does not hold `127.0.0.1` refuses the probe of a served address and
-/// the probe and the bind of a new one, and a dummy device that holds `fe80::2` refuses the
-/// removal of its device from a served address of it, which binds only with a device (review
-/// LD-P-001). Two UDP workers on port 0 of that link-local address keep its device (review
-/// LD-P-002). The served sockets stay.
+/// the probe and the bind of a new one, and a dummy device that holds `fe80::2` refuses the removal
+/// of its device from a served address of it, which binds only with a device. Two UDP workers on
+/// port 0 of that link-local address keep its device. The served sockets stay.
 #[test]
 fn a_probe_in_a_namespace_refuses_what_the_kernel_refuses() {
     in_namespace(
@@ -1566,9 +1565,9 @@ fn the_entry_of_the_health_is_the_observation_of_the_lines() {
     assert_eq!(lines(Kind::Plain, &device, &well, None), vec![back("wg0")]);
 }
 
-/// A socket whose read fails keeps its fault in the entry of the health, as in the lines (review
-/// DG-X-101). Control: the same pass with a read that gives `Same` leaves no entry.
-/// Break: read a failed read as `Same` in `fold`.
+/// A socket whose read fails keeps its fault in the entry of the health, as in the lines. Control:
+/// the same pass with a read that gives `Same` leaves no entry. Break: read a failed read as `Same`
+/// in `fold`.
 #[test]
 fn a_failed_read_keeps_the_entry_of_the_health() {
     use server::device::Held as Kernel;

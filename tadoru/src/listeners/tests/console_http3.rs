@@ -439,9 +439,8 @@ async fn closed_with(connection: &quinn::Connection) -> u64 {
 
 /// The close of the UDP doors at the stop of the process reaches a client at once: its connection
 /// ends with `H3_NO_ERROR`, not at its idle timeout. It also reaches a door that a revision removed
-/// and that still drains a request whose head never came, which would else hold it for 10
-/// seconds. Break: no close of the doors, or a close of the doors that serve alone (review
-/// HD-X-103).
+/// and that still drains a request whose head never came, which would else hold it for 10 seconds.
+/// Break: no close of the doors, or a close of the doors that serve alone.
 #[tokio::test]
 async fn the_stop_of_the_process_closes_the_udp_doors() {
     let (listeners, _stopping) = Listeners::new(

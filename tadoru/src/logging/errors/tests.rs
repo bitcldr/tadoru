@@ -263,10 +263,10 @@ fn a_held_standard_error_costs_one_bound() {
     assert_eq!(sink.text(), "first\nsecond\nlast\nthird\n");
 }
 
-/// The first schedule of SE-P-002: a message times out, then the write ends. A later print and a
-/// later panic each wait for their own write and are written. The design stores no flag of a
-/// stall, so the race of a flag stored after the write ended has no code to break. Break: a stall
-/// that is never cleared when the held write ends, and the panic `after` returns `Waiting`.
+/// The first schedule: a message times out, then the write ends. A later print and a later panic
+/// each wait for their own write and are written. The code stores no flag of a stall, so the race
+/// of a flag stored after the write ended has no code to break. Break: a stall that is never
+/// cleared when the held write ends, and the panic `after` returns `Waiting`.
 #[test]
 fn a_write_that_ends_after_a_timeout_leaves_no_stall() {
     let sink = Sink::new(false, Mode::Fine);
@@ -281,10 +281,10 @@ fn a_write_that_ends_after_a_timeout_leaves_no_stall() {
     assert_eq!(sent, Sent::Written);
 }
 
-/// The second schedule of SE-P-002: the write of A ends and the write of B is held, fresh. A panic
-/// then waits again for at most the bound, because B is held anew, and the next one, once B has
-/// been held the bound, does not wait. Break: a stall judged by A, so the panic after B starts
-/// does not wait at all; or a stall that never ends, and the print below is not written.
+/// The second schedule: the write of A ends and the write of B is held, fresh. A panic then waits
+/// again for at most the bound, because B is held anew, and the next one, once B has been held the
+/// bound, does not wait. Break: a stall judged by A, so the panic after B starts does not wait at
+/// all; or a stall that never ends, and the print below is not written.
 #[test]
 fn a_newer_held_write_is_judged_by_its_own_start() {
     let sink = Sink::new(false, Mode::Fine);

@@ -1,6 +1,5 @@
 //! The devices of the DNS listeners: the device that each served listener was bound to, and the
-//! probe of each device that a revision asks for (`11-console-parity/06-transport-settings.md`,
-//! "A listener on a device", decision 316).
+//! probe of each device that a revision asks for.
 //!
 //! A served listener keeps the sockets of its bind, and so their device, until a restart. A
 //! revision that changes the device of a served address is published, and `waits_for_restart`
@@ -673,9 +672,9 @@ impl Listeners {
     }
 }
 
-/// The tests bind sockets to devices and join network namespaces, which Linux alone offers
-/// (review LD-001). The check of the form of an entry and its refusal on another system are tests
-/// of `config`, which run everywhere.
+/// The tests bind sockets to devices and join network namespaces, which Linux alone offers. The
+/// check of the form of an entry and its refusal on another system are tests of `config`, which run
+/// everywhere.
 #[cfg(all(test, target_os = "linux"))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 pub(crate) mod tests;

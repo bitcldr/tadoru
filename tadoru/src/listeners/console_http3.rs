@@ -109,8 +109,8 @@ impl Listeners {
     /// Close every UDP door with `H3_NO_ERROR` at the stop of the process, a door that a revision
     /// removed and that still drains among them, and wait up to `bound` for the close to reach
     /// their clients, so a browser learns at once that the door went, rather than at its idle
-    /// timeout (decision 814 Q5, review HD-X-103). The TCP doors name none of them from the start
-    /// of this call. It drains nothing: the stop of the process ends what runs.
+    /// timeout. The TCP doors name none of them from the start of this call. It drains nothing: the
+    /// stop of the process ends what runs.
     pub(crate) async fn close_doors(&self, bound: std::time::Duration) {
         // No TCP door names a door from here on, no later commit starts one, and no certificate
         // reaches one: each `Live` drops. Under the lock of the slots, which the start of a door

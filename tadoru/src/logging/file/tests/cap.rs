@@ -196,10 +196,9 @@ fn the_total_never_passes_the_cap() {
     assert_eq!(sink.count(|counts| &counts.full), 0);
 }
 
-/// New limits apply the cap at once, before any line: the oldest file goes. A file of the day
-/// alone past the cap stops the day, with a warning, and the older files stay, because no deletion
-/// brings the total under the cap (review LC10-P-006). Break: the cap of new
-/// limits left to the next line.
+/// New limits apply the cap at once, before any line: the oldest file goes. A file of the day alone
+/// past the cap stops the day, with a warning, and the older files stay, because no deletion brings
+/// the total under the cap. Break: the cap of new limits left to the next line.
 #[test]
 fn a_lowered_cap_applies_at_once() {
     let sink = sink_at(
@@ -227,7 +226,7 @@ fn a_lowered_cap_applies_at_once() {
     assert!(
         sink.trace()
             .contains("no deletion of an older file can make room"),
-        "true words where the older files stay (review LC10-004)"
+        "true words where the older files stay"
     );
     sink.line("more");
     assert!(!sink.barrier());
@@ -261,7 +260,7 @@ fn a_deletion_that_fails_stops_the_day() {
     let trace = sink.trace();
     assert!(
         trace.contains(&named(18_999)) && trace.contains("Permission denied"),
-        "the file and the error (review LC10-A-005): {trace}"
+        "the file and the error: {trace}"
     );
     assert!(sink.exists(18_999));
 
@@ -284,9 +283,9 @@ fn a_deletion_that_fails_stops_the_day() {
     );
 }
 
-/// A disk under the floor keeps the lines out for a minute of the monotonic clock, with no query
-/// in that minute and the day unchanged, and the next line after it is written (LG-A-019, review
-/// LC10-P-004). Break: a pause that only a new day ends.
+/// A disk under the floor keeps the lines out for a minute of the monotonic clock, with no query in
+/// that minute and the day unchanged, and the next line after it is written. Break: a pause that
+/// only a new day ends.
 #[test]
 fn the_floor_stops_the_file_and_lets_it_go() {
     let hooks = Hooks::default();
@@ -316,8 +315,8 @@ fn the_floor_stops_the_file_and_lets_it_go() {
 }
 
 /// A line larger than the room above the floor stays out alone, and a smaller one at the same
-/// moment goes in, each with the pending line end of a repair (LG-C-004, review LC10-P-005).
-/// Break: the octets of the pending line end left out of the check.
+/// moment goes in, each with the pending line end of a repair. Break: the octets of the pending
+/// line end left out of the check.
 #[test]
 fn a_line_larger_than_the_room_above_the_floor() {
     let hooks = Hooks::default();
@@ -344,8 +343,8 @@ fn a_line_larger_than_the_room_above_the_floor() {
     assert_eq!(sink.total(), Some(10 + 7 + 100));
 }
 
-/// A query of the room that fails keeps the line out, pauses for a minute, and is tried again
-/// until it reads (Q2, review LC10-P-003). Break: a failed query that lets the line go.
+/// A query of the room that fails keeps the line out, pauses for a minute, and is tried again until
+/// it reads. Break: a failed query that lets the line go.
 #[test]
 fn a_failed_query_of_room_keeps_lines_out() {
     let hooks = Hooks::default();
@@ -373,8 +372,7 @@ fn a_failed_query_of_room_keeps_lines_out() {
 }
 
 /// The clock steps from 1970 to a day 20 000 days later, with 7 days to keep: the file of day 0
-/// stays, because this run wrote it (LG-A-022, review LC10-P-010). Break: no exception for the
-/// files of this run.
+/// stays, because this run wrote it. Break: no exception for the files of this run.
 #[test]
 fn a_clock_that_steps_from_1970_keeps_the_file_of_this_run() {
     let sink = sink_at(|_| {}, Hooks::default(), 0, limits(1 << 30, 7));
@@ -388,8 +386,8 @@ fn a_clock_that_steps_from_1970_keeps_the_file_of_this_run() {
 }
 
 /// The files of an earlier run, days 1 to 10, and a clock at day 20 000, with 3 days to keep: the
-/// prune at the start counts from the newest file, so days 8 to 10 stay (review LC10-P-008).
-/// Break: the prune of the start after the file of the day opens.
+/// prune at the start counts from the newest file, so days 8 to 10 stay. Break: the prune of the
+/// start after the file of the day opens.
 #[test]
 fn the_prune_counts_from_the_newest_file() {
     let sink = sink_at(
@@ -432,9 +430,9 @@ fn a_new_day_runs_the_prune() {
     assert_eq!(sink.total(), Some(6 + 7));
 }
 
-/// A write cut after part of a line, behind a pending line end that went in: the total moves by
-/// the octets that went in, from `fstat`, and the next write counts its own (review LC10-P-007).
-/// Break: the octets of a failed write not counted.
+/// A write cut after part of a line, behind a pending line end that went in: the total moves by the
+/// octets that went in, from `fstat`, and the next write counts its own. Break: the octets of a
+/// failed write not counted.
 #[test]
 fn a_cut_write_counts_its_octets() {
     let hooks = Hooks::default();
@@ -482,8 +480,8 @@ fn an_unknown_size_keeps_lines_out() {
 }
 
 /// A scan that fails part way gives no total: lines stay out with no scan in the minute, and the
-/// scan a minute later counts each file once (review LC10-P-007). Break: a scan that fails kept as
-/// a total of what it read.
+/// scan a minute later counts each file once. Break: a scan that fails kept as a total of what it
+/// read.
 #[test]
 fn a_scan_that_fails_keeps_lines_out() {
     let hooks = Hooks::default();
@@ -515,8 +513,7 @@ fn a_scan_that_fails_keeps_lines_out() {
 }
 
 /// Inventories one after another, at new limits and at a new day, each read every file from the
-/// first entry (review LC10-P-001). Break: a scan over a copy of the held descriptor, which shares
-/// its offset.
+/// first entry. Break: a scan over a copy of the held descriptor, which shares its offset.
 #[test]
 fn repeated_inventories_count_each_file_once() {
     let sink = sink_at(
@@ -544,8 +541,8 @@ fn repeated_inventories_count_each_file_once() {
     assert_eq!(sink.days_on_disk(), [18_998, 18_999, 19_000, 19_001]);
 }
 
-/// An entry that turned into a link between the inventory and its deletion stays, with its
-/// target, and after an inventory again the next oldest file goes instead (review LC10-P-002). Break: no check before
+/// An entry that turned into a link between the inventory and its deletion stays, with its target,
+/// and after an inventory again the next oldest file goes instead. Break: no check before
 /// `unlinkat`.
 #[test]
 fn an_entry_that_changed_is_not_deleted() {
@@ -584,9 +581,9 @@ fn an_entry_that_changed_is_not_deleted() {
     assert_eq!(sink.total(), Some(3));
 }
 
-/// Entries that are not managed files are not read, counted or deleted, under a cap that deletes
-/// a managed file, and each one with the name of a day is warned of once (Q1). Break: a parse that
-/// takes a name that does not read back.
+/// Entries that are not managed files are not read, counted or deleted, under a cap that deletes a
+/// managed file, and each one with the name of a day is warned of once. Break: a parse that takes a
+/// name that does not read back.
 #[test]
 fn a_file_of_another_name_is_left_alone() {
     let elsewhere = tempfile::tempdir().unwrap();
@@ -633,8 +630,7 @@ fn a_file_of_another_name_is_left_alone() {
 }
 
 /// A first write that is cut after five octets makes its day a day of this run, so a clock that
-/// jumps far ahead does not prune it (review LC10-P-009). Break: a day of this run only after a
-/// whole line.
+/// jumps far ahead does not prune it. Break: a day of this run only after a whole line.
 #[test]
 fn a_first_cut_write_keeps_the_file_of_this_run() {
     let hooks = Hooks::default();
@@ -655,8 +651,8 @@ const fn hours(count: u64) -> u64 {
 }
 
 /// A file of this run goes once its day is before the kept days and `days` times 24 hours of the
-/// monotonic clock passed since its last write (decision 542, review LC10-A-001). Break: the files
-/// of this run kept for the whole run.
+/// monotonic clock passed since its last write. Break: the files of this run kept for the whole
+/// run.
 #[test]
 fn a_file_of_this_run_goes_after_its_days() {
     let sink = sink_at(|_| {}, Hooks::default(), 19_000, limits(1 << 30, 2));
@@ -672,7 +668,7 @@ fn a_file_of_this_run_goes_after_its_days() {
 
 /// Files of earlier runs, three days back and one named 200 days ahead, with 7 days to keep: the
 /// prune counts back from today, the earlier of the two, so all four stay at the start and at the
-/// next day (decision 542, review LC10-A-002). Break: the prune counted from the newest file.
+/// next day. Break: the prune counted from the newest file.
 #[test]
 fn a_file_named_in_the_future_does_not_prune_the_past() {
     let sink = sink_at(
@@ -696,9 +692,9 @@ fn a_file_named_in_the_future_does_not_prune_the_past() {
     );
 }
 
-/// A first write cut after five octets, whose `fstat` then fails, still makes its day a day of
-/// this run, so a clock that jumps far ahead does not prune it (review LC10-001). Break: a day of
-/// this run only where `fstat` shows the file grew.
+/// A first write cut after five octets, whose `fstat` then fails, still makes its day a day of this
+/// run, so a clock that jumps far ahead does not prune it. Break: a day of this run only where
+/// `fstat` shows the file grew.
 #[test]
 fn a_cut_write_with_no_size_keeps_the_file_of_this_run() {
     let hooks = Hooks::default();
@@ -716,8 +712,8 @@ fn a_cut_write_with_no_size_keeps_the_file_of_this_run() {
 }
 
 /// The clock steps back a day while the file of day 10 is held, and new limits lower the cap with
-/// no line after them: neither the held file nor the file of the clock's day goes (review
-/// LC10-002). Break: the cap of new limits that keeps the held day alone.
+/// no line after them: neither the held file nor the file of the clock's day goes. Break: the cap
+/// of new limits that keeps the held day alone.
 #[test]
 fn new_limits_keep_the_file_of_the_clock_day() {
     let sink = sink_at(|root| old(root, 9, 100), Hooks::default(), 10, WIDE);
@@ -731,7 +727,7 @@ fn new_limits_keep_the_file_of_the_clock_day() {
 }
 
 /// A day whose file is refused does not take the prune of the next day: the next day's file opens
-/// and prunes (review LC10-A-003). Break: a prune only at the second file that this run opened.
+/// and prunes. Break: a prune only at the second file that this run opened.
 #[test]
 fn a_refused_day_does_not_skip_the_next_prune() {
     let elsewhere = tempfile::tempdir().unwrap();
@@ -760,8 +756,7 @@ fn a_refused_day_does_not_skip_the_next_prune() {
 }
 
 /// A line that cannot fit the cap even with every older file gone deletes nothing: the older file
-/// stays, and the line counts as `full` (decision 540, review LC10-A-009). Break: the older files
-/// deleted first.
+/// stays, and the line counts as `full`. Break: the older files deleted first.
 #[test]
 fn a_line_that_cannot_fit_the_cap_deletes_nothing() {
     let sink = sink_at(
@@ -781,8 +776,8 @@ fn a_line_that_cannot_fit_the_cap_deletes_nothing() {
     assert_eq!(sink.total(), Some(940));
 }
 
-/// New limits with fewer days prune at once, before any line (review LC10-A-010). Break: the days
-/// of new limits left to the next day.
+/// New limits with fewer days prune at once, before any line. Break: the days of new limits left to
+/// the next day.
 #[test]
 fn new_limits_with_fewer_days_prune_at_once() {
     let sink = sink_at(
@@ -804,8 +799,8 @@ fn new_limits_with_fewer_days_prune_at_once() {
 }
 
 /// The warnings say the latest change at one a minute: a stop goes out, a change back and a stop
-/// again in the same minute leave only the stop, which goes out once the minute passes (review
-/// LC10-P-011). Break: the first change that waits kept, and not the latest.
+/// again in the same minute leave only the stop, which goes out once the minute passes. Break: the
+/// first change that waits kept, and not the latest.
 #[test]
 fn warnings_keep_the_latest_change() {
     let sink = sink_at(|_| {}, Hooks::default(), 19_000, WIDE);
@@ -864,9 +859,9 @@ fn large_and_small_lines_give_no_alternating_warnings() {
 }
 
 /// The warnings of the inventory keep the common limit and are counted: two failed scans at the
-/// start, entries left out, and new limits whose scans fail again give one warning each, at a
-/// fixed clock, and the real events of the log match the count (reviews LC10-003, LC10-A-007).
-/// Break: an inventory that warns of its own.
+/// start, entries left out, and new limits whose scans fail again give one warning each, at a fixed
+/// clock, and the real events of the log match the count. Break: an inventory that warns of its
+/// own.
 #[test]
 fn inventory_warnings_keep_the_limit() {
     let elsewhere = tempfile::tempdir().unwrap();
@@ -921,9 +916,9 @@ fn inventory_warnings_keep_the_limit() {
     assert_eq!(sink.count(|counts| &counts.notices), 3);
 }
 
-/// A failed prune has a warning of its own, which does not take the place of a change of state
-/// that waits for its minute, and names the file and the error (reviews LC10-A-004,
-/// LC10-A-005). Break: a failed prune in the slot of the stops.
+/// A failed prune has a warning of its own, which does not take the place of a change of state that
+/// waits for its minute, and names the file and the error. Break: a failed prune in the slot of the
+/// stops.
 #[test]
 fn a_failed_prune_does_not_hide_a_change_of_state() {
     let sink = sink_at(|root| old(root, 18_990, 10), Hooks::default(), 19_000, WIDE);
@@ -959,7 +954,7 @@ fn a_failed_prune_does_not_hide_a_change_of_state() {
 }
 
 /// The floor comes before the cap: a line that the floor drops, under the floor or too large for
-/// the room above it, deletes no file (review LC10-A-008). Break: the cap before the floor.
+/// the room above it, deletes no file. Break: the cap before the floor.
 #[test]
 fn the_floor_comes_before_the_cap() {
     let hooks = Hooks::default();
@@ -982,10 +977,10 @@ fn the_floor_comes_before_the_cap() {
     assert_eq!(sink.count(|counts| &counts.too_large), 1);
 }
 
-/// A warning that waits goes out once its minute passes, with no further item: the worker wakes
-/// for it (review LC10-A-010). The test moves the clock only once the worker finished the last
-/// item and its flush and is about to wait, so only a timed wake can send the warning (review
-/// LC10-F-001). Break: a worker that waits for the next item alone.
+/// A warning that waits goes out once its minute passes, with no further item: the worker wakes for
+/// it. The test moves the clock only once the worker finished the last item and its flush and is
+/// about to wait, so only a timed wake can send the warning. Break: a worker that waits for the
+/// next item alone.
 #[test]
 fn a_waiting_warning_goes_out_in_a_quiet_log() {
     let hooks = Hooks::default();
@@ -1018,7 +1013,7 @@ fn a_waiting_warning_goes_out_in_a_quiet_log() {
     );
 }
 
-/// A new day ends a pause of the floor (review LC10-A-010). Break: a pause that a new day keeps.
+/// A new day ends a pause of the floor. Break: a pause that a new day keeps.
 #[test]
 fn a_new_day_ends_a_pause_of_the_floor() {
     let hooks = Hooks::default();
@@ -1034,8 +1029,8 @@ fn a_new_day_ends_a_pause_of_the_floor() {
 }
 
 /// A cap deletion that fails, followed by a rescan that fails too: the stop of the deletion still
-/// names the file and the error of the deletion when it goes out (review LC10-F-002). Break: the
-/// details of the deletion set before the rescan.
+/// names the file and the error of the deletion when it goes out. Break: the details of the
+/// deletion set before the rescan.
 #[test]
 fn a_failed_rescan_keeps_the_details_of_the_deletion() {
     let hooks = Hooks::default();
@@ -1095,9 +1090,8 @@ fn the_prune_keeps_the_file_of_the_utc_day() {
 
 /// The cap does not delete the file of the day in UTC to make room for the day of the zone: the
 /// files of days 99 and 101 under a cap of 100 octets, the clock of the files at day 100 and UTC at
-/// day 101. A line that cannot fit beside the file of 101 is lost, and no file goes (review
-/// LT-A-003). Break: a cap that keeps the day of the clock alone, and the file of day 101, the
-/// newest, is deleted.
+/// day 101. A line that cannot fit beside the file of 101 is lost, and no file goes. Break: a cap
+/// that keeps the day of the clock alone, and the file of day 101, the newest, is deleted.
 #[test]
 fn the_cap_keeps_the_file_of_the_utc_day() {
     let sink = sink_at(

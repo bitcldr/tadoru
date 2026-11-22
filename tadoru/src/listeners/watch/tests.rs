@@ -497,11 +497,10 @@ async fn a_commit_does_not_roll_back_a_newer_read() {
     assert_eq!(serving.period(), Watched::Quiet);
 }
 
-/// R10 for the PEM files: A serves, the watch reads B and pauses, the files go back to A, the
-/// preflight reads A, the watch publishes B, and the commit puts A back. A revision that changes
-/// nothing then keeps the configuration that serves, and its sessions (the control).
-/// Break: keep what serves at the commit wherever the preflight read the content that served
-/// when it read.
+/// For the PEM files: A serves, the watch reads B and pauses, the files go back to A, the preflight
+/// reads A, the watch publishes B, and the commit puts A back. A revision that changes nothing then
+/// keeps the configuration that serves, and its sessions (the control). Break: keep what serves at
+/// the commit wherever the preflight read the content that served when it read.
 #[tokio::test]
 async fn a_preflight_newer_than_what_serves_puts_the_files_back() {
     let dir = tempfile::tempdir().unwrap();
@@ -768,9 +767,9 @@ mod pkcs12 {
         assert_eq!(opens.get(), 0, "the file was opened");
     }
 
-    /// R1: the hourly read takes the old password, and a write of the secret commits before its
-    /// store. The read stores nothing: not its refusal, and not the health.
-    /// Break: drop the check of the generation of the password from the store.
+    /// The hourly read takes the old password, and a write of the secret commits before its store.
+    /// The read stores nothing: not its refusal, and not the health. Break: drop the check of the
+    /// generation of the password from the store.
     #[tokio::test]
     async fn an_hourly_read_with_the_old_password_does_not_publish() {
         let served = Served12::start();
@@ -786,10 +785,10 @@ mod pkcs12 {
         assert_eq!(served.leaf(), Some(p256_leaf()));
     }
 
-    /// R2: a store passed its checks of the revision, the source and the slot, and is held there
-    /// while a write of the secret commits. The write needs no lock that the store holds, so it
-    /// ends, and the store then finds the generation moved and writes nothing.
-    /// Break: check the generation before the hold, outside the lock of the book.
+    /// A store passed its checks of the revision, the source and the slot, and is held there while
+    /// a write of the secret commits. The write needs no lock that the store holds, so it ends, and
+    /// the store then finds the generation moved and writes nothing. Break: check the generation
+    /// before the hold, outside the lock of the book.
     #[tokio::test]
     async fn a_store_held_before_its_check_of_the_password_does_not_publish() {
         let served = Served12::start();
@@ -814,10 +813,9 @@ mod pkcs12 {
         assert_eq!(served.problem(), None);
     }
 
-    /// R2b: once the generation passed, the store writes under the read lock of the book, so no
-    /// write of the secret commits between the check and the store. A write that asks there ends
-    /// after the store.
-    /// Break: run the store after `while_current` returns, outside the lock.
+    /// Once the generation passed, the store writes under the read lock of the book, so no write of
+    /// the secret commits between the check and the store. A write that asks there ends after the
+    /// store. Break: run the store after `while_current` returns, outside the lock.
     #[tokio::test]
     async fn the_store_runs_under_the_lock_of_the_book() {
         let served = Served12::start();
@@ -923,11 +921,11 @@ mod pkcs12 {
             .into()
     }
 
-    /// R5b, the same source: a revision read the file with password g, and a write of the
-    /// password committed g + 1 before its commit. The commit does not publish what its preflight
-    /// read. What serves stays, a read is pending, the health says why, and the read of the watch
-    /// with g + 1 serves.
-    /// Break: drop step 1 of the commit, so it installs what its preflight read.
+    /// The same source: a revision read the file with password g, and a write of the password
+    /// committed g + 1 before its commit. The commit does not publish what its preflight read. What
+    /// serves stays, a read is pending, the health says why, and the read of the watch with g + 1
+    /// serves. Break: drop the check of the password in the commit, so it installs what its
+    /// preflight read.
     #[tokio::test]
     async fn a_commit_after_a_write_of_the_password_publishes_nothing_stale() {
         let served = Served12::start();
@@ -946,9 +944,9 @@ mod pkcs12 {
         assert_eq!(served.problem(), None);
     }
 
-    /// R5b, a switch from the PEM files: the certificate of the PEM files keeps serving, and the
-    /// read of the watch serves the PKCS #12 file with the password of now.
-    /// Break: drop step 1 of the commit.
+    /// A switch from the PEM files: the certificate of the PEM files keeps serving, and the read of
+    /// the watch serves the PKCS #12 file with the password of now. Break: drop the check of the
+    /// password in the commit.
     #[tokio::test]
     async fn a_switch_from_pem_files_after_a_write_of_the_password_keeps_what_serves() {
         let dir = tempfile::tempdir().unwrap();
@@ -975,11 +973,11 @@ mod pkcs12 {
         );
     }
 
-    /// R5b, a switch from a source that served nothing: the slot waits for its first read, which
-    /// the watch takes at once with the password of now. While it waits, the health reads
-    /// `waiting_for_files`, not a state of ACME.
-    /// Break: drop step 1 of the commit, or let the watch skip a slot that waits, or give a slot
-    /// of files that waits the states of ACME.
+    /// A switch from a source that served nothing: the slot waits for its first read, which the
+    /// watch takes at once with the password of now. While it waits, the health reads
+    /// `waiting_for_files`, not a state of ACME. Break: drop the check of the password in the
+    /// commit, or let the watch skip a slot that waits, or give a slot of files that waits the
+    /// states of ACME.
     #[tokio::test]
     async fn a_first_pkcs12_file_after_a_write_of_the_password_waits_for_its_read() {
         let served =
@@ -998,9 +996,9 @@ mod pkcs12 {
         assert_eq!(served.problem(), None);
     }
 
-    /// R5b, a switch from ACME: the certificate of ACME keeps serving out of ACME mode, so the
-    /// watch takes the slot and serves the PKCS #12 file.
-    /// Break: keep the slot in ACME mode at step 1, so the watch never reads it.
+    /// A switch from ACME: the certificate of ACME keeps serving out of ACME mode, so the watch
+    /// takes the slot and serves the PKCS #12 file. Break: keep the slot in ACME mode at step 1, so
+    /// the watch never reads it.
     #[tokio::test]
     async fn a_switch_from_acme_after_a_write_of_the_password_keeps_what_serves() {
         let served = Served12::start_from(|plain, tls, _| {
@@ -1045,9 +1043,9 @@ mod pkcs12 {
         assert_eq!(health(&served.listeners), Some((served.file.clone(), None)));
     }
 
-    /// R8: an older read, a success or a refusal, held while a newer read publishes, writes
-    /// nothing after it: not the certificate and not the health.
-    /// Break: drop the check of the attempt number from the store.
+    /// An older read, a success or a refusal, held while a newer read publishes, writes nothing
+    /// after it: not the certificate and not the health. Break: drop the check of the attempt
+    /// number from the store.
     #[tokio::test]
     async fn an_older_read_never_writes_over_a_newer_one() {
         let served = Served12::start();
@@ -1085,11 +1083,10 @@ mod pkcs12 {
         assert_eq!(served.problem(), None, "the old refusal wrote the health");
     }
 
-    /// R10 for a PKCS #12 file: A serves, the watch reads B and pauses, the file goes back to A,
-    /// the preflight reads A, the watch publishes B, and the commit puts A back, with the
-    /// observation of the preflight and a clean health.
-    /// Break: keep what serves at the commit wherever the preflight read the content that served
-    /// when it read.
+    /// For a PKCS #12 file: A serves, the watch reads B and pauses, the file goes back to A, the
+    /// preflight reads A, the watch publishes B, and the commit puts A back, with the observation
+    /// of the preflight and a clean health. Break: keep what serves at the commit wherever the
+    /// preflight read the content that served when it read.
     #[tokio::test]
     async fn a_preflight_newer_than_what_serves_puts_its_content_back() {
         let served = Served12::start();
@@ -1111,10 +1108,9 @@ mod pkcs12 {
         );
     }
 
-    /// R7, the loop: the hourly read is due while a read holds the gate, so the watch is turned
-    /// away and its look stays due. The release wakes it, and it reads the content although the
-    /// metadata did not move.
-    /// Break: move the time of the content read at a look that the gate turned away.
+    /// The loop: the hourly read is due while a read holds the gate, so the watch is turned away
+    /// and its look stays due. The release wakes it, and it reads the content although the metadata
+    /// did not move. Break: move the time of the content read at a look that the gate turned away.
     #[tokio::test(start_paused = true)]
     async fn an_hourly_read_that_the_gate_turned_away_runs_at_the_release() {
         let served = Served12::start();
@@ -1326,9 +1322,9 @@ mod pkcs12 {
         );
     }
 
-    /// R3: the file is replaced between the try and the publish. The value is committed, the reload
-    /// fails with the cause, the old certificate serves, and the health names it.
-    /// Break: publish what the try read, with no second read.
+    /// The file is replaced between the try and the publish. The value is committed, the reload
+    /// fails with the cause, the old certificate serves, and the health names it. Break: publish
+    /// what the try read, with no second read.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_file_replaced_after_the_try_fails_the_reload() {
         for (replacement, failure) in [
@@ -1355,9 +1351,9 @@ mod pkcs12 {
         }
     }
 
-    /// R4: a revision lands between the try and the publish. The reload answers `moved`, a read is
-    /// pending, the health names it, and the next period serves with the new password.
-    /// Break: answer `moved` and write nothing in the moved branch.
+    /// A revision lands between the try and the publish. The reload answers `moved`, a read is
+    /// pending, the health names it, and the next period serves with the new password. Break:
+    /// answer `moved` and write nothing in the moved branch.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_revision_after_the_try_moves_the_reload() {
         let task = task12(|parts| {
@@ -1382,9 +1378,9 @@ mod pkcs12 {
         assert_eq!(task.parts.problem(), None);
     }
 
-    /// R4b: a read with the new password serves before the moved branch, which writes nothing and
-    /// answers `served`, because that is true.
-    /// Break: write the moved notice whatever the last read took.
+    /// A read with the new password serves before the moved branch, which writes nothing and
+    /// answers `served`, because that is true. Break: write the moved notice whatever the last read
+    /// took.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_read_that_took_the_new_password_first_is_kept() {
         let task = task12(|parts| {
@@ -1415,9 +1411,9 @@ mod pkcs12 {
         );
     }
 
-    /// R4c: the source switches to PEM files between the try and the publish. The moved branch
-    /// writes nothing to the certificate of the PEM files.
-    /// Break: write the moved notice where the source is no PKCS #12 file.
+    /// The source switches to PEM files between the try and the publish. The moved branch writes
+    /// nothing to the certificate of the PEM files. Break: write the moved notice where the source
+    /// is no PKCS #12 file.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_switch_to_pem_files_after_the_try_writes_nothing() {
         let dir = tempfile::tempdir().unwrap();
@@ -1444,10 +1440,9 @@ mod pkcs12 {
         );
     }
 
-    /// R5: a revision read the file with the old password, and the write of the new one committed
-    /// and served before the commit of the revision. The commit keeps what the reload served, with
-    /// a clean health.
-    /// Break: keep the moved notice at the commit whatever served since.
+    /// A revision read the file with the old password, and the write of the new one committed and
+    /// served before the commit of the revision. The commit keeps what the reload served, with a
+    /// clean health. Break: keep the moved notice at the commit whatever served since.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_commit_after_a_served_write_keeps_what_it_served() {
         let task = task12(no_hooks);
@@ -1472,9 +1467,9 @@ mod pkcs12 {
         assert_eq!(task.parts.problem(), None);
     }
 
-    /// R6: a revision that names the PKCS #12 file lands after a try that saw PEM files. The reload
-    /// answers `moved`, and a read is pending.
-    /// Break: answer `none` where the try saw no PKCS #12 file, whatever runs now.
+    /// A revision that names the PKCS #12 file lands after a try that saw PEM files. The reload
+    /// answers `moved`, and a read is pending. Break: answer `none` where the try saw no PKCS #12
+    /// file, whatever runs now.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_pkcs12_file_named_after_the_try_moves_the_reload() {
         let dir = tempfile::tempdir().unwrap();
@@ -1530,14 +1525,14 @@ mod pkcs12 {
         );
     }
 
-    /// How a reader of the test of R9 starts, on a thread of its own.
+    /// How a reader of the gate test starts, on a thread of its own.
     type Start = Box<dyn FnOnce(Parts) + Send>;
 
-    /// R9: the preflight, the watch, the try and the reload each read the file inside the gate,
-    /// one at a time. The watch reads first and is held at the read of the file until the three
-    /// others wait inside `Gate::enter`. Then each is freed on its own. A path that skipped the
-    /// gate would never wait there, or would raise the peak.
-    /// Break: remove one call of the gate, in turn from each of the four.
+    /// The preflight, the watch, the try and the reload each read the file inside the gate, one at
+    /// a time. The watch reads first and is held at the read of the file until the three others
+    /// wait inside `Gate::enter`. Then each is freed on its own. A path that skipped the gate would
+    /// never wait there, or would raise the peak. Break: remove one call of the gate, in turn from
+    /// each of the four.
     #[tokio::test(flavor = "multi_thread")]
     async fn the_four_readers_of_the_file_read_one_at_a_time() {
         let task = task12(no_hooks);
@@ -1660,11 +1655,11 @@ mod pkcs12 {
         );
     }
 
-    /// R5b with a real write: a revision read the file with the old password, and the write of the
-    /// new one commits the book before the commit of the revision. The commit keeps what served,
-    /// the reload answers `moved` with a read pending, and the next read serves with the new one.
-    /// Break: check the generation of the commit against the book of now, so it installs what its
-    /// preflight read with the old password.
+    /// The same case with a real write: a revision read the file with the old password, and the
+    /// write of the new one commits the book before the commit of the revision. The commit keeps
+    /// what served, the reload answers `moved` with a read pending, and the next read serves with
+    /// the new one. Break: check the generation of the commit against the book of now, so it
+    /// installs what its preflight read with the old password.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_revision_committed_after_a_write_of_the_password_publishes_nothing_stale() {
         let task = task12(|parts| {
@@ -1700,11 +1695,11 @@ mod pkcs12 {
         );
     }
 
-    /// PS-A-002, a revision that lands after the check of the reload: its commit decided with the
-    /// old password before the write, and the reload reads with the new one and then finds the
-    /// revision moved. The moved branch sets a read pending and the notice, rather than a bare
-    /// `moved` that leaves nothing to read.
-    /// Break: answer a late `Stale` with `failed: moved` and no moved branch.
+    /// A revision that lands after the check of the reload: its commit decided with the old
+    /// password before the write, and the reload reads with the new one and then finds the revision
+    /// moved. The moved branch sets a read pending and the notice, rather than a bare `moved` that
+    /// leaves nothing to read. Break: answer a late `Stale` with `failed: moved` and no moved
+    /// branch.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_revision_that_lands_after_the_check_of_the_reload_leaves_a_read_pending() {
         let (release, released) = std::sync::mpsc::channel::<()>();
@@ -1747,9 +1742,9 @@ mod pkcs12 {
         assert_eq!(task.parts.problem().as_deref(), Some(PASSWORD_MOVED));
     }
 
-    /// PS-A-002, a newer read that took the new password stores before the reload: the reload is
-    /// superseded, and answers `served`, because the new password serves.
-    /// Break: answer a late `Superseded` with `failed: moved`.
+    /// A newer read that took the new password stores before the reload: the reload is superseded,
+    /// and answers `served`, because the new password serves. Break: answer a late `Superseded`
+    /// with `failed: moved`.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_reload_that_a_newer_read_superseded_answers_served() {
         let task = task12(no_hooks);
@@ -1810,7 +1805,7 @@ mod pkcs12 {
         assert_eq!(
             state_of(&served.listeners),
             Some(tadoru_core::CertificateState::ReloadFailed),
-            "a refused first read reads as a refusal of the files (PS-Y-003)"
+            "a refused first read reads as a refusal of the files"
         );
         let Watched::Unserved { first: false, .. } = served.period() else {
             panic!("the same refusal is new again");
@@ -1888,11 +1883,10 @@ mod pkcs12 {
         assert!(!served.listeners.pkcs12.is_due());
     }
 
-    /// PS-A-004: the read at once of a commit that kept what serves reads the revision that asked.
-    /// The commit asks inside its activation, before the new revision is in force. The loop of the
-    /// watch wakes there, waits for that revision, and serves the first PKCS #12 file with it,
-    /// long before its first period.
-    /// Break: drop the wait of the loop, so it reads the revision of now.
+    /// The read at once of a commit that kept what serves reads the revision that asked. The commit
+    /// asks inside its activation, before the new revision is in force. The loop of the watch wakes
+    /// there, waits for that revision, and serves the first PKCS #12 file with it, long before its
+    /// first period. Break: drop the wait of the loop, so it reads the revision of now.
     #[tokio::test(flavor = "multi_thread")]
     async fn the_read_at_once_reads_the_revision_that_asked() {
         let served =

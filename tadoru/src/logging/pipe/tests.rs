@@ -713,11 +713,11 @@ fn the_child_that_holds_the_lock_of_stdout() {
     assert_eq!(drained, Drained::Written);
 }
 
-/// The queue of the server writes standard output through a descriptor of its own, and never through
-/// `std::io::Stdout` (review R-SW-001). A child process holds the lock of `Stdout`, and its line still
-/// reaches the pipe, with the drain `Written` within 2 seconds. Through `Stdout`, the thread of the log
-/// waits for that lock, as a flush of the buffer of `Stdout` at the exit waits on a full pipe. Break:
-/// `Output::of_stdout` that gives `Stdout`, and the drain of the child times out.
+/// The queue of the server writes standard output through a descriptor of its own, and never
+/// through `std::io::Stdout`. A child process holds the lock of `Stdout`, and its line still
+/// reaches the pipe, with the drain `Written` within 2 seconds. Through `Stdout`, the thread of the
+/// log waits for that lock, as a flush of the buffer of `Stdout` at the exit waits on a full pipe.
+/// Break: `Output::of_stdout` that gives `Stdout`, and the drain of the child times out.
 #[cfg(unix)]
 #[test]
 fn a_held_lock_of_stdout_holds_no_line() {
@@ -1573,7 +1573,7 @@ fn a_buffer_is_freed_before_its_bytes_go_back() {
     assert_eq!(pipe.shared().live(), 0);
 
     // A write that panics: the unwind of `log-out` frees the buffer of the line before its claim
-    // gives back the bytes (review LS-C2-001).
+    // gives back the bytes.
     let sink = Sink::new(true, Mode::Panics);
     let pipe = queues(16, 1 << 20, &sink);
     pipe.shared().pause.arm(Side::Out, long.len());
@@ -1862,9 +1862,8 @@ fn queued(pipe: &Pipe, side: Side) -> usize {
 
 /// A thread `log-out` that panics with its queue full leaves no count of a line in that queue: the
 /// line in its write and the 2 lines that the channel throws away count as `writer_gone`, the queue
-/// counts 0 lines, and a later line is lost as `writer_gone` too, not as `stdout_full` (review
-/// LS-C-001). Break: a permit that drops in an unwind keeps its count, and the later line counts
-/// as `stdout_full`.
+/// counts 0 lines, and a later line is lost as `writer_gone` too, not as `stdout_full`. Break: a
+/// permit that drops in an unwind keeps its count, and the later line counts as `stdout_full`.
 #[test]
 fn a_dead_sink_leaves_no_count_in_its_queue() {
     let sink = Sink::new(false, Mode::Panics);

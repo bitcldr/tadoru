@@ -1,8 +1,7 @@
-//! The warnings of the cap, the prune and the floor. Each warning of this module goes
-//! out through `Worker::emit`, which counts it and writes it once. Each kind has its own slot: the
-//! warning that waits, and when the last one of that kind went out. A later warning of a kind takes
-//! the place of the one that waits, so the latest change goes out once the limit passes (reviews
-//! LC10-P-011, LC10-003, LC10-A-004 and LC10-A-007).
+//! The warnings of the cap, the prune and the floor. Each warning of this module goes out through
+//! `Worker::emit`, which counts it and writes it once. Each kind has its own slot: the warning that
+//! waits, and when the last one of that kind went out. A later warning of a kind takes the place of
+//! the one that waits, so the latest change goes out once the limit passes.
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -33,8 +32,7 @@ pub(in crate::logging::file) enum Notice {
 impl Notice {
     fn words(self) -> &'static str {
         match self {
-            // True also where older files stay, because the file of the day alone is past the
-            // cap (decision 540, reviews LC10-004 and LC10-A-006).
+            // True also where older files stay, because the file of the day alone is past the cap.
             Self::Stopped(Stop::Cap) => {
                 "the log file of the day has no room left under the cap of the log files, and no \
                  deletion of an older file can make room, so the lines of this day are not \

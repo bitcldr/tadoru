@@ -1,5 +1,4 @@
-//! One read of a PKCS #12 file at a time (`11-console-parity/07-web-service.md`, "One read at a
-//! time, and the limits of delay").
+//! One read of a PKCS #12 file at a time.
 //!
 //! The KDFs of one file cost up to 400,000 iterations, and four entry points read it: the
 //! preflight of a revision, the watch, the try of a new password and the reload after its commit.

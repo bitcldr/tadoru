@@ -894,11 +894,11 @@ async fn a_run_before_the_swap_commits_what_waits() {
     assert_eq!(node.report().problem, None);
 }
 
-/// A run of the task whose commit stalls on the disk holds the slots, as ADR-344 point 4 chose:
-/// a revision published through `publish_after` with the commit of the listeners waits for the
-/// slots, and commits once the write of the task ends. Meanwhile and after, what serves is what
-/// the store names. Break: a commit of the task that leaves the
-/// slots before its write ends, which the check of the slots at the pause catches.
+/// A run of the task whose commit stalls on the disk holds the slots: a revision published through
+/// `publish_after` with the commit of the listeners waits for the slots, and commits once the write
+/// of the task ends. Meanwhile and after, what serves is what the store names. Break: a commit of
+/// the task that leaves the slots before its write ends, which the check of the slots at the pause
+/// catches.
 #[tokio::test]
 async fn a_stalled_commit_of_the_task_delays_a_revision_until_its_write_ends() {
     let root = tempfile::tempdir().unwrap();
@@ -1036,9 +1036,9 @@ async fn a_busy_store_after_a_switch_to_files_leaves_the_report_of_the_files() {
     assert_eq!(report.fingerprints, None);
 }
 
-/// A call that fails for a moment at the open of the store refuses the revision with the words
-/// of a retry, keeps every file of the store, and the next revision opens it and serves (review
-/// SR-Y-005). Break: the words of a store that does not read for a failed call.
+/// A call that fails for a moment at the open of the store refuses the revision with the words of a
+/// retry, keeps every file of the store, and the next revision opens it and serves. Break: the
+/// words of a store that does not read for a failed call.
 #[tokio::test]
 async fn a_failed_call_at_the_open_keeps_the_store_and_a_retry_serves() {
     let root = tempfile::tempdir().unwrap();

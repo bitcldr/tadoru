@@ -1,6 +1,6 @@
-//! The help pages of DoH that each revision builds (`11-console-parity/07-web-service.md`, "The
-//! help page of DoH"): one for each port of `https_listen` and `http3_listen`, and one for the
-//! doors of a proxy. Each commit stores them with the other settings of the HTTP listeners.
+//! The help pages of DoH that each revision builds: one for each port of `https_listen` and
+//! `http3_listen`, and one for the doors of a proxy. Each commit stores them with the other
+//! settings of the HTTP listeners.
 
 use server::https::help::{Pages, Site};
 
