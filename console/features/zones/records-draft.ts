@@ -1,9 +1,7 @@
 // The draft of a change of the records of a zone: what the user added,
 // removed, edited, turned off and turned on, before one review sends it as
-// one request. From the draft come the body of POST /api/zones/{id}/records,
-// the change that a refusal names, and the key. The design is in
-// docs/06-serve/01-zones.md, under "Change the records", and the
-// replace of a set in docs/06-serve/05-replace-and-notes.md.
+// one request. From the draft come the body of POST
+// /api/zones/{id}/records, the change that a refusal names, and the key.
 import type { Problem } from "../../lib/api/problem.ts"
 import type { NoteItem, RecordChange, RecordLine, ReplaceItem, SetTtl } from "../../lib/api/zones.ts"
 import type { Phrase } from "../../lib/phrase.ts"
@@ -19,7 +17,7 @@ import { type RecordParts, relativeOwner } from "../../lib/record-line.ts"
 // The comment and the expiry time that a change gives one record. A field
 // that stays is absent, a cleared one is null, and a new one is its value. On
 // an add and an edit of data, the notes hold each value of the new line,
-// because a new line has none (ADR-074 points 3 and 4).
+// because a new line has none.
 export type NoteChange = { comment?: string | null; expires_at?: number | null }
 
 // One thing that the user did to one record. `line` of a row is the record

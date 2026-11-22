@@ -1,6 +1,5 @@
-// The line under a pattern that says what it does, such as "Blocks A and
-// AAAA for kids, as NXDOMAIN". The design is in docs/03-filter/04-rules.md,
-// under "A pattern".
+// The line under a pattern that says what it does, such as "Blocks A and AAAA
+// for kids, as NXDOMAIN".
 
 import type { Translate } from "../../lib/feedback/problem-message.ts"
 import type { Entry } from "../../lib/drafts/list-changes.ts"

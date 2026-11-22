@@ -1,8 +1,7 @@
 // What the page of a zone does after a save of its records draft, and the key
 // rule of that route. The route keeps its refusals under the key, so the key
-// stays only where the server kept nothing. The design is in
-// docs/06-serve/01-zones.md, under "Change the records". The component calls
-// `t`, so this file gives keys of common.json and the problem of the server.
+// stays only where the server kept nothing. The component calls `t`, so this
+// file gives keys of common.json and the problem of the server.
 import type { Problem } from "../../lib/api/problem.ts"
 import type { RecordChange, RecordsChanged } from "../../lib/api/zones.ts"
 import type { Notice } from "../../lib/feedback/toast.ts"

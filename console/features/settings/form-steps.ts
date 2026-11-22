@@ -3,8 +3,7 @@
 // lib/drafts/ and of blocking.ts. useSettingsForm keeps the state with useReducer, and runs the
 // requests and the toasts. A step reads no clock, and no random value reaches its state: the read
 // step asks saveRequest whether the draft can save, and drops the new key that it makes. So the
-// same step on the same state always gives the same state. The design is in
-// docs/04-server/01-forms.md.
+// same step on the same state always gives the same state.
 
 import type { Result } from "../../lib/api/client.ts"
 import type { CheckedChange, Settings } from "../../lib/api/settings.ts"

@@ -1,9 +1,8 @@
 // The rules of "Import records from a file" on the page of one zone: the
 // bound of the file, why the import waits, the identity and the key of a
-// send, the review, what the page does with each answer, and the toast. The
-// design is in docs/06-serve/02-zone-files-and-stubs.md, under "Import
-// records into a zone". The component calls `t`, so this file gives
-// keys of common.json and the problems of the server.
+// send, the review, what the page does with each answer, and the toast.
+// The component calls `t`, so this file gives keys of common.json and
+// the problems of the server.
 import type { WriteFact } from "../../components/forms/write-review.tsx"
 import type { Problem } from "../../lib/api/problem.ts"
 import type { RecordsImported, ZoneRow } from "../../lib/api/zones.ts"
@@ -29,10 +28,9 @@ export const RECORDS_FILE: FileBound = { maxBytes: RECORDS_IMPORT_LIMIT, tooLarg
 // (also the read again after a 409), or failed.
 export type RecordsReadState = "ready" | "reading" | "failed"
 
-// Why the import cannot send now, or null. The merge moves the version of
-// the records, so it waits for the draft of the records and its save
-// (ADR-069.4). It sends the version of the records in If-Match, so it waits
-// for their read too (ADR-038.2).
+// Why the import cannot send now, or null. The merge moves the version of the
+// records, so it waits for the draft of the records and its save. It sends the
+// version of the records in If-Match, so it waits for their read too.
 export function importWaits(
   count: number,
   saving: boolean,

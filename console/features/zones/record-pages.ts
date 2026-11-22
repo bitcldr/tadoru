@@ -1,7 +1,6 @@
 // The pages of the records table, as pure functions. The table pages over
-// the records that the page loaded (paging.ts reads them from the route), so
-// the draft keeps every loaded line. The design is in
-// docs/06-serve/01-zones.md.
+// the records that the page loaded (paging.ts reads them from the route),
+// so the draft keeps every loaded line.
 import type { RecordLine } from "../../lib/api/zones.ts"
 import type { PagePlace } from "../../lib/pages.ts"
 import type { Phrase } from "../../lib/phrase.ts"

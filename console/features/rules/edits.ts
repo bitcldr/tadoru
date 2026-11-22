@@ -1,7 +1,6 @@
 // What the edits of the Rules page need from the draft of its three lists:
 // the names that a dialog cannot take, the names of the other list, the
-// groups of the review, the list of a key and the marks of the tabs. The
-// design is in docs/03-filter/04-rules.md.
+// groups of the review, the list of a key and the marks of the tabs.
 
 import type { ListChange } from "../../lib/drafts/list-changes.ts"
 import { draftOf, entryChanges, type ListsState, rowsOf } from "../../lib/drafts/lists-draft.ts"

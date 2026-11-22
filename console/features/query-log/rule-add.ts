@@ -2,7 +2,7 @@
 // which, and the save of the one name. The save goes through the draft of the
 // lists of blocking.toml (lib/drafts/lists-draft.ts) and the mutation of
 // lib/drafts/lists-save.ts, so the tag, the key and the outcomes are those of
-// the Rules page. The design is in docs/02-monitor/03-query-log.md.
+// the Rules page.
 
 import type { Problem } from "../../lib/api/problem.ts"
 import type { Query } from "../../lib/api/queries.ts"

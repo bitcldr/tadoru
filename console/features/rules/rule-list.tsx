@@ -38,10 +38,10 @@ export type TargetOutcome = "focused" | "missing" | "stopped"
 // does, and its note. A new filter scrolls the list back to its top. A
 // changed row has a mark at its left edge with its word, and a removed row is
 // struck out. The row that `refusal` names shows the words of the server
-// under it (ADR-040.6). `actions` gives the buttons of a row, for an operator
-// and an admin only. The box of the buttons of each row gives its element to
-// `focus` (useFocusTarget), so the page and the list find the controls of a
-// row by its key.
+// under it. `actions` gives the buttons of a row, for an operator and an
+// admin only. The box of the buttons of each row gives its element to `focus`
+// (useFocusTarget), so the page and the list find the controls of a row by
+// its key.
 export function RuleRows({
   list,
   rows,

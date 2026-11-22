@@ -3,9 +3,7 @@
 // under the rows, and who can change the settings. Also the rules of its
 // drawer: the checks, the body of the save, the step after each answer, and
 // the key rule. The component calls `t`, so this file gives keys of
-// common.json and no English. The design is in
-// docs/06-serve/04-zone-replication.md, under "The page of one zone" and
-// "Change the transfers of a zone".
+// common.json and no English.
 import type { OpenApiDocument } from "../../lib/api/openapi.ts"
 import type { Problem } from "../../lib/api/problem.ts"
 import type { Applied, ServerSettings } from "../../lib/api/settings.ts"
@@ -181,8 +179,8 @@ export function transfersEdit(zone: Pick<ZoneRow, "kind" | "state">, role: Role 
 // The inputs of the drawer "Transfers and NOTIFY". Each setting keeps its
 // choice and the text under "Only these rules" or "Only these servers", also
 // while another choice shows, until the drawer closes. A rule keeps the
-// members of the read that the console does not know, such as a later `key`
-// (ADR-033.4), so the body sends them back as they came.
+// members of the read that the console does not know, such as a later `key`,
+// so the body sends them back as they came.
 export type RuleInput = { networks: string; others: Readonly<Record<string, unknown>> }
 
 export type TransfersInputs = {
@@ -210,9 +208,9 @@ export function transfersInputs(replication: ReplicationRow): TransfersInputs {
 // The limits of the schema: the rules of a zone, the networks of a
 // rule, and the servers to notify. zone.toml takes the limits of [zones], so
 // the limits of the rules and of the servers are those of ServerPatch, as
-// the DNS page reads them (ADR-031.1). The limit of the networks of one rule
-// is in TransferAllow. A limit that the schema does not give is not checked,
-// and the server checks it.
+// the DNS page reads them. The limit of the networks of one rule is in
+// TransferAllow. A limit that the schema does not give is not checked, and
+// the server checks it.
 export type TransfersLimits = { rules?: number; networks?: number; servers?: number }
 
 export function transfersLimits(spec: OpenApiDocument): TransfersLimits {
@@ -277,7 +275,7 @@ export type RuleBody = TransferRuleRow & Readonly<Record<string, unknown>>
 
 // The body of PATCH /api/zones/{id}, with only the keys that changed. A list
 // names the rules or the servers of the zone, an empty list is "Nobody", and
-// null takes the value of [zones] again (server ADR-310 and ADR-313).
+// null takes the value of [zones] again.
 export type TransfersBody = { "transfer.allow"?: RuleBody[] | null; notify?: string[] | null }
 
 // The body of the inputs against the read. A list equal by text to the read
@@ -294,7 +292,7 @@ export function transfersBody(read: ReplicationRow, inputs: TransfersInputs): Tr
 
 // True where the form holds a change: a choice other than that of the read,
 // or a body with a key. A change that the user takes back is no change, and
-// text under a choice that does not show is none either (ADR-049.4).
+// text under a choice that does not show is none either.
 export function transfersEdited(read: ReplicationRow, inputs: TransfersInputs): boolean {
   if (inputs.transfer.choice !== transferChoice(read.transfer)) return true
   if (inputs.notify.choice !== notifyChoice(read.notify)) return true
@@ -332,8 +330,8 @@ export function transfersReview(
 // The body that "Save changes" sends: the keys of the rows of the drawer
 // that changed against the read. After an unknown outcome, `sent` is the
 // body that went, and it goes again as it was, so its key gets the first
-// answer of the server, also where the new read already holds the change
-// (ADR-038.3).
+// answer of the server, also where the new read already holds the
+// change.
 export function transfersSaveBody(
   rows: readonly TransfersRow[],
   read: ReplicationRow,
@@ -466,14 +464,13 @@ function placeOf(problem: Problem): TransfersPlace {
   return ABOVE
 }
 
-// The pending save after an outcome (ADR-038.3). The route keeps its first
-// refusal under the key, the 404, 409 and 422 of its checks included, so
-// the key stays only where the server kept nothing: no known outcome, a
-// closed page, and a failure with a status of KEPT_NOWHERE of
-// records-outcome.ts. After any other
-// answer, the next save takes a new key, so a save after a 409 zone-frozen
-// and a thaw does not get the old refusal again. The save of the lifetime
-// of the NS records takes the same rule (ns-ttl.ts).
+// The pending save after an outcome. The route keeps its first refusal
+// under the key, the 404, 409 and 422 of its checks included, so the key
+// stays only where the server kept nothing: no known outcome, a closed
+// page, and a failure with a status of KEPT_NOWHERE of records-outcome.ts.
+// After any other answer, the next save takes a new key, so a save after a
+// 409 zone-frozen and a thaw does not get the old refusal again. The save
+// of the lifetime of the NS records takes the same rule (ns-ttl.ts).
 export function transfersPendingAfter<Body>(
   outcome: SentOutcome<Applied>,
   pending: Pending<Body> | null,

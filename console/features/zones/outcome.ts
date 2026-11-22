@@ -1,8 +1,6 @@
 // What a page shows after a change of a zone: the field of a refusal, the
-// toast, and whether the page reads again. The design is in
-// docs/06-serve/01-zones.md, under "The outcome of a change". The component
-// calls `t`, so this file gives keys of common.json and the problem of the
-// server.
+// toast, and whether the page reads again. The component calls `t`, so
+// this file gives keys of common.json and the problem of the server.
 import type { Problem } from "../../lib/api/problem.ts"
 import type { Notice } from "../../lib/feedback/toast.ts"
 import type { SentOutcome } from "../../lib/drafts/save.ts"

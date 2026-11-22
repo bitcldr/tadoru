@@ -201,9 +201,9 @@ function EntryDialog({ open, table, entry, onClose, onDone }: EntryDialogProps) 
 
 // The form of an entry. A forward also offers "Pick a public forwarder" under
 // "Servers" (offersPicker). The picker then takes the place of the <form>
-// element, as the second view of the drawer (ADR-070.3), so the inputs stay
-// and Enter in its search sends nothing. "Back", "Use this forwarder" and each
-// close by the user show the form again, with the focus on the button.
+// element, as the second view of the drawer, so the inputs stay and Enter in
+// its search sends nothing. "Back", "Use this forwarder" and each close by the
+// user show the form again, with the focus on the button.
 function EntryForm({ open, table, entry, onDone }: Pick<EntryDialogProps, "open" | "table" | "entry" | "onDone">) {
   const id = useId()
   const { t } = useTranslation()

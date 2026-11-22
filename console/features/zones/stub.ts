@@ -1,8 +1,7 @@
 // The panel of a stub zone and the table of ANAME records on the page of one
 // zone. The component calls `t`, so this file gives keys of common.json and
-// no English, except the words of the server and the numbers. The design is
-// in docs/06-serve/01-zones.md. The server gives times in seconds since the
-// Unix epoch.
+// no English, except the words of the server and the numbers. The server
+// gives times in seconds since the Unix epoch.
 import type { AnameRow, StubRow } from "../../lib/api/zones.ts"
 import { formatDateTime } from "../../lib/format.ts"
 import { DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS } from "../../lib/hours.ts"

@@ -1,6 +1,5 @@
 // The ids of a setting on the page, and what the form does with ?setting= in
-// the address, which the search box of the shell writes. The design is in
-// docs/01-foundation/09-search.md, under "The move to a place".
+// the address, which the search box of the shell writes.
 
 import type { Field, SettingsFile } from "../../lib/drafts/fields.ts"
 import { fieldsOf, SECRETS, TABS } from "../../lib/drafts/fields.ts"

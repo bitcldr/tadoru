@@ -1,9 +1,8 @@
 // The members of a [[block]] or [[allow]] name and of a [[regex]] pattern of
 // blocking.toml, the inputs of the dialog of a pattern, the entry that it
 // gives back, and the filter of the rows. The dialog of a name is in the core
-// (lib/blocking/names.ts). A test holds the members to the
-// schemas BlockingEntry and BlockingRegex of tests/fixtures/openapi.json. The
-// design is in docs/03-filter/04-rules.md.
+// (lib/blocking/names.ts). A test holds the members to the schemas
+// BlockingEntry and BlockingRegex of tests/fixtures/openapi.json.
 
 import type { DevicePolicy } from "../../lib/api/devices.ts"
 import type { Problem } from "../../lib/api/problem.ts"
@@ -209,9 +208,9 @@ export function filterRows<T extends Keyed>(rows: readonly T[], list: RuleList, 
 // The refusal that a list shows above its rows, or null. A refusal whose
 // key names a row of `rows`, the rows of the list, shows under that row. If
 // "Find a name" hides the row, so that `shown` does not hold it, the words
-// of the server show above the list instead (ADR-040.6). A refusal of
-// another list, or with no key, gives null, because that list or the page
-// shows it (refusalAbove).
+// of the server show above the list instead. A refusal of another list, or
+// with no key, gives null, because that list or the page shows it
+// (refusalAbove).
 export function hiddenRefusal<R extends { key: string | null }>(
   refusal: R | null,
   rows: readonly Keyed[],

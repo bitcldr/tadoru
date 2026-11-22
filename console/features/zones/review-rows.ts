@@ -1,7 +1,7 @@
-// The rows of the review of a records draft: one row for each change, with
-// its verb, the record relative to the apex, and what an edit changes. The
-// design is in docs/06-serve/01-zones.md, under "Change the records". The
-// component calls `t` with the verb, so this file gives no English.
+// The rows of the review of a records draft: one row for each change,
+// with its verb, the record relative to the apex, and what an edit
+// changes. The component calls `t` with the verb, so this file gives no
+// English.
 import { notesAfter, notesOfLine } from "./notes.ts"
 import {
   addNames,

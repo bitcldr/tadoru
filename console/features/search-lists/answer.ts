@@ -1,8 +1,8 @@
 // The answer of a search of the lists, as the page shows it: the facts, the four stops of the
-// path, and the rows of the rules that cover the name. The design is in
-// docs/07-parity/04-tools.md. The component calls `t`, so this file gives keys of common.json and
-// no English. The schema gives `policy`, `effect`, `action` and `origin` as strings, so each has
-// a word for a value of a later server. `decision` gets one too, as a guard.
+// path, and the rows of the rules that cover the name. The component calls `t`, so this file
+// gives keys of common.json and no English. The schema gives `policy`, `effect`, `action` and
+// `origin` as strings, so each has a word for a value of a later server. `decision` gets one
+// too, as a guard.
 import type { SearchAnswer, SearchAsk, SearchMatch } from "../../lib/api/search.ts"
 import { type PathLine, type PathStop, type PathValues, typeInfoKey } from "../../lib/path-line.ts"
 import type { Phrase } from "../../lib/phrase.ts"
@@ -168,9 +168,9 @@ export function matchTabs(answer: SearchAnswer): MatchTabs {
   }
 }
 
-// The tab that shows: the tab of the address, else the tab of the rule that decides (decision
-// 214). Where no rule decides, it is the first tab that has a match, the rules first. With no
-// match at all, the page shows no tab.
+// The tab that shows: the tab of the address, else the tab of the rule
+// that decides. Where no rule decides, it is the first tab that has a
+// match, the rules first. With no match at all, the page shows no tab.
 export function shownTab(asked: MatchTab | undefined, tabs: MatchTabs): MatchTab {
   if (asked !== undefined) return asked
   return (

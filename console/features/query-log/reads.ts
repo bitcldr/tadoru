@@ -1,5 +1,5 @@
-// The reads and the clear of the query log, on the cache of queries (07-server-state.md, "What
-// each rule of today becomes"). Each page is a query under ["queries", { ...filters, before }].
+// The reads and the clear of the query log, on the cache of queries. Each page is a
+// query under ["queries", { ...filters, before }].
 // The poll reads the newest page again through its query, or counts the new rows and
 // merges the count into it. Tests give their own fetch as the last parameter.
 import {
@@ -29,10 +29,10 @@ export function pageKey(filters: LogFilters, before: string | null) {
 }
 
 // The problem type of a 429 of a read that got no place within a second. The server runs two
-// reads at once that can pass over many rows: a page with a filter other than the device alone,
-// a page sorted by duration, an older page, and a count with a filter or a range (decision 633,
-// task 22 of server 11.04). The guard of the credentials answers 429 too, with another type, and a
-// second try at once does not help it.
+// reads at once that can pass over many rows: a page with a filter other than the device
+// alone, a page sorted by duration, an older page, and a count with a filter or a range. The
+// guard of the credentials answers 429 too, with another type, and a second try at once does
+// not help it.
 const LOG_BUSY = "/problems/busy"
 
 // Whether other reads held both places of the query log on the server.

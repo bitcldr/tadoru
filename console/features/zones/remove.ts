@@ -1,6 +1,6 @@
 // What the list does with the read that comes before "Remove zone". The list
 // has no tag, so the removal reads the zone first and sends its tag in
-// If-Match. The design is in docs/06-serve/01-zones.md, under "Remove a zone".
+// If-Match.
 import { BAD_BODY_PROBLEM_TYPE, consoleProblem, type Problem } from "../../lib/api/problem.ts"
 import type { Result } from "../../lib/api/client.ts"
 import type { ZoneRow } from "../../lib/api/zones.ts"

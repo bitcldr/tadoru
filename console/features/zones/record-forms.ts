@@ -1,7 +1,7 @@
 // The fields of the data of each record type in the dialog of "Add record"
 // and "Edit". A form builds the data of the line that the dialog sends, in
 // the form that the server writes back, and reads that data back into its
-// fields. The design is in docs/06-serve/03-record-fields.md.
+// fields.
 import type { Phrase } from "../../lib/phrase.ts"
 import { isPem, type Made } from "./certificate.ts"
 import { type DataWord, dataWords, MAX_STRING_BYTES, quoted, splitString, stringBytes } from "./record-text.ts"

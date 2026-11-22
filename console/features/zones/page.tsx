@@ -15,8 +15,8 @@ import { canWrite } from "@/lib/session/store"
 import type { ZonePending } from "@/features/zones/add"
 import { zoneRows } from "@/features/zones/view"
 
-// The Zones page: the local zones of the server, with their kind, state,
-// records and serial. The design is a draft in docs/06-serve/01-zones.md.
+// The Zones page: the local zones of the server, with their kind,
+// state, records and serial.
 // The page does not poll. It reads on open and on "Read again".
 export function Zones() {
   const { t, i18n } = useTranslation()

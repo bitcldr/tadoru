@@ -1,5 +1,5 @@
-// The lists of the Rules page, its tabs, the totals of its header line and
-// the words of an empty tab. The design is in docs/03-filter/04-rules.md.
+// The lists of the Rules page, its tabs, the totals of its header line and the
+// words of an empty tab.
 
 import type { Phrase } from "../../lib/phrase.ts"
 import type { ListSpec, ListsState } from "../../lib/drafts/lists-draft.ts"
@@ -7,7 +7,7 @@ import { draftOf } from "../../lib/drafts/lists-draft.ts"
 import { entryText, type RuleList } from "./entries.ts"
 
 // The three lists of blocking.toml that the page changes. The console never
-// reorders them (ADR-040.4), and their entries have no id.
+// reorders them, and their entries have no id.
 export const RULE_LISTS: readonly ListSpec[] = (["block", "allow", "regex"] as const).map((name) => ({
   name,
   nameOf: entryText(name),

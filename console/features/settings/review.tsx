@@ -156,7 +156,7 @@ export function Review(props: ReviewProps) {
             {/* Each column takes a third of the table, whatever the others
                 hold. A value breaks at any letter, so with an automatic
                 layout a long list or refusal squeezed a short value to one
-                letter, such as "24/5" and "6" (RF-A-004). On a phone, the
+                letter, such as "24/5" and "6". On a phone, the
                 label takes its own line over the two values, so each value
                 has half of the drawer. A refusal takes its own row under its
                 change, as wide as the table. */}

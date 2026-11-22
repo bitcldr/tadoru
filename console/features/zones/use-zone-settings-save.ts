@@ -35,8 +35,7 @@ type Options<S extends Step> = {
 // the hook, so the key outlives a close of the drawer. The mutation reads
 // the zone and the list after each outcome but `aborted`, and not the
 // records (readsAfter). A step that closes the drawer shows its toast here,
-// and a zone that is gone takes the page back to the list. The design is in
-// docs/06-serve/04-zone-replication.md.
+// and a zone that is gone takes the page back to the list.
 export function useZoneSettingsSave<Body extends ZoneChange, S extends Step>({ id, name, tag, step }: Options<S>) {
   const { t } = useTranslation()
   const navigate = useNavigate()

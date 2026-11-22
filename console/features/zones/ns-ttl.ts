@@ -4,8 +4,7 @@
 // save, the review, the step after each answer, and the inputs over a new
 // read. The save and the key rule are those of the transfers
 // (transfersStep and transfersPendingAfter of transfers.ts). The component
-// calls `t`, so this file gives keys of common.json and no English. The
-// design is in docs/06-serve/01-zones.md, under "The NS records of a zone".
+// calls `t`, so this file gives keys of common.json and no English.
 import type { OpenApiDocument } from "../../lib/api/openapi.ts"
 import type { Problem } from "../../lib/api/problem.ts"
 import type { Applied } from "../../lib/api/settings.ts"
@@ -91,8 +90,8 @@ export function nsTtlBody(read: NsTtlRow, input: string): NsTtlBody {
 }
 
 // True where the value of the text differs from the read, or where the
-// text does not read, so the check can name it. A value that the user takes
-// back is no change (ADR-049.4), also in another text, such as 03600 over a
+// text does not read, so the check can name it. A value that the user
+// takes back is no change, also in another text, such as 03600 over a
 // read of 3600.
 export function nsTtlEdited(read: NsTtlRow, input: string): boolean {
   if (!parse(input, {}).ok) return true
@@ -119,7 +118,7 @@ export function nsTtlRebase(opened: NsTtlRow, read: NsTtlRow, input: string): st
 }
 
 // The body that "Save changes" sends. After an unknown outcome, `sent` goes
-// again as it was, so its key gets the first answer (ADR-038.3).
+// again as it was, so its key gets the first answer.
 export function nsTtlSaveBody(read: NsTtlRow, input: string, sent: NsTtlBody | null): NsTtlBody {
   return sent ?? nsTtlBody(read, input)
 }

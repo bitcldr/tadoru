@@ -47,9 +47,8 @@ const REVIEW_BUTTON_ID = "ns-ttl-review-button"
 // the zone, as `ns_ttl` of its zone.toml or "Not set", with the value in
 // force under it. A stub has no panel. The range of the field comes from the
 // OpenAPI document, so the panel waits for it. An `operator` or an `admin` gets "Edit",
-// as in the panel "Transfers and NOTIFY", and a writer of a frozen zone the
-// line "Thaw the zone first." The design is in docs/06-serve/01-zones.md,
-// under "The NS records of a zone".
+// as in the panel "Transfers and NOTIFY", and a writer of a frozen zone the line "Thaw
+// the zone first."
 export function NsTtlPanel({ zone, tag }: { zone: ZoneRow; tag: string | undefined }) {
   const api = useApi()
   if (api.kind === "error") return null
@@ -144,9 +143,8 @@ type FormProps = {
   onSave: (body: NsTtlBody) => Promise<NsTtlStep | null>
 }
 
-// The form of the lifetime, then its review in the same drawer (ADR-049,
-// ADR-051). The form lives inside the drawer, so each open starts from the
-// read.
+// The form of the lifetime, then its review in the same drawer. The
+// form lives inside the drawer, so each open starts from the read.
 function NsTtlForm({ onClose, read, tag, limits, saving, onSave }: FormProps) {
   const { t } = useTranslation()
   const [input, setInput] = useState(() => nsTtlInput(read.set))

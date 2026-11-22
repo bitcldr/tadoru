@@ -1,9 +1,7 @@
 // The comment and the expiry time of a record in the record dialog: what the
 // read gives, what the dialog starts from, the change that "Add to changes"
 // puts in the draft, and the checks of the server that the browser can make
-// first. The design is in docs/06-serve/05-replace-and-notes.md, "The comment
-// and the expiry time in the draft" and "in the dialogs" (ADR-074 points 3 to
-// 5). The component calls `t`, so this file gives keys of common.json.
+// first. The component calls `t`, so this file gives keys of common.json.
 import { format } from "date-fns"
 
 import type { RecordLine } from "../../lib/api/zones.ts"
@@ -208,10 +206,9 @@ export type NoteLine =
   | { kind: "comment"; text: string | null; old?: string; struck?: boolean }
 
 // The labeled values under the data of a row, from the read and the change
-// that the draft holds for it (docs/06-serve/05-replace-and-notes.md, "The
-// comment and the expiry time on the page"). A value that the change keeps
-// shows once. A record with neither shows no line. `readAt` is the time of
-// the read, in seconds since 1970. `gone` is a row whose notes leave with it:
+// that the draft holds for it. A value that the change keeps shows once. A
+// record with neither shows no line. `readAt` is the time of the read, in
+// seconds since 1970. `gone` is a row whose notes leave with it:
 // a removal, a replace, or new data that another served record has, which
 // keeps its own notes. Its values of the read show struck through, and
 // nothing new.

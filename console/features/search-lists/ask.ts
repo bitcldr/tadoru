@@ -1,5 +1,5 @@
-// The address and the form of the search of the lists: which keys of the query string the page
-// reads, and the check of the three fields. The design is in docs/07-parity/04-tools.md. The
+// The address and the form of the search of the lists: which keys of the
+// query string the page reads, and the check of the three fields. The
 // component calls `t`, so this file gives keys of common.json and no English.
 import { addressForm, isAddress } from "../../lib/address-form.ts"
 import type { SearchAsk } from "../../lib/api/search.ts"
@@ -26,7 +26,7 @@ export type AskCheck = { ok: true; ask: SearchAsk } | { ok: false; errors: Field
 // The name of clients.toml for every other device.
 const DEFAULT = "default"
 
-// The keys of the page in the query string (ADR-045.4). With both `device` and `client`, the page
+// The keys of the page in the query string. With both `device` and `client`, the page
 // keeps `device`, so the console never sends both. A tab that the page does not have goes.
 export function searchParams(search: Record<string, unknown>): SearchView {
   const fields = textKeys(search, ["name", "device", "client", "type"])

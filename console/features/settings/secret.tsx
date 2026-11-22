@@ -34,11 +34,10 @@ import { formatHourOfDate } from "@/lib/format"
 import type { Role } from "@/lib/session/store"
 import { cn } from "@/lib/utils"
 
-// The row of a secret, after the field that it follows (docs/07-parity/01-new-settings.md, "The
-// secret"). It takes the two columns of a field: the label with its help and
-// the short text on the left, and the state and the buttons on the right. It is no field of the
-// draft: its value never goes to the draft, the review, the save bar or the leave guard. A viewer
-// sends no read, and a server without the routes (404) shows no row.
+// The row of a secret, after the field that it follows. It takes the two columns of a field: the
+// label with its help and the short text on the left, and the state and the buttons on the right.
+// It is no field of the draft: its value never goes to the draft, the review, the save bar or the
+// leave guard. A viewer sends no read, and a server without the routes (404) shows no row.
 export function SecretRow({ secret, role }: { secret: Secret; role: Role }) {
   const { t } = useTranslation()
   const reads = readsSecrets(role)

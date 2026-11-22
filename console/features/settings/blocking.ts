@@ -1,11 +1,10 @@
 // The rules of the Blocking page that tie one setting of blocking.toml to
 // another. The two addresses show only while the draft holds the mode
-// `address`, and a mode away from it puts null in each address that holds a
-// value, because the server refuses an address with another mode
-// (ADR-040.7). A mode back to `address` takes those nulls out again, so the
-// read comes back. The upper limit of min_refresh_minutes is refresh_hours of
-// the draft times 60. Other files have no such rule. The design is in
-// docs/03-filter/05-blocking-settings.md.
+// `address`, and a mode away from it puts null in each address that holds
+// a value, because the server refuses an address with another mode. A
+// mode back to `address` takes those nulls out again, so the read comes
+// back. The upper limit of min_refresh_minutes is refresh_hours of the
+// draft times 60. Other files have no such rule.
 
 import { type Draft, editDraft } from "../../lib/drafts/draft.ts"
 import { fieldsOf, type Field, type SettingsFile } from "../../lib/drafts/fields.ts"

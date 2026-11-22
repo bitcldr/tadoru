@@ -1,6 +1,5 @@
-// The text form of record data, as the server writes it: the words of a
-// line, with the quotes and the escapes of each word read. The design is in
-// docs/06-serve/03-record-fields.md.
+// The text form of record data, as the server writes it: the words of a line,
+// with the quotes and the escapes of each word read.
 
 // One word of the data. `raw` is the word as written, which a name keeps.
 // `text` is the word with its quotes and escapes read, or null where its bytes

@@ -23,10 +23,9 @@ type NotesFieldsProps = {
 }
 
 // The comment of a record and, in a zone with `record_expiry`, its expiry
-// time, in the record dialog (docs/06-serve/05-replace-and-notes.md, "The
-// comment and the expiry time in the dialogs"). The comment is the words of a
-// person, so it uses the interface face. The expiry time is a native input of
-// the type datetime-local, in the local time of the browser, to the minute.
+// time, in the record dialog. The comment is the words of a person, so it
+// uses the interface face. The expiry time is a native input of the type
+// datetime-local, in the local time of the browser, to the minute.
 // "Clear the expiry time" empties it. An edit of data carries the time to the
 // new record, and a time in the past stops "Add to changes" until the user
 // picks a later one or clears it.

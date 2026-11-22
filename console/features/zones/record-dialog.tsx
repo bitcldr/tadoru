@@ -138,8 +138,7 @@ export function RecordDialog({ mode, ...rest }: RecordDialogProps) {
 }
 
 // The fields with a half-typed expiry time where the browser holds one: the
-// input gives no text for it, and the user must finish or clear it (review
-// RN7-A-002).
+// input gives no text for it, and the user must finish or clear it.
 function halfTyped(notes: NoteFields): NoteFields {
   const input = document.querySelector<HTMLInputElement>('[data-record-field="expiry"]')
   return input?.validity.badInput === true ? { ...notes, expiry: { kind: "set", text: "" } } : notes
