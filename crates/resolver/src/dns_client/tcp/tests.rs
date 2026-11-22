@@ -108,9 +108,9 @@ pub(crate) fn serve_tcp(
     seen
 }
 
-/// Keep the runtime busy, so a paused clock moves only where the test advances it. Without this, the
-/// clock moves on by itself whenever every task waits, even where a datagram or a segment is on its
-/// way (reviews DT-P-005 and DT-002).
+/// Keep the runtime busy, so a paused clock moves only where the test advances it. Without this,
+/// the clock moves on by itself whenever every task waits, even where a datagram or a segment is on
+/// its way.
 pub(crate) fn spin() -> tokio::task::JoinHandle<()> {
     tokio::spawn(async {
         loop {
@@ -215,8 +215,7 @@ fn an_answer_over_tcp_comes_with_its_time() {
     });
 }
 
-/// The length field and the message in pieces, with waits between them, still answer (review
-/// DT-P-004).
+/// The length field and the message in pieces, with waits between them, still answer.
 #[test]
 fn a_reply_in_pieces_answers() {
     watchdog(10, false, || async {
@@ -402,8 +401,8 @@ fn a_reply_over_tcp_with_tc_is_an_answer() {
 
 /// A length field and a message that each come late, on a clock that only the test moves: the
 /// length field comes at 200 ms of a deadline of 300 ms. At 299 ms the attempt still waits, and at
-/// 300 ms it ends, with the 2 octets that came (review DT-002). A fresh time for each read would keep
-/// it past 300 ms. The peer sees the close.
+/// 300 ms it ends, with the 2 octets that came. A fresh time for each read would keep it past 300
+/// ms. The peer sees the close.
 #[test]
 fn one_deadline_holds_every_read_of_the_stream() {
     watchdog(10, true, || async {
@@ -459,8 +458,8 @@ fn a_reply_ready_at_the_deadline_is_no_answer() {
 }
 
 /// A server that reads the query and sends nothing ends the attempt exactly at its deadline, on a
-/// clock that only the test moves: it waits at 299 ms, and times out silent at 300 ms. The peer sees
-/// the close (review DT-002).
+/// clock that only the test moves: it waits at 299 ms, and times out silent at 300 ms. The peer
+/// sees the close.
 #[test]
 fn a_silent_tcp_server_times_out_at_the_deadline() {
     watchdog(10, true, || async {
@@ -775,8 +774,8 @@ fn the_close_detector_sees_an_open_stream_as_open() {
 }
 
 /// The verdict of a whole reply on a stream counts only where the clock still reads before the
-/// deadline after the judge: a late one gives the octets that came, for a reply that answers and for
-/// one that breaks a rule (review DH10-003).
+/// deadline after the judge: a late one gives the octets that came, for a reply that answers and
+/// for one that breaks a rule.
 #[test]
 fn a_verdict_at_the_deadline_does_not_count() {
     let heard = Heard::default();

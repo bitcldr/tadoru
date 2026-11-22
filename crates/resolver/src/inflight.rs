@@ -370,11 +370,10 @@ impl<T> Leader<T> {
     }
 
     /// Hand the answer over and keep leading. The question stays in flight with its answer, so a
-    /// caller that joins later is a waiter that reads the answer at once, until the [`Answered`]
-    /// is dropped, which forgets the question as the drop of a leader does. For an answer that
-    /// stays good for as long as its leader holds it: the reply to a chain question, which the
-    /// chase that asked keeps until it ends (`11-console-parity/05-resolver-and-forwarders.md`,
-    /// task 4d). The answer cache finishes instead.
+    /// caller that joins later is a waiter that reads the answer at once, until the [`Answered`] is
+    /// dropped, which forgets the question as the drop of a leader does. For an answer that stays
+    /// good for as long as its leader holds it: the reply to a chain question, which the chase that
+    /// asked keeps until it ends. The answer cache finishes instead.
     ///
     /// The flight keeps its place in the bound of [`InFlight`] until then, so the bound still holds
     /// the questions open at once.
@@ -681,10 +680,10 @@ mod tests {
         joined
     }
 
-    /// The moment the open line of `04-request-coalescing.md` named: a waiter joins after the
-    /// leader sent its answer and before it left, inside the real finish. It reads the answer
-    /// that was sent. On the broadcast channel this used before, it subscribed after the send,
-    /// heard the channel close, and its client got SERVFAIL.
+    /// The moment that was once an open question: a waiter joins after the leader sent its answer
+    /// and before it left, inside the real finish. It reads the answer that was sent. On the
+    /// broadcast channel this used before, it subscribed after the send, heard the channel close,
+    /// and its client got SERVFAIL.
     #[tokio::test]
     async fn a_waiter_that_joins_after_the_send_takes_the_answer() {
         let flight = flight();

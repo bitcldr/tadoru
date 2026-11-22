@@ -10,12 +10,10 @@
 //!
 //! The key is the peer and the transport, not the configured upstream. The peer is the address and
 //! port that the upstream was built with, or the name and port of one that a proxy reaches by its
-//! name, so two such names have marks of their own.
-//! The address is never put in a canonical form, so the key of an upstream of today stays its
-//! socket address. A datagram and the
-//! stream after it are two transports, and a server can refuse the record over one alone. The
-//! table lives as long as the `DnsService` that holds it, so a reload of any setting keeps it. See
-//! `docs/02-forwarder-and-cache/01-upstream-client.md`.
+//! name, so two such names have marks of their own. The address is never put in a canonical form,
+//! so the key of an upstream of today stays its socket address. A datagram and the stream after it
+//! are two transports, and a server can refuse the record over one alone. The table lives as long
+//! as the `DnsService` that holds it, so a reload of any setting keeps it.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -48,7 +46,7 @@ impl EdnsMarks {
     ///
     /// A lookup drops the marks that ended, so the count falls back to zero once every mark is
     /// over, and the common case of none takes no lock again. A count of entries that never fell
-    /// took the lock on every query for the life of the process after one mark (R-UF-007).
+    /// took the lock on every query for the life of the process after one mark.
     pub fn refuses(&self, address: &Destination, protocol: UpstreamProtocol, now: Instant) -> bool {
         if self.count.load(Ordering::Relaxed) == 0 {
             return false;

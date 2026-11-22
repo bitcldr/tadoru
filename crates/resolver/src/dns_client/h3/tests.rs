@@ -243,8 +243,8 @@ async fn the_body_takes_65535_octets_and_no_more() {
     }
 }
 
-/// CH-P-010. The judge of a reply holds over HTTP/3 as over every stream: a reply with the ID 1
-/// to the query of ID 0, and a reply to another name, are `malformed`. Break: skip the judge.
+/// The judge of a reply holds over HTTP/3 as over every stream: a reply with the ID 1 to the query
+/// of ID 0, and a reply to another name, are `malformed`. Break: skip the judge.
 #[tokio::test]
 async fn the_judge_of_a_reply_holds_over_http3() {
     let renamed = || {
@@ -469,10 +469,10 @@ async fn a_goaway_before_the_open_opens_no_request() {
     assert!(accepted.is_err(), "a request opened after the GOAWAY");
 }
 
-/// H6c. A GOAWAY while the open waits for credit, which the driver read and the watch has not
-/// seen, and then credit: the flag of `h3`, read before each poll of the open, opens nothing (review
-/// CH-A-005). The test holds the driver and a watch of its own, so the watch stays `Open`. Break:
-/// read the watch alone, and the open takes the credit.
+/// H6c. A GOAWAY while the open waits for credit, which the driver read and the watch has not seen,
+/// and then credit: the flag of `h3`, read before each poll of the open, opens nothing. The test
+/// holds the driver and a watch of its own, so the watch stays `Open`. Break: read the watch alone,
+/// and the open takes the credit.
 #[tokio::test]
 async fn a_goaway_that_the_watch_has_not_seen_opens_no_request() {
     let mut transport = TransportConfig::default();
@@ -532,10 +532,10 @@ async fn a_goaway_that_the_watch_has_not_seen_opens_no_request() {
     assert!(accepted.is_err(), "a request opened after the GOAWAY");
 }
 
-/// CH-X-004. A GOAWAY of ID 4 that comes while the HEADERS of stream 0 wait for credit of flow
-/// control stops nothing: the request is below the ID, goes on, and answers. The test waits until
-/// the driver of the attempt has seen the GOAWAY before it gives the credit. Break: race the whole
-/// open against the GOAWAY, and the attempt is `unreachable`.
+/// A GOAWAY of ID 4 that comes while the HEADERS of stream 0 wait for credit of flow control stops
+/// nothing: the request is below the ID, goes on, and answers. The test waits until the driver of
+/// the attempt has seen the GOAWAY before it gives the credit. Break: race the whole open against
+/// the GOAWAY, and the attempt is `unreachable`.
 #[tokio::test]
 async fn a_goaway_above_an_open_request_lets_it_answer() {
     unmarked();
@@ -571,10 +571,10 @@ async fn a_goaway_above_an_open_request_lets_it_answer() {
     );
 }
 
-/// CH-X-003. A GOAWAY that names stream 1, which is no stream of a client request, breaks HTTP/3
-/// (RFC 9114 section 5.2, `H3_ID_ERROR`). It comes while the open waits for credit, and the
-/// attempt is `malformed`, as a broken rule after the open is. Break: read every end of the
-/// connection before the open as `unreachable`.
+/// A GOAWAY that names stream 1, which is no stream of a client request, breaks HTTP/3 (RFC 9114
+/// section 5.2, `H3_ID_ERROR`). It comes while the open waits for credit, and the attempt is
+/// `malformed`, as a broken rule after the open is. Break: read every end of the connection before
+/// the open as `unreachable`.
 #[tokio::test]
 async fn a_goaway_that_breaks_http3_before_the_open_is_malformed() {
     let mut transport = TransportConfig::default();
@@ -745,9 +745,9 @@ async fn a_cancel_stops_the_request_in_each_phase() {
     }
 }
 
-/// CH-X-001. The deadline of the attempt in the read of the head cancels the request as a cancel
-/// does: the server reads the stop, and the close waits once for it to leave. Break: mark the
-/// response whole at every return of the exchange, and the close does not wait.
+/// The deadline of the attempt in the read of the head cancels the request as a cancel does: the
+/// server reads the stop, and the close waits once for it to leave. Break: mark the response whole
+/// at every return of the exchange, and the close does not wait.
 #[tokio::test]
 async fn the_deadline_cancels_the_request_and_waits_for_the_stop() {
     unmarked();
@@ -818,12 +818,12 @@ async fn a_whole_response_with_trailers_answers_and_cancels_nothing() {
     assert_eq!(CANCEL_WAITS.with(std::cell::Cell::get), 0);
 }
 
-/// CH-A-001. A server that sends a DATA frame of 100 octets with 10 of them, and ends
-/// its stream only after the attempt took the 10, in a later read: `h3` 0.0.8 reads the body as
-/// whole and panics in the read of the trailers. The attempt is `malformed`, with the fixed reason
-/// of `http3_cut`, its task does not panic, and the connection closes with `H3_FRAME_ERROR`. The
-/// test finishes the stream once the attempt counts the 10 octets taken, so the end comes in a
-/// later read with no wait of time. Break: read the trailers with no guard, and the task panics.
+/// A server that sends a DATA frame of 100 octets with 10 of them, and ends its stream only after
+/// the attempt took the 10, in a later read: `h3` 0.0.8 reads the body as whole and panics in the
+/// read of the trailers. The attempt is `malformed`, with the fixed reason of `http3_cut`, its task
+/// does not panic, and the connection closes with `H3_FRAME_ERROR`. The test finishes the stream
+/// once the attempt counts the 10 octets taken, so the end comes in a later read with no wait of
+/// time. Break: read the trailers with no guard, and the task panics.
 #[tokio::test]
 async fn a_data_frame_cut_by_a_later_end_is_malformed() {
     unmarked();
@@ -867,9 +867,9 @@ async fn a_data_frame_cut_by_a_later_end_is_malformed() {
     assert_eq!(CANCEL_WAITS.with(std::cell::Cell::get), 0);
 }
 
-/// CH-X-006. A header section past its bound, in either direction, is `malformed` with words that
-/// hold for both: the 16 KiB of a response, or the bound that a server announced for a request.
-/// Break: the words of 16 KiB alone.
+/// A header section past its bound, in either direction, is `malformed` with words that hold for
+/// both: the 16 KiB of a response, or the bound that a server announced for a request. Break: the
+/// words of 16 KiB alone.
 #[test]
 fn a_header_section_past_its_bound_names_no_one_size() {
     let error = StreamError::HeaderTooBig {
@@ -880,11 +880,10 @@ fn a_header_section_past_its_bound_names_no_one_size() {
     assert_eq!(broken_rule(&StreamError::RemoteClosing), None);
 }
 
-/// CH-A-009. The client of HTTP/3 of the DNS client resumes no session. The client
-/// of the forwarders connects twice to a server whose store counts the lookups of resumption, and
-/// its second handshake asks the store, the control. Two attempts of the DNS client then answer,
-/// and the store is not asked again. Break: keep the resumption of the client of HTTP/3 in
-/// `Transports::with_tls`.
+/// The client of HTTP/3 of the DNS client resumes no session. The client of the forwarders connects
+/// twice to a server whose store counts the lookups of resumption, and its second handshake asks
+/// the store, the control. Two attempts of the DNS client then answer, and the store is not asked
+/// again. Break: keep the resumption of the client of HTTP/3 in `Transports::with_tls`.
 #[tokio::test]
 async fn the_dns_client_resumes_no_session_over_http3() {
     let side = crate::dns_client::doq::tests::side(&[NAME], b"h3");

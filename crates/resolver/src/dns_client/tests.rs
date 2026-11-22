@@ -348,8 +348,8 @@ fn an_encrypted_query_with_edns_is_padded_to_128_octets() {
     }
 }
 
-/// Without EDNS the query gains no OPT record to pad. DoQ then asks its packets to be padded
-/// (RFC 9250 section 5.4, decision 494), and DoT and DoH go unpadded.
+/// Without EDNS the query gains no OPT record to pad. DoQ then asks its packets to be padded (RFC
+/// 9250 section 5.4), and DoT and DoH go unpadded.
 #[test]
 fn an_encrypted_query_without_edns_keeps_its_message() {
     let query = ClientQuery {
@@ -511,8 +511,8 @@ fn a_reply_of_another_opcode_is_not_an_answer() {
 }
 
 /// Two questions are refused everywhere. No question is refused over UDP, where only the question
-/// ties a datagram to the query, and taken on a stream, where the ID or the stream does (decision
-/// 493), such as a FORMERR with no question.
+/// ties a datagram to the query, and taken on a stream, where the ID or the stream does, such as a
+/// FORMERR with no question.
 #[test]
 fn a_reply_with_no_question_answers_on_a_stream_alone() {
     let formerr = |reply: &mut Wire| {
@@ -878,7 +878,7 @@ fn chaos_with(section: usize, record: Vec<u8>) -> (Sent, Vec<u8>) {
 }
 
 /// A record of a question type, 251 to 255, is refused in every section and every class, where its
-/// data is not read (review DC-001). A CH A and a CH record of an unknown type are the controls.
+/// data is not read. A CH A and a CH record of an unknown type are the controls.
 #[test]
 fn a_record_of_a_question_type_is_refused_in_every_class() {
     for section in 0..3 {
@@ -911,8 +911,8 @@ fn a_record_of_a_question_type_is_refused_in_every_class() {
 }
 
 /// A reply over DoQ with the option of TCP keepalive (code 11) breaks a rule, with a question and
-/// without one (RFC 9250 sections 4.3.3 and 5.5.2, review DC-002). Over TCP and UDP the same reply
-/// answers, and over DoQ a reply with another option answers.
+/// without one (RFC 9250 sections 4.3.3 and 5.5.2). Over TCP and UDP the same reply answers, and
+/// over DoQ a reply with another option answers.
 #[test]
 fn a_doq_reply_with_tcp_keepalive_breaks_a_rule() {
     let keepalive = opt_octets(1232, &[0, 11, 0, 2, 0, 1]);
@@ -962,9 +962,9 @@ fn chaos_ns(transport: Transport, data: &[u8], additionals: Vec<Vec<u8>>) -> (Se
 }
 
 /// A CH NS whose name is a pointer to the question answers over every transport, and the octets of
-/// the answer stay as the server wrote them, the pointer included. Its name is read in class CH too:
-/// a label or half a pointer that runs past the data of the record, and a pointer that points
-/// forward, are `Unreadable` with the error of `dns-proto` (11.03 task 11b, review MP11-P-006).
+/// the answer stay as the server wrote them, the pointer included. Its name is read in class CH
+/// too: a label or half a pointer that runs past the data of the record, and a pointer that points
+/// forward, are `Unreadable` with the error of `dns-proto`.
 #[test]
 fn a_chaos_ns_answers_where_its_name_reads() {
     for transport in ALL {
@@ -1406,10 +1406,10 @@ fn drawn_message(draws: &mut Draws, chaos: bool) -> Vec<u8> {
 }
 
 /// Where every record is of class IN, the judge reads the message as `Message::parse` reads it: the
-/// verdict of rule 11 and its error are those of `Message::parse`, for drawn messages of every shape.
-/// The question of `query` and the drawn one differ only in case, so a drawn message with one
-/// question, or none over a stream, comes to rule 11. It replaces the test of the walk of task 5b,
-/// which task 11b moved into `dns-proto` (review MP11-P-006).
+/// verdict of rule 11 and its error are those of `Message::parse`, for drawn messages of every
+/// shape. The question of `query` and the drawn one differ only in case, so a drawn message with
+/// one question, or none over a stream, comes to rule 11. It replaces the test of the walk that
+/// moved into `dns-proto`.
 #[test]
 fn the_judge_reads_as_message_parse_where_every_record_is_in() {
     let mut draws = Draws(0x2545_f491_4f6c_dd1d);
@@ -1455,10 +1455,9 @@ fn structural(error: &ProtoError) -> bool {
 
 /// The reader of the judge keeps the data of a record outside class IN as octets, and nothing else.
 /// Where `Message::parse`, which reads every class by its type, refuses a message that the judge
-/// reads, the refusal is about the data of a record, never a rule of the structure, such as a record
-/// of a question type in class CH (review DC-001). Where the judge refuses, `Message::parse`
-/// refuses too, and some messages are read by the judge alone. It replaces the test of the walk of
-/// task 5b (review MP11-P-006).
+/// reads, the refusal is about the data of a record, never a rule of the structure, such as a
+/// record of a question type in class CH. Where the judge refuses, `Message::parse` refuses too,
+/// and some messages are read by the judge alone. It replaces the test of the walk.
 #[test]
 fn the_judge_keeps_every_rule_of_the_structure_in_every_class() {
     let mut draws = Draws(0x51f1_5eed_0bad_cafe);
@@ -1714,7 +1713,7 @@ fn the_register_ends_once_every_socket_closed() {
             "a socket that came later is open"
         );
         drop(three);
-        // The wait ended in time, and its task did not panic (review DQ9-003).
+        // The wait ended in time, and its task did not panic.
         let ended = tokio::time::timeout(Duration::from_secs(2), waiting).await;
         assert!(matches!(ended, Ok(Ok(()))), "{ended:?}");
     });

@@ -112,10 +112,10 @@ pub(crate) fn client_config(crypto: Arc<QuicClientConfig>) -> quinn::ClientConfi
 /// [`HEADER_SECTION_MOST`] octets, decoded, and no grease.
 ///
 /// No grease, because `h3` 0.0.8 drops the frame of the control stream that it just read while its
-/// own grease stream waits for credit. A server that grants three unidirectional streams would
-/// then make the client lose its GOAWAY (decision 659, Q4). `h3` sends no setting of QPACK, so the
-/// table of the server stays at capacity 0 with no blocked stream (RFC 9204 section 5), and both
-/// sides encode with the static table alone.
+/// own grease stream waits for credit. A server that grants three unidirectional streams would then
+/// make the client lose its GOAWAY. `h3` sends no setting of QPACK, so the table of the server
+/// stays at capacity 0 with no blocked stream (RFC 9204 section 5), and both sides encode with the
+/// static table alone.
 pub(crate) fn builder() -> h3::client::Builder {
     let mut builder = h3::client::builder();
     builder

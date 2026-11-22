@@ -1,5 +1,4 @@
-//! The attempt of the DNS client over TCP (`11-console-parity/03-dns-client.md`, "The retry over
-//! TCP", task 7).
+//! The attempt of the DNS client over TCP.
 
 use std::net::SocketAddr;
 
@@ -38,7 +37,7 @@ const LENGTH_FIELD: usize = 2;
 /// 8. [`super::Sent::judge`]: on a stream the reply is the reply, so one that breaks a rule is
 ///    `malformed`. TC is shown as the server sent it, and leads to no other attempt. The verdict
 ///    counts only where the clock is still before the deadline after it, and a late one is
-///    [`Timeout::Partial`] with the octets that came (review DH10-003).
+///    [`Timeout::Partial`] with the octets that came.
 ///
 /// A step that the deadline cuts is the timeout of the attempt, and where a part of the reply came,
 /// [`Timeout::Partial`] with its octets. A reset after a part of the
@@ -155,7 +154,7 @@ pub(super) async fn exchange_on<S: AsyncRead + AsyncWrite + Unpin>(
 
 /// The verdict of a whole reply on a stream, of `got` octets with its length field, over TCP and
 /// DoT: the judge of 5b, read with `clock` after it, so a verdict at the deadline or after it is
-/// late, and the attempt gives the octets that came (decision 515, review DH10-003).
+/// late, and the attempt gives the octets that came.
 pub(super) fn verdict(
     sent: &Sent,
     message: &[u8],
@@ -208,8 +207,8 @@ async fn fill<S: AsyncRead + Unpin>(
 /// - An error of TLS, such as an alert that the server sent after the handshake because it asks for
 ///   a certificate of the client, is `tls` with the reason of rustls.
 /// - A stream that the peer ended is a close, `malformed` with the octets that came: the end of a
-///   TLS stream with no close_notify, which rustls gives as `UnexpectedEof` (review DD-001), a
-///   broken pipe or an aborted connection, and a reset after a part of the reply.
+///   TLS stream with no close_notify, which rustls gives as `UnexpectedEof`, a broken pipe or an
+///   aborted connection, and a reset after a part of the reply.
 /// - The rest reads as for any socket ([`socket_failed`]), so a reset before any octet of the reply
 ///   is `unreachable`.
 fn stream_failed(error: &std::io::Error, got: usize, heard: &Heard) -> AttemptOutcome {

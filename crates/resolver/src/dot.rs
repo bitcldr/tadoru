@@ -12,16 +12,15 @@
 //! loop that takes a connection from the pool, moves once and sends once more.
 //!
 //! A reply reaches the query of its ID only once the writer took the frame of that query, and only
-//! where it asks the question of the query: its name without regard to case, its type and its
-//! class (RFC 7766 section 7). A reply to another question is dropped, and the query still waits,
-//! so an ID stays taken until the reply to its own question comes (RFC 7766 section 6.2.1, review
-//! TF-P-001). A frame under the ID of a written query that is no reply to it, such as a query, a
-//! reply with no question, or records that do not parse, closes the connection, so its ID is
-//! never free while the real reply can still come. RFC 7766
-//! section 7 matches a reply with no question by its ID alone. This connection does not: such a
-//! frame cannot show which question it answers. The check does not authenticate a peer. Over
-//! plain TCP, anybody on the path can write a frame with the right ID and question, as over UDP.
-//! Only TLS proves the peer.
+//! where it asks the question of the query: its name without regard to case, its type and its class
+//! (RFC 7766 section 7). A reply to another question is dropped, and the query still waits, so an
+//! ID stays taken until the reply to its own question comes (RFC 7766 section 6.2.1). A frame under
+//! the ID of a written query that is no reply to it, such as a query, a reply with no question, or
+//! records that do not parse, closes the connection, so its ID is never free while the real reply
+//! can still come. RFC 7766 section 7 matches a reply with no question by its ID alone. This
+//! connection does not: such a frame cannot show which question it answers. The check does not
+//! authenticate a peer. Over plain TCP, anybody on the path can write a frame with the right ID and
+//! question, as over UDP. Only TLS proves the peer.
 //!
 //! This module works on the bytes of a message. The caller writes the query and reads the answer,
 //! with the same checks that a TCP answer passes.
@@ -174,7 +173,7 @@ impl Dot {
 /// The connections of one transport over a stream, DoT or `tcp://`, by key, and the connections
 /// that an ask closed as drained, until their streams dropped. A replacement for a key there waits
 /// for that drop before it takes a socket of the budget, whoever opens it, so no caller can reach a
-/// full budget while the old socket is still held (reviews T6-001, T6-V2-02).
+/// full budget while the old socket is still held.
 #[derive(Clone, Default)]
 pub(crate) struct Streams {
     pub(crate) pool: Pool<StreamConnection>,
@@ -411,8 +410,7 @@ enum Refusal {
     Closed,
     /// This ask found the drain of the connection due with no query waiting on it, and closed it.
     /// Its socket goes back to the budget once both halves of its stream dropped. The connection
-    /// noted itself as it closed, so a replacement of its key waits for that in `open` (reviews
-    /// T6-001, T6-V3-01).
+    /// noted itself as it closed, so a replacement of its key waits for that in `open`.
     Drained,
     /// The connection closed before the answer. `served` says whether it answered a query before
     /// this one, which makes a send on a new connection worth its cost.
@@ -454,9 +452,9 @@ struct Entry {
     /// which no frame answers. Every query of this crate asks one question.
     question: Option<Question<'static>>,
     /// Until when the entry is settled: a race dropped its query at the win of another, before the
-    /// moment of its write plus `limit`, the timeout of the forwarder (review T6-03). Until then it is no abandoned
-    /// entry, so a live server that answers a loser late does not drain the connection. After it, a
-    /// settled entry with no reply is abandoned, as a dead server's are.
+    /// moment of its write plus `limit`, the timeout of the forwarder. Until then it is no
+    /// abandoned entry, so a live server that answers a loser late does not drain the connection.
+    /// After it, a settled entry with no reply is abandoned, as a dead server's are.
     settled: Option<Instant>,
 }
 
@@ -536,17 +534,15 @@ impl<S> Watched<S> {
 }
 
 impl<S> Drop for Watched<S> {
-    /// The stream goes first, and with it the place of its socket in the budget, and only then
-    /// the release is published, so a replacement that waits for it finds the socket free (review
-    /// T6-V2-01).
+    /// The stream goes first, and with it the place of its socket in the budget, and only then the
+    /// release is published, so a replacement that waits for it finds the socket free.
     fn drop(&mut self) {
         drop(self.inner.take());
         self.shared
             .released
             .store(true, std::sync::atomic::Ordering::SeqCst);
         self.shared.gone.notify_waiters();
-        // The note of this connection goes with its release, where no newer one took the key
-        // (review T6-V3-02).
+        // The note of this connection goes with its release, where no newer one took the key.
         if let Some((releasing, key)) = &self.shared.note
             && let Ok(mut releasing) = releasing.lock()
             && releasing
@@ -658,8 +654,8 @@ impl Shared {
         if !waiting.closed {
             // Noted as it closes, under the lock of its table, so any caller that finds it closed
             // already finds the note, and a replacement of its key waits until its stream dropped
-            // and its socket is back in the budget: a drain that a query leaving or an ask makes,
-            // a write that failed, and a stream that ended alike (reviews T6-V3-01, T6-001).
+            // and its socket is back in the budget: a drain that a query leaving or an ask makes, a
+            // write that failed, and a stream that ended alike.
             if let Some((releasing, key)) = &self.note
                 && let Ok(mut releasing) = releasing.lock()
             {
@@ -751,7 +747,7 @@ impl StreamConnection {
             let mut waiting = self.inner.shared.lock();
             // Settled entries that reached their deadline with no reply count from now, so a dead
             // server reached only by races still drains. Where nothing waits on the connection, it
-            // closes here, because no query is left to close it as it leaves (review RACE-05).
+            // closes here, because no query is left to close it as it leaves.
             if !waiting.closed && waiting.abandoned(Instant::now()) >= DRAIN_AT {
                 waiting.draining = true;
                 if waiting.drained() {
@@ -975,8 +971,7 @@ fn heard(asked: Option<&Question<'static>>, frame: &[u8]) -> Heard {
         return Heard::Broken;
     };
     // The whole message first, so a frame with another question and records that do not parse
-    // closes the connection too, rather than pass as a reply to another question (review
-    // TF-C2-001).
+    // closes the connection too, rather than pass as a reply to another question.
     if dns_proto::Message::parse(frame).is_err() {
         return Heard::Broken;
     }
@@ -2422,9 +2417,9 @@ pub(crate) mod tests {
     /// A settled entry with no reply becomes abandoned at its own deadline, the write plus the
     /// timeout of its attempt, here 2 s. Before it, 16 of them leave the connection open and a
     /// query goes out. After it, the next query finds the drain due: the connection is refused as
-    /// draining, and with no query waiting it closes at once, so the peer sees the stream end
-    /// (review RACE-05). Breaks: never let a settled entry age (the query after the deadline goes
-    /// out); set `draining` in `ask` with no close (the stream stays open).
+    /// draining, and with no query waiting it closes at once, so the peer sees the stream end.
+    /// Breaks: never let a settled entry age (the query after the deadline goes out); set
+    /// `draining` in `ask` with no close (the stream stays open).
     #[tokio::test(start_paused = true)]
     async fn settled_entries_past_their_deadline_drain_at_the_next_query() {
         let (connection, mut peer) = piped(64 * 1024);
@@ -2554,10 +2549,10 @@ pub(crate) mod tests {
 
     /// A drain that an ask finds due, with nothing waiting on the connection and a budget of one
     /// socket that the old connection holds, still moves the query to a new connection once: the
-    /// ask waits until the old stream dropped and its socket is back (review T6-001). 16 queries
-    /// to a server that reads and never answers are settled after their write, with a write
-    /// limit of 200 ms. After it, the next query opens a second connection, which answers. Break:
-    /// move at once with no wait for the release, and the move finds no socket left.
+    /// ask waits until the old stream dropped and its socket is back. 16 queries to a server that
+    /// reads and never answers are settled after their write, with a write limit of 200 ms. After
+    /// it, the next query opens a second connection, which answers. Break: move at once with no
+    /// wait for the release, and the move finds no socket left.
     #[tokio::test]
     async fn a_due_drain_moves_the_query_once_within_a_full_budget() {
         let mut peer = peer(NAME).await;
@@ -2625,8 +2620,8 @@ pub(crate) mod tests {
         drop(silent);
     }
 
-    /// The deadline of a settled entry runs from its write, with the limit of its own frame, and
-    /// a settle in the middle of a write leaves the frame whole (review T6-02):
+    /// The deadline of a settled entry runs from its write, with the limit of its own frame, and a
+    /// settle in the middle of a write leaves the frame whole:
     ///
     /// - a frame queued behind a blocked write is written 1 s after its query, and is settled
     ///   until its write plus 2 s, not its query plus 2 s;
@@ -2718,8 +2713,8 @@ pub(crate) mod tests {
     }
 
     /// 15 settled entries past their deadline leave the connection open, and a query still goes
-    /// out; the 16th makes the next query find the drain due (review T6-02). A queued frame that a
-    /// race settled spends nothing of its allowance, and a close frees a settled ID.
+    /// out; the 16th makes the next query find the drain due. A queued frame that a race settled
+    /// spends nothing of its allowance, and a close frees a settled ID.
     #[tokio::test(start_paused = true)]
     async fn the_sixteenth_aged_entry_drains_and_a_close_frees_settled_ids() {
         let (connection, mut peer) = piped(64 * 1024);
@@ -2789,8 +2784,8 @@ pub(crate) mod tests {
     }
 
     /// The stream of a connection is destroyed before its release is published: an inner stream
-    /// that reads the mark of the release as it drops sees it unset, and the mark is set after
-    /// (review T6-V2-01). Break: publish the release before the stream drops.
+    /// that reads the mark of the release as it drops sees it unset, and the mark is set after.
+    /// Break: publish the release before the stream drops.
     #[test]
     fn the_stream_drops_before_its_release() {
         struct Probe {
@@ -2824,10 +2819,10 @@ pub(crate) mod tests {
         assert!(shared.released.load(std::sync::atomic::Ordering::SeqCst));
     }
 
-    /// A replacement of a connection that an ask closed as drained waits for the release of the
-    /// old one, whoever opens it (review T6-V2-02): with the old connection noted and not yet
-    /// released, an ask of another caller opens no connection, and once the old stream is gone it
-    /// connects, is answered, and the note goes. Break: open at once, with no look at the note.
+    /// A replacement of a connection that an ask closed as drained waits for the release of the old
+    /// one, whoever opens it: with the old connection noted and not yet released, an ask of another
+    /// caller opens no connection, and once the old stream is gone it connects, is answered, and
+    /// the note goes. Break: open at once, with no look at the note.
     #[tokio::test]
     async fn a_replacement_waits_for_the_release_of_the_drained_connection() {
         let (peer, upstream) = answering().await;
@@ -2890,13 +2885,13 @@ pub(crate) mod tests {
     }
 
     /// A connection notes itself as it closes, under the lock of its table, so a caller that finds
-    /// it closed finds the note already, and the note goes when its stream dropped (reviews
-    /// T6-V3-01, T6-V3-02). The ask that finds the drain due is refused, and the note is there as
-    /// it returns; a second caller then finds the connection closed, with the note still there;
-    /// once the stream dropped, the release is published and the note is gone. A drain that the
-    /// last query to leave makes notes the connection too. Breaks: note in `Dot::ask` after the
-    /// refusal in place of in `close` (the note is missing as the ask returns, and `close` notes
-    /// nothing); keep the note after the release.
+    /// it closed finds the note already, and the note goes when its stream dropped. The ask that
+    /// finds the drain due is refused, and the note is there as it returns; a second caller then
+    /// finds the connection closed, with the note still there; once the stream dropped, the release
+    /// is published and the note is gone. A drain that the last query to leave makes notes the
+    /// connection too. Breaks: note in `Dot::ask` after the refusal in place of in `close` (the
+    /// note is missing as the ask returns, and `close` notes nothing); keep the note after the
+    /// release.
     #[tokio::test(start_paused = true)]
     async fn a_connection_notes_itself_as_it_closes() {
         let releasing: Releasing = Arc::default();
@@ -3023,8 +3018,8 @@ pub(crate) mod tests {
     /// The frames under the ID of a written query that are no reply to it: a query (QR clear),
     /// another opcode, no question, two questions, a question that does not read, and records that
     /// do not parse. Each closes the connection, and the query loses it at once, with `served`
-    /// false on a new connection, rather than wait for its timeout (review TF-C-001, decision
-    /// 599). Break: drop such a frame, or hand it to the query.
+    /// false on a new connection, rather than wait for its timeout. Break: drop such a frame, or
+    /// hand it to the query.
     #[tokio::test]
     async fn a_frame_under_a_written_id_that_is_no_reply_closes_the_connection() {
         let asked = query(1);
@@ -3067,8 +3062,8 @@ pub(crate) mod tests {
 
     /// A reply under the ID of a written query with another question and a record missing is no
     /// reply either: it closes the connection, and the query fails at once. The control, the same
-    /// reply to another question with its records whole, is dropped and the query still waits
-    /// (review TF-C2-001). Break: compare the question before the whole message parses.
+    /// reply to another question with its records whole, is dropped and the query still waits.
+    /// Break: compare the question before the whole message parses.
     #[tokio::test]
     async fn another_question_with_records_that_do_not_parse_closes_the_connection() {
         let asked = query(1);
@@ -3104,10 +3099,10 @@ pub(crate) mod tests {
         }
     }
 
-    /// The regression of review TF-C-001: a frame under the ID of a waiting query that is no reply
-    /// to it, then a second query for the same question, then the late reply of the first. The
-    /// frame closed the connection, so the second query gets no place on it and never takes the
-    /// ID 7 of the first, and the late reply reaches nobody. Break: free the ID at such a frame.
+    /// The regression test: a frame under the ID of a waiting query that is no reply to it, then a
+    /// second query for the same question, then the late reply of the first. The frame closed the
+    /// connection, so the second query gets no place on it and never takes the ID 7 of the first,
+    /// and the late reply reaches nobody. Break: free the ID at such a frame.
     #[tokio::test]
     async fn no_query_takes_the_id_of_one_whose_reply_can_still_come() {
         let (connection, mut peer) = piped(64 * 1024);

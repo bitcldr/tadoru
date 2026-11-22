@@ -21,9 +21,9 @@ const RETRY_FLOOR: Duration = Duration::from_millis(100);
 /// [`super::ask`] calls it for a plain server. A server over DoT, DoH or DoQ gets one attempt with
 /// [`Unsent::NotPlain`], and nothing is sent.
 ///
-/// `deadline` is the absolute end of the network part of the query. Task 14 passes it: the binary
-/// is to work it out once, as the deadline of the query less the second that it keeps for the
-/// conversion, so the lookup of a host name, the UDP attempt and the retry over TCP all end by it.
+/// `deadline` is the absolute end of the network part of the query. The binary is to work it out
+/// once, as the deadline of the query less the second that it keeps for the conversion, so the
+/// lookup of a host name, the UDP attempt and the retry over TCP all end by it.
 ///
 /// - A server over UDP gets one attempt, which ends at the smaller of its `attempt_time` and
 ///   `deadline`. Where it answers with TC and the query asks again, the retry goes over TCP to the

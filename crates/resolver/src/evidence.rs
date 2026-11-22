@@ -1,8 +1,8 @@
 //! The records of a reply that can prove a denial, gathered once.
 //!
-//! The reader of the walk, the forwarder's `cacheable` and the referral reader all keep the NSEC and
-//! NSEC3 sets of a reply with their signatures, and nothing here trusts them. The proof reader of
-//! `07-dnssec-validation/03-denial-of-existence.md` says what they prove.
+//! The reader of the walk, the forwarder's `cacheable` and the referral reader all keep the NSEC
+//! and NSEC3 sets of a reply with their signatures, and nothing here trusts them. The proof reader
+//! of denials says what they prove.
 
 use std::collections::HashMap;
 

@@ -19,9 +19,9 @@ use crate::tls::TlsClients;
 /// ports that a query must not take, and the addresses that it goes from. The DNS client goes direct,
 /// so no proxy is here.
 ///
-/// Task 14 wires it: the binary is to build it with the budget of its `UpstreamClient`, so the DNS
-/// client and the forwarders share one ceiling of sockets. It holds the clients of DoT, DoH and DoQ
-/// of the DNS client too ([`Transports::with_tls`]).
+/// The binary is to build it with the budget of its `UpstreamClient`, so the DNS client and the
+/// forwarders share one ceiling of sockets. It holds the clients of DoT, DoH and DoQ of the DNS
+/// client too ([`Transports::with_tls`]).
 #[derive(Clone)]
 pub struct Transports {
     budget: SocketBudget,

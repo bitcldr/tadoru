@@ -571,8 +571,8 @@ fn a_server_that_is_not_udp_sends_nothing() {
 
 /// A reply from another port, with the ID and the question of the query, that waits in the queue
 /// from between the bind and the connect, is ignored and not counted. The connect does not take it
-/// out of the queue, so the attempt reads the source of each datagram (review DU-001). The real reply
-/// after it answers.
+/// out of the queue, so the attempt reads the source of each datagram. The real reply after it
+/// answers.
 #[test]
 fn a_reply_queued_before_the_connect_from_another_peer_is_ignored() {
     watchdog(10, false, || async {
@@ -883,8 +883,8 @@ fn the_queue_reader_sees_a_datagram_that_arrived() {
 
 /// The verdict of a datagram counts only where the clock still reads before the deadline after the
 /// judge. A late answer is the timeout of the attempt, and a late datagram that breaks a rule is
-/// counted and ends it too (review DH10-003). Before the deadline, the answer answers, and a broken
-/// datagram is counted while the attempt waits.
+/// counted and ends it too. Before the deadline, the answer answers, and a broken datagram is
+/// counted while the attempt waits.
 #[test]
 fn a_verdict_at_the_deadline_does_not_count() {
     let query = query_to("127.0.0.1:53".parse().unwrap());
