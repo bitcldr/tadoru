@@ -2693,6 +2693,7 @@ dependencies = [
  "rustix",
  "tempfile",
  "thiserror",
+ "toml",
  "tracing",
 ]
 

@@ -22,6 +22,8 @@ test-support = []
 
 [dev-dependencies]
 tempfile.workspace = true
+# The manifests that `tests/boundary.rs` reads, which holds the crates that may name this one.
+toml.workspace = true
 
 [lints]
 workspace = true
