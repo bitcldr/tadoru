@@ -1,16 +1,21 @@
 // Code never points at the design docs: they live in another repository, and they point at the
 // code, not the other way. So no source file of the console holds a docs path, the name of a
-// feature file, an ADR, a decision, a phase, a task, a plan label, the ID of a review, an audit or
-// a lane, or a vague stand-in for a page of the design, in a comment, a test name, a message or a
-// column of data. A comment names the rule in words. This file holds the patterns and their
-// samples, so the scan leaves it out. The server writes tests/fixtures/openapi.json, so the scan
-// leaves it out too.
+// feature file, a decision record, a decision, a phase, a task, a plan label, the ID of a
+// review, an audit or a lane, or a vague stand-in for a page of the design, in a comment, a test
+// name, a message or a column of data. A comment names the rule in words. This file holds the
+// patterns and their samples, so the scan leaves it out. The server writes
+// tests/fixtures/openapi.json, so the scan of lines leaves it out, and a test of its own reads
+// each description and summary of it.
 import assert from "node:assert/strict"
 import { readdirSync, readFileSync } from "node:fs"
 import { join, relative, sep } from "node:path"
 import { test } from "node:test"
 
 import { ROOT } from "../helpers.ts"
+
+// The three letters of a decision record, written in two parts: the maintainer wants no file of
+// the code to hold them, this one included.
+const RECORD = "A" + "DR"
 
 // The folders of the design of the server and of the console.
 const DESIGN_FOLDERS = [
@@ -53,8 +58,9 @@ const POINTER = new RegExp(
     String.raw`\b(?:server-requests|admin-portal-gaps)\.md\b`,
     String.raw`\b(?:${DESIGN_FOLDERS.join("|")})\b`,
     String.raw`\bAGENTS\.md\b`,
-    // An ADR, a point of one, a decision of the maintainer, a phase, a feature of a phase, a task.
-    String.raw`\bADRs?[- ]\d+`,
+    // A decision record, a point of one, a decision of the maintainer, a phase, a feature of a
+    // phase, a task.
+    String.raw`\b${RECORD}s?[- ]\d+`,
     String.raw`\(points? \d+`,
     String.raw`\b[Dd]ecisions? \d+`,
     String.raw`\b[Pp]hases? \d{2}\b`,
@@ -199,7 +205,11 @@ test("no source file of the console points at the design docs", () => {
     assert.ok(files.includes(path), `the scan does not read ${path}`)
   }
   const found = files.flatMap((path) => pointers(path, readFileSync(join(ROOT, path), "utf8")))
-  assert.deepEqual(found, [], "name the rule in words, with no docs path, ADR, decision, phase, task or review ID")
+  assert.deepEqual(
+    found,
+    [],
+    "name the rule in words, with no docs path, decision record, decision, phase, task or review ID",
+  )
 })
 
 test("the scan leaves out node_modules, out, the generated client and the data of the server", () => {
@@ -223,17 +233,64 @@ test("each allowed text is still in its file, and passes in no other file", () =
   assert.deepEqual(pointers(path, `  ${text} // See AGENTS.md.\n`), [`${path}:1: AGENTS.md`])
 })
 
+// Each description and summary of the OpenAPI document, as "<place in the document>: <text>".
+function documentTexts(value: unknown, at = "$"): string[] {
+  if (Array.isArray(value)) return value.flatMap((item, index) => documentTexts(item, `${at}[${index}]`))
+  if (value === null || typeof value !== "object") return []
+  return Object.entries(value).flatMap(([key, item]) =>
+    (key === "description" || key === "summary") && typeof item === "string"
+      ? [`${at}.${key}: ${item}`]
+      : documentTexts(item, `${at}.${key}`),
+  )
+}
+
+// Each pointer in the texts of the document, as "<place in the document>: <pointer>". A text is
+// prose, so it reads as a comment, and the rules of a label and of a heading count in it too.
+function documentPointers(document: unknown): string[] {
+  return documentTexts(document).flatMap((entry) => {
+    const [at, text] = [entry.slice(0, entry.indexOf(": ")), entry.slice(entry.indexOf(": ") + 2)]
+    return text.split("\n").flatMap((line) => {
+      const found = pointer(`// ${line}`)
+      return found === undefined ? [] : [`${at}: ${found}`]
+    })
+  })
+}
+
+test("no description or summary of the OpenAPI document points at the design docs", () => {
+  const [path] = DATA
+  const document: unknown = JSON.parse(readFileSync(join(ROOT, path ?? ""), "utf8"))
+  assert.ok(documentTexts(document).length > 100, "the scan found few texts in the document")
+  assert.deepEqual(documentPointers(document), [], "the server names the rule in words")
+})
+
+test("the scan of the document reads each description and summary, and nothing else", () => {
+  const document = {
+    paths: {
+      "/api/x": {
+        get: { summary: `Read x (${RECORD}-7).`, description: "The rows.\nA null is no value (C6)." },
+        post: { operationId: "task 5" },
+      },
+    },
+    components: { schemas: { X: { title: "decision 9", description: "As the design says." } } },
+  }
+  assert.deepEqual(documentPointers(document), [
+    `$.paths./api/x.get.summary: ${RECORD}-7`,
+    "$.paths./api/x.get.description: (C6)",
+    "$.components.schemas.X.description: the design",
+  ])
+})
+
 test("the scan finds each kind of pointer", () => {
   for (const [line, found] of [
-    ["// Pages stay read-only without their write route (ADR-007).", "ADR-007"],
-    ["// The drawer runs ADR-049.4 itself.", "ADR-049"],
-    ["// As console ADR 90 says.", "ADR 90"],
+    [`// Pages stay read-only without their write route (${RECORD}-007).`, `${RECORD}-007`],
+    [`// The drawer runs ${RECORD}-049.4 itself.`, `${RECORD}-049`],
+    [`// As console ${RECORD} 90 says.`, `${RECORD} 90`],
     ["// The limit of point 6 (point 6).", "(point 6"],
     ["// The maintainer chose it (decision 241).", "decision 241"],
     ["// 07.01 task 15: the help of the update check.", "task 15"],
     ["// The words of phase 05 come later.", "phase 05"],
     ["// A server before 11.02 sends no key.", "before 11.02"],
-    ["/* The ring drains over one interval (ADR-046). */", "ADR-046"],
+    [`/* The ring drains over one interval (${RECORD}-046). */`, `${RECORD}-046`],
     ["# So the script does not run (08-feature-folders.md).", "08-feature-folders.md"],
     ['test("the third place of Add a list (task 5b)", () => {})', "task 5b"],
     ["// The design is in docs/07-parity/03-blocklists.md.", "The design"],
@@ -322,6 +379,6 @@ test("the scan passes the facts of DNS, of the code and the labels of the screen
 })
 
 test("a pointer names its file and its line", () => {
-  assert.deepEqual(pointers("lib/x.ts", "const a = 1\n// Read-only (ADR-007).\n"), ["lib/x.ts:2: ADR-007"])
+  assert.deepEqual(pointers("lib/x.ts", `const a = 1\n// Read-only (${RECORD}-007).\n`), [`lib/x.ts:2: ${RECORD}-007`])
   assert.deepEqual(pointers("lib/x.ts", "const a = some(C6)\n// A null (C6).\n"), ["lib/x.ts:2: (C6)"])
 })
