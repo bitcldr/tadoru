@@ -629,13 +629,38 @@ fn page_names(dir: &Path) -> Vec<String> {
     names
 }
 
-/// The index is the one page at the top of `manual/`, and the old folder of the console pages is
-/// gone. A page of the server outside `manual/server/` would miss the checks of the design tree
-/// above, and a page left in `console/manual/` would miss the check of its links. Break: put a page
-/// beside the index.
+/// The names of the directories in `dir`, sorted.
+fn folder_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .expect("the directory is there")
+        .map(|entry| entry.expect("a directory entry").path())
+        .filter(|path| path.is_dir())
+        .filter_map(|path| Some(path.file_name()?.to_string_lossy().into_owned()))
+        .collect();
+    names.sort();
+    names
+}
+
+/// The index is the one page at the top of `manual/`, the two parts are the only folders there,
+/// neither part holds a folder, and the old folder of the console pages is gone. A page of the
+/// server outside `manual/server/` would miss the checks of the design tree above, and a page in
+/// any other folder, or left in `console/manual/`, would miss the check of its links. Break: put a
+/// page beside the index, or a folder beside the parts or inside one.
 #[test]
 fn every_page_is_in_its_part() {
     assert_eq!(page_names(&manual()), ["README.md"]);
+    assert_eq!(
+        folder_names(&manual()),
+        ["console", "server"],
+        "the folders of manual/"
+    );
+    for part in ["console", "server"] {
+        assert_eq!(
+            folder_names(&manual().join(part)),
+            Vec::<String>::new(),
+            "manual/{part}/ holds a folder, whose pages no check reads"
+        );
+    }
     assert!(
         !repository().join("console").join("manual").exists(),
         "console/manual/ is back: the pages of the console are in manual/console/"
