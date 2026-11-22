@@ -217,7 +217,8 @@ it, so you can make several changes and save them together.
   address inside your network, at the host and the port of the web address. A redirect to another
   host still goes only to a public address. Only an `admin` sees a switch. Only an admin can change
   the setting, so an `operator` sees "On" or "Off". An operator can still edit the other fields of
-  such a list.
+  such a list. A new web address for it needs an admin, as
+  [When a change needs an admin](#when-a-change-needs-an-admin) says.
 - "Checks of a new copy" in the panel holds the six checks of the server for this one list. An
   empty field takes the number of `blocking.toml`. For a list in a file, an empty "Fewest rules"
   means 1. "Fewest rules" counts the rules of what the list does: block rules for a list that
@@ -428,6 +429,25 @@ pick, the table shows the lists as you last read them, and "Review and save" wai
 
 If the server gives no answer, the review says so. Click "Save changes" again: the same changes
 cannot apply twice.
+
+### When a change needs an admin
+
+Some changes let the server reach the machines of your network. Only an `admin` can make them. If
+an `operator` makes one, the server refuses the check of the review and the save. The review then
+says "This change needs an admin". Under the words of the server, one line names each list and
+what the change gives it:
+
+- "The change lets the list nas reach an address inside your network.": the change turns on
+  "Reach an address inside your network" for a list. A new list with it on gives the same line.
+  So does a new name or a new web address for such a list.
+- "The change reads the list ads from a web address that is not a known list, through the outbound
+  proxy.": the server reads lists through the outbound proxy of "This node". The change adds a list
+  that "Add a known list" does not hold.
+- "The change sends the list ads through an outbound proxy that no list used before.": a change of
+  "This node" sends the lists through another outbound proxy, or through a new one.
+
+Ask an admin to make the change, or take that part out of your changes. A list of the running
+revision stays as it is. So you can still change its other fields, or remove it.
 
 ## On a phone
 

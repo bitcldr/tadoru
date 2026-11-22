@@ -111,6 +111,30 @@ test("a 409 list-shrinks keeps its string checksum, and a checksum that is not a
   assert.deepEqual(await toProblem(answer(JSON.stringify(odd), 409, PROBLEM_JSON)), expected)
 })
 
+test("a 403 needs-admin keeps each list with an id and a grant, and drops a malformed one", async () => {
+  const document = {
+    type: "needs-admin",
+    title: "This change needs an admin",
+    status: 403,
+    sources: [
+      { id: "nas", grant: "private" },
+      { id: "lan", grant: "proxy" },
+      { id: 7, grant: "private" },
+      "mirror",
+      null,
+    ],
+  }
+  const problem = await toProblem(answer(JSON.stringify(document), 403, PROBLEM_JSON))
+  assert.deepEqual(problem.sources, [
+    { id: "nas", grant: "private" },
+    { id: "lan", grant: "proxy" },
+  ])
+  for (const sources of [[], null, "nas", [{ id: "nas" }]]) {
+    const other = await toProblem(answer(JSON.stringify({ ...document, sources }), 403, PROBLEM_JSON))
+    assert.equal(Object.hasOwn(other, "sources"), false, JSON.stringify(sources))
+  }
+})
+
 test("fields that are not part of a problem are dropped", async () => {
   const document = { type: "x", title: "X", status: 400, extra: true, line: "twelve" }
   const problem = await toProblem(answer(JSON.stringify(document), 400, PROBLEM_JSON))

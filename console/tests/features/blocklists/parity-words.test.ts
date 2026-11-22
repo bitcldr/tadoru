@@ -20,6 +20,7 @@ const LANDED = new Set([
   "setting-blocking",
   "import",
   "private",
+  "needs-admin",
 ])
 
 function landedRows(): [string, string][] {

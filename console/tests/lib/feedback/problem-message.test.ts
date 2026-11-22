@@ -8,7 +8,7 @@ import {
   SUPERSEDED_PROBLEM_TYPE,
   UNKNOWN_ROLE_PROBLEM_TYPE,
 } from "../../../lib/api/problem.ts"
-import { problemMessage, problemText } from "../../../lib/feedback/problem-message.ts"
+import { grantPhrases, problemMessage, problemText } from "../../../lib/feedback/problem-message.ts"
 
 // A stub of the i18next function. It gives the key, and the status when the
 // key has one, so a test sees which text the helper asked for.
@@ -112,4 +112,22 @@ test("problemText gives the detail, or the title when there is no detail", () =>
   const base: Problem = { type: "/problems/invalid-setting", title: "Invalid setting", status: 422 }
   assert.equal(problemText({ ...base, detail: "99 is outside 0 to 10" }, t), "99 is outside 0 to 10")
   assert.equal(problemText(base, t), "Invalid setting")
+})
+
+test("grantPhrases gives the words of each grant of a needs-admin, and other for a grant it does not know", () => {
+  const sources = [
+    { id: "nas", grant: "private" },
+    { id: "lan", grant: "proxied" },
+    { id: "mirror", grant: "proxy" },
+    { id: "later", grant: "tunnel" },
+    { id: "odd", grant: "toString" },
+  ]
+  assert.deepEqual(grantPhrases({ sources }), [
+    { key: "problem.grants.private", values: { id: "nas", grant: "private" } },
+    { key: "problem.grants.proxied", values: { id: "lan", grant: "proxied" } },
+    { key: "problem.grants.proxy", values: { id: "mirror", grant: "proxy" } },
+    { key: "problem.grants.other", values: { id: "later", grant: "tunnel" } },
+    { key: "problem.grants.other", values: { id: "odd", grant: "toString" } },
+  ])
+  assert.deepEqual(grantPhrases({}), [])
 })

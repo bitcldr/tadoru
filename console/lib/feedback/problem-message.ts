@@ -7,6 +7,7 @@ import {
   SUPERSEDED_PROBLEM_TYPE,
   UNKNOWN_ROLE_PROBLEM_TYPE,
 } from "../api/problem.ts"
+import type { Phrase } from "../phrase.ts"
 
 // The i18next function, as this file calls it. Since i18next 27, its type takes the options as a
 // separate form of the call, not as an optional parameter, so this type has one form for each.
@@ -47,6 +48,19 @@ export function problemMessage(problem: Problem, t: Translate): Message {
 export function problemText(problem: Problem, t: Translate): string {
   const { title, detail } = problemMessage(problem, t)
   return detail ?? title
+}
+
+// The grants that the console has words for. Another grant, from a newer
+// server, gets the words of `other` with its own name.
+const GRANTS = new Set(["private", "proxied", "proxy"])
+
+// One line for each list of a needs-admin: the list, and the reach that only
+// an admin gives it, in plain words. A problem with no lists gives none.
+export function grantPhrases(problem: Pick<Problem, "sources">): Phrase[] {
+  return (problem.sources ?? []).map(({ id, grant }) => ({
+    key: `problem.grants.${GRANTS.has(grant) ? grant : "other"}`,
+    values: { id, grant },
+  }))
 }
 
 function statusMessage(status: number, t: Translate): string {

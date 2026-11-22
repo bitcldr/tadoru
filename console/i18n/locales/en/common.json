@@ -71,6 +71,12 @@
       "503": "The server is busy. Try again soon.",
       "other": "The server answered with status {{status}}."
     },
+    "grants": {
+      "private": "The change lets the list {{id}} reach an address inside your network.",
+      "proxied": "The change reads the list {{id}} from a web address that is not a known list, through the outbound proxy.",
+      "proxy": "The change sends the list {{id}} through an outbound proxy that no list used before.",
+      "other": "The change gives the list {{id}} a reach that only an admin gives: {{grant}}."
+    },
     "network": "The console cannot reach the server.",
     "unknownRole": "The server named a role that this console does not know. Update the console.",
     "badBody": "The server sent an answer that the console cannot read.",

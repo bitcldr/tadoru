@@ -195,6 +195,10 @@ before. If the server no longer keeps the revision, it refuses the rollback with
   change after the question showed what the rollback changes. The page reads the list again. The list shows your
   rollback as a "Refused" row. Look at the new rows. If you still want the rollback, roll back
   again.
+- "This change needs an admin": the revision holds a list with a reach that only an admin gives.
+  An example is a list with "Reach an address inside your network" that the running revision does
+  not hold. The message names each such list, and what the rollback gives it. Ask an admin to roll
+  back.
 - A message with the words of the server, for example that the server no longer keeps that
   revision: the server refused the rollback. The settings did not change. The server keeps only
   the 10 revisions before the running one. It cannot roll back to a refused revision.
