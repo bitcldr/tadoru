@@ -1,8 +1,7 @@
-//! The NS record of the apex with no expiry time through the write path: a hand edit, a turn on
-//! of the key, a rollback, an update of RFC 2136, a start over a bad journal and over bad files,
-//! and a cut.
-//! A revision that breaks the rule is made inside `zone::testing::without_apex_ns_expiry`, as the
-//! build of task 10 took it, and every check of the test runs outside it.
+//! The NS record of the apex with no expiry time through the write path: a hand edit, a turn on of
+//! the key, a rollback, an update of RFC 2136, a start over a bad journal and over bad files, and a
+//! cut. A revision that breaks the rule is made inside `zone::testing::without_apex_ns_expiry`, as
+//! a build from before the rule took it, and every check of the test runs outside it.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::aging_chains::{files, frames_of};
@@ -232,15 +231,16 @@ fn a_turn_off_over_files_that_mark_every_ns_is_expiry_held() {
     assert_eq!(servers(&served(&live)), two_ns());
 }
 
-/// A rollback to a revision that the build of task 10 took, whose every NS of the apex has an
-/// expiry time, is refused, and the revision that runs serves on. The revision is made inside the
-/// hook, and the rollback outside it. Break: read the target of a rollback without the rule.
+/// A rollback to a revision that a build from before the rule took, whose every NS of the apex has
+/// an expiry time, is refused, and the revision that runs serves on. The revision is made inside
+/// the hook, and the rollback outside it. Break: read the target of a rollback without the rule.
 #[cfg(debug_assertions)]
 #[test]
 fn a_rollback_to_a_revision_that_breaks_the_rule_is_refused() {
     let (_dir, manager, live) = serving_manager();
-    // The build of task 10 took the revision, and mended it with a hand edit. This build refuses an
-    // edit over a running revision that does not read, so the mend is made inside the hook too.
+    // A build from before the rule took the revision, and mended it with a hand edit. This build
+    // refuses an edit over a running revision that does not read, so the mend is made inside the
+    // hook too.
     let old = zone::testing::without_apex_ns_expiry(|| {
         generation(
             &manager,
@@ -377,8 +377,8 @@ fn a_cut_takes_the_frame_that_breaks_the_rule_and_a_mended_run_needs_none() {
     );
 }
 
-/// A start over a generation whose files break the rule, as the build of task 10 left it, fails
-/// for the whole server: the snapshot of the running revision does not read. A hand edit of
+/// A start over a generation whose files break the rule, as a build from before the rule left it,
+/// fails for the whole server: the snapshot of the running revision does not read. A hand edit of
 /// `records.zone` with the server stopped does not mend it, because the pass of the start refuses
 /// an edit over a running revision that does not read. A rollback with the server stopped, to the
 /// revision before, does, and the start then reads. Breaks: take the check out of

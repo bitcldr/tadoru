@@ -208,11 +208,11 @@ fn head_in(
 }
 
 /// The version of the records of zone `id` that the record `record` of a revision gives, were its
-/// head the place `place` of that revision with the history `history` of its journal and the
-/// header base `header_base`: the version that the view of that revision
-/// gives once the head is there. `listed` says whether the record lists the zone at its files with
-/// no anchor. `None` where the record holds no file of the zone. The recovery of a start builds the
-/// answer of a change from it, with the files of the revision of its row (task 8b1c).
+/// head the place `place` of that revision with the history `history` of its journal and the header
+/// base `header_base`: the version that the view of that revision gives once the head is there.
+/// `listed` says whether the record lists the zone at its files with no anchor. `None` where the
+/// record holds no file of the zone. The recovery of a start builds the answer of a change from it,
+/// with the files of the revision of its row.
 pub(super) fn version_in_record(
     record: &crate::ConfigGeneration,
     id: &zone::ZoneId,
@@ -227,7 +227,7 @@ pub(super) fn version_in_record(
 
 /// The files of the directory of each zone in `record`, with their digests, in the order of the
 /// paths, as the view reads them for the version of the records and the point of the times. The
-/// judgment of the start reads a record once for every zone (review A-RT3-005, A-RT3-010).
+/// judgment of the start reads a record once for every zone.
 pub(super) fn zone_files_of(
     record: &crate::ConfigGeneration,
 ) -> BTreeMap<zone::ZoneId, Vec<(std::path::PathBuf, [u8; 32])>> {
@@ -239,7 +239,7 @@ pub(super) fn zone_files_of(
 
 #[cfg(test)]
 thread_local! {
-    /// How many views this thread built, for a test of one build per change (review RT3-R2-001).
+    /// How many views this thread built, for a test of one build per change.
     pub(super) static VIEWS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -357,9 +357,9 @@ impl ZoneView {
     /// The version of the records of zone `id` in this view, were its head `head`, a head `At`
     /// under the revision of the snapshot: the version that [`ZoneView::records_version`] gives
     /// once the head is `head`. It sets no head, so a try of a change with no version known reads
-    /// the version before the ledger takes it, and no reader sees it until then (task 7a2b).
-    /// `None` where the states do not read, the snapshot holds the zone stopped, the head is of
-    /// another revision or is not `At`, or the view lacks an input.
+    /// the version before the ledger takes it, and no reader sees it until then. `None` where the
+    /// states do not read, the snapshot holds the zone stopped, the head is of another revision or
+    /// is not `At`, or the view lacks an input.
     pub(super) fn records_version_at(&self, id: &zone::ZoneId, head: Head) -> Option<String> {
         let status = self.zones.as_ref().ok()?.get(id)?;
         if status.stopped {
@@ -533,8 +533,8 @@ impl ConfigManager {
         };
         let last = self.view.load_full();
         // The view published last, or the one a writer of this lock built and has not published
-        // yet, such as the view of the drain of the times, where nothing moved since: one build
-        // for each change (review RT3-R2-001). The publish forgets the one it did not take.
+        // yet, such as the view of the drain of the times, where nothing moved since: one build for
+        // each change. The publish forgets the one it did not take.
         let fresh = |view: &Arc<ZoneView>| {
             view.built == Some(built)
                 && view.zones.is_ok()
@@ -1006,9 +1006,9 @@ mod tests {
     }
 
     /// A zone that the start stops for its journal is named [`ZoneState::Stopped`], is held
-    /// stopped, and has no version, as the snapshot holds an empty zone in its place (ADR-095
-    /// Decision 7). The zone has no head of the journal after the start, so nothing but the stop
-    /// keeps it from the version of its files.
+    /// stopped, and has no version, as the snapshot holds an empty zone in its place. The zone has
+    /// no head of the journal after the start, so nothing but the stop keeps it from the version of
+    /// its files.
     #[test]
     fn a_zone_stopped_for_its_journal_has_no_version() {
         let (dir, manager) = serving();

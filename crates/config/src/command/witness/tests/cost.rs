@@ -1,5 +1,5 @@
-//! The measures of the cost of the serial witness, for `docs/99-reference/benchmarks.md` (task 20
-//! of `01-serial-witness.md`). Each is ignored, and run by hand in a release build:
+//! The measures of the cost of the serial witness, for the benchmarks. Each is
+//! ignored, and run by hand in a release build:
 //!
 //! ```text
 //! CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true \

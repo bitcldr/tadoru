@@ -1,5 +1,4 @@
-//! The commands of `tadoru zone witness` with the server stopped (task 13 of
-//! `01-serial-witness.md`, ADR-312): the open of a command and `list`.
+//! The commands of `tadoru zone witness` with the server stopped: the open of a command and `list`.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
@@ -77,9 +76,9 @@ fn with_no_mark_no_command_makes_the_witness() {
     }
 }
 
-/// The three states of W13P-006. A store with no mark is a first start that did not finish: `list`
-/// and a command say so, and the command writes no mark. A store whose last rows sit in its `-wal`
-/// is pending for `list`, which changes no octet and no name of the store (R-W13-001). A command
+/// The three states that `list` tells apart. A store with no mark is a first start that did not
+/// finish: `list` and a command say so, and the command writes no mark. A store whose last rows sit
+/// in its `-wal` is pending for `list`, which changes no octet and no name of the store. A command
 /// opens it as it stands and folds the log in, which is the control: `list` then reads the row of
 /// the log. A mark with no store is a loss: `list` moves nothing, and a command makes the store
 /// again with the mark of a lost history. Breaks: open the look of `list` for writing, and the
@@ -274,11 +273,11 @@ pub(super) fn raised_by_hand(
 }
 
 /// A finished witness whose mark is gone and whose file does not read, or whose file is gone and
-/// whose log stands, is refused by a command with no mark (R-W13B-001): the store may hold a whole
-/// history whose mark alone was lost. `list` names it as a loss that a start reads first, and the
-/// command leaves every name and octet of the store and no mark. The control: the same damage with
-/// the mark, which the command makes again with the mark of a lost history. Break: remake the store
-/// with no mark, as the A3 fix did, and the files change and a mark appears.
+/// whose log stands, is refused by a command with no mark: the store may hold a whole history whose
+/// mark alone was lost. `list` names it as a loss that a start reads first, and the command leaves
+/// every name and octet of the store and no mark. The control: the same damage with the mark, which
+/// the command makes again with the mark of a lost history. Break: remake the store with no mark,
+/// and the files change and a mark appears.
 #[test]
 fn a_command_with_no_mark_refuses_a_damaged_store_and_changes_nothing() {
     for (marked, orphan) in [(true, false), (false, false), (false, true)] {
@@ -332,9 +331,9 @@ fn a_command_with_no_mark_refuses_a_damaged_store_and_changes_nothing() {
 }
 
 /// `list` takes the lock of the state root, so it never reads a file that a server changes under
-/// it (R-W13-001): with the lock held it refuses and names the stop of the server. The control:
-/// with the server stopped it reads. A log with frames beside a store with no mark is pending, as
-/// with the mark. Break: read with no lock, and the first case lists the rows.
+/// it: with the lock held it refuses and names the stop of the server. The control: with the server
+/// stopped it reads. A log with frames beside a store with no mark is pending, as with the mark.
+/// Break: read with no lock, and the first case lists the rows.
 #[test]
 fn list_refuses_while_a_server_holds_the_state_root() {
     let (dir, manager, _live) = serving();
@@ -358,9 +357,9 @@ fn list_refuses_while_a_server_holds_the_state_root() {
     assert!(matches!(listed(&dir).unwrap(), WitnessListing::Pending));
 }
 
-/// `list` refuses a state root with no lock file (R-W13-001): no server ran on it yet, or one is
-/// starting now, and either can change the store under the read. The control: the same state root
-/// with its lock file, which reads. Break: read where the lock file is missing.
+/// `list` refuses a state root with no lock file: no server ran on it yet, or one is starting now,
+/// and either can change the store under the read. The control: the same state root with its lock
+/// file, which reads. Break: read where the lock file is missing.
 #[test]
 fn list_refuses_a_state_root_with_no_lock_file() {
     let (dir, manager, _live) = serving();
@@ -433,8 +432,8 @@ fn a_reset_lifts_witness_bound() {
 
 /// `reset` of an apex that no zone serves deletes its row, and keeps its quarantine row, so a zone
 /// made there later still waits for the deadline. An apex whose zone is turned off keeps its row,
-/// with F at W, so the zone cannot start over behind what it served once it is turned on (D5).
-/// Break: count only a zone turned on as a zone at the apex, and the row of `off.test` goes.
+/// with F at W, so the zone cannot start over behind what it served once it is turned on. Break:
+/// count only a zone turned on as a zone at the apex, and the row of `off.test` goes.
 #[test]
 fn a_reset_forgets_an_apex_with_no_zone_and_keeps_one_turned_off() {
     let (dir, manager, _live) = serving();
@@ -572,11 +571,11 @@ fn a_failed_step_2_leaves_the_rows_and_the_quarantine_together() {
     }
 }
 
-/// The crash after the open of a command and before its step 1 (W13P-003). Where the witness was
-/// lost, the open made it again: the store stands with the mark of a lost history and a new
-/// lineage, the ledger holds no audit row, and the next start stops each zone with no row. The
-/// control: the same crash with a healthy store leaves its lineage, no mark of a lost history, and
-/// rows as they were. Break: make the store again only at step 1, and the lost case finds no store.
+/// The crash after the open of a command and before its step 1. Where the witness was lost, the
+/// open made it again: the store stands with the mark of a lost history and a new lineage, the
+/// ledger holds no audit row, and the next start stops each zone with no row. The control: the same
+/// crash with a healthy store leaves its lineage, no mark of a lost history, and rows as they were.
+/// Break: make the store again only at step 1, and the lost case finds no store.
 #[test]
 fn a_crash_before_step_1_after_a_remake_leaves_the_mark_of_a_lost_history() {
     for lost in [false, true] {
@@ -620,12 +619,12 @@ fn a_crash_before_step_1_after_a_remake_leaves_the_mark_of_a_lost_history() {
     }
 }
 
-/// A reset waits for a command that the next start decides (R-W13-C2). A generation made with the
-/// server stopped stages the zone `gone-test` at serial 1 and crashes before its flip, while the
-/// witness holds 100 for its apex. The reset is refused and the row stays, so the start that
-/// finishes the generation moves the zone past 100 and never serves behind it. The control: with
-/// no command left, the reset of an apex with no zone deletes its row. Break: leave out the guard,
-/// and the reset deletes the row, and the start serves serial 1.
+/// A reset waits for a command that the next start decides. A generation made with the server
+/// stopped stages the zone `gone-test` at serial 1 and crashes before its flip, while the witness
+/// holds 100 for its apex. The reset is refused and the row stays, so the start that finishes the
+/// generation moves the zone past 100 and never serves behind it. The control: with no command
+/// left, the reset of an apex with no zone deletes its row. Break: leave out the guard, and the
+/// reset deletes the row, and the start serves serial 1.
 #[test]
 fn a_reset_waits_for_a_command_that_the_next_start_decides() {
     for pending in [false, true] {
@@ -664,10 +663,10 @@ fn a_reset_waits_for_a_command_that_the_next_start_decides() {
 }
 
 /// The rows of a command that landed stay its answer where the read of its quarantine rows fails
-/// after step 3 (R-W13-C4): the command is done, its audit row is applied, its quarantine is empty,
-/// and the failed read is in the answer, with the rows that it wrote. The control: with no fault,
-/// the quarantine row is in the answer. Break: return the failed read as an error, and the first
-/// case is no answer.
+/// after step 3: the command is done, its audit row is applied, its quarantine is empty, and the
+/// failed read is in the answer, with the rows that it wrote. The control: with no fault, the
+/// quarantine row is in the answer. Break: return the failed read as an error, and the first case
+/// is no answer.
 #[test]
 fn a_read_that_fails_after_step_3_leaves_the_command_done() {
     for fails in [false, true] {
@@ -680,8 +679,8 @@ fn a_read_that_fails_after_step_3_leaves_the_command_done() {
             .unwrap();
         assert_eq!(done.unread.is_some(), fails);
         assert_eq!(done.quarantine.is_empty(), fails);
-        // The rows that the command wrote come back either way: the row past the bound with F
-        // moved to W, as the audit row names it (C4).
+        // The rows that the command wrote come back either way: the row past the bound with F moved
+        // to W, as the audit row names it.
         assert_eq!(done.rows.len(), 1);
         assert_eq!(done.rows[0].apex, wire("example.test"));
         let (old, new) = (done.rows[0].old.unwrap(), done.rows[0].new.unwrap());
@@ -1080,10 +1079,10 @@ fn an_accept_counts_the_stated_expire() {
 
 /// On a frozen zone, `accept` writes H. A frozen zone whose fenced row lies 2^31 - 1 past H is left
 /// out and names the reset and then the thaw with the server stopped, since no raise has room one
-/// thaw frame from H, and the other zone lands in the same one audit row. The
-/// control: the frozen zone with no row is written at H, with no edit and with an edit of its files
-/// in the configuration root that changes a record and writes H + 5 (A4). Break: write the serial
-/// of the edited files of a frozen zone, and the edited case writes H + 5.
+/// thaw frame from H, and the other zone lands in the same one audit row. The control: the frozen
+/// zone with no row is written at H, with no edit and with an edit of its files in the
+/// configuration root that changes a record and writes H + 5. Break: write the serial of the edited
+/// files of a frozen zone, and the edited case writes H + 5.
 #[test]
 fn an_accept_of_a_frozen_zone_writes_its_head() {
     for (far, edited) in [(false, false), (false, true), (true, false)] {
@@ -1142,7 +1141,7 @@ fn an_accept_of_a_frozen_zone_writes_its_head() {
                 let (id, why) = &accepted.left_out[0];
                 assert_eq!(id.as_str(), "example-test");
                 // No raise past the row has room one thaw frame from H, so the reset comes first,
-                // then the thaw with the server stopped (R-W13-C3).
+                // then the thaw with the server stopped.
                 assert!(
                     why.contains("tadoru zone witness reset example.test."),
                     "{why}"
@@ -1155,10 +1154,10 @@ fn an_accept_of_a_frozen_zone_writes_its_head() {
 }
 
 /// Each of `accept`, `raise` and `reset` refuses a finished witness whose mark is gone and whose
-/// file does not read, and leaves every name and octet of the store and no mark (R-W13B-001). The
-/// control: the same damage with the mark, where `reset` makes the store again with the mark of a
-/// lost history, and changes the files. Break: open the store as a start does with no mark, and a
-/// command moves the damaged file aside.
+/// file does not read, and leaves every name and octet of the store and no mark. The control: the
+/// same damage with the mark, where `reset` makes the store again with the mark of a lost history,
+/// and changes the files. Break: open the store as a start does with no mark, and a command moves
+/// the damaged file aside.
 #[test]
 fn every_command_with_no_mark_leaves_a_damaged_store_as_it_is() {
     for marked in [false, true] {

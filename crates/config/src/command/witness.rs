@@ -1,5 +1,4 @@
-//! The serial witness at a start (ADR-194 Decisions 2, 11 and 12,
-//! `docs/12-zone-replication/01-serial-witness.md`, "The start" and "A lost or damaged witness").
+//! The serial witness at a start.
 //!
 //! The start opens `serials.sqlite` before it recovers anything
 //! ([`ConfigManager::open_witness`]): it makes the store at the first start of this build, makes
@@ -91,9 +90,8 @@ pub(super) struct Held {
     /// (`gate.rs`).
     waits: BTreeMap<zone::ZoneId, Wait>,
     /// Each apex whose history a journal writer found spent, with the reason of its stop: no next
-    /// serial lies inside the bound (W11-002). The stop holds whichever zone serves the apex, for
-    /// as long as the process runs, and not a zone id, which can serve another apex later
-    /// (R-W11-001).
+    /// serial lies inside the bound. The stop holds whichever zone serves the apex, for as long as
+    /// the process runs, and not a zone id, which can serve another apex later.
     spent: BTreeMap<Vec<u8>, String>,
     /// The copy of the first and the last serial of every row, past the bound included, that a
     /// reader takes with no lock of the witness ([`ConfigManager::witness_serials`]). Each change
@@ -303,7 +301,7 @@ enum Stop {
     /// It lasts until the process ends, as a stop of the replay of the start.
     Lasting(String),
     /// A journal writer found the history of the apex spent: it lasts until the process ends, by
-    /// the apex (W11-002, R-W11-001).
+    /// the apex.
     Spent(String),
     /// It waits for the seed of the start, and lifts at its publish.
     Waits(String),
@@ -347,8 +345,7 @@ impl Held {
         self.rows.insert(row.apex.clone(), row);
     }
 
-    /// Read every row again from the store, after a write that failed and can still be on the
-    /// disk (W9-004).
+    /// Read every row again from the store, after a write that failed and can still be on the disk.
     ///
     /// # Errors
     ///
@@ -406,10 +403,9 @@ impl Held {
             return Some(Stop::Spent(reason.clone()));
         }
         // The mark of a spent history that the store holds, which a journal writer wrote in this
-        // process or before it. It lasts until a reset with the server stopped, and it
-        // stops whichever zone serves the apex, worked out at each publish by the apex and never
-        // kept by a zone id (R-SP-001). It comes before a fence: `accept` keeps the mark, and only
-        // the reset lifts it.
+        // process or before it. It lasts until a reset with the server stopped, and it stops
+        // whichever zone serves the apex, worked out at each publish by the apex and never kept by
+        // a zone id. It comes before a fence: `accept` keeps the mark, and only the reset lifts it.
         if let Some(row) = self.rows.get(&apex).filter(|row| row.spent_at.is_some()) {
             return Some(Stop::Spent(spent_reason(name, row.first, row.serial)));
         }
@@ -472,13 +468,13 @@ impl ConfigManager {
             .prune_applied(now)
             .map_err(WitnessStartError::Prune)?;
         // Beside it, the quarantine rows whose deadline passed, so none of them holds a place of
-        // the quarantine (R5AA-001).
+        // the quarantine.
         let pruned_quarantine = start
             .store
             .prune_quarantine(now)
             .map_err(WitnessStartError::Prune)?;
         // The rows that the publishes hold come from after the prune, so a row that it deleted
-        // holds no apex in its whole-zone time for the life of the process (R-14B-002).
+        // holds no apex in its whole-zone time for the life of the process.
         let quarantine = match pruned_quarantine {
             0 => start.rows.quarantine.clone(),
             _ => {
@@ -661,9 +657,9 @@ impl ConfigManager {
     }
 
     /// The stop of each zone of `zones` at an apex whose history a journal writer found spent, for
-    /// every publish of this process. It is kept by the apex, and never by the id of the zone, so
-    /// a zone made again at the apex under another id stops too, and an id that serves another
-    /// apex does not (R-W11-001).
+    /// every publish of this process. It is kept by the apex, and never by the id of the zone, so a
+    /// zone made again at the apex under another id stops too, and an id that serves another apex
+    /// does not.
     pub(super) fn witness_spent_of(&self, zones: &zone::Zones) -> Vec<(zone::ZoneId, Arc<str>)> {
         self.witness_stops(zones, |stop| match stop {
             Stop::Spent(reason) => Some(reason),

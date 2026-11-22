@@ -27,7 +27,7 @@ fn started_without_witness(dir: &tempfile::TempDir, now: i64) -> (ConfigManager,
 }
 
 /// A checkpoint of `example.test` by hand, so its files hold every transaction of its journal, and
-/// a journal that goes is not lost by ADR-079.
+/// a journal that goes is not lost by the rule of a lost journal.
 fn checkpointed(manager: &ConfigManager) {
     manager
         .checkpoint(
@@ -55,13 +55,14 @@ pub(super) fn seeded_pair() -> tempfile::TempDir {
     dir
 }
 
-/// A journal that is gone stops its zone with `freeze-uncertain`: `example.test` took an
-/// update and a checkpoint, and its journal is deleted with the server stopped. Phase 09 serves such a zone at its
-/// files, since the files hold every known transaction, and the next update makes the journal
-/// again. A freeze in it would be gone with no word. With the witness held, the zone stops, no
-/// move is queued for it though its row is ahead of the files, and a second start stops it too.
-/// The controls: a static zone that never had a journal serves beside it, and a start that holds
-/// no witness serves the zone at its files, as phase 09 does.
+/// A journal that is gone stops its zone with `freeze-uncertain`: `example.test` took an update and
+/// a checkpoint, and its journal is deleted with the server stopped. A process with no witness
+/// serves such a zone at its files, since the files hold every known transaction, and the next
+/// update makes the journal again. A freeze in it would be gone with no word. With the witness
+/// held, the zone stops, no move is queued for it though its row is ahead of the files, and a
+/// second start stops it too. The controls: a static zone that never had a journal serves beside
+/// it, and a start that holds no witness serves the zone at its files, as it does without the
+/// witness.
 #[test]
 fn a_journal_that_is_gone_stops_its_zone_freeze_uncertain() {
     for witness in [true, false] {
@@ -98,9 +99,9 @@ fn a_journal_that_is_gone_stops_its_zone_freeze_uncertain() {
     }
 }
 
-/// A journal that does not read stops its zone for its journal, as phase 09 does, and the start
-/// adds `freeze-uncertain` to the reason, so an operator learns at once that a statement is owed
-/// after the cut or the remake. The control: the same zone with its journal whole serves.
+/// A journal that does not read stops its zone for its journal, as it does without the witness, and
+/// the start adds `freeze-uncertain` to the reason, so an operator learns at once that a statement
+/// is owed after the cut or the remake. The control: the same zone with its journal whole serves.
 #[test]
 fn a_journal_that_does_not_read_adds_freeze_uncertain_to_its_stop() {
     for damaged in [true, false] {
@@ -135,13 +136,13 @@ fn a_journal_that_does_not_read_adds_freeze_uncertain_to_its_stop() {
 }
 
 /// A thaw that the running generation commits and that the start could not append holds the freeze
-/// state of its zone, thawed, so that stop of its journal is no doubt (ADR-309 point 4, D12 of task
-/// 12): `lab.test` is frozen, its thaw stops after the flip and before its append, and the append
-/// of the recovery fails, so the start stops the zone for the thaw that its journal lacks. A second
-/// start whose append fails stops it the same way, and a third start appends the thaw, and the zone
-/// serves. The control: the thaw lands, a second freeze follows it, and the journal is then damaged
-/// past that freeze. The running generation still commits the thaw, and the stop of the journal is
-/// a doubt, since the freeze that it can have lost came after the thaw (R-W12-003).
+/// state of its zone, thawed, so that stop of its journal is no doubt: `lab.test` is frozen, its
+/// thaw stops after the flip and before its append, and the append of the recovery fails, so the
+/// start stops the zone for the thaw that its journal lacks. A second start whose append fails
+/// stops it the same way, and a third start appends the thaw, and the zone serves. The control: the
+/// thaw lands, a second freeze follows it, and the journal is then damaged past that freeze. The
+/// running generation still commits the thaw, and the stop of the journal is a doubt, since the
+/// freeze that it can have lost came after the thaw.
 #[cfg(debug_assertions)]
 #[test]
 fn a_thaw_that_the_start_could_not_append_is_no_doubt() {
@@ -203,11 +204,11 @@ fn a_thaw_that_the_start_could_not_append_is_no_doubt() {
     }
 }
 
-/// The stop of an uncertain freeze lasts until the process ends: a generation that changes
-/// another file keeps it (D13 of task 12). A command that deletes the zone is refused, as for a
-/// frozen zone, and names the statement, so the zone and its stop stay. The control:
-/// `lab.test`, with no doubt, serves through the same generations. Break: a delete of a zone in
-/// doubt that lands, which drops what the stop holds.
+/// The stop of an uncertain freeze lasts until the process ends: a generation that changes another
+/// file keeps it. A command that deletes the zone is refused, as for a frozen zone, and names the
+/// statement, so the zone and its stop stay. The control: `lab.test`, with no doubt, serves through
+/// the same generations. Break: a delete of a zone in doubt that lands, which drops what the stop
+/// holds.
 #[test]
 fn a_generation_keeps_the_stop_of_an_uncertain_freeze() {
     let dir = seeded_pair();
@@ -391,10 +392,9 @@ fn a_remade_journal_whose_old_journal_did_not_read_stops_freeze_uncertain() {
     }
 }
 
-/// A cut or a remake of an older build holds no reading, and the start reads it as one that did
-/// not read (D2 of task 12): the row of the remake set back to no reading, as a ledger of
-/// migration 18 left it, stops the zone with the cause `older-build`. The control: the same row
-/// set to `read` serves.
+/// A cut or a remake of an older build holds no reading, and the start reads it as one that did not
+/// read: the row of the remake set back to no reading, as a ledger of migration 18 left it, stops
+/// the zone with the cause `older-build`. The control: the same row set to `read` serves.
 #[cfg(debug_assertions)]
 #[test]
 fn a_remake_of_an_older_build_reads_as_one_that_did_not_read() {
@@ -563,11 +563,11 @@ fn the_walk_follows_cuts_to_the_journal_that_began_the_numbering() {
     assert!(doubted > 0 && doubted < 30, "{doubted}");
 }
 
-/// The walk holds every row of its way back to the zone that it walks for (R-W12-002): a row
-/// that the ledger holds for another zone is a doubt, whether it is the journal that the zone
-/// reads or the first journal behind a cut that read. The ledger refuses a replacement across two
-/// zones, so the test sets the zone of the row by hand, as a restore of another ledger or a damaged
-/// one can leave it. The control: the same chain with each row of the zone gives no doubt.
+/// The walk holds every row of its way back to the zone that it walks for: a row that the ledger
+/// holds for another zone is a doubt, whether it is the journal that the zone reads or the first
+/// journal behind a cut that read. The ledger refuses a replacement across two zones, so the test
+/// sets the zone of the row by hand, as a restore of another ledger or a damaged one can leave it.
+/// The control: the same chain with each row of the zone gives no doubt.
 #[cfg(debug_assertions)]
 #[test]
 fn the_walk_holds_each_row_to_its_zone() {
@@ -620,11 +620,10 @@ fn the_walk_holds_each_row_to_its_zone() {
 }
 
 /// A row that names no zone, as a row from before migration 5 does, counts only as the journal that
-/// the zone reads, whose header the caller read (R-W122-001): behind a cut of the zone that read,
-/// it is a doubt that names it, since a restored or damaged ledger can link the cut to a journal
-/// of another zone. The controls: a first journal of an older build that names no zone, read as
-/// the current journal, gives no doubt, and so does a cut that names no zone in front of a first
-/// journal of the zone.
+/// the zone reads, whose header the caller read: behind a cut of the zone that read, it is a doubt
+/// that names it, since a restored or damaged ledger can link the cut to a journal of another zone.
+/// The controls: a first journal of an older build that names no zone, read as the current journal,
+/// gives no doubt, and so does a cut that names no zone in front of a first journal of the zone.
 #[cfg(debug_assertions)]
 #[test]
 fn the_walk_reads_a_row_with_no_zone_only_as_the_current_journal() {
@@ -933,12 +932,12 @@ fn example_files(dir: &tempfile::TempDir) -> (Payload, Payload) {
     (make, delete)
 }
 
-/// A generation that makes a zone again under an id that the start did not read finds the doubt
-/// of its freeze state from its own reading (D9 of task 12): `example-test`, whose journal a remake
-/// of a damaged one made, is deleted with the server stopped, and its journal is kept. The start
-/// does not read it. A generation of the running server makes it again over that journal, and
-/// the zone stops with `freeze-uncertain`, writes no row, and stays stopped through the next
-/// generation. The control: the same zone over its first journal serves.
+/// A generation that makes a zone again under an id that the start did not read finds the doubt of
+/// its freeze state from its own reading: `example-test`, whose journal a remake of a damaged one
+/// made, is deleted with the server stopped, and its journal is kept. The start does not read it. A
+/// generation of the running server makes it again over that journal, and the zone stops with
+/// `freeze-uncertain`, writes no row, and stays stopped through the next generation. The control:
+/// the same zone over its first journal serves.
 #[test]
 fn a_zone_made_again_over_a_journal_that_a_remake_left_unread_stops() {
     for remake in [true, false] {
@@ -1003,8 +1002,8 @@ fn an_id_that_the_start_read_keeps_the_answer_of_the_start() {
 }
 
 /// A generation that makes a zone again under an id that the start did not read, over a journal
-/// that the ledger knows and that is gone, stops it with `freeze-uncertain` (D9 of task 12). The
-/// control: the same zone made again with its journal in place serves.
+/// that the ledger knows and that is gone, stops it with `freeze-uncertain`. The control: the same
+/// zone made again with its journal in place serves.
 #[test]
 fn a_zone_made_again_over_a_journal_that_is_gone_stops() {
     for gone in [true, false] {
@@ -1059,14 +1058,13 @@ fn example_batch(make: bool, meta: String, records: Option<String>) -> Payload {
 }
 
 /// A zone made again turned off keeps the doubt that its reading found, and stops with it once it
-/// is turned on (R-W12-001): `example-test`, whose journal a remake of a damaged one made, is
-/// deleted with the server stopped and its journal kept, and a generation of the running server
-/// makes it again with `enabled = false`. The gate judges no zone that is off, and the process
-/// keeps the reading with its doubt all the same. A command of the running server that turns it on
-/// is refused, as for a frozen zone, and names the statement. Turned on with the
-/// server stopped, the next start finds it in doubt, so the zone stops with `freeze-uncertain`,
-/// and gets no row and no wait. The control: the same zone over its first journal is turned on by
-/// the running server, and serves.
+/// is turned on: `example-test`, whose journal a remake of a damaged one made, is deleted with the
+/// server stopped and its journal kept, and a generation of the running server makes it again with
+/// `enabled = false`. The gate judges no zone that is off, and the process keeps the reading with
+/// its doubt all the same. A command of the running server that turns it on is refused, as for a
+/// frozen zone, and names the statement. Turned on with the server stopped, the next start finds it
+/// in doubt, so the zone stops with `freeze-uncertain`, and gets no row and no wait. The control:
+/// the same zone over its first journal is turned on by the running server, and serves.
 #[test]
 fn a_zone_made_again_turned_off_keeps_its_doubt_once_it_is_on() {
     for remake in [true, false] {
@@ -1131,9 +1129,9 @@ fn a_zone_made_again_turned_off_keeps_its_doubt_once_it_is_on() {
 }
 
 /// A zone made again over a kept journal that does not read keeps the doubt `unread`, though the
-/// gate judges no zone that its journal stops (R-W12-001): its tail is damaged with the server
-/// stopped, and a generation of the running server makes it again. The control: the same zone
-/// over its whole journal gets no doubt.
+/// gate judges no zone that its journal stops: its tail is damaged with the server stopped, and a
+/// generation of the running server makes it again. The control: the same zone over its whole
+/// journal gets no doubt.
 #[test]
 fn a_zone_made_again_over_a_journal_that_does_not_read_keeps_its_doubt() {
     for damaged in [true, false] {
@@ -1162,12 +1160,11 @@ fn a_zone_made_again_over_a_journal_that_does_not_read_keeps_its_doubt() {
     }
 }
 
-/// A process that holds no witness keeps the reading of a zone made again under a fresh id too
-/// (R-W12-001), so an update that makes its missing journal again records `held` where the
-/// reading found no doubt: `example-test` is deleted with the server stopped and made again by a
-/// generation of a process with no witness, a checkpoint binds its files, and its journal then
-/// goes while the server runs. The
-/// control: where a remake left the kept journal unread, the update records `unread`.
+/// A process that holds no witness keeps the reading of a zone made again under a fresh id too, so
+/// an update that makes its missing journal again records `held` where the reading found no doubt:
+/// `example-test` is deleted with the server stopped and made again by a generation of a process
+/// with no witness, a checkpoint binds its files, and its journal then goes while the server runs.
+/// The control: where a remake left the kept journal unread, the update records `unread`.
 #[test]
 fn a_process_with_no_witness_keeps_the_reading_of_a_fresh_zone() {
     for remake in [false, true] {

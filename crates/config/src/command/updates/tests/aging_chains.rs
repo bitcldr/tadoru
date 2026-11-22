@@ -1,8 +1,7 @@
-//! The times of aging over the journal commands: a cut, a cut of the cut chain, the crash
-//! points of a cut, a rollback and a restore, each with a restart (A1a5 of
-//! `10-dynamic-updates-later.md`). The journal holds a carry of A1a4 and three changes of times
-//! alone, which no writer of this build writes (A3 will, after A2b). So the test writes those into
-//! the journal by hand, as `mended_four` writes its frames.
+//! The times of aging over the journal commands: a cut, a cut of the cut chain, the crash points of
+//! a cut, a rollback and a restore, each with a restart. The journal holds a carry and three
+//! changes of times alone, which no writer of this build writes. So the test writes those into the
+//! journal by hand, as `mended_four` writes its frames.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::num::NonZeroU64;
@@ -404,7 +403,7 @@ fn a_rollback_takes_the_times_of_its_files() {
     );
     assert_eq!(times_in(&live), after(0));
     // Files that differ only by marks hold the same records, so the rollback moves no serial: it
-    // compares records alone, never times (A2BP-001, review B4C-003).
+    // compares records alone, never times.
     assert_eq!(
         serial(&live),
         before,
@@ -470,7 +469,7 @@ fn soa_at(serial: u32) -> dns_proto::Record<'static> {
 
 /// The marked zone with its journal holding `changes`, one frame each from serial 1 on, written in
 /// by hand as [`timed_journal`] writes its frames. Each change carries no time, as a frame of a
-/// build before A1a4 and every frame of a turn off or a turn on.
+/// build before a frame carried a time and every frame of a turn off or a turn on.
 #[cfg(debug_assertions)]
 fn journal_of(changes: &[zone::Change]) -> tempfile::TempDir {
     let (dir, manager) = manager();
@@ -534,10 +533,10 @@ pub(super) fn checkpointed_text(manager: &ConfigManager, applied: &crate::Applie
     String::from_utf8_lossy(text).into_owned()
 }
 
-/// A checkpoint and a restart after frames that drop the time of `www` give the head's times,
-/// and the kept layout loses the mark of `www` (A2b-4, review B4C-003): a new lifetime in a frame
-/// of a build before A1a4, which carries no time, and a turn off then a turn on, which carry none.
-/// Each case keeps the layout, its spacing and the mark of `web`. Breaks: `change_between` with no
+/// A checkpoint and a restart after frames that drop the time of `www` give the head's times, and
+/// the kept layout loses the mark of `www`: a new lifetime in a frame of a build before a frame
+/// carried a time, which carries no time, and a turn off then a turn on, which carry none. Each
+/// case keeps the layout, its spacing and the mark of `web`. Breaks: `change_between` with no
 /// times; rule 6 that keeps the mark of a new lifetime with no time.
 #[cfg(debug_assertions)]
 #[test]
@@ -547,7 +546,7 @@ fn a_checkpoint_after_a_time_dropped_by_frames_takes_the_mark_away() {
     let web = format!("web.example.test. 300 {DAY_2}");
     for (label, changes, line) in [
         (
-            "a new lifetime before A1a4",
+            "a new lifetime with no time in its frame",
             vec![change_of(
                 vec![www_60.clone()],
                 vec![www_600.clone()],
@@ -604,10 +603,9 @@ fn a_checkpoint_after_a_time_dropped_by_frames_takes_the_mark_away() {
     }
 }
 
-/// A checkpoint and a restart after the five frames of [`timed_journal`], which set and clear
-/// times by frames of times alone, give the times of the head, here none, and the text holds no
-/// mark (A2b-4, review B4C-003). Break: `change_between` with no times, which keeps the marks of
-/// the file.
+/// A checkpoint and a restart after the five frames of [`timed_journal`], which set and clear times
+/// by frames of times alone, give the times of the head, here none, and the text holds no mark.
+/// Break: `change_between` with no times, which keeps the marks of the file.
 #[cfg(debug_assertions)]
 #[test]
 fn a_checkpoint_after_frames_of_times_alone_gives_the_times_of_the_head() {

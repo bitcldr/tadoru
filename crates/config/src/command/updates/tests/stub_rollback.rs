@@ -1,7 +1,7 @@
-//! A rollback over a stub zone that holds a trace of a journal of a primary (ADR-332 points 4, 5
-//! and 6, review r-stb4 R-STB4-001). A rollback that changes such a stub, or turns it into a
-//! primary, is refused, and one that drops it, or leaves it, lands. The way out is the deletion of
-//! the stub, after which the rollback makes the zone again.
+//! A rollback over a stub zone that holds a trace of a journal of a primary. A rollback that
+//! changes such a stub, or turns it into a primary, is refused, and one that drops it, or leaves
+//! it, lands. The way out is the deletion of the stub, after which the rollback makes the zone
+//! again.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::stub_patch::{
@@ -73,11 +73,11 @@ fn stub_over(target: Target) -> (tempfile::TempDir, ConfigManager, Arc<Live>, u6
 }
 
 /// A rollback that changes a stub with each trace of a journal, to other stub settings or to a
-/// primary, is refused with the words of ADR-332 and leaves the revision, the files, the journal
-/// and the rows of the history as they were. The refused rollback is a row that says `failed`,
-/// with its revision spent. Control: the same rollback with no trace lands. Breaks: the
-/// rule of a stub left out of the rollback; the trace of a rollback read from `files_held` alone,
-/// which reads no file and no ledger.
+/// primary, is refused with the words that name the deletion of the stub as the way out and leaves
+/// the revision, the files, the journal and the rows of the history as they were. The refused
+/// rollback is a row that says `failed`, with its revision spent. Control: the same rollback with
+/// no trace lands. Breaks: the rule of a stub left out of the rollback; the trace of a rollback
+/// read from `files_held` alone, which reads no file and no ledger.
 #[test]
 fn a_rollback_that_changes_a_stub_with_a_trace_is_refused() {
     let traces = [
@@ -181,12 +181,12 @@ fn a_rollback_that_drops_or_keeps_a_stub_lands() {
 }
 
 /// The way out of a rollback over a stub on a frozen journal, before the replay of a start and
-/// after it (it was a rollback that landed before ADR-332, R-STB4-001): the rollback to the
-/// primary that froze is refused with no thaw, and the deletion of the stub lands. After the
-/// replay, the rollback then makes the primary again, published frozen, so an update is refused as
-/// frozen. Before the replay, a rollback that makes a zone over a frozen journal still meets the
-/// freeze, as it did before this rule, so the test sends it after the replay there. Break: the
-/// rule of a stub left out of the rollback, which lands the first rollback.
+/// after it (it was a rollback that landed before): the rollback to the primary that froze is
+/// refused with no thaw, and the deletion of the stub lands. After the replay, the rollback then
+/// makes the primary again, published frozen, so an update is refused as frozen. Before the replay,
+/// a rollback that makes a zone over a frozen journal still meets the freeze, as it did before this
+/// rule, so the test sends it after the replay there. Break: the rule of a stub left out of the
+/// rollback, which lands the first rollback.
 #[test]
 fn a_rollback_over_a_frozen_stub_needs_its_deletion_first() {
     let refused_then_dropped = |manager: &ConfigManager, when: When| {
@@ -310,11 +310,11 @@ fn a_crash_around_the_refusal_of_a_rollback_changes_no_stub() {
     }
 }
 
-/// The accepted limit of ADR-332 point 6: a rollback over a stub with a trace that a build from
-/// before the rule staged, and a crash cut off before its flip, is finished by the start of this
-/// build without the rule, because its staged row holds no payload to check. Here the rule is off
-/// on the thread that stages it, as such a build had none. Break: a check of staged rows at the
-/// start, which this pin would then show.
+/// The accepted limit of the rule of a stub with a trace of a journal: a rollback over a stub with
+/// a trace that a build from before the rule staged, and a crash cut off before its flip, is
+/// finished by the start of this build without the rule, because its staged row holds no payload to
+/// check. Here the rule is off on the thread that stages it, as such a build had none. Break: a
+/// check of staged rows at the start, which this pin would then show.
 #[test]
 fn a_rollback_staged_before_the_rule_finishes_at_the_start() {
     let (dir, manager, _live, to) = stub_over(Target::OtherSettings);
@@ -359,12 +359,12 @@ fn static_stub_over(dir: &tempfile::TempDir, manager: &ConfigManager) {
     leave(Trace::File, dir, manager);
 }
 
-/// Review SR-002: a stub whose other files of the running generation do not read, here a
-/// `records.zone` that no longer matches its record, is still a stub by its `zone.toml`, so a
-/// rollback that changes it is refused for its trace; and one whose `zone.toml` does not read can
-/// be a stub, so a trace refuses any change of it, its drop included. Breaks: the stub read from
-/// every file of the zone, which reads the damaged stub as no stub and lands the rollback; an
-/// unread `zone.toml` read as a primary.
+/// A stub whose other files of the running generation do not read, here a `records.zone` that no
+/// longer matches its record, is still a stub by its `zone.toml`, so a rollback that changes it is
+/// refused for its trace; and one whose `zone.toml` does not read can be a stub, so a trace refuses
+/// any change of it, its drop included. Breaks: the stub read from every file of the zone, which
+/// reads the damaged stub as no stub and lands the rollback; an unread `zone.toml` read as a
+/// primary.
 #[test]
 fn a_rollback_over_a_stub_whose_files_do_not_read_is_refused() {
     for damaged in ["records.zone", "zone.toml"] {
@@ -406,10 +406,10 @@ fn a_rollback_over_a_stub_whose_files_do_not_read_is_refused() {
     }
 }
 
-/// Review SR-A-002: a blind rollback, whose running record does not read, judges its zones one at
-/// a time, so a zone of the running directory whose files do not read hides no stub with a trace.
-/// Break: the stubs read from the whole set of the running directory, which a link of another zone
-/// refuses, so no stub is judged.
+/// A blind rollback, whose running record does not read, judges its zones one at a time, so a zone
+/// of the running directory whose files do not read hides no stub with a trace. Break: the stubs
+/// read from the whole set of the running directory, which a link of another zone refuses, so no
+/// stub is judged.
 #[test]
 fn a_blind_rollback_judges_its_zones_one_at_a_time() {
     let (dir, manager, _live, to) = stub_over(Target::OtherSettings);
@@ -434,10 +434,10 @@ fn a_blind_rollback_judges_its_zones_one_at_a_time() {
     assert_eq!(running(&manager), 2);
 }
 
-/// Review SR-A-004: before the replay of a start, the reconciler holds a hand edit of a stub over a
-/// frozen journal, and the line of the wait names the start, not a thaw; after the replay, the same
-/// edit is refused with the words of decision 14 and the revision stays. Break: the line of a frozen
-/// primary for a stub.
+/// Before the replay of a start, the reconciler holds a hand edit of a stub over a frozen journal,
+/// and the line of the wait names the start, not a thaw; after the replay, the same edit is refused
+/// with the words that name the deletion of the stub as the way out and the revision stays. Break:
+/// the line of a frozen primary for a stub.
 #[test]
 fn the_reconciler_holds_a_hand_edit_of_a_frozen_stub_until_the_start() {
     let (dir, manager, _live) = frozen_stub();
@@ -476,9 +476,9 @@ fn the_reconciler_holds_a_hand_edit_of_a_frozen_stub_until_the_start() {
     assert_eq!(running(&manager), before);
 }
 
-/// Review SR-R2-001: a blind rollback over a running directory whose stub lost its `zone.toml`
-/// reads that zone as one that does not read, not as no zone, so its trace refuses the rollback.
-/// Break: a directory with no `zone.toml` read as no zone, which lands the rollback.
+/// A blind rollback over a running directory whose stub lost its `zone.toml` reads that zone as one
+/// that does not read, not as no zone, so its trace refuses the rollback. Break: a directory with
+/// no `zone.toml` read as no zone, which lands the rollback.
 #[test]
 fn a_blind_rollback_over_a_zone_with_no_metadata_is_refused() {
     let (dir, manager, _live, to) = stub_over(Target::OtherSettings);

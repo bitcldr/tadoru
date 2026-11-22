@@ -212,8 +212,8 @@ pub(super) fn crashed_at(
     drop(manager);
 }
 
-/// The row of a generation is on the disk before its pointer moves: a hook right before the
-/// rename of the pointer reads the new row and the old pointer (W9-006).
+/// The row of a generation is on the disk before its pointer moves: a hook right before the rename
+/// of the pointer reads the new row and the old pointer.
 #[test]
 fn the_row_of_a_generation_is_on_the_disk_before_its_pointer_moves() {
     let (dir, manager, _live) = running(1);
@@ -279,10 +279,10 @@ fn a_failed_write_of_the_rows_refuses_the_generation() {
 }
 
 /// A write of the rows that fails after its commit leaves its rows on the disk, and the manager
-/// reads them back, so the next judgment counts from them (W9-004). The next change of the zone
-/// at the same serial with other records then moves past the row that the failed write left, to
-/// 6, rather than meet a store that refuses one serial with two contents. The control is the
-/// refusal itself: the generation of the failed write did not land.
+/// reads them back, so the next judgment counts from them. The next change of the zone at the same
+/// serial with other records then moves past the row that the failed write left, to 6, rather than
+/// meet a store that refuses one serial with two contents. The control is the refusal itself: the
+/// generation of the failed write did not land.
 #[cfg(debug_assertions)]
 #[test]
 fn a_write_that_fails_after_its_commit_reads_its_rows_back() {
@@ -388,10 +388,10 @@ fn a_crash_before_the_flip_that_the_start_cannot_finish_moves_once_more() {
 }
 
 /// A zone keeps the row it has, with no judgment, only where the generation leaves its files as
-/// they were and builds it with the serial and the digest that the live snapshot served
-/// (R-W9A-001, R-W92-001). Every other case is judged: other records at the same serial, as a
-/// zone that served from a head of its journal and now serves at its files has, another serial,
-/// no zone served, and changed files. The table is written by hand.
+/// they were and builds it with the serial and the digest that the live snapshot served. Every
+/// other case is judged: other records at the same serial, as a zone that served from a head of its
+/// journal and now serves at its files has, another serial, no zone served, and changed files. The
+/// table is written by hand.
 #[test]
 fn a_zone_keeps_its_row_only_where_nothing_of_it_moved() {
     use super::super::generation::keeps_its_row;
@@ -423,12 +423,12 @@ fn a_zone_keeps_its_row_only_where_nothing_of_it_moved() {
     }
 }
 
-/// A zone that live serves with other records at the serial that a generation builds it at,
-/// with its files unchanged, is judged: it waits for a `SerialMove` and serves nothing unjudged,
-/// and the edit of another file lands (R-W92-001). That is not the case of a head of a journal
-/// that a generation serves at its files: the live snapshot is set by hand, as a source of content
-/// that the files do not name would set it. The control: the same generation with the live zone as
-/// its files read keeps the row and serves.
+/// A zone that live serves with other records at the serial that a generation builds it at, with
+/// its files unchanged, is judged: it waits for a `SerialMove` and serves nothing unjudged, and the
+/// edit of another file lands. That is not the case of a head of a journal that a generation serves
+/// at its files: the live snapshot is set by hand, as a source of content that the files do not
+/// name would set it. The control: the same generation with the live zone as its files read keeps
+/// the row and serves.
 #[test]
 fn a_zone_with_other_records_at_the_same_serial_is_judged() {
     for other in [false, true] {
@@ -474,9 +474,8 @@ fn a_zone_with_other_records_at_the_same_serial_is_judged() {
 }
 
 /// A change that does not name the files of a zone refuses nothing for that zone: a candidate at
-/// the bound, which the reconcile of a start meets beside an edit of another file, stops the
-/// zone, and the change lands (R-W9A-005). The control: the same candidate in an edit of its own
-/// files is refused.
+/// the bound, which the reconcile of a start meets beside an edit of another file, stops the zone,
+/// and the change lands. The control: the same candidate in an edit of its own files is refused.
 #[test]
 fn a_change_that_does_not_name_a_zone_stops_it_at_the_bound() {
     let (dir, manager, live) = running(1);
@@ -523,11 +522,11 @@ fn a_change_that_does_not_name_a_zone_stops_it_at_the_bound() {
 }
 
 /// A rollback is the way out of a bad revision, so a serial at the bound never refuses it: the
-/// rollback lands and its zone stops with `witness-bound` (R-W9A-007). Its row lies at the last
-/// serial inside the bound, so the serial that the rollback moves to passes it. The stop logs the
-/// line of a stop at the bound, with its fields: the serial of the row, 2^31, since the
-/// zone put back at 1 lies inside the bound and the move past the row has no room. The control: a row ten serials short
-/// of the last, and the rollback serves past it with no such line.
+/// rollback lands and its zone stops with `witness-bound`. Its row lies at the last serial inside
+/// the bound, so the serial that the rollback moves to passes it. The stop logs the line of a stop
+/// at the bound, with its fields: the serial of the row, 2^31, since the zone put back at 1 lies
+/// inside the bound and the move past the row has no room. The control: a row ten serials short of
+/// the last, and the rollback serves past it with no such line.
 #[test]
 fn a_rollback_past_the_bound_lands_with_its_zone_stopped() {
     for (last, stops) in [(1u32 << 31, true), ((1u32 << 31) - 10, false)] {
@@ -631,9 +630,9 @@ fn a_hand_edit_that_keeps_the_serial_moves_it_in_its_text() {
 }
 
 /// A generation that turns on a zone whose apex served past its text moves the serial in a file
-/// that the command did not name, and the row of the command says so once, after its checks
-/// (W9-001): it names the `records.zone` beside the `zone.toml`. The control: the command that
-/// turned the zone off names its `zone.toml` alone.
+/// that the command did not name, and the row of the command says so once, after its checks: it
+/// names the `records.zone` beside the `zone.toml`. The control: the command that turned the zone
+/// off names its `zone.toml` alone.
 #[test]
 fn the_row_of_a_command_names_the_text_that_its_move_rewrote() {
     let (dir, manager, live) = running(1);
@@ -671,9 +670,9 @@ fn the_row_of_a_command_names_the_text_that_its_move_rewrote() {
     assert!(root.contains("(6 3600"), "{root}");
 }
 
-/// The warning of phase 09 for a serial that stays comes where no witness judged the zone, as
-/// in a process with no witness, and gives way to the line of the move where the witness judged
-/// it. The control is the first half: the same edit, with no witness held.
+/// The warning for a serial that stays comes where no witness judged the zone, as in a process with
+/// no witness, and gives way to the line of the move where the witness judged it. The control is
+/// the first half: the same edit, with no witness held.
 #[test]
 fn the_warning_of_a_serial_that_stays_gives_way_to_the_move() {
     let (dir, manager, _live) = running(1);
@@ -763,11 +762,11 @@ fn a_text_moved_to_a_serial_reads_as_the_text_written_at_it() {
     }
 }
 
-/// A static zone whose journal holds nothing past its base, as after a freeze and its thaw,
-/// serves its files, which hold every transaction of it: its hand edit with a kept serial moves
-/// the serial in its text, serves it with no stopped window, and writes no frame (R-W9A-002, the
-/// maintainer's choice of 2026-10-30). The control of a zone whose journal adds changes past its
-/// base is `a_zone_that_serves_its_journal_waits_for_a_serial_move`.
+/// A static zone whose journal holds nothing past its base, as after a freeze and its thaw, serves
+/// its files, which hold every transaction of it: its hand edit with a kept serial moves the serial
+/// in its text, serves it with no stopped window, and writes no frame (the maintainer's choice of
+/// 2026-10-30). The control of a zone whose journal adds changes past its base is
+/// `a_zone_that_serves_its_journal_waits_for_a_serial_move`.
 #[test]
 fn a_zone_whose_journal_holds_nothing_past_its_base_moves_in_its_text() {
     let (dir, manager, live) = running(1);
@@ -810,8 +809,8 @@ fn a_zone_whose_journal_holds_nothing_past_its_base_moves_in_its_text() {
 }
 
 /// A hand edit of a zone that waits for the witness, which a wait for a restart keeps, gives no
-/// warning to raise the serial by hand: the witness moves it (R-W9A-006). The control is the first
-/// half of `the_warning_of_a_serial_that_stays_gives_way_to_the_move`, where no witness is held.
+/// warning to raise the serial by hand: the witness moves it. The control is the first half of
+/// `the_warning_of_a_serial_that_stays_gives_way_to_the_move`, where no witness is held.
 #[test]
 fn a_waiting_zone_gets_no_warning_to_raise_its_serial() {
     let (_dir, manager, _live) = super::waits::waiting();
@@ -1035,10 +1034,10 @@ fn lowered<T>(bounds: (Option<u64>, Option<u64>), run: impl FnOnce() -> T) -> T 
     ran
 }
 
-/// A move that would take the set past its bound refuses the edit with that bound and its way
-/// out, and stops the zone of a rollback, which lands (R-W9-002). A move that would take the file
-/// past its own bound refuses the edit and says to make the file smaller (R-W9A-003). The
-/// controls: the same edit with the bounds as they are lands, and moves.
+/// A move that would take the set past its bound refuses the edit with that bound and its way out,
+/// and stops the zone of a rollback, which lands. A move that would take the file past its own
+/// bound refuses the edit and says to make the file smaller. The controls: the same edit with the
+/// bounds as they are lands, and moves.
 #[test]
 fn a_move_past_a_bound_refuses_an_edit_and_stops_a_rollback() {
     let (_dir, manager, live) = running(1);
@@ -1093,10 +1092,10 @@ fn a_move_past_a_bound_refuses_an_edit_and_stops_a_rollback() {
 }
 
 /// The bound of the set counts the set as each move leaves it, so a move that shrinks its text
-/// leaves room for a later move that grows another (R-W92-003). Zone `a-test`, written at serial
-/// 4294967290 behind its row of 5, moves to 6 and loses nine octets. Then `lab-test`, written at its
-/// row of 9 with other records, moves to 10 and gains one. With the bound of the set at the size of
-/// the set that they leave, the edit lands. The control: one octet below it, the edit is refused.
+/// leaves room for a later move that grows another. Zone `a-test`, written at serial 4294967290
+/// behind its row of 5, moves to 6 and loses nine octets. Then `lab-test`, written at its row of 9
+/// with other records, moves to 10 and gains one. With the bound of the set at the size of the set
+/// that they leave, the edit lands. The control: one octet below it, the edit is refused.
 #[test]
 fn the_bound_of_the_set_credits_a_move_that_shrinks_its_text() {
     let (_dir, manager, live) = running(9);
@@ -1151,7 +1150,7 @@ fn the_bound_of_the_set_credits_a_move_that_shrinks_its_text() {
 
 /// A change that does not name the files of a zone writes no text of it: a zone whose text an
 /// `$INCLUDE` line splits, behind its row, meets the reconcile of a start with an edit of another
-/// file, and the edit lands while the zone waits for its move (R-W9A-005). The control is
+/// file, and the edit lands while the zone waits for its move. The control is
 /// `a_hand_edit_that_cannot_take_its_serial_is_refused_with_the_serial_to_write`, where the edit
 /// names the zone.
 #[test]
@@ -1193,10 +1192,10 @@ fn a_bystander_that_cannot_take_its_serial_waits() {
     assert!(manager.witness_wait_of(&super::waits::lab()).is_some());
 }
 
-/// A zone that the replay of a generation serves from its journal is no text to move (W9-002):
-/// a dynamic zone with a transaction, turned off while its apex served past it and turned on
-/// again, waits for a `SerialMove`, serves nothing until then, and the move serves past the row
-/// (D2). The control: turned on with its row as it was, it serves at once.
+/// A zone that the replay of a generation serves from its journal is no text to move: a dynamic
+/// zone with a transaction, turned off while its apex served past it and turned on again, waits for
+/// a `SerialMove`, serves nothing until then, and the move serves past the row. The control: turned
+/// on with its row as it was, it serves at once.
 #[test]
 fn a_zone_that_serves_its_journal_waits_for_a_serial_move() {
     for raised in [true, false] {
@@ -1313,8 +1312,8 @@ fn the_start_finishes_the_projection_of_a_moved_text() {
 
 /// A projection of a moved edit that fails leaves the edit at its old serial in the root. The
 /// reconcile that runs once the command lets go of the lock reads it as the server's unfinished
-/// write, which the record of the generation binds, and makes no revision of it (W9-007). The
-/// control: an edit that the gate did not move is an edit of its own, which a reconcile takes.
+/// write, which the record of the generation binds, and makes no revision of it. The control: an
+/// edit that the gate did not move is an edit of its own, which a reconcile takes.
 #[test]
 fn a_reconcile_after_a_failed_projection_takes_the_moved_edit_as_the_servers() {
     let (dir, manager, live) = running(1);
@@ -1342,8 +1341,9 @@ fn a_reconcile_after_a_failed_projection_takes_the_moved_edit_as_the_servers() {
 /// A moved edit whose projection failed keeps its binding through an unrelated generation whose
 /// projection fails too: the record of the later generation carries the move, so the reconcile
 /// after them takes the edit in the root as the server's, and makes no revision, no serial and no
-/// frame of it (R-W9-001). The control is `a_reconcile_after_a_failed_projection_takes_the_moved_edit_as_the_servers`,
-/// with no generation between.
+/// frame of it. The control is
+/// `a_reconcile_after_a_failed_projection_takes_the_moved_edit_as_the_servers`, with no generation
+/// between.
 #[test]
 fn an_unrelated_generation_keeps_the_binding_of_a_moved_edit() {
     let (dir, manager, live) = running(1);
@@ -1378,12 +1378,11 @@ fn an_unrelated_generation_keeps_the_binding_of_a_moved_edit() {
     assert_eq!(super::waits::lab_transactions(&dir), []);
 }
 
-/// A zone moved twice in a row, with both projections failing, keeps the binding of the first
-/// edit: the edit in the root at its old serial is still the server's, so the reconcile after
-/// them makes no revision, no serial and no frame of it (R-W92-002). The record of the second
-/// generation binds the first edit beside its own. The control is
-/// `an_unrelated_generation_keeps_the_binding_of_a_moved_edit`, where the second generation does
-/// not move the zone.
+/// A zone moved twice in a row, with both projections failing, keeps the binding of the first edit:
+/// the edit in the root at its old serial is still the server's, so the reconcile after them makes
+/// no revision, no serial and no frame of it. The record of the second generation binds the first
+/// edit beside its own. The control is `an_unrelated_generation_keeps_the_binding_of_a_moved_edit`,
+/// where the second generation does not move the zone.
 #[test]
 fn a_zone_moved_again_keeps_the_binding_of_its_first_edit() {
     let (dir, manager, live) = running(1);
@@ -1467,11 +1466,11 @@ pub(super) fn seat_row(manager: &ConfigManager, apex: &str, serial: u32) {
     held.rows.insert(row.apex.clone(), row);
 }
 
-/// An import of a zone over a kept journal that ends in a freeze at H, where its apex served
-/// H + 2^31 - 1, is refused: no thaw from H could move past that row in one step. The refusal
-/// names another id and the thaw with the server stopped, and no cut or remake, which do not drop a
-/// standing freeze (ADR-312, R-W102-005). The controls: at H + 2^31 - 2 the zone comes in frozen and waits
-/// for `--serial-bump`, and with no row it comes in frozen and serves.
+/// An import of a zone over a kept journal that ends in a freeze at H, where its apex served H +
+/// 2^31 - 1, is refused: no thaw from H could move past that row in one step. The refusal names
+/// another id and the thaw with the server stopped, and no cut or remake, which do not drop a
+/// standing freeze. The controls: at H + 2^31 - 2 the zone comes in frozen and waits for
+/// `--serial-bump`, and with no row it comes in frozen and serves.
 #[test]
 fn an_import_over_a_kept_frozen_journal_checks_the_bound_from_its_head() {
     const H: u32 = 5;
@@ -1564,8 +1563,8 @@ fn a_zone_served_frozen_before_is_not_checked_again() {
 }
 
 /// A row behind the frozen head H needs nothing of a thaw, since any serial ahead of H is ahead of
-/// it: an import over a kept journal frozen at 100, where the apex served 3, lands frozen and
-/// takes its row (R-W9A-004). The control: a row 2^31 - 1 past H is refused, in
+/// it: an import over a kept journal frozen at 100, where the apex served 3, lands frozen and takes
+/// its row. The control: a row 2^31 - 1 past H is refused, in
 /// `an_import_over_a_kept_frozen_journal_checks_the_bound_from_its_head`.
 #[test]
 fn a_row_behind_the_frozen_head_passes_the_bound_from_it() {
@@ -1591,9 +1590,9 @@ fn a_row_behind_the_frozen_head_passes_the_bound_from_it() {
     );
 }
 
-/// A rollback that brings back a zone over a kept journal frozen at H, where the apex served
-/// H + 2^31 - 1, is the way out of a bad revision: it lands, and the zone stops with the way out of
-/// the bound from H (R-W9A-007).
+/// A rollback that brings back a zone over a kept journal frozen at H, where the apex served H +
+/// 2^31 - 1, is the way out of a bad revision: it lands, and the zone stops with the way out of the
+/// bound from H.
 #[test]
 fn a_rollback_over_a_kept_frozen_journal_past_the_bound_stops_the_zone() {
     const H: u32 = 5;

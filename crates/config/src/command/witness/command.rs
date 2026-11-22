@@ -18,7 +18,7 @@ use state::{
 use super::super::ConfigManager;
 use super::WitnessStartError;
 
-/// What `list` finds, beside the mark `witness_since` (W13P-006).
+/// What `list` finds, beside the mark `witness_since`.
 #[derive(Debug)]
 pub enum WitnessListing {
     /// No start of this build made the witness: no mark, and no store.
@@ -29,7 +29,7 @@ pub enum WitnessListing {
     /// A store of an older build, which the next start or command brings to this build.
     Older { version: u32 },
     /// A log with frames beside the file, which the next start or command folds in. `list` changes
-    /// nothing, so it does not read the rows until then (R-W13-001).
+    /// nothing, so it does not read the rows until then.
     Pending,
     /// The witness is lost: the mark, and no store, a file that does not read, or the log of a
     /// store with no file. The next start, or `accept`, `raise` or `reset`, makes it again with the
@@ -42,7 +42,7 @@ pub enum WitnessListing {
     },
     /// No mark, and a file that does not read or the log of a store with no file. A store existed,
     /// and its mark is gone too. The commands refuse it, so that none of them gives up a history
-    /// whose mark alone was lost: start the server first, which reads it as a loss (R-W13B-001).
+    /// whose mark alone was lost: start the server first, which reads it as a loss.
     UnmarkedLoss { cause: String },
 }
 
@@ -55,23 +55,23 @@ pub enum WitnessCommandError {
          row to {0}"
     )]
     NotMade(&'static str),
-    /// No mark, and a store that does not read: the mark and the store are both gone or damaged.
-    /// A command does not make a new history then (R-W13B-001).
+    /// No mark, and a store that does not read: the mark and the store are both gone or damaged. A
+    /// command does not make a new history then.
     #[error(
         "the mark that the serial witness exists is gone, and serials.sqlite does not read, so \
          nothing says whether a history stands. Start the server first, which reads it as a lost \
          witness and makes it again, then stop it and run this again"
     )]
     Unmarked,
-    /// A server holds the state root, and `list` reads the store with the server stopped, so
-    /// that nothing changes the file while it reads (R-W13-001).
+    /// A server holds the state root, and `list` reads the store with the server stopped, so that
+    /// nothing changes the file while it reads.
     #[error(
         "{0}\nthis needs the state root to itself. Stop the server, run this again, and start it \
          afterwards"
     )]
     Held(state::StoreError),
     /// The state root has no lock file, so `list` cannot hold it: no server ran on it yet, or one
-    /// is starting now (R-W13-001).
+    /// is starting now.
     #[error(
         "the state root has no lock file, so no server ran on it yet, or one is starting now. \
          Start the server once, then stop it and run this again"
@@ -141,14 +141,14 @@ pub struct WitnessCommandDone {
     /// start or command settles the audit row.
     pub unsettled: Option<state::StoreError>,
     /// The read of the quarantine rows after step 3 that failed, where it did. The rows landed all
-    /// the same, and `quarantine` is empty: `tadoru zone witness list` shows them (R-W13-C4).
+    /// the same, and `quarantine` is empty: `tadoru zone witness list` shows them.
     pub unread: Option<state::StoreError>,
 }
 
-/// Where a test stops an audited command (W13P-003, task 14). A stop at a crash point returns a
-/// refusal that names it, and nothing of the command runs past it, as a crash there leaves the
-/// two stores. The other stops make a step fail. A test of the binary reaches each of them
-/// through [`stop_next_witness_command_for_tests`].
+/// Where a test stops an audited command. A stop at a crash point returns a refusal that names it,
+/// and nothing of the command runs past it, as a crash there leaves the two stores. The other stops
+/// make a step fail. A test of the binary reaches each of them through
+/// [`stop_next_witness_command_for_tests`].
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WitnessCommandStop {
@@ -279,7 +279,7 @@ pub fn witness_list(roots: &crate::Roots) -> Result<WitnessListing, WitnessComma
             return Err(WitnessCommandError::Held(error));
         }
         // No lock file: no server ran on this state root yet, or one is starting now, or its file
-        // was unlinked under a server that runs. None of them is safe to read (R-W13-001).
+        // was unlinked under a server that runs. None of them is safe to read.
         Err(_) if !state_root.join(state::owner::FILE).exists() => {
             return Err(WitnessCommandError::NoLock);
         }
@@ -422,9 +422,9 @@ fn accepted_write(
 /// The first and the last serial that a `raise` past the row of F `first` and W `witness` can take,
 /// for a zone frozen at `head` where it is: ahead of W, with room for one more serial inside the
 /// bound from F, and one thaw frame from H. Each rule is an arc of the circle of serials, and any
-/// two of them are shorter together than the circle, so the serials that keep all three are one arc, which can cross the wrap of
-/// 2^32 and can begin at H rather than at W plus 1, where W lies behind H (R-W13-C3). `None` where
-/// no serial keeps all three.
+/// two of them are shorter together than the circle, so the serials that keep all three are one
+/// arc, which can cross the wrap of 2^32 and can begin at H rather than at W plus 1, where W lies
+/// behind H. `None` where no serial keeps all three.
 pub(in crate::command) fn raise_room(
     first: u32,
     witness: u32,
@@ -459,11 +459,11 @@ fn overlap((a, a_len): (u32, u32), (b, b_len): (u32, u32)) -> Option<(u32, u32)>
     None
 }
 
-/// The way past the row of F `first` and W `witness` for the zone `id` at `apex`, frozen at
-/// `head` where it is, as `accept` and `raise` name it (R-W13-C3, A1, A2). Where a `raise` past W
-/// has room, it names that raise, and then the start, or the start and the thaw. Where none has
-/// room, it names the reset first, which lifts a fence and gives the history room, then the thaw
-/// with the server stopped or in the server, as `zone::thaw_reaches` says, or the start alone.
+/// The way past the row of F `first` and W `witness` for the zone `id` at `apex`, frozen at `head`
+/// where it is, as `accept` and `raise` name it. Where a `raise` past W has room, it names that
+/// raise, and then the start, or the start and the thaw. Where none has room, it names the reset
+/// first, which lifts a fence and gives the history room, then the thaw with the server stopped or
+/// in the server, as `zone::thaw_reaches` says, or the start alone.
 fn way_past(
     id: &zone::ZoneId,
     apex: &str,
@@ -502,7 +502,7 @@ fn way_past(
 }
 
 /// The refusal of a write on zone `id` whose freeze state is not certain and whose head does not
-/// read (RVA-007). It is about reading H, and names no way out of a thaw.
+/// read. It is about reading H, and names no way out of a thaw.
 fn unknown_head(id: &str) -> WitnessCommandError {
     WitnessCommandError::Refused(format!(
         "the freeze state of zone {id} is not certain, and the head of its journal does not read, \
@@ -513,8 +513,8 @@ fn unknown_head(id: &str) -> WitnessCommandError {
 
 impl ConfigManager {
     /// `reset <apex>` at `now` by `actor`: the history of the apex starts again on purpose. With a
-    /// zone of the running revision at the apex, turned on or off and of any id, F becomes W
-    /// (ADR-312 D5). With none, the row goes, and its quarantine row stays.
+    /// zone of the running revision at the apex, turned on or off and of any id, F becomes W. With
+    /// none, the row goes, and its quarantine row stays.
     ///
     /// # Errors
     ///
@@ -552,9 +552,9 @@ impl ConfigManager {
         self.audited(opened, WitnessCommandKind::Reset, &[write], actor, now)
     }
 
-    /// The refusal of a command of the witness while the next start must decide what a zone
-    /// serves first: a command of the last run that did not finish, which can stage a zone at an
-    /// apex, or a thaw that waits for its append (R-W13-C2). The command writes nothing then.
+    /// The refusal of a command of the witness while the next start must decide what a zone serves
+    /// first: a command of the last run that did not finish, which can stage a zone at an apex, or
+    /// a thaw that waits for its append. The command writes nothing then.
     ///
     /// # Errors
     ///
@@ -583,13 +583,13 @@ impl ConfigManager {
     }
 
     /// `raise <apex> <serial>` at `now` by `actor`, with the largest EXPIRE that a secondary can
-    /// hold, `max_expire`, or the EXPIRE of the SOA of the zone at the apex where it is left out.
-    /// A new row takes F and W at `serial`. A row that exists keeps F, and takes W at `serial`,
-    /// with W plus 1 still inside the bound. On a zone that is frozen or `freeze-uncertain`,
-    /// `serial` stays less than 2^31 - 1 ahead of H (SWE-003). `old_serials` is the arc that
-    /// `--old-serials` states: every serial that a secondary of the apex can still hold. The
-    /// quarantine row takes it in place of its arc, and `None` writes every serial (ADR-322 point
-    /// 2). The server cannot check it, as it cannot check `max_expire`.
+    /// hold, `max_expire`, or the EXPIRE of the SOA of the zone at the apex where it is left out. A
+    /// new row takes F and W at `serial`. A row that exists keeps F, and takes W at `serial`, with
+    /// W plus 1 still inside the bound. On a zone that is frozen or `freeze-uncertain`, `serial`
+    /// stays less than 2^31 - 1 ahead of H. `old_serials` is the arc that `--old-serials` states:
+    /// every serial that a secondary of the apex can still hold. The quarantine row takes it in
+    /// place of its arc, and `None` writes every serial. The server cannot check it, as it cannot
+    /// check `max_expire`.
     ///
     /// # Errors
     ///
@@ -624,7 +624,7 @@ impl ConfigManager {
         let head = at_apex.map_or(state::FreezeHead::NotFrozen, |held| held.head);
         let id = at_apex.map(|held| held.zone.id().to_string());
         let zone_word = id.clone().unwrap_or_default();
-        // A row that no raise can pass names the reset first, whatever the serial (A1, R-W13-C3).
+        // A row that no raise can pass names the reset first, whatever the serial.
         if let Some(row) = rows.rows.iter().find(|row| row.apex == wire) {
             let frozen = match head {
                 state::FreezeHead::FrozenAt(frozen) => Some(frozen),
@@ -715,9 +715,9 @@ impl ConfigManager {
         self.audited(opened, WitnessCommandKind::Raise, &[write], actor, now)
     }
 
-    /// Each zone of the operator of the running revision as the next start serves it, read with
-    /// the server stopped and nothing written, as `tadoru zone export` reads one, with its freeze
-    /// for the bound from H. The freeze state of a zone in doubt comes from the reading of task 12.
+    /// Each zone of the operator of the running revision as the next start serves it, read with the
+    /// server stopped and nothing written, as `tadoru zone export` reads one, with its freeze for
+    /// the bound from H. The freeze state of a zone in doubt comes from the reading of its journal.
     ///
     /// # Errors
     ///
@@ -919,7 +919,7 @@ impl ConfigManager {
         if stop_here(WitnessCommandStop::ReadFailsAfterStepThree) {
             store.fail_next_read();
         }
-        // The rows landed: a read for the answer that fails leaves the command done (R-W13-C4).
+        // The rows landed: a read for the answer that fails leaves the command done.
         let (quarantine, unread) = match store.read_all() {
             Ok(rows) => (
                 rows.quarantine
@@ -952,7 +952,7 @@ impl ConfigManager {
     /// [`WitnessCommandError::NotMade`], [`WitnessCommandError::FirstStartUnfinished`] and
     /// [`WitnessCommandError::Unmarked`] where no mark stands: the next start decides those, and
     /// the command changes no file. A store that does not read with no mark beside it can hold a
-    /// whole history whose mark alone was lost, so no command makes a new one (R-W13B-001).
+    /// whole history whose mark alone was lost, so no command makes a new one.
     /// [`WitnessCommandError::Open`] by the stage of the open that failed.
     pub fn open_for_command(
         &self,

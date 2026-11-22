@@ -1,13 +1,12 @@
-//! The serial witness of a restore (ADR-194 Decision 13, ADR-197, ADR-317,
-//! `docs/12-zone-replication/01-serial-witness.md`, "Backup and restore", task 17).
+//! The serial witness of a restore.
 //!
 //! A restore meets the witness twice. Before its mark `restore-unfinished`, the preflight
 //! ([`WitnessRestore::preflight`]) settles the audit rows of the node against the ledger in place
-//! and runs the preview of the merge, so each refusal of the merge comes while nothing is
-//! replaced. After its files, the merge ([`WitnessRestore::merge`]) settles the restored ledger,
-//! opens the witness as a start does, merges the copy of the archive, and writes the mark
-//! `witness_since` where a store stands. The order of the settles is the one of task 6: the stores
-//! in place first, then the restored ledger, then the open entries of the copy inside the merge.
+//! and runs the preview of the merge, so each refusal of the merge comes while nothing is replaced.
+//! After its files, the merge ([`WitnessRestore::merge`]) settles the restored ledger, opens the
+//! witness as a start does, merges the copy of the archive, and writes the mark `witness_since`
+//! where a store stands. The order of the settles is this: the stores in place first, then the
+//! restored ledger, then the open entries of the copy inside the merge.
 //!
 //! Neither step logs: a restore is a command, with no log of its own, so it prints the lines that
 //! [`restore_settle_line`] gives.
@@ -41,8 +40,8 @@ pub enum WitnessRestoreError {
     /// cause that the error names.
     #[error("{0}")]
     Store(StoreError),
-    /// A name of the witness here holds a link, a file of another kind or a file of two names
-    /// (W17P-003), with the way out of the stage of the restore (A-004).
+    /// A name of the witness here holds a link, a file of another kind or a file of two names, with
+    /// the way out of the stage of the restore.
     #[error("{} {why}, so the serial witness there is not the state root's alone. {}", path.display(), not_plain_way_out(*stage))]
     NotPlain {
         path: std::path::PathBuf,
@@ -130,7 +129,7 @@ impl WitnessRestoreError {
 }
 
 /// A refusal of the witness of a restore, with each settle that it wrote before the refusal: a
-/// settle stands, and nothing else names it, so the restore prints its line (C-003).
+/// settle stands, and nothing else names it, so the restore prints its line.
 #[derive(Debug, thiserror::Error)]
 #[error("{error}")]
 pub struct WitnessRestoreRefused {
@@ -351,9 +350,9 @@ impl WitnessRestore<'_> {
                 Some(&**store)
             }
             WitnessHere::Lost { problem } => {
-                // The ledger that the restore puts in place must say that a witness existed, or
-                // the merge reads no mark and no store as a first start, and the lost history of
-                // this node is forgotten (A-001, ADR-317 point 6).
+                // The ledger that the restore puts in place must say that a witness existed, or the
+                // merge reads no mark and no store as a first start, and the lost history of this
+                // node is forgotten.
                 staged.mark_witness_since(self.now).map_err(&store_error)?;
                 preflight.here = WitnessHereKind::Lost;
                 preflight.lost_cause = Some(problem.clone());
@@ -397,16 +396,16 @@ impl WitnessRestore<'_> {
         Ok(preflight)
     }
 
-    /// The dry run of the preflight, which changes no file of `state_root` and none of `staged`
-    /// (D6 of the plan of the batch): it holds the names of the witness of `state_root` to a
-    /// regular file of one name, as the preflight does, then copies
-    /// `control.sqlite` and `serials.sqlite` of `state_root`, each with its `-wal` and its `-shm`,
-    /// and the ledger in `staged` that the restore puts in place, into `scratch`, and runs
-    /// [`WitnessRestore::preflight`] on the copies. `staged` is the directory of that ledger, or
-    /// `state_root` itself where the archive carries none and the ledger here stays. The caller
-    /// holds the lock of the state root, so no writer changes a store while it is copied, and each
-    /// copy is the file itself, so a damaged witness, a lone log and a log that waits read as the
-    /// preflight reads them. `copy` is the copy of the archive, which the preview reads alone.
+    /// The dry run of the preflight, which changes no file of `state_root` and none of `staged`: it
+    /// holds the names of the witness of `state_root` to a regular file of one name, as the
+    /// preflight does, then copies `control.sqlite` and `serials.sqlite` of `state_root`, each with
+    /// its `-wal` and its `-shm`, and the ledger in `staged` that the restore puts in place, into
+    /// `scratch`, and runs [`WitnessRestore::preflight`] on the copies. `staged` is the directory
+    /// of that ledger, or `state_root` itself where the archive carries none and the ledger here
+    /// stays. The caller holds the lock of the state root, so no writer changes a store while it is
+    /// copied, and each copy is the file itself, so a damaged witness, a lone log and a log that
+    /// waits read as the preflight reads them. `copy` is the copy of the archive, which the preview
+    /// reads alone.
     ///
     /// # Errors
     ///
@@ -427,7 +426,7 @@ impl WitnessRestore<'_> {
             false => RestoreStage::Preflight,
         };
         let (here, staged_at) = (scratch.join("here"), scratch.join("staged"));
-        // A refusal names the files of the node, and no path of their copies (A-001).
+        // A refusal names the files of the node, and no path of their copies.
         let mut places = vec![(here.as_path(), state_root)];
         if staged != state_root {
             places.push((staged_at.as_path(), staged));
@@ -698,7 +697,7 @@ pub(super) enum CopyFailed {
 
 /// Copy every byte of `source` into `target`, and say which side failed. A read that fails is the
 /// file of the node, which the run with `--yes` reads too; a write that fails is the scratch copy
-/// of the dry run alone (A-19-002 of task 19b).
+/// of the dry run alone.
 pub(super) fn copy_bytes(
     source: &mut impl std::io::Read,
     target: &mut impl std::io::Write,
@@ -813,10 +812,9 @@ impl WitnessRestored {
     }
 }
 
-/// Whether the process of a restore holds the serial witness for the revision of the restore
-/// (ADR-317 point 7, D5 of the plan of the batch): only where a store stands under `state_root`
-/// after the merge. Where the node has no witness and the archive no copy, the merge made none,
-/// and the next start is a first start.
+/// Whether the process of a restore holds the serial witness for the revision of the restore: only
+/// where a store stands under `state_root` after the merge. Where the node has no witness and the
+/// archive no copy, the merge made none, and the next start is a first start.
 pub fn restore_holds_witness(restored: &WitnessRestored, state_root: &Path) -> bool {
     restored.found.is_some()
         && std::fs::symlink_metadata(state_root.join(state::witness::FILE))
@@ -855,10 +853,10 @@ fn merge_lines(merge: &WitnessMerge, preview: bool) -> Vec<String> {
     lines
 }
 
-/// The way out of a row that keeps its serial `witness` where the copy holds `copy`, at or past
-/// the bound from the first serial of the row (`MergeKind::TwoFirstsPastBound`): the commands that
-/// take the zone past `copy`, with the server stopped. It holds where the zone serves `witness`, as
-/// a zone whose row it is does, and for every scheme of its serial (R-B14-002).
+/// The way out of a row that keeps its serial `witness` where the copy holds `copy`, at or past the
+/// bound from the first serial of the row (`MergeKind::TwoFirstsPastBound`): the commands that take
+/// the zone past `copy`, with the server stopped. It holds where the zone serves `witness`, as a
+/// zone whose row it is does, and for every scheme of its serial.
 ///
 /// A reset makes `witness` the first serial F. A raise then passes `copy` only where `copy + 2`
 /// stays less than 2^31 from F, so one round, a reset, a raise to `copy + 1` and a start, serves
@@ -964,10 +962,10 @@ impl RestoreJudgment {
     }
 }
 
-/// The judgment of each zone of `restored`, the revision that a restore puts back, against the
-/// rows that `preflight` says stand after it, at `now`: each zone that moves, and each that stops.
-/// It judges the files, as the gate of the revision does for a zone that serves them. A zone that
-/// its journal serves can move once more at the next start (SWA-12).
+/// The judgment of each zone of `restored`, the revision that a restore puts back, against the rows
+/// that `preflight` says stand after it, at `now`: each zone that moves, and each that stops. It
+/// judges the files, as the gate of the revision does for a zone that serves them. A zone that its
+/// journal serves can move once more at the next start.
 pub fn restore_judgments(
     restored: &crate::Unserved,
     preflight: &WitnessPreflight,

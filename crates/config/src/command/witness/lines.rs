@@ -1,5 +1,4 @@
-//! The lines that the commands of `tadoru zone witness` print (task 13g of
-//! `docs/12-zone-replication/01-serial-witness.md`, ADR-312).
+//! The lines that the commands of `tadoru zone witness` print.
 //!
 //! The command line prints these lines and nothing of its own, so the words of each command are
 //! held by the tests of this crate.
@@ -136,11 +135,10 @@ fn expire_words(expire: Option<u32>) -> String {
     expire.map_or_else(|| String::from("unknown"), |expire| expire.to_string())
 }
 
-/// The line of the whole-zone time of one apex: the deadline that the
-/// quarantine row records, and the serials that the zone must serve past its arc of old serials.
-/// An arc that no serial passes names `raise` with `--old-serials` (IX14B-P-003). It says nothing
-/// that holds only while zone transfers are open, since the binary can open the witness while
-/// transfers stay shut.
+/// The line of the whole-zone time of one apex: the deadline that the quarantine row records, and
+/// the serials that the zone must serve past its arc of old serials. An arc that no serial passes
+/// names `raise` with `--old-serials`. It says nothing that holds only while zone transfers are
+/// open, since the binary can open the witness while transfers stay shut.
 fn quarantine_line(row: &QuarantineRow) -> String {
     let past = match (row.old.ahead(), row.old.is_every()) {
         (Some(ahead), _) if ahead.span() == 0 => format!(
@@ -398,7 +396,7 @@ fn row_line(row: &IntendedRow) -> String {
 impl WitnessAccepted {
     /// The lines that `accept` prints: what its open found and settled, the rows that it wrote,
     /// each zone that it left out with its reason and its way out, and the sentence of a run that
-    /// found no zone stopped (D10 of task 13).
+    /// found no zone stopped.
     pub fn lines(&self) -> Vec<String> {
         let mut lines = opened_lines(&self.found, &self.settled);
         if let Some(written) = &self.written {
@@ -419,7 +417,7 @@ impl WitnessAccepted {
     }
 
     /// The exit status of `accept`: 1 where it left a zone out, and 0 where it wrote every zone
-    /// that the witness stops, or found none (ADR-312 Decision 3, D10 of task 13).
+    /// that the witness stops, or found none.
     pub fn exit(&self) -> u8 {
         match self.left_out.is_empty() {
             true => 0,

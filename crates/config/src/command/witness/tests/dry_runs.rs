@@ -1,5 +1,4 @@
-//! The dry run of the witness of a restore, its lines, and whether the restore holds the witness
-//! (task 17e1 of `01-serial-witness.md`, ADR-317, D5 and D6 of the plan of the batch).
+//! The dry run of the witness of a restore, its lines, and whether the restore holds the witness.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::os::unix::fs::MetadataExt as _;
@@ -49,7 +48,7 @@ enum Here {
     Missing,
     /// A store whose last write waits in its `-wal`.
     Pending,
-    /// The mark, and a file that does not read (R5).
+    /// The mark, and a file that does not read.
     Damaged,
     /// The mark, and a lone `-wal`.
     LoneLog,
@@ -127,11 +126,11 @@ fn dry(
     )
 }
 
-/// The dry run changes no octet, no name and no inode of the state root, the two databases and
-/// each name of the witness included, nor of the staged ledger, for each kind of witness here: one
-/// whose audit row its settle writes, one whose last write waits in its log, a damaged file (R5),
-/// a lone log and none. It still settles on its copies. Break: run the preflight on the stores in
-/// place, and the settle and the mark change them.
+/// The dry run changes no octet, no name and no inode of the state root, the two databases and each
+/// name of the witness included, nor of the staged ledger, for each kind of witness here: one whose
+/// audit row its settle writes, one whose last write waits in its log, a damaged file, a lone log
+/// and none. It still settles on its copies. Break: run the preflight on the stores in place, and
+/// the settle and the mark change them.
 #[test]
 fn the_dry_run_changes_no_file_of_the_node_or_of_the_staged_ledger() {
     let (_other, copy) = copy_of(&served_node());
@@ -263,10 +262,10 @@ fn the_lines_of_a_preflight_say_what_it_would_do() {
     );
 }
 
-/// The restore holds the witness for its revision only where a store stands after the merge (D5):
-/// a node with no witness and an archive with no copy makes none, and holds none. The controls: the
-/// same node with a copy, which makes a store with a lost history, and a node with its own store.
-/// Break: hold the witness after every merge.
+/// The restore holds the witness for its revision only where a store stands after the merge: a node
+/// with no witness and an archive with no copy makes none, and holds none. The controls: the same
+/// node with a copy, which makes a store with a lost history, and a node with its own store. Break:
+/// hold the witness after every merge.
 #[test]
 fn the_restore_holds_the_witness_only_where_a_store_stands() {
     let (_other, copy) = copy_of(&served_node());
@@ -521,14 +520,13 @@ fn start_serves(dir: &tempfile::TempDir, now: i64, wall: fn() -> i64) -> u32 {
 
 /// A copy whose W lies at or past the bound from the first serial here names a way out, and
 /// following it with the server stopped serves the zone at a serial ahead of the copy, for each
-/// scheme of the serial and across the wrap of 2^32 (R-B14-002). The zone serves its row at W.
-/// Exactly 2^31 past W, and 2^31 - 1 past it, one reset and one raise cannot pass the copy, so the
-/// way out raises halfway and starts first. Under `unixtime` and `date`, a copy 2^31 - 2 past W one
-/// below the clock of the first start: that start already serves ahead of the copy, and the way
-/// out stops there, since a raise to the copy plus 1 would be behind the zone. The control: 5 past
-/// W, across the wrap, takes one round. Breaks: one round at every distance, refused at 2^31 - 1
-/// and 2^31; a second round that does not look at the zone first, refused after the clock passed
-/// the copy.
+/// scheme of the serial and across the wrap of 2^32. The zone serves its row at W. Exactly 2^31
+/// past W, and 2^31 - 1 past it, one reset and one raise cannot pass the copy, so the way out
+/// raises halfway and starts first. Under `unixtime` and `date`, a copy 2^31 - 2 past W one below
+/// the clock of the first start: that start already serves ahead of the copy, and the way out stops
+/// there, since a raise to the copy plus 1 would be behind the zone. The control: 5 past W, across
+/// the wrap, takes one round. Breaks: one round at every distance, refused at 2^31 - 1 and 2^31; a
+/// second round that does not look at the zone first, refused after the clock passed the copy.
 #[test]
 fn the_way_out_of_a_copy_past_the_bound_serves_the_zone_for_each_scheme() {
     // The starts, NOW + 30 and NOW + 100 by the wall clock too, and the clock that each scheme
@@ -815,11 +813,11 @@ impl std::io::Read for Unreadable {
     }
 }
 
-/// A-19-002 of task 19b. The copy of a store says which side failed: a read of the file of the
-/// node is `Read`, which the dry run gives as a store of the node, and a write of the scratch copy
-/// is `Write`, which it gives as no room. `/dev/full` stands for a full staging disk. Each case is
-/// the control of the other, and a reader and a target that both work copy every byte. Break:
-/// take every failure of the copy for the target, and the unreadable source is `Write`.
+/// The copy of a store says which side failed: a read of the file of the node is `Read`, which the
+/// dry run gives as a store of the node, and a write of the scratch copy is `Write`, which it gives
+/// as no room. `/dev/full` stands for a full staging disk. Each case is the control of the other,
+/// and a reader and a target that both work copy every byte. Break: take every failure of the copy
+/// for the target, and the unreadable source is `Write`.
 #[test]
 fn a_copy_of_a_store_says_which_side_failed() {
     use super::super::restore::{CopyFailed, copy_bytes};
@@ -840,10 +838,10 @@ fn a_copy_of_a_store_says_which_side_failed() {
     );
 }
 
-/// A-19-003 of task 19b. The place of the merge of the dry run that cannot be made is `Scratch`,
-/// as the copies are, since the run with `--yes` makes no such place: here a file stands where it
-/// goes. The words name the staging directory under TMPDIR. The control: with room, the dry run
-/// passes. Break: give the place of the merge as a store of the node, and it is `Store`.
+/// The place of the merge of the dry run that cannot be made is `Scratch`, as the copies are, since
+/// the run with `--yes` makes no such place: here a file stands where it goes. The words name the
+/// staging directory under TMPDIR. The control: with room, the dry run passes. Break: give the
+/// place of the merge as a store of the node, and it is `Store`.
 #[test]
 fn a_dry_run_with_no_place_for_its_merge_is_scratch() {
     let (_other, copy) = copy_of(&served_node());
@@ -884,13 +882,13 @@ fn a_dry_run_with_no_place_for_its_merge_is_scratch() {
     }
 }
 
-/// Task 19c (A-19-001). A write on the scratch copies of the dry run that finds no room, at the
-/// open of the copy of `control.sqlite`, the settle and the two prunes, is `Scratch`, by the words
-/// of the system (os error 28) and of SQLite ("database or disk is full"): the run with `--yes`
-/// writes on no copy. The control: an error of the disk that is not a lack of room keeps its kind,
-/// `Store` or `Settle` by the step, and so does no room at the settle of the preflight of the run,
-/// which writes on the stores of the node. Break: map no write after the copies, and each case of
-/// no room keeps its kind.
+/// A write on the scratch copies of the dry run that finds no room, at the open of the copy of
+/// `control.sqlite`, the settle and the two prunes, is `Scratch`, by the words of the system (os
+/// error 28) and of SQLite ("database or disk is full"): the run with `--yes` writes on no copy.
+/// The control: an error of the disk that is not a lack of room keeps its kind, `Store` or `Settle`
+/// by the step, and so does no room at the settle of the preflight of the run, which writes on the
+/// stores of the node. Break: map no write after the copies, and each case of no room keeps its
+/// kind.
 #[test]
 fn a_write_on_the_copies_with_no_room_is_scratch() {
     use super::super::restore::{FAULT_AT, Fault, Step};

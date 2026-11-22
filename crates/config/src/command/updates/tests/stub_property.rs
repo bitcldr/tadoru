@@ -1,10 +1,9 @@
-//! A property test of the rule of a stub over writer sequences (ADR-332, plan pass SR-P-009,
-//! review SR-005 and SR-A-007). Each sequence draws steps over the id `example-test` and the stub
-//! `other-test` beside it: a stub or a primary made, a change of the settings of either stub, a
-//! hand edit, a deletion, a rollback to a revision that ran, a restart after the replay or with
-//! the next step before it, a source of a trace of a journal (a file that holds no journal, a
-//! journal that ends in a freeze, a ledger row, a statement, a place, a stray row), or history
-//! that counts for no stub.
+//! A property test of the rule of a stub over writer sequences. Each sequence draws steps over the
+//! id `example-test` and the stub `other-test` beside it: a stub or a primary made, a change of the
+//! settings of either stub, a hand edit, a deletion, a rollback to a revision that ran, a restart
+//! after the replay or with the next step before it, a source of a trace of a journal (a file that
+//! holds no journal, a journal that ends in a freeze, a ledger row, a statement, a place, a stray
+//! row), or history that counts for no stub.
 //!
 //! A model of its own says what each step must do and what the files must then hold, so an
 //! admitted step that writes the wrong content fails as well as a refusal that should not be: the
@@ -43,7 +42,7 @@ impl Random {
 const OTHER: &str = "name = \"other.test\"\nkind = \"stub\"\nprimaries = [\"192.0.2.7\"]\n";
 
 /// What the model holds `example-test` to be: no zone, a stub with these settings, or a primary
-/// with these settings and these records (review SR-R2-004).
+/// with these settings and these records.
 #[derive(Debug, Clone, PartialEq)]
 enum Zone {
     Absent,

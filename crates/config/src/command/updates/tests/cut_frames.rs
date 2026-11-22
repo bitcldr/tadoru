@@ -1,6 +1,5 @@
 //! The cut of a journal whose kept frames the writer of today would not write: a point past the
-//! highest sequence that the ledger records (`10-dynamic-updates-later.md`, a cut that keeps a frame
-//! past `MAX_FRAME`).
+//! highest sequence that the ledger records (a cut that keeps a frame past `MAX_FRAME`).
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
@@ -34,9 +33,9 @@ fn rebased(base: u64) -> (tempfile::TempDir, [u8; 16], Vec<[u8; 32]>) {
 }
 
 /// The ledger records no sequence past `i64::MAX`, so the cut refuses a point past it before it
-/// says or makes anything (plan pass CBP-002). The journal holds whole frames at `i64::MAX` and one
-/// past it, and its last good frame is the one past it. The refusal names `--at`. The control: a
-/// cut at `i64::MAX` is decided and made, keeps one frame, and starts.
+/// says or makes anything. The journal holds whole frames at `i64::MAX` and one past it, and its
+/// last good frame is the one past it. The refusal names `--at`. The control: a cut at `i64::MAX`
+/// is decided and made, keeps one frame, and starts.
 #[cfg(debug_assertions)]
 #[test]
 fn a_cut_past_the_highest_sequence_of_the_ledger_is_refused() {
@@ -93,14 +92,14 @@ fn add_text(label: &str) -> Update<'static> {
     update(&rest, &owner)
 }
 
-/// A cut keeps a frame past the bound of the writer as the file holds it, wherever the frame
-/// sits against the floor of the running revision: below it, at it, or past it (review JFFP-008).
-/// Three updates make frames 1 to 3, one of them large, and frame 3 is damaged, so the cut is at 2.
-/// The files hold the updates up to the floor, and the running record marks the zone at the floor
-/// and at 3. The writer is held to one octet less than the large frame. The control: the writer
-/// refuses that frame, and takes the small one. The cut is then made, and its file holds the
-/// header of the cut and the octets of frames 1 and 2 as the old file holds them. A start serves
-/// the zone, replays the kept frames past the floor, and an update lands at 3.
+/// A cut keeps a frame past the bound of the writer as the file holds it, wherever the frame sits
+/// against the floor of the running revision: below it, at it, or past it. Three updates make
+/// frames 1 to 3, one of them large, and frame 3 is damaged, so the cut is at 2. The files hold the
+/// updates up to the floor, and the running record marks the zone at the floor and at 3. The writer
+/// is held to one octet less than the large frame. The control: the writer refuses that frame, and
+/// takes the small one. The cut is then made, and its file holds the header of the cut and the
+/// octets of frames 1 and 2 as the old file holds them. A start serves the zone, replays the kept
+/// frames past the floor, and an update lands at 3.
 #[cfg(debug_assertions)]
 #[test]
 fn a_cut_keeps_a_frame_past_the_bound_of_the_writer() {
@@ -225,10 +224,10 @@ fn a_cut_keeps_a_frame_past_the_bound_of_the_writer() {
 }
 
 /// A writer reads the header alone of an `updates.jnl.new` that no row names, before it moves it
-/// aside (plan pass CBP-001). A copy that a crash cut short can be as long as the journal it
-/// copies, and this one is a sparse file of 1 TiB with the header of a journal that the ledger
-/// does not know. It goes to `updates.jnl.replaced` whole, and `updates.jnl` stays. A read of it
-/// whole would ask for 1 TiB of memory first.
+/// aside. A copy that a crash cut short can be as long as the journal it copies, and this one is a
+/// sparse file of 1 TiB with the header of a journal that the ledger does not know. It goes to
+/// `updates.jnl.replaced` whole, and `updates.jnl` stays. A read of it whole would ask for 1 TiB of
+/// memory first.
 #[test]
 fn a_new_journal_that_no_row_names_goes_aside_unread() {
     let (dir, _first) = marked();
