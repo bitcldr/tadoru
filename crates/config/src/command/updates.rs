@@ -194,11 +194,11 @@ fn compose_spent(stops: &mut Vec<(zone::ZoneId, Arc<str>)>, spent: Vec<(zone::Zo
 
 impl ConfigManager {
     /// Delete the copy of a prune, `updates.jnl.prune`, in every directory of a zone under `zones/`
-    /// of the state root, as the start does before it reads any journal. A crash or a
-    /// failure left it, and no writer reads it as a journal. It never deletes the `updates.jnl.new`
-    /// of a replacement of ADR-079. A copy that cannot be deleted, or a listing of the zones that
-    /// does not read, is warned, and the next start or prune of the zone deletes the copy. Review
-    /// found the copy of a zone that the start left at its files kept, and the errors not warned.
+    /// of the state root, as the start does before it reads any journal. A crash or a failure left
+    /// it, and no writer reads it as a journal. It never deletes the `updates.jnl.new` of a
+    /// replacement of a journal. A copy that cannot be deleted, or a listing of the zones that does
+    /// not read, is warned, and the next start or prune of the zone deletes the copy. Review found
+    /// the copy of a zone that the start left at its files kept, and the errors not warned.
     fn remove_prune_copies(&self) {
         let zones_dir = self.roots.state.path.join(crate::zones::DIR);
         let entries = match std::fs::read_dir(&zones_dir) {
@@ -231,9 +231,9 @@ impl ConfigManager {
     }
 
     /// The base of the file of a zone with no anchor, whose header is `header`, against the base
-    /// that the ledger records for its journal, as the start reads it (ADR-151, point 5): the
-    /// reason that the file breaks the rule, or `None`. A ledger that does not read is a failure.
-    /// The recovery reads the same rule ([`broken_base`]).
+    /// that the ledger records for its journal, as the start reads it: the reason that the file
+    /// breaks the rule, or `None`. A ledger that does not read is a failure. The recovery reads the
+    /// same rule ([`broken_base`]).
     fn base_without_anchor(&self, header: &Header) -> Result<Option<String>, Stop> {
         let row = self
             .control
@@ -255,10 +255,10 @@ impl ConfigManager {
     }
 
     /// Record the header base of the file of a journal where it is above the base that the ledger
-    /// records, as the start does for a zone whose file holds its floor and its marks (ADR-151,
-    /// point 5). A prune writes the file first and the ledger after it, so a crash between the two
-    /// leaves the ledger below the file. The rule of point 5 reads the two as they are, so a
-    /// ledger that refuses the base, or does not read, is warned, and the zone goes on.
+    /// records, as the start does for a zone whose file holds its floor and its marks. A prune
+    /// writes the file first and the ledger after it, so a crash between the two leaves the ledger
+    /// below the file. The rule of the header base reads the two as they are, so a ledger that
+    /// refuses the base, or does not read, is warned, and the zone goes on.
     fn record_file_base(&self, header: &Header) {
         let journal = header.id.octets();
         let below = match self.control.journal(journal) {
@@ -377,12 +377,12 @@ pub(super) struct Applying<'a> {
     _guard: std::sync::MutexGuard<'a, super::Gate>,
 }
 
-/// The lock of the applier, held since a try of every result that this process owes (ADR-095
-/// Decision 6, task 7a4). [`ConfigManager::hold_applying_tried`] makes it with the lock in one
-/// step, so the try comes before any read, and so does
-/// [`ConfigManager::hold_applying_tried_for`]. Each generation under it takes a [`Tried`] of its own
-/// ([`AfterTry::generation`]): the first is the try that came with the lock, and each later one
-/// tries again, so a pass of the watcher that runs two commands tries before each.
+/// The lock of the applier, held since a try of every result that this process owes.
+/// [`ConfigManager::hold_applying_tried`] makes it with the lock in one step, so the try comes
+/// before any read, and so does [`ConfigManager::hold_applying_tried_for`]. Each generation under
+/// it takes a [`Tried`] of its own ([`AfterTry::generation`]): the first is the try that came with
+/// the lock, and each later one tries again, so a pass of the watcher that runs two commands tries
+/// before each.
 pub(super) struct AfterTry<'a> {
     applying: Applying<'a>,
     /// Whether the try that came with the lock still waits for its generation.
@@ -490,10 +490,10 @@ impl ConfigManager {
     /// after the lock, and before anything is tried, it refuses a manager whose pointer `live` now
     /// serves a server ([`ConfigManager::serving_refusal`]): a writer can publish while the
     /// checkpoint waits for the lock. Then zone `id` is refused where it owes a result, so that
-    /// checkpoint calls no settlement for it (task 7a3b). Both read the pointer and the map of
-    /// what is owed and nothing else, and the try follows. A manager that the command line opened
-    /// owes no result of its own, so the try finds only rows that a start left, and it holds them
-    /// with no call of the ledger.
+    /// checkpoint calls no settlement for it. Both read the pointer and the map of what is owed and
+    /// nothing else, and the try follows. A manager that the command line opened owes no result of
+    /// its own, so the try finds only rows that a start left, and it holds them with no call of the
+    /// ledger.
     pub(super) fn hold_applying_tried_for(
         &self,
         id: &zone::ZoneId,
@@ -603,8 +603,7 @@ pub(super) enum Writing<'a> {
     /// A `SerialMove`, before its row: its zone is published stopped by its wait, which the
     /// move lifts, so the stop of the wait holds no repair back.
     SerialMove,
-    /// A `RecordExpiry`, which no policy reads and which has no row before its writes (ADR-334
-    /// point 7).
+    /// A `RecordExpiry`, which no policy reads and which has no row before its writes.
     RecordExpiry,
 }
 
@@ -780,7 +779,7 @@ pub(super) fn unheld_by_file(
     None
 }
 
-/// Why the header base of a file breaks the rule of ADR-151, point 5, against the base that the
+/// Why the header base of a file breaks the rule of the header base against the base that the
 /// ledger records for its journal (`row`): it is below it, or the same with another checksum.
 /// `None` where it holds, or where the ledger has no row of the journal.
 fn broken_base(row: Option<(u64, [u8; 32])>, header: &Header) -> Option<String> {
@@ -1020,11 +1019,12 @@ pub(super) enum Bound {
 
 impl ConfigManager {
     /// The scan of the journals for the commands without a revision that wait at `received`
-    /// (`wanted`), with a judge of each zone by ADR-079. A pointer that cannot be read, a pointer
-    /// that is gone where the store of the generations holds an entry named like a revision or
-    /// cannot be listed, or a record that cannot be read leaves the marks unknown. A ledger read
-    /// that fails makes the scan of the zone incomplete. So a command waits rather than being
-    /// discarded. Review found an error of the pointer or of the record read as knowing nothing.
+    /// (`wanted`), with a judge of each zone by the rule of a lost journal. A pointer that cannot
+    /// be read, a pointer that is gone where the store of the generations holds an entry named like
+    /// a revision or cannot be listed, or a record that cannot be read leaves the marks unknown. A
+    /// ledger read that fails makes the scan of the zone incomplete. So a command waits rather than
+    /// being discarded. Review found an error of the pointer or of the record read as knowing
+    /// nothing.
     pub(super) fn scan_journals(&self, wanted: &std::collections::HashSet<[u8; 16]>) -> Scan {
         let running = match self.generations.current() {
             // No pointer where the store holds an entry named like a revision, or cannot be
@@ -1158,9 +1158,9 @@ impl ConfigManager {
             _ => None,
         };
         if let Some((id, (chain, journals))) = anchored {
-            // The file by the rule of the start: its base against the base of the ledger
-            // (ADR-151, point 5), the marks of the revision and the floor. A file that the start
-            // stops leaves the command waiting. Review found a raised file read by its end alone.
+            // The file by the rule of the start: its base against the base of the ledger, the marks
+            // of the revision and the floor. A file that the start stops leaves the command
+            // waiting. Review found a raised file read by its end alone.
             if let Some(header) = header
                 && header.id.octets() == chain.current()
             {
@@ -1288,11 +1288,11 @@ impl ConfigManager {
 
     /// Apply the update that `command` carries, and answer with what it did.
     ///
-    /// Under the lock of the applier, as every command is. The steps are those of the design: the
-    /// zone as it is published now, held to its journal; `Zone::update`; the checks across the
-    /// zones of a set (`Zones::with_zone`) and across the files (`cross_file::check`); one
-    /// transaction appended and synced; the new zones published; and the outcome recorded with the
-    /// place of the transaction.
+    /// Under the lock of the applier, as every command is. The steps are these: the zone as it is
+    /// published now, held to its journal; `Zone::update`; the checks across the zones of a set
+    /// (`Zones::with_zone`) and across the files (`cross_file::check`); one transaction appended
+    /// and synced; the new zones published; and the outcome recorded with the place of the
+    /// transaction.
     ///
     /// `now` is the moment of the ledger, and of the serial too.
     ///
@@ -1306,12 +1306,12 @@ impl ConfigManager {
     }
 
     /// [`ConfigManager::submit_update`] for an update that a client waits for: `wanted` says
-    /// whether it still does. It is asked once the lock of the applier is held and the try of
-    /// what the zone owes ran (ADR-095 Decision 6, step 1 before step 2), before anything reads or
-    /// writes for the update itself, and again just before the row. The try can settle the result
-    /// of another command, or stop the zone, though the update is then abandoned. Where it says no, the update
-    /// writes nothing and fails as [`UpdateFailed::Abandoned`], which nothing answers. So an update
-    /// whose deadline passed while it waited for the lock leaves no row and no transaction, and its
+    /// whether it still does. It is asked once the lock of the applier is held and the try of what
+    /// the zone owes ran (step 1 before step 2), before anything reads or writes for the update
+    /// itself, and again just before the row. The try can settle the result of another command, or
+    /// stop the zone, though the update is then abandoned. Where it says no, the update writes
+    /// nothing and fails as [`UpdateFailed::Abandoned`], which nothing answers. So an update whose
+    /// deadline passed while it waited for the lock leaves no row and no transaction, and its
     /// client got SERVFAIL for a change that did not happen. Those two are the points where it is
     /// decided. After them a deadline that passes can still give a late SERVFAIL for an update that
     /// applies.
@@ -1587,7 +1587,7 @@ impl ConfigManager {
         Ok(zones)
     }
 
-    /// Steps 3 to 5 of the design, with the command already recorded. `held` is what
+    /// Steps 3 to 5 of an update, with the command already recorded. `held` is what
     /// [`ConfigManager::held_replays`] read before the row.
     fn apply_update(
         &self,
@@ -1932,7 +1932,7 @@ impl ConfigManager {
         else {
             return Ok(Held::default());
         };
-        // The stop of a zone that waits for its `SerialMove` is the move's own (R-W8A-003).
+        // The stop of a zone that waits for its `SerialMove` is the move's own.
         let own = matches!(writing, Writing::SerialMove)
             && served.stopped().is_some()
             && self.witness_wait_of(updated).as_deref() == served.stopped();
@@ -2015,9 +2015,9 @@ impl ConfigManager {
     }
 
     /// Zone `id` as the files of revision `revision` and its journal give it now, read as the held
-    /// zones of an update are read, and nothing written: the candidate of a `SerialMove` whose
-    /// wait is older than the head or the revision of the zone (Q8 of the plan pass of task 8).
-    /// The reason where the files or the journal do not read, or the journal stops the zone.
+    /// zones of an update are read, and nothing written: the candidate of a `SerialMove` whose wait
+    /// is older than the head or the revision of the zone. The reason where the files or the
+    /// journal do not read, or the journal stops the zone.
     pub(super) fn zone_as_read(
         &self,
         id: &zone::ZoneId,
@@ -2162,8 +2162,7 @@ impl ConfigManager {
                     let reason = stop.to_string();
                     tracing::error!(zone = %id, %reason, "the zone is stopped");
                     // A thaw of the running generation that the start could not append holds the
-                    // freeze state of the zone, thawed, so that stop alone is no doubt (ADR-309
-                    // point 4, D12 of task 12).
+                    // freeze state of the zone, thawed, so that stop alone is no doubt.
                     if !stop.is_thaw_not_appended() {
                         replayed
                             .doubts
@@ -2381,11 +2380,11 @@ impl ConfigManager {
             }
             let marked = marks.zones.iter().find(|marks| marks.zone == id.as_str());
             let refuses = marked.is_some() && changed(id);
-            // A zone that this process holds stopped because its journal differs from what it
-            // wrote refuses each generation that changes and marks it, with the reason of its
-            // stop. Its head went unsettled with the stop, so the reading below no longer sees the
-            // difference, and would take marks from octets that this process did not write.
-            // Review found a later generation that took them (RJGA-003).
+            // A zone that this process holds stopped because its journal differs from what it wrote
+            // refuses each generation that changes and marks it, with the reason of its stop. Its
+            // head went unsettled with the stop, so the reading below no longer sees the
+            // difference, and would take marks from octets that this process did not write. Review
+            // found a later generation that took them.
             if refuses && let Some(reason) = self.stopped_for_difference(id) {
                 return Err(refused(format!(
                     "zone {id} changes, and {}",
@@ -2441,10 +2440,9 @@ impl ConfigManager {
                          {reason}"
                     )));
                 }
-                // The first generation that finds the difference and changes the zone stops it
-                // too, under the lock, so the zone does not serve on while its journal holds
-                // octets that this process did not write (ADR-172, RJGA-003). A dry run gives the
-                // same refusal and stops nothing.
+                // The first generation that finds the difference and changes the zone stops it too,
+                // under the lock, so the zone does not serve on while its journal holds octets that
+                // this process did not write. A dry run gives the same refusal and stops nothing.
                 Err(stop @ Stop::Differs(_)) if refuses => {
                     if matches!(run, super::Run::Save) {
                         self.stop_for_difference(id, &stop.to_string());
@@ -2556,8 +2554,8 @@ impl ConfigManager {
             }
         }
         // A zone that owes the result of a change of records stays held through the generation. One
-        // that the generation serves at its files no longer holds the journal of the result, so
-        // its head goes (task 7a2a).
+        // that the generation serves at its files no longer holds the journal of the result, so its
+        // head goes.
         self.detach_owed_at_files(&replay.at_files);
         self.hold_owed_heads();
         // The head that this replay gave each zone that waits for its move and whose head stays
@@ -2572,16 +2570,16 @@ impl ConfigManager {
     /// zone made again answers in this process. The next start reads the journal that it finds
     /// for the zone made again, and can stop that zone.
     pub(super) fn keep_stops(&self, snapshot: &mut crate::live::Snapshot) {
-        // The stops of the recovery of the start, which last until the process ends: each zone
-        // that it stopped, a zone deleted and made again under its name too (R8A-006), and every
-        // zone, the zones that this generation adds too, where it stopped every zone (R8Q-001).
+        // The stops of the recovery of the start, which last until the process ends: each zone that
+        // it stopped, a zone deleted and made again under its name too, and every zone, the zones
+        // that this generation adds too, where it stopped every zone.
         let from_start = self.start_stops_of(&snapshot.zones);
         // The stops of the serial witness: each lasts as the stops of the start do. A zone whose
         // row the start has yet to seed waits for it, in this snapshot alone.
         let from_witness = self.witness_stops_of(&snapshot.zones);
         let mut waits = self.witness_waits_of(&snapshot.zones);
         // A zone that waits for its serial to move stays stopped through the generation, and its
-        // move builds from what the generation serves (ADR-194, the serve gate).
+        // move builds from what the generation serves (the serve gate).
         self.refresh_waits(snapshot);
         waits.extend(self.witness_waits_now(&snapshot.zones));
         let mut stopped = self
@@ -2596,11 +2594,11 @@ impl ConfigManager {
             .map(|(id, reason)| (id.clone(), Arc::clone(reason)))
             .collect();
         drop(stopped);
-        // A spent history stops whichever zone serves its apex, by the apex and never by an id
-        // that the process keeps (R-W11-001, R-SP-001), with the reason that the start gives.
+        // A spent history stops whichever zone serves its apex, by the apex and never by an id that
+        // the process keeps, with the reason that the start gives.
         compose_spent(&mut stops, self.witness_spent_of(&snapshot.zones));
-        // A wait does not mask a stop that the generation's own reading gave the zone, such as
-        // one for its journal (R-W9-003).
+        // A wait does not mask a stop that the generation's own reading gave the zone, such as one
+        // for its journal.
         let read_stopped: Vec<zone::ZoneId> = snapshot
             .zones
             .iter()
@@ -2631,7 +2629,7 @@ impl ConfigManager {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|id, _| held(id));
-        // The cause of a stop goes with the stop (ADR-172, RJG-003).
+        // The cause of a stop goes with the stop.
         self.differing
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2949,8 +2947,7 @@ impl ConfigManager {
             }
         }
         // A zone that owes the result of a change of records is held at what it serves: a
-        // generation holds it, the health report names it, and it has no version (ADR-095
-        // Decision 6).
+        // generation holds it, the health report names it, and it has no version.
         self.hold_owed_heads();
     }
 
@@ -2994,8 +2991,8 @@ impl ConfigManager {
         );
         // The stops of the recovery of this start go with those of the replay: a zone whose row of
         // a change of records and journal disagree, and every zone where the recovery could not
-        // tell which zone a row can change (task 8a4b). Where the replay stops a zone too, its
-        // reason names the reason of the start first, and then the replay's (ADR-170, R8C-002).
+        // tell which zone a row can change. Where the replay stops a zone too, its reason names the
+        // reason of the start first, and then the replay's.
         for (id, reason) in self.start_stops_of(&snapshot.zones) {
             match replayed.stopped.iter_mut().find(|(zone, _)| *zone == id) {
                 Some((_, replay)) => {
@@ -3013,9 +3010,9 @@ impl ConfigManager {
                 None => replayed.stopped.push((id, reason.to_string())),
             }
         }
-        // A spent history that the store marks gives the line of the bound. Its stop
-        // holds the apex, so it stays out of the stops that this process keeps by zone id, and
-        // every publish works it out again (R-SP-001).
+        // A spent history that the store marks gives the line of the bound. Its stop holds the
+        // apex, so it stays out of the stops that this process keeps by zone id, and every publish
+        // works it out again.
         self.log_spent_at_start(&snapshot.zones);
         // A history with little room left gives its warning once at each start.
         self.log_arc_at_start(&snapshot.zones);
@@ -3086,7 +3083,7 @@ impl ConfigManager {
         // The rows of the zones that the gate judged ahead, before the publish, and its waits.
         self.commit_start_gate(&gate)?;
         if waited || gate.changes_the_publish() || replayed.needs_publish(live, revision) {
-            // Every list of differences starts empty at a start (`command/lists.rs`, ADR-195).
+            // Every list of differences starts empty at a start (`command/lists.rs`).
             let mut emptied = super::lists::EmptiedLists::default();
             if let Some(listed) = self.with_lists(&snapshot.zones, super::lists::PublishedAs::Start)
             {
@@ -3098,8 +3095,7 @@ impl ConfigManager {
         }
         self.settle_replayed(&replayed);
         // The rows of changes of records that the recovery of the start left for the replay,
-        // against what this call published, with every head of a zone that owes held already
-        // (task 8b, R8Q-003, R8Q-004).
+        // against what this call published, with every head of a zone that owes held already.
         let stopped = self.settle_recovering(&replayed, revision);
         replayed.stopped.extend(stopped);
         self.record_raised(&replayed);
@@ -3202,9 +3198,9 @@ impl ConfigManager {
                 "the journal is behind a link to nothing".to_string(),
             ));
         }
-        // The lost reading of ADR-079, where the zone has an anchor. A zone with no anchor keeps
-        // the rules below. A file that does not read (damaged, or of another zone) is no
-        // reading here, and the rules below stop the zone with its own reason.
+        // The reading of a lost journal, where the zone has an anchor. A zone with no anchor keeps
+        // the rules below. A file that does not read (damaged, or of another zone) is no reading
+        // here, and the rules below stop the zone with its own reason.
         let bytes = if missing {
             None
         } else {
@@ -3241,7 +3237,7 @@ impl ConfigManager {
             matches!(Header::read(bytes), Err(zone::journal::HeaderError::Short))
         });
         // The octets of this first reading are no longer needed: the replay below reads the file
-        // again, so the start holds one copy of it at a time (review RAVA-009).
+        // again, so the start holds one copy of it at a time.
         drop(bytes);
         let file = match (&header, missing, short) {
             (Some(reading), _, _) => Some(FileReading::Holds {
@@ -3363,8 +3359,8 @@ impl ConfigManager {
                 });
             }
         }
-        // The base that the ledger records for the current journal, which the file must agree
-        // with by the rule of ADR-151, point 5.
+        // The base that the ledger records for the current journal, which the file must agree with
+        // by the rule of the header base.
         let current_row = anchored.as_ref().and_then(|(chain, journals)| {
             journals
                 .iter()
@@ -3595,10 +3591,9 @@ impl ConfigManager {
             .collect();
         let count = past.len();
         // A generation takes a new head only where the file holds what the head of this process
-        // says: the journal, its end and its history. Otherwise it would serve octets that
-        // this process never wrote under a head that names them, and nothing would tell them apart
-        // after it. Review found a frame written again with a valid checksum served so after a
-        // prune (JFG-002).
+        // says: the journal, its end and its history. Otherwise it would serve octets that this
+        // process never wrote under a head that names them, and nothing would tell them apart after
+        // it. Review found a frame written again with a valid checksum served so after a prune.
         if reader == ReadFor::Generation
             && count > 0
             && let Some(reason) = self.differs_from_head(id, reading, last)
@@ -3623,15 +3618,15 @@ impl ConfigManager {
             _ => None,
         };
         // The proof of a cut of a short frame after transaction `last`, which `Journal::cut`
-        // synced, for the torn row of a change of records that the start settles (R8Q-005).
+        // synced, for the torn row of a change of records that the start settles.
         let torn = cut.map(|_| (journal_id, last));
         // A reading that writes nothing leaves the cut for the next start.
         let repair = (tail == Tail::Short && journal.is_none()).then_some("cuts a torn append");
         // A file that a prune raised above the ledger holds its floor and its marks, which the
         // checks above read. The start records its base only once the zone runs, after the checks
         // of the set and across the files and the publish, so a zone that stops keeps the base of
-        // the ledger for the cut (ADR-151, point 5). Review found the base taken before a check
-        // that stopped the zone, twice.
+        // the ledger for the cut. Review found the base taken before a check that stopped the zone,
+        // twice.
         let raised = (reader == ReadFor::Start
             && current_row.is_some_and(|row| {
                 crate::journal::base_pair(row, (reading.header.base, reading.header.base_checksum))
@@ -3664,9 +3659,9 @@ impl ConfigManager {
         })
     }
 
-    /// The chain of zone `id` under `revision`, from the ledger and the header of its
-    /// file, or `None` where the zone has no anchor and keeps the rule of ADR-078. An error where
-    /// the ledger cannot be read.
+    /// The chain of zone `id` under `revision`, from the ledger and the header of its file, or
+    /// `None` where the zone has no anchor and keeps the rule that the start stops a zone whose
+    /// files are behind its journal. An error where the ledger cannot be read.
     pub(super) fn chain_of_zone(
         &self,
         id: &zone::ZoneId,
@@ -3752,7 +3747,7 @@ impl ConfigManager {
     /// written again, with a valid checksum of its own, gives another history.
     ///
     /// A head of another journal is left to the chain and its lost reading: the finish of a
-    /// replacement of ADR-079 puts in place the journal that the ledger records as current, under
+    /// replacement of a journal puts in place the journal that the ledger records as current, under
     /// a head of the journal that it replaces, and a file of a journal that the chain does not name
     /// stops the zone before this.
     fn differs_from_head(
@@ -3910,7 +3905,7 @@ impl ConfigManager {
 
     /// [`ConfigManager::bound`], which sets `lost` where it refuses a journal that is lost or
     /// differs from what is known of it, so a change of records stores `journal-lost` for it and
-    /// answers any other failure as one to send again (ADR-095 Decision 5, step 6).
+    /// answers any other failure as one to send again (step 6).
     pub(super) fn bound_reading(
         &self,
         id: &zone::ZoneId,
@@ -4186,12 +4181,12 @@ impl ConfigManager {
         }))
     }
 
-    /// Make the first journal of zone `id` in the order of ADR-079: the file `updates.jnl.new`,
-    /// synced; the row in the ledger, with the zone, the header base and the first revision
-    /// `revision`; the move into place; and the record in place. A step that fails leaves what the
-    /// steps before it made, and the next writer finishes it (`ConfigManager::finish_journal`), or
-    /// `bound` records in place a journal that `updates.jnl` holds. No append goes to the journal
-    /// before the record in place.
+    /// Make the first journal of zone `id` in the order of a new journal: the file
+    /// `updates.jnl.new`, synced; the row in the ledger, with the zone, the header base and the
+    /// first revision `revision`; the move into place; and the record in place. A step that fails
+    /// leaves what the steps before it made, and the next writer finishes it
+    /// (`ConfigManager::finish_journal`), or `bound` records in place a journal that `updates.jnl`
+    /// holds. No append goes to the journal before the record in place.
     pub(super) fn made_journal(
         &self,
         id: &zone::ZoneId,
@@ -4242,19 +4237,18 @@ impl ConfigManager {
 
     /// Serve the transaction that `journal` took at `place`, with the digest `history` after it,
     /// under the revision `revision`, as every writer of a change of a journal does after its
-    /// append (ADR-095 Decision 5, step 16). The zone is unsettled until the publish returns: a
-    /// zones hook that panics leaves the transaction on disk and the query path on the zones
-    /// before it. Review found the head set before the publish, and the next update journaled
-    /// against the zones before. The transaction is on disk, which is the commit: the zones are
-    /// published alone, through their own hook, so the revision stays, and the readers of a new
-    /// revision do not wake. Nothing else publishes while the lock of the applier is held. Then
-    /// the head is at the journal, and the size of the zone, the carried bound of the room and a
-    /// zone due for a checkpoint are noted. Gives the change as it is served.
+    /// append (step 16). The zone is unsettled until the publish returns: a zones hook that panics
+    /// leaves the transaction on disk and the query path on the zones before it. Review found the
+    /// head set before the publish, and the next update journaled against the zones before. The
+    /// transaction is on disk, which is the commit: the zones are published alone, through their
+    /// own hook, so the revision stays, and the readers of a new revision do not wake. Nothing else
+    /// publishes while the lock of the applier is held. Then the head is at the journal, and the
+    /// size of the zone, the carried bound of the room and a zone due for a checkpoint are noted.
+    /// Gives the change as it is served.
     ///
-    /// The times of the records come from the zone before the append, `from` where the writer
-    /// gives it, else the zone that `live` serves, to the zone in `zones`. A
-    /// serial move gives its candidate, because `live` serves the zone stopped while it waits
-    /// (review R-RT3-001).
+    /// The times of the records come from the zone before the append, `from` where the writer gives
+    /// it, else the zone that `live` serves, to the zone in `zones`. A serial move gives its
+    /// candidate, because `live` serves the zone stopped while it waits.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn serve_append(
         &self,
@@ -4306,16 +4300,16 @@ impl ConfigManager {
         served
     }
 
-    /// Finish a journal of zone `id` that a crash left past step 2 of ADR-079, under the live
-    /// revision `revision`. Where `updates.jnl.new` holds the current journal of the chain under
-    /// that revision, and the ledger does not record it in place, the old file moves to
+    /// Finish a journal of zone `id` that a crash left past step 2 of the order of a new journal,
+    /// under the live revision `revision`. Where `updates.jnl.new` holds the current journal of the
+    /// chain under that revision, and the ledger does not record it in place, the old file moves to
     /// `updates.jnl.replaced`, the new one into place, and the ledger records it in place. Any
     /// other `updates.jnl.new` moves to `updates.jnl.replaced`, so no writer meets it again: one
-    /// made under an earlier revision has no anchor now, and the update makes a journal of its
-    /// own. A journal that `updates.jnl` holds and the ledger records out of place is `bound`'s to
-    /// record in place, after its checks, so an update that it refuses records nothing. The
-    /// applier runs this before its check, and a journal command before its refusals. It gives the
-    /// journal that it put in place, where it put one.
+    /// made under an earlier revision has no anchor now, and the update makes a journal of its own.
+    /// A journal that `updates.jnl` holds and the ledger records out of place is `bound`'s to
+    /// record in place, after its checks, so an update that it refuses records nothing. The applier
+    /// runs this before its check, and a journal command before its refusals. It gives the journal
+    /// that it put in place, where it put one.
     pub(super) fn finish_journal(
         &self,
         id: &zone::ZoneId,
@@ -4335,8 +4329,8 @@ impl ConfigManager {
             })
         };
         // The header alone. A `.new` that no row names can be a copy that a crash cut short, as
-        // long as the journal it copies, and only its header says which journal it holds (plan
-        // pass CBP-001). A `.new` of the current journal is read whole as it goes into place.
+        // long as the journal it copies, and only its header says which journal it holds. A `.new`
+        // of the current journal is read whole as it goes into place.
         let read =
             std::fs::File::open(&new).and_then(|mut file| match Header::read_from(&mut file) {
                 Ok(header) => Ok(Some(header)),
@@ -4389,14 +4383,15 @@ impl ConfigManager {
     }
 
     /// Make the missing current journal of zone `id` again as a remake, before the row of the
-    /// command of `writing`. The finish of a `.new` that an earlier writer left comes
-    /// first, for every update of a held zone, and a finish that fails answers SERVFAIL with no
-    /// row. Then a check that writes nothing: the zone is held, published, not stopped and settled; no `pending.jnl` is there; the ledger holds no row of the command;
-    /// the zone has an anchor under the live revision, and its current journal is missing, in place
-    /// or marked or listed, and not lost by the lost rule with the commands that wait at
-    /// `received`. Where a check fails, this does nothing, and the update takes the path of today
-    /// with its refusals. Where each holds, the remake goes through the steps of ADR-079, and a
-    /// step that fails answers SERVFAIL, with no row of the command.
+    /// command of `writing`. The finish of a `.new` that an earlier writer left comes first, for
+    /// every update of a held zone, and a finish that fails answers SERVFAIL with no row. Then a
+    /// check that writes nothing: the zone is held, published, not stopped and settled; no
+    /// `pending.jnl` is there; the ledger holds no row of the command; the zone has an anchor under
+    /// the live revision, and its current journal is missing, in place or marked or listed, and not
+    /// lost by the lost rule with the commands that wait at `received`. Where a check fails, this
+    /// does nothing, and the update takes the path of today with its refusals. Where each holds,
+    /// the remake goes through the order of a new journal, and a step that fails answers SERVFAIL,
+    /// with no row of the command.
     ///
     /// Where the check reads the journal as lost, or the remake fails, the zone is named at its
     /// files with the reason, which [`ConfigManager::zone_states`] gives the health report. The
@@ -4424,19 +4419,19 @@ impl ConfigManager {
         else {
             return Ok(());
         };
-        // A writer finishes what an earlier writer left first: a `.new` of a remake
-        // that failed or stopped after step 1 or 2. A finish that fails is a remake that fails.
-        // Before the policy and `query_from`, as ADR-079 orders it.
+        // A writer finishes what an earlier writer left first: a `.new` of a remake that failed or
+        // stopped after step 1 or 2. A finish that fails is a remake that fails. Before the policy
+        // and `query_from`.
         self.finish_journal(id, revision).inspect_err(|failure| {
             self.set_at_files(
                 id,
                 format!("a journal that an earlier writer left cannot be finished: {failure}"),
             );
         })?;
-        // A frozen zone takes no update, so it makes no journal again either: a journal made
-        // again would hold no freeze, and would thaw the zone without a thaw.
-        // The stop of a zone that waits for its `SerialMove` is the move's own, which it lifts. Any
-        // other stop holds the remake back, for a move too (R-W8A-002).
+        // A frozen zone takes no update, so it makes no journal again either: a journal made again
+        // would hold no freeze, and would thaw the zone without a thaw. The stop of a zone that
+        // waits for its `SerialMove` is the move's own, which it lifts. Any other stop holds the
+        // remake back, for a move too.
         let own = matches!(writing, Writing::SerialMove)
             && held.stopped().is_some()
             && self.witness_wait_of(id).as_deref() == held.stopped();
@@ -4813,15 +4808,15 @@ pub struct Replayed {
     /// The zones whose journal the start cut: a torn append cut, or a header cut short moved aside.
     pub cut: Vec<zone::ZoneId>,
     /// Each short frame that the start cut and synced: the zone, the journal, and the last whole
-    /// transaction before it. A torn row of a change of records settles by it (R8Q-005).
+    /// transaction before it. A torn row of a change of records settles by it.
     pub(super) torn: Vec<(zone::ZoneId, [u8; 16], u64)>,
     /// The zones whose files are known to be behind their journal, with the reason. Each is stopped
     /// ([`zone::Zone::with_stopped`]) and answers SERVFAIL until the process ends or a generation
     /// deletes the zone.
     pub stopped: Vec<(zone::ZoneId, String)>,
     /// The zones that serve their files and take no update, with the reason: nothing places their
-    /// files against the journal. The files can lack an answered update in the cases that ADR-078
-    /// names.
+    /// files against the journal. The files can lack an answered update in the cases where the
+    /// files are behind the journal.
     pub at_files: Vec<(zone::ZoneId, String)>,
     /// The head of each replayed zone, which [`ConfigManager::settle_replayed`] sets once the
     /// snapshot is published.
@@ -4877,9 +4872,9 @@ pub(super) struct GenerationReplay {
     /// The zones whose journal ends in a freeze that stands, with the freeze, published frozen.
     frozen: Vec<(zone::ZoneId, zone::journal::Frozen)>,
     /// The zones that the generation serves at their files: the reading replayed no journal of
-    /// them, and this process holds none of them stopped (task 7a2a). A zone whose journal holds
-    /// no frame past the base that the generation marks is one of them, because its files hold
-    /// every transaction of it: the serve gate moves its serial in its text (R-W9A-002).
+    /// them, and this process holds none of them stopped. A zone whose journal holds no frame past
+    /// the base that the generation marks is one of them, because its files hold every transaction
+    /// of it: the serve gate moves its serial in its text.
     at_files: Vec<zone::ZoneId>,
     /// Each zone that the reading read under an id that this process had not read, with the
     /// doubt of its freeze state where it found one.
@@ -5202,9 +5197,9 @@ impl<'a> ZoneRecord<'a> {
 }
 
 /// Why a zone serves its files and takes no update, where nothing places its files against its
-/// journal, as the reading found it. A refusal that names a way out matches on it, so
-/// each reason gets the way that works for it (review A-FW2-001). Its text is the reason that the
-/// state of the zone and each refusal give.
+/// journal, as the reading found it. A refusal that names a way out matches on it, so each reason
+/// gets the way that works for it. Its text is the reason that the state of the zone and each
+/// refusal give.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum AtFilesReason {
     /// The journal file is missing, and `control.sqlite` cannot be read, so nothing says whether
@@ -5535,8 +5530,8 @@ impl OpenJournal {
     }
 
     /// The change transactions of `steps` as the next transactions of this journal, made by the
-    /// command whose digest is `digest` at `now`, each checked and encoded, with nothing written
-    /// (W8-005). A refusal here comes before the row of the witness.
+    /// command whose digest is `digest` at `now`, each checked and encoded, with nothing written. A
+    /// refusal here comes before the row of the witness.
     pub(super) fn encode_steps(
         &self,
         digest: [u8; 16],
@@ -5589,10 +5584,10 @@ impl OpenJournal {
         Ok((places, self.history))
     }
 
-    /// Append the change at the place `intended`, as the transaction of the command whose digest
-    /// is `digest`, synced, and give that place and the digest of the journal after it. A place
-    /// that is not the next of this journal is refused before anything is written, so the append
-    /// never lands where its row does not say (ADR-095 Decision 5, step 15).
+    /// Append the change at the place `intended`, as the transaction of the command whose digest is
+    /// `digest`, synced, and give that place and the digest of the journal after it. A place that
+    /// is not the next of this journal is refused before anything is written, so the append never
+    /// lands where its row does not say (step 15).
     pub(super) fn append_change_at(
         &mut self,
         intended: JournalPlace,
@@ -5616,7 +5611,7 @@ impl OpenJournal {
             digest,
             change,
         )
-        // A time that the frame would drop is refused before anything is written (B3C-003).
+        // A time that the frame would drop is refused before anything is written.
         .map_err(|error| Append::Refused(error.to_string()))?;
         let checksum = self.journal.append(&transaction).map_err(append_error)?;
         self.history = history_step(self.history, sequence, &checksum);
@@ -6348,12 +6343,12 @@ pub(super) mod tests {
         assert!(row.in_place, "the journal that took the append is in place");
     }
 
-    /// A crash after each step of the order of ADR-079 leaves what the next writer finishes, with
-    /// a restart before it or not. After step 1 the ledger does not record the journal in
+    /// A crash after each step of the order of a new journal leaves what the next writer finishes,
+    /// with a restart before it or not. After step 1 the ledger does not record the journal in
     /// `updates.jnl.new`, so it moves to `updates.jnl.replaced`, and the update makes a journal of
-    /// its own. After step 2 the update finishes the journal and appends to it, and after step 4
-    /// it records the journal in place and appends to it. A new journal that is not the current
-    /// one, beside a journal in place, moves aside too.
+    /// its own. After step 2 the update finishes the journal and appends to it, and after step 4 it
+    /// records the journal in place and appends to it. A new journal that is not the current one,
+    /// beside a journal in place, moves aside too.
     #[test]
     fn a_crash_after_each_step_of_a_new_journal_is_finished() {
         for (step, restart) in [
@@ -8171,11 +8166,11 @@ pub(super) mod tests {
         assert_eq!(invalid(manager.submit(set("early", "3"), 410)), checked);
     }
 
-    /// A dry run for a save with a key answers as that save (DRY-001): a key that names a command
-    /// gets the answer of its repeat, applied or refused, and a key that names none runs every
-    /// check, though the change writes what runs, where the dry run without a key answers
-    /// unchanged. It records nothing, so the save of a key that a dry run checked makes its
-    /// revision. The answer says where a zone owes the result of a change of records.
+    /// A dry run for a save with a key answers as that save: a key that names a command gets the
+    /// answer of its repeat, applied or refused, and a key that names none runs every check, though
+    /// the change writes what runs, where the dry run without a key answers unchanged. It records
+    /// nothing, so the save of a key that a dry run checked makes its revision. The answer says
+    /// where a zone owes the result of a change of records.
     #[test]
     fn a_keyed_dry_run_answers_as_the_keyed_save() {
         let (dir, manager, _live) = serving();
@@ -9920,8 +9915,8 @@ pub(super) mod tests {
     /// revision with the same file works out the base again and reads none either. A freeze
     /// checkpoints the zone where an update sits past the base, so its own transaction is the one
     /// past the new base, and a thaw is a base of its own. The values are written out, so a count
-    /// that goes wrong for every writer alike fails (JG1-09). A read settles at once here, so a
-    /// sample a few milliseconds after a write can keep it.
+    /// that goes wrong for every writer alike fails. A read settles at once here, so a sample a few
+    /// milliseconds after a write can keep it.
     #[test]
     fn the_gauge_counts_the_transactions_past_the_base() {
         use super::super::JournalCount::Count;
@@ -9971,10 +9966,10 @@ pub(super) mod tests {
     }
 
     /// What the gauge cannot count is unknown, and not 0: a journal that does not read, one damaged
-    /// before its end, one of another zone, and a journal missing where the ledger knows of one. A short last frame, a
-    /// torn append, counts the whole transactions before it. A journal reached through a link is
-    /// read through the link, so its count moves with an update. A zone that a revision deletes
-    /// has no count (JG1-01, JG1-02, JG1-04, JG1-05).
+    /// before its end, one of another zone, and a journal missing where the ledger knows of one. A
+    /// short last frame, a torn append, counts the whole transactions before it. A journal reached
+    /// through a link is read through the link, so its count moves with an update. A zone that a
+    /// revision deletes has no count.
     #[test]
     fn the_gauge_says_what_it_cannot_count() {
         use super::super::JournalCount::{Count, Unknown};
@@ -10097,7 +10092,7 @@ pub(super) mod tests {
     }
 
     /// A journal missing where the record of the running revision marks it is unknown, and not 0,
-    /// where the ledger holds no row of it in place either (JG1-05).
+    /// where the ledger holds no row of it in place either.
     #[cfg(debug_assertions)]
     #[test]
     fn the_gauge_does_not_count_a_marked_journal_that_is_missing() {
@@ -10743,10 +10738,10 @@ pub(super) mod tests {
     /// A head whose digest is not the digest of the journal proves nothing: the checkpoint does not
     /// take the zone served, and replays the journal. Its reading then finds the journal unlike
     /// what this process wrote, so the checkpoint is refused, stops the zone, and no file takes the
-    /// octets of that journal. The first build wrote them into `records.zone`. The words
-    /// say that this process stops the zone until a start reads the journal again, and never what
-    /// the next start does (RJG-002, RJGA-002). With the journal kept, a start reads it by its own
-    /// rules, and serves both updates.
+    /// octets of that journal. The first build wrote them into `records.zone`. The words say that
+    /// this process stops the zone until a start reads the journal again, and never what the next
+    /// start does. With the journal kept, a start reads it by its own rules, and serves both
+    /// updates.
     #[test]
     fn a_head_whose_history_differs_is_not_taken() {
         let (dir, manager, live) = serving();
@@ -10827,7 +10822,7 @@ pub(super) mod tests {
 
     /// A freeze reads the journal of its zone before it appends. Where that reading finds the
     /// journal unlike what this process wrote, the freeze is refused with true words, and it stops
-    /// the zone. Review found no test of the freeze (RJGC-001).
+    /// the zone. Review found no test of the freeze.
     #[test]
     fn a_freeze_of_a_zone_whose_journal_differs_stops_it() {
         let (_dir, manager, live) = serving();
@@ -10850,7 +10845,7 @@ pub(super) mod tests {
 
     /// A thaw reads the journal of its frozen zone before it appends. Where that reading finds the
     /// journal unlike what this process wrote, the thaw is refused with true words, and it stops
-    /// the zone. Review found no test of the thaw (RJGC-001).
+    /// the zone. Review found no test of the thaw.
     #[test]
     fn a_thaw_of_a_zone_whose_journal_differs_stops_it() {
         let (_dir, manager, live) = serving();
@@ -13508,9 +13503,9 @@ pub(super) mod tests {
 
     /// A zone stopped for a damaged tail after its freeze, whose journal header holds a base
     /// checksum that the ledger does not keep, takes no cut at the freeze: the ledger refuses it.
-    /// So the refusal of its hand edit names the dead end and the backup, and no journal command
-    /// (review FR2-001). A base moved past the freeze leaves no freeze that reads, which is the
-    /// dead end that the message of a stopped zone with no freeze names.
+    /// So the refusal of its hand edit names the dead end and the backup, and no journal command. A
+    /// base moved past the freeze leaves no freeze that reads, which is the dead end that the
+    /// message of a stopped zone with no freeze names.
     #[test]
     fn a_stopped_frozen_zone_whose_base_checksum_moved_names_only_a_backup() {
         let (dir, manager, _live, frozen) = frozen_serving();
@@ -14984,9 +14979,9 @@ pub(super) mod tests {
     }
 
     /// Where the read of the running generation before the scan fails for a moment, the thaw goes
-    /// into the journal after the loop all the same, when the generation reads again. The update
-    /// of the zone then waits for the next start, as before this order, and the zone serves
-    /// thawed. Review found the second try skipped (RON1-01).
+    /// into the journal after the loop all the same, when the generation reads again. The update of
+    /// the zone then waits for the next start, as before this order, and the zone serves thawed.
+    /// Review found the second try skipped.
     #[test]
     fn a_failed_read_before_the_scan_does_not_skip_the_thaw() {
         let (dir, _frozen) = thaw_not_appended();
@@ -15010,7 +15005,7 @@ pub(super) mod tests {
     /// recovery and appended in the same start, before the scan of the commands that wait. Every
     /// command with a revision comes first in the list of the recovery, so the generation that the
     /// scan reads is the thaw's. An update of the zone with no transaction is then decided, and
-    /// discarded, in that start (RON1-02).
+    /// discarded, in that start.
     #[test]
     fn a_thaw_left_staged_is_appended_before_the_scan() {
         let (dir, manager, _live, frozen) = frozen_serving();
@@ -15668,10 +15663,10 @@ pub(super) mod tests {
         ));
     }
 
-    /// A zone whose journal the ledger does not say was made while the revision was served takes
-    /// no update, so the refusal of its freeze names the remake, which makes the journal again,
-    /// and not the record route. The way out works: the remake, then the freeze (A-FW2-001).
-    /// Break: name the update for every reason that is not a listed zone, as before.
+    /// A zone whose journal the ledger does not say was made while the revision was served takes no
+    /// update, so the refusal of its freeze names the remake, which makes the journal again, and
+    /// not the record route. The way out works: the remake, then the freeze. Break: name the update
+    /// for every reason that is not a listed zone, as before.
     #[test]
     fn a_freeze_of_a_journal_not_made_while_served_names_the_remake() {
         let (dir, manager, _live) = serving();
@@ -15732,8 +15727,7 @@ pub(super) mod tests {
     /// A zone that the revision lists as unmarked, whose journal is then missing, has no anchor, so
     /// no update makes the journal again, and the checkpoint refuses a zone with no journal: the
     /// refusal of its freeze names the remake and not the checkpoint. The way out works: the
-    /// remake, then the freeze (A-FW2-002). Break: name the checkpoint for every listed zone, as
-    /// before.
+    /// remake, then the freeze. Break: name the checkpoint for every listed zone, as before.
     #[test]
     fn a_freeze_of_a_listed_zone_whose_journal_is_missing_names_the_remake() {
         crate::command::hand_edit::uncheck_hand_edits();
@@ -15811,7 +15805,7 @@ pub(super) mod tests {
     }
 
     /// The way out of a frozen zone that serves its files: the refusal names the thaw and not
-    /// `not_named`, the thaw lands, and then the freeze lands (R-FW-001).
+    /// `not_named`, the thaw lands, and then the freeze lands.
     fn thaw_then_freeze(manager: &ConfigManager, not_named: &str) {
         let refused = manager
             .freeze(&example_test(), id("freeze-1"), operator(), 300)
@@ -15839,9 +15833,9 @@ pub(super) mod tests {
         ));
     }
 
-    /// A listed zone whose journal ends in a freeze that stands takes no checkpoint, so the
-    /// refusal of its freeze names the thaw first, and not the checkpoint; the thaw, then the
-    /// freeze, land (R-FW-001). Break: name the checkpoint for a frozen listed zone, as before.
+    /// A listed zone whose journal ends in a freeze that stands takes no checkpoint, so the refusal
+    /// of its freeze names the thaw first, and not the checkpoint; the thaw, then the freeze, land.
+    /// Break: name the checkpoint for a frozen listed zone, as before.
     #[test]
     fn a_freeze_of_a_frozen_listed_zone_names_the_thaw() {
         crate::command::hand_edit::uncheck_hand_edits();
@@ -15868,8 +15862,8 @@ pub(super) mod tests {
 
     /// A zone whose journal the ledger does not say was made while the revision was served, and
     /// that ends in a freeze that stands, takes no remake, so the refusal of its freeze names the
-    /// thaw first, and not the remake; the thaw, then the freeze, land (R-FW-001). Break: name the
-    /// remake for a frozen journal, as before.
+    /// thaw first, and not the remake; the thaw, then the freeze, land. Break: name the remake for
+    /// a frozen journal, as before.
     #[test]
     fn a_freeze_of_a_frozen_journal_not_made_while_served_names_the_thaw() {
         let (dir, manager, _live) = serving();
@@ -17872,8 +17866,8 @@ pub(super) mod tests {
     }
 
     /// A remake whose file does not hold its floor keeps the parent's marks: the ledger records the
-    /// remake at base 5, and its header says 0. The rule of the two bases (ADR-151, point 5) stops
-    /// the zone before the check of the floor does.
+    /// remake at base 5, and its header says 0. The rule of the two bases stops the zone before the
+    /// check of the floor does.
     #[cfg(debug_assertions)]
     #[test]
     fn a_remake_that_does_not_hold_its_floor_keeps_the_marks() {
@@ -19870,7 +19864,7 @@ pub(super) mod tests {
     }
 
     /// A remake of a lost marked journal: decided and made with the server stopped, as the command
-    /// runs it. `last` stops after that step of ADR-079, as a crash would. Gives the decision.
+    /// runs it. `last` stops after that step, as a crash would. Gives the decision.
     fn remake_lost(dir: &tempfile::TempDir, name: &str, last: u8) -> RemakeDecision {
         let manager = stopped(dir);
         let decided = manager.decide_remake(&example_test()).unwrap();
@@ -19905,11 +19899,11 @@ pub(super) mod tests {
             .unwrap()
     }
 
-    /// A remake that a crash stops after each step of ADR-079 is finished by the next run of the
-    /// command, or by a start and then the command where the start stops the zone, with one audit
-    /// row. The zone then takes an update. After step 1 the `.new` is no recorded journal, so the
-    /// next run moves it aside and makes the remake again. After step 2 or 3 the next run puts the
-    /// recorded remake in place, and after step 4 it records it in place.
+    /// A remake that a crash stops after each step of the order of a new journal is finished by the
+    /// next run of the command, or by a start and then the command where the start stops the zone,
+    /// with one audit row. The zone then takes an update. After step 1 the `.new` is no recorded
+    /// journal, so the next run moves it aside and makes the remake again. After step 2 or 3 the
+    /// next run puts the recorded remake in place, and after step 4 it records it in place.
     #[cfg(debug_assertions)]
     #[test]
     fn a_remake_stopped_after_each_step_is_finished_with_one_row() {
@@ -20532,12 +20526,12 @@ pub(super) mod tests {
         (dir, first)
     }
 
-    /// A run that breaks a rule and mends it is good for a cut too, as for a start (option (a) of
-    /// `05-dynamic-updates.md`), where the whole prefix that the cut keeps folds. The cut keeps
-    /// frames 1 to 3 of [`mended_four`] and drops frame 4: the walk one by one cut at 1. A point
-    /// inside the repair, at 2, is refused, because the prefix up to it ends at the break. The cut
-    /// is made, whole or after a crash past its step 2 and a second run, and a start serves the
-    /// mended zone: the alias at `a`, and no address there.
+    /// A run that breaks a rule and mends it is good for a cut too, as for a start, where the whole
+    /// prefix that the cut keeps folds. The cut keeps frames 1 to 3 of [`mended_four`] and drops
+    /// frame 4: the walk one by one cut at 1. A point inside the repair, at 2, is refused, because
+    /// the prefix up to it ends at the break. The cut is made, whole or after a crash past its step
+    /// 2 and a second run, and a start serves the mended zone: the alias at `a`, and no address
+    /// there.
     #[cfg(debug_assertions)]
     #[test]
     fn a_cut_keeps_a_run_that_breaks_a_rule_and_mends_it() {
@@ -21040,8 +21034,8 @@ pub(super) mod tests {
     }
 
     /// A cut of zone `example-test` at `at`, or at its default point, decided and made with the
-    /// server stopped, as the command runs it. `last` stops after that step of ADR-079, as a crash
-    /// would. Gives the decision.
+    /// server stopped, as the command runs it. `last` stops after that step, as a crash would.
+    /// Gives the decision.
     fn cut_at(dir: &tempfile::TempDir, at: Option<u64>, name: &str, last: u8) -> CutDecision {
         let manager = stopped(dir);
         let decided = manager.decide_cut(&example_test(), at).unwrap();
@@ -21104,11 +21098,11 @@ pub(super) mod tests {
         );
     }
 
-    /// A crash stops a cut after each step of ADR-079. The next run of the command finishes it,
-    /// with or without a start between, and one audit row stays. The start finishes nothing. It
-    /// stops the zone after steps 1 to 3, and serves it after step 4. After step 3 the file is
-    /// missing, and the point 2 is past the floor 0, so the journal is lost. The finished cut
-    /// keeps frames 1 and 2, and an update then goes to it at sequence 3.
+    /// A crash stops a cut after each step of the order of a new journal. The next run of the
+    /// command finishes it, with or without a start between, and one audit row stays. The start
+    /// finishes nothing. It stops the zone after steps 1 to 3, and serves it after step 4. After
+    /// step 3 the file is missing, and the point 2 is past the floor 0, so the journal is lost. The
+    /// finished cut keeps frames 1 and 2, and an update then goes to it at sequence 3.
     #[cfg(debug_assertions)]
     #[test]
     fn a_cut_stopped_after_each_step_is_finished_with_one_row() {
@@ -23218,7 +23212,7 @@ pub(super) mod tests {
     /// A stub at a cut that an update added passes, as a forward there does: the check of the
     /// generation reads the zones with their journals replayed, and a check of the files alone
     /// refuses it. The checkpoint of the zone then lands, and the next start serves the stub and
-    /// the cut (STT1-002, ST1-001).
+    /// the cut.
     #[test]
     fn a_stub_at_a_cut_that_an_update_added_passes() {
         let (dir, manager, _live) = serving();
@@ -23255,7 +23249,7 @@ pub(super) mod tests {
     }
 
     /// An update that deletes the cut over a stub inside the zone is refused, because the zone
-    /// would then answer the names of the stub itself. The cut and the stub stay (ST1-001).
+    /// would then answer the names of the stub itself. The cut and the stub stay.
     #[test]
     fn an_update_that_removes_the_cut_over_a_stub_is_refused() {
         let (_dir, manager, live) = serving();
@@ -25532,7 +25526,7 @@ pub(super) mod tests {
             assert_eq!(replayed.stopped.len(), 1, "{what}");
             assert_eq!(replayed.stopped[0].0, example_test(), "{what}");
             let reason = &replayed.stopped[0].1;
-            // A journal that ends short of a known pair is lost by ADR-079.
+            // A journal that ends short of a known pair is lost by the rule of a lost journal.
             let named = if what == "damaged" {
                 "damaged"
             } else {
@@ -28122,8 +28116,7 @@ pub(super) mod tests {
 
     /// A journal cut under a new id (`tadoru zone journal cut`), holding its header alone, is read
     /// whole: the marks of the old id say nothing of it, and a command that no journal holds is
-    /// discarded. A journal replaced by another without a cut reads the same today, which task 939
-    /// owns.
+    /// discarded. A journal replaced by another without a cut reads the same today.
     #[test]
     fn a_journal_cut_under_a_new_id_is_read() {
         let (dir, manager, _live) = serving();
@@ -28603,7 +28596,7 @@ pub(super) mod tests {
     }
 
     /// How long step 3 of an update takes on a set of one million records, phase by phase, and
-    /// what a whole update costs beside it, for `docs/99-reference/benchmarks.md`. Ignored, because
+    /// what a whole update costs beside it, for the benchmarks. Ignored, because
     /// it builds ten zones of 100,000 records ([`Million`]):
     /// `cargo test --release -p config --lib -- --ignored --nocapture measure_step_three`.
     ///
@@ -28735,7 +28728,7 @@ pub(super) mod tests {
     }
 
     /// How long a checkpoint through `ConfigManager::checkpoint` takes on the zones of
-    /// [`Million`], for `docs/99-reference/benchmarks.md`. A checkpoint holds the lock of the
+    /// [`Million`], for the benchmarks. A checkpoint holds the lock of the
     /// applier while it writes the zone and makes a revision of the whole set, so an update waits
     /// behind it as long as it runs. Ignored, for the reason of [`Million`]:
     /// `cargo test --release -p config --lib -- --ignored --nocapture measure_a_checkpoint`.
@@ -28794,8 +28787,8 @@ pub(super) mod tests {
     }
 
     /// The journal of `dir` as a prune leaves it after its rename and before the ledger takes the
-    /// new base (ADR-151, point 5): header base `base`, with the checksum of that frame, and every
-    /// frame past it, byte for byte.
+    /// new base: header base `base`, with the checksum of that frame, and every frame past it, byte
+    /// for byte.
     fn pruned_by_hand(dir: &tempfile::TempDir, base: u64) {
         let bytes = std::fs::read(journal(dir)).unwrap();
         let reading = zone::journal::read(&bytes).unwrap();
@@ -28843,7 +28836,7 @@ pub(super) mod tests {
 
     /// A crash between the rename of a prune and the record of its base leaves a file whose base is
     /// above the ledger. The start serves the zone, with the update past the base, and the ledger
-    /// takes the base of the file (ADR-151, point 5).
+    /// takes the base of the file.
     #[test]
     fn a_start_takes_the_base_of_a_file_that_a_prune_raised() {
         let (dir, journal) = pruned_before_the_ledger();
@@ -28943,10 +28936,10 @@ pub(super) mod tests {
         manager
     }
 
-    /// A file whose header base is the base of the ledger with another checksum, and one whose
-    /// base is below the base of the ledger, are damage by the rule of ADR-151, point 5. The start
-    /// stops the zone, and the recovery leaves a command that waits for it at `received`. Review
-    /// found both served, and a command finished.
+    /// A file whose header base is the base of the ledger with another checksum, and one whose base
+    /// is below the base of the ledger, are damage by the rule of the header base. The start stops
+    /// the zone, and the recovery leaves a command that waits for it at `received`. Review found
+    /// both served, and a command finished.
     #[test]
     fn a_file_base_that_breaks_the_rule_stops_the_zone() {
         let broken = |case: &str| {
@@ -29008,8 +29001,8 @@ pub(super) mod tests {
 
     /// A zone that the revision lists as unmarked, with no anchor, whose file base is below the
     /// base that the ledger records: the start stops it, where it would serve its files, and the
-    /// recovery leaves a command that waits for it. Review found the listed zone read past the
-    /// rule of ADR-151, point 5.
+    /// recovery leaves a command that waits for it. Review found the listed zone read past the rule
+    /// of the header base.
     #[test]
     fn a_listed_zone_keeps_the_rule_of_the_base() {
         let broken = || {
@@ -29212,7 +29205,7 @@ pub(super) mod tests {
     }
 
     /// A zone with no anchor whose file base is below the base that the ledger records breaks the
-    /// rule of ADR-151, point 5, as a zone with one does: the start stops it, where it would serve
+    /// rule of the header base, as a zone with one does: the start stops it, where it would serve
     /// its files, and the recovery leaves a command that waits for it. The journal was made under
     /// the revision before the running one, so the zone has no anchor.
     #[test]
@@ -29509,7 +29502,7 @@ pub(super) mod tests {
     /// The prune drops the frames behind every kept revision. The ledger takes the new base, and
     /// the head moves to the history of the new journal, with its base and the key of the cached
     /// text bound. The version of the records moves once, and a start does not move it again. The
-    /// next update appends after the head, and a start serves every record (ADR-151, point 4).
+    /// next update appends after the head, and a start serves every record.
     #[test]
     fn a_due_journal_is_pruned_behind_its_kept_revisions() {
         let (dir, manager, _live, journal) = due_for_a_prune();
@@ -29786,7 +29779,7 @@ pub(super) mod tests {
     }
 
     /// A head At on another journal than the one of the plan gives the copy no end to reach: the
-    /// plans leave the zone as unsettled, and no copy begins (JFRN-007).
+    /// plans leave the zone as unsettled, and no copy begins.
     #[test]
     fn a_head_on_another_journal_leaves_the_zone_unsettled() {
         let (dir, manager, _live, _journal) = due_for_a_prune();
@@ -29821,7 +29814,7 @@ pub(super) mod tests {
     }
 
     /// A head at the end of its journal with another history than the file holds there does not
-    /// pass with time, so it lasts as damage at the end, as a damaged frame does (JFRN-002).
+    /// pass with time, so it lasts as damage at the end, as a damaged frame does.
     #[test]
     fn another_history_at_the_served_end_lasts_as_damage() {
         let (dir, manager, _live, _journal) = due_for_a_prune();
@@ -29985,8 +29978,8 @@ pub(super) mod tests {
     /// The order of the ticks over two due zones: the first tick takes `example.test`, first by
     /// name, and finds its damage. The second takes `other.test`, which gives up its tick to a
     /// stream of updates. The third takes `other.test` again, which gave up, before the damaged
-    /// zone, and prunes it. Review found the order held only by a test of `next`, with no tick
-    /// that reads the damage of a zone into it (JFF-005).
+    /// zone, and prunes it. Review found the order held only by a test of `next`, with no tick that
+    /// reads the damage of a zone into it.
     #[test]
     fn a_tick_takes_a_zone_that_gave_up_before_a_damaged_one() {
         let (_dir, manager) = two_zones_due_one_damaged();
@@ -30021,9 +30014,9 @@ pub(super) mod tests {
         assert!(manager.prune_damaged_at(&example_test()).is_some());
     }
 
-    /// A zone that owes the result of a change of records takes no prune, though its head is at
-    /// its journal: neither at the planning nor under the lock again after the copy (ADR-095
-    /// Decision 6). The journal keeps every frame.
+    /// A zone that owes the result of a change of records takes no prune, though its head is at its
+    /// journal: neither at the planning nor under the lock again after the copy. The journal keeps
+    /// every frame.
     #[test]
     fn a_zone_that_owes_a_result_takes_no_prune() {
         let (dir, manager, _live, _) = due_for_a_prune();
@@ -30067,8 +30060,8 @@ pub(super) mod tests {
         }
     }
 
-    /// The prune tries what a zone owes at its first lock, before the list of the zones (task
-    /// 7a3): a result that the ledger takes settles at the wall clock, and the journal is pruned.
+    /// The prune tries what a zone owes at its first lock, before the list of the zones: a result
+    /// that the ledger takes settles at the wall clock, and the journal is pruned.
     #[test]
     fn the_prune_tries_at_its_first_lock() {
         let (dir, manager, _live, _) = due_for_a_prune();
@@ -30163,7 +30156,7 @@ pub(super) mod tests {
     /// A failed sync of the directory after the rename leaves the zone unsettled at the place of
     /// its head, though the new file reads, so an update is refused as unsettled until the next
     /// start. The ledger keeps its base. The start reads the file that the disk kept, and takes its
-    /// base (ADR-151, JPC3-001).
+    /// base.
     #[test]
     fn a_failed_sync_after_the_rename_holds_the_zone_until_the_start() {
         let (dir, manager, _live, journal) = due_for_a_prune();
@@ -30259,13 +30252,12 @@ pub(super) mod tests {
     }
 
     /// After the rename, the prune checks that the journal is the copy that it read again before
-    /// the head moves (ADR-151 point 4 step 6). A journal that is another file with the same
-    /// octets, another file whose frame 6 is written again with a valid checksum, the same file cut
-    /// to its header, or the same file with another header stops the zone in this process, with
-    /// its head unsettled at its place and the cached bound where it was. The
-    /// prune is done, and the ledger holds the new base. The next generation keeps the zone
-    /// stopped, and serves none of the octets of that file. A head left unsettled alone let that
-    /// generation serve them (JFR-003, RJGA-001).
+    /// the head moves. A journal that is another file with the same octets, another file whose
+    /// frame 6 is written again with a valid checksum, the same file cut to its header, or the same
+    /// file with another header stops the zone in this process, with its head unsettled at its
+    /// place and the cached bound where it was. The prune is done, and the ledger holds the new
+    /// base. The next generation keeps the zone stopped, and serves none of the octets of that
+    /// file. A head left unsettled alone let that generation serve them.
     #[test]
     fn a_renamed_journal_that_is_not_the_copy_stops_the_zone() {
         let other_file = |path: &std::path::Path| swap_in(path, &std::fs::read(path).unwrap());
@@ -30284,13 +30276,13 @@ pub(super) mod tests {
         }
     }
 
-    /// The check after the rename looks at the name last, with no link followed (ADR-172 point
-    /// 1). A file of the same octets renamed over the name after the check opened the copy, a file
-    /// whose frame 6 is written again with a valid checksum renamed so, and a link to a file of the
-    /// same octets put in place of the name, each stop the zone, though the open file is the copy
-    /// and reads as it should. The next generation serves none of the octets of that file. Review
-    /// found the name never looked at again after the open (JFG-002), and then a zone left to
-    /// serve such a file after the check found it (RJGA-001).
+    /// The check after the rename looks at the name last, with no link followed. A file of the same
+    /// octets renamed over the name after the check opened the copy, a file whose frame 6 is
+    /// written again with a valid checksum renamed so, and a link to a file of the same octets put
+    /// in place of the name, each stop the zone, though the open file is the copy and reads as it
+    /// should. The next generation serves none of the octets of that file. Review found the name
+    /// never looked at again after the open, and then a zone left to serve such a file after the
+    /// check found it.
     #[cfg(unix)]
     #[test]
     fn a_name_that_changes_after_the_open_of_the_check_stops_the_zone() {
@@ -30366,14 +30358,13 @@ pub(super) mod tests {
     }
 
     /// A generation takes the head of a zone only where the journal holds what this process wrote.
-    /// After a prune, frame 6 written again with a valid checksum and the same length,
-    /// so that it adds `f.example.test` at 192.0.2.7, passes the check after the rename, written
-    /// in place or swapped in under the name, and so does a whole frame 7 appended. The next
-    /// update reads the journal whole and refuses it as lost. The next generation stops the zone,
-    /// rather than serve the file under a new head, and the head goes unsettled. A file with the
-    /// same octets swapped in, and no change at all, let the generation take its head. Review
-    /// found the octets of another writer served so (JFG-002), and no test of a longer file
-    /// (RJGA-005).
+    /// After a prune, frame 6 written again with a valid checksum and the same length, so that it
+    /// adds `f.example.test` at 192.0.2.7, passes the check after the rename, written in place or
+    /// swapped in under the name, and so does a whole frame 7 appended. The next update reads the
+    /// journal whole and refuses it as lost. The next generation stops the zone, rather than serve
+    /// the file under a new head, and the head goes unsettled. A file with the same octets swapped
+    /// in, and no change at all, let the generation take its head. Review found the octets of
+    /// another writer served so, and no test of a longer file.
     #[test]
     fn a_generation_stops_a_zone_whose_journal_differs_from_its_head() {
         let history = "the journal differs from what this process wrote: the file holds another \
@@ -30470,12 +30461,11 @@ pub(super) mod tests {
     }
 
     /// A zone that this process stops because its journal differs from what it wrote refuses each
-    /// later generation that changes it, with the reason of its stop, and stays stopped (ADR-172,
-    /// RJGA-003). The first generation that finds the difference and changes the zone is refused,
-    /// and stops it too. The words say that this process stops the zone until a start reads the
-    /// journal again, and never what the next start does (RJG-002, RJGA-002). That is true: with
-    /// the journal kept, a start has no head, and serves the journal as the disk holds it, frame 6
-    /// written again included.
+    /// later generation that changes it, with the reason of its stop, and stays stopped. The first
+    /// generation that finds the difference and changes the zone is refused, and stops it too. The
+    /// words say that this process stops the zone until a start reads the journal again, and never
+    /// what the next start does. That is true: with the journal kept, a start has no head, and
+    /// serves the journal as the disk holds it, frame 6 written again included.
     #[test]
     fn a_zone_stopped_for_a_journal_that_differs_refuses_each_change_of_it() {
         crate::command::hand_edit::uncheck_hand_edits();
@@ -30539,10 +30529,9 @@ pub(super) mod tests {
         }
     }
 
-    /// A published deletion takes the stop of a zone for a journal that differs, and its head,
-    /// with the zone (ADR-172, RJG-003). A zone made again under the id is another zone: it is not
-    /// stopped, it serves its files and not frame 6 written again, and a change of it goes
-    /// through.
+    /// A published deletion takes the stop of a zone for a journal that differs, and its head, with
+    /// the zone. A zone made again under the id is another zone: it is not stopped, it serves its
+    /// files and not frame 6 written again, and a change of it goes through.
     #[test]
     fn a_zone_made_again_after_a_stop_for_its_journal_is_another_zone() {
         crate::command::hand_edit::uncheck_hand_edits();
@@ -30607,10 +30596,10 @@ pub(super) mod tests {
     }
 
     /// A copy that does not read back as the copy wrote it gives the prune up before the rename:
-    /// the journal, the ledger and the head stay as they were, and no copy is left. The first
-    /// check reads the copy whole: a flipped last octet, a copy cut by its last frame, and octets
-    /// after its end each fail it. The check under the lock reads the frame of the update that
-    /// came during the copy, and a flipped last octet there fails it (JFF-001).
+    /// the journal, the ledger and the head stay as they were, and no copy is left. The first check
+    /// reads the copy whole: a flipped last octet, a copy cut by its last frame, and octets after
+    /// its end each fail it. The check under the lock reads the frame of the update that came
+    /// during the copy, and a flipped last octet there fails it.
     #[test]
     fn a_copy_that_does_not_read_back_gives_the_prune_up() {
         let flip = |path: &std::path::Path| {
@@ -30676,8 +30665,7 @@ pub(super) mod tests {
     /// A tail past the bound of the last step that lands while the copy is checked is not read
     /// under the lock of the applier. The last hold measures it, lets the lock go, and the round
     /// after copies it outside. No hold of the lock reads an octet of a frame. The tail is one
-    /// frame of 17 records of 65,535 octets, about 1.1 MiB, past the 1 MiB of the last step
-    /// (JFG-001).
+    /// frame of 17 records of 65,535 octets, about 1.1 MiB, past the 1 MiB of the last step.
     #[test]
     fn a_tail_past_the_bound_is_not_read_under_the_lock() {
         let (dir, manager, _live, _journal) = due_for_a_prune();
@@ -30728,10 +30716,9 @@ pub(super) mod tests {
         assert_eq!(journal_frames(&dir), (5, vec![6, 7]));
     }
 
-    /// The first check of the copy reads it whole outside the lock of the applier: while it
-    /// waits, an update of another zone and one of the zone itself both go through, and the
-    /// second comes with the last step. No hold of the lock reads a journal or the copy whole
-    /// (JFF-001).
+    /// The first check of the copy reads it whole outside the lock of the applier: while it waits,
+    /// an update of another zone and one of the zone itself both go through, and the second comes
+    /// with the last step. No hold of the lock reads a journal or the copy whole.
     #[test]
     fn an_update_goes_through_while_the_copy_is_checked() {
         let (dir, manager, live, _journal) = due_for_a_prune();
@@ -30836,8 +30823,8 @@ pub(super) mod tests {
     }
 
     /// A backup that holds the lock of the prune, a ledger that does not read, and a file whose
-    /// base breaks the rule of point 5 each leave the journal, the ledger and the head as they
-    /// are, with no copy.
+    /// base breaks the rule of the header base each leave the journal, the ledger and the head as
+    /// they are, with no copy.
     #[test]
     fn a_held_lock_an_unread_ledger_or_a_broken_base_prunes_nothing() {
         let (dir, manager, _live, id) = due_for_a_prune();

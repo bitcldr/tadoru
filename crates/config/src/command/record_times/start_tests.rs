@@ -130,9 +130,8 @@ fn the_start_keeps_a_point_at_the_zone_alone() {
 }
 
 /// A zone that the start stops gives no point: with rows in the store it is unrepaired, and with
-/// none it starts with no rows, which no frame of its stopped stand-in fills (review R-RT3-001).
-/// Breaks: keep the rows of a zone that gives no point; take the stand-in as the zone before a
-/// frame.
+/// none it starts with no rows, which no frame of its stopped stand-in fills. Breaks: keep the rows
+/// of a zone that gives no point; take the stand-in as the zone before a frame.
 #[test]
 fn a_zone_that_the_start_stops() {
     let damage = |dir: &tempfile::TempDir| {
@@ -209,10 +208,9 @@ fn a_change_of_a_setting_moves_the_point_alone() {
     assert_eq!(stored(&dir).unwrap().point.revision, revision);
 }
 
-/// A change with the server stopped: a change of a setting keeps every time at the next start
-/// (rule 0 of the repair), a change of the records and a change with its undo leave the zone
-/// unrepaired (RM-C01). Breaks: judge the revision of the point alone; judge the files of the last
-/// revision alone.
+/// A change with the server stopped: a change of a setting keeps every time at the next start (rule
+/// 0 of the repair), a change of the records and a change with its undo leave the zone unrepaired.
+/// Breaks: judge the revision of the point alone; judge the files of the last revision alone.
 #[test]
 fn a_start_judges_the_changes_made_with_the_server_stopped() {
     let records_path = "zones/example-test/records.zone";
@@ -267,9 +265,9 @@ fn a_start_judges_the_changes_made_with_the_server_stopped() {
     );
 }
 
-/// A writer that panics under the lock stops the times of the process, so neither a zone it
-/// changed nor a zone it made gets a time from a later change (review RT3-P-003, R-RT3-002).
-/// Break: send only the zones known before the panic unrepaired.
+/// A writer that panics under the lock stops the times of the process, so neither a zone it changed
+/// nor a zone it made gets a time from a later change. Break: send only the zones known before the
+/// panic unrepaired.
 #[test]
 fn a_writer_that_panics_stops_the_times() {
     let (_dir, manager, _live) = ready();
@@ -321,8 +319,8 @@ fn the_files_of_a_point_follow_the_files_of_the_zone() {
     assert_ne!(files(&manager), first, "a file of the zone");
 }
 
-/// A change that leaves the view as it was reads nothing and builds no view, as before the store
-/// (review A-RT3-002). Break: borrow the state to change at each drain.
+/// A change that leaves the view as it was reads nothing and builds no view, as before the store.
+/// Break: borrow the state to change at each drain.
 #[test]
 fn a_change_that_changes_nothing_builds_no_view() {
     let (_dir, manager, _live) = ready();
@@ -343,7 +341,7 @@ fn a_change_that_changes_nothing_builds_no_view() {
 }
 
 /// A change that moves the points of the times builds the view once: the drain builds it, and the
-/// publish takes it up (review RT3-R2-001). Break: publish a view built again.
+/// publish takes it up. Break: publish a view built again.
 #[test]
 fn a_change_of_a_setting_builds_one_view() {
     let (_dir, manager, _live) = ready();

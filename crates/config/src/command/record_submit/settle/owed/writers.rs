@@ -383,7 +383,7 @@ type KeyedWriter<'a> = dyn Fn() -> Result<(), crate::CommandError> + 'a;
 
 /// A try that the ledger disagrees with answers exactly `Barrier::Stopped`, a change of records
 /// answers it with no rule of a result owed, and the keyed checkpoint, freeze and thaw keep their
-/// refusal of a stopped zone under the key, so a repeat of the key gets it again (R73F-004).
+/// refusal of a stopped zone under the key, so a repeat of the key gets it again.
 #[test]
 fn a_stop_at_the_try_is_answered_as_a_stop() {
     let owing = owing(true);

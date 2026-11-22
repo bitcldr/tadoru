@@ -96,20 +96,20 @@ pub enum JournalCommandError {
     /// into place.
     #[error("{0}")]
     Unfinished(String),
-    /// The write of the new journal of this command, step 1 of ADR-079, failed before the ledger
-    /// recorded anything, and the file was taken away again where it could be. A run again decides
-    /// afresh (plan pass CBP-003).
+    /// The write of the new journal of this command, step 1 of the order of a new journal, failed
+    /// before the ledger recorded anything, and the file was taken away again where it could be. A
+    /// run again decides afresh.
     #[error("{0}")]
     Unmade(String),
-    /// The record of this command in the ledger, step 2 of ADR-079, failed: the new journal, its
-    /// link and the audit row in one transaction. The ledger may hold that transaction or not, so a
-    /// run again finishes the work or decides afresh (review RCB-001).
+    /// The record of this command in the ledger, step 2 of the order of a new journal, failed: the
+    /// new journal, its link and the audit row in one transaction. The ledger may hold that
+    /// transaction or not, so a run again finishes the work or decides afresh.
     #[error("{0}")]
     Uncertain(String),
-    /// The new journal of this command is in place, and its record in place, step 5 of ADR-079,
-    /// failed. The ledger may hold that record or not: an update that landed can fail after it. A
-    /// run again, or a start, records it in place where the ledger did not, and a run again that
-    /// finds it recorded is refused, because the zone then replays (review RCBC-001).
+    /// The new journal of this command is in place, and its record in place, step 5 of a cut or
+    /// remake, failed. The ledger may hold that record or not: an update that landed can fail after
+    /// it. A run again, or a start, records it in place where the ledger did not, and a run again
+    /// that finds it recorded is refused, because the zone then replays.
     #[error("{0}")]
     Placed(String),
     /// A read of the ledger, or a write of the reading of the start such as the cut of a torn
@@ -227,10 +227,10 @@ impl ConfigManager {
     /// It finishes first what an earlier writer left, as the applier does: a `.new` that holds the
     /// current journal goes into place, and any other `.new` to `updates.jnl.replaced`. Where
     /// `updates.jnl` holds the current journal and the ledger does not record it in place, it is
-    /// recorded in place, where its reading is not damaged, which is narrower than the header
-    /// that reads of ADR-079. Both come before the refusals. Where either finished the `work` of
-    /// this command and the start does not stop the zone, there is nothing left to do, before the
-    /// refusals too.
+    /// recorded in place, where its reading is not damaged, which is narrower than the rule that a
+    /// journal whose header reads is in place. Both come before the refusals. Where either finished
+    /// the `work` of this command and the start does not stop the zone, there is nothing left to
+    /// do, before the refusals too.
     ///
     /// It refuses a zone that the running revision does not hold, a command with a revision that
     /// a start has not settled, a name that is not a directory in place of the zone or of `zones/`,
@@ -711,7 +711,7 @@ impl ConfigManager {
         // Only a zone that the start does not stop for its journal can be read whole.
         let journal_read = reading.is_ok();
         // The recovery of the start stops the zone for a change of records, and a remake is a way
-        // out (ADR-170, R8AA-002).
+        // out.
         if let Ok(one) = reading
             && self.records_stop_of(id, &read.unfinished).is_none()
         {
@@ -796,11 +796,11 @@ impl ConfigManager {
     }
 
     /// Make the remake that [`ConfigManager::decide_remake`] decided, with the audit row of
-    /// `command`, in the order of ADR-079: the new journal in `updates.jnl.new`; the journal, its
-    /// link and the row in one transaction of the ledger; the old file, where there is one, to
-    /// `updates.jnl.replaced`; the new journal in place; and its record in place. A step that
-    /// fails leaves what the steps before it made. The next run finishes it in `decide_remake`,
-    /// and writes no second row where no generation ran between. Gives the id of the new journal.
+    /// `command`, in the order of a new journal: the new journal in `updates.jnl.new`; the journal,
+    /// its link and the row in one transaction of the ledger; the old file, where there is one, to
+    /// `updates.jnl.replaced`; the new journal in place; and its record in place. A step that fails
+    /// leaves what the steps before it made. The next run finishes it in `decide_remake`, and
+    /// writes no second row where no generation ran between. Gives the id of the new journal.
     ///
     /// It takes the decision, so one decision makes one remake at most.
     pub fn make_remake(
@@ -852,8 +852,8 @@ impl ConfigManager {
         Ok(journal)
     }
 
-    /// Steps 3 to 5 of the order of ADR-079 for the new journal `journal` of zone `zone`, which
-    /// `work` made, up to step `last`. The old file, where there is one, goes to
+    /// Steps 3 to 5 of the order of a new journal for the new journal `journal` of zone `zone`,
+    /// which `work` made, up to step `last`. The old file, where there is one, goes to
     /// `updates.jnl.replaced`. The new journal goes into place, and the ledger records it in place.
     pub(super) fn put_in_place(
         &self,
@@ -921,8 +921,8 @@ impl Work {
         ))
     }
 
-    /// Why the record of this work on zone `zone` in the ledger, step 2 of ADR-079, failed, where
-    /// the ledger may hold it or not.
+    /// Why the record of this work on zone `zone` in the ledger, step 2 of the order of a new
+    /// journal, failed, where the ledger may hold it or not.
     pub(super) fn uncertain(
         self,
         zone: &zone::ZoneId,
@@ -934,8 +934,8 @@ impl Work {
         ))
     }
 
-    /// Why the record in place of the new journal of this work on zone `zone`, step 5 of ADR-079,
-    /// failed, with the journal in place.
+    /// Why the record in place of the new journal of this work on zone `zone`, step 5 of a cut or
+    /// remake, failed, with the journal in place.
     pub(super) fn placed(
         self,
         zone: &zone::ZoneId,
@@ -947,8 +947,8 @@ impl Work {
         ))
     }
 
-    /// Why the write of the new journal of this work on zone `zone`, step 1 of ADR-079, failed,
-    /// with nothing recorded.
+    /// Why the write of the new journal of this work on zone `zone`, step 1 of the order of a new
+    /// journal, failed, with nothing recorded.
     pub(super) fn unmade(
         self,
         zone: &zone::ZoneId,
@@ -972,16 +972,17 @@ impl Work {
 
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 thread_local! {
-    /// The step of ADR-079 at which a test makes the next cut or remake of this thread fail.
+    /// The step of the order of a new journal at which a test makes the next cut or remake of this
+    /// thread fail.
     static FAIL_STEP: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
 }
 
-/// Make step `step` of ADR-079 of the next cut or remake of this thread fail, for a test of the
-/// binary, which cannot make the ledger or the disk fail at a given step (review RCB-001,
-/// RCB-002, RCBC-001). At step 2 the ledger refuses the id of zeros, which it records for no
-/// journal, inside the transaction of the record, as a ledger that fails before its commit does.
-/// At step 3 the move of the old journal aside fails. At step 5 the record in place lands, and
-/// the step fails after it. No other step takes it.
+/// Make step `step` of the order of a new journal of the next cut or remake of this thread fail,
+/// for a test of the binary, which cannot make the ledger or the disk fail at a given step. At step
+/// 2 the ledger refuses the id of zeros, which it records for no journal, inside the transaction of
+/// the record, as a ledger that fails before its commit does. At step 3 the move of the old journal
+/// aside fails. At step 5 the record in place lands, and the step fails after it. No other step
+/// takes it.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub fn fail_journal_step_for_tests(step: u8) {
     FAIL_STEP.with(|fail| fail.set(Some(step)));

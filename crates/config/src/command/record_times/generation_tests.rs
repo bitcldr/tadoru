@@ -285,10 +285,9 @@ fn a_turn_to_a_stub_and_back() {
 }
 
 /// A zone dropped and made again in one lock, with fewer records, is one transaction of its new
-/// rows: the store never holds the zone with no point between them; and where that write fails,
-/// the zone is unrepaired and the store keeps what it had, which the next start judges (review
-/// R-RT3-005). Breaks: delete the zone before its new rows in two transactions; fold a whole set
-/// as sets.
+/// rows: the store never holds the zone with no point between them; and where that write fails, the
+/// zone is unrepaired and the store keeps what it had, which the next start judges. Breaks: delete
+/// the zone before its new rows in two transactions; fold a whole set as sets.
 #[test]
 fn a_zone_dropped_and_made_again_in_one_lock_is_one_write() {
     let files = |name: &str| std::path::PathBuf::from(format!("zones/example-test/{name}"));
@@ -367,8 +366,8 @@ fn a_zone_dropped_and_made_again_in_one_lock_is_one_write() {
 }
 
 /// A generation that writes its rows builds the view after it once: the drain and the publish take
-/// up the view that the generation built for its versions (review RT3-R2-001). Break: build the
-/// view again for the drain or the publish.
+/// up the view that the generation built for its versions. Break: build the view again for the
+/// drain or the publish.
 #[test]
 fn a_generation_that_writes_its_rows_builds_one_view() {
     let (_dir, manager, live) = ready();

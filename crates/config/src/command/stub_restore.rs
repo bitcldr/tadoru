@@ -1,7 +1,7 @@
-//! A restore over a stub zone of the running revision (ADR-332 points 7 and 8). An archive
-//! carries no journal, so a journal under the id of a stub stays over a restore, and a restore that
-//! changes such a stub, or turns it into a primary over that journal, is refused before its mark,
-//! as `PATCH` is. A restore that drops the stub, or leaves it byte for byte, goes on.
+//! A restore over a stub zone of the running revision. An archive carries no journal, so a journal
+//! under the id of a stub stays over a restore, and a restore that changes such a stub, or turns it
+//! into a primary over that journal, is refused before its mark, as `PATCH` is. A restore that
+//! drops the stub, or leaves it byte for byte, goes on.
 
 use std::path::Path;
 
@@ -26,10 +26,10 @@ impl ConfigManager {
     /// `restored` drops, leaves as it is, or changes while a trace of a journal stands under its id
     /// ([`ConfigManager::journal_trace`]). A stub with no trace that the restore changes is left
     /// out: nothing holds it. The kind of a zone is read from its `zone.toml` alone, so a stub
-    /// whose other files do not read is still one, and a zone whose `zone.toml` does not read counts
-    /// as one (review SR-002). Where the record of the running revision does not read, the zones of
-    /// its directory are read one at a time. An error says that nothing judged the stubs, which a
-    /// first run of a restore refuses (review SR-001). Nothing where no revision runs.
+    /// whose other files do not read is still one, and a zone whose `zone.toml` does not read
+    /// counts as one. Where the record of the running revision does not read, the zones of its
+    /// directory are read one at a time. An error says that nothing judged the stubs, which a first
+    /// run of a restore refuses. Nothing where no revision runs.
     pub fn stubs_at_restore(
         &self,
         restored: &Path,

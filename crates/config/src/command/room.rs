@@ -318,8 +318,7 @@ impl ConfigManager {
     }
 
     /// Move the key of the cached text bound of zone `id` at `place` from the history `old` to
-    /// `new`, as the prune of its journal moves its head (ADR-151, point 4). A bound under another
-    /// key stays as it is.
+    /// `new`, as the prune of its journal moves its head. A bound under another key stays as it is.
     pub(super) fn move_text_bound(
         &self,
         id: &zone::ZoneId,
@@ -568,9 +567,9 @@ impl ConfigManager {
         // after, which a checkpoint falls back to, fits one file and the set. A zone past a cap by
         // its export takes none, and an edit of its files makes room. A change of times alone that
         // does not grow the bound, a new time or a clear, also passes where its export is no
-        // longer: a refresh of a zone past a cap writes a mark of the same
-        // length. Its export must still fit, so a zone past a cap by its export takes no refresh
-        // either. Review found a refresh that passed every cap planned (A1BP-001).
+        // longer: a refresh of a zone past a cap writes a mark of the same length. Its export must
+        // still fit, so a zone past a cap by its export takes no refresh either. Review found a
+        // refresh that passed every cap planned.
         if no_room.is_some() {
             let length = |zone: &zone::Zone| u64::try_from(zone.export().len()).unwrap_or(u64::MAX);
             let export = length(after);
@@ -862,10 +861,10 @@ impl ConfigManager {
     }
 
     /// Refuse a generation of an operator, or a thaw, that raises the room of the set past the
-    /// whole configuration (ADR-096, which extends ADR-094). A generation that does not raise it
-    /// passes, even past the cap, so an operator can always make the configuration smaller. A
-    /// refusal notes the zones with updates due for room, and names the zones that count a whole
-    /// file, for which no checkpoint comes on its own.
+    /// whole configuration. A generation that does not raise it passes, even past the cap, so an
+    /// operator can always make the configuration smaller. A refusal notes the zones with updates
+    /// due for room, and names the zones that count a whole file, for which no checkpoint comes on
+    /// its own.
     ///
     /// A rollback and an adoption, which a restore and a start submit, are the ways out of a bad
     /// revision, so they warn instead and activate, as they pass the refusals that read the

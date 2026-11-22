@@ -258,8 +258,8 @@ impl ConfigManager {
                         ));
                     }
                     // No frame is written over a freeze that stands, so the bound from its head
-                    // refuses nothing here: the gate of the start and the thaw of ADR-312 hold
-                    // the zone, and the refusal of --not-frozen names this statement.
+                    // refuses nothing here: the gate of the start and the thaw with the server
+                    // stopped hold the zone, and the refusal of --not-frozen names this statement.
                     return statement(
                         Some(journal),
                         frozen.sequence,
@@ -410,10 +410,9 @@ impl ConfigManager {
     }
 
     /// Refuse a freeze of zone `served` at `head` from which no thaw frame passes the serial that
-    /// its apex served, where the serial witness reads now and holds a row of the apex (ADR-312,
-    /// ADR-315). The check reads the store as immutable and writes nothing. Where the witness does
-    /// not read, the next start judges the zone, as it judges every command with the server
-    /// stopped.
+    /// its apex served, where the serial witness reads now and holds a row of the apex. The check
+    /// reads the store as immutable and writes nothing. Where the witness does not read, the next
+    /// start judges the zone, as it judges every command with the server stopped.
     fn bound_from_head(
         &self,
         id: &zone::ZoneId,
@@ -837,8 +836,8 @@ impl ConfigManager {
         let apex = zone.apex().wire().to_ascii_lowercase();
         let look = state::SerialWitness::look(&self.roots.state.path);
         // The mark of a spent history stops the zone at the start whatever its candidate, as a row
-        // past the bound does. Beside a stop of the replay, the start gives
-        // both, composed as it composes them (R-SP-002).
+        // past the bound does. Beside a stop of the replay, the start gives both, composed as it
+        // composes them.
         let spent = match &look {
             Ok(state::WitnessLook::Store { rows, .. }) => rows
                 .rows

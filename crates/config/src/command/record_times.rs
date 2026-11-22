@@ -1,14 +1,12 @@
-//! The rows of `record_times.sqlite` that a change of a zone writes at its time (ADR-307,
-//! `09-authoritative-zones/07-zone-types.md`, "The time a record last changed"). `zone` says which
+//! The rows of `record_times.sqlite` that a change of a zone writes at its time. `zone` says which
 //! identities a change sets and deletes; this gives them their time, in the range of `Refreshed`.
 //!
 //! The command applier writes them. The server start opens the store and judges the point of each
-//! zone against the zone that it serves. As the lock of the applier goes, the drain writes what
-//! the writers of that lock queued, and then the view is published, so the order of ADR-307
-//! Decision 4, commit, store, view, holds for every writer. A known zone whose point moved with
-//! nothing queued for it is unrepaired: its records show no time for the rest of the process, and
-//! nothing more is written for it. A failure of the store does the same and never fails a change.
-//! Task 4 repairs such a zone.
+//! zone against the zone that it serves. As the lock of the applier goes, the drain writes what the
+//! writers of that lock queued, and then the view is published, so the order commit, store, view
+//! holds for every writer. A known zone whose point moved with nothing queued for it is unrepaired:
+//! its records show no time for the rest of the process, and nothing more is written for it. A
+//! failure of the store does the same and never fails a change.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -98,7 +96,7 @@ pub(super) enum Known {
     Rows(Arc<KnownTimes>),
     /// The times of the zone are not known: a write failed, a change moved its point with nothing
     /// queued, or the start found its point anywhere but at the zone. Nothing is written for the
-    /// zone in this process, and its records show no time until the repair of task 4.
+    /// zone in this process, and its records show no time for the rest of the process.
     Unrepaired,
 }
 
@@ -106,8 +104,7 @@ pub(super) enum Known {
 #[derive(Debug, Default)]
 pub(super) enum Mode {
     /// No store: the command line, and a start before its open, where an adoption and a reconcile
-    /// run. Nothing is queued or written, and the judgment of the start decides after them (review
-    /// RT3-P-002).
+    /// run. Nothing is queued or written, and the judgment of the start decides after them.
     #[default]
     Unopened,
     /// The points are judged. The writers queue, and the drain writes.
@@ -154,7 +151,7 @@ pub(super) struct TimesState {
     pub(super) zones: BTreeMap<zone::ZoneId, Known>,
     pub(super) pending: Vec<Pending>,
     /// How many times the maps that a view shows changed. A view counts this, and not each queue,
-    /// so a change builds the view once (review RT3-R2-001).
+    /// so a change builds the view once.
     pub(super) maps_changed: u64,
 }
 
@@ -171,8 +168,8 @@ impl TimesState {
     }
 
     /// Stop the times of the process: a writer panicked under the lock, so what it changed is not
-    /// known, and a zone that it made is in no map yet (review RT3-P-003, R-RT3-002). Nothing is
-    /// written from now on, and no record shows a time.
+    /// known, and a zone that it made is in no map yet. Nothing is written from now on, and no
+    /// record shows a time.
     fn stop(&mut self) {
         self.mode = Mode::Unavailable;
         self.zones.clear();
@@ -186,8 +183,7 @@ impl TimesState {
 struct Folded {
     /// Each identity that the changes set or delete, the later change winning.
     rows: BTreeMap<[u8; 32], Option<Timed>>,
-    /// The rows are every row of the zone: a generation made it, or dropped it and made it again
-    /// (review RT3-P-008, R-RT3-005).
+    /// The rows are every row of the zone: a generation made it, or dropped it and made it again.
     whole: bool,
     /// A generation dropped the zone, and nothing made it again yet.
     deleted: bool,
@@ -286,14 +282,14 @@ thread_local! {
     pub(super) static FAIL_WRITES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The deletion of a zone from the store fails, for a test.
     pub(super) static FAIL_DELETES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// The deletions of a zone from the store, for a test (review R-RT3-005).
+    /// The deletions of a zone from the store, for a test.
     pub(super) static DELETES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Seconds that the applier adds to `finished_at` of a generation, so a test tells it from
     /// `received_at`.
     pub(super) static FINISHED_LATER: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
     /// `serve_append` queues nothing, as a writer that forgot its queue, for a test.
     pub(super) static SKIP_QUEUE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// The rows that the writes of the store set or replaced, for a test (review R-RT3-003).
+    /// The rows that the writes of the store set or replaced, for a test.
     pub(super) static ROWS_WRITTEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -321,11 +317,10 @@ impl ConfigManager {
     }
 
     /// Queue the rows of the frames that zone `id` took, from `before`, the zone before them, to
-    /// `after`. One frame gives its own rows. A run of steps that share one
-    /// time, as the serial move writes, gives the diff of its ends at that time: each step names
-    /// the SOA alone, and its serial moves ahead at each step, so the ends hold every change. A
-    /// stopped zone holds none of its records, so a frame from one gives no rows, and the zone is
-    /// unrepaired (review R-RT3-001).
+    /// `after`. One frame gives its own rows. A run of steps that share one time, as the serial
+    /// move writes, gives the diff of its ends at that time: each step names the SOA alone, and its
+    /// serial moves ahead at each step, so the ends hold every change. A stopped zone holds none of
+    /// its records, so a frame from one gives no rows, and the zone is unrepaired.
     pub(super) fn times_queue_frames(
         &self,
         id: &zone::ZoneId,
@@ -360,11 +355,11 @@ impl ConfigManager {
     }
 
     /// Queue what a generation did to the times of each zone of an operator, from the snapshot
-    /// `before` to `after`, with `v0` and `v1` the views before and after it and `at` its time,
-    /// the `received_at` of its command. A zone whose version the generation kept keeps its rows;
+    /// `before` to `after`, with `v0` and `v1` the views before and after it and `at` its time, the
+    /// `received_at` of its command. A zone whose version the generation kept keeps its rows;
     /// another takes the diff; a new zone, or a stub turned primary, takes every row; a zone that
     /// went, or a primary turned stub, loses them. A zone stopped on either side holds none of its
-    /// records there, so its diff would name every record: it is unrepaired (review R-RT3-001).
+    /// records there, so its diff would name every record: it is unrepaired.
     pub(super) fn times_queue_generation(
         &self,
         (before, after): (Option<&crate::live::Snapshot>, &crate::live::Snapshot),
@@ -458,16 +453,15 @@ impl ConfigManager {
     }
 
     /// Write what this lock changed into the store, as the lock goes and before the view is
-    /// published. Where nothing changed since the last view, it reads nothing
-    /// and changes nothing, so the view stays (review A-RT3-002). The point of each known zone may
-    /// move alone, as a generation that keeps its records moves it, which one statement writes for
-    /// every such zone. Any other move of a point is a change that wrote no time, and the zone is
-    /// unrepaired.
+    /// published. Where nothing changed since the last view, it reads nothing and changes nothing,
+    /// so the view stays. The point of each known zone may move alone, as a generation that keeps
+    /// its records moves it, which one statement writes for every such zone. Any other move of a
+    /// point is a change that wrote no time, and the zone is unrepaired.
     ///
     /// Each zone of the queue takes one transaction of its rows and its new point. A failure sends
     /// its zones unrepaired, and fails no change. A panic of the drain itself stops the times of
     /// the process and loses the view, and goes no further: the change that it followed is
-    /// committed, and its writer answers as it would (review A-RT3-004).
+    /// committed, and its writer answers as it would.
     pub(super) fn times_drain(&self) {
         let (store, queued, known) = {
             let times = self
@@ -498,7 +492,7 @@ impl ConfigManager {
             return;
         }
         // The queue is taken only where it holds something, so a drain with nothing queued leaves
-        // the count of changes alone (review A-RT3-002).
+        // the count of changes alone.
         let pending = match queued {
             true => std::mem::take(
                 &mut self
@@ -517,8 +511,8 @@ impl ConfigManager {
         match drained {
             Ok(decided) => {
                 self.times_apply(decided);
-                // The view of the drain, with the maps after it, which the publish takes up, so
-                // the change builds one view (review RT3-R2-001).
+                // The view of the drain, with the maps after it, which the publish takes up, so the
+                // change builds one view.
                 let times = self
                     .times
                     .lock()
@@ -638,7 +632,7 @@ impl ConfigManager {
     ) -> BTreeMap<zone::ZoneId, Known> {
         let mut judged = BTreeMap::new();
         let mut moved = Vec::new();
-        // Each record that rule 0 reads, once for every zone (review A-RT3-005).
+        // Each record that rule 0 reads, once for every zone.
         let mut records = RecordsRead::default();
         for zone in view
             .snapshot
@@ -650,7 +644,7 @@ impl ConfigManager {
             let known = match (stored.remove(id.as_str()), view.times_point(id)) {
                 // A zone that the store holds nothing of has no row to be wrong about. A zone that
                 // waits stopped for a move of its serial gives no point until the move, and the
-                // move takes its times from its candidate (review R-RT3-001).
+                // move takes its times from its candidate.
                 (None, _) => Known::Rows(Arc::default()),
                 (Some(_), None) => Known::Unrepaired,
                 (Some(held), Some(point)) if held.point == point => {
@@ -691,8 +685,8 @@ impl ConfigManager {
     }
 }
 
-/// The records of the revisions that the judgment of the start reads, each read once: its files
-/// of each zone, and what names it, or `None` where it does not read (review A-RT3-005).
+/// The records of the revisions that the judgment of the start reads, each read once: its files of
+/// each zone, and what names it, or `None` where it does not read.
 #[derive(Default)]
 struct RecordsRead {
     read: BTreeMap<u64, Option<RecordRead>>,
@@ -775,7 +769,7 @@ fn sweep(
                 }),
             )),
             // A zone that the store holds nothing of takes its rows from its first change, which
-            // never takes a stopped stand-in as the zone before it (review R-RT3-001).
+            // never takes a stopped stand-in as the zone before it.
             (None, _) => {}
             (Some(_), None) => decided.push((
                 id.clone(),
@@ -835,8 +829,8 @@ fn decide(
             ));
             continue;
         }
-        // A zone that the lock dropped and did not make again goes from the store. One that it
-        // made again takes its rows whole, in one transaction (review R-RT3-005).
+        // A zone that the lock dropped and did not make again goes from the store. One that it made
+        // again takes its rows whole, in one transaction.
         if fold.deleted {
             match delete(store, &id) {
                 Ok(()) => decided.push((id, Decided::Gone)),
@@ -873,10 +867,10 @@ fn decide(
 }
 
 /// The write of the rows `delta` of zone `id`, whose times are `current`, at `point`: `None` where
-/// the delta is empty and the point moved in its revision alone, so a statement for all such
-/// zones moves it. A zone with no point holds no row that this process trusts, so its first write
+/// the delta is empty and the point moved in its revision alone, so a statement for all such zones
+/// moves it. A zone with no point holds no row that this process trusts, so its first write
 /// replaces what the store holds. Any other write is a delta, so a change that keeps every record,
-/// such as a freeze, writes no row, and shares the rows (review R-RT3-003).
+/// such as a freeze, writes no row, and shares the rows.
 fn write_rows(
     store: &RecordTimes,
     id: &zone::ZoneId,

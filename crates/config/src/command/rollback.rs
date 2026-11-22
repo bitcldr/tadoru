@@ -6,9 +6,9 @@
 //! puts back behind a serial that the zone serves now: by the scheme of the zone in the revision
 //! put back, to the serial after the served one that is ahead of the others. Only the SOA line of
 //! `records.zone` changes, as for `thaw --serial-bump`. Where that text cannot take the serial in
-//! place, the file is the export of the zone, with a warning: the canonical fallback of
-//! `05-dynamic-updates.md`. That is a text that an `$INCLUDE` line splits, and a text that ends in
-//! a backslash that escapes nothing, which the export writes without it, with the same records.
+//! place, the file is the export of the zone, with a warning: the canonical fallback. That is a
+//! text that an `$INCLUDE` line splits, and a text that ends in a backslash that escapes nothing,
+//! which the export writes without it, with the same records.
 //!
 //! The served serials are those that a secondary can hold now: the serial of the zone in the live
 //! snapshot, whatever revision it serves, a stopped zone with the SOA of its files; the serial of
@@ -24,14 +24,14 @@
 //! its id, with a warning. The next start judges each zone against the witness.
 //!
 //! Where the process holds the witness, the rollback counts from the row of the apex that it puts
-//! back. The served serials are then those of that apex, whatever
-//! the id of the zone that serves it now (W10-001), and the row is one of them. Where the row is
-//! ahead of each, or equal, it speaks for every serial that the apex served: the serial put back
-//! stays, and the serve gate of the generation moves it past the row, once. Where a served serial
-//! is ahead of the row, such as the SOA of the files of a zone that a stop holds, the rollback
-//! counts past them all. An update writes its serial into the row, so an update of a
-//! zone deleted since, of any id, counts through the row. The journal that such a zone kept names
-//! its id alone, not which zone of that id wrote it, so it does not count (R-W102-001).
+//! back. The served serials are then those of that apex, whatever the id of the zone that serves it
+//! now, and the row is one of them. Where the row is ahead of each, or equal, it speaks for every
+//! serial that the apex served: the serial put back stays, and the serve gate of the generation
+//! moves it past the row, once. Where a served serial is ahead of the row, such as the SOA of the
+//! files of a zone that a stop holds, the rollback counts past them all. An update writes its
+//! serial into the row, so an update of a zone deleted since, of any id, counts through the row.
+//! The journal that such a zone kept names its id alone, not which zone of that id wrote it, so it
+//! does not count.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -158,8 +158,8 @@ impl ConfigManager {
             let restored = target.soa().serial;
             let scheme = target.overrides().serial().unwrap_or(defaults);
             // With the serial witness, the rollback counts from the row of the apex that it puts
-            // back, and from what every zone serves at that apex now, whatever its id (ADR-304,
-            // W10-001). With none, from what this zone serves now (case A of phase 09).
+            // back, and from what every zone serves at that apex now, whatever its id. With none,
+            // from what this zone serves now.
             let row = self.witness_row_serials(target.apex());
             let witnessed = row.is_some();
             let (serials, decided) = match row {
@@ -231,8 +231,8 @@ impl ConfigManager {
             match decided {
                 Step::Keep => {}
                 // With the witness, a rollback that cannot choose a serial stops its zone, which a
-                // restart lifts: the start judges the zone against the row alone (ADR-194
-                // Decision 7). With none, it warns, as phase 09 did.
+                // restart lifts: the start judges the zone against the row alone. With none, it
+                // warns, as a rollback did before the witness.
                 Step::NoOrder if witnessed => stops.push((
                     id.clone(),
                     no_order_reason(&id, target.apex(), restored, &serials),
@@ -412,10 +412,10 @@ impl Served<'_> {
     }
 }
 
-/// What every zone serves now at one apex, whatever its id: each zone of the live snapshot at
-/// the apex, a stopped one with the SOA of its files, and each zone of the running revision whose
+/// What every zone serves now at one apex, whatever its id: each zone of the live snapshot at the
+/// apex, a stopped one with the SOA of its files, and each zone of the running revision whose
 /// `zone.toml` names the apex, at its files, with the serial after the last whole transaction of
-/// its marked journal (W10-001). A rollback that puts an apex back counts past each of them.
+/// its marked journal. A rollback that puts an apex back counts past each of them.
 struct AtApex<'a> {
     live: Vec<&'a zone::Zone>,
     /// The zone at the files of the running revision, where they read, and the serial of its
@@ -685,11 +685,11 @@ fn scheme_of(root: &Path, files: &FileSet) -> Option<zone::SerialScheme> {
     .map(|server| server.zone_defaults().serial())
 }
 
-/// The `records.zone` of zone `id`, whose files are `parts`, with its serial moved to `serial`:
-/// the text with only the serial changed ([`super::thaw::serial_moved`]), and else the export of
-/// the zone with the serial moved, where it reads back as the zone. The second is the canonical
-/// fallback of `05-dynamic-updates.md`, for a text that an `$INCLUDE` line splits or that ends in a
-/// backslash that escapes nothing. `None` where neither is.
+/// The `records.zone` of zone `id`, whose files are `parts`, with its serial moved to `serial`: the
+/// text with only the serial changed ([`super::thaw::serial_moved`]), and else the export of the
+/// zone with the serial moved, where it reads back as the zone. The second is the canonical
+/// fallback, for a text that an `$INCLUDE` line splits or that ends in a backslash that escapes
+/// nothing. `None` where neither is.
 pub(super) fn moved_text(
     root: &Path,
     id: &zone::ZoneId,
@@ -838,8 +838,8 @@ mod tests {
     /// A rollback to files at serial 7 of a zone that serves 500 moves the serial to the one after
     /// 500 by the scheme of the zone, and keeps the rest of the text byte for byte, though a file
     /// of the running revision is damaged: the files of the zone are read one by one against the
-    /// record. Review of the record route found the serial going back (RC1-016), and review found
-    /// the files of the running revision read with no check.
+    /// record. Review of the record route found the serial going back, and review found the files
+    /// of the running revision read with no check.
     #[test]
     fn a_rollback_moves_the_serial_forward_from_the_served_one() {
         let (_dir, manager) = manager();
@@ -955,9 +955,9 @@ mod tests {
     }
 
     /// A rollback to a `records.zone` that ends in a backslash that escapes nothing, which a first
-    /// boot adopted, is taken. Where its serial moves, the text cannot take the serial in
-    /// place, so the rollback writes the export of the zone: the backslash goes, the records stay,
-    /// and the note of the rollback says why without naming `$INCLUDE` alone (BSP-006).
+    /// boot adopted, is taken. Where its serial moves, the text cannot take the serial in place, so
+    /// the rollback writes the export of the zone: the backslash goes, the records stay, and the
+    /// note of the rollback says why without naming `$INCLUDE` alone.
     #[test]
     fn a_rollback_writes_a_text_that_ends_in_a_lone_backslash_whole() {
         let (_dir, manager) = manager();
@@ -1005,10 +1005,9 @@ mod tests {
     }
 
     /// A rollback to a `records.zone` with a backslash right before a CRLF line end, which a first
-    /// boot adopted, is taken. Where its serial moves, the text takes the serial in place
-    /// and the backslash is written as `\013`, so the comment, the layout and the records stay, with
-    /// the CR in the word, and the zone warns no more. No note says that it was written whole
-    /// (review ECP-001).
+    /// boot adopted, is taken. Where its serial moves, the text takes the serial in place and the
+    /// backslash is written as `\013`, so the comment, the layout and the records stay, with the CR
+    /// in the word, and the zone warns no more. No note says that it was written whole.
     #[test]
     fn a_rollback_writes_a_backslash_before_a_crlf_line_end_as_a_decimal_escape() {
         let (_dir, manager) = manager();
@@ -1048,9 +1047,9 @@ mod tests {
     }
 
     /// A zone whose `records.zone` an `$INCLUDE` line splits takes the export of the zone with the
-    /// serial moved, and a warning, as `05-dynamic-updates.md` says. At the served serial with the
-    /// same records, it is written as it is. Review found such a rollback refused, though a
-    /// rollback is the way out of a bad revision.
+    /// serial moved, and a warning. At the served serial with the same records, it is written as it
+    /// is. Review found such a rollback refused, though a rollback is the way out of a bad
+    /// revision.
     #[test]
     fn a_rollback_of_a_split_zone_writes_it_whole() {
         let (_dir, manager) = manager();
@@ -1395,10 +1394,11 @@ mod tests {
         }
     }
 
-    /// The step with the row of the serial witness, written by hand. A row ahead of
-    /// every served serial, or equal, leaves the serial put back to the gate. A served serial ahead
-    /// of the row is counted past, the row too. With no row, the step of phase 09. The fall back of
-    /// a move to the serial after the last one where the scheme passes the bound from F.
+    /// The step with the row of the serial witness, written by hand. A row ahead of every served
+    /// serial, or equal, leaves the serial put back to the gate. A served serial ahead of the row
+    /// is counted past, the row too. With no row, the step that a rollback took before the witness.
+    /// The fall back of a move to the serial after the last one where the scheme passes the bound
+    /// from F.
     #[test]
     fn a_step_with_the_row_counts_from_it() {
         let increment = |serial: u32| serial.wrapping_add(1);
