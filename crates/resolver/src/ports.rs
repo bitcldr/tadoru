@@ -3,9 +3,8 @@
 //! Where nothing is excluded, the kernel picks the port of every query socket from its own
 //! ephemeral range, which is the unpredictable port RFC 5452 asks for. Where something is, this
 //! server picks the port itself, at random from what is left, and binds it. Asking the kernel and
-//! refusing what it gives is a loop with no bound, and filtering its choice skews the
-//! distribution. Picking from the allowed set does neither. See
-//! `docs/05-recursive-resolver/04-case-randomization.md`.
+//! refusing what it gives is a loop with no bound, and filtering its choice skews the distribution.
+//! Picking from the allowed set does neither.
 
 use std::ops::RangeInclusive;
 

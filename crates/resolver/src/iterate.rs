@@ -580,9 +580,8 @@ impl Iteration {
     }
 
     /// The same, asking `parallel` name servers of a zone at once at the first exchange with it.
-    /// With [`Parallel::One`], the walk asks one, and `hedge` acts. With more, the first exchange is
-    /// a group, and `hedge` adds nothing there (`11-console-parity/05-resolver-and-forwarders.md`,
-    /// "Parallel queries of the walk").
+    /// With [`Parallel::One`], the walk asks one, and `hedge` acts. With more, the first exchange
+    /// is a group, and `hedge` adds nothing there.
     #[must_use]
     pub fn with_parallel(mut self, parallel: Parallel) -> Self {
         self.parallel = parallel;
@@ -844,12 +843,12 @@ impl Iteration {
         })
     }
 
-    /// [`Iteration::resolve`], spending from `share`, the chain questions and the crypto budget of a
-    /// client question whose aliases crossed routes before this walk, and giving back what is left.
-    /// The walk keeps its own bound of queries besides. A walk that validates nothing
-    /// gives the share back as it came. Each exchange of the walk is recorded in `path`, and each
-    /// datagram offers what `offer`, the state of that client question, says (task 9g of
-    /// `11-console-parity/06-transport-settings.md`), with a validator or without.
+    /// [`Iteration::resolve`], spending from `share`, the chain questions and the crypto budget of
+    /// a client question whose aliases crossed routes before this walk, and giving back what is
+    /// left. The walk keeps its own bound of queries besides. A walk that validates nothing gives
+    /// the share back as it came. Each exchange of the walk is recorded in `path`, and each
+    /// datagram offers what `offer`, the state of that client question, says, with a validator or
+    /// without.
     pub async fn resolve_sharing(
         &self,
         request: &Request<'_>,
@@ -1905,16 +1904,16 @@ impl Iteration {
         let mut lost: Vec<Lost> = Vec::new();
         // The members of a group that a socket refusal stopped before they sent anything, the lead
         // too. Each is asked again alone, before the next server, so a `break` out of a server and
-        // a lead already passed skip none of them (review WG2-03). `retried` holds those asked so,
-        // and whether that retry heard a reply, which the loop reads where it meets them later.
+        // a lead already passed skip none of them. `retried` holds those asked so, and whether that
+        // retry heard a reply, which the loop reads where it meets them later.
         let mut stopped: std::collections::VecDeque<Candidate<'_>> =
             std::collections::VecDeque::new();
         let mut retried: Vec<(IpAddr, bool)> = Vec::new();
         // With `Two` or `Three`, a socket refusal is a shortage of this machine that can pass: the
         // walk marks the address and goes on. A mark goes where its address later gets a socket.
         // One still set at the end ends the walk with `NoSocketsLeft`, which is no failure of the
-        // network, so the zone is not marked failing (plan 1.9, reviews WG2-03, 9D2-A-001). With
-        // `One`, a refusal ends the walk at once, as before.
+        // network, so the zone is not marked failing. With `One`, a refusal ends the walk at once,
+        // as before.
         let marks_refusals = self.parallel_of(walk) != Parallel::One;
         let mut refused: Vec<IpAddr> = Vec::new();
         let mut refused_limit: Option<usize> = None;
@@ -1926,8 +1925,7 @@ impl Iteration {
             .is_some_and(|lead| lead.addresses.is_empty())
             && servers.iter().any(|server| !server.addresses.is_empty());
         // The first address of this zone whose datagram of more than 1232 bytes was lost, and the
-        // address of the one retry at 1232 once it is asked (task 9c of
-        // `11-console-parity/06-transport-settings.md`). Where every server was asked and none
+        // address of the one retry at 1232 once it is asked. Where every server was asked and none
         // answered, that address is asked once more: the one exception to one whole question per
         // address. The retry spends from the same deadline, budget and allowance, and its reply is
         // read as any other.
@@ -1993,8 +1991,8 @@ impl Iteration {
                 // address below, and it can go to the half of a hedge that lost.
                 let retry = again == Some(address);
                 // The losing half of a hedge was asked already, and the hedge booked its reply, its
-                // refusal and its case when it settled (review WG-01). So the loop passes it here.
-                // Asking it again sent a shortened query twice. Found by review.
+                // refusal and its case when it settled. So the loop passes it here. Asking it again
+                // sent a shortened query twice. Found by review.
                 if let Some(gone) = lost.iter().find(|gone| gone.address == address && !retry) {
                     tried = true;
                     if !gone.heard {
@@ -2228,14 +2226,13 @@ impl Iteration {
                     step.record(walk, zone.apex(), asking, outcome_of(&exchange.reply));
                     return Err(IterationError::Spent(Bound::Queries));
                 }
-                // The members of a hedge that lost are booked once, here, in the order they
-                // ended: a reply says the zone is not silent, a reply the rules refuse counts
-                // against the bound, and the first reply in another case is the one to escalate.
-                // The reply read is booked by the rest of this loop, once. One that lost and ended
-                // in the grace still says the zone is not silent, and nothing more: it is no
-                // refusal and no server to escalate (review 9B-05). Before, the loop booked a member that
-                // lost only where it met its address, so a walk that returned first never booked
-                // it (reviews WG-01, WG2-01).
+                // The members of a hedge that lost are booked once, here, in the order they ended:
+                // a reply says the zone is not silent, a reply the rules refuse counts against the
+                // bound, and the first reply in another case is the one to escalate. The reply read
+                // is booked by the rest of this loop, once. One that lost and ended in the grace
+                // still says the zone is not silent, and nothing more: it is no refusal and no
+                // server to escalate. Before, the loop booked a member that lost only where it met
+                // its address, so a walk that returned first never booked it.
                 if let Some((_, read_arrival)) = hedged {
                     let mut ended: Vec<(usize, Option<&Lost>)> = lost
                         .iter()
@@ -2295,8 +2292,7 @@ impl Iteration {
                             return Err(IterationError::NoSocketsLeft { limit });
                         }
                         // Marked, and the walk goes on. A read that sent nothing, such as the lead
-                        // of a group that no member answered, is asked again alone, once
-                        // (reviews WG-9D2-001, WG-9D2-002).
+                        // of a group that no member answered, is asked again alone, once.
                         if !refused.contains(&address) {
                             refused.push(address);
                         }
@@ -2329,10 +2325,9 @@ impl Iteration {
                         match &error {
                             // A wait the resolution's deadline cut short says nothing about the
                             // server, and neither does a reply that arrived and did not parse.
-                            // Found by review.
-                            // So does the retry at 1232: a zone is marked failing only where the
-                            // retry waited its whole time too. A server that answers a moment past
-                            // the deadline is alive (decision 421, review EF-C2-001).
+                            // Found by review. So does the retry at 1232: a zone is marked failing
+                            // only where the retry waited its whole time too. A server that answers
+                            // a moment past the deadline is alive.
                             UpstreamError::TimedOut { .. } if until < full => silence.heard(),
                             UpstreamError::Unparsable { .. } => silence.heard(),
                             // The bound withheld a query after a reply, such as the stream after a
@@ -2366,8 +2361,7 @@ impl Iteration {
                         continue;
                     }
                 };
-                // The end of the exchange of the reply, and not the end of a grace after it
-                // (review WG-04).
+                // The end of the exchange of the reply, and not the end of a grace after it.
                 let arrived = hedged.map_or_else(std::time::Instant::now, |(arrived, _)| arrived);
                 silence.heard();
                 let judged = match unwalkable_reply(&reply, asked, socket) {
@@ -2499,8 +2493,8 @@ impl Iteration {
                 {
                     step.record(walk, zone.apex(), asking, error_outcome(error));
                 }
-                // A refusal of the socket of the escalation marks its address too, so the zone
-                // ends with no socket rather than as the network's failure (review WG-9D2F-001).
+                // A refusal of the socket of the escalation marks its address too, so the zone ends
+                // with no socket rather than as the network's failure.
                 if marks_refusals
                     && let Err(UpstreamError::NoSocketsLeft { limit }) = &exchange.reply
                 {
@@ -2558,7 +2552,7 @@ impl Iteration {
         }
         // An address that a socket refusal stopped, and that never got a socket after it, leaves
         // the zone unanswered by this machine's shortage: no failure of the network, and no mark of
-        // the zone (plan 1.9).
+        // the zone.
         if let Some(limit) = refused_limit
             && !refused.is_empty()
         {
@@ -2642,7 +2636,7 @@ impl Iteration {
         // Such a server is marked as not taking the option only after the question without it
         // answered. A refusal of the record is no proof about the option: the same refusal of the
         // retry, a retry the allowance withheld, or a forged datagram would otherwise turn the
-        // option off for that server for a day (R-UF-005).
+        // option off for that server for a day.
         let refused_edns =
             matches!(reply.rcode(), Rcode::FORMERR | Rcode::NOTIMP) && reply.edns.is_none();
         if reply.rcode() == Rcode::REFUSED || refused_edns {
@@ -2716,12 +2710,11 @@ impl Iteration {
         }
     }
 
-    /// The plan of the first exchange with `servers`: the hedge of [`Parallel::One`], or a group
-    /// of up to [`Parallel::count`] members. The members are the first distinct addresses of the
-    /// order that [`admits`] lets in, of servers whose address is known (ADR-341 point 3, decision
-    /// 455 Q1 (a)). Three addresses of one name server can be the three. No group goes where a
-    /// member could carry the subnet of the client (decision 455 Q3 (b)), and none on a turn of
-    /// exploration, whose lead goes alone and so gets its sample.
+    /// The plan of the first exchange with `servers`: the hedge of [`Parallel::One`], or a group of
+    /// up to [`Parallel::count`] members. The members are the first distinct addresses of the order
+    /// that [`admits`] lets in, of servers whose address is known. Three addresses of one name
+    /// server can be the three. No group goes where a member could carry the subnet of the client,
+    /// and none on a turn of exploration, whose lead goes alone and so gets its sample.
     fn plan_for<'s>(
         &self,
         servers: &[Server<'s>],
@@ -2760,8 +2753,8 @@ impl Iteration {
 
     /// The members of a group at its send: those that [`admits`] still lets in, cut to the queries
     /// the budget holds, with the guard of their first queries, which it takes now
-    /// ([`Budget::reserve`]). So the room that admitted a member is the room it sends with (review
-    /// WG-07). `None`, with nothing taken, where fewer than two are left.
+    /// ([`Budget::reserve`]). So the room that admitted a member is the room it sends with. `None`,
+    /// with nothing taken, where fewer than two are left.
     fn admit<'s>(
         &self,
         walk: &Walk,
@@ -2777,13 +2770,12 @@ impl Iteration {
         (members.len() >= 2).then_some((members, reserved))
     }
 
-    /// Ask the members of a group at once. Answers the member whose reply the walk reads, with
-    /// that reply, as [`Iteration::race`] does. A member with no sample, and the probe of an address
-    /// whose rest ended, get the grace of ADR-341 point 3, so each is measured. A member with a
-    /// sample that is still out at the read drops with no sample (decision 455 Q2 (a)). A member
-    /// that a socket refusal stopped before it sent anything is in [`Raced::stopped`], for the walk
-    /// to ask again alone (review WG2-03). Each member holds one query of `reserved` as its first
-    /// query ([`Iteration::admit`]).
+    /// Ask the members of a group at once. Answers the member whose reply the walk reads, with that
+    /// reply, as [`Iteration::race`] does. A member with no sample, and the probe of an address
+    /// whose rest ended, get the grace, so each is measured. A member with a sample that is still
+    /// out at the read drops with no sample. A member that a socket refusal stopped before it sent
+    /// anything is in [`Raced::stopped`], for the walk to ask again alone. Each member holds one
+    /// query of `reserved` as its first query ([`Iteration::admit`]).
     async fn group(
         &self,
         walk: &mut Walk,
@@ -2950,10 +2942,9 @@ impl Iteration {
             let socket = planned[member.place()].socket;
             let allowance = allowances[member.place()];
             let (member_until, uncut) = match member == Member::LEAD {
-                // The caller cut `until` to the deadline of the walk where that came sooner than
-                // a whole timeout, `full`. A wait to `until` is a whole one where it is `full`, a
-                // deadline that falls on it included, and only its loss marks the server (decision
-                // 433, review 9C-01).
+                // The caller cut `until` to the deadline of the walk where that came sooner than a
+                // whole timeout, `full`. A wait to `until` is a whole one where it is `full`, a
+                // deadline that falls on it included, and only its loss marks the server.
                 true => (until, until == full),
                 false => {
                     if kind == Kind::Hedge {
@@ -3032,7 +3023,7 @@ impl Iteration {
             };
             let (done, waited, elapsed, in_grace) = match fate {
                 // A member of a group that a socket refusal stopped before anything left is no
-                // loser: the walk asks it again alone (review WG2-03).
+                // loser: the walk asks it again alone.
                 Fate::Ended(ended)
                     if kind == Kind::Group
                         && ended.exchange.used.total() == 0
@@ -3074,7 +3065,7 @@ impl Iteration {
         // said nothing useful either. Reading it as the zone's failure caches a failure the network
         // did not cause. Found by review. `ask` ends the walk with it, once it has recorded the
         // steps of both halves. A group marks such a member, and asks it again where it sent
-        // nothing, so `ask` reads the refusal at the end of the zone (plan 1.9).
+        // nothing, so `ask` reads the refusal at the end of the zone.
         let no_sockets = match (kind, read_useful) {
             (Kind::Hedge, false) => lost.iter().find_map(|(_, gone)| gone.no_sockets),
             _ => None,
@@ -3128,8 +3119,7 @@ impl Iteration {
             .as_ref()
             .map_or_else(|| sends.left(), |(exchange, _)| exchange.used);
         // A half that sent nothing was not asked, so the walk does not hold its address to the
-        // question. A half that sent a datagram and then found no socket for its stream did ask
-        // (review WG2-02).
+        // question. A half that sent a datagram and then found no socket for its stream did ask.
         match sent.query {
             Query::Whole if used.total() > 0 => walk.charge(socket, &sent.asking.question, used),
             Query::Whole => {}
@@ -3195,8 +3185,8 @@ impl Iteration {
                     }
                 }
             }
-            // A datagram with TC and then no socket for the stream is a reply all the same, but
-            // no reply the rules refused (review WG2-02).
+            // A datagram with TC and then no socket for the stream is a reply all the same, but no
+            // reply the rules refused.
             Err(UpstreamError::NoSocketsLeft { limit }) => {
                 lost.no_sockets = Some(limit);
                 lost.heard = replied;
@@ -3204,12 +3194,11 @@ impl Iteration {
             Err(error) => {
                 lost.mismatched = matches!(error, UpstreamError::CaseMismatch { .. });
                 // A wait that the deadline of the walk cut says nothing about the server. Before,
-                // it was read as a silence, and three such waits rested a server that answers
-                // (review WG-13).
+                // it was read as a silence, and three such waits rested a server that answers.
                 let told = told(&error, cut);
                 lost.heard = replied || matches!(told, Told::UselessReply);
                 // The replies that the read path refuses too, and no more: a datagram with TC whose
-                // stream then failed replied, but the rules refused nothing (review 9B-01).
+                // stream then failed replied, but the rules refused nothing.
                 lost.rejected = matches!(
                     error,
                     UpstreamError::CaseMismatch { .. }
@@ -3382,8 +3371,8 @@ impl Iteration {
 
     /// The interim family rule: ask for A records, then for AAAA records where there are none.
     ///
-    /// `09-outbound-network.md` replaces this with its `enabled` mode, which asks both and takes
-    /// whichever answers first. It lives in one function so that file replaces it rather than
+    /// The outbound network replaces this with its `enabled` mode, which asks both and takes
+    /// whichever answers first. It lives in one function so that change replaces it rather than
     /// hunting for it.
     ///
     /// A name server whose name is an alias is dropped. RFC 2181 section 10.3 says an NS record
@@ -3947,8 +3936,7 @@ fn negative_ttl(denial: &Denial) -> Option<Ttl> {
 }
 
 /// How many name servers the first exchange with a zone asks at once: `recursion_parallel` in
-/// `server.toml` (`11-console-parity/05-resolver-and-forwarders.md`, "Parallel queries of the
-/// walk"). An enum, because the set is closed.
+/// `server.toml`. An enum, because the set is closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Parallel {
     /// One at a time, with the hedge, as before the setting.
@@ -4226,7 +4214,7 @@ struct Loser<'s> {
     /// How long it ran, where it was dropped while it waited.
     elapsed: Duration,
     /// Whether the deadline of the walk cut its wait short of a whole timeout. A timeout of such a
-    /// wait says nothing about the server (review WG-13).
+    /// wait says nothing about the server.
     cut: bool,
 }
 
@@ -4558,7 +4546,7 @@ mod tests {
     /// order they started, wherever the member read sits among them, and in whatever order the
     /// members that lost are given. A read that sent nothing leaves no step. Breaks: record the
     /// read first. Record the members in the order given. Record the read after every member that
-    /// lost. (Review 9A-S2.)
+    /// lost.
     #[test]
     fn the_steps_of_an_exchange_go_in_member_order() {
         let server = |last: u8| SocketAddr::from((Ipv4Addr::new(192, 0, 2, last), 53));
@@ -5284,13 +5272,12 @@ mod tests {
         assert!(walk.asked(namespace.iteration.socket(addresses[0]), &request.question));
     }
 
-    /// The probe of a negative trust anchor is work of the server (reviews RP10-P-004, RP10-004).
-    /// With `Three` and no hedge, on a cold chain, its walk to the name and the chain questions of
-    /// its judgement send no group: the walk asks the SOA of one server and the keys of the zone of
-    /// one server. The probe then asks the SOA of each server of the zone, so each state is still
-    /// there, and each is Secure. Control: a walk that a client waits on sends its first exchange,
-    /// the SOA, to all three. Break: probe with an offer of the default (the walk and its chain
-    /// questions send groups).
+    /// The probe of a negative trust anchor is work of the server. With `Three` and no hedge, on a
+    /// cold chain, its walk to the name and the chain questions of its judgement send no group: the
+    /// walk asks the SOA of one server and the keys of the zone of one server. The probe then asks
+    /// the SOA of each server of the zone, so each state is still there, and each is Secure.
+    /// Control: a walk that a client waits on sends its first exchange, the SOA, to all three.
+    /// Break: probe with an offer of the default (the walk and its chain questions send groups).
     #[tokio::test]
     async fn a_probe_on_a_cold_chain_sends_no_group() {
         let (_root, servers, namespace) = split_example(&[true, true, true]).await;
@@ -5587,10 +5574,10 @@ mod tests {
         reply
     }
 
-    /// A walk that waits on a chain flight whose reply it must not use asks alone (11.05 task 4c,
-    /// CR-A-003): the reply of a leader of another count of flushes, and one of TTL 0. Control: a
-    /// reply of the same count within its TTL is what the walk gets. Break: drop the check of
-    /// `for_chase` in `chain_flight`, and the walk takes the first two.
+    /// A walk that waits on a chain flight whose reply it must not use asks alone: the reply of a
+    /// leader of another count of flushes, and one of TTL 0. Control: a reply of the same count
+    /// within its TTL is what the walk gets. Break: drop the check of `for_chase` in
+    /// `chain_flight`, and the walk takes the first two.
     #[tokio::test]
     async fn a_walk_asks_alone_past_a_chain_reply_it_must_not_use() {
         let namespace = Namespace::new(&[], Limits::default());
@@ -8728,9 +8715,9 @@ mod tests {
             );
         }
 
-        /// A shortened name the mode disbelieved is not asked again. The next name under it goes
-        /// to the zone whole at once, which saves the query a packet capture showed going out for
-        /// every new name. Found in the exit check of phase 05.
+        /// A shortened name the mode disbelieved is not asked again. The next name under it goes to
+        /// the zone whole at once, which saves the query a packet capture showed going out for
+        /// every new name.
         #[tokio::test]
         async fn relaxed_does_not_ask_a_disbelieved_name_again() {
             let ([_root, _com, example], namespace) = three_zones(&["b.example.com"]).await;
@@ -10338,8 +10325,8 @@ mod tests {
         /// The zone server of `namespace` refuses the OPT record, and the question without the
         /// option answers where `plain_answers`. Only then is the server marked as not taking the
         /// option, so the next walk asks it without one. Where the question without the option is
-        /// refused too, the next walk still carries the option (R-UF-005). Break: mark the server
-        /// before the retry, as the first version did, and the second case drops the option.
+        /// refused too, the next walk still carries the option. Break: mark the server before the
+        /// retry, as the first version did, and the second case drops the option.
         #[tokio::test]
         async fn a_refused_record_marks_no_server_until_the_plain_question_answers() {
             for plain_answers in [true, false] {
@@ -11696,7 +11683,7 @@ mod tests {
         }
     }
 
-    /// The walk of a stub zone (`crate::stub`, `09-authoritative-zones/07-zone-types.md`).
+    /// The walk of a stub zone (`crate::stub`).
     mod stub_walk {
         use super::*;
         use crate::stub::{StartError, StubStart, StubWalk};
@@ -12223,7 +12210,7 @@ mod tests {
         }
 
         /// Two starts with the same servers and addresses in another order are one start, and
-        /// another address makes another start (ID1-004).
+        /// another address makes another start.
         #[test]
         fn a_start_is_equal_in_any_order() {
             let server = |n: u8, addresses: Vec<u8>| {
@@ -13104,11 +13091,11 @@ mod tests {
             }
         }
 
-        /// The addresses that a zone of this server holds for a server of the stub are asked in
-        /// the order of the family mode: IPv6 first where it is preferred, IPv4 first where both
-        /// are on, and IPv4 alone where IPv6 is off (PRT1-05). Where both are on and IPv4 has an
-        /// address, IPv6 is not asked, even where every IPv4 address is silent, as a lookup asks
-        /// for IPv6 only where IPv4 has none (PR2-002).
+        /// The addresses that a zone of this server holds for a server of the stub are asked in the
+        /// order of the family mode: IPv6 first where it is preferred, IPv4 first where both are
+        /// on, and IPv4 alone where IPv6 is off. Where both are on and IPv4 has an address, IPv6 is
+        /// not asked, even where every IPv4 address is silent, as a lookup asks for IPv6 only where
+        /// IPv4 has none.
         #[tokio::test]
         async fn the_addresses_of_a_zone_follow_the_family_mode() {
             use crate::stub::PrivateRoute;

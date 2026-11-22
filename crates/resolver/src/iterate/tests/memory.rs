@@ -1,6 +1,5 @@
-//! The walk with the memory of servers that lost a large datagram (task 9f of
-//! `11-console-parity/06-transport-settings.md`, decisions 432 and 433). The servers of
-//! `example.com` sit behind a path that drops each datagram larger than 1232 ([`crate::lossy`]).
+//! The walk with the memory of servers that lost a large datagram. The servers of `example.com` sit
+//! behind a path that drops each datagram larger than 1232 ([`crate::lossy`]).
 
 use super::*;
 use crate::lossy::{Lossy, Over, many};
@@ -207,10 +206,10 @@ async fn the_second_half_of_a_hedge_that_the_deadline_cuts_marks_no_server() {
 
 /// The lead of a hedge whose deadline falls exactly at the end of its whole timeout. Its wait is
 /// whole, so the loss of its datagram at 4096 marks its server, as it does a second half whose
-/// timeout ends on the deadline. Before, the lead read a deadline that equals its end as a cut,
-/// and marked nothing (review 9C-01). The same flag gives the lead its cut where it loses, so a
-/// timeout of it, after TC or not, is a silence and a sample as `lose` books it. Break: read the
-/// wait of the lead as cut where its end and the deadline are one moment.
+/// timeout ends on the deadline. Before, the lead read a deadline that equals its end as a cut, and
+/// marked nothing. The same flag gives the lead its cut where it loses, so a timeout of it, after
+/// TC or not, is a silence and a sample as `lose` books it. Break: read the wait of the lead as cut
+/// where its end and the deadline are one moment.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lead_whose_deadline_is_its_whole_timeout_marks_its_server() {
     let root = root().await;

@@ -43,8 +43,8 @@ impl Support {
         self.sha1
     }
 
-    /// Whether a key or a signature of this algorithm can prove anything here. The table of
-    /// `02-signature-validation.md`, one arm per row that is supported.
+    /// Whether a key or a signature of this algorithm can prove anything here. One arm per row of
+    /// the table that is supported.
     pub const fn algorithm(self, algorithm: Algorithm) -> bool {
         match algorithm.value() {
             5 | 7 => matches!(self.sha1, Sha1::Validate),
@@ -357,8 +357,8 @@ pub struct ZoneKeys(pub(crate) CandidateKeys);
 
 impl ZoneKeys {
     /// Keys from a DNSKEY set that a store already holds as secure. Crate-private: only the chain
-    /// store of `01-chain-of-trust.md` calls it, with a set it proved. A set that arrives on the wire
-    /// becomes `ZoneKeys` through `CandidateKeys::authenticate` alone.
+    /// store calls it, with a set it proved. A set that arrives on the wire becomes `ZoneKeys`
+    /// through `CandidateKeys::authenticate` alone.
     pub(crate) fn from_secure(set: &RecordSet, support: Support) -> Option<Self> {
         CandidateKeys::new(set, support).map(Self)
     }

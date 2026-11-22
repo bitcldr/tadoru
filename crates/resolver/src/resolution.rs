@@ -93,8 +93,8 @@ fn refuses_edns(rcode: Rcode) -> bool {
     matches!(rcode, Rcode::NOTIMP | Rcode::FORMERR)
 }
 
-/// What one attempt says about whether its upstream is there, for the rest of
-/// `05-latency-based-selection.md`, or `None` where it says nothing.
+/// What one attempt says about whether its upstream is there, for the latency selection, or `None`
+/// where it says nothing.
 ///
 /// A reply of the server of any kind is a reply: an answer, a failure code, a referral, a reply in
 /// another case, and a datagram with TC whose stream then failed. Silence is an attempt that heard
@@ -220,7 +220,7 @@ enum Cut {
 }
 
 /// The claims of one probe, given back where it is dropped before it was kept: a probe that was
-/// cancelled, or that could not be sent (R-UF2-001).
+/// cancelled, or that could not be sent.
 struct Claimed<'a> {
     health: &'a UpstreamHealth,
     probe: Probe,
@@ -333,9 +333,8 @@ impl Resolution {
     /// Ask until one upstream answers, the deadline is spent, or the retries
     /// run out.
     ///
-    /// `upstreams` is tried in the order given. Phase 02's
-    /// `05-latency-based-selection.md` decides that order; here it is whatever
-    /// the caller passed.
+    /// `upstreams` is tried in the order given. The latency selection decides that order; here it
+    /// is whatever the caller passed.
     ///
     /// The error returned is the **last** one, which is the most recent thing
     /// that went wrong. Every attempt is counted, so the ones that are not
@@ -447,14 +446,14 @@ impl Resolution {
     /// with the route's EDNS and DNSSEC bits, within what is left of the deadline. A reply of any
     /// kind ends the rest or the suspicion. Silence for a whole timeout starts a rest or lengthens
     /// one, and silence for less settles nothing, so the claim runs out and the next resolution
-    /// asks again (R-UFA-002). It spends from `budget` where there is one, as any query of the
-    /// resolution does, and its datagram offers what `offer`, the state of the question, says. A
-    /// probe whose datagram of more than 1232 bytes is lost starts the fallback of the question.
+    /// asks again. It spends from `budget` where there is one, as any query of the resolution does,
+    /// and its datagram offers what `offer`, the state of the question, says. A probe whose
+    /// datagram of more than 1232 bytes is lost starts the fallback of the question.
     ///
     /// A probe that could not be sent, because the budget, the sockets or the deadline of this
     /// resolution kept it back, gives its claims back and answers why. That is this machine's
     /// cause, and the question says so rather than `resting`. A probe that is cancelled gives its
-    /// claims back too (R-UF2-001), and so does one that `until` cut short where `cut` says so.
+    /// claims back too, and so does one that `until` cut short where `cut` says so.
     ///
     /// A probe that sent something is a step of `path`, with the purpose `probe`: it costs the
     /// client its time and counts in the budget.
@@ -1346,11 +1345,11 @@ pub(crate) mod tests {
         assert!(!due.resting(0, Instant::now()));
     }
 
-    /// An upstream silent on every name under `blackhole.` and answering every other is not
-    /// rested by three questions of a client for such names. They make it suspect, and the
-    /// server's own probe, which it answers, clears that. The next question answers. The control,
-    /// an upstream silent on everything, fails its probe and rests (R-UFA-001). Break: rest an
-    /// upstream on the third silence, and the route goes down.
+    /// An upstream silent on every name under `blackhole.` and answering every other is not rested
+    /// by three questions of a client for such names. They make it suspect, and the server's own
+    /// probe, which it answers, clears that. The next question answers. The control, an upstream
+    /// silent on everything, fails its probe and rests. Break: rest an upstream on the third
+    /// silence, and the route goes down.
     #[tokio::test]
     async fn the_questions_of_one_client_cannot_rest_a_working_upstream() {
         let once = Resolution::new(
@@ -1401,9 +1400,9 @@ pub(crate) mod tests {
 
     /// A probe that waited its whole timeout and heard nothing doubles the rest. One that was
     /// cancelled lengthens nothing, and gives its claims back, so the next question sends the probe
-    /// at once (R-UF2-001). Break: raise the level when the claim is taken, as the first plan did,
-    /// and the cancelled probe lengthens the rest too. Break: keep the claims in `Claimed::drop`,
-    /// and the next question finds the probe out.
+    /// at once. Break: raise the level when the claim is taken, as the first plan did, and the
+    /// cancelled probe lengthens the rest too. Break: keep the claims in `Claimed::drop`, and the
+    /// next question finds the probe out.
     #[tokio::test]
     async fn only_a_probe_that_was_sent_and_heard_nothing_lengthens_the_rest() {
         let silent = Counting::bind(Reply::Silence).await;
@@ -1489,11 +1488,11 @@ pub(crate) mod tests {
     /// A probe that could not be sent, because the budget of the resolution, the sockets of this
     /// machine or the deadline kept it back, gives its claims back, that of its upstream and that
     /// of the route. The question fails with that cause, not `resting`, and the rest stays as it
-    /// was. Another client then sends the probe at once, and its answer ends the rest (R-UF2-001).
-    /// Break: keep the claims in `Claimed::drop`, and the other client fails `resting` with
-    /// nothing asked. Break: answer `resting` where the probe could not be sent, and the cause is
-    /// lost. Break: give the claim of the upstream back and not the lease of the route, and the
-    /// other client fails `resting` too.
+    /// was. Another client then sends the probe at once, and its answer ends the rest. Break: keep
+    /// the claims in `Claimed::drop`, and the other client fails `resting` with nothing asked.
+    /// Break: answer `resting` where the probe could not be sent, and the cause is lost. Break:
+    /// give the claim of the upstream back and not the lease of the route, and the other client
+    /// fails `resting` too.
     #[tokio::test]
     async fn a_probe_that_cannot_be_sent_gives_its_claims_back() {
         let only = Counting::bind(Reply::Address([1, 1, 1, 1])).await;
@@ -1597,8 +1596,8 @@ pub(crate) mod tests {
 
     /// The rests are read again before each send. An upstream that another resolution's probe put
     /// to rest after this one read the order gets no retry: the route is at rest, and only its
-    /// probe may go. The control, with nobody resting it, gets its three attempts (R-UF-001).
-    /// Break: drop the check before each send, and the rested upstream is asked three times.
+    /// probe may go. The control, with nobody resting it, gets its three attempts. Break: drop the
+    /// check before each send, and the rested upstream is asked three times.
     #[tokio::test]
     async fn a_route_that_comes_to_rest_gets_no_retry() {
         for rest in [true, false] {
@@ -2628,9 +2627,9 @@ pub(crate) mod tests {
     }
 
     /// The move to an open connection goes on from where it moved. A has no socket, B no
-    /// connection, and C and D open connections. C fails with SERVFAIL and D answers. The move
-    /// from A goes to C, and the next attempt to D: C is asked once. Break: go on from the number
-    /// of the attempt after a move, as the first version did, and C is asked twice (R-UF-002).
+    /// connection, and C and D open connections. C fails with SERVFAIL and D answers. The move from
+    /// A goes to C, and the next attempt to D: C is asked once. Break: go on from the number of the
+    /// attempt after a move, as the first version did, and C is asked twice.
     #[tokio::test]
     async fn the_attempts_after_a_move_go_on_from_it() {
         use crate::dot::tests::{Peer, answering, peer, read_frame, write_frame};
@@ -3725,8 +3724,7 @@ pub(crate) mod tests {
 /// The driver is a copy of `Forwarder::chase` in `pipeline` without its chain routes, its single
 /// flight or its stores. It keeps the filter of failure codes, and the client sets DO and CD and
 /// randomises the case, as a validating route does. A fault of the pipeline's own loop does not
-/// show here. The pipeline holds no encrypted upstream in its tests, and the task for one is in
-/// the feature file.
+/// show here. The pipeline holds no encrypted upstream in its tests.
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod dnssec_transports {

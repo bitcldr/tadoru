@@ -1,12 +1,11 @@
 //! A server for tests behind a path that drops fragments, over UDP and TCP on one port.
 //!
-//! Each reply comes from a script. Over UDP the path decides what arrives: a reply larger than
-//! the size the query offered goes back cut, with TC set and nothing in it, as a server cuts it.
-//! A reply that fits the offer but is larger than the path carries is lost, as its fragments would
+//! Each reply comes from a script. Over UDP the path decides what arrives: a reply larger than the
+//! size the query offered goes back cut, with TC set and nothing in it, as a server cuts it. A
+//! reply that fits the offer but is larger than the path carries is lost, as its fragments would
 //! be. Every other reply arrives. Over TCP every reply arrives whole, after the first
 //! `silent_streams` connections, which get nothing. Each query is recorded with its transport, its
-//! offer and its bits, so a test reads what each query offered (task 9b of
-//! `11-console-parity/06-transport-settings.md`).
+//! offer and its bits, so a test reads what each query offered.
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};

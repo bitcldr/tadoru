@@ -11,8 +11,7 @@
 //! The offer also says whether a client waits on the question. The offer reaches every exchange of
 //! the question: the walk, the lookup of the address of a name server inside the walk, and each
 //! chain question of the chase of its reply. So it is where a walk reads that no client waits, and
-//! walks as with `recursion_parallel` 1, with no group, whatever the setting says (ADR-341 point 4,
-//! `11-console-parity/05-resolver-and-forwarders.md`, "Background work").
+//! walks as with `recursion_parallel` 1, with no group, whatever the setting says.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

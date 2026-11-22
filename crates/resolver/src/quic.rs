@@ -3,14 +3,13 @@
 //!
 //! The endpoints know no protocol. Each connection opens with the client config of its own
 //! protocol: its ALPN token, its session cache and its transport. The socket of each family and its
-//! place in the socket budget are shared (`11-console-parity/05-resolver-and-forwarders.md`, "The
-//! endpoint and the connection").
+//! place in the socket budget are shared.
 //!
 //! The pool of each protocol takes the outbound rules of a revision under the lock of the
 //! endpoints. The choice of an endpoint and the publish of a new one read the rules under the same
 //! lock. A new socket binds outside it, so the publish checks the socket again, and the pool checks
-//! the local address of each new connection once more under its own lock
-//! (`08-encrypted-transports/04-encrypted-forwarders.md`, the connect task and the DoQ endpoint).
+//! the local address of each new connection once more under its own lock (the connect task and the
+//! DoQ endpoint).
 
 use std::net::SocketAddr;
 use std::pin::Pin;

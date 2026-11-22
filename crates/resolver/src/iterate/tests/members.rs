@@ -1,9 +1,8 @@
-//! The members of the first exchange with a zone, as one engine runs them (task 9b of
-//! `11-console-parity/05-resolver-and-forwarders.md`): the hedge and the race of two families.
-//! The rules of the engine itself are tested in `iterate/group.rs`, with futures that the tests
-//! end. These tests run it against servers on loopback whose replies wait for gates that the test
-//! opens, and that say when a query came and when a reply left. So the order of the replies is the
-//! order of the gates, and no test reads how long a reply took.
+//! The members of the first exchange with a zone, as one engine runs them: the hedge and the race
+//! of two families. The rules of the engine itself are tested in `iterate/group.rs`, with futures
+//! that the tests end. These tests run it against servers on loopback whose replies wait for gates
+//! that the test opens, and that say when a query came and when a reply left. So the order of the
+//! replies is the order of the gates, and no test reads how long a reply took.
 
 use super::*;
 use crate::budget::SocketBudget;
@@ -23,7 +22,7 @@ async fn one(events: &Semaphore) {
 }
 
 /// `future`, which must end within 30 s: a walk, or a walk joined with the test that drives its
-/// servers. Past that the test fails, rather than hangs (review WG-9D2-005).
+/// servers. Past that the test fails, rather than hangs.
 async fn within<F: std::future::Future>(future: F) -> F::Output {
     tokio::time::timeout(Duration::from_secs(30), future)
         .await
@@ -289,8 +288,8 @@ fn address_in(reply: &Message<'_>) -> Option<Ipv4Addr> {
 
 /// Both members of a hedge answer SERVFAIL, and the lead is read. With a bound of three refused
 /// replies, the walk asks the third server too, and ends at its SERVFAIL, the third. The member
-/// that lost is booked when the hedge settles, and the read once, by its own path (review WG2-01).
-/// Break: book the read when the hedge settles as well (the third server is never asked).
+/// that lost is booked when the hedge settles, and the read once, by its own path. Break: book the
+/// read when the hedge settles as well (the third server is never asked).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_read_that_both_members_fail_is_refused_once() {
     let top = root().await;
@@ -316,8 +315,8 @@ async fn a_read_that_both_members_fail_is_refused_once() {
 
 /// The lead of a hedge replies lame, and then the second answers. The second is read, and the lame
 /// reply counts against the bound of refused replies, though the walk never meets the lead's
-/// address again (C3, review WG-01). With a bound of one, the walk ends there. With two, it answers.
-/// Break: book a member that lost only where the loop meets its address (the bound of one answers).
+/// address again. With a bound of one, the walk ends there. With two, it answers. Break: book a
+/// member that lost only where the loop meets its address (the bound of one answers).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_rejected_reply_before_the_read_is_refused() {
     for (bound, refused) in [(1, true), (2, false)] {
@@ -337,7 +336,7 @@ async fn a_rejected_reply_before_the_read_is_refused() {
             tokio::spawn(async move { walking.resolve("www.example.com", RecordType::A).await });
         one(&second.got).await;
         first.open();
-        // The walk saw the exchange of the lead end before the second may reply (review 9B-02).
+        // The walk saw the exchange of the lead end before the second may reply.
         one(&ends).await;
         second.open();
         let walked = within(walk).await.unwrap();
@@ -359,8 +358,8 @@ fn watch_ends(namespace: &mut Namespace) -> Arc<Semaphore> {
     ends
 }
 
-/// A gate in place of the deadline of the grace of each group: one permit ends one grace, so a
-/// test ends a grace when it says, and not at a moment of the clock (review WG-9D2F-002).
+/// A gate in place of the deadline of the grace of each group: one permit ends one grace, so a test
+/// ends a grace when it says, and not at a moment of the clock.
 fn gate_grace(namespace: &mut Namespace) -> Arc<Semaphore> {
     let gate = Arc::new(Semaphore::new(0));
     namespace.iteration.grace_gate = Some(Arc::clone(&gate));
@@ -381,9 +380,9 @@ async fn walked(namespace: &Namespace, walk: &mut Walk) -> Result<Resolved, Iter
         .await
 }
 
-/// The second of a hedge finds no socket and sends nothing, and the lead answers. The second is
-/// not held as asked, and the lead is (C4, review WG2-05). Control: with a socket for both, the
-/// second is asked. Break: hold each member that lost as asked, whatever it sent.
+/// The second of a hedge finds no socket and sends nothing, and the lead answers. The second is not
+/// held as asked, and the lead is. Control: with a socket for both, the second is asked. Break:
+/// hold each member that lost as asked, whatever it sent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_member_that_sent_nothing_is_not_asked() {
     for (sockets, asked) in [(1, false), (2, true)] {
@@ -405,8 +404,8 @@ async fn a_member_that_sent_nothing_is_not_asked() {
             let resolved = walked(&walking, &mut walk).await;
             (resolved.is_ok(), walk)
         });
-        // The lead waits for its gate. With one socket, the second ends at once with no socket,
-        // and the walk sees it end. With two, it sends its query (review 9B-03).
+        // The lead waits for its gate. With one socket, the second ends at once with no socket, and
+        // the walk sees it end. With two, it sends its query.
         match asked {
             false => one(&ends).await,
             true => one(&second.got).await,
@@ -425,11 +424,11 @@ async fn a_member_that_sent_nothing_is_not_asked() {
     }
 }
 
-/// The sockets of a member that dropped go back before the next exchange of the walk. A budget
-/// of two sockets: the lead of `example.com` stays silent and drops when the second answers with
-/// a referral. The hedge of `sub.example.com` then holds two sockets at once, and both of its
-/// servers hear a query (review WG-09). Break: keep the dropped lead alive to the end of the walk
-/// (the second of `sub.example.com` finds no socket).
+/// The sockets of a member that dropped go back before the next exchange of the walk. A budget of
+/// two sockets: the lead of `example.com` stays silent and drops when the second answers with a
+/// referral. The hedge of `sub.example.com` then holds two sockets at once, and both of its servers
+/// hear a query. Break: keep the dropped lead alive to the end of the walk (the second of
+/// `sub.example.com` finds no socket).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_sockets_of_a_dropped_member_go_back_before_the_next_exchange() {
     let top = root().await;
@@ -494,11 +493,10 @@ async fn eventually(holds: impl Fn() -> bool) -> bool {
     holds()
 }
 
-/// The walk drops once both members of a hedge sent their query. Then the second's server
-/// replies with FORMERR with no OPT record, and the lead's with TC. No datagram leaves again and no
-/// stream opens, because the members went with the walk (review WG-10). Control: where the walk
-/// runs on, the same replies send the datagram again and open the stream, so the replies of the
-/// test do ask for more.
+/// The walk drops once both members of a hedge sent their query. Then the second's server replies
+/// with FORMERR with no OPT record, and the lead's with TC. No datagram leaves again and no stream
+/// opens, because the members went with the walk. Control: where the walk runs on, the same replies
+/// send the datagram again and open the stream, so the replies of the test do ask for more.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_drop_of_the_walk_stops_every_member() {
     for dropped in [true, false] {
@@ -542,10 +540,10 @@ async fn a_drop_of_the_walk_stops_every_member() {
     }
 }
 
-/// The lead of a hedge replies with TC, and its stream holds its permit and its socket at the
-/// gate of the client, before it connects. The walk drops there. The budget of the walk gives
-/// back the query of the stream, and every place of the socket budget is free at once (reviews
-/// WG-10, WG2-07). Break: count the query of a stream as sent before its connect.
+/// The lead of a hedge replies with TC, and its stream holds its permit and its socket at the gate
+/// of the client, before it connects. The walk drops there. The budget of the walk gives back the
+/// query of the stream, and every place of the socket budget is free at once. Break: count the
+/// query of a stream as sent before its connect.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_drop_with_a_stream_not_sent_gives_it_back() {
     let top = root().await;
@@ -553,8 +551,8 @@ async fn a_drop_with_a_stream_not_sent_gives_it_back() {
     let second = Gated::serve(Box::new(answered), true).await;
     let third = Gated::serve(Box::new(answered), false).await;
     let mut namespace = namespace(&top, [&first, &second, &third], Limits::default());
-    // The lead is measured at a second, so the hedge would send to the second after three, past
-    // the deadline of the walk: the second never starts (review 9B-04).
+    // The lead is measured at a second, so the hedge would send to the second after three, past the
+    // deadline of the walk: the second never starts.
     let now = std::time::Instant::now();
     for _ in 0..50 {
         for (last, seconds) in [(6, 1), (3, 2), (7, 3)] {
@@ -622,8 +620,7 @@ fn dual(root: &FakeServer, four: &Gated, six: &Gated) -> Namespace {
 
 /// The race of two families: the IPv4 address answers after 100 ms, and the IPv6 address replies
 /// with TC in its grace of 300 ms. It still opens its stream, because a member of the grace is
-/// polled through it (review WG2-04). Break: drop the members of the grace at the read (no
-/// stream).
+/// polled through it. Break: drop the members of the grace at the read (no stream).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_member_of_the_grace_still_opens_its_stream() {
     let top = dual_root().await;
@@ -645,8 +642,8 @@ async fn a_member_of_the_grace_still_opens_its_stream() {
 
 /// The race of two families: the IPv4 address answers after 100 ms, and the IPv6 address stays
 /// silent through its grace of at least 300 ms. The answer arrived when its exchange ended, before
-/// the grace, so the walk ends at least 250 ms after its arrival (C2, review WG-04). Break: read
-/// the clock for the arrival after the grace.
+/// the grace, so the walk ends at least 250 ms after its arrival. Break: read the clock for the
+/// arrival after the grace.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_arrival_of_a_reply_is_the_end_of_its_exchange() {
     let top = dual_root().await;
@@ -683,10 +680,10 @@ async fn the_arrival_of_a_reply_is_the_end_of_its_exchange() {
 
 /// The lead replies with TC, and its stream is refused, because its server takes no TCP. With one
 /// refused reply left in the bound, that is no refused reply, whether the lead is the member that
-/// lost or the reply the walk reads: the second answers in both (review 9B-01). Where it lost, the
-/// hedge started the second, and the second answers after the walk saw the lead end. Where it is
-/// read, the hedge is off, and the loop asks the second after it. Break: count every member that
-/// lost and replied as refused (the run where it lost ends with the bound spent).
+/// lost or the reply the walk reads: the second answers in both. Where it lost, the hedge started
+/// the second, and the second answers after the walk saw the lead end. Where it is read, the hedge
+/// is off, and the loop asks the second after it. Break: count every member that lost and replied
+/// as refused (the run where it lost ends with the bound spent).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stream_that_failed_after_tc_is_no_refused_reply() {
     for hedged in [true, false] {
@@ -724,8 +721,8 @@ async fn a_stream_that_failed_after_tc_is_no_refused_reply() {
 /// The race of two families: the IPv4 address refers the walk to `sub.example.com` after 100 ms,
 /// and the IPv6 address stays silent through its grace of at least 300 ms. The walk reads the
 /// referral with the end of its exchange, so the zone cut it stores ends 3600 s, the lifetime of
-/// the NS set, after that end, and not after the grace (review 9B-04). Break: `judge` reads the
-/// clock in place of the time it is given.
+/// the NS set, after that end, and not after the grace. Break: `judge` reads the clock in place of
+/// the time it is given.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn judge_reads_the_end_of_the_exchange() {
     let top = dual_root().await;
@@ -782,12 +779,12 @@ async fn judge_reads_the_end_of_the_exchange() {
     drop(six);
 }
 
-/// What `lose` books of a member that lost, for each row of the table of section 1.6 of the plan
-/// (reviews WG-12, WG2-02): whether the address is asked, what it may still receive, its step, and
-/// whether it replied and whether the rules refused that reply. The budget is not here: it counts
-/// each query as it leaves, at `Sends::take`. Breaks: hold an address as asked whatever it sent
-/// (the rows with nothing sent fail). Tell a member that sent nothing by its error (the row of TC
-/// and then no socket fails). Book a datagram with TC and then no socket as refused.
+/// What `lose` books of a member that lost, for each row of its table: whether the address is
+/// asked, what it may still receive, its step, and whether it replied and whether the rules refused
+/// that reply. The budget is not here: it counts each query as it leaves, at `Sends::take`. Breaks:
+/// hold an address as asked whatever it sent (the rows with nothing sent fail). Tell a member that
+/// sent nothing by its error (the row of TC and then no socket fails). Book a datagram with TC and
+/// then no socket as refused.
 #[test]
 fn what_lose_books_of_each_kind_of_member() {
     let namespace = Namespace::new(&[], Limits::default());
@@ -1023,11 +1020,11 @@ fn what_lose_books_of_each_kind_of_member() {
 
 /// What `lose` books of a member that lost after a timeout, three times in a row, where the wait
 /// was cut by the deadline of the walk and where it was whole. A whole wait is a silence, and the
-/// third rests the address. A cut one says nothing, and leaves the address as it was (task 9c,
-/// review WG-13). A member that replied with TC and then timed out on its stream replied, so it
-/// is no silence either way: a whole wait is its sample at the timeout, and a cut one nothing.
-/// Breaks: read every timeout as a whole wait, as before (the cut rows rest). Read a timeout
-/// after a reply as a silence (the row of TC rests).
+/// third rests the address. A cut one says nothing, and leaves the address as it was. A member that
+/// replied with TC and then timed out on its stream replied, so it is no silence either way: a
+/// whole wait is its sample at the timeout, and a cut one nothing. Breaks: read every timeout as a
+/// whole wait, as before (the cut rows rest). Read a timeout after a reply as a silence (the row of
+/// TC rests).
 #[test]
 fn a_timeout_that_the_deadline_cut_is_no_silence() {
     let request = question();
@@ -1105,8 +1102,8 @@ fn a_timeout_that_the_deadline_cut_is_no_silence() {
 
 /// A hedge whose two members stay silent. Where the deadline of the walk cuts both waits, the
 /// second ends in a timeout that says nothing, and its sample stays as it was. Where the walk has
-/// time, the second waits its whole timeout, and that silence moves its sample (task 9c, review
-/// WG-13). Break: read the timeout of a member that lost as a whole wait (the cut run moves it).
+/// time, the second waits its whole timeout, and that silence moves its sample. Break: read the
+/// timeout of a member that lost as a whole wait (the cut run moves it).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_hedge_that_the_deadline_cut_marks_no_silence() {
     for cut in [true, false] {
@@ -1410,8 +1407,8 @@ async fn two_names_on_one_address_are_one_member() {
     assert_eq!((shared.udp(), other.udp()), (1, 1));
 }
 
-/// Three addresses of one name server can be the three members, and no second server is asked
-/// (review WG-16). Break: one member for each name server.
+/// Three addresses of one name server can be the three members, and no second server is asked.
+/// Break: one member for each name server.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn three_addresses_of_one_name_server_are_a_group() {
     const ONE: &[(&str, &[Ipv4Addr])] = &[
@@ -1506,12 +1503,12 @@ const FOUR: &[(&str, &[Ipv4Addr])] = &[
 ];
 
 /// Two members answer SERVFAIL, and the third is refused its socket before it sends anything. The
-/// replies of the two wait until the refusal was made. The walk asks the third again alone, and
-/// its answer is read: with three servers, and with three addresses of one server, where the read
-/// of the lead leaves that server (review WG2-03). Where it stays silent on its retry, a fourth
-/// server answers. The refusal was made, and the retry sent its query (review WG-9D2-003). Breaks:
-/// end the walk at the refusal. Hold the refused member as lost (the loop passes it). Drop the
-/// queue (the address of one server is never asked again).
+/// replies of the two wait until the refusal was made. The walk asks the third again alone, and its
+/// answer is read: with three servers, and with three addresses of one server, where the read of
+/// the lead leaves that server. Where it stays silent on its retry, a fourth server answers. The
+/// refusal was made, and the retry sent its query. Breaks: end the walk at the refusal. Hold the
+/// refused member as lost (the loop passes it). Drop the queue (the address of one server is never
+/// asked again).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_member_refused_its_socket_is_asked_again_alone() {
     const ONE: &[(&str, &[Ipv4Addr])] = &[
@@ -1565,8 +1562,8 @@ async fn a_member_refused_its_socket_is_asked_again_alone() {
 
 /// The lead of a group is refused its socket, and the others answer SERVFAIL, so no member is
 /// useful and the walk reads the lead. It sent nothing, so the walk asks it again alone, and its
-/// answer is read (reviews WG-9D2-001, 9D2-A-002). Break: leave a read that sent nothing out of
-/// the queue (the walk ends with no socket).
+/// answer is read. Break: leave a read that sent nothing out of the queue (the walk ends with no
+/// socket).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_refused_lead_is_asked_again_alone() {
     let top = root_of(THREE).await;
@@ -1583,11 +1580,11 @@ async fn a_refused_lead_is_asked_again_alone() {
     assert_eq!((first.udp(), second.udp(), third.udp()), (1, 1, 1));
 }
 
-/// A member refused its socket in the group and again on its retry stays marked, and the walk
-/// goes on: a fourth server answers. Where nothing answers, the mark ends the walk with no socket,
-/// which is no failure of the network, and the zone is not marked failing (reviews WG-9D2-002,
-/// plan 9d test 6). Breaks: end the walk at the refusal of a retry (no answer from the fourth).
-/// End the zone as unresolvable whatever the marks (a failure of the network).
+/// A member refused its socket in the group and again on its retry stays marked, and the walk goes
+/// on: a fourth server answers. Where nothing answers, the mark ends the walk with no socket, which
+/// is no failure of the network, and the zone is not marked failing. Breaks: end the walk at the
+/// refusal of a retry (no answer from the fourth). End the zone as unresolvable whatever the marks
+/// (a failure of the network).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_member_refused_again_is_marked_and_the_walk_goes_on() {
     for (servers_of, answers) in [(FOUR, true), (THREE, false)] {
@@ -1659,12 +1656,12 @@ async fn a_stream_refused_after_tc_ends_the_zone_with_no_socket() {
     );
 }
 
-/// The third member is refused its socket, asked again alone over UDP, and replies in another
-/// case, so the walk escalates to it over TCP at the end of the zone. Where the socket of that
-/// stream is refused too, the address stays marked: the walk ends with no socket, which is no
-/// failure of the network. Control: where the stream gets its socket and its reply is SERVFAIL,
-/// the zone ends as the network's failure (review WG-9D2F-001). Break: let the escalation leave
-/// its refusal unmarked (the zone ends as the network's failure).
+/// The third member is refused its socket, asked again alone over UDP, and replies in another case,
+/// so the walk escalates to it over TCP at the end of the zone. Where the socket of that stream is
+/// refused too, the address stays marked: the walk ends with no socket, which is no failure of the
+/// network. Control: where the stream gets its socket and its reply is SERVFAIL, the zone ends as
+/// the network's failure. Break: let the escalation leave its refusal unmarked (the zone ends as
+/// the network's failure).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_escalation_refused_its_socket_ends_the_zone_with_no_socket() {
     use crate::scripted::{Act, Over, Scripted};
@@ -1873,9 +1870,9 @@ async fn a_group_near_the_bound_is_refused_past_it_and_charges_each_loser_once()
 }
 
 /// A query with a client subnet toward a zone that never hears a subnet, a top-level domain, goes
-/// to a group of three that ask at once, and no member sends the option (decision 455 Q3 (b)).
-/// Breaks: refuse a group for any query with a subnet (the members go one at a time). Send the
-/// request with its option (the servers see one).
+/// to a group of three that ask at once, and no member sends the option. Breaks: refuse a group for
+/// any query with a subnet (the members go one at a time). Send the request with its option (the
+/// servers see one).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_group_toward_a_top_level_domain_sends_no_option() {
     use dns_proto::{ClientSubnet, Edns};
@@ -1961,8 +1958,8 @@ async fn a_group_toward_a_top_level_domain_sends_no_option() {
 
 /// A query with a client subnet toward a zone that can hear it, `example.com` with three servers,
 /// goes to the lead alone with `Three`, and carries the option. With no subnet, the same walk sends
-/// three at once (decision 455 Q3 (b), review 9D2-A-003). Break: plan a group whatever the zone
-/// (three servers hear the query with a subnet).
+/// three at once. Break: plan a group whatever the zone (three servers hear the query with a
+/// subnet).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_query_with_a_client_subnet_goes_alone_where_its_zone_can_hear_it() {
     use dns_proto::{ClientSubnet, Edns};
@@ -2033,11 +2030,10 @@ async fn a_query_with_a_client_subnet_goes_alone_where_its_zone_can_hear_it() {
     }
 }
 
-/// With `One`, the hedge keeps its rule of today for a query with a client subnet: a slow lead
-/// with a sample gets no hedge, toward a top-level domain and toward a zone of `ecs_exclude`, two
-/// zones that never hear the subnet. With no subnet, the same lead earns one (decision 455, review
-/// WG-15). The root has one server in these walks, so it holds no hedge either way. Break: give the
-/// hedge the rule of the zone.
+/// With `One`, the hedge keeps its rule of today for a query with a client subnet: a slow lead with
+/// a sample gets no hedge, toward a top-level domain and toward a zone of `ecs_exclude`, two zones
+/// that never hear the subnet. With no subnet, the same lead earns one. The root has one server in
+/// these walks, so it holds no hedge either way. Break: give the hedge the rule of the zone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_hedge_keeps_its_rule_for_a_client_subnet() {
     use dns_proto::ClientSubnet;
@@ -2123,8 +2119,8 @@ async fn the_hedge_keeps_its_rule_for_a_client_subnet() {
     }
 }
 
-/// Two members with samples, and the first answers: the other drops with no sample, so its
-/// average stands (decision 455 Q2 (a)). Break: give it the wait as a failure.
+/// Two members with samples, and the first answers: the other drops with no sample, so its average
+/// stands. Break: give it the wait as a failure.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_member_with_a_sample_that_drops_records_nothing() {
     let top = root().await;
@@ -2150,10 +2146,9 @@ async fn a_member_with_a_sample_that_drops_records_nothing() {
 }
 
 /// A turn of exploration goes alone. `ns2` is measured at a second and now answers in 200 ms, and
-/// `ns1` is fast. A turn of the fastest asks both with `Two`. A turn of exploration, the 90th of a hundred,
-/// asks `ns2` alone, which gets its sample, so its average falls (decision 455, review WG-06).
-/// Breaks: let a turn of exploration form a group (`ns1` answers first, `ns2` drops with no
-/// sample).
+/// `ns1` is fast. A turn of the fastest asks both with `Two`. A turn of exploration, the 90th of a
+/// hundred, asks `ns2` alone, which gets its sample, so its average falls. Breaks: let a turn of
+/// exploration form a group (`ns1` answers first, `ns2` drops with no sample).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_turn_of_exploration_goes_alone() {
     let top = root().await;
@@ -2207,12 +2202,11 @@ async fn a_turn_of_exploration_goes_alone() {
     assert!(health.latency(IpAddr::V4(ip(3))).unwrap() < slow);
 }
 
-/// An address whose rest ended is the probe, and leads a group beside a live address that
-/// answers. The probe gets the grace: where it answers inside it, it is measured and up again.
-/// Where it stays silent, it stays down. The test ends the grace itself, through the gate of the
-/// grace, once the probe answered or at once, so no moment of the clock decides (reviews
-/// 9D2-A-006, WG-9D2F-002). Break: treat the probe as a member with a sample (it drops at the read
-/// and stays down).
+/// An address whose rest ended is the probe, and leads a group beside a live address that answers.
+/// The probe gets the grace: where it answers inside it, it is measured and up again. Where it
+/// stays silent, it stays down. The test ends the grace itself, through the gate of the grace, once
+/// the probe answered or at once, so no moment of the clock decides. Break: treat the probe as a
+/// member with a sample (it drops at the read and stays down).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_probe_of_a_group_gets_the_grace() {
     for answers in [true, false] {
@@ -2268,8 +2262,8 @@ async fn the_probe_of_a_group_gets_the_grace() {
 }
 
 /// A probe that waits in its grace when the walk drops keeps its claim, as in the single path: a
-/// new walk in the same minute does not ask the address again (plan 9d test 13, review WG-11).
-/// Break: make no claim of a probe (the second walk probes it again).
+/// new walk in the same minute does not ask the address again. Break: make no claim of a probe (the
+/// second walk probes it again).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_claim_of_a_probe_outlives_a_drop() {
     let top = root().await;
@@ -2315,10 +2309,10 @@ async fn the_claim_of_a_probe_outlives_a_drop() {
     assert_eq!(probe.udp(), 1);
 }
 
-/// A walk with room for exactly the first queries of three members. The first replies with TC,
-/// and its stream would need a fourth query of the zone: the bound withholds it, and each member
-/// still sent its first query, which the reservation held for it (plan 9d test 14, review WG-07).
-/// Break: start the members with no reservation (the members are refused their first queries).
+/// A walk with room for exactly the first queries of three members. The first replies with TC, and
+/// its stream would need a fourth query of the zone: the bound withholds it, and each member still
+/// sent its first query, which the reservation held for it. Break: start the members with no
+/// reservation (the members are refused their first queries).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_reservation_holds_each_first_query_beside_a_stream() {
     let top = root_of(THREE).await;
@@ -2354,11 +2348,10 @@ async fn the_reservation_holds_each_first_query_beside_a_stream() {
 }
 
 /// A drop of the walk while two members of a group wait in their grace gives back each socket at
-/// once, and no server hears more (plan 9d test 16). The grace ends only through its gate, which
-/// the test keeps shut, so the two members are still out: the walk does not end by itself after
-/// the read, and the drop cancels it (review WG-9D2F-003). Breaks: drop the members of the grace
-/// at the read (the walk ends by itself). Keep a member of the grace alive past the walk (its
-/// socket stays taken).
+/// once, and no server hears more. The grace ends only through its gate, which the test keeps shut,
+/// so the two members are still out: the walk does not end by itself after the read, and the drop
+/// cancels it. Breaks: drop the members of the grace at the read (the walk ends by itself). Keep a
+/// member of the grace alive past the walk (its socket stays taken).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_drop_during_the_grace_ends_a_group() {
     let top = root_of(THREE).await;
@@ -2586,10 +2579,10 @@ async fn a_group_counts_no_hedge() {
 
 /// Property: three servers of four kinds each, a useful answer, SERVFAIL, lame or silent, with
 /// `Two` and `Three`, and the replies let go in two orders, the first server first or the last
-/// first: 256 cases in all (plan 9d test 18, review 9D2-A-005). In each, every member hears one
-/// query and no server two, the budget counts the root and each query heard and no more, and the
-/// answer is that of the first useful member in the order of the replies, or else of a useful
-/// server after the group, or else the error. No server hears a query after the walk ends.
+/// first: 256 cases in all. In each, every member hears one query and no server two, the budget
+/// counts the root and each query heard and no more, and the answer is that of the first useful
+/// member in the order of the replies, or else of a useful server after the group, or else the
+/// error. No server hears a query after the walk ends.
 ///
 /// Each server counts queries alone, so a stray reply that reaches its port counts nothing
 /// (landing b37: heard [1, 1, 1] at the end of the walk, [1, 2, 1] 50 ms later). The property
@@ -2840,11 +2833,11 @@ async fn a_question_nobody_waits_on_sends_no_group() {
     }
 }
 
-/// The walk of a stub whose server is named outside it finds the address of that server through
-/// the public walk, with the walk state of the question (review RP10-P-002). With `Three` on the
-/// public walk, a question that nobody waits on sends no group in that lookup either. Control: a
-/// question that a client waits on sends the lookup to the three servers of `example.com` at once.
-/// Break: an offer of the default in the lookup (the unwaited lookup sends three).
+/// The walk of a stub whose server is named outside it finds the address of that server through the
+/// public walk, with the walk state of the question. With `Three` on the public walk, a question
+/// that nobody waits on sends no group in that lookup either. Control: a question that a client
+/// waits on sends the lookup to the three servers of `example.com` at once. Break: an offer of the
+/// default in the lookup (the unwaited lookup sends three).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_address_lookup_of_a_stub_server_follows_its_question() {
     for waited in [false, true] {
@@ -2903,9 +2896,9 @@ async fn the_address_lookup_of_a_stub_server_follows_its_question() {
 }
 
 /// A server of a stub named under another stub gets its address from the walk of that stub, with
-/// the walk state of the question (review RP10-P-002). With `Three`, a question that nobody waits
-/// on asks one server of the other stub. Control: one that a client waits on asks its three at
-/// once. Break: an offer of the default in `look_up_for` (the unwaited lookup sends three).
+/// the walk state of the question. With `Three`, a question that nobody waits on asks one server of
+/// the other stub. Control: one that a client waits on asks its three at once. Break: an offer of
+/// the default in `look_up_for` (the unwaited lookup sends three).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_address_lookup_through_another_stub_follows_its_question() {
     for waited in [false, true] {
@@ -2979,10 +2972,10 @@ async fn the_address_lookup_through_another_stub_follows_its_question() {
     }
 }
 
-/// The probe of a negative trust anchor is work of the server (review RP10-P-004). With `Three`,
-/// its walk to the name asks one server of the zone, and the probe still asks each server of the
-/// zone after it. So the lead hears two queries and each other server one. Break: probe with an
-/// offer of the default (the walk sends a group, and each server hears two).
+/// The probe of a negative trust anchor is work of the server. With `Three`, its walk to the name
+/// asks one server of the zone, and the probe still asks each server of the zone after it. So the
+/// lead hears two queries and each other server one. Break: probe with an offer of the default (the
+/// walk sends a group, and each server hears two).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_probe_walks_alone_and_still_asks_each_server() {
     let soa_of =
