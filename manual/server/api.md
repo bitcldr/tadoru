@@ -653,7 +653,7 @@ Role: `operator` or `admin`. On the socket, the server's own uid or root needs n
 | 200 | [`Applied`](#schema-applied) as `application/json` | Applied, with the revision it became |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 4 MiB (`body-too-large`). |
@@ -695,7 +695,7 @@ Role: `operator` or `admin`. On the socket, the server's own uid or root needs n
 | 200 | [`Applied`](#schema-applied) as `application/json` | Applied, with the revision it became |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused (`already-refused`) by its key, while the same text sent again without a key is judged again, or a key that names a change of the records of a zone |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 4 MiB (`body-too-large`). |
@@ -758,7 +758,7 @@ Role: `operator` or `admin`. On the socket, the server's own uid or root needs n
 | 200 | [`CheckedChange`](#schema-checkedchange) as `application/json` | The change passed every check of its save, or its save would make no new revision (`unchanged`). Whether a source answers is not checked: the refresh after the save reads it |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`) by its key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 4 MiB (`body-too-large`). |
@@ -1110,7 +1110,7 @@ Role: `operator` or `admin`.
 | 200 | [`Applied`](#schema-applied) as `application/json` | Applied, with the revision it became |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused, or a key that names a change of the records of a zone |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 1 MiB (`body-too-large`). |
@@ -1152,7 +1152,7 @@ Role: `operator` or `admin`.
 | 200 | [`Applied`](#schema-applied) as `application/json` | Applied, with the revision it became |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused, or a key that names a change of the records of a zone |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 1 MiB (`body-too-large`). |
@@ -1259,7 +1259,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 200 | [`CheckedChange`](#schema-checkedchange) as `application/json` | The change passed every check of its save that binds nothing, or its save would make no new revision (`unchanged`). The bind of a listener is not checked, so a port in use passes here and the save refuses it |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`) by its key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 1 MiB (`body-too-large`). |
@@ -2708,7 +2708,7 @@ Role: `operator` or `admin`.
 | 200 | [`Applied`](#schema-applied) as `application/json` | Applied, with the new revision it became |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused, a key that names a change of the records of a zone, or a rollback that changes the files of a frozen primary zone (`zone-frozen`). A request with a key that was refused goes again with a new key, or with none |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
@@ -4561,7 +4561,7 @@ One `[[source]]`: a published list, named by an id, at a URL or at a path.
 | `min_rules` | integer | no | The fewest rules of its action this one source may compile to: block rules for a block source, and allow rules for an allow source. |
 | `min_share_percent` | integer | no | How much of what this one source held before a new body must still hold, as a percentage. |
 | `path` | string | no | A file to read instead, relative to the config root. One of `url` or `path`, never both. No leading `/`, no `..`, and no symbolic link anywhere along it. 512 bytes and 8 parts at most. |
-| `private` | boolean | no | Whether the `url` may lead to an address inside this network: `true`, for a list served on a machine of the house or on this one. Off by default, so every hop of the fetch reaches a public address or the fetch ends. It covers the host and the port that the `url` names; a redirect to another host reaches a public address alone. It never reaches the unspecified address, link-local, multicast or broadcast. A `path` source takes no `private = true`. A read gives `true` or `null`. |
+| `private` | boolean | no | Whether the `url` may lead to an address inside this network: `true`, for a list served on a machine of the house or on this one. Off by default, so every hop of the fetch reaches a public address or the fetch ends. Only an admin sets it. It covers the host and the port that the `url` names; a redirect to another host reaches a public address alone. It never reaches the unspecified address, link-local, multicast or broadcast. A `path` source takes no `private = true`: it is refused with the setting `private`. A read gives `true` or `null`. |
 | `refresh_hours` | integer | no | How many hours between reads of this one source. It wins over the file's own number and over the expiry the publisher declares. |
 | `subtree` | boolean | no | Whether a plain name in this list covers the names under it. On by default, which is what both publishers mean by their plain-domain files. |
 | `url` | string | no | Where to fetch it. `https` only: a blocklist over plain HTTP is a list anybody on the path can edit. One of `url` or `path`, never both. 2048 bytes at most, counted after the spaces at its ends are trimmed. |
@@ -5355,7 +5355,7 @@ One source that is serving nothing, and why.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `id` | string | yes | The id the configuration gave it. |
-| `problem` | string | no | Why, in the words the log used. A gate's refusal with its numbers, or what could not be reached. Absent where the last pass worked, which is a source that holds nothing to serve. |
+| `problem` | string | no | Why: a gate's refusal with its numbers, or what could not be reached. What could not be reached is the text, with addresses and ports, for an admin and for a caller on the socket with no credential, and the words of its kind, with no address, for every other caller. Absent where the last pass worked, which is a source that holds nothing to serve. |
 | `state` | [`AttemptState`](#schema-attemptstate) | no | What the last pass over it ended as: `read`, `unchanged`, `recompiled`, `refused`, `unreachable` or `failed`. Absent where no pass has run under the settings this source names now, which is a source somebody just added and one whose settings just changed. |
 
 <a id="schema-entrykind"></a>
@@ -5569,6 +5569,27 @@ The verdict of the clock gate.
 
 One of `wrong`, `unconfirmed`.
 
+<a id="schema-grant"></a>
+
+### Grant
+
+What a change gives that an admin alone gives, for one source.
+
+The set is closed: a client that meets another word reads it as a grant it does not know.
+
+One of `private`, `proxied`, `proxy`.
+
+<a id="schema-grantedsource"></a>
+
+### GrantedSource
+
+One source of a `403 needs-admin`: its id, and what the change gives that an admin alone gives.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `grant` | [`Grant`](#schema-grant) | yes | What the change gives for it. |
+| `id` | string | yes | The id of the source, as `blocking.toml` names it. |
+
 <a id="schema-groupsources"></a>
 
 ### GroupSources
@@ -5708,12 +5729,13 @@ What the last pass over one source did.
 | --- | --- | --- | --- |
 | `at` | integer | yes | When that pass ran, in seconds since the epoch. A recompile of the stored body is a pass, and nothing was asked of the source in it. |
 | `declared_expiry` | integer | no | The expiry the publisher declared in the body that pass read, in minutes. |
-| `problem` | string | no | Why that pass kept nothing, where it kept nothing. A gate's own numbers, or what could not be reached. |
+| `problem` | string | no | Why that pass kept nothing, where it kept nothing. A gate's own numbers, or what could not be reached. What could not be reached is the text, with addresses and ports, for an admin and for the server's own uid or root on the socket with no credential. Every other role reads the words of `unreached`, which name no address. |
 | `refused` | string | no | The body that pass refused, hashed, where this server read the whole of it. What `POST /api/blocking/sources/{id}/accept` names. A read that stopped at the size limit has none, because half a body has no checksum. |
 | `same_body_as` | string | no | Another source that held the same body in that pass. One list under two names counts its names twice in every report. It is what that pass saw rather than a statement about now: two sources read in different passes are not compared. |
 | `state` | [`AttemptState`](#schema-attemptstate) | yes | What it ended as: `read`, `unchanged`, `recompiled`, `refused`, `unreachable` or `failed`. |
 | `stored` | boolean | no | Whether the content that pass made current also reached the disk. False is a full disk or a permission: the set is serving and a restart will not have it. |
 | `succeeded_at` | integer | no | When the source itself last answered, in seconds since the epoch. A 304 counts, because the origin answered. A recompile of the stored body does not: nothing was asked of the source, and counting it would report a host that has been down for a week as fresh. |
+| `unreached` | [`UnreachedKind`](#schema-unreachedkind) | no | Why that pass reached no body, by kind, for every role: `inside` (an address inside this network, which a source reaches only with `private = true`), `redirected_inside`, `forbidden` (an address no source reaches), `unresolved`, `unconnected`, `proxy`, `status`, `redirects`, `answer`, `file` or `defect`. Absent where the pass kept a body, where a gate refused it, and for a record of a build before the kinds. The set of words is closed. |
 
 <a id="schema-latency"></a>
 
@@ -6385,6 +6407,7 @@ client matches on the first and shows the second.
 | `file` | string | no | The file the failure is about. Absent for a failure about no file. |
 | `line` | integer | no | The line. Present for a failure that came from parsing a file. |
 | `setting` | string | no | The setting, as it is spelled in the file. This is the field a web interface puts the message next to. |
+| `sources` | array of [`GrantedSource`](#schema-grantedsource) | no | Each source of a `403 needs-admin`, with what its change gives that an admin alone gives. Absent on every other answer. |
 | `status` | integer | yes | The HTTP status, repeated here so a stored problem document still says what it was answered with. |
 | `title` | string | yes | The same sentence for every failure of this kind, for a client to match on. |
 | `type` | string | yes | A stable identifier for the kind of failure, as a relative reference. |
@@ -7582,6 +7605,17 @@ The figures of counts that do not fit the room of a store in memory.
 | `days` | integer | yes | The days of hourly counts that `stats_retention_days` asks for. |
 | `days_that_fit` | integer | yes | The most whole days of counts that the room holds. |
 | `room_needed_mib` | integer | yes | The room in MiB whose data holds the counts of `days`. It can pass 4096. |
+
+<a id="schema-unreachedkind"></a>
+
+### UnreachedKind
+
+Why a pass reached no body, by kind, as `LastAttempt.unreached` gives it.
+
+The set is closed: these 11 words and no other. A record of a build before the kinds gives no
+`unreached` at all.
+
+One of `inside`, `redirected_inside`, `forbidden`, `unresolved`, `unconnected`, `proxy`, `status`, `redirects`, `answer`, `file`, `defect`.
 
 <a id="schema-unreadcounts"></a>
 

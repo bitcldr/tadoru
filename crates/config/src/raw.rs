@@ -1020,10 +1020,10 @@ pub struct Source {
     pub path: Option<String>,
     /// Whether the `url` may lead to an address inside this network: `true`, for a list served on a
     /// machine of the house or on this one. Off by default, so every hop of the fetch reaches a
-    /// public address or the fetch ends. It covers the host and the port that
+    /// public address or the fetch ends. Only an admin sets it. It covers the host and the port that
     /// the `url` names; a redirect to another host reaches a public address alone. It never reaches
     /// the unspecified address, link-local, multicast or broadcast. A `path` source takes no
-    /// `private = true`. A read gives `true` or `null`.
+    /// `private = true`: it is refused with the setting `private`. A read gives `true` or `null`.
     pub private: Option<bool>,
     /// What the rules of this list do: `block`, which is the default, or `allow`. An allow
     /// source reads every rule of its body as a name to allow, a plain name and a `||name^` line

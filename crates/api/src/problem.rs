@@ -38,9 +38,39 @@ pub struct Problem {
     /// What is running now. Present on a conflict, and absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current_revision: Option<u64>,
+    /// Each source of a `403 needs-admin`, with what its change gives that an admin alone gives.
+    /// Absent on every other answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sources: Option<Vec<GrantedSource>>,
     /// What the door counts of this answer, which never reaches the wire.
     #[serde(skip)]
     pub(crate) counted: Option<crate::telemetry::Counted>,
+}
+
+/// One source of a `403 needs-admin`: its id, and what the change gives that an admin alone gives.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct GrantedSource {
+    /// The id of the source, as `blocking.toml` names it.
+    pub id: String,
+    /// What the change gives for it.
+    pub grant: Grant,
+}
+
+/// What a change gives that an admin alone gives, for one source.
+///
+/// The set is closed: a client that meets another word reads it as a grant it does not know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Grant {
+    /// The change marks the source `private = true`, adds a marked one, renames one or points one at
+    /// another url.
+    Private,
+    /// The change adds a url outside the catalog of known lists that the outbound proxy carries, or
+    /// sends one there.
+    Proxied,
+    /// The change sends the source through a proxy, its kind and its address, that no list fetch of
+    /// the revision that runs went through.
+    Proxy,
 }
 
 /// A task of the API that ended without its result, by its id and how it ended. A `500` and a log
@@ -66,6 +96,7 @@ impl Problem {
             setting: None,
             line: None,
             current_revision: None,
+            sources: None,
             counted: None,
         }
     }

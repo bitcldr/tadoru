@@ -42,8 +42,8 @@ file under `blocklists/` that did not change. A file at another place stays a co
 does a file where the server cannot make a hard link.
 
 Every hop of a fetch reaches a public address or the fetch ends, the first one included. A list
-served by a machine of your network, or by this one, needs `private = true` on its source
-([Configuration](configuration.md#blocklist-sources-on-your-network)). It covers the
+served by a machine of your network, or by this one, needs `private = true` on its source, which
+an admin sets ([Configuration](configuration.md#blocklist-sources-on-your-network)). It covers the
 host and the port that the URL names. A redirect to another host still reaches a public address
 alone: a publisher who answers with `location:` pointing at an address in your house gets the
 fetch stopped. Without the rule, whoever can name a URL could make this server knock on the
@@ -72,12 +72,15 @@ What it does not do:
 - Through the outbound proxy, the proxy looks the name up, so this server sees no address. An
   address in the URL meets the three classes above. A name of one label, `localhost`, a name under
   `local`, `home.arpa` or `internal` goes to the proxy only from a source with `private = true`. Any
-  other name goes to the proxy, and the proxy decides where it connects.
+  other name goes to the proxy, and the proxy decides where it connects. So a role below admin adds
+  a URL through the proxy only from the catalog of known lists, and an admin adds any other, and
+  only an admin sends the lists through a proxy that no list fetch of the running revision went
+  through: a moved proxy, a new one, or one that sat unused while the lists went direct.
 - The time a refresh takes can still tell a refused connection from a silent one. The rule does not
   hide that.
 
-The record of a refused fetch names the address. The log carries a short phrase of its kind, which
-names no address.
+The record of a refused fetch names the address for an admin. An operator, a viewer and the log
+read a short phrase of its kind, which names no address.
 
 A pass reads the list file of a `path` from the running revision, not from the config root. So a
 pass serves the bytes that the revision recorded, and a hand edit of the file serves only once the
