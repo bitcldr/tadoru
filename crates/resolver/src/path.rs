@@ -355,8 +355,8 @@ mod tests {
 
     /// `absorb_leaving` gives the purpose of the call to each step of the child with the purpose
     /// `Answer`, and leaves the others as they are, as `absorb` does: a judgement joined as `Chain`
-    /// keeps a lookup a lookup, and its answer step is a chain question (review R5C-01). Break:
-    /// delete the re-tag in `absorb_leaving`, and the answer step stays `Answer`.
+    /// keeps a lookup a lookup, and its answer step is a chain question. Break: delete the re-tag
+    /// in `absorb_leaving`, and the answer step stays `Answer`.
     #[test]
     fn a_join_gives_its_purpose_to_the_answer_steps_alone() {
         let mut child = Path::new();

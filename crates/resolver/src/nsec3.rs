@@ -1,8 +1,8 @@
 //! The NSEC3 half of a denial proof: the hash, the chain of one zone, and the closest encloser.
 //!
-//! RFC 5155 hashes each name of a zone and chains the hashes in order. A record matches a name where
-//! the owner label is the hash of the name, and it covers the name where the hash sorts between the
-//! owner and the next hash. See `docs/07-dnssec-validation/03-denial-of-existence.md`.
+//! RFC 5155 hashes each name of a zone and chains the hashes in order. A record matches a name
+//! where the owner label is the hash of the name, and it covers the name where the hash sorts
+//! between the owner and the next hash.
 
 use std::collections::HashMap;
 

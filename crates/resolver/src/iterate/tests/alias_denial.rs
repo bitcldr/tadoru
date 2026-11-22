@@ -1,6 +1,6 @@
 //! A signed alias that its server left open, end to end: the answer is Secure, and a denial of the
 //! target after the restart is the target's, in the reply and in what the cache keeps. The case of
-//! `outlook.cloud.microsoft`, and the plan pass of the restart.
+//! `outlook.cloud.microsoft`, and the restart.
 
 use super::alias::store;
 use super::alias_trust::{Said, World, cache, key, nsec};

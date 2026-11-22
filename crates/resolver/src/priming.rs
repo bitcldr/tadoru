@@ -3,8 +3,8 @@
 //! The walk starts at the root, and with an empty store nothing says who the root's servers are.
 //! Priming asks one address from a list of hints for the root's NS records, and stores the answer.
 //! The hints are a way to reach one root server once. What the store keeps is what that server
-//! said, with its own lifetime. See `docs/05-recursive-resolver/02-root-priming.md`, which follows
-//! [RFC 9609](https://datatracker.ietf.org/doc/html/rfc9609).
+//! said, with its own lifetime. The priming follows [RFC
+//! 9609](https://datatracker.ietf.org/doc/html/rfc9609).
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -403,11 +403,11 @@ impl Iteration {
     /// One priming: every hint in a random order, until one answers with a response the rules
     /// take.
     ///
-    /// The order is random because every root server answers the same question equally well, and
-    /// a fixed order sends every resolver to one address (RFC 9609 section 3.2). No response, and a
+    /// The order is random because every root server answers the same question equally well, and a
+    /// fixed order sends every resolver to one address (RFC 9609 section 3.2). No response, and a
     /// response the rules refuse, both move to the next hint (section 3.1). The query has RD clear,
-    /// because a root server is not asked to recurse, and DO clear, because there is nothing to
-    /// validate with until phase 07.
+    /// because a root server is not asked to recurse, and DO set only where the walk validates, so
+    /// the root's NS set comes with its signatures.
     async fn prime(&self, walk: &mut Walk, deadline: Deadline) -> Primed {
         let hints = self.ordered(self.priming.hints.clone());
         self.prime_from(hints, walk, deadline).await

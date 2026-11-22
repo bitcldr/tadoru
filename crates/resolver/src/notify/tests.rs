@@ -173,8 +173,8 @@ async fn a_reply_with_another_id_is_dropped() {
     assert_eq!(done.sends, 1);
 }
 
-/// A REFUSED with no question is dropped, and the matching reply after it ends the round
-/// (NT1P-003). Control: a REFUSED with the question ends it with REFUSED.
+/// A REFUSED with no question is dropped, and the matching reply after it ends the round. Control:
+/// a REFUSED with the question ends it with REFUSED.
 #[tokio::test]
 async fn a_refused_with_no_question_is_dropped() {
     let (target, _heard) =
@@ -217,8 +217,8 @@ async fn a_closed_port_is_unreachable() {
 }
 
 /// The hard errors of ICMP end the round as `Unreachable`: port unreachable, host and network
-/// unreachable, and a filter that refused the datagram (A-003). Control: any other error, such as
-/// an address that is gone or a timeout, is a failure.
+/// unreachable, and a filter that refused the datagram. Control: any other error, such as an
+/// address that is gone or a timeout, is a failure.
 #[test]
 fn the_hard_errors_of_icmp_end_the_round_as_unreachable() {
     use std::io::{Error, ErrorKind};
@@ -267,7 +267,7 @@ async fn the_round_takes_a_place_of_the_socket_budget() {
     }
 }
 
-/// The source rule of a NOTIFY (NT1P-002, R-NT-003, decision 75).
+/// The source rule of a NOTIFY.
 mod sources {
     use super::*;
 
@@ -345,8 +345,8 @@ mod sources {
     }
 
     /// An address that this machine does not hold fails the round with no fall back, with and
-    /// without excluded ports, and no datagram goes out (NT1P-002). `192.0.2.1` is a documentation
-    /// address, which no machine holds.
+    /// without excluded ports, and no datagram goes out. `192.0.2.1` is a documentation address,
+    /// which no machine holds.
     #[tokio::test]
     async fn an_address_that_is_gone_fails_with_no_fall_back() {
         let gone = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
@@ -406,7 +406,7 @@ mod sources {
             }
         }
         // One pick in two lands on the port in use, so a bind with no second pick passes about ten
-        // times in twenty (A-002).
+        // times in twenty.
         assert!(bound >= 18, "{bound} of 20 binds took port {other}");
     }
 }

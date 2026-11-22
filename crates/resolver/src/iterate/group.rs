@@ -173,8 +173,8 @@ where
     /// Each poll polls the members that are out in member order, and stops at the first useful
     /// end, so a member after it is not polled in that poll.
     ///
-    /// It consumes the group, and answers the [`Read`] that settles and gives the other members.
-    /// So a group reads once, and nothing is taken from it before its read (review 9B-V2-01).
+    /// It consumes the group, and answers the [`Read`] that settles and gives the other members. So
+    /// a group reads once, and nothing is taken from it before its read.
     pub(super) async fn read(mut self, mut useful: impl FnMut(&Exchange) -> bool) -> Read<F, T, S> {
         let (member, ended) = std::future::poll_fn(|cx| self.poll_read(cx, &mut useful)).await;
         Read {
@@ -487,10 +487,9 @@ mod tests {
         Instant::now() + Duration::from_secs(60)
     }
 
-    /// Two members that are ready in one poll, both useful: the lead is read, and the second is
-    /// not polled at all, because the poll stops at the read (C1, reviews WG-03, WG2-06). Breaks:
-    /// poll the members in reverse order (the second is read). Poll every member before the read
-    /// (the second is polled once).
+    /// Two members that are ready in one poll, both useful: the lead is read, and the second is not
+    /// polled at all, because the poll stops at the read. Breaks: poll the members in reverse order
+    /// (the second is read). Poll every member before the read (the second is polled once).
     #[tokio::test]
     async fn a_tie_goes_to_the_lead_and_the_poll_stops_at_the_read() {
         let watch = Watch::new(2);
@@ -515,7 +514,7 @@ mod tests {
 
     /// Three members: the lead never ends, the second ends useful, and the third is ready too. The
     /// second is read, the third is never polled after it and drops at the read with the lead, and
-    /// neither has a reply (review WG2-04). Break: poll every member before the read.
+    /// neither has a reply. Break: poll every member before the read.
     #[tokio::test]
     async fn a_member_after_the_read_is_not_polled_and_drops() {
         let watch = Watch::new(3);
@@ -575,8 +574,8 @@ mod tests {
 
     /// Any end of the lead before the delayed second starts is the read, useful or not, and the
     /// second never starts. That holds where the timer of the second fires in the same poll as the
-    /// end of the lead (review WG-02). Breaks: wait for the second where the lead is not useful.
-    /// Poll the timer before the members.
+    /// end of the lead. Breaks: wait for the second where the lead is not useful. Poll the timer
+    /// before the members.
     #[tokio::test(start_paused = true)]
     async fn an_end_of_the_lead_before_the_delay_starts_no_second() {
         for useful in [&[0][..], &[][..]] {

@@ -18,7 +18,7 @@ use crate::upstream::UpstreamAddress;
 
 /// The source of the identity of each handle. Two handles made apart never share a number, so two
 /// clients with passwords of their own never share a tunnel, even on one `Encrypted` and at the
-/// same count of sets (plan review PR-P-001).
+/// same count of sets.
 static HANDLES: AtomicU64 = AtomicU64::new(0);
 
 /// The password of `outbound_proxy_password`, with the count of its sets, as one handle that its

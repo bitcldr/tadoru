@@ -3,7 +3,7 @@
 //! it was asked, and then copies both ways.
 //!
 //! A user and a password that a fake reads are kept as [`Redacted`], whose `Debug` prints neither,
-//! so a failed assert prints no part of a credential (plan review PR-P-008).
+//! so a failed assert prints no part of a credential.
 
 use std::fmt;
 use std::net::SocketAddr;

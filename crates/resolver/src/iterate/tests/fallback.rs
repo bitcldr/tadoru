@@ -322,10 +322,10 @@ async fn late(delay: Duration) -> (SocketAddr, Arc<AtomicUsize>) {
 
 /// A live server whose answer to the retry at 1232 comes 200 ms late, past a deadline of 450 ms
 /// that cuts the retry to about 150 ms. The cut wait says nothing, so the walk answers
-/// DeadlineSpent and the zone is not marked failing (decision 421, review EF-C2-001). A question
-/// after it, with time for the whole retry, is answered. Break: the rule of the first fix, which
-/// counted the cut retry as silence and let a silent zone pass the spent deadline, marks the zone
-/// failing, and the next question fails without a query.
+/// DeadlineSpent and the zone is not marked failing. A question after it, with time for the whole
+/// retry, is answered. Break: the rule of the first fix, which counted the cut retry as silence and
+/// let a silent zone pass the spent deadline, marks the zone failing, and the next question fails
+/// without a query.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_retry_that_the_deadline_cuts_leaves_a_live_zone_unmarked() {
     let root = root_of(&[("ns1.example.com", 6)]).await;

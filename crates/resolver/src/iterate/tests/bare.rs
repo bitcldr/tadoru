@@ -1,6 +1,5 @@
-//! A bare denial of the walk: a denial whose server sent no SOA (task 13 of
-//! `11-console-parity/05-resolver-and-forwarders.md`). The walk keeps the proof of the zone asked,
-//! and it says whether its server sent the denial bare, which its reply cannot say.
+//! A bare denial of the walk: a denial whose server sent no SOA. The walk keeps the proof of the
+//! zone asked, and it says whether its server sent the denial bare, which its reply cannot say.
 
 use super::*;
 

@@ -8,17 +8,16 @@
 //!
 //! A mark comes only from silence: a datagram of plain DNS with an OPT record that offered more
 //! than 1232 bytes, whose wait ran its whole timeout with no reply. A wait that the deadline of the
-//! question cut short says nothing about the path, so it marks nothing. A mark
-//! lowers what that server is offered to 1232 for [`MARK_LIFE`]. A mark mostly ends by its minute
-//! or by a change of `edns_upstream_payload`. A reply from it over UDP that one packet of 1500 bytes
-//! cannot carry proves that the path carried fragments, and forgets the mark at once (decision
-//! 436). A reply of 1233 to 1472 bytes fits one packet on most paths, so it proves nothing.
+//! question cut short says nothing about the path, so it marks nothing. A mark lowers what that
+//! server is offered to 1232 for [`MARK_LIFE`]. A mark mostly ends by its minute or by a change of
+//! `edns_upstream_payload`. A reply from it over UDP that one packet of 1500 bytes cannot carry
+//! proves that the path carried fragments, and forgets the mark at once. A reply of 1233 to 1472
+//! bytes fits one packet on most paths, so it proves nothing.
 //!
 //! The key is the address and the port of the server, not the path to it: a node with several
 //! source addresses shares one mark per server. Only the datagram of plain DNS reads or writes the
 //! table. A stream is not fragmented, and QUIC sizes its own packets. The table lives as long as
-//! the `DnsService` that holds it, so a reload keeps it. See
-//! `11-console-parity/06-transport-settings.md`, task 9f.
+//! the `DnsService` that holds it, so a reload keeps it.
 //!
 //! [`Offer`]: crate::Offer
 

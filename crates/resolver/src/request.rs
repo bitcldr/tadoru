@@ -8,9 +8,8 @@
 //! - **CD** (checking disabled) tells the upstream to skip validation, which can
 //!   turn a SERVFAIL into data.
 //!
-//! `docs/02-forwarder-and-cache/01-upstream-client.md` has the whole flag table.
-//! `04-request-coalescing.md` uses the same fields for its equality rule, with the client subnet
-//! and `store_names` beside them, which is why they sit together in one type.
+//! The request coalescing uses the same fields for its equality rule, with the client subnet and
+//! `store_names` beside them, which is why they sit together in one type.
 
 use dns_proto::{ClientSubnet, Edns, Message, Opcode, Question};
 
@@ -79,10 +78,9 @@ impl<'a> Request<'a> {
 
     /// What the client asked us, read from its query.
     ///
-    /// The client's EDNS payload size is deliberately not carried over. What we
-    /// can receive from an upstream has nothing to do with what the client can
-    /// receive from us, and the writer from phase 01 re-fits the answer to the
-    /// client's budget afterwards.
+    /// The client's EDNS payload size is deliberately not carried over. What we can receive from an
+    /// upstream has nothing to do with what the client can receive from us, and the writer re-fits
+    /// the answer to the client's budget afterwards.
     ///
     /// Only the first question is read, and nothing else about the message is
     /// checked. The caller owes those checks: `pipeline::DnsService` answers a

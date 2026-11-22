@@ -1,5 +1,5 @@
 //! One NOTIFY round: the request of one zone to one secondary over UDP, with its retransmissions
-//! (RFC 1996 section 3.6, `docs/12-zone-replication/04-notify.md`, ADR-313).
+//! (RFC 1996 section 3.6).
 //!
 //! The round is a method of its own, not a kind of `exchange`. Every part of that exchange assumes
 //! a standard query: the case of the name, the retry without an OPT record, the retry over TCP. It

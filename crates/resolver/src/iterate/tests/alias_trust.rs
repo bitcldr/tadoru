@@ -1,8 +1,7 @@
 //! Trust across a restart at an alias that its server left open. The walk asks for the target
 //! again, and what it judged of the alias stays in the verdict: a Bogus alias stays Bogus whatever
 //! the target is, an alias that a wildcard made needs its proof, and a DNAME keeps its state. The
-//! plan pass of the restart asked for each of these. The signed world here serves
-//! `alias_denial` too.
+//! restart asked for each of these. The signed world here serves `alias_denial` too.
 
 use super::alias::store;
 use super::*;

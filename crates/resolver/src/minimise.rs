@@ -1,10 +1,9 @@
 //! How much of the name each server on the way down is told.
 //!
-//! The walk stops telling every server the whole name. It asks each one only as much as that
-//! server can answer about, which is one label past the zone it holds, and the real question goes
-//! only to the zone that holds the name. That is RFC 9156, and this module is the part of it with
-//! no IO: which name the next query carries. See
-//! `docs/05-recursive-resolver/03-qname-minimization.md`.
+//! The walk stops telling every server the whole name. It asks each one only as much as that server
+//! can answer about, which is one label past the zone it holds, and the real question goes only to
+//! the zone that holds the name. That is RFC 9156, and this module is the part of it with no IO:
+//! which name the next query carries.
 
 use dns_proto::{Name, RecordType};
 
@@ -130,9 +129,8 @@ fn first_label_is_protocol(name: &Name<'_>) -> bool {
         .is_some_and(|label| label.first() == Some(&b'_'))
 }
 
-/// The most shortened names [`Disbelieved`] holds. The same bound as the lame table of
-/// `05-ns-selection.md`: a homelab meets a few dozen, and a namespace built to fill it costs one
-/// query per name it pushed out.
+/// The most shortened names [`Disbelieved`] holds. The same bound as the lame table: a homelab
+/// meets a few dozen, and a namespace built to fill it costs one query per name it pushed out.
 const MOST_DISBELIEVED: usize = 4096;
 
 /// The shortened names whose denial the `relaxed` mode disbelieved, per zone, until the denial's
@@ -140,8 +138,8 @@ const MOST_DISBELIEVED: usize = 4096;
 ///
 /// The mode stores no such denial in the cache, because it does not believe it. Without this, the
 /// next name under the same shortened name asked it again before the whole name, which is one
-/// wasted query per name. A packet capture of the phase 05 exit check showed it. With a name
-/// held here, the walk sends the whole name at once.
+/// wasted query per name. A packet capture showed it. With a name held here, the walk sends the
+/// whole name at once.
 #[derive(Debug, Default)]
 pub(crate) struct Disbelieved {
     held: std::sync::Mutex<
