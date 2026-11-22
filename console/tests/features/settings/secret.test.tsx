@@ -1,9 +1,8 @@
-// The row of a secret, SecretRow of features/settings/secret.tsx, rendered (ADR-088; the design page
-// "The New Settings", "The secret"). The rules of the row are secretRow and readsSecrets of
-// features/settings/secret-row.ts, with their own tests. These tests hold what the component adds:
-// the one password input of its drawer, the write that leaves the value in no mutation of the
-// cache (runSecret), the read that a viewer never sends, and the two columns of a field (ADR-025,
-// ADR-067). Each assert compares a text, a number or a boolean, never an element.
+// The row of a secret, SecretRow of features/settings/secret.tsx, rendered. The rules of the row
+// are secretRow and readsSecrets of features/settings/secret-row.ts, with their own tests. These
+// tests hold what the component adds: the one password input of its drawer, the write that leaves
+// the value in no mutation of the cache (runSecret), the read that a viewer never sends, and the
+// two columns of a field. Each assert compares a text, a number or a boolean, never an element.
 import assert from "node:assert/strict"
 
 import { QueryClientProvider } from "@tanstack/react-query"

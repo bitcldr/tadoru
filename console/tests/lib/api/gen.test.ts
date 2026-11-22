@@ -1,6 +1,6 @@
-// 07-server-state.md, "The generator" and "The hard rules". Node loads the output of
-// the generator with type stripping, as it loads lib/. Only lib/api/ imports lib/api/gen/, so a
-// component never calls the SDK, and the other files take the types from lib/api/<domain>.ts.
+// Node loads the output of the generator with type stripping, as it loads lib/. Only lib/api/
+// imports lib/api/gen/, so a component never calls the SDK, and the other files take the types
+// from lib/api/<domain>.ts.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { join, relative, sep } from "node:path"

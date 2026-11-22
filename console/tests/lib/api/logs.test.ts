@@ -37,8 +37,9 @@ test("an after and an until go as given, and a before stays out where it is not 
   assert.equal(calls[0]?.url, "/api/logs?until=1760000000&after=0123456789abcdef-7&limit=100")
 })
 
-// SL2-A-007. The server refuses before with after (400), so the type of a read takes one of them
-// at most. pnpm type-check fails if the type takes both.
+// The server refuses before with after (400), so the type of a read
+// takes one of them at most. pnpm type-check fails if the type takes
+// both.
 test("a read takes before or after, and never both", () => {
   // @ts-expect-error A read with before and after does not type-check.
   const both: LogAsk = { before: "e-1", after: "e-2" }

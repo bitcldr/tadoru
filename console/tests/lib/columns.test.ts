@@ -1,5 +1,5 @@
-// The column layout of a form (lib/columns.ts and components/forms/column-layout.tsx, ADR-085): from
-// the width of its count in the container, N equal columns that share its full width; narrower, one
+// The column layout of a form (lib/columns.ts and components/forms/column-layout.tsx): from the
+// width of its count in the container, N equal columns that share its full width; narrower, one
 // column; and the cells in the order of the source.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"

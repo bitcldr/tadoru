@@ -1,6 +1,5 @@
 // The client of the import and the export of the Rules page, and the change of
-// the import with its resends (docs/07-parity/03-blocklists.md, "The Rules page:
-// import and export").
+// the import with its resends.
 import assert from "node:assert/strict"
 import { afterEach, test } from "node:test"
 

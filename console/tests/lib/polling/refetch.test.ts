@@ -1,5 +1,5 @@
-// 07-server-state.md, "Polling" (ADR-046.11). The read step of a poll reads the queries that a page
-// watches again, and waits for them.
+// The read step of a poll reads the queries that a page watches again,
+// and waits for them.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 

@@ -1,5 +1,5 @@
-// 07-server-state.md, "Query keys" and "Changes" (ADR-046.5). Each change gives its actions and no
-// other, and no change marks a family of pages stale.
+// Each change gives its actions and no other, and no change marks a
+// family of pages stale.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 

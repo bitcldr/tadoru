@@ -243,7 +243,7 @@ test("a zone typed whole matches in the group Zones", () => {
   assert.deepEqual(group("lab", "zones"), ["zone:lab-test"])
 })
 
-// Decision 294: a name with its final dot finds the zone, and the groups keep their order.
+// A name with its final dot finds the zone, and the groups keep their order.
 test("a query with a final dot finds the zone", () => {
   assert.deepEqual(group("home.lan.", "zones"), ["zone:home-lan"])
   assert.deepEqual(group("HOME.LAN.", "zones"), ["zone:home-lan"])

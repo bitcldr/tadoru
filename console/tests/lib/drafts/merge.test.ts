@@ -89,10 +89,10 @@ test("a newer read keeps the edits on top of it, as after a 409", () => {
   assert.deepEqual(merged.conflicts, ["zones.retry"])
 })
 
-// docs/07-parity/01-new-settings.md, "The access list": the rows of base and
-// an empty row give the value of base. Where the other revision changed the
-// list, the edit goes and theirs wins, with no conflict. Where it
-// did not, the edit stays, so the row stays on the screen.
+// The rows of base and an empty row give the value of base. Where the other
+// revision changed the list, the edit goes and theirs wins, with no
+// conflict. Where it did not, the edit stays, so the row stays on the
+// screen.
 test("an access edit of the layout alone goes where theirs changed the list, and gives no conflict", () => {
   const base = { allow_recursion: ["10.0.0.0/8"] }
   const rows = '[{"deny":false,"entry":"10.0.0.0/8"},{"deny":false,"entry":""}]'
@@ -123,9 +123,9 @@ test("an access edit of the layout alone stays where theirs did not change the l
   })
 })
 
-// PX-A-002: two sets with the same words in another order are one value, so
-// a newer revision that only writes outbound_proxy_for in another order did
-// not change it. The edit stays, with no conflict.
+// Two sets with the same words in another order are one value, so a newer
+// revision that only writes outbound_proxy_for in another order did not
+// change it. The edit stays, with no conflict.
 test("a set that theirs holds in another order gives no conflict and keeps the edit", () => {
   const base = { outbound_proxy_for: ["blocklists", "acme"] }
   const theirs = { outbound_proxy_for: ["acme", "blocklists"] }

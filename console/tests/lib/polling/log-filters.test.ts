@@ -110,8 +110,8 @@ test("logHref gives back the filters that parseFilters reads", () => {
   assert.deepEqual(read(stringifySearch(logHref(named).search)), named)
 })
 
-// ADR-053. The router keeps `?size=250` as text, and a size that the pager
-// does not offer gives 100.
+// The router keeps `?size=250` as text, and a size that the pager does
+// not offer gives 100.
 test("the size of a page lives in the query string, and 100 stays out", () => {
   assert.equal(read("size=50").size, 50)
   assert.equal(read("size=250").size, 250)

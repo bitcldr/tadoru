@@ -118,8 +118,8 @@ test("each part of a row has a name with the number of its row", () => {
   })
 })
 
-// CA-A-003: the server of today names the list alone, so a refusal marks
-// every row. A later server that names the entry marks its row alone.
+// The server of today names the list alone, so a refusal marks every
+// row. A later server that names the entry marks its row alone.
 test("invalidRows marks a typed ! alone while no refusal holds the field", () => {
   const input = accessInput([...ROWS, { deny: false, entry: "!10.2.0.0/16" }])
   assert.deepEqual(invalidRows(input, false, "allow_recursion[0]"), [false, false, false, true])

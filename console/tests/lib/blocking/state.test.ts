@@ -90,8 +90,9 @@ test("a change stops the read in flight first, and takes the answer of the PUT",
   stop()
 })
 
-// ADR-020.2. A read of the poll that starts while the PUT runs can carry the state before the
-// change. The PUT answers first, and the late read changes nothing.
+// A read of the poll that starts while the PUT runs can carry the state
+// before the change. The PUT answers first, and the late read changes
+// nothing.
 test("a read held over the PUT changes nothing after the PUT answers", async () => {
   const { client, server, change, stop } = blocking()
   await pause()

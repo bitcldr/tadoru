@@ -75,7 +75,7 @@ test("checkStart sends the body and the guard of the save, and the save sends th
   assert.notEqual(other?.pending.key, start.request.guard.idempotencyKey)
 })
 
-test("a check never replaces the key of a save with no answer (ADR-023)", () => {
+test("a check never replaces the key of a save with no answer", () => {
   const random = counter()
   // A save of B gets no answer, so its key waits in pending.
   const first = saveRequest(editedDraft("4"), [], random)
@@ -391,9 +391,9 @@ function stubT(key: string, values?: Record<string, unknown>): string {
   return `<${key}>`
 }
 
-// Decision 616: the server names ecs_network when ecs_send turns off alone,
-// and its words start with a verb. The review shows the label of the field
-// before them, above the list.
+// The server names ecs_network when ecs_send turns off alone, and its
+// words start with a verb. The review shows the label of the field before
+// them, above the list.
 test("a refused check that names an unchanged field shows its label above the list", () => {
   const detail = "names a network, and ecs_send is off, so no query carries it"
   const check = checkOutcome("server", refused({ status: 422, file: "server.toml", setting: "ecs_network", detail }))

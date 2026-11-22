@@ -125,9 +125,9 @@ for (const file of ["server", "node", "blocking"] as const) {
   })
 }
 
-// Decision 318: the short text under the label of a setting is one sentence
-// of at most 16 words, and the whole help opens from the button beside the
-// label. The short text says no more than the help, so it is never longer.
+// The short text under the label of a setting is one sentence of at most 16
+// words, and the whole help opens from the button beside the label. The
+// short text says no more than the help, so it is never longer.
 // Where the help is that one sentence, the two are the same, and the row has
 // no button (features/settings/field.tsx).
 const SHORT_WORDS = 16
@@ -298,10 +298,10 @@ const LANDED_FIELDS = [
 
 // The limits and the input of a field with a unit put the words of
 // settings.unit.<unit> after the number (features/settings/field.tsx and
-// value.tsx). Each unit of the table of fields has its words in the table of
-// the frame, or in the table of the frame of 01-new-settings.md for a unit of
-// a task that landed, such as KiB of 07.01 task 8c. The two EDNS sizes of task
-// 8a say "bytes", and the three TCP waits of task 8b say "seconds".
+// value.tsx). Each unit of the table of fields has its words in the
+// table of the frame, or in the table of the frame of the new settings
+// for a unit that landed, such as KiB. The two EDNS sizes say "bytes",
+// and the three TCP waits say "seconds".
 test("each unit of a field has the words of the table of the frame, and the EDNS sizes say bytes", () => {
   const landed = NEW_SETTINGS.filter(([key]) => LANDED_FRAME.includes(key))
   const rows = new Map([...FORMS, ...landed.map(([key, text]): [string, string] => [key, text])])
@@ -363,11 +363,10 @@ test("each landed key of the new settings has the text of the table", () => {
   }
 })
 
-// 07.01 task 9: since server 11.06 tasks 13 and 14, an entry of each of the
-// six DNS listen lists can name a device after @, and the schema marks each
-// list with x-restart. So each help gives the form of an entry with a device,
-// with the usual port of its list (53 for listen, whose default is 5300), and
-// says when it waits for a restart.
+// An entry of each of the six DNS listen lists can name a device after @, and
+// the schema marks each list with x-restart. So each help gives the form of
+// an entry with a device, with the usual port of its list (53 for listen,
+// whose default is 5300), and says when it waits for a restart.
 test("the help of each DNS listen list gives an entry with a device and its restart", () => {
   const ports = {
     listen: 53,
@@ -388,9 +387,9 @@ test("the help of each DNS listen list gives an entry with a device and its rest
   }
 })
 
-// 07.01 task 11: the help page of DoH serves on the three HTTP listeners of
-// DNS and on the Unix socket of http_socket, and its URL comes from the server
-// name and the URL path, so its help names each of them by its label.
+// The help page of DoH serves on the three HTTP listeners of DNS and on the
+// Unix socket of http_socket, and its URL comes from the server name and the
+// URL path, so its help names each of them by its label.
 test("the help of http_help_page quotes the labels of the settings that it uses", () => {
   const help = String(english("settingsFields.node.http_help_page.help"))
   for (const key of ["https_listen", "http3_listen", "http_listen", "http_socket", "tls_server_name", "http_path"]) {
@@ -398,9 +397,9 @@ test("the help of http_help_page quotes the labels of the settings that it uses"
   }
 })
 
-// 07.01 task 13b: since server 11.07 tasks 20 and 21, the doors of console_listen answer HTTP/3 on
-// the same UDP port, and an answer over TCP names it in Alt-Svc for a day. No header goes to a
-// proxy of api_trust, or where a DNS listener holds that UDP port, and no answer sends a clear.
+// The doors of console_listen answer HTTP/3 on the same UDP port, and an answer over TCP names
+// it in Alt-Svc for a day. No header goes to a proxy of api_trust, or where a DNS listener
+// holds that UDP port, and no answer sends a clear.
 test("the help of console_http3 names its doors, Alt-Svc and each case with no header", () => {
   const label = (key: string) => `"${english(`settingsFields.node.${key}.label`)}"`
   const help = String(english("settingsFields.node.console_http3.help"))
@@ -415,10 +414,10 @@ test("the help of console_http3 names its doors, Alt-Svc and each case with no h
   assert.ok(help.includes("no 0-RTT"))
 })
 
-// 07.01 task 15: the update check of server 11.09 task 7 never downloads or installs a release,
-// goes through the outbound proxy where "updates" is picked, and goes direct for an entry of the
-// bypass list that holds api.github.com. A pre-release counts on a node that runs one, whatever
-// the switch says, and the switch does nothing while the check is off.
+// The update check never downloads or installs a release, goes through the outbound proxy where
+// "updates" is picked, and goes direct for an entry of the bypass list that holds
+// api.github.com. A pre-release counts on a node that runs one, whatever the switch says, and
+// the switch does nothing while the check is off.
 test("the help of the update check names the proxy settings and what the server never does", () => {
   const label = (key: string) => `"${english(`settingsFields.node.${key}.label`)}"`
   const check = String(english("settingsFields.node.update_check.help"))
@@ -429,20 +428,20 @@ test("the help of the update check names the proxy settings and what the server 
   assert.ok(check.includes("never downloads or installs"))
   assert.ok(check.includes("api.github.com"))
   assert.ok(check.includes("unavailable"))
-  // UP-A-002: the console does not show the result yet, so the help names the warning of the log.
+  // The console does not show the result yet, so the help names the warning of the log.
   assert.ok(check.includes("does not show what the check finds"))
   assert.ok(check.includes('"the update check failed"'))
-  // UP-A-001: the set of the proxy names the update check since server 11.09 task 7.
+  // The set of the proxy names the update check.
   assert.ok(!String(english("settingsFields.node.outbound_proxy_for.help")).includes("later version"))
   const prereleases = String(english("settingsFields.node.update_prereleases.help"))
   assert.ok(prereleases.includes(label("update_check")))
   assert.ok(prereleases.includes("counts pre-releases anyway"))
 })
 
-// 07.01 task 13a: since server 11.07 task 18, the server can make its own certificate, one source
-// of the certificate at a time. The console never shows its fingerprints, so the
-// help sends the user to tadoru health on the machine. Since tasks 17 and 18, the server name is
-// also a name of that certificate, and an address of the console or the API counts for its check.
+// The server can make its own certificate, one source of the certificate at a time. The console
+// never shows its fingerprints, so the help sends the user to tadoru health on the machine. The
+// server name is also a name of that certificate, and an address of the console or the API counts
+// for its check.
 test("the help of tls_self_signed names the other sources and tadoru health", () => {
   const label = (key: string) => `"${english(`settingsFields.node.${key}.label`)}"`
   const help = String(english("settingsFields.node.tls_self_signed.help"))
@@ -457,15 +456,16 @@ test("the help of tls_self_signed names the other sources and tadoru health", ()
   }
   assert.ok(help.includes("tadoru health"))
   assert.ok(help.includes("397 days"))
-  // SS-A-005: the compare comes before the warning is accepted, and a new fingerprint with no
-  // cause that the server gives is the sign of an attack.
+  // The compare comes before the warning is accepted, and a new
+  // fingerprint with no cause that the server gives is the sign of an
+  // attack.
   assert.ok(help.includes("Before you accept the warning"))
   assert.ok(help.includes("is the sign of an attack"))
   assert.ok(String(english("settingsFields.node.tls_pkcs12_file.help")).includes(label("tls_self_signed")))
 })
 
-// SS-A-002: each encrypted listener needs one of the sources of the certificate, and the ACME
-// names cannot go with the others. So each help names every source that it needs or refuses.
+// Each encrypted listener needs one of the sources of the certificate, and the ACME names
+// cannot go with the others. So each help names every source that it needs or refuses.
 test("the help of each encrypted listener and of acme_names names each other source of the certificate", () => {
   const label = (key: string) => `"${english(`settingsFields.node.${key}.label`)}"`
   const sources = ["tls_certificate_file", "tls_private_key_file", "tls_pkcs12_file", "acme_names", "tls_self_signed"]
@@ -496,10 +496,10 @@ test("the help of tls_server_name names the certificate that the server makes an
   assert.ok(help.includes("none at the end"))
 })
 
-// 07.01 task 11b: since server 11.07 task 5, one address can be in http_listen
-// and in acme_http_listen, and it then serves both. So the help of each list
-// quotes the label of the other, and the help of the URL path names the path of
-// the http-01 check, which the server refuses for it.
+// One address can be in http_listen and in acme_http_listen, and it then serves
+// both. So the help of each list quotes the label of the other, and the help of
+// the URL path names the path of the http-01 check, which the server refuses
+// for it.
 test("the help of http_listen and acme_http_listen each quote the label of the other", () => {
   const label = (key: string) => `"${english(`settingsFields.node.${key}.label`)}"`
   const help = (key: string) => String(english(`settingsFields.node.${key}.help`))
@@ -509,14 +509,13 @@ test("the help of http_listen and acme_http_listen each quote the label of the o
   assert.ok(help("http_path").includes("/.well-known/acme-challenge/"))
 })
 
-// 07.01 task 1: the help of each log setting holds the facts of "Words on the
-// screen" of the design page "The New Settings". TADORU_LOG wins over the
-// lines of a failed answer. A machine with no time zone keeps UTC with a
-// warning, and a new zone shows after a restart. The Server log page keeps
-// the time zone of the browser, because it reads at_ms. A day count of 0
-// writes no file, and the day of a file follows "Local time in the log", so
-// the help of the days quotes that label, and the help of the room quotes the
-// label of the days.
+// The help of each log setting holds the facts of "Words on the screen" of
+// the design page "The New Settings". TADORU_LOG wins over the lines of a
+// failed answer. A machine with no time zone keeps UTC with a warning, and a
+// new zone shows after a restart. The Server log page keeps the time zone of
+// the browser, because it reads at_ms. A day count of 0 writes no file, and
+// the day of a file follows "Local time in the log", so the help of the days
+// quotes that label, and the help of the room quotes the label of the days.
 test("the help of each log setting holds the facts of its row", () => {
   const help = (key: string) => String(english(`settingsFields.node.${key}.help`))
   const label = (key: string) => `"${english(`settingsFields.node.${key}.label`)}"`
@@ -531,15 +530,14 @@ test("the help of each log setting holds the facts of its row", () => {
   assert.ok(help("log_file_mib").includes(label("log_file_days")))
 })
 
-// 07.01 task 2: the help of the query log store holds the facts of "Words on
-// the screen" of the design page "The New Settings" and of the section "The
-// query log in memory" of the server manual of configuration. Memory needs a
-// tmpfs, a reboot empties it, DNS answers where it is missing, and a change of
-// either setting waits for a restart. A room of 64 MiB holds 204 days of
-// counts and the 1826 days by default need 571 MiB, so the help of the room
-// and of "Keep the hourly counts for" each give both numbers and quote the
-// label of the other. The DNS page refuses no change of the days for the
-// memory of a node.
+// The help of the query log store holds the facts of "Words on the screen" of
+// the design page "The New Settings" and of the section "The query log in
+// memory" of the server manual of configuration. Memory needs a tmpfs, a
+// reboot empties it, DNS answers where it is missing, and a change of either
+// setting waits for a restart. A room of 64 MiB holds 204 days of counts and
+// the 1826 days by default need 571 MiB, so the help of the room and of "Keep
+// the hourly counts for" each give both numbers and quote the label of the
+// other. The DNS page refuses no change of the days for the memory of a node.
 test("the help of the query log store and of the days of counts say how the two fit", () => {
   const node = (key: string) => String(english(`settingsFields.node.${key}.help`))
   const days = String(english("settingsFields.server.stats_retention_days.help"))
@@ -567,8 +565,8 @@ test("the help of the query log store and of the days of counts say how the two 
   assert.ok(days.includes("until a restart of the server with days that fit"))
 })
 
-// 07.01 task 5: with 2 or 3 parallel queries, the hedge of a walk that a
-// client waits for does nothing, so each help names the other by its label.
+// With 2 or 3 parallel queries, the hedge of a walk that a client waits for
+// does nothing, so each help names the other by its label.
 test("the help of hedge and of recursion_parallel each quote the label of the other", () => {
   const hedge = english("settingsFields.server.hedge.label")
   const parallel = english("settingsFields.server.recursion_parallel.label")
@@ -576,11 +574,11 @@ test("the help of hedge and of recursion_parallel each quote the label of the ot
   assert.ok(String(english("settingsFields.server.recursion_parallel.help")).includes(`"${hedge}"`))
 })
 
-// 07.01 task 5b: a bare denial is a denial with no SOA record. Its help says
-// that the cap of "Longest time to keep an answer" holds it, that "Shortest
-// time to keep an answer" does not raise it, that a denial whose DNSSEC proof
-// fails is kept for "Time to remember a failure", and that with "Check DNSSEC
-// signatures" on, a forwarded denial with no proof needs the SOA of the name.
+// A bare denial is a denial with no SOA record. Its help says that the cap of
+// "Longest time to keep an answer" holds it, that "Shortest time to keep an
+// answer" does not raise it, that a denial whose DNSSEC proof fails is kept
+// for "Time to remember a failure", and that with "Check DNSSEC signatures"
+// on, a forwarded denial with no proof needs the SOA of the name.
 test("the help of denial_without_soa_ttl quotes the labels of the settings that act on it", () => {
   const help = String(english("settingsFields.server.denial_without_soa_ttl.help"))
   for (const key of ["maximum_ttl", "minimum_ttl", "failure_ttl", "dnssec_validation"]) {
@@ -588,10 +586,10 @@ test("the help of denial_without_soa_ttl quotes the labels of the settings that 
   }
 })
 
-// 07.01 task 5c: the fixed client network needs "Send client subnet" on, and
-// the servers of "Zones without client subnet" never get it. The help of
-// ecs_send says that a server behind one public address gains nothing from it
-// unless "Fixed client network" names that address.
+// The fixed client network needs "Send client subnet" on, and the servers of
+// "Zones without client subnet" never get it. The help of ecs_send says that
+// a server behind one public address gains nothing from it unless "Fixed
+// client network" names that address.
 test("the help of ecs_network and of ecs_send quote the labels of the settings that act on them", () => {
   const help = String(english("settingsFields.server.ecs_network.help"))
   for (const key of ["ecs_send", "ecs_exclude"]) {
@@ -601,10 +599,10 @@ test("the help of ecs_network and of ecs_send quote the labels of the settings t
   assert.ok(String(english("settingsFields.server.ecs_send.help")).includes(`"${network}"`))
 })
 
-// 07.01 task 10a: the window and the network of a client change what the
-// limits "per minute" mean, so the help of each such limit names the window
-// by its label, and the help of the two limits of questions names the network
-// too. The help of the window names the limits that it multiplies.
+// The window and the network of a client change what the limits "per minute"
+// mean, so the help of each such limit names the window by its label, and the
+// help of the two limits of questions names the network too. The help of the
+// window names the limits that it multiplies.
 test("the help of the rate limits quotes the labels of the window and of the network of a client", () => {
   const label = (key: string) => `"${english(`settingsFields.server.${key}.label`)}"`
   const help = (key: string) => String(english(`settingsFields.server.${key}.help`))
@@ -620,8 +618,8 @@ test("the help of the rate limits quotes the labels of the window and of the net
   }
 })
 
-// 07.01 task 10b: with "UDP queries per minute" set, "Queries per minute" is
-// the bar of the other transports alone, DoQ and DoH on HTTP/3 among them.
+// With "UDP queries per minute" set, "Queries per minute" is the bar of
+// the other transports alone, DoQ and DoH on HTTP/3 among them.
 // The help of each bar quotes the label of the other, and the bar of UDP
 // counts over the window and the network as the other bar does.
 test("the help of the two bars of queries quotes the label of the other and names the transports", () => {
@@ -645,15 +643,15 @@ test("the help of the two bars of queries quotes the label of the other and name
   }
 })
 
-// Decision 616: above the list of the review, a refused field with no row
-// gives its label, then the words of the server (labeledProblem of
+// Above the list of the review, a refused field with no row gives its
+// label, then the words of the server (labeledProblem of
 // lib/drafts/check.ts).
 test("the words of a refused field above the review list hold its label and the words of the server", () => {
   assert.equal(english("settings.check.named"), "{{label}}: {{detail}}")
 })
 
 // The setting Blocking of the Blocking page takes its words from the table "The
-// setting Blocking and the top bar" of the design page "The Blocklists of Phase 07": the name of
+// setting Blocking and the top bar" of the design page of the blocklists: the name of
 // the section, the label and the short text in one cell, and the help. A copy of its rows, with
 // the cells as the page has them. A change of the table changes the design page,
 // this copy and common.json together.
@@ -661,7 +659,7 @@ const BLOCKING_SETTING_ROWS: readonly (readonly [string, string])[] = [
   ["settingsSections.blocking.enabled", "Blocking"],
   [
     "settingsFields.blocking.enabled",
-    'Label "Blocking". Short text, one sentence (decision 318): "Off stops every rule for every device, and a restart keeps it off."',
+    'Label "Blocking". Short text, one sentence: "Off stops every rule for every device, and a restart keeps it off."',
   ],
   [
     "settingsFields.blocking.enabled.help",
@@ -676,7 +674,7 @@ function blockingSettingRows(): Map<string, string> {
 test("the setting Blocking has the words of the table of the setting and the top bar", () => {
   const rows = blockingSettingRows()
   assert.equal(english("settingsSections.blocking.enabled"), rows.get("settingsSections.blocking.enabled"))
-  const parts = /^Label "([^"]+)"\. Short text, one sentence \(decision 318\): "([^"]+)"$/.exec(
+  const parts = /^Label "([^"]+)"\. Short text, one sentence: "([^"]+)"$/.exec(
     rows.get("settingsFields.blocking.enabled") ?? "",
   )
   assert.ok(parts, "the table has no label and short text of settingsFields.blocking.enabled")
@@ -715,11 +713,10 @@ test("common.json holds no key of the public forwarders that the table does not"
   for (const key of keys) assert.ok(table.has(key), `the table has no ${key}`)
 })
 
-// 07.02 task 4: the help of Forwarders and of Servers names the forms tcp://
-// and h3:// of server 11.05 tasks 14, 16 and 17. The sentence on tcp:// comes
-// before the sentence on the encrypted forms, and the sentence on h3:// after
-// it. A shorter scheme matches inside a longer one, such as "https://" in a
-// list, so each check reads a whole sentence.
+// The help of Forwarders and of Servers names the forms tcp:// and h3://. The
+// sentence on tcp:// comes before the sentence on the encrypted forms, and
+// the sentence on h3:// after it. A shorter scheme matches inside a longer
+// one, such as "https://" in a list, so each check reads a whole sentence.
 test("the help of Forwarders and of Servers names tcp:// and h3://", () => {
   const sentences = (key: string) => String(english(key)).split(/(?<=\.) (?=[A-Z"])/)
   const forwarders = sentences("settingsFields.server.forwarders.help")
@@ -740,8 +737,9 @@ test("the help of Forwarders and of Servers names tcp:// and h3://", () => {
   assert.ok(servers.includes("A tls://, https://, quic:// or h3:// server works too."))
 })
 
-// 07.01 task 12: a secret has a label, a short text and a help, as a field does, and the help of
-// the PKCS #12 file and of its password give the two ways to change both.
+// A secret has a label, a short text and a help, as a field does, and the
+// help of the PKCS #12 file and of its password give the two ways to
+// change both.
 test("each secret has the words of a field, and the PKCS #12 helps give the two ways to change both", () => {
   for (const secret of SECRETS) {
     for (const part of ["label", "short", "help"]) {
@@ -759,10 +757,10 @@ test("each secret has the words of a field, and the PKCS #12 helps give the two 
   assert.ok(String(english("settingsFields.node.tls_pkcs12_file.help")).includes(label("tls_pkcs12_password")))
 })
 
-// 07.01 task 14: each closed word of outbound_proxy_for in the schema has the
-// words of the table of the set, and common.json holds no other word. The
-// help of each setting of the proxy holds the facts of its row
-// (the design page "The New Settings").
+// Each closed word of outbound_proxy_for in the schema has the words of
+// the table of the set, and common.json holds no other word. The help of
+// each setting of the proxy holds the facts of its row (the design page
+// "The New Settings").
 test("each word of the set of the proxy has the text of the table, and the schema lists no other", () => {
   const words = english("settingsFields.node.outbound_proxy_for.choices") as Record<string, string>
   const schema = rulesOf(readFixture(), "node").get("outbound_proxy_for")?.choices
@@ -801,10 +799,10 @@ test("the help of each setting of the outbound proxy holds the facts of its row"
   }
 })
 
-// Decision 876: the screen uses the terms of the server, "config root" and
-// "state root", as the manual does. The help of "Fewest rules" names the
-// config root, and no text of common.json says "configuration folder" or
-// "state folder".
+// The screen uses the terms of the server, "config root" and "state
+// root", as the manual does. The help of "Fewest rules" names the config
+// root, and no text of common.json says "configuration folder" or "state
+// folder".
 test("the screen says config root and state root, never configuration folder or state folder", () => {
   assert.ok(String(english("settingsFields.blocking.min_rules.help")).includes("a file of the config root"))
   const texts: string[] = []

@@ -1,5 +1,5 @@
-// What the row of a secret shows, by role and by its read (docs/07-parity/01-new-settings.md, "The
-// secret"). An admin gets the buttons, an operator the state alone, and a viewer no read.
+// What the row of a secret shows, by role and by its read. An admin gets the
+// buttons, an operator the state alone, and a viewer no read.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
@@ -122,9 +122,9 @@ test("an unreadable secret carries why: unsettled, the directory, or the file", 
   for (const reason of ["wrong_mode", "empty", "a later word"]) assert.equal(why(reason), "file")
 })
 
-// 07.01 task 14: the proxy password is a second row of the same kind. Each row reads its own entry
-// of the one list, so an admin sets it where it is not set, and changes or clears it where it is,
-// whatever the state of the other secret. Its drawer and its question take the words of its name.
+// The proxy password is a second row of the same kind. Each row reads its own entry of the one
+// list, so an admin sets it where it is not set, and changes or clears it where it is, whatever
+// the state of the other secret. Its drawer and its question take the words of its name.
 test("each secret row reads its own entry: set where not set, change and clear where set", () => {
   const PROXY = "outbound_proxy_password" as const
   const pkcs12: NodeSecret = { name: NAME, set: true, readable: true, changed_at: 1_762_524_120 }

@@ -1,5 +1,5 @@
-// 07-server-state.md, "The end of a session" (ADR-046.7). The frame leaves the dashboard first,
-// and only then drops the answers, so no read goes out with no session.
+// The frame leaves the dashboard first, and only then drops the
+// answers, so no read goes out with no session.
 import assert from "node:assert/strict"
 import { afterEach, test } from "node:test"
 

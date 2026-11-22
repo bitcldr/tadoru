@@ -58,9 +58,9 @@ test("rulesOf counts the entries of a list and the characters of a text", () => 
   assert.deepEqual(NODE.get("name"), { restart: false, least: 1, most: 63 })
 })
 
-// 07.01 task 10a: the window of the rate limits is 1 to 60 minutes, 1 by
-// default, and the network of a client is a text of two lengths, 24/56 by
-// default. The server checks the lengths, so the form takes no limit of a text.
+// The window of the rate limits is 1 to 60 minutes, 1 by default, and the
+// network of a client is a text of two lengths, 24/56 by default. The server
+// checks the lengths, so the form takes no limit of a text.
 test("rulesOf gives the window and the network of the rate limits from the schema", () => {
   assert.deepEqual(SERVER.get("rate_window_minutes"), { restart: false, least: 1, most: 60, fallback: 1, initial: 1 })
   assert.deepEqual(SERVER.get("rate_prefix"), { restart: false, fallback: "24/56", initial: "24/56" })
@@ -73,9 +73,9 @@ test("rulesOf keeps the default of any type as initial, and none where there is 
   assert.equal(SERVER.get("zones.name_server")?.initial, undefined)
 })
 
-// The six DNS listen lists carry x-restart since server 11.06 task 14: a
-// change of the device of an address that serves waits for a restart. The
-// check names a list in waits_for_restart only where its change waits.
+// The six DNS listen lists carry x-restart: a change of the device of an
+// address that serves waits for a restart. The check names a list in
+// waits_for_restart only where its change waits.
 test("rulesOf marks x-restart, and keeps no list as a default", () => {
   const restart = [...NODE].filter(([, rules]) => rules.restart).map(([key]) => key)
   assert.deepEqual(restart.sort(), [
@@ -102,10 +102,10 @@ test("rulesOf marks x-restart, and keeps no list as a default", () => {
   )
 })
 
-// Server 11.04 task 19 marks both settings of the query log store for a
-// restart. The check names telemetry_memory_mib in
-// waits_for_restart only where the start and the revision both ask for
-// memory, so the mark of the schema is the most that the form can say.
+// The server marks both settings of the query log store for a restart.
+// The check names telemetry_memory_mib in waits_for_restart only where
+// the start and the revision both ask for memory, so the mark of the
+// schema is the most that the form can say.
 test("from the fixture, the place and the room of the query log both have the restart mark", () => {
   assert.deepEqual(NODE.get("telemetry_storage"), {
     restart: true,
@@ -196,7 +196,7 @@ test("withRules makes a choice with no closed words a text field", () => {
   assert.equal(withRules(field("log_format"), book).kind, "text")
 })
 
-// 07.01 task 14: outbound_proxy_for is an array whose items have closed words.
+// outbound_proxy_for is an array whose items have closed words.
 // items.enum gives the choices
 // in the order of the server, and the default of the read schema stays a list.
 test("items.enum of an array gives the choices of a set, in the order of the server", () => {
@@ -239,8 +239,8 @@ test("none of the four settings of the outbound proxy waits for a restart", () =
   }
 })
 
-// PX-A-004: the server counts the user of the proxy in bytes (x-max-bytes),
-// so its limits say bytes and never characters.
+// The server counts the user of the proxy in bytes (x-max-bytes), so
+// its limits say bytes and never characters.
 test("x-max-bytes makes the length of a text count bytes", () => {
   assert.deepEqual(NODE.get("outbound_proxy_user"), { restart: false, least: 1, most: 255, bytes: true })
   assert.equal(NODE.get("outbound_proxy")?.bytes, undefined)

@@ -199,8 +199,7 @@ for (const [status, type] of [
   })
 }
 
-// The upload of a list file (docs/07-parity/03-blocklists.md, "Upload a list
-// from this computer", ADR-069).
+// The upload of a list file.
 const GUARD = { ifMatch: '"rev-7"', idempotencyKey: "key-1" }
 const UPLOADED = { revision: 12, command: "api:1", source: "our list", created: true, counts: { lines: 2 } }
 
@@ -272,8 +271,7 @@ test("a 409 list-shared with a member source reaches uploadProblem with that nam
   })
 })
 
-// Task 6: a list that shrinks, and "Upload it anyway" (docs/07-parity/03-blocklists.md, "A list
-// shrinks").
+// A list that shrinks, and "Upload it anyway".
 test("uploadList sends the query accept with the checksum where the request has one", async () => {
   const { calls, send } = stubFetch(() => json({ ...UPLOADED, accepted: true }))
   const result = await uploadList({ id: "ours", action: "block", text: "a\n", accept: CHECKSUM }, GUARD, send)
@@ -345,8 +343,7 @@ test("a 422 list-unusable keeps its counts", async () => {
   assert.ok(uploadProblem(result.problem, "ours", "add").lines.length > 0)
 })
 
-// Task 7a: "Download the file" (docs/07-parity/03-blocklists.md, "The row of
-// an uploaded list").
+// "Download the file" of an uploaded list.
 test("readListFile sends GET to the path with the id encoded, and keeps the bytes of a file that is not UTF-8", async () => {
   const bytes = new Uint8Array([0x61, 0x2e, 0x65, 0x78, 0xff, 0xfe, 0x0a])
   const answer = () => new Response(bytes, { headers: { "content-type": "application/octet-stream", etag: '"rev-9"' } })
@@ -381,8 +378,7 @@ test("a failed download gives its toast, and a 409 no-list-file reads the page a
   })
 })
 
-// Task 7b: the delete of an uploaded list (docs/07-parity/03-blocklists.md, "The row of an uploaded
-// list").
+// The delete of an uploaded list.
 const APPLIED = { revision: 14, command: "api:6c2f" }
 
 test("deleteList sends DELETE to the path with the id encoded, If-Match, the key and the forgery token", async () => {

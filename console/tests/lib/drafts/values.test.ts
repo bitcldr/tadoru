@@ -352,7 +352,7 @@ test("canReset offers the default of an access list that differs from it", () =>
   assert.equal(String(shownInput(list, null)).includes('"entry":"192.168.0.0/16"'), true)
 })
 
-// 07.01 task 14: a set of closed words, outbound_proxy_for.
+// A set of closed words, outbound_proxy_for.
 // The input is the picked
 // words in the order of the schema, one on each line, and the value is that
 // list.
@@ -411,9 +411,9 @@ test("valueShape with a set gives its words in the order of the schema, and an e
   assert.deepEqual(valueShape(null, set), { kind: "notSet" })
 })
 
-// PX-A-003: the review takes the field of a set with its rules, so the old
-// value, which the server can hold in another order, shows in the order of
-// the schema, as the new value does.
+// The review takes the field of a set with its rules, so the old value,
+// which the server can hold in another order, shows in the order of the
+// schema, as the new value does.
 test("reviewField gives the ruled field of a worded kind, and the old value of a set in the order of the schema", () => {
   const fields = FIELDS.filter((entry) => entry.file === "node").map((entry) => withRules(entry, RULES.node))
   const set = reviewField(fields, "outbound_proxy_for")
@@ -428,9 +428,9 @@ test("reviewField gives the ruled field of a worded kind, and the old value of a
   assert.equal(reviewField(fields, "outbound_proxy_bypass"), undefined)
 })
 
-// docs/07-parity/01-new-settings.md, "The value that another setting gives":
-// a field with `inherits` and no value names the value of the other field,
-// as its input shows it in the draft.
+// The value that another setting gives: a field with `inherits` and no
+// value names the value of the other field, as its input shows it in
+// the draft.
 const SERVER_FIELDS = FIELDS.filter((entry) => entry.file === "server").map((entry) => withRules(entry, RULES.server))
 const READ = { forwarder_timeout_ms: null, forwarder_retries: null, upstream_timeout_ms: 800, max_retries: 2 }
 
@@ -461,8 +461,8 @@ test("inheritedPhrase gives nothing while the field has a value, read or typed",
   assert.equal(inherited("forwarder_timeout_ms", { forwarder_timeout_ms: "5x" }), null)
 })
 
-// FW-A-001: the line shows only where the field says "Not set", so it never
-// names a value that the save would not give.
+// The line shows only where the field says "Not set", so it never names
+// a value that the save would not give.
 test("inheritedPhrase shows the line after Use the default on a field with a value", () => {
   const base = { ...READ, forwarder_timeout_ms: 500 }
   assert.equal(inherited("forwarder_timeout_ms", { forwarder_timeout_ms: null }, base)?.key, "settings.inherits")
@@ -512,9 +512,9 @@ test("inheritedPhrase gives nothing while the input that it inherits is empty or
   assert.equal(inherited("forwarder_timeout_ms", {}, { ...READ, upstream_timeout_ms: null }), null)
 })
 
-// 07.01 task 10b: while "UDP queries per minute" is not set, UDP takes the
-// bar of "Queries per minute", 1000 by default, and 0 is a value that the
-// line names too, as the bar is then off for UDP as well.
+// While "UDP queries per minute" is not set, UDP takes the bar of
+// "Queries per minute", 1000 by default, and 0 is a value that the line
+// names too, as the bar is then off for UDP as well.
 test("inheritedPhrase names the bar of all queries for the bar of UDP while it is not set", () => {
   const base = { rate_udp_queries_per_minute: null, rate_queries_per_minute: 600 }
   const udp = (edits: Record<string, Input> = {}, read: Record<string, unknown> = base) =>

@@ -17,8 +17,7 @@ import { json, laterWord, stubFetch, withZone } from "../../helpers.ts"
 // 2026-10-18 21:00:00 UTC.
 const NOW = Date.UTC(2026, 9, 18, 21, 0, 0)
 
-// An answer of a server before 11.02 task 7, with no `enabled` and no
-// `in_force`.
+// An answer of an older server, with no `enabled` and no `in_force`.
 function older(state: Pick<BlockingState, "state" | "remaining_seconds">): BlockingState {
   return state as BlockingState
 }

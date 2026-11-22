@@ -125,8 +125,8 @@ test("changesOf keeps the order of the table and marks the restart settings of t
   node = editDraft(node, "listen", "0.0.0.0:5353")
   node = editDraft(node, "udp_workers", "8")
   assert.deepEqual(changesOf(node, rulesOf(readFixture(), "node")).changes, [
-    // listen has x-restart since server 11.06 task 14, and the
-    // check of the server says whether this change waits.
+    // listen has x-restart and the check of the server says whether
+    // this change waits.
     { key: "listen", old: ["0.0.0.0:53"], new: ["0.0.0.0:5353"], restart: true },
     { key: "udp_workers", old: 4, new: 8, restart: true },
     // log_level has no x-restart, so its change has no mark.
@@ -277,9 +277,8 @@ test("a null input puts a setting back to its default, and is no change on a nul
   assert.deepEqual(editDraft(draft, "metrics_listen", null).edits, {})
 })
 
-// Decision 410: the switch Blocking of blocking.toml sends null for on, its
-// default, so the file never holds enabled = true. The change keeps true for
-// the review.
+// The switch Blocking of blocking.toml sends null for on, its default, so
+// the file never holds enabled = true. The change keeps true for the review.
 test("the switch enabled sends null when it turns on, and false when it turns off", () => {
   const off = newDraft({ enabled: false }, serverTag(41))
   const on = changesOf(editDraft(off, "enabled", true)).changes
@@ -301,8 +300,8 @@ test("a switch whose on is not the default still sends true", () => {
   assert.deepEqual(bodyOf(changesOf(draft).changes), { dnssec_validation: true })
 })
 
-// docs/07-parity/01-new-settings.md, "The secret". A secret is no field of the draft: its value never
-// goes into the edits, the review list or the body of a save, even where a read names it.
+// A secret is no field of the draft: its value never goes into the edits, the review list
+// or the body of a save, even where a read names it.
 test("no secret is in the edits, changesOf or bodyOf, beside the field that it follows", () => {
   for (const secret of SECRETS) {
     let draft = newDraft({ [secret.after]: null, [secret.name]: null }, serverTag(41))
@@ -318,8 +317,8 @@ test("no secret is in the edits, changesOf or bodyOf, beside the field that it f
   }
 })
 
-// 07.01 task 14: two sets with the same words are one value, so the words of
-// the read in another order are no change, and a save sends the picked words.
+// Two sets with the same words are one value, so the words of the read in
+// another order are no change, and a save sends the picked words.
 test("a set with the words of the read in another order is no change, and a new pick is one", () => {
   const base = newDraft({ outbound_proxy_for: ["acme", "blocklists"] }, serverTag(41))
   assert.deepEqual(editDraft(base, "outbound_proxy_for", "blocklists\nacme").edits, {})

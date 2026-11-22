@@ -69,7 +69,7 @@ test("public/theme.js follows the system when the browser refuses web storage", 
   assert.equal(runScript(refused, false).colorScheme, "light")
 })
 
-// ADR-017: no style attribute. The script sets style.colorScheme instead.
+// No style attribute. The script sets style.colorScheme instead.
 test("public/theme.js writes no style attribute", () => {
   assert.doesNotMatch(SCRIPT, /setAttribute/)
 })
