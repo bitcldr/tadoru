@@ -1,8 +1,8 @@
 // Every value on a page has a label or a heading that says what it is, and
 // every heading has the weight 600 (03-design-system.md, "Type" and "Words").
 // The first test holds the rule of the weight over every file (ADR-090), and
-// stays. The others read the source of one page each, and go in tasks 5d, 5f
-// and 5g of docs/07-parity/07-audit-fixes.md.
+// stays. The others read the source of one page each, and go in tasks 5f, 5g
+// and 5h of docs/07-parity/07-audit-fixes.md.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { relative } from "node:path"
@@ -43,24 +43,6 @@ test("the label of a number of a card is small gray text at 400", () => {
     assert.match(label, /\btext-sm\b/)
     assert.doesNotMatch(label, /\bfont-(semibold|medium|bold)\b/)
   }
-})
-
-// Each record of the cache is a line with its labels: the records of an
-// entry, of an answer for a client network, and the SOA of a denial. The
-// cache names no zone, so the name stays whole. A stale value goes out with
-// the TTL of a stale answer, so its lines take the tip of that TTL, not the
-// tip of the time that is left.
-test("the records of the cache label each part", () => {
-  const source = sourceOf("features/cache/entries.tsx")
-  const staleTip = (flag: string) => `ttlInfo={${flag} ? t("cache.staleTtlInfo") : t("cache.ttlInfo")}`
-  assert.match(source, /<LabeledRecord\s+key=\{index\}\s+record=\{splitRecord\(line, null\)\}/)
-  assert.ok(source.includes(staleTip("stale")), "the lines of an entry do not follow stale")
-  assert.match(source, /<RecordList lines=\{lines\} muted=\{entry\.kind !== "records"\} stale=\{entry\.stale\} \/>/)
-  assert.match(source, /<RecordList lines=\{answer\.records\} \/>/)
-  assert.match(source, /<LabeledRecord\s+record=\{splitRecord\(soa, null\)\}/)
-  assert.ok(source.includes(staleTip("denial.stale")), "the SOA of a denial does not follow stale")
-  assert.doesNotMatch(source, /\{line\}<\/div>/)
-  assert.doesNotMatch(source, /\{(denial\.)?soa\}/)
 })
 
 test("the new records, the new TTLs, the review and the line of the record dialog label each part", () => {

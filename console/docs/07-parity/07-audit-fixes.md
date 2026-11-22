@@ -243,7 +243,7 @@ The Major findings:
       the test of `zoneRedirect` holds the `replace`, and the rendered test holds only the path. On a
       phone, the help of a field never flips below its button (`collisionAvoidance`): happy-dom has no
       layout, so the test holds only the side of the popup. The popup of a donut legend is 24rem
-      wide, as the help is: that line waits for 5d.
+      wide, as the help is: that line waits for 5h.
     - As built: the test that a resting pointer opens no help moves the fake time by 10 seconds after
       a hover of user-event. That hover waits on timers of its own and never ends under fake timers
       that stand still, so the fake timers also move with the clock (`shouldAdvanceTime`).
@@ -252,12 +252,12 @@ The Major findings:
       (decision 918). Each table names its design page.
     - As built: in `labels.test.ts`, the scans of `LabeledRecord`, of the refusal in the review and of
       the icons of the blocking switch go, and rendered tests hold them. Its other scans of one page
-      wait for 5d, 5f and 5g, which name them.
+      wait for 5f, 5g and 5h, which name them.
     - As built: `code-tip.test.ts` and the last test of `font-weight.test.ts` go whole. Their lines of
       the cache and of the zones have no test until 5d and 5f: the tip of a type in the cache, the type
       and the phone label of TTL of the records of a zone, that a description of TTL is only the info of
       a tip, and the weight of the title of a refusal in the review of the records.
-  - Each of 5c to 5f also moves the read of a words table of `docs/` out of the test files that it
+  - Each of 5c to 5h also moves the read of a words table of `docs/` out of the test files that it
     rewrites, into a literal table or a shared fixture of `tests/fixtures/words/` (decision 918).
   - [x] 5c. Settings: `tests/features/settings/field.test.ts`, `review.test.ts`, `find.test.ts`,
         `secret-row.test.ts`, and the scan of the keys of the labels of values in `words.test.ts`.
@@ -286,12 +286,22 @@ The Major findings:
       `tests/fixtures/words/` (decision 918): `forms.ts`, `dns-page.ts`, `this-node.ts`,
       `blocking-settings.ts` and `forwarders.ts`, with `new-settings.ts` and `zone-transfers.ts`
       of C104. The rows of the table of the setting Blocking are a literal in the test.
-  - [ ] 5d. Overview and cache: `tests/features/overview/device-series.test.ts`, `donuts.test.ts`,
-        `donut.test.ts`, `health-status.test.ts`, `names-reach.test.ts`, `series.test.ts` and
-        `words.test.ts`, `tests/features/cache/dnssec-tip.test.ts`, `layout.test.ts`, `times.test.ts`,
-        `view.test.ts` and `words.test.ts`, and the lines of the cards and of the records of the cache in
-        `tests/components/labels.test.ts`, and the lines of the cache that 5b left with no test.
-        [about 600]
+  - [x] 5d. Cache: `tests/features/cache/dnssec-tip.test.ts`, `layout.test.ts`, `times.test.ts`,
+        `view.test.ts` and `words.test.ts`, the lines of the records of the cache in
+        `tests/components/labels.test.ts`, and the lines of the cache that 5b left with no test. The
+        overview went to 5h, because one commit could not hold both. [about 600]
+    - As built: `tests/features/cache/page.test.tsx` renders the page on the stand-ins of
+      `tests/render-page.tsx`, and replaces the scans of `page.tsx`, `parts.tsx`, `entries.tsx`
+      and `dnssec-tip.tsx`: the layout, the strip and its states, the flushes, the headings, each
+      time in words, the SOA of a denial, the popup of the word DNSSEC, the labels of each record
+      with the tip of a stale TTL, and the tip of the type of an entry, which 5b left with no test.
+      `tests/features/cache/dnssec-tip.test.tsx` renders the tip alone for its keys and for a
+      pointer that rests on it. Each test failed against a break of the line that it holds.
+    - As built: `dnssec-tip.test.ts` and `layout.test.ts` go whole. The scans of `times.test.ts`,
+      `view.test.ts`, `words.test.ts` and `labels.test.ts` go, and their pure tests stay.
+    - As built: the words tests read `tests/fixtures/words/cache.ts`, a copy of the table of the
+      design page "The Cache", and a literal of the four rows of a record line of the table of the
+      shell (decision 918).
   - [ ] 5e. Query log and DNS client: `tests/features/query-log/heads.test.ts`,
         `tests/features/dns-client/form.test.ts` and `words.test.ts`. [about 600]
   - [ ] 5f. History, zones and accounts: the scans of the keys in `tests/features/history/words.test.ts`,
@@ -302,6 +312,10 @@ The Major findings:
   - [ ] 5g. The list pages: the scan of `tests/components/labels.test.ts` that the Blocklists and Rules
         pages draw `RefusalLines` for a refusal that names no row, and that the Blocklists page keeps
         the link to the Devices page under a refusal of `clients.toml`. [about 100]
+  - [ ] 5h. Overview: `tests/features/overview/device-series.test.ts`, `donuts.test.ts`,
+        `donut.test.ts`, `health-status.test.ts`, `names-reach.test.ts`, `series.test.ts` and
+        `words.test.ts`, the line of the cards in `tests/components/labels.test.ts`, and the width
+        of the popup of a donut legend, which 5b left with no test. [about 600]
 - [x] 6. Core: `ConflictLine` in `components/forms/list-parts.tsx` with the words `lists.keepMine` and
       `lists.takeTheirs`, used by the three pages. The pairs `keepMine` and `takeTheirs` of `devices`, `rules` and
       `blocklists` go, with the words test. Each `pickFirst` stays, because its words differ. Then `useFocusTarget`

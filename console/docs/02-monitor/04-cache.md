@@ -458,18 +458,22 @@ in the form of the language, such as "4,120".
   none, the tab of the address, a bad tab, and the layout with no tab, one tab and two.
   `tests/features/cache/view.test.ts` also holds `cacheSearch` and a `cacheHref` with no tab.
 - `tests/features/cache/view.test.ts` holds `denialSoa` with an SOA, with no SOA and with an empty
-  line. It reads the source of the entries too: the label and the line of the SOA sit inside the
-  one guard on `denialSoa`. `tests/features/cache/tabs.test.ts` counts a denial with no SOA in
-  "Answers".
+  line. `tests/features/cache/tabs.test.ts` counts a denial with no SOA in "Answers".
 - `tests/lib/format.test.ts` holds `spanParts`: two units, a second part of 0, and a time under one
   second. `tests/features/cache/view.test.ts` holds `spanPhrases` and the words of `spanText`.
-  `tests/features/cache/times.test.ts` reads the source: each read of a TTL in the entries goes
-  through `Span` or `spanText`, and no text of the page is a count of seconds.
+  `tests/features/cache/times.test.ts` holds that no word of the page is a count of seconds.
 - `tests/features/cache/view.test.ts` holds `crumbsAbove` and `nameFlushes`.
-  `tests/features/cache/layout.test.ts` reads the source of the page: the order of the parts, the
-  label of "Whole cache" and its own states, the flushes of the name beside its heading with the
-  kinds of `nameFlushes`, the field that holds the name, "Browse" with the field alone after a
-  failed first read, and the sizes and levels of the headings.
+- `tests/features/cache/page.test.tsx`, rendered: the order of the parts, a name that is not
+  valid, the label of "Whole cache" with its loading and error states and Try again, the flushes
+  of the name beside its heading and none with below at the root, the field that holds the name,
+  "Browse" with the field alone after a failed first read, and the sizes and levels of the
+  headings. Each time of the entries, of a client network, of a denial and of a cut is a time left
+  in words. The label and the line of the SOA show only where `denialSoa` gives a record, and a
+  stale denial says so. The word DNSSEC opens its title and each state in a popup of help. Each
+  record is a line with its labels, its TTL has the tip of a stale answer where it is stale, a
+  description of a TTL shows only in its tip, and the type of an entry opens its description.
+- `tests/features/cache/dnssec-tip.test.tsx`, rendered alone: the word DNSSEC opens on Enter and
+  Space, and not on a pointer that rests on it.
 - `tests/features/cache/reads.test.ts`: the next page reads after the `more` of the page before.
   "Read again" reads each page with the `more` of the new pages, and stops where the new first page
   has none. A failed "Show more" keeps the view, and its problem shows in no alert, also while
@@ -478,10 +482,8 @@ in the form of the language, such as "4,120".
   session ended reads nothing.
 - `tests/lib/record-line.test.ts`: `splitRecord` of the lines of a cache entry with no apex, of
   the class `CH`, and of long data. `labeledParts` gives the four labels of an SOA line.
-  `tests/components/labels.test.ts` finds `LabeledRecord` for the records of an entry, of an
-  answer for a client network and for the SOA of a denial, with the tip of a stale TTL where the
-  entry or the denial is stale. `tests/features/cache/words.test.ts`
-  holds the labels of a record line to the table of `01-foundation/01-shell.md`.
+  `tests/features/cache/words.test.ts` holds the labels of a record line to a copy of the rows of
+  the table of the shell.
 - By hand: the page at 360 px and wide, in both themes, and with the keyboard only. Check the
   loading, empty and error states, and a flush as `viewer` and as `operator`.
 - Check in Chrome on 2026-10-18 (task 24 of the plan): headless Chrome read a fresh
