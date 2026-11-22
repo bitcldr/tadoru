@@ -382,7 +382,7 @@ async fn a_reply_past_a_bound_or_that_does_not_read_says_why() {
     );
 }
 
-/// The words of the answer, written by hand from the tables of "The outcomes of an attempt".
+/// The words of the outcomes and of the transports in the answer, written out by hand.
 #[test]
 fn the_words_of_the_outcomes_and_the_transports() {
     let words = |value: serde_json::Value| value.as_str().unwrap().to_owned();

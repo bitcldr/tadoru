@@ -471,7 +471,7 @@ impl EntryKeys {
 mod tests {
     use super::*;
 
-    /// Every algorithm number, held to the table of the design, under both settings.
+    /// Every algorithm number, held to a table written out by hand, under both settings.
     #[test]
     fn every_algorithm_against_the_table() {
         for number in 0..=255u8 {

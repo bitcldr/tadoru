@@ -1885,7 +1885,7 @@ pub(crate) mod tests {
 
     /// The deadline covers the whole attempt, fallback included.
     ///
-    /// This is the bug Codex found: UDP and TCP each took the attempt timeout,
+    /// This is the bug review found: UDP and TCP each took the attempt timeout,
     /// so a truncated datagram arriving late followed by a stalled stream cost
     /// two timeouts inside a budget that allowed one.
     #[tokio::test]

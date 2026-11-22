@@ -6235,7 +6235,7 @@ mod tests {
     ///
     /// `blocking.toml` here writes the reverse of both defaults, so a group taking the baseline
     /// takes a value the code does not fall back to by accident. One group then overrides each
-    /// setting the other way. Found by Codex review, which found the resolution in
+    /// setting the other way. Found by review, which found the resolution in
     /// `build_groups` tested nowhere: the pipeline tests build a `Group` by hand, and the
     /// config tests stop at `GroupConfig`.
     #[test]

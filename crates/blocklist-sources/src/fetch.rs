@@ -2060,7 +2060,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// The real thing, against the list this feature is built for.
+    /// The real thing, against a real list of a publisher.
     ///
     /// Ignored by default: it needs the internet, and a test that fails because a publisher is
     /// down is a test people learn to ignore. Run it by hand:

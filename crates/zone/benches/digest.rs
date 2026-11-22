@@ -3,8 +3,8 @@
 //!
 //! The digest runs once for each zone that a writer publishes, and once for each zone at a start.
 //! It writes the wire form of each record, sorts the forms and hashes them with BLAKE3. A first
-//! estimate of the design is 50 milliseconds for 100,000 records, against about 600 milliseconds
-//! for one build of such a zone.
+//! estimate was 50 milliseconds for 100,000 records, against about 600 milliseconds for one build
+//! of such a zone.
 //!
 //! A zone of `size` holds exactly `size` records: the SOA, the NS of the apex and its address, and
 //! the hosts, two labels below the apex. The benchmark checks the size of each zone before it

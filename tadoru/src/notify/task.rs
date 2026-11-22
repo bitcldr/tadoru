@@ -25,7 +25,7 @@ use zone::{Found, Origin};
 
 use super::{Aim, End, Left, NOTIFY_JITTER, NOTIFY_WAITS, RoundId, Rounds, Sender};
 
-/// The zones of `snapshot` that send ("Which zones send"): an operator's zone that is on, not
+/// The zones of `snapshot` that send: an operator's zone that is on, not
 /// stopped, holds no ANAME, and has a target. A stub zone is not in the zones of a snapshot, and a
 /// zone that this build serves itself is not an operator's.
 fn senders(snapshot: &config::Snapshot) -> Vec<Sender> {
@@ -53,8 +53,8 @@ fn senders(snapshot: &config::Snapshot) -> Vec<Sender> {
 }
 
 /// The SOA that the NOTIFY of `aim` carries: the one of its zone in `snapshot`, where the
-/// `query_from` of the zone takes the target in ("The SOA follows `query_from`"). `Notify::new`
-/// leaves it out where it does not fit in 512 octets.
+/// `query_from` of the zone takes the target in. `Notify::new` leaves it out where it does not fit
+/// in 512 octets.
 fn soa_for(snapshot: &config::Snapshot, aim: &Aim) -> Option<Record<'static>> {
     let zone = snapshot.zones.iter().find(|zone| *zone.id() == aim.zone)?;
     let query_from = zone

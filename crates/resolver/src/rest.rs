@@ -403,7 +403,7 @@ mod tests {
         );
     }
 
-    /// The rests a dead upstream goes through, from the design: 60, 120, 240, 300 and 300 seconds.
+    /// The rests a dead upstream goes through: 60, 120, 240, 300 and 300 seconds.
     /// One answer then starts it over: a suspect again after three, and 60 after its probe.
     /// Break: drop the cap of 300, and the fifth is 480.
     #[test]
@@ -472,7 +472,7 @@ mod tests {
         Step::Wait(301),
     ];
 
-    /// Every sequence of seven steps keeps the rules of the design, checked after each step: a reply
+    /// Every sequence of seven steps keeps these rules, checked after each step: a reply
     /// clears the level, the count and the suspicion; suspicion comes only after three silences in
     /// a row; the level moves only by one, and only on a probe that holds the claim; a claim changes
     /// no level and no suspicion; a rest never reaches past five minutes; a new rest lasts 60, 120,

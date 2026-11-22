@@ -28,8 +28,8 @@ use crate::destination;
 /// blocked-answer mode of this server rather than a rule that breaks every upstream filter.
 ///
 /// Only A and AAAA records carry an address this reads. A SVCB or HTTPS record carries address
-/// hints, and `dns-proto` keeps those types as opaque bytes, so a private hint passes. The design
-/// file holds that gap and the task that closes it.
+/// hints, and `dns-proto` keeps those types as opaque bytes, so a private hint passes: this check
+/// does not read a hint.
 ///
 /// In `core` for the reason [`crate::Recursion`] is: `config` checks what an operator wrote, and
 /// `pipeline` asks about an answer that arrived.
@@ -379,7 +379,7 @@ fn carries_hints(rtype: RecordType) -> bool {
 /// that embedded address says. `64:ff9b::203.0.113.5` carries a global address a translator reaches,
 /// and `64:ff9b::192.168.1.5` carries a private one. Calling the whole prefix inside refuses
 /// every IPv4-only site for a client on a NAT64 network, which review found in the first version of
-/// the setting. The design file holds the task.
+/// the setting.
 #[must_use]
 fn points_inside(address: IpAddr) -> bool {
     match address {
@@ -470,7 +470,7 @@ mod tests {
         }
     }
 
-    /// Every range the design names is refused, and a public address is not.
+    /// Every range that points inside is refused, and a public address is not.
     ///
     /// The edge of each range is here beside its middle. A mask written by hand is off by one
     /// range as easily as it is right, and the address one past the end is what says which.

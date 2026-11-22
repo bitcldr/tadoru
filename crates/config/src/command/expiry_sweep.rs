@@ -101,8 +101,8 @@ pub enum PassedOver {
 }
 
 impl PassedOver {
-    /// The word of `state` in "What blocks a sweep", for the states that block one. `NotHeld` and
-    /// `ExpiryOff` have none: such a zone has no `expiry` to show.
+    /// The word of `state` in `expiry` of a zone, where `blocked` is `state`, for the states that
+    /// block a sweep. `NotHeld` and `ExpiryOff` have none: such a zone has no `expiry` to show.
     pub fn as_str(self) -> Option<&'static str> {
         match self {
             Self::Off => Some("off"),

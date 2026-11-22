@@ -87,7 +87,7 @@ pub(super) fn path_of(text: &str) -> Option<QueryPath> {
 mod tests {
     use super::*;
 
-    /// The example of the design, with each word of `protocol` and of `for`.
+    /// A path of one step, with each word of `protocol` and of `for`.
     fn text(protocol: &str, purpose: &str) -> String {
         format!(
             r#"{{"steps":[{{"server":"192.0.2.1:53","protocol":"{protocol}","zone":"com.",

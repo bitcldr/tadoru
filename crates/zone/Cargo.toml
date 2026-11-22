@@ -18,10 +18,9 @@ blake3.workspace = true
 [dev-dependencies]
 # The manifests that `tests/boundary.rs` reads, which holds this crate to the crates it may name.
 toml.workspace = true
-# The zone lookup against a map from an apex to its zone, which
-# the design left open pending a number, and the cost of an update, of a replay and of the readers
-# of a journal, and the cost of the digest of a zone, the cost of the footprint of a zone, and the
-# cost of the lists of differences.
+# The benchmarks: the zone lookup against a map from an apex to its zone, the cost of an update, of
+# a replay and of the readers of a journal, and the cost of the digest of a zone, of the footprint
+# of a zone and of the lists of differences.
 criterion.workspace = true
 
 [features]

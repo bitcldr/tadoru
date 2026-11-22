@@ -300,7 +300,7 @@ async fn write_now(service: &pipeline::DnsService, directory: &Path, deadline: O
     }
 }
 
-/// The write the storage layout asks for: the bytes to a temporary file at mode 0600, `fsync`, a
+/// The write of the file: the bytes to a temporary file at mode 0600, `fsync`, a
 /// rename over the file, and an `fsync` of the directory. A crash at any step leaves the old file or
 /// the new one, never half of one. Past `deadline`, the write stops before the rename, so the
 /// previous file stays. `None` where `store_names` is off, or went off during the write, and then

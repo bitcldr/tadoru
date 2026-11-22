@@ -1179,7 +1179,8 @@ fn drawn_case(draws: &mut Draws, text: &str) -> String {
         .collect()
 }
 
-/// What a drawn reply breaks, decided from its parts alone, in the order of the Design.
+/// What a drawn reply breaks, decided from its parts alone: the first of the length, the id, the
+/// response flag, the opcode, the questions and the bytes after them that fails.
 fn oracle(
     transport: Transport,
     length: usize,

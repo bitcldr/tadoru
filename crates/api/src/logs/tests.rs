@@ -623,7 +623,7 @@ impl Seeded {
 /// A line in the model: its seq, its cost and its octets.
 type Kept = (u64, usize, Vec<u8>);
 
-/// The ring as the design says it, written apart from the code: every line that entered the ring,
+/// A model of the ring, written apart from the code: every line that entered the ring,
 /// and the ring as the longest run of the newest of them within 8 lines and 768 octets.
 #[derive(Default)]
 struct Model {

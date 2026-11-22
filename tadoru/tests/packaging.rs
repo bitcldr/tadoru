@@ -2001,13 +2001,13 @@ fn the_installer_does_not_start_the_service() {
         script.contains("setup-token"),
         "the installer says where the setup token is, because that is the next thing to read"
     );
-    // Both roots, at the mode the storage layout names, and each one only where it is absent. A
+    // Both roots, at mode 0750, and each one only where it is absent. A
     // version of this test searched for the text `0750` anywhere, which a comment satisfies.
     assert!(
         commands(&script)
             .iter()
             .any(|line| line.contains("install -d") && line.contains("-m 0750")),
-        "the installer makes a root without the mode the storage layout names"
+        "the installer makes a root without mode 0750"
     );
     for root in ["/etc/tadoru", "/var/lib/tadoru"] {
         assert!(
@@ -2080,9 +2080,8 @@ fn the_unit_and_the_installer_name_the_roots_the_code_compiles_in() {
         );
     }
 
-    // The image mounts one volume instead, and the storage layout defines `--data-dir` as the
-    // shorthand for exactly that. So the Dockerfile is held to the shorthand rather than to these
-    // paths.
+    // The image mounts one volume instead, and `--data-dir` is the shorthand for exactly that. So
+    // the Dockerfile is held to the shorthand rather than to these paths.
     assert!(
         packaged("Dockerfile").contains("\"--data-dir\", \"/data\""),
         "the image passes --data-dir /data, which is the one-volume shorthand"

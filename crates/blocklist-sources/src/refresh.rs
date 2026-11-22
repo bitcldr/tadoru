@@ -1766,9 +1766,9 @@ pub async fn keep_current(
             // either: a record saying a source was read is a record about the settings that read it.
             // Found by review of a check the publish had and the record did not.
             //
-            // One source at a time becomes current, which is the swap this feature is named for:
-            // until it happens, a request answers from the set that was there. Copying the map is
-            // what lets a request read it without a lock.
+            // One source at a time becomes current, in one swap: until it happens, a request
+            // answers from the set that was there. Copying the map is what lets a request read it
+            // without a lock.
             //
             // A pass that read a body, and a pass whose origin said the body here is current, both
             // publish. The second one publishes what is already on disk, which matters where the map

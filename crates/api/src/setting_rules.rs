@@ -985,7 +985,7 @@ mod tests {
         ]
     }
 
-    /// The keywords each kind of limit gives, written by hand from the Design, each with the number
+    /// The keywords each kind of limit gives, written out by hand, each with the number
     /// or the text the rule holds. `enum` is compared on its own, below, because the type decides
     /// whether it holds `null`.
     fn keywords(limit: &Limit) -> Vec<(&'static str, Option<Value>)> {

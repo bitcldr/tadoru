@@ -3901,8 +3901,8 @@ mod tests {
         );
     }
 
-    /// The phase exit criterion: a flood of random names must not evict the
-    /// entries answering real traffic.
+    /// A flood of random names must not evict the entries answering real
+    /// traffic.
     ///
     /// A working set of twenty names is asked for on every round while two
     /// thousand names nobody will ask for again arrive. Eviction alone loses

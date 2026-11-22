@@ -4479,8 +4479,8 @@ One `[[block]]` or `[[allow]]`: a name an operator decided about.
 
 Whether every list this server was told to block from is blocking.
 
-A dashboard showing green while nothing is blocked is a dashboard hiding this feature failing, so
-a source serving no rules makes this not ok.
+A dashboard showing green while nothing is blocked is a dashboard hiding a failure of blocking,
+so a source serving no rules makes this not ok.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |

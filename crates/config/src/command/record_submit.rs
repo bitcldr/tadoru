@@ -5,6 +5,28 @@
 //! acts (steps 13 to 17, `settle.rs`): its journal, its pending row, its append, its publish and
 //! its settlement.
 //!
+//! The steps under the lock of the applier, which the comments of these files name by number:
+//!
+//! 1. The try of each result that the zone owes, before any read of the snapshot.
+//! 2. The check that the request is still wanted.
+//! 3. The repeat lookup by the key id.
+//! 4. The answer where no configuration is published.
+//! 5. A zone that this server does not hold, or that is no primary in one file.
+//! 6. The gates of the zone, in this order: off, frozen, stopped, an unsettled head, an `If-Match`
+//!    of another version, a listed zone, and the steps of its journal.
+//! 7. The check that the request is still wanted, again, as the reads of step 6 can take long.
+//! 8. The planner and the engine. An empty change stores its row at once.
+//! 9. The cap of the change, which the engine holds: `change-too-large`.
+//! 10. The room for the checkpoint, then the checks across files.
+//! 11. The quota of the caller of rows that wrote nothing, before each stored answer of steps 5
+//!     to 10.
+//! 12. The quotas of rows that write a journal and the bound of the audit, before the journal is
+//!     made.
+//! 13. The journal, made where the zone has none.
+//! 14. The pending row.
+//! 15. The append.
+//! 16. The publish, the head and the notes.
+//! 17. The settlement, and the version after the change.
 
 use std::num::NonZeroU64;
 

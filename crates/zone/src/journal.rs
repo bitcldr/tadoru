@@ -181,7 +181,7 @@ impl Kind {
 }
 
 impl core::fmt::Display for Kind {
-    /// The name of the kind, as the journal section of the design names it.
+    /// The name of the kind.
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
             Self::Change => "change",

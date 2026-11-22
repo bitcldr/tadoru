@@ -156,9 +156,9 @@ fn served(roots: &Roots) -> zone::Zone {
 }
 
 /// A note in the journal, after the last checkpoint, is in no archive: a restore of an archive of
-/// then gives the comment of the file and no expiry time. After a checkpoint, the archive holds
-/// the note in `records.zone`, with its `;expires=` mark, and the restored zone gives both
-/// ("The backup boundary"). Break: a backup that carries the journal.
+/// then gives the comment of the file and no expiry time. After a checkpoint, the archive holds the
+/// note in `records.zone`, with its `;expires=` mark, and the restored zone gives both. Break: a
+/// backup that carries the journal.
 #[cfg(debug_assertions)]
 #[test]
 fn an_archive_holds_the_notes_of_the_files_alone() {
@@ -444,16 +444,16 @@ fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_
     clock.stop().unwrap().unwrap();
 }
 
-/// `manual/server/backup.md` says each point of "The backup boundary" and of "A downgrade", so a
-/// later edit cannot drop one in silence: the notes of the journal after the last checkpoint are
-/// not in the archive, and a checkpoint before a backup carries them; a restore keeps the clock
-/// file of its root, so a root with none holds the clock until the resume; a zone that a restore
-/// lists keeps a record past its expiry time until the way out of its reason; and a build before
-/// schema 24 refuses the root, so the way back takes the older binary and a fresh state root, as it
-/// does for a build of schema 24 from before the merge, which cannot read the rows of a merge.
-/// Break: a sentence of the section dropped.
+/// `manual/server/backup.md` says each point of its sections "Notes, expiry times and the way back"
+/// and "Going back to an older build", so a later edit cannot drop one in silence: the notes of the
+/// journal after the last checkpoint are not in the archive, and a checkpoint before a backup
+/// carries them; a restore keeps the clock file of its root, so a root with none holds the clock
+/// until the resume; a zone that a restore lists keeps a record past its expiry time until the way
+/// out of its reason; and a build before schema 24 refuses the root, so the way back takes the
+/// older binary and a fresh state root, as it does for a build of schema 24 from before the merge,
+/// which cannot read the rows of a merge. Break: a sentence of one of them dropped.
 #[test]
-fn the_manual_says_what_the_backup_boundary_and_a_downgrade_say() {
+fn the_manual_says_what_an_archive_holds_and_the_way_back() {
     let page = std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../manual/server/backup.md"),
     )

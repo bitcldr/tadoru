@@ -60,8 +60,9 @@ services:
       timeout: 3s
       start_period: 10s
 
-# The bridge form, for when the container can name its own address. It does not answer today, and
-# the design file says which of two pieces of work fixes that. Both ports are here because a
+# The bridge form, for when the container can name its own address. It does not answer today: the
+# server refuses a wildcard address, and inside a bridge network the container cannot name the
+# address that a published port reaches. Both ports are here because a
 # resolver needs TCP as well as UDP: an answer over 512 bytes tells the client to ask again over
 # TCP, and a client that cannot reach TCP then gets nothing.
 #

@@ -319,7 +319,7 @@ async fn a_group_answering_an_address_names_it() {
     // one. Found by review.
     assert_eq!(kids["cname_blocking"], false, "{}", answer.body);
     // Absent rather than null, which tells "the group wrote nothing" from "the group wrote
-    // nothing in particular". Codex review found `is_null` here, which holds for either.
+    // nothing in particular". Review found `is_null` here, which holds for either.
     let wrote_nothing = |key: &str| {
         !answered["groups"][0]
             .as_object()

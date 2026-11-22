@@ -9,10 +9,10 @@
 //! admitted step that writes the wrong content fails as well as a refusal that should not be: the
 //! content of each revision is the model's, not what the server wrote. Where the model cannot say,
 //! as for a rollback that makes a zone over a frozen journal before the replay (which meets the
-//! freeze, open item O3), it takes either answer and still checks the content. A refused step must
-//! leave the running revision, the files of both zones in the generation and in the configuration
-//! root, the journal file and the rows of the history of journals as they were. A restore needs
-//! the command line and archives, so `tadoru/src/cli/tests/restore_stub.rs` holds it.
+//! freeze), it takes either answer and still checks the content. A refused step must leave the
+//! running revision, the files of both zones in the generation and in the configuration root, the
+//! journal file and the rows of the history of journals as they were. A restore needs the command
+//! line and archives, so `tadoru/src/cli/tests/restore_stub.rs` holds it.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::stub_patch::{
@@ -348,7 +348,7 @@ fn one_sequence(seed: u64, seen: &mut std::collections::BTreeMap<(&'static str, 
                     (Zone::Stub(_), Zone::Absent) => Expect::Lands,
                     (Zone::Stub(_), _) => expect(!blocked),
                     // A zone made over a journal that ends in a freeze meets the freeze before the
-                    // replay (open item O3).
+                    // replay.
                     (Zone::Absent, _) if before_replay && model.file == Some(true) => {
                         Expect::Either
                     }

@@ -3509,8 +3509,8 @@ impl ConfigManager {
 
 /// How deep a configuration tree is allowed to be.
 ///
-/// `zones/<zone-id>/records.zone` is three, and nothing in the storage layout
-/// is deeper. The bound is here because this walks a directory an operator
+/// `zones/<zone-id>/records.zone` is three, and no file of the configuration
+/// tree is deeper. The bound is here because this walks a directory an operator
 /// writes into, and a mistake there must not become an unbounded walk.
 const MAX_DEPTH: usize = 4;
 
@@ -12787,8 +12787,9 @@ mod tests {
         );
     }
 
-    /// A file somebody made stricter stays stricter. Writing the layout's mode
-    /// over a 0600 file widens it, which the storage layout forbids.
+    /// A file somebody made stricter stays stricter. Writing the mode of a
+    /// config file, 0640, over a 0600 file widens it, and a rewrite keeps a
+    /// narrower mode.
     #[cfg(unix)]
     #[test]
     fn projecting_does_not_widen_a_file_somebody_made_stricter() {
@@ -15566,8 +15567,8 @@ impl ConfigManager {
             // Through held directories, so a directory swapped for a link between the read above
             // and this write takes nothing out of the config root. The mode it already has,
             // narrowed to what the layout allows, rather than the layout's mode outright. A file
-            // somebody made 0600 stays 0600: the storage layout says to preserve a restrictive
-            // mode on rewrite, and writing 0640 over one widens it. Found by review.
+            // somebody made 0600 stays 0600: a rewrite keeps a narrower mode, and writing 0640
+            // over one widens it. Found by review.
             write_in_root(root, &entry.path, &contents)?;
 
             // Recorded as each file lands, not once at the end. A projection

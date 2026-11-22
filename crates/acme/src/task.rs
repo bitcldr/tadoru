@@ -1722,8 +1722,8 @@ mod tests {
         assert!(store.challenges().unwrap().is_empty());
     }
 
-    /// An order whose step 5 keeps a line wakes the task for a sweep in 10 minutes, though the
-    /// order failed and its backoff is an hour.
+    /// An order whose removal of its records keeps a line wakes the task for a sweep in 10 minutes,
+    /// though the order failed and its backoff is an hour.
     #[tokio::test]
     async fn an_order_that_keeps_a_line_wakes_for_a_sweep() {
         let authority = Authority::start(Vec::new()).await;
@@ -1769,8 +1769,8 @@ mod tests {
         );
     }
 
-    /// A line that step 5 of an order kept warns once: the sweep 10 minutes later that keeps it
-    /// again says so at the debug level alone.
+    /// A line that the removal at the end of an order kept warns once: the sweep 10 minutes later
+    /// that keeps it again says so at the debug level alone.
     #[tokio::test(flavor = "current_thread")]
     async fn a_kept_line_warns_once_from_the_order_to_the_sweep() {
         let authority = Authority::start(Vec::new()).await;

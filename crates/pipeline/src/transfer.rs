@@ -758,7 +758,7 @@ impl DnsService {
         if let Err(limit) = self.transfers.starts_within(requester.address(), now) {
             return busy(limit);
         }
-        // IXFR in this feature (decided on 2026-10-28). Where the serial C of the client equals
+        // IXFR, as the maintainer chose on 2026-10-28. Where the serial C of the client equals
         // the serial Z of the zone, or is ahead of it, the answer is one message with the SOA of
         // the zone, which takes no place of a transfer. Every other case, a distance of exactly
         // 2^31 included, gets the whole zone in the form of AXFR, so a client never keeps a copy

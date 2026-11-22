@@ -11,7 +11,7 @@ use config::{
     SweepFinished, SweepRecorded,
 };
 
-/// The word of "What blocks a sweep" for `outcome`, or `None` where nothing blocks it.
+/// The word of `blocked` in `expiry` of a zone for `outcome`, or `None` where nothing blocks it.
 fn reason(outcome: &ExpiryOutcome) -> Option<&'static str> {
     match outcome {
         ExpiryOutcome::Nothing => None,

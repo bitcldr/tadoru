@@ -32,7 +32,7 @@ pub(crate) enum RsaHash {
 }
 
 /// The fewest and the most bits of an RSA modulus this server takes: RFC 5702 section 2 at the top,
-/// and at the bottom the least that ring checks, which the design explains.
+/// and at the bottom 1024 bits, the least that the RSA verifiers of ring take.
 const RSA_BITS: core::ops::RangeInclusive<usize> = 1024..=4096;
 
 /// The largest RSA exponent ring takes, 2 to the power 33 less one.

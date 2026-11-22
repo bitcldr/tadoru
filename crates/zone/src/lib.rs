@@ -2663,12 +2663,12 @@ impl Zone {
     /// real edge in the chain graph. Its target is the same whatever name matched the wildcard,
     /// so the graph this walks is exactly as static as one built from ordinary CNAMEs alone.
     /// Skipping it let `*.a IN CNAME x.b` beside `*.b IN CNAME x.a`
-    /// pass validation and loop at query time instead, found by Codex review.
+    /// pass validation and loop at query time instead, found by review.
     ///
     /// An empty non-terminal is checked before the wildcard, the same order `look_up` already
     /// keeps. `name` existing as one, on its own, is reason enough to stop there with no alias:
     /// it is a real name in the zone, and a wildcard only ever covers a name with no existence
-    /// of its own. A second Codex pass found this order missing here, where a CNAME target that
+    /// of its own. A second pass of review found this order missing here, where a CNAME target that
     /// only an empty non-terminal explains read as a wildcard match and a false loop.
     ///
     /// A name at or below a cut is not data of this zone, so the chain leaves the zone there. A
@@ -4539,7 +4539,7 @@ files   IN CNAME nas
     }
 
     #[test]
-    fn reads_the_zone_of_the_feature_file() {
+    fn reads_the_home_zone() {
         let zone = home();
         assert_eq!(zone.id().as_str(), "home-arpa");
         assert_eq!(zone.apex(), &name("home.arpa"));
@@ -4652,7 +4652,7 @@ files   IN CNAME nas
     }
 
     /// RFC 4592 section 4.9: a wildcard owner can itself be an empty non-terminal, holding no
-    /// record of its own because a name below it does. Codex review found this returning NXDOMAIN,
+    /// record of its own because a name below it does. Review found this returning NXDOMAIN,
     /// the same defect that the "half a wildcard" argument warned against.
     #[test]
     fn a_wildcard_that_is_only_an_empty_non_terminal_still_answers_nodata() {
@@ -7726,7 +7726,7 @@ ns.iot     IN A  192.168.6.2
 
     /// Two wildcards whose CNAMEs point into each other loop the same as two ordinary names do.
     ///
-    /// Codex review found this passing validation and looping at query time instead, because
+    /// Review found this passing validation and looping at query time instead, because
     /// `check_chains` only ever followed a literal owner's alias. `q.a.home.arpa` never has one
     /// of its own: it synthesizes from `*.a.home.arpa`, to `x.b.home.arpa`, which synthesizes
     /// from `*.b.home.arpa`, back to `x.a.home.arpa`, which synthesizes from `*.a.home.arpa`
@@ -7740,7 +7740,7 @@ ns.iot     IN A  192.168.6.2
 
     /// A wildcard's CNAME target can be an empty non-terminal without that being a loop.
     ///
-    /// A second Codex pass found `chain_alias` skipping the `empty` check `look_up` already
+    /// A second pass of review found `chain_alias` skipping the `empty` check `look_up` already
     /// keeps: `q.a.home.arpa` is a real name here, because `z.q.a.home.arpa` holds a record, and
     /// a real name with no alias of its own ends a chain. Reading it as covered by `*.a`'s own
     /// wildcard instead made this valid zone refuse itself as a false loop.

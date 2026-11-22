@@ -1,9 +1,9 @@
 //! `PUT /api/blocking/sources/{id}/list`: the upload of a list file.
 //!
 //! The route takes the text of a list, checks it as the pass reads it, and writes it into the config
-//! root as `blocklists/<id>.txt`, with its `[[source]]`, in one revision. It runs the parts of this
-//! module in the order of "The work", by one deadline that counts from the head of the request, and
-//! answers from [`Landed`] alone. A list that holds less of the list before than its source asks for
+//! root as `blocklists/<id>.txt`, with its `[[source]]`, in one revision. It runs the parts of the
+//! upload by one deadline that counts from the head of the request, and answers from [`Landed`]
+//! alone. A list that holds less of the list before than its source asks for
 //! is `409 list-shrinks`, and the same request with `accept` and its checksum lands the file and
 //! runs the pass that takes it, pinned to the revision (`Refresher::accept_after`).
 

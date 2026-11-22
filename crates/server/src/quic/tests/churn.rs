@@ -691,7 +691,7 @@ fn an_untracked_accept_closes_the_doors_of_every_endpoint() {
 /// The ends: an accept that quinn refuses, a handshake past its deadline, a loop
 /// aborted while a handshake runs, and a task of a connection cancelled before its first poll.
 /// After each one the counts read the control's alone, and its client has its other seat back.
-/// Break: a failed accept that leaks its places (q9 of v1).
+/// Break: a failed accept that leaks its places.
 #[test]
 fn each_end_returns_each_count_once() {
     let tally = testing::Tally::default();

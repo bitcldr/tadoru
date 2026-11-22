@@ -3,6 +3,18 @@
 //! the publish under the source generation.
 //!
 //! The renewal task decides when an order runs. This file runs one.
+//!
+//! A DNS-01 challenge takes five steps, and the comments of this file name them by number:
+//!
+//! 1. Write the line of the record, with the id of its add, into `pki/acme/challenges.toml`, and
+//!    sync it.
+//! 2. Add the record through a command with that id, and wait for its outcome. Where no outcome
+//!    comes, send the same id again.
+//! 3. Wait until every name server of the zone answers with the record.
+//! 4. POST to the challenge, and poll the authorization.
+//! 5. Remove the record through a command, whatever the result. Each try writes a new id for the
+//!    removal into the line before the command goes, and the line goes only after the outcome
+//!    settles as applied, gone or final.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -473,7 +485,8 @@ impl Run<'_> {
                     then
                 }
                 // Steps 1 and 2: every record goes in before the first check. Step 3: every name
-                // server holds it.
+                // server holds it. Step 4 is the request that `then` holds, the POST to the
+                // challenge.
                 Step::Publish { challenges, then } => {
                     let published = self.publish_dns01(&challenges, submitted).await?;
                     self.wait_dns01(&published).await?;

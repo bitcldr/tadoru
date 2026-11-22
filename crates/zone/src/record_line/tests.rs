@@ -450,7 +450,7 @@ fn a_record_of_another_class_is_class() {
     assert_eq!(record_line(&soa), Err(NotAddable::Class));
 }
 
-/// Each of the 65,536 types against the lists of the design, written out by hand: OPT is `opt`,
+/// Each of the 65,536 types against lists written out by hand: OPT is `opt`,
 /// the reserved 0 and 65535 and the 128 types from 128 to 255 are `not-data`, type 200 among them,
 /// the SOA is `soa`, the five types that a signer makes are `signer-type`, and every other type is
 /// taken, CDS and CDNSKEY among them.

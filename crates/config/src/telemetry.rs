@@ -21,8 +21,8 @@ pub const ZONE_CLOCK_HELD: &str = "dns_zone_clock_held";
 /// removal.
 pub const RECORDS_EXPIRED: &str = "dns_records_expired_total";
 /// What holds a record of a zone past its expiry time, by zone id and reason: 1 for its reason
-/// now, and 0 for a reason that it had ("What blocks a sweep"). The scheduler of the binary sets it
-/// at each report.
+/// now, and 0 for a reason that it had. A reason is a word of `blocked` in `expiry` of a zone. The
+/// scheduler of the binary sets it at each report.
 pub const EXPIRY_BLOCKED: &str = "dns_record_expiry_blocked";
 /// The label of [`SERIAL_MOVES`] and of [`WITNESS_STOPS`].
 pub const REASON: &str = "reason";

@@ -166,7 +166,7 @@ pub const BLOCKLISTS: &[KnownList] = &[
     //   file read with nothing invalid that day (`crates/blocklist/tests/lists/README.md`, commit
     //   2bd00b6d).
     // - The license: https://github.com/hagezi/dns-blocklists/blob/main/LICENSE, the page that the
-    //   header names. Zeus read it on 2026-11-09 with a web fetch: the GNU GPL version 3 of
+    //   header names. Read on 2026-11-09 with a web fetch: the GNU GPL version 3 of
     //   29 June 2007, with no notice of the project, no grant of a later version and no other terms.
     //   So `GPL-3.0-only`.
     // - `subtree`: the same list written as `*.name` is `crates/blocklist/tests/lists/hagezi-pro.txt`,
@@ -197,7 +197,7 @@ pub const BLOCKLISTS: &[KnownList] = &[
     //   read with nothing invalid that day (`crates/blocklist/tests/lists/README.md`, commit
     //   2bd00b6d).
     // - The license: https://github.com/sjhgvr/oisd/blob/main/LICENSE, the page that the header
-    //   names. Zeus read it on 2026-11-09 with a web fetch: the GNU GPL version 3 of 29 June 2007,
+    //   names. Read on 2026-11-09 with a web fetch: the GNU GPL version 3 of 29 June 2007,
     //   with no notice of the project, no grant of a later version and no other terms. So
     //   `GPL-3.0-only`.
     // - `subtree`: lines 12 and 13 of the header say "All domains and their subdomains should be

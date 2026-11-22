@@ -204,8 +204,7 @@ fn cache_control(file: &File) -> &'static str {
 
 const NO_CACHE: &str = "no-cache";
 
-/// The headers of every console answer ("What an answer carries"). No `Strict-Transport-Security`
-/// and no `Server`.
+/// The headers of every console answer. No `Strict-Transport-Security` and no `Server`.
 fn console_headers(headers: &mut HeaderMap, policy: &HeaderValue, cache: &'static str) {
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     headers.insert(header::CONTENT_SECURITY_POLICY, policy.clone());

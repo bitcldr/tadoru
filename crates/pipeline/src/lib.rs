@@ -7752,7 +7752,7 @@ impl DnsService {
         // this answer is about which resolver a browser uses. They
         // sit after the three checks above rather than before, because each of those three is the
         // operator saying "stop filtering", and a server that filters nothing has no business
-        // telling Firefox that it does. Codex review found the first draft, which ran them ahead
+        // telling Firefox that it does. Review found the first draft, which ran them ahead
         // of the switch and so left `tadoru blocking disable` unable to bring Private Relay
         // back. Only `canary` and `private_relay` turn these off, and `built_in` reads both from
         // the group.
@@ -12513,7 +12513,7 @@ fn blocked_record<'a>(question: &Question<'a>, rdata: RData<'a>, ttl: Ttl) -> Re
 ///
 /// The group label follows `store_clients`, the same as the log column: a counter per group is
 /// behavior per machine where a group holds one machine. Found by review,
-/// twice. The second time was Codex, on the copy of this that `built_in_answer` held, which a
+/// twice. The second time was on the copy of this that `built_in_answer` held, which a
 /// later privacy change could have missed.
 fn count_blocked(source: &str, group: &Group, policy: &Policy) {
     counter!(
@@ -13435,10 +13435,9 @@ fn held_to_stops(
 /// Two shapes keep the answer section as it arrived. A chain that did not end cleanly is one: two
 /// aliases at one name and a chain past the bound both leave a set of names that stops early, and a
 /// scrub against it takes the answer's last record out. That is a broken answer rather than a
-/// refused one. Such an answer is refused where the blocking policy runs,
-/// and the task list of that file carries making the refusal reach every path. Review found the
-/// truncated chain, and was right again that leaving the answer alone is a bypass until that task
-/// lands.
+/// refused one. Such a reply is refused on every path, not only where a rule can block: the
+/// forwarder and the walk read each reply as it arrives, and one whose chain they cannot walk fails
+/// its attempt. Review found the truncated chain.
 ///
 /// A question in every class is the other. `alias_at` matches the class of a record against the
 /// question's, so such a question walks no chain at all, and a scrub against an empty walk takes
@@ -14920,8 +14919,8 @@ mod tests {
         }
     }
 
-    /// The oversized name is the fixture the phase needs to show a truncated
-    /// answer on the wire. The budget is the smaller of what the peer asks for
+    /// The oversized name is the fixture that shows a truncated answer on the
+    /// wire. The budget is the smaller of what the peer asks for
     /// and what this server will send, and a peer that sends no OPT record is
     /// held to 512 bytes, so each of those gets its own case. Without them, a
     /// server that always clamped UDP to 512 would pass.
@@ -20477,7 +20476,7 @@ mod tests {
     /// with no upstream proves nothing about which path answered. Here a name that goes upstream
     /// is SERVFAIL after the deadline, and a built-in answer is NXDOMAIN at once.
     ///
-    /// A task owns the socket and reads into a bucket forever, which is the part Codex review
+    /// A task owns the socket and reads into a bucket forever, which is the part review
     /// fixed. The first version bound the port and dropped it on the way out. A send to a closed
     /// local port is refused at once, so every test passed without a query ever leaving and
     /// without the deadline ever elapsing, and the same port could be handed to something else.
@@ -20503,7 +20502,7 @@ mod tests {
         let service = with_dead_upstream(blocking(&["ads.example.com"], &[], &[], &[])).await;
 
         // `ANY` among them, because a client that sends it gets the same answer as one that asks
-        // for a type. Codex review asked for it.
+        // for a type. Review asked for it.
         for qtype in [
             RecordType::A,
             RecordType::AAAA,
@@ -20543,7 +20542,7 @@ mod tests {
     /// The control every test below leans on, so it is proved once here rather than assumed. An
     /// ordinary name is SERVFAIL and it takes the deadline to get there, which is a query that
     /// left the process. The canary is NXDOMAIN and it takes almost none, which is a query that
-    /// did not. Codex review asked for this: with the socket dropped, both answers were fast
+    /// did not. Review asked for this: with the socket dropped, both answers were fast
     /// failures and every assertion below held for the wrong reason.
     #[tokio::test]
     async fn an_ordinary_name_spends_the_deadline_and_the_canary_does_not() {
@@ -20605,9 +20604,9 @@ mod tests {
     ///
     /// Three ways for an operator to say "do not filter this", each its own service: the disable
     /// switch, a bypassed client, and a group with `blocking = false`. A server that filters
-    /// nothing must not tell Firefox that it filters, and an operator running `tadoru blocking
-    /// disable` to find out whether this server is the cause has to get a straight answer. Codex
-    /// review found the first draft, which answered the canary through all three.
+    /// nothing must not tell Firefox that it filters, and an operator running
+    /// `tadoru blocking disable` to find out whether this server is the cause has to get a straight
+    /// answer. Review found the first draft, which answered the canary through all three.
     #[tokio::test]
     async fn what_stops_filtering_stops_the_canary() {
         let query = query_for(CANARY, RecordType::A);
@@ -20653,7 +20652,7 @@ mod tests {
     /// The row of a query the switch turned off says `disabled`, canary or not.
     ///
     /// The half of the reorder a rcode cannot show. A built-in answer ahead of the switch wrote
-    /// `applied` while blocking was off, which is a log an operator cannot read. Found by Codex
+    /// `applied` while blocking was off, which is a log an operator cannot read. Found by
     /// review: the switch is the narrow form of a bypass of everything, and both have to mean the
     /// same thing.
     #[tokio::test]
@@ -21739,7 +21738,7 @@ mod tests {
 
         let rows = wait_for_rows(&telemetry.store, 2);
         // By the name asked for rather than by the origin, so a row that carried the other
-        // origin fails here. Found by Codex review: the first version looked a row up by its
+        // origin fails here. Found by review: the first version looked a row up by its
         // origin, which held with the two origins swapped.
         let found = |asked: &str| {
             rows.iter()
@@ -21782,7 +21781,7 @@ mod tests {
             );
         }
         // And apart from each other and from the other two bracketed labels, so no two kinds of
-        // block share one line of the counter. Found by Codex review, which pointed out that the
+        // block share one line of the counter. Found by review, which pointed out that the
         // refusal above holds even where both labels read the same.
         let labels = [
             BuiltIn::Canary.label(),
@@ -21802,7 +21801,7 @@ mod tests {
     ///
     /// `built_in` compares a parsed const against the question, and a const that does not parse
     /// matches nothing at all. So a wrong length byte turns the feature off in silence rather
-    /// than failing anywhere. That already happened once in this file, and Codex review asked
+    /// than failing anywhere. That already happened once in this file, and review asked
     /// for the test that catches it.
     #[test]
     fn every_built_in_name_parses_to_what_it_says() {
@@ -33860,7 +33859,7 @@ mod tests {
         );
     }
 
-    /// The saving this feature exists for. Fifty clients asking one question in
+    /// The saving that coalescing exists for. Fifty clients asking one question in
     /// one moment produce fifty cache misses, and without coalescing that is
     /// fifty upstream queries.
     #[tokio::test]

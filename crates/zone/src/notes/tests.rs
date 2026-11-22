@@ -71,8 +71,8 @@ fn soa(zone: &Zone) -> Record<'static> {
         .clone()
 }
 
-/// The comment after a record, the comment after its mark, and the comment of an `;off` line, as
-/// the design writes them. A comment of blanks alone and a mark alone give none. Breaks: take the
+/// The comment after a record, the comment after its mark, and the comment of an `;off` line, each
+/// written out by hand. A comment of blanks alone and a mark alone give none. Breaks: take the
 /// comment from its `;` whatever its mark in `master::record_comment`, and `test page` reads with
 /// the mark; push no `off_comments` in the reader, and the `;off` line has none.
 #[test]

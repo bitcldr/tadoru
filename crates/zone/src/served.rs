@@ -607,9 +607,11 @@ mod tests {
     /// RFC 6761 section 6.3 makes every name under it loopback, so the apex and the names below both
     /// answer addresses. A question for another type is the negative answer that section asks for.
     ///
-    /// `localhost. SOA` and `localhost. NS` are the other half of the recorded deviation: the section
-    /// asks for a negative answer to every question that is not an address, and these two answer their
-    /// records. The design file holds the reason, and this test pins it.
+    /// `localhost. SOA` and `localhost. NS` are the one deviation from that section: it asks for a
+    /// negative answer to every question that is not an address, and these two answer their
+    /// records. `localhost` resolves to the machine that asks, so its zone holds data, and each
+    /// negative answer of a zone carries its SOA: a zone that denied its own SOA would contradict
+    /// itself. This test pins it.
     #[test]
     fn localhost_answers_addresses_and_its_own_records() {
         let zones = built();
