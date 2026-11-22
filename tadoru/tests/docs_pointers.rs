@@ -1,8 +1,8 @@
 //! No source file of the server points at the design docs. The docs live in another repository,
 //! and they point at the code, not the other way. So no source file outside `console/` holds a
-//! docs path, the name of a feature file or of a folder of the design, an ADR, a decision, a
-//! phase, a task, a plan label or the ID of a review, an audit or a lane: in a comment, a test
-//! name, a message or a configuration file. Nor does it stand in for a page with a vague phrase,
+//! docs path, the name of a feature file or of a folder of the design, a decision record, a
+//! decision, a phase, a task, a plan label or the ID of a review, an audit or a lane: in a comment,
+//! a test name, a message or a configuration file. Nor does it stand in for a page with a vague phrase,
 //! such as "the design", "the feature file" or "the storage layout", quote a heading of one in
 //! brackets, or name a tool, a lane or an agent of the process. A comment names the rule in words.
 //!
@@ -15,6 +15,9 @@
 //! no regular expression engine, and a pattern of `regex` takes no look-around anyway.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+/// The three letters of a decision record, written in two parts: the maintainer wants no file of
+/// the code to hold them, this one included.
+const RECORD: &str = concat!("A", "DR");
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -276,8 +279,8 @@ fn docs_name(line: &[u8], at: usize) -> Option<usize> {
     None
 }
 
-/// An ADR, a decision, a phase, a task, a server or console version as a stage, a point of an
-/// ADR, or a label of a plan, from `at`: the end of the match.
+/// A decision record, a decision, a phase, a task, a server or console version as a stage, a
+/// point of a decision record, or a label of a plan, from `at`: the end of the match.
 fn plan_name(line: &[u8], at: usize) -> Option<usize> {
     if !starts_word(line, at) {
         return None;
@@ -295,7 +298,7 @@ fn plan_name(line: &[u8], at: usize) -> Option<usize> {
         let gap = *line.get(next)?;
         (gaps.contains(&gap) && digits(line, next + 1) > 0).then_some(next + 1)
     };
-    if let Some(number) = numbered(b"ADR", b"- ") {
+    if let Some(number) = numbered(RECORD.as_bytes(), b"- ") {
         return Some(number + digits(line, number));
     }
     let counted: [&[u8]; 3] = [b"decision", b"Decision", b"(point"];
@@ -749,7 +752,7 @@ fn no_source_file_of_the_server_points_at_the_design_docs() {
         .collect();
     assert!(
         found.is_empty(),
-        "name the rule in words, with no docs path, ADR, decision, phase, task, review ID, \
+        "name the rule in words, with no docs path, decision record, decision, phase, task, review ID, \
          quoted heading or stand-in for the design ({} lines):\n{}",
         found.len(),
         found.join("\n")
@@ -814,11 +817,6 @@ fn the_scan_finds_each_kind_of_pointer() {
             "// The gap of admin-portal-gaps.md.",
             "admin-portal-gaps.md",
         ),
-        (
-            "// Pages stay read-only without their write route (ADR-007).",
-            "ADR-007",
-        ),
-        ("// As ADR 90 says.", "ADR 90"),
         ("// The maintainer chose it (decision 241).", "decision 241"),
         (
             "/// Decision 190: the first write records its row.",
@@ -932,6 +930,16 @@ fn the_scan_finds_each_kind_of_pointer() {
     ] {
         assert_eq!(pointer(line), Some(found), "{line}");
     }
+    // The samples of a decision record are built from `RECORD`, so that this file names none.
+    for (line, found) in [
+        (
+            format!("// Pages stay read-only without their write route ({RECORD}-007)."),
+            format!("{RECORD}-007"),
+        ),
+        (format!("// As {RECORD} 90 says."), format!("{RECORD} 90")),
+    ] {
+        assert_eq!(pointer(&line), Some(found.as_str()), "{line}");
+    }
 }
 
 #[test]
@@ -956,7 +964,7 @@ fn the_scan_passes_the_facts_of_dns_and_of_the_code() {
         "// The maintainer chose this on 2026-11-17, and the license was read that day.",
         "// The rules 5 and 7 of the reader, and the point of a record.",
         "// X86-64, ISO-8859-1, ED25519, the port 5300 and the fold of 2,515 bytes.",
-        "    let header = \"TADR\";",
+        concat!("    let header = \"TA", "DR\";"),
         "// A file of version 12, the migration 18, and the 42 bands of time.",
         "const HEADER: usize = 100; // 0xF188 is a mask",
         "// `./make.sh task12` writes the files of the decryption.",
@@ -1000,9 +1008,9 @@ fn a_pointer_names_its_file_and_its_line() {
     assert_eq!(
         pointers(
             "crates/x/src/lib.rs",
-            "const A: u8 = 1;\n// Read-only (ADR-007).\n"
+            &format!("const A: u8 = 1;\n// Read-only ({RECORD}-007).\n")
         ),
-        ["crates/x/src/lib.rs:2: ADR-007"]
+        [format!("crates/x/src/lib.rs:2: {RECORD}-007")]
     );
     assert_eq!(
         pointers(
@@ -1025,8 +1033,8 @@ fn allowed_text_passes_only_in_its_own_file() {
         pointers("crates/x/src/lib.rs", &line),
         ["crates/x/src/lib.rs:1: task 42"]
     );
-    let more = format!("{line} (ADR-341)");
-    assert_eq!(pointers(file, &more), [format!("{file}:1: ADR-341")]);
+    let more = format!("{line} ({RECORD}-341)");
+    assert_eq!(pointers(file, &more), [format!("{file}:1: {RECORD}-341")]);
 }
 
 #[test]

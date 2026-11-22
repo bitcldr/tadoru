@@ -814,10 +814,13 @@ mod tests {
             "the page points into the design tree: {}",
             around(&rendered, "docs/")
         );
+        // The three letters of a decision record, written in two parts: the maintainer wants no
+        // file of the code to hold them, this one included.
+        let record = concat!("A", "DR");
         assert!(
-            !rendered.contains("ADR"),
+            !rendered.contains(record),
             "the page cites a decision: {}",
-            around(&rendered, "ADR")
+            around(&rendered, record)
         );
 
         // A numbered design file with no path in front of it is a pointer too, and
