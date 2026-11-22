@@ -1,8 +1,8 @@
-//! The rules of the records of one transfer of a zone (`docs/12-zone-replication/02-axfr.md`, "The
-//! order of the records"), as the fuzz target `zone_read`, the replay of the regressions in
-//! `tests/regressions.rs` and the tests of the crate hold them, so all check the same thing. Each
-//! includes this file by its path, and no crate exports it. It names `dns-proto` alone, and reads
-//! what it checks from its arguments, so it shares no code with the zone.
+//! The rules of the records of one transfer of a zone, as the fuzz target `zone_read`, the replay
+//! of the regressions in `tests/regressions.rs` and the tests of the crate hold them, so all check
+//! the same thing. Each includes this file by its path, and no crate exports it. It names
+//! `dns-proto` alone, and reads what it checks from its arguments, so it shares no code with the
+//! zone.
 
 use dns_proto::{Record, RecordType};
 

@@ -1,10 +1,10 @@
-//! How much memory the readers of a journal hold at once (ADR-171, review JFF-002 of the frames).
+//! How much memory the readers of a journal hold at once.
 //!
-//! `Frames` reads each record of a frame, checks it and drops it, so it holds the frame, one decoded
-//! record and that record written again. `journal::read` keeps each record that it decodes, and no
-//! second copy of the frame. `journal::outline` keeps no record and no copy (review JFFP-007). A
-//! short record decodes to several times its octets, and a record of SVCB or APL of the worst shape
-//! to many times, which is why a reader that keeps them shows.
+//! `Frames` reads each record of a frame, checks it and drops it, so it holds the frame, one
+//! decoded record and that record written again. `journal::read` keeps each record that it decodes,
+//! and no second copy of the frame. `journal::outline` keeps no record and no copy. A short record
+//! decodes to several times its octets, and a record of SVCB or APL of the worst shape to many
+//! times, which is why a reader that keeps them shows.
 //!
 //! How each case is measured, with its control, is in `tests/support/peak.rs`, which `config`
 //! includes too. Each control holds what its case must not. So a measure that cannot see it fails
@@ -286,11 +286,11 @@ fn the_outline_of_a_frame_holds_no_record() {
     }
 }
 
-/// The peaks of the readers over the journals of the three cases above, for
-/// `docs/99-reference/benchmarks.md`. It prints them, and each step checks what it read, so a build
-/// before ADR-171 runs it too. Its children run as the first case, because the harness starts a
-/// child without `--ignored`. Run by hand, in a release build:
-/// `cargo test -p zone --release --test memory -- --ignored --nocapture measure_the_peaks`.
+/// The peaks of the readers over the journals of the three cases above, for the benchmarks. It
+/// prints them, and each step checks what it read, so an earlier build runs it too. Its children
+/// run as the first case, because the harness starts a child without `--ignored`. Run by hand, in a
+/// release build: `cargo test -p zone --release --test memory -- --ignored --nocapture
+/// measure_the_peaks`.
 #[test]
 #[ignore = "a measure for the benchmark page, run by hand"]
 fn measure_the_peaks_of_the_readers() {

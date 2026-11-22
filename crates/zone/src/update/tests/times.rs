@@ -1,6 +1,5 @@
-//! The time of a record in the zone (A1a2 of ADR-156, `10-dynamic-updates-later.md`): from the
-//! marks of the files, through every change of the zone, as literal maps. The expected times are
-//! written out here, never computed by the code under test.
+//! The time of a record in the zone: from the marks of the files, through every change of the zone,
+//! as literal maps. The expected times are written out here, never computed by the code under test.
 
 use std::num::NonZeroU64;
 
@@ -187,12 +186,13 @@ fn sent<T>(item: T) -> Sent<T> {
 
 /// The oracle of the writers, part 1: what an update and an edit do to the times, each case with
 /// its expected map written out. A removal and a turn off drop the time of their record, a turn on
-/// gives none, a new record is static, a delete and an add of the same record keeps
-/// its time, and a change of the SOA (every change has one) keeps the others. A new lifetime and a
-/// new case of the owner are a removal and an add of one identity, so the record keeps its time
-/// (A1a4). Each zone after holds only timed keys that it serves, and its export, which writes
-/// the mark of every time since A2b-3, reads back with the same times. Breaks: keep the time of a removed record in `Replaying::remove_as_written`; drop the
-/// carry of `Change::carry_times`, and the rows of a replacement lose the time.
+/// gives none, a new record is static, a delete and an add of the same record keeps its time, and a
+/// change of the SOA (every change has one) keeps the others. A new lifetime and a new case of the
+/// owner are a removal and an add of one identity, so the record keeps its time. Each zone after
+/// holds only timed keys that it serves, and its export, which writes the mark of every time, reads
+/// back with the same times. Breaks: keep the time of a removed record in
+/// `Replaying::remove_as_written`; drop the carry of `Change::carry_times`, and the rows of a
+/// replacement lose the time.
 #[test]
 fn the_writers_keep_and_drop_the_times() {
     let www = || data("www", Class::IN, 60, a(80));
@@ -287,11 +287,11 @@ fn the_replay_of_an_update_gives_its_times() {
     }
 }
 
-/// `Zone::times` is in canonical DNS order: the owner by RFC 4034 section 6.1, then the type number,
-/// then the canonical data. At the apex a timed A record comes before the timed NS set, where the
-/// export writes the NS set first, and two A records of one owner come in the order of their data,
-/// not of the file (A1C-002). Breaks: compare the owners alone, and the file order stands; put the
-/// NS set first, as the export does.
+/// `Zone::times` is in canonical DNS order: the owner by RFC 4034 section 6.1, then the type
+/// number, then the canonical data. At the apex a timed A record comes before the timed NS set,
+/// where the export writes the NS set first, and two A records of one owner come in the order of
+/// their data, not of the file. Breaks: compare the owners alone, and the file order stands; put
+/// the NS set first, as the export does.
 #[test]
 fn the_times_are_in_canonical_dns_order() {
     let text = "$TTL 300
@@ -314,10 +314,10 @@ two      A     192.0.2.10 ;refreshed=2026-10-04T00:00:00Z
     );
 }
 
-/// A zone built from records keeps only the times of the records it serves: a time of a record
-/// that left it is dropped, so it cannot come back with a record of its identity (A1C-001).
-/// `Zone::times_are_held` holds the invariant, and reads a stray time as broken. Break: assign the
-/// times in `Zone::with_records_and_off` with no filter.
+/// A zone built from records keeps only the times of the records it serves: a time of a record that
+/// left it is dropped, so it cannot come back with a record of its identity. `Zone::times_are_held`
+/// holds the invariant, and reads a stray time as broken. Break: assign the times in
+/// `Zone::with_records_and_off` with no filter.
 #[test]
 fn a_zone_keeps_only_the_times_of_the_records_it_serves() {
     let zone = marked();
@@ -345,8 +345,8 @@ fn a_zone_keeps_only_the_times_of_the_records_it_serves() {
     assert!(!stray.times_are_held());
 }
 
-/// The oracle of the writers, part 3 (A1a4): a replacement with the same identity carries the time
-/// of the record, in the zone after and in the frame. A new lifetime by an update carries it in
+/// The oracle of the writers, part 3: a replacement with the same identity carries the time of the
+/// record, in the zone after and in the frame. A new lifetime by an update carries it in
 /// `Change.times`, and `Transaction::change` writes it on that add alone. A new case of a name in
 /// the data, a CNAME whose target changes case, carries it too, because the identity reads the data
 /// in canonical form. A new lifetime by the API (`set_ttl`) carries it. Breaks: carry by the record
@@ -451,10 +451,10 @@ fn a_replacement_with_another_identity_carries_no_time() {
     }
 }
 
-/// A removal drops the time of its record in the sets that a replay or an update works on, not
-/// only in the zone after: the filter of `Zone::with_records_and_off` runs only at the end, and
-/// from A1a4 on the carry of a replacement hides the drop from the other tests. Break: keep the
-/// time in `Replaying::remove_as_written`.
+/// A removal drops the time of its record in the sets that a replay or an update works on, not only
+/// in the zone after: the filter of `Zone::with_records_and_off` runs only at the end, and the
+/// carry of a replacement hides the drop from the other tests. Break: keep the time in
+/// `Replaying::remove_as_written`.
 #[test]
 fn a_removal_drops_the_time_in_the_sets_it_replays() {
     let zone = marked();
@@ -494,7 +494,7 @@ fn an_update_takes_a_time_at_the_last_moment_of_a_mark() {
 
 /// Every constructor of a zone keeps a time only for a record that it serves and that is no SOA,
 /// which never ages. A time on the SOA and one on a record that left the zone both go. Review found
-/// the SOA let through (A1BP-003). Breaks: keep the SOA in `Zone::keep_times`, or keep every key.
+/// the SOA let through. Breaks: keep the SOA in `Zone::keep_times`, or keep every key.
 #[test]
 fn a_zone_keeps_no_time_on_the_soa_or_on_a_record_it_does_not_serve() {
     let zone = marked();
@@ -522,8 +522,8 @@ fn a_zone_keeps_no_time_on_the_soa_or_on_a_record_it_does_not_serve() {
 }
 
 /// The bound of a zone of each kind of line, counted by hand from the master line of each record
-/// (`owner lifetime class type data`) and the slack of ADR-094, with 32 octets for the mark of the
-/// one timed record:
+/// (`owner lifetime class type data`) and the slack of the checkpoint, with 32 octets for the mark
+/// of the one timed record:
 ///
 /// - the head: `home.arpa.` 10, and 25: 35
 /// - the SOA: `home.arpa. 300 IN SOA ns.home.arpa. admin.home.arpa. 1 3600 600 604800 300` 74,
@@ -610,9 +610,9 @@ fn edited(zone: &Zone, lists: Lists) -> Applied {
 ///
 /// Breaks: count the line of a time change again in `Change::text_bound_after` (the set and the
 /// clear rows); judge the adds before the removals (the frame that removes and adds `www`); take
-/// the old time of a removed record as none (the removal row); compare the identity by its key
-/// and its lifetime in `Zone::serves_as_written`, which reads a new case as a time change (the two
-/// rows of a case). Review found no row of a case (B1N-003).
+/// the old time of a removed record as none (the removal row); compare the identity by its key and
+/// its lifetime in `Zone::serves_as_written`, which reads a new case as a time change (the two rows
+/// of a case). Review found no row of a case.
 #[test]
 fn the_bound_after_a_change_moves_by_its_lines_and_marks() {
     let zone = marked();
@@ -746,7 +746,7 @@ fn the_bound_after_a_change_moves_by_its_lines_and_marks() {
 /// the DS of a cut, a TXT record and a record of a type in the generic form, and beside them the
 /// SOA, an ANAME and a record turned off, which take no mark. The marked zone counts 160 octets
 /// more, 32 for each timed record whatever its type. Review found every row of the bound on an
-/// address or an alias (B1C-001). Break: give a DS no mark in `Zone::record_text_bound`.
+/// address or an alias. Break: give a DS no mark in `Zone::record_text_bound`.
 #[test]
 fn a_mark_counts_the_same_on_each_type_of_record() {
     let text = |mark: &str| {
@@ -790,8 +790,8 @@ fn a_bound_below_the_mark_that_a_clear_takes_drifted() {
 
 /// `Times` holds one time per record in canonical DNS order, whatever the order of its list: `web`
 /// before `www`. It refuses a record twice by its identity, at the same lifetime, at another one,
-/// or in another case of the owner, so the order of a list never decides which time a frame writes
-/// (A1BP-004). Breaks: sort nothing in `Times::new`; take a record twice.
+/// or in another case of the owner, so the order of a list never decides which time a frame writes.
+/// Breaks: sort nothing in `Times::new`; take a record twice.
 #[test]
 fn times_are_in_canonical_order_with_one_entry_per_record() {
     let www = Record::new(at("www"), Class::IN, Ttl::new(60).unwrap(), a(80));
@@ -819,11 +819,11 @@ fn times_are_in_canonical_order_with_one_entry_per_record() {
     }
 }
 
-/// A change takes a time only for a record that it adds as written, and none on the SOA (B3C-002).
-/// A time on a record that it turns on is taken, for the change of a checkpoint, and its frame
-/// refuses it, as it refuses a time on a record that the change does not add: no frame drops a time
-/// without a word (B3C-003). Breaks: drop the check of the adds in `Change::with_times`, or of the
-/// SOA; drop the check of the times in `Transaction::change`.
+/// A change takes a time only for a record that it adds as written, and none on the SOA. A time on
+/// a record that it turns on is taken, for the change of a checkpoint, and its frame refuses it, as
+/// it refuses a time on a record that the change does not add: no frame drops a time without a
+/// word. Breaks: drop the check of the adds in `Change::with_times`, or of the SOA; drop the check
+/// of the times in `Transaction::change`.
 #[test]
 fn a_change_takes_times_for_its_adds_and_its_frame_only_for_new_records() {
     let www = Record::new(at("www"), Class::IN, Ttl::new(60).unwrap(), a(80));
@@ -897,10 +897,10 @@ fn a_change_takes_times_for_its_adds_and_its_frame_only_for_new_records() {
     );
 }
 
-/// The times that a change carries are in canonical DNS order, whatever the order of its adds:
-/// `ab` before `b`, where the update keeps its owners in the order of their keys, which puts `b`
-/// first (a label of one octet before one of two). Review found a test whose owners came sorted
-/// already (B3N-005, A1BP-006). Break: sort nothing in `Times::new`.
+/// The times that a change carries are in canonical DNS order, whatever the order of its adds: `ab`
+/// before `b`, where the update keeps its owners in the order of their keys, which puts `b` first
+/// (a label of one octet before one of two). Review found a test whose owners came sorted already.
+/// Break: sort nothing in `Times::new`.
 #[test]
 fn the_carried_times_are_in_canonical_order() {
     let text = format!(
@@ -1018,9 +1018,9 @@ fn a_time_change_that_changes_nothing_is_the_empty_change() {
 
 /// A change of times alone is refused for a record that the zone does not serve as written (at
 /// another lifetime, in another case of the owner, or not at all), for the SOA, and for a record
-/// named twice. The whole list is checked before an entry that changes nothing goes, so two
-/// entries of `www` that change nothing are refused too (A1BP-010). Breaks: check a record twice
-/// after the no-ops go; take the SOA; take a record that the zone serves at another lifetime.
+/// named twice. The whole list is checked before an entry that changes nothing goes, so two entries
+/// of `www` that change nothing are refused too. Breaks: check a record twice after the no-ops go;
+/// take the SOA; take a record that the zone serves at another lifetime.
 #[test]
 fn a_time_change_is_refused_for_a_record_not_served_the_soa_or_a_record_twice() {
     let zone = marked();
@@ -1061,9 +1061,9 @@ fn a_time_change_is_refused_for_a_record_not_served_the_soa_or_a_record_twice() 
 }
 
 /// A change of times alone of a zone that this build serves itself is refused, as `Zone::update`
-/// refuses one, and so is one with a record of another class than IN, which the replay of its
-/// frame would refuse. The same record in class IN passes (B3C-001, B3N-006). Breaks: take any
-/// class in `Zone::time_change`; take a built-in zone.
+/// refuses one, and so is one with a record of another class than IN, which the replay of its frame
+/// would refuse. The same record in class IN passes. Breaks: take any class in `Zone::time_change`;
+/// take a built-in zone.
 #[test]
 fn a_time_change_is_refused_for_another_class_and_a_built_in_zone() {
     let zone = marked();
@@ -1091,8 +1091,8 @@ fn a_time_change_is_refused_for_another_class_and_a_built_in_zone() {
 /// same records, the same times and the same serial, and the bound that the change carries. Each
 /// zone mixes the case of an owner, holds a cut with glue in two orders, an ANAME, records turned
 /// off and marks on drawn lines. The replay compiles the zone again, so the case that a name keeps
-/// and the order of the glue of one owner are not compared (B3N-004). Break: set no time on the
-/// zone after in `Zone::time_change`.
+/// and the order of the glue of one owner are not compared. Break: set no time on the zone after in
+/// `Zone::time_change`.
 #[test]
 fn a_time_change_gives_what_the_replay_of_its_frame_gives_on_drawn_zones() {
     let identities = |zone: &Zone| {

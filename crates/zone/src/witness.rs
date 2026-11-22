@@ -1,5 +1,4 @@
-//! The judgment of the serial of a zone against the witness of its apex (ADR-194 Decision 4,
-//! `docs/12-zone-replication/01-serial-witness.md`).
+//! The judgment of the serial of a zone against the witness of its apex.
 //!
 //! The witness keeps, per apex, F, the first serial that the apex served, W, the last one, and the
 //! digest of what it served with W. Every serial that the apex serves lies less than 2^31 ahead of
@@ -110,12 +109,12 @@ impl MovePlan {
     ///   `to` + 1.
     ///
     /// The steps append in one write, but a crash can leave a whole prefix of them, which the next
-    /// start judges before it serves (W8-001). A move writes its row only after its append,
-    /// so that judgment is against the row before the move, and each prefix is a move
-    /// past that row or a serial ahead of it inside the bound. Each step before the last lies
-    /// behind `to`, or exactly 2^31 from it, so a prefix is never a serial ahead of `to`. A middle
-    /// step can name a serial that the apex served. No incremental answer reads one, because every
-    /// move empties the list of differences of its zone.
+    /// start judges before it serves. A move writes its row only after its append, so that judgment
+    /// is against the row before the move, and each prefix is a move past that row or a serial
+    /// ahead of it inside the bound. Each step before the last lies behind `to`, or exactly 2^31
+    /// from it, so a prefix is never a serial ahead of `to`. A middle step can name a serial that
+    /// the apex served. No incremental answer reads one, because every move empties the list of
+    /// differences of its zone.
     pub fn new(c: u32, to: u32) -> Option<Self> {
         let distance = u64::from(to.wrapping_sub(c));
         let (steps, len) = if distance == 0 {
@@ -271,8 +270,8 @@ pub fn is_inside_bound(serial: u32, first: u32) -> bool {
 
 /// Whether a thaw from the frozen head `head` moves past the serial `witness` of the row in one
 /// step: `witness` plus 1 lies ahead of `head` by RFC 1982 order, which holds where `witness` lies
-/// less than 2^31 - 1 ahead of `head`, modulo 2^32 (SWD-004, SWF-005). A `witness` behind `head`
-/// fails it too, because a thaw from `head` cannot reach `witness` plus 1.
+/// less than 2^31 - 1 ahead of `head`, modulo 2^32. A `witness` behind `head` fails it too, because
+/// a thaw from `head` cannot reach `witness` plus 1.
 pub fn thaws_past(head: u32, witness: u32) -> bool {
     witness.wrapping_sub(head) < (1 << 31) - 1
 }
@@ -402,11 +401,11 @@ impl Witnessed {
 
     /// The serial that a thaw from the frozen head `head` writes in its one frame, past this row:
     /// the first of `wanted`, W plus 1 and `head` plus 1 that lies ahead of `head`, ahead of W and
-    /// inside the bound from F (SWD-004). A thaw frame goes from `head` to its serial, so that
-    /// serial must be ahead of `head` by RFC 1982, and the witness needs it ahead of W inside the
-    /// bound. W plus 1 is the serial with the most room left, and it reaches past the row wherever
-    /// W lies less than 2^31 - 1 ahead of `head` ([`thaws_past`]). `head` plus 1 serves a row that
-    /// lies behind the head.
+    /// inside the bound from F. A thaw frame goes from `head` to its serial, so that serial must be
+    /// ahead of `head` by RFC 1982, and the witness needs it ahead of W inside the bound. W plus 1
+    /// is the serial with the most room left, and it reaches past the row wherever W lies less than
+    /// 2^31 - 1 ahead of `head` ([`thaws_past`]). `head` plus 1 serves a row that lies behind the
+    /// head.
     ///
     /// # Errors
     ///
@@ -878,8 +877,8 @@ mod tests {
 
     /// The steps of a plan, written by hand. One step where N is ahead of C, the wrap and a step of
     /// 2^31 - 1 included, and no plan where C is N. Two steps from one past the longest step to two
-    /// longest steps, the first of them the longest. Three steps for one less than the circle:
-    /// N + 2^31, N - 1 and N. The case of the plan pass, F = W = 0, C = 2^31 and N = 2^31 - 1.
+    /// longest steps, the first of them the longest. Three steps for one less than the circle: N +
+    /// 2^31, N - 1 and N. The case F = W = 0, C = 2^31 and N = 2^31 - 1.
     #[test]
     fn a_plan_takes_one_two_or_three_steps() {
         assert_eq!(planned(10, 20), [20]);
@@ -895,14 +894,13 @@ mod tests {
         );
     }
 
-    /// What the next start judges where a crash left a whole prefix of a move (W8-001): the zone
-    /// serves the last whole step, and the row is the row before the move, because a move writes
-    /// its row after its append. The expected judgments are written by hand. Two steps,
-    /// from C = 2^31 + 1000 past F = W = 1000 to N = 1001: C and the first step 999 move past the
-    /// row, and the whole group is ahead of it. Three steps need W = F and N = F + 2^31 - 1, with
-    /// C = N + 1: from F = 2^31, C = 0 and the first step F - 1 move past the row, and the second
-    /// step N - 1 and the whole group are ahead of it inside the bound. No state of a crash stops at
-    /// the bound.
+    /// What the next start judges where a crash left a whole prefix of a move: the zone serves the
+    /// last whole step, and the row is the row before the move, because a move writes its row after
+    /// its append. The expected judgments are written by hand. Two steps, from C = 2^31 + 1000 past
+    /// F = W = 1000 to N = 1001: C and the first step 999 move past the row, and the whole group is
+    /// ahead of it. Three steps need W = F and N = F + 2^31 - 1, with C = N + 1: from F = 2^31, C =
+    /// 0 and the first step F - 1 move past the row, and the second step N - 1 and the whole group
+    /// are ahead of it inside the bound. No state of a crash stops at the bound.
     #[test]
     fn a_prefix_of_a_move_judges_against_the_row_before_it() {
         assert_eq!(planned(2_147_484_648, 1001), [999, 1001]);

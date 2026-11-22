@@ -1,7 +1,7 @@
-//! The NS record of the apex with no expiry time through an update of RFC 2136 (ADR-334 point 5,
-//! task 11 of `11-console-parity/01-zone-editing.md`). The zone of these tests has the key
-//! `record_expiry`, and its NS `ns` has an expiry time, so `ns2` is the last NS record of the apex
-//! without one. The control reads the same text without the key, where the mark is a comment.
+//! The NS record of the apex with no expiry time through an update of RFC 2136. The zone of these
+//! tests has the key `record_expiry`, and its NS `ns` has an expiry time, so `ns2` is the last NS
+//! record of the apex without one. The control reads the same text without the key, where the mark
+//! is a comment.
 
 use super::*;
 
@@ -147,8 +147,8 @@ fn the_last_ns_of_all_keeps_the_rule_of_rfc_2136() {
 }
 
 /// A deletion and an add of `ns`, in another case of its name and at another lifetime, keep its
-/// identity and so its expiry time, and a deletion of `ns2` after them is still ignored (review
-/// NE-P-004). Break: take a deleted record out of the timed set of the working sets.
+/// identity and so its expiry time, and a deletion of `ns2` after them is still ignored. Break:
+/// take a deleted record out of the timed set of the working sets.
 #[test]
 fn a_timed_ns_deleted_and_added_again_keeps_its_time() {
     let zone = timed(true);
