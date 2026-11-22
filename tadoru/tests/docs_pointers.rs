@@ -1,0 +1,936 @@
+//! No source file of the server points at the design docs. The docs live in another repository,
+//! and they point at the code, not the other way. So no source file outside `console/` holds a
+//! docs path, the name of a feature file or of a folder of the design, an ADR, a decision, a
+//! phase, a task, a plan label or the ID of a review, an audit or a lane: in a comment, a test
+//! name, a message or a configuration file. A comment names the rule in words.
+//!
+//! The scan reads each file of a source kind that git tracks, so a scratch file that nobody
+//! committed cannot fail it. Where the tree is no git checkout, or git is not installed, it walks
+//! the repository from its root instead. It leaves out the build output, `.git/`, `console/`
+//! (which has a scan of its own), `manual/` (whose pages are not code) and the data of the fuzz
+//! targets. This file holds the patterns and their
+//! samples, so the scan leaves it out too. The matcher is written by hand, because the crate has
+//! no regular expression engine, and a pattern of `regex` takes no look-around anyway.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// The repository root, one folder above the crate `tadoru`.
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the crate tadoru has a parent folder")
+        .to_path_buf()
+}
+
+/// This file, which holds every pattern as a sample.
+const SELF: &str = "tadoru/tests/docs_pointers.rs";
+
+/// The files whose tail the scan leaves out, from the first line that is the marker, each with why.
+const SKIPPED_TAILS: [(&str, &str, &str); 1] = [(
+    "crates/api/src/reference.rs",
+    "#[cfg(test)]",
+    "its tests feed the stripper of the API reference page with fake citations to remove",
+)];
+
+/// Text that stays in a file although it reads as a pointer, each with why.
+const ALLOWED: [(&str, &str, &str); 15] = [
+    (
+        "tadoru/tests/packaging.rs",
+        "\"AGENTS.md\"",
+        "a name of a file that the build context of the image leaves out",
+    ),
+    (
+        ".gitignore",
+        "AGENTS.md",
+        "the ignore entry of the steering file of the agents, a link that each machine keeps",
+    ),
+    (
+        "tadoru/tests/log_file.rs",
+        "XXX-24",
+        "a time zone in the form of POSIX, 24 hours east of UTC",
+    ),
+    (
+        "crates/resolver/src/chase.rs",
+        "(T1)",
+        "the name of a moment that the comment of the test defines and uses",
+    ),
+    (
+        "crates/resolver/src/chase.rs",
+        "(T2)",
+        "the name of a moment that the comment of the test defines and uses",
+    ),
+    (
+        "crates/query-log/src/telemetry/place_file_old_header.txt",
+        "(ADR-340)",
+        "the header that servers before the one of today wrote in telemetry.place, which the \
+         reader still takes",
+    ),
+    (
+        "crates/api/src/reference.rs",
+        "`ADR-013`",
+        "an example of a citation that the stripper of the API reference page removes",
+    ),
+    (
+        "crates/api/src/reference.rs",
+        "`ADR-024draft`",
+        "an example of a word that the stripper keeps",
+    ),
+    (
+        "crates/api/src/reference.rs",
+        "`11-query-log.md`",
+        "an example of a citation that the stripper removes",
+    ),
+    (
+        "crates/api/src/reference.rs",
+        "`07-dnssec-validation/04-trust-anchors.md`",
+        "an example of a citation that the stripper removes",
+    ),
+    (
+        "crates/api/src/reference.rs",
+        "`04-trust-anchors.md`",
+        "an example of a citation that the stripper removes",
+    ),
+    (
+        "crates/api/src/reference.rs",
+        "`12-privacy-levels.md`",
+        "an example of a citation that the stripper removes",
+    ),
+    (
+        "crates/core/src/task_ended.rs",
+        "the task 42 panicked",
+        "the text of `TaskEnded`, which names a task of tokio by its number",
+    ),
+    (
+        "crates/core/src/task_ended.rs",
+        "the task 7 was cancelled",
+        "the text of `TaskEnded`, which names a task of tokio by its number",
+    ),
+    (
+        "tadoru/src/logging/errors/tests.rs",
+        "in the task 42 panicked",
+        "the line that the panic hook writes, which names a task of tokio by its number",
+    ),
+];
+
+/// The folders that hold no source of the server, by name, wherever they are.
+const SKIPPED_NAMES: [&str; 3] = ["target", "node_modules", ".git"];
+
+/// The folders under the root that hold no source of the server, or that have a scan of their own.
+const SKIPPED_TOP: [&str; 2] = ["console", "manual"];
+
+/// The folders of a fuzz workspace that hold data, not code.
+const FUZZ_DATA: [&str; 5] = ["corpus", "artifacts", "coverage", "seeds", "regressions"];
+
+/// Whether `name` is a file of a source kind: code, a manifest, a workflow, a script, a unit, a
+/// zone, a text file of a test, or an ignore file.
+fn is_source(name: &str) -> bool {
+    let kinds = [
+        ".rs", ".toml", ".yml", ".yaml", ".sh", ".py", ".c", ".service", ".zone", ".txt",
+    ];
+    kinds.iter().any(|kind| name.ends_with(kind))
+        || ["justfile", "Dockerfile", ".gitignore", ".dockerignore"].contains(&name)
+        || name.ends_with(".Dockerfile")
+}
+
+/// Whether the scan reads the file at `relative`, a path under the root with `/` between its
+/// parts: a file of a source kind outside the folders that the scan leaves out.
+fn kept(relative: &str) -> bool {
+    let parts: Vec<&str> = relative.split('/').collect();
+    let fuzz_data = parts
+        .windows(2)
+        .any(|pair| pair[0] == "fuzz" && FUZZ_DATA.contains(&pair[1]));
+    !(parts.iter().any(|part| SKIPPED_NAMES.contains(part))
+        || SKIPPED_TOP.contains(&parts[0])
+        || fuzz_data)
+        && parts.last().is_some_and(|name| is_source(name))
+}
+
+/// The source files that git tracks under `top`, or `None` where `top` is no git checkout or
+/// git is not installed. A worktree holds a file `.git`, and a clone a folder. A file that the
+/// index names and the tree lacks, or a link, is not read.
+fn tracked(top: &Path) -> Option<Vec<String>> {
+    if !top.join(".git").exists() {
+        return None;
+    }
+    let output = match Command::new("git")
+        .arg("-C")
+        .arg(top)
+        .args(["ls-files", "-z"])
+        .output()
+    {
+        Ok(output) => output,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => panic!("git ls-files: {error}"),
+    };
+    assert!(
+        output.status.success(),
+        "git ls-files: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let listed = String::from_utf8(output.stdout).expect("git lists the paths in UTF-8");
+    Some(
+        listed
+            .split('\0')
+            .filter(|path| !path.is_empty() && kept(path))
+            .filter(|path| {
+                fs::symlink_metadata(top.join(path)).is_ok_and(|kind| kind.file_type().is_file())
+            })
+            .map(str::to_string)
+            .collect(),
+    )
+}
+
+/// Each source file under `folder`, as a path relative to `top` with `/` between its parts.
+fn source_files(top: &Path, folder: &Path, found: &mut Vec<String>) {
+    let entries = fs::read_dir(folder).unwrap_or_else(|error| panic!("{folder:?}: {error}"));
+    for entry in entries {
+        let entry = entry.unwrap_or_else(|error| panic!("{folder:?}: {error}"));
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        // A link can lead out of the repository, or into a loop.
+        let kind = fs::symlink_metadata(&path).unwrap_or_else(|error| panic!("{path:?}: {error}"));
+        if kind.file_type().is_symlink() {
+            continue;
+        }
+        let relative = path
+            .strip_prefix(top)
+            .expect("a path under the root")
+            .to_string_lossy()
+            .replace('\\', "/");
+        if kind.is_dir() {
+            let at_top = folder == top && SKIPPED_TOP.contains(&name.as_str());
+            let fuzz_data = folder.file_name().is_some_and(|parent| parent == "fuzz")
+                && FUZZ_DATA.contains(&name.as_str());
+            if !(SKIPPED_NAMES.contains(&name.as_str()) || at_top || fuzz_data) {
+                source_files(top, &path, found);
+            }
+        } else if is_source(&name) {
+            found.push(relative);
+        }
+    }
+}
+
+/// Whether `byte` belongs to a word, as `\w` reads it. A byte of a character outside ASCII counts.
+fn is_word(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80
+}
+
+/// Whether a word starts at `at`.
+fn starts_word(line: &[u8], at: usize) -> bool {
+    at == 0 || !is_word(line[at - 1])
+}
+
+/// Whether a word ends at `at`.
+fn ends_word(line: &[u8], at: usize) -> bool {
+    at >= line.len() || !is_word(line[at])
+}
+
+/// The number of ASCII digits from `at`.
+fn digits(line: &[u8], at: usize) -> usize {
+    line.get(at..).map_or(0, |rest| {
+        rest.iter().take_while(|b| b.is_ascii_digit()).count()
+    })
+}
+
+/// The folders of the design of the server and of the console.
+const DESIGN_FOLDERS: [&str; 28] = [
+    "00-project",
+    "01-wire-format-and-transports",
+    "02-forwarder-and-cache",
+    "03-config-store-and-api",
+    "04-blocking-and-first-deploy",
+    "05-recursive-resolver",
+    "06-advanced-cache",
+    "07-dnssec-validation",
+    "08-encrypted-transports",
+    "09-authoritative-zones",
+    "10-web-console",
+    "11-console-parity",
+    "12-zone-replication",
+    "13-dnssec-signing",
+    "14-clustering",
+    "15-dhcp",
+    "16-authn-authz",
+    "17-plugins",
+    "18-ops-polish",
+    "99-reference",
+    "01-foundation",
+    "02-monitor",
+    "03-filter",
+    "04-server",
+    "05-cluster",
+    "06-serve",
+    "07-parity",
+    "server-requests.md",
+];
+
+/// A docs path, or the name of a feature file or of a folder of the design, from `at`: the end of
+/// the match.
+fn docs_name(line: &[u8], at: usize) -> Option<usize> {
+    if line[at..].starts_with(b"tadoru-docs") {
+        return Some(at + "tadoru-docs".len());
+    }
+    if line[at..].starts_with(b"admin-portal-gaps.md") && starts_word(line, at) {
+        return Some(at + "admin-portal-gaps.md".len());
+    }
+    // The steering file of the agents, a link into the docs repository.
+    let agents = at + "AGENTS.md".len();
+    if starts_word(line, at) && line[at..].starts_with(b"AGENTS.md") && ends_word(line, agents) {
+        return Some(agents);
+    }
+    if starts_word(line, at) && line[at..].starts_with(b"docs/") {
+        let after = at + "docs/".len();
+        if digits(line, after) == 2 && line.get(after + 2) == Some(&b'-') {
+            return Some(after + 3);
+        }
+    }
+    for folder in DESIGN_FOLDERS {
+        let end = at + folder.len();
+        if starts_word(line, at)
+            && line[at..].starts_with(folder.as_bytes())
+            && ends_word(line, end)
+        {
+            return Some(end);
+        }
+    }
+    // A feature file: two digits, a hyphen, words of small letters and digits, then `.md`.
+    if starts_word(line, at) && digits(line, at) == 2 && line.get(at + 2) == Some(&b'-') {
+        let name = &line[at + 3..];
+        let stem = name
+            .iter()
+            .take_while(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || **b == b'-')
+            .count();
+        let words = &name[..stem];
+        let well_formed = !words.is_empty()
+            && !words.starts_with(b"-")
+            && !words.ends_with(b"-")
+            && !words.windows(2).any(|pair| pair == b"--");
+        let end = at + 3 + stem + ".md".len();
+        if well_formed && name[stem..].starts_with(b".md") && ends_word(line, end) {
+            return Some(end);
+        }
+    }
+    None
+}
+
+/// An ADR, a decision, a phase, a task, a server or console version as a stage, a point of an
+/// ADR, or a label of a plan, from `at`: the end of the match.
+fn plan_name(line: &[u8], at: usize) -> Option<usize> {
+    if !starts_word(line, at) {
+        return None;
+    }
+    let rest = &line[at..];
+    // `word` then an optional `s`, then one of `gaps`, then digits.
+    let numbered = |word: &[u8], gaps: &[u8]| -> Option<usize> {
+        if !rest.starts_with(word) {
+            return None;
+        }
+        let mut next = at + word.len();
+        if line.get(next) == Some(&b's') {
+            next += 1;
+        }
+        let gap = *line.get(next)?;
+        (gaps.contains(&gap) && digits(line, next + 1) > 0).then_some(next + 1)
+    };
+    if let Some(number) = numbered(b"ADR", b"- ") {
+        return Some(number + digits(line, number));
+    }
+    let counted: [&[u8]; 3] = [b"decision", b"Decision", b"(point"];
+    for word in counted {
+        if let Some(number) = numbered(word, b" ") {
+            return Some(number + digits(line, number));
+        }
+    }
+    let phases: [&[u8]; 2] = [b"phase", b"Phase"];
+    for word in phases {
+        if let Some(number) = numbered(word, b" ")
+            && digits(line, number) == 2
+            && ends_word(line, number + 2)
+        {
+            return Some(number + 2);
+        }
+    }
+    // A task: `task 15`, `task 11c`, `task 8a5e`, `task 17e1`.
+    let tasks: [&[u8]; 2] = [b"task", b"Task"];
+    for word in tasks {
+        if let Some(number) = numbered(word, b" ") {
+            let mut end = number + digits(line, number);
+            while line.get(end).is_some_and(u8::is_ascii_lowercase) {
+                end += 1;
+                end += digits(line, end);
+            }
+            if ends_word(line, end) {
+                return Some(end);
+            }
+        }
+    }
+    let features: [&[u8]; 2] = [b"feature", b"Feature"];
+    for word in features {
+        if let Some(number) = numbered(word, b" ")
+            && digits(line, number) == 2
+            && ends_word(line, number + 2)
+        {
+            return Some(number + 2);
+        }
+    }
+    // A version of the plan as a stage: "a server before 11.02", not an address.
+    for word in [
+        "server", "Server", "console", "Console", "feature", "Feature", "before", "after", "since",
+        "from", "until",
+    ] {
+        let number = at + word.len() + 1;
+        if rest.starts_with(word.as_bytes())
+            && line.get(number - 1) == Some(&b' ')
+            && digits(line, number) == 2
+            && line.get(number + 2) == Some(&b'.')
+            && digits(line, number + 3) == 2
+            && ends_word(line, number + 5)
+            && !(line.get(number + 5) == Some(&b'.') && digits(line, number + 6) > 0)
+            && !followed_by_unit(line, number + 5)
+        {
+            return Some(number + 5);
+        }
+    }
+    // A step of a plan: `L1a`, `L2d2b`, `L1a1`.
+    if rest.len() >= 3
+        && rest[0] == b'L'
+        && rest[1].is_ascii_digit()
+        && rest[2].is_ascii_lowercase()
+    {
+        let end = at
+            + rest
+                .iter()
+                .take_while(|b| b.is_ascii_alphanumeric())
+                .count();
+        // Short, as a step is: a long run such as base64 is data.
+        if ends_word(line, end) && end - at <= 6 {
+            return Some(end);
+        }
+    }
+    // A question of a plan, and a review folder.
+    if rest.starts_with(b"Q") && digits(line, at + 1) > 0 {
+        let end = at + 1 + digits(line, at + 1);
+        if line[end..].starts_with(b" of the plan") {
+            return Some(end + " of the plan".len());
+        }
+    }
+    if rest.starts_with(b"r-b") && digits(line, at + 3) > 0 {
+        let end = at + 3 + digits(line, at + 3);
+        return ends_word(line, end).then_some(end);
+    }
+    // A lane, such as F188.
+    if rest.first() == Some(&b'F') && digits(line, at + 1) == 3 && ends_word(line, at + 4) {
+        return Some(at + 4);
+    }
+    None
+}
+
+/// Whether a unit of a measure follows `at`, as in "from 10.25 ms": then the number is a measure,
+/// not a stage of the plan.
+fn followed_by_unit(line: &[u8], at: usize) -> bool {
+    let units = [
+        "ms", "s", "us", "µs", "ns", "%", "B", "KiB", "MiB", "GiB", "KB", "MB", "GB", "seconds",
+        "minutes",
+    ];
+    line.get(at) == Some(&b' ')
+        && units.iter().any(|unit| {
+            line[at + 1..].starts_with(unit.as_bytes()) && ends_word(line, at + 1 + unit.len())
+        })
+}
+
+/// The first parts of a name with a hyphen and a number that name a standard or an algorithm, not a
+/// finding: `SHA-256`, `SHA2-512`, `P-256`, `AES-128-CBC`, `PBE-SHA1-RC2-128`, `DNS-01`,
+/// `ML-KEM-768`, `X86-64`.
+const NOT_FINDINGS: [&str; 48] = [
+    "SHA", "SHA1", "SHA2", "SHA3", "AES", "P", "UTF", "ISO", "RFC", "X", "ED", "MD", "HMAC", "PBE",
+    "RC2", "RC4", "CRC", "DNS", "TLS", "HTTP", "IP", "POSIX", "GPL", "LGPL", "UCS", "FIPS", "NIST",
+    "DES", "CVE", "IEEE", "ECMA", "ANSI", "IEC", "CP", "SECP", "PKCS", "TCP", "UDP", "UTC", "GMT",
+    "RSA", "EUI", "MAC", "ECDSA", "SHAKE", "KECCAK", "ML", "X86",
+];
+
+/// The parts of an audit: `SEC-1`, `PERF-6`, `UI-12`.
+const AUDITS: [&str; 5] = ["SEC", "ARCH", "PERF", "UI", "DOC"];
+
+/// The ID of a review, an audit or a plan pass, from `at`: `SR-A-012`, `R-RET3-001`, `A-FS-002`,
+/// `QS-C01`, `SB-01`, `SWA-07`, `M11-05`, `RW-003`, `PERF-6`. The end of the match.
+fn finding(line: &[u8], at: usize) -> Option<usize> {
+    // A finding is a whole token: `KEM-768` inside `ML-KEM-768` is none.
+    if !starts_word(line, at) || !line[at].is_ascii_uppercase() || at > 0 && line[at - 1] == b'-' {
+        return None;
+    }
+    let run = line[at..]
+        .iter()
+        .take_while(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || **b == b'-')
+        .count();
+    let mut end = at + run;
+    while end > at && line[end - 1] == b'-' {
+        end -= 1;
+    }
+    if !ends_word(line, end) {
+        return None;
+    }
+    let token = std::str::from_utf8(&line[at..end]).ok()?;
+    let parts: Vec<&str> = token.split('-').collect();
+    let (first, last) = (parts[0], *parts.last()?);
+    if parts.len() < 2 || parts.iter().any(|part| part.is_empty()) || NOT_FINDINGS.contains(&first)
+    {
+        return None;
+    }
+    let numeric = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    if AUDITS.contains(&first) && parts.len() == 2 && numeric(last) {
+        return Some(end);
+    }
+    let first_ok = first.len() <= 6 && first.as_bytes()[0].is_ascii_uppercase();
+    let middle_ok = parts[1..parts.len() - 1].iter().all(|part| part.len() <= 5);
+    let last_bytes = last.as_bytes();
+    let three = match last_bytes {
+        [a, rest @ ..] if a.is_ascii_uppercase() => rest,
+        rest => rest,
+    };
+    let three = match three {
+        [rest @ .., z] if z.is_ascii_uppercase() => rest,
+        rest => rest,
+    };
+    let three_digits = three.len() == 3 && three.iter().all(u8::is_ascii_digit);
+    let letter_two = last_bytes.len() == 3
+        && last_bytes[0].is_ascii_uppercase()
+        && last_bytes[1..].iter().all(u8::is_ascii_digit);
+    let two_digits = parts.len() == 2 && first.len() >= 2 && last.len() == 2 && numeric(last);
+    (first_ok && middle_ok && (three_digits || letter_two || two_digits)).then_some(end)
+}
+
+/// The label of a rule or of a step of a plan, such as `G2`, `W4`, `R18` or `R5c`, from `at`, where
+/// it stands as a label: in brackets, before a colon, or as the first word of a comment. The end of
+/// the match. `H2` and `H3` name versions of HTTP, not labels.
+fn label(line: &[u8], at: usize) -> Option<usize> {
+    let token = |from: usize| -> Option<usize> {
+        if !line.get(from)?.is_ascii_uppercase() || digits(line, from + 1) == 0 {
+            return None;
+        }
+        let mut end = from + 1 + digits(line, from + 1);
+        for _ in 0..2 {
+            if line.get(end).is_some_and(u8::is_ascii_lowercase) {
+                end += 1;
+            }
+        }
+        (!matches!(&line[from..end], b"H2" | b"H3")).then_some(end)
+    };
+    let space_or_end = |at: usize| line.get(at).is_none_or(|b| *b == b' ');
+    // Only in a comment: in code, `const T0: u64` and `Some(V6)` name values.
+    let before = String::from_utf8_lossy(&line[..at]);
+    let lead = before.trim_start();
+    let in_comment = before.contains("//")
+        || ["#", "--", ";", "*", "/*"]
+            .iter()
+            .any(|marker| lead.starts_with(marker) && !lead.starts_with("#["));
+    let in_string = before.ends_with('"');
+    if !in_comment && !in_string {
+        return None;
+    }
+    // Labels in a list, `G2, G4` or `R5a and R5b`, each a label: the end of the last one.
+    let list = |from: usize| -> Option<usize> {
+        let mut end = token(from)?;
+        loop {
+            let next = [&b", "[..], b" and "]
+                .into_iter()
+                .find(|gap| line[end..].starts_with(gap))
+                .and_then(|gap| token(end + gap.len()));
+            match next {
+                Some(after) => end = after,
+                None => return Some(end),
+            }
+        }
+    };
+    if line[at] == b'(' {
+        let end = list(at + 1)?;
+        return (line.get(end) == Some(&b')')).then_some(end + 1);
+    }
+    if !starts_word(line, at) {
+        return None;
+    }
+    let end = token(at)?;
+    if line.get(end) == Some(&b':') && space_or_end(end + 1) {
+        return Some(end + 1);
+    }
+    let first_word = ["///", "//!", "//", "#", "--", ";", "*", "/*"].contains(&before.trim());
+    // As the first word, alone or the first of a list: `R18.`, `R1, R12.`.
+    let end = list(at)?;
+    (in_comment && first_word && line.get(end) == Some(&b'.') && space_or_end(end + 1))
+        .then_some(end + 1)
+}
+
+/// The first pointer in `line`, if it holds one.
+fn pointer(line: &str) -> Option<&str> {
+    let bytes = line.as_bytes();
+    (0..bytes.len()).find_map(|at| {
+        let end = docs_name(bytes, at)
+            .or_else(|| plan_name(bytes, at))
+            .or_else(|| finding(bytes, at))
+            .or_else(|| label(bytes, at))?;
+        line.get(at..end)
+    })
+}
+
+/// Each line of `source` that holds a pointer, as "<file>:<line>: <pointer>".
+fn pointers(path: &str, source: &str) -> Vec<String> {
+    let tail = SKIPPED_TAILS
+        .iter()
+        .find(|(file, ..)| *file == path)
+        .map(|(_, marker, _)| *marker);
+    source
+        .lines()
+        .take_while(|line| tail.is_none_or(|marker| line.trim() != marker))
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let line = ALLOWED
+                .iter()
+                .filter(|(file, ..)| *file == path)
+                .fold(line.to_string(), |line, (_, text, _)| {
+                    line.replace(text, "")
+                });
+            pointer(&line).map(|found| format!("{path}:{}: {found}", index + 1))
+        })
+        .collect()
+}
+
+/// Every source file of the server that the scan reads.
+fn scanned() -> Vec<String> {
+    let top = root();
+    let mut found = tracked(&top).unwrap_or_else(|| {
+        let mut walked = Vec::new();
+        source_files(&top, &top, &mut walked);
+        walked
+    });
+    found.sort();
+    found.into_iter().filter(|path| path != SELF).collect()
+}
+
+#[test]
+fn no_source_file_of_the_server_points_at_the_design_docs() {
+    let top = root();
+    let files = scanned();
+    for path in [
+        "Cargo.toml",
+        "clippy.toml",
+        "justfile",
+        ".dockerignore",
+        ".github/workflows/ci.yml",
+        ".github/release.yml",
+        "packaging/Dockerfile",
+        "packaging/release/Release.Dockerfile",
+        "bench/run.sh",
+        "bench/queries.py",
+        "crates/state/fuzz/.gitignore",
+        "crates/query-log/src/telemetry.rs",
+        "crates/api/src/reference.rs",
+        "tadoru/src/main.rs",
+        "packaging/tadoru.service",
+        "differential/zones/example-test/records.zone",
+        "crates/config/testdata/pkcs12/write.c",
+        "crates/query-log/src/telemetry/place_file_old_header.txt",
+    ] {
+        assert!(
+            files.iter().any(|file| file == path),
+            "the scan does not read {path}"
+        );
+    }
+    let found: Vec<String> = files
+        .iter()
+        .flat_map(|path| {
+            let source = fs::read_to_string(top.join(path))
+                .unwrap_or_else(|error| panic!("{path}: {error}"));
+            pointers(path, &source)
+        })
+        .collect();
+    assert!(
+        found.is_empty(),
+        "name the rule in words, with no docs path, ADR, decision, phase, task or review ID \
+         ({} lines):\n{}",
+        found.len(),
+        found.join("\n")
+    );
+}
+
+#[test]
+fn the_scan_leaves_out_the_build_the_console_the_manual_and_the_fuzz_data() {
+    let files = scanned();
+    assert!(!files.is_empty());
+    for path in &files {
+        assert!(
+            !path.split('/').any(|part| SKIPPED_NAMES.contains(&part)),
+            "{path}"
+        );
+        assert!(
+            !SKIPPED_TOP
+                .iter()
+                .any(|top| path.starts_with(&format!("{top}/"))),
+            "{path}"
+        );
+        assert!(
+            !FUZZ_DATA
+                .iter()
+                .any(|data| path.contains(&format!("/fuzz/{data}/"))),
+            "{path}"
+        );
+    }
+    assert!(!files.iter().any(|file| file == SELF));
+    // Each file of the skip list and of the allowed text still holds its marker or its text, so the
+    // list does not outlive its reason.
+    for (path, marker, _) in SKIPPED_TAILS {
+        let source = fs::read_to_string(root().join(path)).unwrap();
+        assert!(
+            source.lines().any(|line| line.trim() == marker),
+            "{path} no longer holds the line {marker}"
+        );
+    }
+    for (path, text, _) in ALLOWED {
+        let source = fs::read_to_string(root().join(path)).unwrap();
+        assert!(
+            source.contains(text),
+            "{path} no longer holds the allowed text"
+        );
+    }
+}
+
+#[test]
+fn the_scan_finds_each_kind_of_pointer() {
+    for (line, found) in [
+        ("// See tadoru-docs/server/README.md.", "tadoru-docs"),
+        (
+            "// The design is in docs/07-parity/03-blocklists.md.",
+            "docs/07-",
+        ),
+        (
+            "// The words of 03-design-system.md, \"Color\".",
+            "03-design-system.md",
+        ),
+        (
+            "// (`07-dnssec-validation/02-signature-validation.md`)",
+            "07-dnssec-validation",
+        ),
+        (
+            "# The tables of 11-console-parity hold the words.",
+            "11-console-parity",
+        ),
+        ("// A new row of server-requests.md.", "server-requests.md"),
+        (
+            "// The gap of admin-portal-gaps.md.",
+            "admin-portal-gaps.md",
+        ),
+        (
+            "// Pages stay read-only without their write route (ADR-007).",
+            "ADR-007",
+        ),
+        ("// As ADR 90 says.", "ADR 90"),
+        ("// The maintainer chose it (decision 241).", "decision 241"),
+        (
+            "/// Decision 190: the first write records its row.",
+            "Decision 190",
+        ),
+        ("// The limit of point 6 (point 6).", "(point 6"),
+        ("// The words of phase 05 come later.", "phase 05"),
+        (
+            "// The design page of the Blocklists of Phase 07.",
+            "Phase 07",
+        ),
+        ("// 07.01 task 15: the help of the update check.", "task 15"),
+        ("// Tasks 11c and 13 write them.", "Tasks 11c"),
+        ("// A server before 11.02 sends no key.", "before 11.02"),
+        ("//! The ledger batch at the store (task L2d2a).", "L2d2a"),
+        ("//! The matrix of L1a1 held for the first prune.", "L1a1"),
+        (
+            "// It names the store (Q7 of the plan of the binding).",
+            "Q7 of the plan",
+        ),
+        ("// A restore refuses it (C-002 of r-b14).", "C-002"),
+        ("// Found in r-b14.", "r-b14"),
+        (
+            "// The aim of the fold (Zeus decision 690).",
+            "decision 690",
+        ),
+        ("// F188 moves the callers.", "F188"),
+        ("// DC-A-001: the review found it.", "DC-A-001"),
+        ("// UL-A-001R and CA-A2-002.", "UL-A-001R"),
+        ("// A-QL-001 and A-QL2-001.", "A-QL-001"),
+        ("// meanwhile (review R-RET3-001).", "R-RET3-001"),
+        ("// keeps the frame (R-B14A-C01).", "R-B14A-C01"),
+        ("// the gaps that pruning leaves (QS-C01).", "QS-C01"),
+        ("// which freed one page (review CA-02).", "CA-02"),
+        (
+            "/// RW-R3-002. A row that another process commits.",
+            "RW-R3-002",
+        ),
+        ("// The same reads (review DI-K01).", "DI-K01"),
+        ("// A cut of a schema (R-14B-001).", "R-14B-001"),
+        (
+            "// The audit of the server, SEC-1, ARCH-2 and PERF-6.",
+            "SEC-1",
+        ),
+        ("// The card has no note of it (review RC-002).", "RC-002"),
+        ("    \"the log line keeps the rows (RVC-001)\"", "RVC-001"),
+        ("// never github.sha (G2).", "(G2)"),
+        (
+            "        description: \"W4: on attempt 1, fail on purpose\"",
+            "W4:",
+        ),
+        ("/// R18. A store that another process replaces.", "R18."),
+        ("/// R5c. The copy stays.", "R5c."),
+        ("    // Break B4: a writer that keeps the stamp.", "B4:"),
+        ("// (task 8a5e of the zone types)", "task 8a5e"),
+        ("/// A file of the place (task 17e1).", "task 17e1"),
+        ("//! Tests of the quotas (task 2c1b).", "task 2c1b"),
+        ("//! The rows of feature 08 of the phase.", "feature 08"),
+        ("# The hooks of the ring (feature 04).", "feature 04"),
+        ("// The steps L1a and L2d of the prune.", "L1a"),
+        ("// The value of a step (SWA-07).", "SWA-07"),
+        ("// The file at 9 is never measured (M11-05).", "M11-05"),
+        ("// The files were written (RWN1-02).", "RWN1-02"),
+        ("# The section of AGENTS.md says so.", "AGENTS.md"),
+        ("// The question of the plan (Q3).", "(Q3)"),
+        ("// The rules of the publication (G2, G4).", "(G2, G4)"),
+        (
+            "/// R5a, R5b, R5d. At each gate from the hold.",
+            "R5a, R5b, R5d.",
+        ),
+        ("/// R1 and R12. Each store keeps its rows.", "R1 and R12."),
+    ] {
+        assert_eq!(pointer(line), Some(found), "{line}");
+    }
+}
+
+#[test]
+fn the_scan_passes_the_facts_of_dns_and_of_the_code() {
+    for line in [
+        "// The parameters of an SVCB or HTTPS record (RFC 9460).",
+        "// An arc of RFC 1982 serials, and RFC 2136 section 3.4.",
+        "// A checksum is SHA-256 of the text in UTF-8, and a key on P-256 or P-384.",
+        "  license = \"GPL-3.0-only\"",
+        "      \"DNS-01\",",
+        "# PBES2 with AES-256-CBC, keys under PBE-SHA1-RC2-128, a MAC of HMAC-SHA-1.",
+        "    (\"SHA2-256\", 1), (\"SHA2-512\", 2), and DANE-EE SPKI SHA2-256",
+        "// The server manual/server/api.md gives the route, and README.md the commands.",
+        "# See manual/server/benchmarks.md.",
+        "// The decision of a query, and the stop of the decision.",
+        "// navigate() moves it after the click, in a task of its own.",
+        "// A phase of the moon does not matter, nor a task that ended.",
+        "{ key: \"ipv6hint\", value: \"::FFFF:C000:201\" }",
+        "// 2026-10-19 01:40 UTC is 21:40 in New York (UTC-4 in October).",
+        "    assert_eq!(name(\"192.168.20.10\"), \"guest-network\");",
+        "// A device from 10.20.30.3 asks, after 10.20.31.3.",
+        "// The maintainer chose this on 2026-11-17, and Zeus read the license that day.",
+        "// The rules 5 and 7 of the reader, and the point of a record.",
+        "// X86-64, ISO-8859-1, ED25519, the port 5300 and the fold of 2,515 bytes.",
+        "    let header = \"TADR\";",
+        "// A file of version 12, the migration 18, and the 42 bands of time.",
+        "const HEADER: usize = 100; // 0xF188 is a mask",
+        "// `./make.sh task12` writes the files of the decryption.",
+        "// The steps of the plan pass, and the review found it.",
+        "// The value of 12--name.md is no file name.",
+        "// An A record, an AAAA record, and the label h3 of a query over H3.",
+        "// The figures of Q1 of 2026, and a key on P-256 with ECDSA-P256-SHA256.",
+        "// ML-KEM-768, SHAKE-256 and KECCAK-256 are no findings, nor X86-64.",
+        "// The fold took from 10.25 ms to 11.60 ms, after 12.50 s.",
+        "{ key: \"ipv6hint\", value: \"::FFFF:C000:201\" }",
+        "// The table holds A1 and B2 of the sheet, at 10:30.",
+        "#[cfg(test)]",
+        "    /// K2, stays Revoked and is no anchor.",
+        "//! each control character (C0, DEL and C1) of every text is written as `\\x`.",
+        "    const T0: u64 = 1_790_000_000;",
+        "        let build = [built_in(&k1, Some(T0)), RData::Aaaa(V6)];",
+        "const A6: RecordType = RecordType::new(38);",
+        "// The challenge TLS-ALPN-01 of ACME, and ML-KEM-768.",
+        "    \"AwEAAagAIKlVZrpC6Ia7gEzahOR+9W29euxhJhVVLOyQbSEW0O8gcCjFFVQUTf6v58fLjwBd0YI0EzrAcQqBGCzh/RStIoO8g0NfnfL2MTJRkxoXbfDaUeVPQuYEhg37NZWAJQ9VnMVDxP/VHL496M/QZxkjf5/Efucp2gaDX6RS6CXpoY68LsvPVjR0ZSwzz1apAzvN9dlzEheX7ICJBBtuA6G3LQpzW5hOA2hzCTMjJPJ8LbqF6dsV6DoBQzgul0sGIcGOYl7OyQdXfZ57relSQageu+ipAdTTJ25AsRTAoub8ONGcLmqrAmRLKBP1dfwhYB4N7knNnulqQxA+Uk1ihz0=\",",
+    ] {
+        assert_eq!(pointer(line), None, "{line}");
+    }
+}
+
+#[test]
+fn a_pointer_names_its_file_and_its_line() {
+    // Above the marker of a skipped tail, a pointer still counts.
+    assert_eq!(
+        pointers(
+            "crates/api/src/reference.rs",
+            "// Kept (ADR-9).\n#[cfg(test)]\nmod tests {\n    // Fake (ADR-8).\n"
+        ),
+        ["crates/api/src/reference.rs:1: ADR-9"]
+    );
+    assert_eq!(
+        pointers(
+            "crates/x/src/lib.rs",
+            "const A: u8 = 1;\n// Read-only (ADR-007).\n"
+        ),
+        ["crates/x/src/lib.rs:2: ADR-007"]
+    );
+    assert_eq!(
+        pointers(
+            ".github/workflows/x.yml",
+            "jobs:\n  # (task 12, review WP-K-002)\n"
+        ),
+        [".github/workflows/x.yml:2: task 12"]
+    );
+}
+
+#[test]
+fn allowed_text_passes_only_in_its_own_file() {
+    let (file, text, _) = ALLOWED
+        .into_iter()
+        .find(|(file, ..)| *file == "crates/core/src/task_ended.rs")
+        .unwrap();
+    let line = format!("        \"{text}; its message is on standard error\"");
+    assert!(pointers(file, &line).is_empty());
+    assert_eq!(
+        pointers("crates/x/src/lib.rs", &line),
+        ["crates/x/src/lib.rs:1: task 42"]
+    );
+    let more = format!("{line} (ADR-341)");
+    assert_eq!(pointers(file, &more), [format!("{file}:1: ADR-341")]);
+}
+
+#[test]
+fn the_scan_keeps_the_source_files_and_leaves_out_the_rest() {
+    for path in [
+        "Cargo.toml",
+        "crates/state/src/lib.rs",
+        "crates/state/fuzz/fuzz_targets/archive_head.rs",
+        "crates/state/fuzz/.gitignore",
+        ".github/workflows/ci.yml",
+        "packaging/release/Release.Dockerfile",
+        "bench/queries.py",
+        "justfile",
+        "packaging/tadoru.service",
+        "differential/zones/example-test/records.zone",
+        "crates/config/testdata/pkcs12/write.c",
+        "crates/query-log/src/telemetry/place_file_old_header.txt",
+    ] {
+        assert!(kept(path), "{path}");
+    }
+    for path in [
+        "README.md",
+        "crates/state/fuzz/seeds/archive_head/one.rs",
+        "crates/state/fuzz/corpus/archive_head/a.toml",
+        "target/debug/build/x/out/a.rs",
+        "crates/query-log/fuzz/target/a.rs",
+        "console/vite.config.ts",
+        "console/scripts/a.sh",
+        "manual/server/a.toml",
+        "xtask/tests/oci/good.tar",
+    ] {
+        assert!(!kept(path), "{path}");
+    }
+    // In a git checkout the scan reads the tracked files alone: each file that it reads is one
+    // that git lists, so a scratch file cannot fail it.
+    let top = root();
+    if let Some(listed) = tracked(&top) {
+        let mut walked = Vec::new();
+        source_files(&top, &top, &mut walked);
+        assert!(listed.iter().all(|path| walked.contains(path)));
+        let mut read: Vec<String> = listed.into_iter().filter(|path| path != SELF).collect();
+        read.sort();
+        assert_eq!(scanned(), read);
+    }
+}
