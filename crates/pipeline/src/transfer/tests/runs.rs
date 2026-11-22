@@ -1,6 +1,5 @@
-//! The place of a transfer, and what it holds against the retained budget: a version of a zone,
-//! or the footprint of a run of differences (`docs/12-zone-replication/03-ixfr.md`, "The decision
-//! in the pipeline", ADR-306).
+//! The place of a transfer, and what it holds against the retained budget: a version of a zone, or
+//! the footprint of a run of differences.
 
 use super::super::{Limit, TransferLimits, Transfers};
 use super::*;

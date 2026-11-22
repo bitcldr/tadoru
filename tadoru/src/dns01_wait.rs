@@ -1,6 +1,5 @@
-//! The binary's end of the wait for the name servers of a DNS-01 record (step 3 of
-//! `09-authoritative-zones/09-acme-dns01.md`): the name servers of a zone with their addresses,
-//! and the probe of one address.
+//! The binary's end of the wait for the name servers of a DNS-01 record: the name servers of a zone
+//! with their addresses, and the probe of one address.
 //!
 //! The names of the NS set at the apex resolve through the internal path of the flattening task,
 //! [`pipeline::DnsService::flatten_lookup`], as the server itself. Such a lookup writes no row of

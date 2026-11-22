@@ -69,8 +69,8 @@ mod tests {
     }
 
     /// The line of a command names the file and the reason of the cut that did not end, and says
-    /// that the server retries; there is none once a cut ended (AZ-002, AZ-003). Breaks: a line
-    /// without the reason; a line where the cut ended.
+    /// that the server retries; there is none once a cut ended. Breaks: a line without the reason;
+    /// a line where the cut ended.
     #[test]
     fn a_pending_cut_gives_its_reason() {
         let (dir, store) = written();

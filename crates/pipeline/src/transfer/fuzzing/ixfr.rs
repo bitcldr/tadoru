@@ -1,7 +1,7 @@
-//! The stream mode of the fuzz target `pipeline` with the gate `Settings::ixfr` open.
-//! The zones hold lists of differences that
-//! `Zones::with_published` built, so a query reaches every path of tasks 12 to 14: the differences
-//! over TCP, the SOA over UDP, the whole-zone time, the descendants and the retained budget.
+//! The stream mode of the fuzz target `pipeline` with the gate `Settings::ixfr` open. The zones
+//! hold lists of differences that `Zones::with_published` built, so a query reaches every path of
+//! an incremental answer: the differences over TCP, the SOA over UDP, the whole-zone time, the
+//! descendants and the retained budget.
 //!
 //! The zones, each open to a transfer from 192.168.0.1:
 //!
@@ -281,7 +281,7 @@ fn shaped(request: &Message<'_>, qtype: RecordType) -> Option<u32> {
 
 /// What the named client must get for `request` over the transport of `input`, from the fixture
 /// alone, or `None` where a check before the zone answers or no zone is at the name. The rows of
-/// `03-ixfr.md`, "The decision in the pipeline" and "IXFR over UDP".
+/// the decision in the pipeline and IXFR over UDP.
 fn expect(fixture: &Fixture, input: &Input<'_>, request: &Message<'_>) -> Option<Expect> {
     let qtype = transfer_asked(request)?;
     let client = shaped(request, qtype)?;
@@ -344,8 +344,8 @@ fn judge(
         return Err("a query over UDP read a list of differences".to_owned());
     }
     match streamed {
-        // A transfer query of the named client that reads is answered, whatever its shape: a
-        // drop is for a query that does not read (R-IX14A-001 of the review).
+        // A transfer query of the named client that reads is answered, whatever its shape: a drop
+        // is for a query that does not read.
         Streamed::Once(Response::Drop) => {
             let read = Message::parse(input.query)
                 .ok()
@@ -830,11 +830,10 @@ pub(super) mod tests {
     }
 
     /// A transfer query that the fixture does not answer gets a refusal or a code of its shape with
-    /// no record, and a transfer query that reads is never dropped (R-IX14A-001 of the review).
-    /// The controls are the answers that the pipeline gives, and a drop of a query that does not
-    /// read. The breaks: the SOA of the zone sent to an IXFR with no SOA in its authority section,
-    /// and a drop of a transfer query that reads, of a shape that the fixture answers and of one
-    /// that it does not.
+    /// no record, and a transfer query that reads is never dropped. The controls are the answers
+    /// that the pipeline gives, and a drop of a query that does not read. The breaks: the SOA of
+    /// the zone sent to an IXFR with no SOA in its authority section, and a drop of a transfer
+    /// query that reads, of a shape that the fixture answers and of one that it does not.
     #[tokio::test]
     async fn a_query_that_the_fixture_does_not_answer_gets_a_refusal() {
         let fixture = fixture().unwrap();

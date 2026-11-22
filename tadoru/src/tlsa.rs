@@ -3,8 +3,8 @@
 //!
 //! A wrong hash in a TLSA record makes a DANE client refuse the server, and the hash of the
 //! SubjectPublicKeyInfo is easy to take over the wrong bytes. The command reads the PEM with the
-//! reader the listeners use, finds the SubjectPublicKeyInfo with `x509-parser`, and
-//! hashes with ring. The design is `09-authoritative-zones/02-record-catalog.md`.
+//! reader the listeners use, finds the SubjectPublicKeyInfo with `x509-parser`, and hashes with
+//! ring.
 
 use dns_proto::{Name, RData, Tlsa};
 use rustls::pki_types::CertificateDer;

@@ -603,8 +603,8 @@ impl Drop for Place {
     }
 }
 
-/// The text of the code 18 that the REFUSED of an update of a frozen zone carries over a
-/// connection (RFC 8914 section 2, `06-freeze-thaw.md`).
+/// The text of the code 18 that the REFUSED of an update of a frozen zone carries over a connection
+/// (RFC 8914 section 2).
 pub(crate) const FROZEN: &str = "zone frozen";
 
 /// What the server does with an update, before the channel.

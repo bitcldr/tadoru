@@ -333,8 +333,9 @@ async fn an_empty_answer_longer_than_its_query_is_dropped() {
 
 /// The answer classes that still reflect under the bar, and are bounded past it: a long TXT set, a
 /// NXDOMAIN with its SOA, a referral with glue, and an answer of a zone that this build serves
-/// itself. A zone file takes no DNSKEY set yet, so that class comes with the signing of phase 13.
-/// Each is larger than its query under the bar, and no larger past it. Break: count zone data only.
+/// itself. A zone file takes no DNSKEY set, and this server signs no zone, so that class is not
+/// here. Each is larger than its query under the bar, and no larger past it. Break: count zone data
+/// only.
 #[tokio::test]
 async fn each_answer_class_is_bounded_past_the_bar() {
     let cases = [

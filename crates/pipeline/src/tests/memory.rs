@@ -1,7 +1,6 @@
-//! The servers that lost a large datagram, which every policy of one service shares: the clients
-//! of its forwarders and of its walk read one table, a reload and a rebuild of the stubs keep it,
-//! and a change of `edns_upstream_payload` clears it (task 9f of
-//! `11-console-parity/06-transport-settings.md`, decision 433).
+//! The servers that lost a large datagram, which every policy of one service shares: the clients of
+//! its forwarders and of its walk read one table, a reload and a rebuild of the stubs keep it, and
+//! a change of `edns_upstream_payload` clears it.
 
 use super::fallback::lossy_signed;
 use super::*;

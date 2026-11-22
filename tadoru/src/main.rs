@@ -1,7 +1,7 @@
 //! Tadoru: a DNS and DHCP server.
 //!
-//! This binary stays thin. It reads the bootstrap configuration in phase 03,
-//! wires the crates together, and runs. See `docs/00-project/01-architecture.md`.
+//! This binary stays thin. It reads the bootstrap configuration, wires the crates together, and
+//! runs.
 
 mod accounts;
 mod aname;
@@ -164,7 +164,7 @@ fn release_check(
 }
 
 /// Where Linux gives the host name. A plain read needs no new dependency, where the `uname` of
-/// `rustix` needs a feature that ADR-030 does not cover.
+/// `rustix` needs a feature that this build does not use.
 const HOST_NAME_FILE: &str = "/proc/sys/kernel/hostname";
 
 /// The host name in the file at `path`. None where it cannot be read, as on macOS.
@@ -240,8 +240,6 @@ enum Command {
     /// Your own entries and pattern rules in `blocking.toml`, as a plain file of names or a
     /// blocker regex list. The names inside a published source belong to that source, so
     /// neither `import` nor `export` touches one.
-    // The design is `04-blocking-and-first-deploy/01-blocklist-engine.md`. It is not in the
-    // doc comment above, because that comment is what `--help` prints.
     Blocklist {
         #[command(subcommand)]
         what: cli::BlocklistCommand,
@@ -252,8 +250,6 @@ enum Command {
     /// switch back on whatever this asked for. Each command prints the switch, the setting
     /// `enabled` of `blocking.toml`, and whether blocking is in force. There is no offline form of these commands,
     /// because there is no file behind the switch to change with the server stopped.
-    // The design is `04-blocking-and-first-deploy/04-blocking-responses.md`. It is not in the
-    // doc comment above, because that comment is what `--help` prints.
     Blocking {
         #[command(subcommand)]
         what: cli::BlockingCommand,
@@ -263,8 +259,6 @@ enum Command {
     /// The cache is in the memory of a running server, so both need one. The one exception is
     /// `flush --all` with the server stopped, which deletes the snapshot on disk, so the next
     /// start begins with an empty cache.
-    // The design is `06-advanced-cache/04-cache-api.md`. It is not in the doc comment above,
-    // because that comment is what `--help` prints.
     Cache {
         #[command(subcommand)]
         what: cli::CacheCommand,
@@ -273,8 +267,6 @@ enum Command {
     ///
     /// The server orders and renews the certificate itself. These commands are for what an
     /// operator does by hand, and they need the server stopped.
-    // The design is `08-encrypted-transports/06-acme.md`. It is not in the doc comment above,
-    // because that comment is what `--help` prints.
     Acme {
         #[command(subcommand)]
         what: cli::AcmeCommand,
@@ -284,8 +276,6 @@ enum Command {
     /// While the server runs, they ask it over the socket, as root or as the user of the server.
     /// With the server stopped, `set` and `clear` write the file under the state root themselves,
     /// as the account that owns the state root.
-    // The design is `11-console-parity/07-web-service.md`, "The command". It is not in the doc
-    // comment above, because that comment is what `--help` prints.
     Secret {
         #[command(subcommand)]
         what: cli::SecretCommand,
@@ -297,8 +287,6 @@ enum Command {
     /// answer comes from the pattern rules of the running revision, group by group.
     ///
     /// Read-only either way. It writes nothing, it takes no lock, and it is not a change.
-    // The design is `04-blocking-and-first-deploy/07-regex-rules.md`. It is not in the
-    // doc comment above, because that comment is what `--help` prints.
     RegexTest {
         /// A pattern and then the names, or only the names with `--running`.
         #[arg(value_name = "WORD", required = true)]
@@ -318,8 +306,6 @@ enum Command {
     ///
     /// `zone tlsa` reads no root and needs no server. `zone export` reads the running
     /// configuration. `zone import`, `zone journal remake` and `zone journal cut` need the server stopped.
-    // The design is `09-authoritative-zones/02-record-catalog.md` and `04-zone-files.md`. It is not
-    // in the doc comment above, because that comment is what `--help` prints.
     Zone {
         #[command(subcommand)]
         what: cli::ZoneCommand,
@@ -331,8 +317,6 @@ enum Command {
     /// names no device. A host name goes through the resolver of this machine, and each
     /// certificate is checked. The exit code is 0 where the outcome is `answered`, whatever the response code, 1 for every other
     /// outcome, and 2 where the command refused to run, such as for a refused option.
-    // The design is `11-console-parity/03-dns-client.md`, "`tadoru dig`". It is not in the doc
-    // comment above, because that comment is what `--help` prints.
     Dig(cli::DigArgs),
     /// Write one archive holding what a rebuilt server needs.
     Backup {
@@ -353,8 +337,6 @@ enum Command {
     /// A change that was refused in the past does not make it fail, and neither does a
     /// blocklist that is serving no rules. Both are things to read rather than reasons to
     /// restart a server that is answering.
-    // The design is `04-blocking-and-first-deploy/13-packaging-basics.md`. It is not in the
-    // doc comment above, because that comment is what `--help` prints.
     Health {
         /// Print what the endpoint said, for a script to read.
         #[arg(long)]
@@ -375,8 +357,6 @@ enum Command {
     },
     /// Rewrite each state store whole, with the server stopped, so the old copies of deleted and
     /// cleared values that the file still holds go. Every row stays.
-    // The design is `03-config-store-and-api/08-state-stores.md` and ADR-330. It is not in the doc
-    // comment above, because that comment is what `--help` prints.
     Rewrite {
         /// Rewrite this store alone. It repeats. Without it, every store.
         #[arg(long, value_name = "STORE")]
@@ -410,7 +390,7 @@ impl Args {
 /// The mark is read before the claim, for a clear refusal, and again after it. A restore can claim
 /// the state root between the first read and the claim, replace files and stop, and then the claim
 /// succeeds over the mixture. Under the claim no restore runs, so the second read holds until this
-/// process ends (ADR-176, found by its plan pass, AL-001).
+/// process ends (found by its plan pass).
 fn owned_and_whole(roots: &config::Roots) -> Result<config::Owner, String> {
     let half_way = || {
         format!(
@@ -454,14 +434,12 @@ thread_local! {
 
 /// Seconds since the Unix epoch, for the rows the command log stamps.
 ///
-/// Before 1970 is not a time this server runs at, so a clock that says so gets
-/// zero rather than a panic: a wrong timestamp in an audit row is better than a
-/// server that will not start.
-/// A line at debug of target `tadoru::start` that names a step of the start, so a test reads
-/// their order from the log: the recovery done, the pass over the config root done, the revision
-/// published, the moves of the serial witness run, the prunes of the start
-/// run, the updates answered, the timer of the checkpoints started (task 9b of `07-zone-types.md`,
-/// task L2c of `10-dynamic-updates-later.md`, task 12b of `12-zone-replication/01-serial-witness.md`).
+/// Before 1970 is not a time this server runs at, so a clock that says so gets zero rather than a
+/// panic: a wrong timestamp in an audit row is better than a server that will not start. A line at
+/// debug of target `tadoru::start` that names a step of the start, so a test reads their order from
+/// the log: the recovery done, the pass over the config root done, the revision published, the
+/// moves of the serial witness run, the prunes of the start run, the updates answered, the timer of
+/// the checkpoints started.
 fn start_step(step: &'static str) {
     tracing::debug!(target: "tadoru::start", step, "the start reached a step");
 }
@@ -474,9 +452,9 @@ fn unix_time() -> i64 {
         })
 }
 
-/// A task of the binary that ended without its result, by its id and how it ended. A log line or
-/// an error names it so, and never by the message of a panic, which the panic hook writes to
-/// standard error (task 8s, kind K5).
+/// A task of the binary that ended without its result, by its id and how it ended. A log line or an
+/// error names it so, and never by the message of a panic, which the panic hook writes to standard
+/// error.
 fn ended(error: &tokio::task::JoinError) -> tadoru_core::TaskEnded {
     let id = error.id().to_string().parse().unwrap_or_default();
     match error.is_panic() {
@@ -832,12 +810,12 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // The signals that mean "stop", from the moment that the log can say what they do. They are
     // heard on a thread of their own, so a signal from here waits for the step of the start that
     // runs, and the start looks for it after each step that can take long and stops there, through
-    // the stop of [`stopped_early`] (review A-NTS-OLD-1). The steps that write finish: the
-    // recovery, the adoption, the pass over the config root, the replay of the journals, the moves
-    // of the serial witness and the prune each commit on their own, and one cut in the middle is
-    // what the recovery of the next start has to settle. The load of the blocklists writes nothing,
-    // so a signal cuts it. A second signal ends the process at once. The look for the last time is
-    // in `run`, before anything serves.
+    // the stop of [`stopped_early`]. The steps that write finish: the recovery, the adoption, the
+    // pass over the config root, the replay of the journals, the moves of the serial witness and
+    // the prune each commit on their own, and one cut in the middle is what the recovery of the
+    // next start has to settle. The load of the blocklists writes nothing, so a signal cuts it. A
+    // second signal ends the process at once. The look for the last time is in `run`, before
+    // anything serves.
     let mut stops = Stops::listen(pipe.clone());
 
     // The directories first, because everything needs them. The default files
@@ -848,10 +826,10 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
 
     let _owner = owned_and_whole(&roots)?;
     // A copy that a rewrite left when it stopped, before any store opens: a copy of `auth.sqlite`
-    // holds verifiers, and no store reads it. A failure is said and the start goes on.
-    // A publication that a rewrite left unresolved stops the start before any store opens, so no
-    // server writes a store whose other version waits aside (RW-R3-001). A copy that does not
-    // delete is said, and the start goes on.
+    // holds verifiers, and no store reads it. A failure is said and the start goes on. A
+    // publication that a rewrite left unresolved stops the start before any store opens, so no
+    // server writes a store whose other version waits aside. A copy that does not delete is said,
+    // and the start goes on.
     let mut unresolved = Vec::new();
     match state::rewrite::sweep_all(&roots.state.path) {
         Ok(swept) => {
@@ -878,8 +856,8 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
             }
         }
         // A sweep that did not run, such as one whose lock of the accounts does not open, may leave
-        // a publication unresolved, so it stops the start too (RW-R4-001). The harmless failures of
-        // a sweep that ran are `Failed` above.
+        // a publication unresolved, so it stops the start too. The harmless failures of a sweep
+        // that ran are `Failed` above.
         Err(error) => unresolved.push(format!("the sweep did not run: {error}")),
     }
     if !unresolved.is_empty() {
@@ -923,12 +901,11 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // The cut of the write-ahead log of `auth.sqlite` at the start, and its retry every minute.
     runtime.spawn(auth_log::watch(Arc::downgrade(&auth), auth_log::EVERY));
 
-    // The query log. Its writer thread waits for its place, which the running revision gives
-    // below, settles it, opens the database and runs its migrations, so neither a mount nor a long
-    // upgrade holds DNS. Until the open ends, rows wait in its queue and the routes of the log
-    // answer 503 `query-log-starting`. A place or a database that will not do leaves the server
-    // answering and the log off, which `08-state-stores.md` asks for: losing the log is not worth
-    // losing DNS.
+    // The query log. Its writer thread waits for its place, which the running revision gives below,
+    // settles it, opens the database and runs its migrations, so neither a mount nor a long upgrade
+    // holds DNS. Until the open ends, rows wait in its queue and the routes of the log answer 503
+    // `query-log-starting`. A place or a database that will not do leaves the server answering and
+    // the log off, which is the rule: losing the log is not worth losing DNS.
     let mut telemetry = state::TelemetryStore::start_unplaced(Retention::default());
     let queries = Some(Arc::new(telemetry.store.clone()));
 
@@ -1161,8 +1138,8 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     }
     let recovered = manager.recover(unix_time())?;
     // The recovery settled what the last run left, so the batch of the prune of the ledger below
-    // stamps a command that it finished (task L2c of `10-dynamic-updates-later.md`). The line of
-    // the step names what the recovery gave, so it cannot move above the recovery.
+    // stamps a command that it finished. The line of the step names what the recovery gave, so it
+    // cannot move above the recovery.
     tracing::debug!(
         target: "tadoru::start",
         step = "recovered",
@@ -1350,20 +1327,18 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         return stopped_early(&signal, &stops, runtime, telemetry);
     }
     // One batch of each prune of the record changes, after the recovery settled the rows that the
-    // last run left and the replay published the revision whose journals the audit pins, and
-    // before the updates and the timer of the checkpoints start below (task 9b of
-    // `07-zone-types.md`).
+    // last run left and the replay published the revision whose journals the audit pins, and before
+    // the updates and the timer of the checkpoints start below.
     start_step("published");
     // The change times of the records: the store opens, and each point is judged against the zones
     // that the replay published, before any writer of this process changes a zone. The adoption and
     // the reconcile above ran before it, and the judgment covers them.
     manager.start_record_times();
-    // The moves of the serial witness, right after the publish, each under its own hold of the
-    // lock of the applier: a zone whose serial must move past the serial that it served waits for
-    // it stopped, and serves once its move lands (`12-zone-replication/01-serial-witness.md`,
-    // "The start"). The adoption of the edits that wait came first, so a hand edit moves in its
-    // own text and gets no journal frame. Each move logs its own line. Nothing waits where the
-    // start holds no serial witness.
+    // The moves of the serial witness, right after the publish, each under its own hold of the lock
+    // of the applier: a zone whose serial must move past the serial that it served waits for it
+    // stopped, and serves once its move lands. The adoption of the edits that wait came first, so a
+    // hand edit moves in its own text and gets no journal frame. Each move logs its own line.
+    // Nothing waits where the start holds no serial witness.
     let moved = manager.run_serial_moves(unix_time());
     if !moved.is_empty() {
         let served = moved
@@ -1490,8 +1465,8 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // rather than only when it starts.
     let watcher = config::watcher::Watcher::start(Arc::clone(&manager), unix_time);
 
-    // The snapshots and the watcher run from here, so a failure from here on goes to the stop
-    // below rather than returning past it (review R-NTB2-002).
+    // The snapshots and the watcher run from here, so a failure from here on goes to the stop below
+    // rather than returning past it.
 
     // The one-time token that creates the first administrator, when there is
     // nobody who can log in. Written to a file at mode 0600 and printed
@@ -1535,9 +1510,8 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
             Ok(api::setup::Setup::NotNeeded) => Ok(()),
         };
     // The socket of the API, bound here and served by `run`, so that a socket that another server
-    // holds fails the start before the task of NOTIFY sends anything (review R-NTB-001). A token or
-    // a socket that fails goes to the stop below, as a stop of a running server does
-    // (review R-NTB2-002).
+    // holds fails the start before the task of NOTIFY sends anything. A token or a socket that
+    // fails goes to the stop below, as a stop of a running server does.
     let going_on = set_up.and_then(|()| {
         let api_socket = runtime
             .block_on(api::listening_on(&roots.runtime.path))
@@ -1550,10 +1524,9 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     let (stop_checkpoints, checkpoints_stop) = tokio::sync::watch::channel(false);
     let mut notifying = None;
     let mut checkpoints = None;
-    // The client of NOTIFY is the one of the walk, with the source addresses of `node.toml` and
-    // the sockets of the run. The lock of the walk can wait for a reconcile of the watcher, so it
-    // is taken here, before the last look for a stop, and `begin` waits on nothing (review
-    // R-NTS-001).
+    // The client of NOTIFY is the one of the walk, with the source addresses of `node.toml` and the
+    // sockets of the run. The lock of the walk can wait for a reconcile of the watcher, so it is
+    // taken here, before the last look for a stop, and `begin` waits on nothing.
     walk_held_for_tests(&reload);
     let notify_client = {
         marked_for_tests("TADORU_TEST_MARK_WALK");
@@ -1682,8 +1655,8 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
             begin,
         )),
     };
-    // A signal from here on ends the stop where it stands, so a stop that waits on a writer with
-    // no bound can still be ended without SIGKILL (review R-NTB2-002).
+    // A signal from here on ends the stop where it stands, so a stop that waits on a writer with no
+    // bound can still be ended without SIGKILL.
     stops.begin_stop();
     // The update check for good, as the stop of `run` closed it already where `run` chose its stop:
     // a run that ended before that, and the commit of a writer that the stop waits for below,
@@ -1705,7 +1678,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // when the stop drops them. Found by the test of `zone export` after a stop.
     listeners.forget_doors();
     // The UDP doors of the console close with `H3_NO_ERROR`, and the close gets a moment to reach
-    // their clients, which would else wait for their idle timeout (decision 814, Q5).
+    // their clients, which would else wait for their idle timeout.
     runtime.block_on(listeners.close_doors(listeners::CLOSE_FLUSH));
 
     // The order here is what makes a stop clean, and it is the reverse of the order
@@ -1806,8 +1779,7 @@ enum Writer {
 }
 
 /// Log a writer whose task did not end with its result, by the id of the task and how it ended,
-/// never by the message of a panic, which the panic hook writes to standard error (task 8s, kind
-/// K5).
+/// never by the message of a panic, which the panic hook writes to standard error.
 fn did_not_stop(writer: Writer, error: &tokio::task::JoinError) {
     let error = crate::ended(error);
     match writer {
@@ -1958,7 +1930,7 @@ fn report_journals(runtime: &tokio::runtime::Handle, manager: Arc<config::Config
 /// count is unknown this time keeps its last value, or has no series yet. A zone that a revision
 /// deletes reads 0 until the process ends: the exporter drops a series only on an idle timeout of a
 /// whole kind of metric, which would also drop the gauges that are set only when they change (see
-/// [`report_blocklists`]). Review found an unknown count shown as 0 (JG1-01).
+/// [`report_blocklists`]). Review found an unknown count shown as 0.
 fn publish_journal_counts(
     counts: &std::collections::BTreeMap<zone::ZoneId, config::JournalCount>,
     shown: &mut std::collections::BTreeSet<String>,
@@ -2395,9 +2367,7 @@ fn build_groups(snapshot: &config::Snapshot) -> pipeline::Groups {
 }
 
 /// How this server answers an IXFR. Every server of this build is one node, so it sends the
-/// differences that it published.
-/// A cluster keeps `Whole` and keeps no list until phase 14 carries the apex, the serial and the
-/// digest of each change, and the whole-zone time with the witness.
+/// differences that it published. A cluster keeps `Whole` and keeps no list of differences.
 const IXFR: pipeline::Ixfr = pipeline::Ixfr::Incremental;
 
 /// The lists of differences that the gate `ixfr` reads: kept where it answers with them, so a
@@ -3030,8 +3000,7 @@ impl Reload {
         // The outbound rules of the encrypted forwarders before the pipeline, the direction of the
         // log above: no query of the new revision opens a connection under the old rules. A query
         // of the old revision that connects in this moment takes the new rules, which are the ones
-        // in force from here on. Rules a connection already open breaks are the drain's, in the
-        // task of `08-encrypted-transports/04-encrypted-forwarders.md`.
+        // in force from here on. Rules a connection already open breaks are the drain's.
         let encrypted = match self.walking.lock() {
             Ok(walking) => walking.encrypted.clone(),
             Err(poisoned) => poisoned.into_inner().encrypted.clone(),
@@ -3128,10 +3097,9 @@ impl Reload {
         // A start that asked for its place while this commit built its value.
         self.keep_telemetry();
 
-        // Nothing about the accounts here. A configuration change cannot touch one
-        // since ADR-021, so the setup token is settled at a start and after an account
-        // change, and not on a path that has nothing to do with either. Found by
-        // review.
+        // Nothing about the accounts here. A configuration change cannot touch one, so the setup
+        // token is settled at a start and after an account change, and not on a path that has
+        // nothing to do with either. Found by review.
 
         // The probe of each route, after the pipeline took this generation's upstreams. It asks the
         // network, so it runs in a task of its own: this function holds the write lock, and a slow
@@ -3242,7 +3210,7 @@ fn zone_handles(
 
 /// The two ends of the report of the ANAME owners, made together from one pointer: the one that
 /// `aname::watch` writes, and the read-only one of the API. So the task and the route cannot be
-/// handed two pointers. Review found a test that wrote the pointer of the route itself (ZS2-004).
+/// handed two pointers. Review found a test that wrote the pointer of the route itself.
 fn aname_handles() -> (
     Arc<arc_swap::ArcSwap<tadoru_core::AnameReport>>,
     api::Published<tadoru_core::AnameReport>,
@@ -3389,15 +3357,14 @@ async fn run(
         serving: Some(serving),
         logs: Some(api::logs::Served::new(logs)),
     };
-    // The one look for a stop of the start, the last step before anybody outside sees the server.
-    // A signal that came at any step of the start up to here stops it before NOTIFY, the updates
-    // and the timer begin, and before the doors and the socket of the API serve, so a client that
-    // waits on the socket gets no answer and changes nothing (review R-NTB2-001). Nothing from
-    // this look to the serve below waits, so a later signal is one that came while the server ran
-    // (review R-NTS-001): `begin` and the reports spawn tasks; the snapshot is a pointer; a log
-    // line goes into the queue of the log, which never waits; `serve_doors` swaps one
-    // pointer under the write lock of its channel, which a door holds for the copy of a pointer
-    // alone; and the socket of the API is spawned, not served here.
+    // The one look for a stop of the start, the last step before anybody outside sees the server. A
+    // signal that came at any step of the start up to here stops it before NOTIFY, the updates and
+    // the timer begin, and before the doors and the socket of the API serve, so a client that waits
+    // on the socket gets no answer and changes nothing. Nothing from this look to the serve below
+    // waits, so a later signal is one that came while the server ran: `begin` and the reports spawn
+    // tasks; the snapshot is a pointer; a log line goes into the queue of the log, which never
+    // waits; `serve_doors` swaps one pointer under the write lock of its channel, which a door
+    // holds for the copy of a pointer alone; and the socket of the API is spawned, not served here.
     if let Some(signal) = stops.pending() {
         tracing::info!(%signal, "stopping before the start ends");
         zone_clock.stop().await;
@@ -3495,10 +3462,9 @@ async fn run(
     };
     // The update check first, before any wait of the stop. Then the expiry sweep: its stop waits
     // for the sweep in flight, which can wait for a writer, so a second signal ends the process
-    // from here on (review SC21-P-005). Then the zone clock, before the process ends. A resume that
-    // comes after it is refused, so no write of the zone clock follows its stop. No test drives
-    // `run`, so this call of `wind_down` is held by review alone; the tests of `wind_down` hold
-    // what it does.
+    // from here on. Then the zone clock, before the process ends. A resume that comes after it is
+    // refused, so no write of the zone clock follows its stop. No test drives `run`, so this call
+    // of `wind_down` is held by review alone; the tests of `wind_down` hold what it does.
     wind_down(update_check, async {
         stops.begin_stop();
         sweeping.stop().await;
@@ -3525,15 +3491,14 @@ async fn wind_down(
 /// The signals that mean "stop": `SIGTERM`, which a supervisor sends, and `SIGINT`, which a
 /// terminal sends.
 ///
-/// One collector reads them from [`Stops::listen`] on: one stream of each signal, which a thread
-/// of its own with a runtime of its own waits on, so a signal is heard while a step of the start
-/// runs and after the runtime of the server stopped. That thread makes the streams, so where it
-/// cannot start, nothing listens and each signal keeps its default action. [`Stops::pending`]
-/// reads the same streams with no wait for a signal, so a look does not wait for the thread to be
-/// scheduled (review R-ES-001). Whichever of the two reads a signal takes it as a receipt, and
-/// counts and judges it under the lock of the streams. So each signal that a stream gives is one
-/// receipt, whoever reads it, and a signal that the one reader took is never read again by the
-/// other (review LS-C2-002).
+/// One collector reads them from [`Stops::listen`] on: one stream of each signal, which a thread of
+/// its own with a runtime of its own waits on, so a signal is heard while a step of the start runs
+/// and after the runtime of the server stopped. That thread makes the streams, so where it cannot
+/// start, nothing listens and each signal keeps its default action. [`Stops::pending`] reads the
+/// same streams with no wait for a signal, so a look does not wait for the thread to be scheduled.
+/// Whichever of the two reads a signal takes it as a receipt, and counts and judges it under the
+/// lock of the streams. So each signal that a stream gives is one receipt, whoever reads it, and a
+/// signal that the one reader took is never read again by the other.
 ///
 /// The first receipt is published under that lock, so the stop that it begins comes after it,
 /// and it waits for [`Stops::pending`] or [`Stops::asked`]. Any later receipt ends the process at
@@ -3636,12 +3601,12 @@ impl Collector {
         read
     }
 
-    /// A look: read the streams once with the waker of the thread, so they stay set to wake it,
-    /// and wake the thread where the look took a receipt, so it acts on one that ends the stop.
-    /// Where the thread read before, the broadcast of tokio that marked the stream woke it
-    /// already, and this second wake does not rest on that. The read runs outside the budget of
-    /// tokio, so a look in a task that spent its budget still sees a marked stream (review
-    /// S6C-3). It waits for no signal, but it waits for the lock where the thread holds it.
+    /// A look: read the streams once with the waker of the thread, so they stay set to wake it, and
+    /// wake the thread where the look took a receipt, so it acts on one that ends the stop. Where
+    /// the thread read before, the broadcast of tokio that marked the stream woke it already, and
+    /// this second wake does not rest on that. The read runs outside the budget of tokio, so a look
+    /// in a task that spent its budget still sees a marked stream. It waits for no signal, but it
+    /// waits for the lock where the thread holds it.
     fn look(&self) -> Read {
         let mut held = self.held();
         let waker = held
@@ -3783,7 +3748,7 @@ fn collected(collector: &Collector, log: &logging::Pipe, ready: std::sync::mpsc:
                 // Each read that found nothing to act on, for a test that waits for one.
                 marked_for_tests("TADORU_TEST_MARK_POLLED");
                 // A test holds the thread once after its first read, with its waker set in the
-                // streams, so a look takes what comes next (review LS-C6-003).
+                // streams, so a look takes what comes next.
                 if !polled {
                     polled = true;
                     held_for_tests("TADORU_TEST_HOLD_AFTER_POLL");
@@ -3951,7 +3916,7 @@ fn failed_for_tests(_variable: &str) -> bool {
 /// finished, nothing after it starts, and what the start began ends here, in the bounds of the stop
 /// of a running server. Nothing writes the configuration yet, so no writer is waited for. The
 /// thread of [`Stops`] outlives the runtime, so a second signal still ends the drain of the query
-/// log (review R-ES-003).
+/// log.
 fn stopped_early(
     signal: &str,
     stops: &Stops,
@@ -4120,8 +4085,7 @@ fn refuse_a_lost_pointer(
 mod tests {
     use super::*;
 
-    /// The update check through the commit of a revision and the start (`09-update-check.md`,
-    /// task 7).
+    /// The update check through the commit of a revision and the start.
     pub(crate) mod update_check;
     /// `recursion_parallel` through the binary. The routes of the walk need debug
     /// assertions.
@@ -4129,9 +4093,9 @@ mod tests {
     mod walk_groups;
 
     /// A task that panics is named by its id and how it ended, in the text form and the JSON form
-    /// of the real log, and the message of the panic, with a sentinel, stays out (task 8s, kind
-    /// K5). The panic is real, from a task of tokio, and the line comes from the sink of the stop.
-    /// Break: the `JoinError` logged in `did_not_stop`.
+    /// of the real log, and the message of the panic, with a sentinel, stays out. The panic is
+    /// real, from a task of tokio, and the line comes from the sink of the stop. Break: the
+    /// `JoinError` logged in `did_not_stop`.
     #[tokio::test(flavor = "current_thread")]
     async fn a_task_that_panics_is_logged_by_its_id_alone() {
         #[allow(clippy::panic)]
@@ -4158,10 +4122,10 @@ mod tests {
     }
 
     /// A look takes a signal that tokio marked on its stream even where the task that looks spent
-    /// its budget of tokio (review S6C-3). The check runs in a child process of its own, bounded
-    /// to 30 seconds, because tokio keeps its handler of SIGTERM for the rest of the process that
-    /// listened (review LS-C6-V2-002). See [`the_child_that_looks_with_no_budget_left`]. Break: a
-    /// look that reads inside the budget, and the child fails.
+    /// its budget of tokio. The check runs in a child process of its own, bounded to 30 seconds,
+    /// because tokio keeps its handler of SIGTERM for the rest of the process that listened. See
+    /// [`the_child_that_looks_with_no_budget_left`]. Break: a look that reads inside the budget,
+    /// and the child fails.
     #[cfg(unix)]
     #[test]
     fn a_look_with_no_budget_left_still_takes_a_marked_signal() {
@@ -4461,7 +4425,7 @@ mod tests {
     }
 
     /// A sample sets the count of each zone. A zone whose count is unknown keeps its last value,
-    /// and a zone that left the snapshot reads 0, at that sample and after it (JG1-01).
+    /// and a zone that left the snapshot reads 0, at that sample and after it.
     #[test]
     fn an_unknown_count_keeps_its_value_and_a_zone_that_left_reads_zero() {
         use config::JournalCount::{Count, Unknown};
@@ -4516,8 +4480,8 @@ mod tests {
     }
 
     /// The handles of the zone routes read what the query path puts in force and what the
-    /// flattening task publishes, through the same pointers: a stub route that a reload builds,
-    /// and a report that the task stores (ZSN1-03).
+    /// flattening task publishes, through the same pointers: a stub route that a reload builds, and
+    /// a report that the task stores.
     #[test]
     fn the_zone_handles_read_what_the_query_path_and_the_task_publish() {
         let (anames, read) = aname_handles();
@@ -5258,7 +5222,7 @@ mod tests {
     /// Where the client validates, as the pipeline makes it with the default `dnssec_validation`,
     /// every query keeps its OPT record: at 1400, an upstream that answers FORMERR with no OPT
     /// record is asked once, with 1400, and never again without the record (RFC 6891 section
-    /// 6.2.2, review EU-C-002). One attempt, so a retry of the policy does not ask again.
+    /// 6.2.2). One attempt, so a retry of the policy does not ask again.
     #[tokio::test]
     async fn a_validating_client_never_falls_back_without_opt() {
         let forwarder = Offered::bind(true).await;
@@ -5294,9 +5258,9 @@ mod tests {
     }
 
     /// A real walk of the recursive mode, from a root hint that a route sends to a server on
-    /// loopback, offers the setting in each query that it sends, its priming first (review
-    /// EU-A-003). The server answers nothing useful, so the walk fails, after it asked. The
-    /// route of a walk needs debug assertions.
+    /// loopback, offers the setting in each query that it sends, its priming first. The server
+    /// answers nothing useful, so the walk fails, after it asked. The route of a walk needs debug
+    /// assertions.
     #[cfg(debug_assertions)]
     #[tokio::test]
     async fn a_walk_from_the_root_offers_the_setting() {
@@ -5575,10 +5539,10 @@ mod tests {
     }
 
     /// A reload that turns `forwarder_concurrency` from 1 to 2 over the same list reaches the
-    /// forwarder in force (review R8-02). The list, the alpha, the timeout and the deadline stay,
-    /// so the reload keeps the samples that revision 1 measured one at a time, and the forwarder of
-    /// revision 2 races: the next question asks both forwarders. Break: keep the concurrency of
-    /// the old forwarder where the reload keeps its health.
+    /// forwarder in force. The list, the alpha, the timeout and the deadline stay, so the reload
+    /// keeps the samples that revision 1 measured one at a time, and the forwarder of revision 2
+    /// races: the next question asks both forwarders. Break: keep the concurrency of the old
+    /// forwarder where the reload keeps its health.
     #[tokio::test]
     async fn a_reload_to_two_at_once_reaches_the_forwarder_in_force() {
         let (one, two) = (Offered::bind(false).await, Offered::bind(false).await);
@@ -5981,9 +5945,9 @@ mod tests {
         assert!(settings("http_socket = true\n").encrypted_listener);
     }
 
-    /// `dnssec_validation` gives the query path a validator, with the gate this process built,
-    /// the grace names of `node.toml`, and the `dnssec_sha1` and `aggressive_nsec` of
-    /// `server.toml`. Off leaves it without one, and the server works as phase 06 did.
+    /// `dnssec_validation` gives the query path a validator, with the gate this process built, the
+    /// grace names of `node.toml`, and the `dnssec_sha1` and `aggressive_nsec` of `server.toml`.
+    /// Off leaves it without one, and the server answers without validation.
     #[test]
     fn the_dnssec_switch_gives_the_query_path_a_validator() {
         let snapshot = |text: &str| {
@@ -6338,7 +6302,7 @@ mod tests {
     /// listeners are served, so their buffers show on `/metrics` only through the call of
     /// `Listeners::publish_buffers` there. A child process runs the real commit, because the
     /// recorder is one for the process: the gauge of both directions of a plain address, a DoQ
-    /// address and an HTTP/3 address is on the page, with no buffer setting (review SO-C2-001).
+    /// address and an HTTP/3 address is on the page, with no buffer setting.
     #[cfg(target_os = "linux")]
     #[test]
     fn the_commit_that_installs_the_recorder_shows_the_buffers() {
@@ -6540,7 +6504,7 @@ mod tests {
 
     /// A commit loads what each stub zone that learns its servers kept in `stub.zone` while the
     /// start runs, before the pipeline reloads, so the first revision that the start serves, by
-    /// whichever commit, routes the stub from those servers (LS1-004).
+    /// whichever commit, routes the stub from those servers.
     #[test]
     fn a_commit_of_the_start_loads_the_learned_stubs() {
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -6955,10 +6919,9 @@ mod tests {
         assert_eq!(**reload.serving.load(), first, "the window only shortens");
     }
 
-    /// QP-P-004: the place of the query log that the start asked for stays in what is served across
-    /// every commit: one that changes the place warns and keeps it, an unrelated one keeps it, and
-    /// a commit before the start asked serves none. Break: build it from the revision at each
-    /// commit.
+    /// The place of the query log that the start asked for stays in what is served across every
+    /// commit: one that changes the place warns and keeps it, an unrelated one keeps it, and a
+    /// commit before the start asked serves none. Break: build it from the revision at each commit.
     #[test]
     fn a_commit_keeps_the_place_of_the_query_log_that_the_start_asked_for() {
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -7023,7 +6986,7 @@ mod tests {
     #[test]
     fn a_commit_warns_for_a_new_device_of_a_served_address() {
         // A kernel that refuses `lo` to a process with no capability skips the test, and fails it
-        // where TADORU_REQUIRE_DEVICE_TESTS is set (review LD-003).
+        // where TADORU_REQUIRE_DEVICE_TESTS is set.
         if !listeners::tests::devices_bind("a_commit_warns_for_a_new_device_of_a_served_address") {
             return;
         }
@@ -7692,9 +7655,9 @@ mod tests {
         }
     }
 
-    /// R-B8-002 of r-b8: `--frozen-at` appends a freeze frame, and writes none where the journal
-    /// ends in that freeze already. Its help and each page that names it say both. Break: the help
-    /// or a page that says it always appends a frame.
+    /// `--frozen-at` appends a freeze frame, and writes none where the journal ends in that freeze
+    /// already. Its help and each page that names it say both. Break: the help or a page that says
+    /// it always appends a frame.
     #[test]
     fn the_help_and_the_pages_of_frozen_at_name_both_cases() {
         use clap::CommandFactory as _;
@@ -7735,7 +7698,7 @@ mod tests {
     }
 
     /// The commands of `tadoru zone witness` and `zone journal settle-freeze` parse. The parser
-    /// takes neither and both flags of `settle-freeze`, so the command gives the message of ADR-315
+    /// takes neither and both flags of `settle-freeze`, so the command gives its own message
     /// itself, before it reads a root (`cli::tests::witness_commands`).
     #[test]
     fn the_commands_of_the_witness_parse() {

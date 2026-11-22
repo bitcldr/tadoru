@@ -1,6 +1,5 @@
 //! The secrets of this node, under `secrets/node/` of the state root, and the secret task: the one
-//! writer of that directory while the server runs (`11-console-parity/07-web-service.md`, "The
-//! secrets of a node", "Who writes it", ADR-343).
+//! writer of that directory while the server runs.
 //!
 //! [`files`] holds the checks, the read, and the order of a write and of a clear. The task takes
 //! one change at a time over a channel, runs its file work on a blocking thread, and keeps the
@@ -70,11 +69,11 @@ impl Book {
 
 /// The book behind its lock.
 ///
-/// A reader that publishes something made from a secret, such as the certificate of task 15, calls
-/// [`SecretBook::while_current`] inside its own guards: the lock of the revision first, then the
-/// slots of the certificates, then this lock. The task takes the write lock alone, with no other
-/// lock and no file work under it, only to put the next book in place. So no change of a secret
-/// comes between the check of a generation and the publish that it guards.
+/// A reader that publishes something made from a secret, such as the certificate that the server
+/// makes, calls [`SecretBook::while_current`] inside its own guards: the lock of the revision
+/// first, then the slots of the certificates, then this lock. The task takes the write lock alone,
+/// with no other lock and no file work under it, only to put the next book in place. So no change
+/// of a secret comes between the check of a generation and the publish that it guards.
 pub(crate) struct SecretBook(RwLock<Arc<Book>>);
 
 impl SecretBook {
@@ -334,10 +333,9 @@ impl Inner {
         }
     }
 
-    /// Put `held` in place, publish the health, hand the password of the proxy to every caller,
-    /// and reload. The callers take it before the change answers, with a proxy in force or none,
-    /// so a revision that sets a proxy later finds the password of now (task 15 of
-    /// `08-outbound-proxy.md`).
+    /// Put `held` in place, publish the health, hand the password of the proxy to every caller, and
+    /// reload. The callers take it before the change answers, with a proxy in force or none, so a
+    /// revision that sets a proxy later finds the password of now.
     fn commit(&self, secret: NodeSecret, held: Held, readers: &Readers) -> Reload {
         let handed = match (secret, &self.ways) {
             (NodeSecret::OutboundProxyPassword, Some(ways)) => Some((ways, held.clone())),

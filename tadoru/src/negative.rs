@@ -5,7 +5,7 @@
 //! stands. The task publishes the list at the start of the process, at each `until`, and at each
 //! revision that adds, removes or changes an entry. Every 5 minutes, and once when the clock is
 //! first trusted, it probes each active entry whose `probe` is on. An entry whose names validate
-//! again is lifted: it ends before its `until`. See `docs/07-dnssec-validation/04-trust-anchors.md`.
+//! again is lifted: it ends before its `until`.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -244,7 +244,7 @@ fn same_effect(one: &NegativeAnchor, other: &NegativeAnchor) -> bool {
     one.suffix() == other.suffix() && one.until() == other.until() && one.probe() == other.probe()
 }
 
-/// Put `active` in force, with the flushes in the two orders of the design.
+/// Put `active` in force, with a flush before the publish and one after it.
 ///
 /// At an end, the tree holds Insecure entries that no proof stands behind. So the tree is flushed,
 /// the list is published, and the tree is flushed again. A query before the publish still runs

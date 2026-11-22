@@ -1,7 +1,7 @@
-//! The incremental answers of `docs/12-zone-replication/03-ixfr.md`. Each run of differences reads
-//! back through `Reader` and applies through `zone::testing::apply_strict`, which takes a deletion
-//! of a record only where the copy holds it in that exact form. Every zone is padded: a zone of
-//! three records holds no difference, and its tests would pass for the wrong reason.
+//! The incremental answers. Each run of differences reads back through `Reader` and applies through
+//! `zone::testing::apply_strict`, which takes a deletion of a record only where the copy holds it
+//! in that exact form. Every zone is padded: a zone of three records holds no difference, and its
+//! tests would pass for the wrong reason.
 
 use super::*;
 use crate::transfer::{TransferKind, Transfers, WholeReason, run_footprint};
@@ -218,9 +218,9 @@ fn an_incremental_transfer_holds_no_version_of_its_zone() {
     drop(held);
 }
 
-/// The gate of incremental answers is shut by default: a set that holds a list still gets the
-/// whole zone for a client behind it, as `02-axfr.md` answers. The control: the set holds the run
-/// that a client at 2 would get. Break: `Incremental` as the default sends the run.
+/// The gate of incremental answers is shut by default: a set that holds a list still gets the whole
+/// zone for a client behind it, as an AXFR answers. The control: the set holds the run that a
+/// client at 2 would get. Break: `Incremental` as the default sends the run.
 #[tokio::test]
 async fn the_gate_is_whole_by_default() {
     assert_eq!(crate::Settings::default().ixfr, crate::Ixfr::Whole);
@@ -373,9 +373,9 @@ async fn a_zone_that_changes_after_the_decision_sends_the_old_differences_whole(
     assert_eq!(applied(&after, 2, &versions[0]), Secondary::of(&five[3]));
 }
 
-/// Under the gate `Whole`, the answers of `02-axfr.md`: the whole zone with no reason, and no list
-/// read, for a client at each start of the list. The control: the same set under the gate
-/// `Incremental` sends the run. Break: the list read under `Whole` moves the count.
+/// Under the gate `Whole`, the answers of an AXFR: the whole zone with no reason, and no list read,
+/// for a client at each start of the list. The control: the same set under the gate `Incremental`
+/// sends the run. Break: the list read under `Whole` moves the count.
 #[tokio::test]
 async fn under_the_gate_whole_no_list_is_read() {
     let set = listed(&versions());
@@ -399,11 +399,10 @@ fn priced() -> usize {
     crate::transfer::FOOTPRINTS.with(std::cell::Cell::get)
 }
 
-/// A client that finds every place of its address taken gets the SERVFAIL of a limit, and its
-/// IXFR from behind costs no read of the list and no walk of a run: the place comes first
-/// (R-IX12-001 of the review). The control: once one of its transfers ends, the same IXFR reads
-/// the list once, prices its run once, and gets it. Break: the place taken after the list is read
-/// moves both counts for the refused client.
+/// A client that finds every place of its address taken gets the SERVFAIL of a limit, and its IXFR
+/// from behind costs no read of the list and no walk of a run: the place comes first. The control:
+/// once one of its transfers ends, the same IXFR reads the list once, prices its run once, and gets
+/// it. Break: the place taken after the list is read moves both counts for the refused client.
 #[tokio::test]
 async fn a_client_with_no_place_left_costs_no_read_of_the_list() {
     let versions = versions();
@@ -571,11 +570,10 @@ async fn a_run_past_the_room_of_the_budget_gets_the_whole_zone() {
 
 /// Inside the whole-zone time of its apex, every IXFR over TCP gets the whole zone with the reason
 /// `whole-zone-time`, a client at the serial of the zone and one ahead of it too, since a new
-/// history can reuse the serial of an old content (C-001 of the review). The control: the same
-/// zone after a start answers the client at its serial or ahead with one SOA, and the one behind
-/// with the whole zone and `empty`. Breaks: the check of the whole-zone time after the check of a
-/// current serial gives one SOA, and a reason that does not read why the list started empty gives
-/// `empty`.
+/// history can reuse the serial of an old content. The control: the same zone after a start answers
+/// the client at its serial or ahead with one SOA, and the one behind with the whole zone and
+/// `empty`. Breaks: the check of the whole-zone time after the check of a current serial gives one
+/// SOA, and a reason that does not read why the list started empty gives `empty`.
 #[tokio::test]
 async fn inside_the_whole_zone_time_every_ixfr_gets_the_whole_zone() {
     let versions = versions();

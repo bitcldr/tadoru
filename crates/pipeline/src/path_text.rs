@@ -1,6 +1,5 @@
-//! The path of an answer as text for the query log (`10-web-console/06-query-log.md`, "What the
-//! row records"). `resolver` records the path, `state` stores the text and holds its bound, and
-//! `api` reads it back.
+//! The path of an answer as text for the query log. `resolver` records the path, `state` stores the
+//! text and holds its bound, and `api` reads it back.
 
 use query_log::MAX_PATH_TEXT;
 

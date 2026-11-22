@@ -1,6 +1,6 @@
-//! Where the query log runs, read from the revision that the start runs (task 15 of
-//! `11-console-parity/04-logs-and-stats.md`). The writer of the log settles it on its own thread,
-//! so no check of a mount holds the start (`state::telemetry::mount`).
+//! Where the query log runs, read from the revision that the start runs. The writer of the log
+//! settles it on its own thread, so no check of a mount holds the start
+//! (`state::telemetry::mount`).
 
 /// The place that `node` of the running revision asks for, with the retention of its `server`, so
 /// the counts are judged as the first commit sets them.

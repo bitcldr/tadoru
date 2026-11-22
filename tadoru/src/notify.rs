@@ -1,5 +1,4 @@
-//! The plan of the NOTIFY rounds (`docs/12-zone-replication/04-notify.md`, "The states of a
-//! round", ADR-313).
+//! The plan of the NOTIFY rounds.
 //!
 //! A round is the NOTIFY of one serial of one zone to one target, with its retries.
 //! [`Rounds`] holds one entry for each zone id, apex and target, in one of three states:

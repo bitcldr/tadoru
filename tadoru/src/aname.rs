@@ -120,8 +120,8 @@ struct Task {
     published: Arc<arc_swap::ArcSwap<tadoru_core::AnameReport>>,
     /// The latest wall time that the task published, a sample or a success, so a clock that steps
     /// back moves no time of the report back. Apart from the time of each success, which a reset
-    /// clears, so a success after a reset and a step back still starts here. Review found the
-    /// floor cleared with the success (ZS2-003).
+    /// clears, so a success after a reset and a step back still starts here. Review found the floor
+    /// cleared with the success.
     wall: Option<SystemTime>,
     /// The wall clock the task reads, which a test steps back.
     clock: WallClock,
@@ -1281,10 +1281,9 @@ pub(crate) mod tests {
         assert!(message.answers.is_empty());
     }
 
-    /// A lookup of the task holds the chain it read to the rules of the zone of its owner
-    /// (`09-authoritative-zones/03-aname.md`, step 3 of the flattening task). A target in a zone
-    /// narrower than the owner's fails the lookup, so the set keeps its last good value, and the
-    /// warning names the rule. The same target for an owner of that zone reads a set.
+    /// A lookup of the task holds the chain it read to the rules of the zone of its owner. A target
+    /// in a zone narrower than the owner's fails the lookup, so the set keeps its last good value,
+    /// and the warning names the rule. The same target for an owner of that zone reads a set.
     #[tokio::test]
     async fn a_target_in_a_narrower_zone_fails_the_lookup() {
         let zone = |id: &str, apex: &str, lines: &str, list: Option<&[&str]>| {
@@ -1459,8 +1458,8 @@ pub(crate) mod tests {
 
     /// Revisions that the task did not follow one by one can change the targets of an owner and
     /// change them back, so an owner that looks kept starts again with no success. The report
-    /// carries the revision that the task follows. Review found the time of the success kept
-    /// across such a change (ZS1-003).
+    /// carries the revision that the task follows. Review found the time of the success kept across
+    /// such a change.
     #[tokio::test]
     async fn revisions_that_the_task_skipped_clear_the_success() {
         let lines = "@ IN ANAME host.example.test.\nhost IN A 192.0.2.10\nother IN A 192.0.2.20\n";
@@ -1493,7 +1492,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// The wall time of the test of ZS2-003, in seconds since 1970.
+    /// The wall time of the test, in seconds since 1970.
     static STEPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
     /// The clock of [`STEPPED`].
@@ -1504,7 +1503,7 @@ pub(crate) mod tests {
 
     /// A success after a reset of the time of the success and a clock that stepped back still
     /// publishes no earlier time than the task published before, because the floor is kept apart
-    /// from the success (ZS2-003).
+    /// from the success.
     #[tokio::test]
     async fn a_success_after_a_reset_and_a_step_back_moves_no_time_back() {
         let lines = "@ IN ANAME host.example.test.\nhost IN A 192.0.2.10\nother IN A 192.0.2.20\n";
@@ -1548,7 +1547,7 @@ pub(crate) mod tests {
     }
 
     /// The times of the report never move back where the clock steps back: the time of the sample
-    /// stays at the latest one published, and no success is later than its sample (ZS1-005).
+    /// stays at the latest one published, and no success is later than its sample.
     #[test]
     fn the_times_of_the_report_never_move_back() {
         let now = SystemTime::now();
@@ -1577,7 +1576,7 @@ pub(crate) mod tests {
     }
 
     /// A revision that the task follows sets `dns_aname_sets` and the report from one sample, so
-    /// the gauge names a new owner as the report does (ZS1-004, ZSN1-05).
+    /// the gauge names a new owner as the report does.
     #[test]
     fn a_revision_sets_the_gauge_and_the_report_together() {
         let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();

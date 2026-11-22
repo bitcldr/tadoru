@@ -360,8 +360,8 @@ fn answer_checked<'q, 'o>(
 }
 
 /// The padding rules: only an answer over DoT, DoH or DoQ to a query with an OPT record carries
-/// padding, as one option, last, and to a block of 468 or the ceiling. Where it carries none, it had
-/// no room for the option, or it took an exit of step 5 of the padded writer.
+/// padding, as one option, last, and to a block of 468 or the ceiling. Where it carries none, it
+/// had no room for the option, or it took an exit of the padded writer.
 pub fn padding_for_fuzzing(
     answer: &Message<'_>,
     request: &Message<'_>,
@@ -800,10 +800,10 @@ mod tests {
         }
     }
 
-    /// The rules of every answer hold in the stream mode too (review R-BDA-001). The answers of
-    /// the A query over TCP and over TLS pass, each under its own transport. The padded one fails
-    /// as an answer over TCP, the unpadded one fails as an answer over TLS, and either fails as
-    /// the answer to the same query with QR set.
+    /// The rules of every answer hold in the stream mode too. The answers of the A query over TCP
+    /// and over TLS pass, each under its own transport. The padded one fails as an answer over TCP,
+    /// the unpadded one fails as an answer over TLS, and either fails as the answer to the same
+    /// query with QR set.
     #[tokio::test]
     async fn every_answer_keeps_the_rules_of_both_modes() {
         let query = wire(&query("nas.home.arpa", RecordType::A, None));
@@ -855,10 +855,9 @@ mod tests {
     }
 
     /// A stranger gets a refusal with every section empty, equal to the one outside every zone, and
-    /// nothing else (reviews R-BDA-003 and R-BDAA-001). The control is the refusal that the
-    /// pipeline writes. The same refusal with the SOA of the zone in its authority section fails,
-    /// and so does each other code, an Extended DNS Error whose text names the zone, and the AA
-    /// bit.
+    /// nothing else. The control is the refusal that the pipeline writes. The same refusal with the
+    /// SOA of the zone in its authority section fails, and so does each other code, an Extended DNS
+    /// Error whose text names the zone, and the AA bit.
     #[tokio::test]
     async fn a_stranger_learns_nothing_of_the_zone() {
         let query = wire(&query("nas.home.arpa", RecordType::AXFR, None));
@@ -926,9 +925,9 @@ mod tests {
         );
     }
 
-    /// The stream gives nothing after the message that ends the transfer (review R-BDA-002). The
-    /// control is the stream that the pipeline gives, which reads whole. The same stream with its
-    /// last message sent again fails.
+    /// The stream gives nothing after the message that ends the transfer. The control is the stream
+    /// that the pipeline gives, which reads whole. The same stream with its last message sent again
+    /// fails.
     #[tokio::test]
     async fn nothing_follows_the_end_of_a_transfer() {
         let query = wire(&query("home.arpa", RecordType::AXFR, None));
@@ -978,7 +977,7 @@ mod tests {
     }
 
     /// Every seed and every regression of the target that is of the stream mode passes it, so a
-    /// regression of a transfer runs under `cargo test` as the target runs it (review R-BDAA-002).
+    /// regression of a transfer runs under `cargo test` as the target runs it.
     /// `tests/regressions.rs` replays the regressions through `handle` alone.
     #[tokio::test]
     async fn every_input_of_the_stream_mode_passes() {

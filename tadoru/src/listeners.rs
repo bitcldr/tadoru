@@ -4,10 +4,9 @@
 //! instead: compare what is running with what the new snapshot asks for, and
 //! change the difference.
 //!
-//! The order is what makes it safe, and it is the order in `07-hot-reload.md`.
-//! Binding happens **before** the generation is published, in [`Listeners::bind_checked`],
-//! which the configuration write path calls as its preflight. Publishing is a
-//! pointer write. Serving is handing an already-bound socket to a task. Only the
+//! The order is what makes it safe. Binding happens **before** the generation is published, in
+//! [`Listeners::bind_checked`], which the configuration write path calls as its preflight.
+//! Publishing is a pointer write. Serving is handing an already-bound socket to a task. Only the
 //! first of the three can fail, and when it does, nothing has changed.
 //!
 //! The certificate of the TLS listeners follows the same order. The preflight builds the TLS
@@ -223,8 +222,8 @@ struct AcmeEntries {
 
 /// The TLS configurations of one certificate: one each for DoT, DoH, the doors of the API, DoQ and
 /// DoH3. They differ in ALPN, and the doors and the two of QUIC take TLS 1.3 alone. Each has its
-/// own store of sessions (DoT and DoH, ADR-175) or its own ticket keys (the doors and QUIC), so no
-/// session of one listener resumes on another.
+/// own store of sessions (DoT and DoH) or its own ticket keys (the doors and QUIC), so no session
+/// of one listener resumes on another.
 struct Configurations {
     dot: Arc<server::tls::Config>,
     doh: Arc<server::tls::Config>,
@@ -388,7 +387,7 @@ struct Served {
 /// The certificate that serves.
 struct Current {
     /// The digest of the files it came from, which the next preflight and each read of the watch
-    /// compare. The design calls it `published`.
+    /// compare.
     content: [u8; 32],
     /// The certificate file of the revision that serves it, for the health report.
     file: std::path::PathBuf,
@@ -1332,8 +1331,7 @@ impl Listeners {
                     // over TCP.
                     let lease = lease(protocol.transport());
                     // Built before the start of the endpoint, which drops the socket where it
-                    // fails, so the lease still goes before the last handle closes (review
-                    // CT-K-001).
+                    // fails, so the lease still goes before the last handle closes.
                     let hold = Hold::new(lease, udp.handle().clone());
                     let Some((task, endpoint)) =
                         self.spawn_quic(address, udp, protocol, tuning, service.clone(), hold)
@@ -1815,10 +1813,10 @@ impl Listeners {
         }
     }
 
-    /// Step 1 of the commit of a revision that read a PKCS #12 file: the password moved since the
-    /// preflight, so what it read is not published. What serves keeps serving,
-    /// a read is pending, the health says why, and the watch reads at once with the password of
-    /// now, outside the publishing lock.
+    /// The first check of the commit of a revision that read a PKCS #12 file: the password moved
+    /// since the preflight, so what it read is not published. What serves keeps serving, a read is
+    /// pending, the health says why, and the watch reads at once with the password of now, outside
+    /// the publishing lock.
     ///
     /// The certificate that serves can belong to the old source. Its `file` stays, so the health
     /// does not claim the new file. A certificate of ACME leaves ACME mode, so the watch reads the
@@ -1936,9 +1934,8 @@ impl Listeners {
         Arc::clone(&self.serves)
     }
 
-    /// A reader of the DNS listeners that serve now, which the rule of the target of the DNS
-    /// client reads before each socket of a query opens (`11-console-parity/03-dns-client.md`,
-    /// step 4 of "The rule of the target").
+    /// A reader of the DNS listeners that serve now, which the rule of the target of the DNS client
+    /// reads before each socket of a query opens.
     pub(crate) fn dns_listeners(
         &self,
     ) -> tokio::sync::watch::Receiver<Arc<[tadoru_core::destination::DnsListener]>> {
@@ -2300,10 +2297,10 @@ impl Listeners {
     /// for it, and one bound after it serves at once. Each door takes the first state that it
     /// finds, and does not follow a later one.
     ///
-    /// The start calls this after its last look for a stop (review R-NTS-001). It takes the write
-    /// lock of the channel for the swap of one pointer, and does no IO. A door holds the read lock
-    /// for the copy of the `Arc` alone, and copies the state after the lock is gone, so the swap
-    /// waits for no work of a door.
+    /// The start calls this after its last look for a stop. It takes the write lock of the channel
+    /// for the swap of one pointer, and does no IO. A door holds the read lock for the copy of the
+    /// `Arc` alone, and copies the state after the lock is gone, so the swap waits for no work of a
+    /// door.
     pub fn serve_doors(&self, state: api::ApiState) {
         self.api.send_replace(Some(Arc::new(state)));
     }
@@ -2617,9 +2614,8 @@ impl Listeners {
     }
 }
 
-/// Steps 2 to 4 of the commit of a revision whose preflight read its files, with the password of
-/// now where they are a PKCS #12 file (`11-console-parity/07-web-service.md`, "The commit of a
-/// revision"), under the publishing lock and the slots:
+/// The later steps of the commit of a revision whose preflight read its files, with the password of
+/// now where they are a PKCS #12 file, under the publishing lock and the slots:
 ///
 /// 2. A newer read of the same source wrote since the preflight: what it wrote stays, the
 ///    certificate and its health, or the refusal of a slot that waits for its first certificate,
@@ -4930,8 +4926,7 @@ pub(crate) mod tests {
     /// other test opens a file. Its preflight and its commit cost two for each of its four sockets,
     /// the socket and its handle: 8. A revision that replaces it with another address holds both
     /// sets between its preflight and its commit, 16, and the old set closes after the commit.
-    /// `tadoru/tests/packaging.rs` counts the limit of the unit at these costs (reviews SH-A-006
-    /// and SH-C-001).
+    /// `tadoru/tests/packaging.rs` counts the limit of the unit at these costs.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_listener_costs_two_descriptors_a_socket_and_a_replacement_holds_both() {

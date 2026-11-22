@@ -15,8 +15,8 @@ use dns_proto::{
 
 use crate::{DnsService, QueryContext, Relays, Response, Streamed, Transfer, Transport};
 
-// The incremental answers of `03-ixfr.md`, read back through the strict apply of `zone::testing`,
-// which builds with debug assertions alone.
+// The incremental answers, read back through the strict apply of `zone::testing`, which builds with
+// debug assertions alone.
 #[cfg(debug_assertions)]
 mod ixfr;
 // The place of a transfer and the runs in the retained budget, which read the counts of
@@ -296,9 +296,9 @@ async fn the_default_of_query_from_refuses_a_public_secondary_and_takes_a_privat
     reads_whole(&transfer(inside));
 }
 
-/// (AZ-006) The requester is the client that a trusted PROXY header names, read canonical. A relay
-/// that no rule allows, carrying a client that one allows, gets the zone, the client in the
-/// IPv4-mapped form included. The inverse is refused.
+/// The requester is the client that a trusted PROXY header names, read canonical. A relay that no
+/// rule allows, carrying a client that one allows, gets the zone, the client in the IPv4-mapped
+/// form included. The inverse is refused.
 #[tokio::test]
 async fn the_requester_is_the_client_that_a_trusted_proxy_names() {
     let behind = |relay: &str, claimed: &str| QueryContext {
@@ -971,12 +971,11 @@ mod limits {
         drop(six);
     }
 
-    /// The limits of a transfer keep their `/24` and `/56` whatever the grouping of the policy says, because they
-    /// limit the peers of this server, not its clients (`11-console-parity/06-transport-settings.md`,
-    /// "The prefix"). With `"32/128"` in force, a transfer of 192.0.2.1 holds a place of the prefix
-    /// of 192.0.2.2 and none of 192.0.3.1, and one of `2001:db8:0:1::1` a place of the prefix of
-    /// `2001:db8:0:ff::2` and none of `2001:db8:0:100::1`. Break: `Key::of` of the transfer limits
-    /// that groups by the setting.
+    /// The limits of a transfer keep their `/24` and `/56` whatever the grouping of the policy
+    /// says, because they limit the peers of this server, not its clients. With `"32/128"` in
+    /// force, a transfer of 192.0.2.1 holds a place of the prefix of 192.0.2.2 and none of
+    /// 192.0.3.1, and one of `2001:db8:0:1::1` a place of the prefix of `2001:db8:0:ff::2` and none
+    /// of `2001:db8:0:100::1`. Break: `Key::of` of the transfer limits that groups by the setting.
     #[tokio::test]
     async fn the_limits_of_a_transfer_keep_the_24_under_any_rate_prefix() {
         let service = of_example(roomy());
@@ -1024,10 +1023,10 @@ mod limits {
         assert_eq!(counts.places_of(client), read(0, 0));
     }
 
-    /// (AP-001) The starts of one address count every transfer query on plain TCP, a FORMERR and a
-    /// refusal included, and their limit is enforced after the checks of the client. The seventh
-    /// query of a minute keeps its FORMERR where it is malformed, and its REFUSED where no rule
-    /// allows it. Allowed and valid, it gets SERVFAIL. The sixth, allowed and valid, transfers.
+    /// The starts of one address count every transfer query on plain TCP, a FORMERR and a refusal
+    /// included, and their limit is enforced after the checks of the client. The seventh query of a
+    /// minute keeps its FORMERR where it is malformed, and its REFUSED where no rule allows it.
+    /// Allowed and valid, it gets SERVFAIL. The sixth, allowed and valid, transfers.
     #[tokio::test]
     async fn the_seventh_start_keeps_a_code_decided_before_the_limit() {
         let mut malformed = axfr();
@@ -1069,8 +1068,8 @@ mod limits {
     }
 
     /// The window of the starts is a minute, and a prefix gets twelve. An address that is the first
-    /// address of its own prefix keeps two counts (AP-002): it gets its sixth start and loses its
-    /// seventh, where one shared count would lose its fourth.
+    /// address of its own prefix keeps two counts: it gets its sixth start and loses its seventh,
+    /// where one shared count would lose its fourth.
     #[test]
     fn the_starts_of_an_address_and_of_its_prefix_are_two_counts() {
         let now = Instant::now();
@@ -1104,9 +1103,9 @@ mod limits {
         );
     }
 
-    /// (R-APA-003) A transfer starts only where what is left of the octets of the hour holds one
-    /// message of 65,535 octets. With 65,534 left the client is busy. With 65,535 left it is
-    /// admitted, and gives its first message. The hour ends.
+    /// A transfer starts only where what is left of the octets of the hour holds one message of
+    /// 65,535 octets. With 65,534 left the client is busy. With 65,535 left it is admitted, and
+    /// gives its first message. The hour ends.
     #[tokio::test]
     async fn a_client_with_less_than_a_message_left_is_busy() {
         const LIMIT: u64 = 1 << 20;
@@ -1181,10 +1180,10 @@ mod limits {
         drop((second, shared, third));
     }
 
-    /// (R-AP-002) The bound of versions counts each version that transfers hold once, the live one
-    /// included where a transfer holds it. A live version that no transfer holds takes no room:
-    /// with v1 held, a query that took v2 is admitted after a reload published v3. A third version
-    /// held at once is busy, a held one is shared, and v3 passes once v1 drops.
+    /// The bound of versions counts each version that transfers hold once, the live one included
+    /// where a transfer holds it. A live version that no transfer holds takes no room: with v1
+    /// held, a query that took v2 is admitted after a reload published v3. A third version held at
+    /// once is busy, a held one is shared, and v3 passes once v1 drops.
     #[test]
     fn a_live_version_that_no_transfer_holds_takes_no_room() {
         let now = Instant::now();
@@ -1205,10 +1204,10 @@ mod limits {
         assert_eq!(counts.holding(), (0, 0));
     }
 
-    /// (AP-003) The budget charges every version that a transfer holds, live or not, so it holds
-    /// across a reload. With a budget between the larger footprint and the sum, a transfer of A
-    /// passes and one of B is busy while A is held. A reload of A while it is held admits no
-    /// transfer of the new A. The control: B alone passes, and passes again after A drops.
+    /// The budget charges every version that a transfer holds, live or not, so it holds across a
+    /// reload. With a budget between the larger footprint and the sum, a transfer of A passes and
+    /// one of B is busy while A is held. A reload of A while it is held admits no transfer of the
+    /// new A. The control: B alone passes, and passes again after A drops.
     #[tokio::test]
     async fn the_budget_holds_across_a_reload() {
         let other = |serial: u32| {
@@ -1246,9 +1245,9 @@ mod limits {
         assert_eq!(service.transfers.holding(), (0, 0));
     }
 
-    /// (AZ-008) `Zone::footprint` runs only for a version that no transfer holds, after the cheap
-    /// checks: a client past its starts, its places or its octets costs none, and a second transfer
-    /// of a held version costs none.
+    /// `Zone::footprint` runs only for a version that no transfer holds, after the cheap checks: a
+    /// client past its starts, its places or its octets costs none, and a second transfer of a held
+    /// version costs none.
     #[tokio::test]
     async fn footprint_runs_only_for_a_version_that_no_transfer_holds() {
         let limits = TransferLimits {
@@ -1290,11 +1289,11 @@ mod limits {
         assert!(busy(&from(&service, "192.0.2.1").await));
     }
 
-    /// A full table of counts refuses an allowed client that it has no count for, after the
-    /// checks of the client. The table drops a count that holds no place, whose minute is over and
-    /// whose hour holds no octets, and keeps one with octets in its hour. It keeps the prefix of
-    /// that one too, which holds no octets, so the client it counts keeps both halves of its count
-    /// (R-APA-002): 192.0.2.1 stays within its starts where 198.51.100.1 gets no count.
+    /// A full table of counts refuses an allowed client that it has no count for, after the checks
+    /// of the client. The table drops a count that holds no place, whose minute is over and whose
+    /// hour holds no octets, and keeps one with octets in its hour. It keeps the prefix of that one
+    /// too, which holds no octets, so the client it counts keeps both halves of its count:
+    /// 192.0.2.1 stays within its starts where 198.51.100.1 gets no count.
     #[tokio::test]
     async fn a_full_table_of_counts_refuses_a_client_it_cannot_count() {
         let service = of_example(TransferLimits { keys: 2, ..roomy() });
@@ -1325,9 +1324,9 @@ mod limits {
         assert_eq!(counts.starts_within(ip("198.51.100.1"), much_later), Ok(()));
     }
 
-    /// (R-AP-001) A start makes the two keys of its client together or not at all. With the table
-    /// one key short of both, a start counts against neither. Once the table has room again, the
-    /// client gets its six starts of the minute and loses its seventh.
+    /// A start makes the two keys of its client together or not at all. With the table one key
+    /// short of both, a start counts against neither. Once the table has room again, the client
+    /// gets its six starts of the minute and loses its seventh.
     #[test]
     fn a_start_the_table_has_no_room_for_counts_against_neither_key() {
         let now = Instant::now();
@@ -1440,9 +1439,9 @@ mod stream {
         );
     }
 
-    /// (AZ-007) A transfer sends the version it started with. An update that moves the serial and
-    /// adds a record lands after its first message, and the rest of the stream, both SOA records
-    /// included, comes from the old version. The next transfer sends the new one.
+    /// A transfer sends the version it started with. An update that moves the serial and adds a
+    /// record lands after its first message, and the rest of the stream, both SOA records included,
+    /// comes from the old version. The next transfer sends the new one.
     #[tokio::test]
     async fn a_transfer_sends_the_version_it_started_with() {
         let service = of(&large(1, 2_000), super::roomy());
@@ -1538,10 +1537,10 @@ mod stream {
         ));
     }
 
-    /// (AP-004) The octets of an hour are a bound. A stream of `n` octets with `n - 1` left gives the
-    /// messages that fit and then `Stop::Octets`, and charges no more than `n - 1`. With exactly `n`
-    /// left it gives the whole stream and no stop. The stream passes 65,535 octets, so both start
-    /// (R-APA-003).
+    /// The octets of an hour are a bound. A stream of `n` octets with `n - 1` left gives the
+    /// messages that fit and then `Stop::Octets`, and charges no more than `n - 1`. With exactly
+    /// `n` left it gives the whole stream and no stop. The stream passes 65,535 octets, so both
+    /// start.
     #[tokio::test]
     async fn the_octets_of_an_hour_bound_a_stream() {
         // One zone, cloned, so every stream packs its records in one order.

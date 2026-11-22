@@ -1,5 +1,4 @@
-//! The runtime of the zone clock: its start, its tick once a minute, and its clean stop (task 18 of
-//! `11-console-parity/01-zone-editing.md`, ADR-334 point 7).
+//! The runtime of the zone clock: its start, its tick once a minute, and its clean stop.
 //!
 //! The server starts the clock once, after it publishes the active generation, so the reliance of
 //! the clock is read from that generation. A zone that gains `record_expiry` later runs on the
@@ -64,8 +63,7 @@ pub(crate) async fn ticks(shared: Arc<SharedClock>, every: Duration) {
         match tokio::task::spawn_blocking(move || clock.tick()).await {
             Ok(Ok(tick)) => {
                 log_tick(&tick, &mut unwritten, Instant::now());
-                // A write that takes ends the failure, so a new failure warns at once (review
-                // ES22-A-006).
+                // A write that takes ends the failure, so a new failure warns at once.
                 if shared.snapshot().failed.is_none() {
                     unwritten.clear();
                 }
@@ -189,8 +187,8 @@ impl Daily {
 }
 
 /// One line for each thing that a tick did. A failed write is tried again at each tick, so its
-/// warning goes once a day, at `now` through `unwritten` (review ES22-P-010); the health report says
-/// it at once. The other lines are events, one for each.
+/// warning goes once a day, at `now` through `unwritten`; the health report says it at once. The
+/// other lines are events, one for each.
 fn log_tick(tick: &Tick, unwritten: &mut Daily, now: Instant) {
     let seconds = |step: &Step| match step {
         Step::Forward(size) => ("forward", size.as_secs()),
@@ -233,7 +231,7 @@ fn log_tick(tick: &Tick, unwritten: &mut Daily, now: Instant) {
 }
 
 /// A failed write: the clock holds until the resume, which needs the fix of the step first: a
-/// resume on a mount that refuses the sync of a directory fails again (review ES22-005).
+/// resume on a mount that refuses the sync of a directory fails again.
 fn log_unwritten(error: &Unwritten) {
     tracing::warn!(
         detail = error.detail(),

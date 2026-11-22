@@ -75,7 +75,7 @@ pub fn run(command: AccountCommand, roots: &Roots, now: i64) -> std::process::Ex
 pub(crate) fn with_store(command: AccountCommand, roots: &Roots, now: i64) -> Result<(), String> {
     // What the command does with the store, made before the lock: a password is read and hashed
     // here, so a restore never waits for a hash, and a file that does not read refuses before
-    // anything is opened. Found by review (RALA-005).
+    // anything is opened. Found by review.
     let job: Job<'_> = match command {
         AccountCommand::List => Box::new(list),
         AccountCommand::Add {

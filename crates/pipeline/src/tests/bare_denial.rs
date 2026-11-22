@@ -1,5 +1,4 @@
-//! A bare denial, a denial with no SOA, kept for the time an operator sets (task 13 of
-//! `11-console-parity/05-resolver-and-forwarders.md`, ADR-341 point 5).
+//! A bare denial, a denial with no SOA, kept for the time an operator sets.
 //!
 //! The limit lives in the cache, and the binary sets it at the apply of a revision with
 //! `Cache::reload`. These tests set it the same way. Each upstream here answers from a script and
@@ -307,9 +306,9 @@ async fn a_bare_nodata_is_kept_for_its_type_alone() {
 
 /// An alias with nothing at its end, NOERROR or NXDOMAIN, and no SOA, denies nothing. The alias is
 /// kept, and neither its owner nor its target holds a denial, so a question for the target goes
-/// upstream. (Across routes on a route with validation, ADR-179 chases the target on its own route,
-/// which `a_denial_of_the_ordinary_route_at_a_name_of_a_forward_is_chased` holds.) Break: drop the
-/// check of the empty answer section of `resolver::cacheable::is_bare`.
+/// upstream. (Across routes on a route with validation, the walk chases the target on its own
+/// route, which `a_denial_of_the_ordinary_route_at_a_name_of_a_forward_is_chased` holds.) Break:
+/// drop the check of the empty answer section of `resolver::cacheable::is_bare`.
 #[tokio::test]
 async fn an_alias_with_nothing_at_its_end_is_no_denial() {
     for rcode in [Rcode::NOERROR, Rcode::NXDOMAIN] {
@@ -607,9 +606,8 @@ async fn a_bogus_bare_denial_is_a_failure_for_failure_ttl() {
 }
 
 /// Where the chase cannot find the zone of an unproved bare denial, because the forwarder answers
-/// the question for its SOA bare too, the answer is SERVFAIL, as before this task: no bare denial
-/// and no Bogus failure entry (decision 589 Q3, finding F-1). Break: none in this code; it holds
-/// the behavior that the manual states.
+/// the question for its SOA bare too, the answer is SERVFAIL: no bare denial and no Bogus failure
+/// entry. Break: none in this code; it holds the behavior that the manual states.
 #[tokio::test]
 async fn an_unproved_bare_denial_whose_zone_cannot_be_found_fails_as_before() {
     let root = resolver::testing::Signed::around_now(".");
@@ -881,8 +879,7 @@ mod walked {
 
     /// An NXDOMAIN of the walk whose server sent an SOA of another zone comes out of the walk with
     /// no SOA, and it keeps nothing, as the same reply of a forwarder keeps nothing. Break: read
-    /// the reply of the walk alone in the pipeline (`cacheable(&walked.reply, ..)`, review
-    /// BT-P-001).
+    /// the reply of the walk alone in the pipeline (`cacheable(&walked.reply, ..)`).
     #[tokio::test]
     async fn a_denial_with_a_refused_soa_keeps_nothing() {
         let zone: Arc<Script> = Arc::new(|query, _, _| {
@@ -904,11 +901,11 @@ mod walked {
         assert!(held_at(&service, "nx.example", RecordType::A).is_none());
     }
 
-    /// A bare NXDOMAIN is not reused for a name below it (RFC 8020, decision 589 Q2): a question
-    /// for `a.gone.example` asks the zone again. The walk shortens it to `gone.example` and the
-    /// live reply denies it, which is the walk's own reading and not the cache's. The same
-    /// NXDOMAIN with an SOA answers the name below from the cache. Validation is off, so no proven
-    /// span answers either. Break: drop the filter of `NameEntry::denial` in the cache.
+    /// A bare NXDOMAIN is not reused for a name below it (RFC 8020): a question for
+    /// `a.gone.example` asks the zone again. The walk shortens it to `gone.example` and the live
+    /// reply denies it, which is the walk's own reading and not the cache's. The same NXDOMAIN with
+    /// an SOA answers the name below from the cache. Validation is off, so no proven span answers
+    /// either. Break: drop the filter of `NameEntry::denial` in the cache.
     #[tokio::test]
     async fn a_bare_nxdomain_is_not_reused_below_its_name() {
         let zone: Arc<Script> = Arc::new(|query, owner, _| {
