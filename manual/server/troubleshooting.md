@@ -313,16 +313,17 @@ file gives the whole reason. For a refusal that does not come from the file, suc
 `https://lists.example`, never its path, its query or a user and a password.
 
 A fetch that is refused is a different thing. The file is fine, so the configuration keeps
-running. The record of the source says why, in `GET /api/blocking/sources` and in
-`tadoru blocklist status`. The log carries a short phrase of its kind instead, which names no
-address, host or port:
+running. The record of the source says why: an admin reads it in `GET /api/blocking/sources`, and
+`tadoru blocklist status` shows it on the machine. An operator, a viewer and the log read a short
+phrase of its kind instead, which names no address, host or port, and `last_attempt.unreached`
+gives the kind to every role:
 
 | The record says                         | What happened                                                                                                       |
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `an address inside this network`        | The host of the URL answered only addresses of your network. Set `private = true` on the source, below    |
+| `an address inside this network`        | The host of the URL answered only addresses of your network. An admin sets `private = true` on the source, below    |
 | `reaches a public address alone`        | The publisher redirected the fetch to an address in your house. `private = true` covers the host of the URL alone   |
 | `an address that no source reaches`     | The host answered the unspecified address, a link-local one such as `169.254.169.254`, multicast or broadcast       |
-| `names a host that only this network answers` | Through the proxy, a host such as `nas` or `box.local`. Set `private = true` on the source |
+| `names a host that only this network answers` | Through the proxy, a host such as `nas` or `box.local`. An admin sets `private = true` on the source |
 | `reads as a number in another form`    | The URL or a redirect names a host such as `0xa9fea9fe` or `169.254`. No source reaches one: write the address as four decimal numbers, or a name |
 | `holds no file at`                      | The running revision has no file at the `path` of the source. Add the file, and the watcher takes it as a revision  |
 | `of revision ... does not read`         | The list file in the generation of the running revision is not what the revision recorded. Roll back to a revision that verifies, or restore from a backup |
@@ -354,7 +355,8 @@ and its record says `an address inside this network, and a source reaches one on
 true`. The list keeps serving the content it had, after a restart too, and it is read again at its
 interval rather than every half minute.
 
-Mark the source in `blocking.toml`, and the source is read at once:
+An admin marks the source in `blocking.toml`, or with `PATCH /api/blocking`, and the source is read at
+once:
 
 ```toml
 [[source]]
@@ -362,6 +364,33 @@ id = "house"
 url = "https://nas.lan/blocklist.txt"
 private = true
 ```
+
+An operator cannot set it, and a change of an operator that sets it, adds such a source or points
+one at another URL is refused with `needs-admin`. [Configuration](configuration.md) says what the
+key allows.
+
+### A change refused with `needs-admin`
+
+A `403` with the type `needs-admin` answers an operator whose change gives what an admin alone
+gives. Its `sources` member lists each source with its `grant`, and its detail says the same in
+words:
+
+- `private` (`private = true on ...`): the change marks a source, adds a marked one, renames one or
+  points one at another URL.
+- `proxied` (`a url outside the catalog of known lists through the outbound proxy`): the routes of
+  `node.toml` send the URL of the source through the proxy, where this server cannot check where
+  the proxy connects. A URL of the catalog goes through, and so does a source that already went through the
+  proxy with the same id and URL. A change of `node.toml` that sends such a source through the
+  proxy is refused the same way.
+- `proxy` (`another outbound proxy under ...`): the change sends the source, catalog or not, through
+  a proxy, its kind and its address, that no list fetch of the running revision went through:
+  another `outbound_proxy`, a new one, or one that sat unused while the lists went direct and that
+  they now take again. The proxy is where the fetch connects first, so a proxy at an address of the
+  house could knock on it. Taking the proxy away gives nothing.
+
+A rollback to a revision that held such a source, when the running one does not, is refused too.
+An admin makes the change, or the operator takes that part out of it. The check of a change,
+`POST /api/blocking/check` and `POST /api/node/check`, answers the same.
 
 A source that is refused keeps whatever it held, and the server keeps answering. That includes
 what it held before a restart, because a compiled list is written to disk when it passes. So a

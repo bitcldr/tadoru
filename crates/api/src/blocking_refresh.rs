@@ -12,7 +12,7 @@ use blocklist_sources::{RefreshedAll, SourceRefresh, SourceRefreshed};
 use serde::Serialize;
 
 use crate::problem::Problem;
-use crate::routes::{LastAttempt, SourceReport, last_attempt_of, now_seconds, report_of};
+use crate::routes::{LastAttempt, Sees, SourceReport, last_attempt_of, now_seconds, report_of};
 use crate::{ApiState, WRITE_TIMEOUT, auth};
 
 /// What a refresh of every source did, source by source, in the order of `blocking.toml`.
@@ -146,6 +146,7 @@ pub(crate) async fn refresh_all(
         &blocking.held.load(),
         &blocking.records.load(),
         &blocking.next_reads(),
+        Sees::of(&caller),
     );
     drop(snapshot);
     // No entity tag, as for the list of the sources.
@@ -163,13 +164,14 @@ fn answered(
     held: &blocklist::Sources,
     records: &blocklist::record::Records,
     next: &blocklist_sources::NextReads,
+    sees: Sees,
 ) -> RefreshAll {
     let row = |id: &blocklist::SourceId| {
         blocking
             .sources()
             .iter()
             .find(|source| source.id() == id)
-            .map(|source| report_of(source, held, records, next.next_at(source, blocking)))
+            .map(|source| report_of(source, held, records, next.next_at(source, blocking), sees))
     };
     let sources = sources
         .into_iter()
@@ -177,7 +179,7 @@ fn answered(
             let (outcome, attempt, report) = match &run.outcome {
                 SourceRefreshed::Ran(attempt) => (
                     SourceRunOutcome::Ran,
-                    Some(last_attempt_of(attempt)),
+                    Some(last_attempt_of(attempt, sees)),
                     row(&run.id),
                 ),
                 SourceRefreshed::Superseded => (SourceRunOutcome::Superseded, None, row(&run.id)),
@@ -683,5 +685,142 @@ mod tests {
         assert!(near(&after[0]["next_at"], at), "{after}");
         assert!(near(&after[1]["next_at"], retry), "{after}");
         timer.abort();
+    }
+
+    /// A request of `path` on `door`, with the bearer `token` where one is given, and as the socket's
+    /// own uid where `local` is set: the status and the body.
+    async fn ask_as(
+        router: &axum::Router,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        local: bool,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut request = Request::builder().method(method).uri(path);
+        if let Some(token) = token {
+            request = request.header("authorization", format!("Bearer {token}"));
+        }
+        let mut request = request.body(Body::empty()).unwrap();
+        if local {
+            request.extensions_mut().insert(crate::Local {
+                uid: 998,
+                pid: None,
+            });
+        }
+        let response = router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or_default())
+    }
+
+    /// The view of a failure follows the caller: a list at
+    /// `127.0.0.1` with no `private` is refused, and an operator and a viewer read the words of its
+    /// kind and no address in the list of the sources, in a refresh of every source and in the
+    /// health, where an admin, and a caller on the socket with no credential, read the text. A token
+    /// on the socket is judged by its role, and a token that proves nobody there reads the words.
+    /// The kind is there for every role. Break: give the text to every role, judge the socket by the
+    /// door alone, or pass no view to the refresh of every source.
+    #[tokio::test]
+    async fn a_role_below_admin_reads_the_kind_of_a_failure_and_no_address() {
+        let text = "[[source]]\nid = \"house\"\nurl = \"https://127.0.0.1:9/list.txt\"\n";
+        // The store of this machine, where it has one. Without one the pass fails for that reason,
+        // and the views are held to it alike, with no address to hide.
+        let fetcher = blocklist_sources::Fetcher::new("test").ok();
+        let inside = fetcher.is_some();
+        for role in [Role::Operator, Role::Viewer, Role::Admin] {
+            let (_dir, mut state, manager, token) = crate::testing::served_as(role);
+            refreshing_with(&mut state, &manager, text, fetcher.clone());
+            let blocking = state.blocking.clone().unwrap();
+            let refresher = blocking.refresher.clone().unwrap();
+            let id = blocklist::SourceId::new("house").unwrap();
+            assert!(matches!(
+                refresher.one(&id, None).await,
+                blocklist_sources::Refreshed::Ran(_)
+            ));
+            let attempt = blocking.records.load().get(&id).cloned().unwrap();
+            let full = attempt.unreachable.clone().unwrap();
+            let kind = attempt.unreached.unwrap();
+            if inside {
+                assert_eq!(kind, blocklist::record::Unreached::Inside, "{full}");
+                assert!(full.contains("127.0.0.1"), "{full}");
+            }
+            let wanted = match role {
+                Role::Admin => full.clone(),
+                _ => String::from(kind.coarse()),
+            };
+            let api = crate::testing::router(state.clone(), crate::Door::Api);
+            let (status, list) =
+                ask_as(&api, "GET", "/api/blocking/sources", Some(&token), false).await;
+            assert_eq!(status, StatusCode::OK, "{list}");
+            assert_eq!(
+                list[0]["last_attempt"]["problem"],
+                wanted.as_str(),
+                "{role:?}"
+            );
+            assert!(list[0]["last_attempt"]["unreached"].is_string(), "{list}");
+            let (_, health) = ask_as(&api, "GET", "/api/health", Some(&token), false).await;
+            assert_eq!(
+                health["blocking"]["empty"][0]["problem"],
+                wanted.as_str(),
+                "{role:?}"
+            );
+            if role != Role::Viewer {
+                let (status, run) =
+                    ask_as(&api, "POST", "/api/blocking/refresh", Some(&token), false).await;
+                assert_eq!(status, StatusCode::OK, "{run}");
+                let row = &run["sources"][0];
+                let again = blocking.records.load().get(&id).cloned().unwrap();
+                let wanted = match role {
+                    Role::Admin => again.unreachable.clone().unwrap(),
+                    _ => String::from(again.unreached.unwrap().coarse()),
+                };
+                assert_eq!(
+                    row["attempt"]["problem"],
+                    wanted.as_str(),
+                    "{role:?}: {run}"
+                );
+                assert_eq!(
+                    row["report"]["last_attempt"]["problem"],
+                    wanted.as_str(),
+                    "{role:?}: {run}"
+                );
+            }
+            if role != Role::Admin && inside {
+                // The origin is configuration, which every role reads; the failure names no address.
+                let said = list[0]["last_attempt"].to_string();
+                assert!(!said.contains("127.0.0.1"), "{said}");
+                assert!(
+                    !health["blocking"].to_string().contains("127.0.0.1"),
+                    "{health}"
+                );
+            }
+
+            // On the socket: no credential and the kernel's word, the text; the token of the role,
+            // its view; a token that proves nobody, the words.
+            let socket = crate::testing::router(state.clone(), crate::Door::Socket);
+            let (_, local) = ask_as(&socket, "GET", "/api/health", None, true).await;
+            assert_eq!(local["blocking"]["empty"][0]["problem"], full.as_str());
+            let (_, tokened) = ask_as(&socket, "GET", "/api/health", Some(&token), true).await;
+            assert_eq!(
+                tokened["blocking"]["empty"][0]["problem"],
+                wanted.as_str(),
+                "{role:?}"
+            );
+            let (_, nobody) = ask_as(&socket, "GET", "/api/health", Some("tdr_nobody"), true).await;
+            assert_eq!(
+                nobody["blocking"]["empty"][0]["problem"],
+                kind.coarse(),
+                "{role:?}: {nobody}"
+            );
+            let (_, sources) =
+                ask_as(&socket, "GET", "/api/blocking/sources", Some(&token), true).await;
+            assert_eq!(
+                sources[0]["last_attempt"]["problem"],
+                wanted.as_str(),
+                "{role:?}"
+            );
+        }
     }
 }

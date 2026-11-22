@@ -2407,7 +2407,7 @@ action = "allow"
 | `id`                      |            | Lower case, digits, `-` | What to call it, 40 bytes at most                                                                   |
 | `url`                     |            | An `https` address      | Where to fetch it. Plain `http` is refused                                                          |
 | `path`                    |            | Inside the config root  | A file to read instead of a URL                                                                     |
-| `private`                 | `false`    | On or off               | Whether the `url` may lead to an address of your network                                            |
+| `private`                 | `false`    | On or off               | Whether the `url` may lead to an address of your network. An admin sets it                          |
 | `action`                  | `"block"`  | `block` or `allow`      | What the rules of the list do                                                                       |
 | `subtree`                 | `true`     | On or off               | Whether a plain name in it covers the names under it                                                |
 | `format`                  | `"auto"`   | `auto` or `abp`         | Which dialect to read it as                                                                         |
@@ -2480,6 +2480,16 @@ private = true
   `rebind_inside`. It never allows the unspecified address, link-local such as `169.254.169.254`,
   multicast or broadcast, in any form.
 - A `path` source takes no `private = true`.
+- Only an admin adds the key, adds a source that holds it, renames such a source or points it at
+  another URL. An operator can change its other keys, take the key out or delete the source. The
+  server's own uid or root on the management socket, with no credential, counts as an admin here,
+  because it can write this file already.
+- Through the outbound proxy, the server sees no address of a name. A role below admin adds a `url`
+  that goes through the proxy only from the catalog of known lists, and an admin adds any other.
+  Only an admin sends `url` sources through a proxy, its kind and its address, that no list fetch
+  of the running revision went through: another `outbound_proxy`, a new one, or one that sat unused
+  while the lists went direct. The proxy is where the fetch connects first. Taking the proxy away
+  needs no admin.
 - A read of `GET /api/blocking` gives `true` or `null`, and a file written back holds the key only
   where it is `true`. A build before the key refuses a file that holds it.
 

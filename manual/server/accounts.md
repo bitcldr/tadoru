@@ -30,8 +30,9 @@ The secrets of the node, such as the password of a PKCS #12 file, have three rou
 `GET /api/node/secrets` says which secrets are set and readable, and needs an operator or an admin.
 `PUT` and `DELETE /api/node/secrets/{name}` write and clear one, and need an admin. On the
 management socket, root and the user of the server use all three with no account, because they can
-write the files of the secrets on the disk already. This is the one place where the socket does
-what an admin does, and it gives no other power of an admin. A caller on the socket that sends a
+write the files of the secrets on the disk already. This is one of two places where the socket
+does what an admin does, beside the grants of a list below, and it gives no other power of an
+admin. A caller on the socket that sends a
 token or a session is judged by that credential instead, so an operator's token there cannot change
 a secret. `tadoru secret` uses the socket this way. No route returns a value. The log names the
 account of each change, or `uid:N` for a caller on the socket, never the value.
@@ -47,6 +48,27 @@ is set, they answer `reload: none`, and a request that sends a user later reads 
 its own moment. With no proxy set, the route checks only the rule of every secret. The answer reads the
 configuration of the moment of the write, so a change of the proxy at the same moment gives the
 answer of the configuration that the next request meets.
+
+Three changes let the fetch of a list reach the network of the house, and only an admin makes
+them: `private = true` on a source, a `url` outside the catalog of known lists that the outbound
+proxy carries, and fetches of a `url` source through a proxy that no list fetch of the running
+revision went through: another `outbound_proxy`, a new one, or one that sat unused while the lists
+went direct ([Configuration](configuration.md#blocklist-sources-on-your-network)).
+An operator's change that gives one, a rollback to a revision that held one, and a change of
+`node.toml` that sends such a source through the proxy are refused with `needs-admin`. What the
+running revision holds already stays, so an operator can keep such a source and change its other
+keys. The server's own uid or root on the socket, with no credential, gives them too, because it
+can write the file already: that is the second place where the socket does what an admin does. A
+token or a session on the socket is judged by its role.
+
+Why a list could not be read names addresses and ports. An admin, and the socket with no
+credential, read that text in `GET /api/blocking/sources`, in the answer of a refresh and in
+`GET /api/health`. An operator and a viewer read a short phrase of its kind instead, which names no
+address, and so does the log. That hides the addresses and the reasons of a failure from a lower
+role, and no more. The time a refresh takes still tells a refused connection from a silent one, a
+global address of the house that no prefix of `rebind_inside` names is public to the rule
+([Blocking](blocking.md)), and the forwarders that go through the outbound proxy are outside this
+rule. The DNS client below can still probe the network, 60 targets a minute.
 
 The DNS client, `POST /api/dns-client`, needs an operator or an admin, with a token or a session on
 the socket too. It makes this server send a question to a server that the caller names, so a

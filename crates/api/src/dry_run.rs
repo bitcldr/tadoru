@@ -218,7 +218,7 @@ pub(crate) async fn check_file(
         return still_checking().into_response();
     };
     match checked {
-        Ok(dry) => answer(state, dry),
+        Ok(dry) => answer(state, caller, dry),
         Err(error) => Problem::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",
@@ -230,13 +230,25 @@ pub(crate) async fn check_file(
 }
 
 /// The answer of a dry run that ended.
-fn answer(state: &ApiState, dry: config::DryRun) -> axum::response::Response {
+fn answer(
+    state: &ApiState,
+    caller: &auth::Caller,
+    dry: config::DryRun,
+) -> axum::response::Response {
     let config::DryRun {
         outcome,
         results_owed,
     } = dry;
     let running = || waits_for_restart(state, &state.live.snapshot().node);
     let answer = match outcome {
+        // A change that gives what an admin alone gives is refused as its save refuses it, judged
+        // under the lock of the check.
+        Ok(config::CheckedChange::Passed { grants, .. })
+            if !grants.is_empty()
+                && crate::routes::Sees::of(caller) == crate::routes::Sees::Coarse =>
+        {
+            return crate::routes::needs_admin(caller, &grants).into_response();
+        }
         Ok(config::CheckedChange::Passed { revision, node, .. }) => CheckedChange {
             revision,
             unchanged: false,
@@ -361,7 +373,7 @@ pub(crate) async fn check_server(
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "A content type other than `application/json` and `text/plain`"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`) by its key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A setting the server cannot use, with its file, setting and line, as the save refuses it. Where a zone owes a result of a change of records that the save tries first, this and a 409 of the state of a zone carry `\"results_owed\": true`, because the save can answer otherwise"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`)"),
@@ -409,7 +421,7 @@ pub(crate) async fn check_node(
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "A content type other than `application/json` and `text/plain`"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`) by its key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A setting or a list the server cannot use, with its file, setting and line, as the save refuses it. A rule of `regex` is named by its place, such as `regex[1].pattern`, and an entry of `source`, `block` or `allow` by its list. The line of a JSON change is a line of the file that the change makes. Where a zone owes a result of a change of records that the save tries first, a refusal carries `\"results_owed\": true`"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`)"),
@@ -1323,6 +1335,12 @@ mod tests {
                 "is past 10",
             ))
         };
+        let caller = crate::auth::Caller {
+            id: String::from("admin"),
+            name: String::from("admin"),
+            role: tadoru_core::Role::Admin,
+            how: crate::auth::How::Token,
+        };
         let read = |response: axum::response::Response| async move {
             let status = response.status();
             let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
@@ -1332,6 +1350,7 @@ mod tests {
         };
         let (status, owing) = read(super::answer(
             &state,
+            &caller,
             config::DryRun {
                 outcome: Err(refusal()),
                 results_owed: true,
@@ -1343,6 +1362,7 @@ mod tests {
         assert_eq!(owing["setting"], "max_retries", "{owing}");
         let (_, plain) = read(super::answer(
             &state,
+            &caller,
             config::DryRun {
                 outcome: Err(refusal()),
                 results_owed: false,
@@ -1356,6 +1376,7 @@ mod tests {
         };
         let (status, stale) = read(super::answer(
             &state,
+            &caller,
             config::DryRun {
                 outcome: Err(stale),
                 results_owed: true,

@@ -880,8 +880,10 @@ pub struct EmptySource {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub state: Option<AttemptState>,
-    /// Why, in the words the log used. A gate's refusal with its numbers, or what could not be
-    /// reached. Absent where the last pass worked, which is a source that holds nothing to serve.
+    /// Why: a gate's refusal with its numbers, or what could not be reached. What could not be
+    /// reached is the text, with addresses and ports, for an admin and for a caller on the socket
+    /// with no credential, and the words of its kind, with no address, for every other caller.
+    /// Absent where the last pass worked, which is a source that holds nothing to serve.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
 }
@@ -927,8 +929,22 @@ async fn health(
     State(state): State<ApiState>,
     crate::FromDoor(door): crate::FromDoor,
     crate::guard::Client(address): crate::guard::Client,
+    local: auth::FromSocket,
     headers: HeaderMap,
 ) -> axum::response::Response {
+    // What the caller reads of a failure of a list: on the
+    // socket the whole report goes to every caller, and the text of a failure to a caller that sent
+    // no credential and whom the kernel names, or to an admin that a credential proves.
+    let mut sees = Sees::Coarse;
+    if door == crate::Door::Socket {
+        sees = match auth::presented(&headers) {
+            false if local.0.is_some() => Sees::Full,
+            false => Sees::Coarse,
+            true => auth::prove(&state, &headers, address, now_seconds, auth::Changes::No)
+                .await
+                .map_or(Sees::Coarse, |(caller, _)| Sees::of(&caller)),
+        };
+    }
     if door != crate::Door::Socket {
         if !auth::presented(&headers) {
             return Json(Liveness { live: true }).into_response();
@@ -937,6 +953,9 @@ async fn health(
         let read = auth::prove(&state, &headers, address, now_seconds, auth::Changes::No)
             .await
             .map(|(caller, _)| caller);
+        if let Ok(caller) = &read {
+            sees = Sees::of(caller);
+        }
         if let Err(problem) = read {
             let status = problem.status;
             let mut answer = problem.into_response();
@@ -1026,7 +1045,7 @@ async fn health(
         blocking: state
             .blocking
             .as_ref()
-            .map(|blocking| blocking_health(blocking, snapshot.blocking.sources())),
+            .map(|blocking| blocking_health(blocking, snapshot.blocking.sources(), sees)),
         dnssec: state
             .signatures
             .as_ref()
@@ -1266,7 +1285,11 @@ fn clock_health(report: &tadoru_core::ClockReport) -> ClockHealth {
 /// changes `subtree` leaves a set that no longer answers and a record about the pass before the
 /// change, and reporting that as "the last pass worked" beside "serving nothing" is two true
 /// sentences that read as a contradiction. Found by review.
-fn blocking_health(blocking: &Blocking, sources: &[config::blocking::Source]) -> BlockingHealth {
+fn blocking_health(
+    blocking: &Blocking,
+    sources: &[config::blocking::Source],
+    sees: Sees,
+) -> BlockingHealth {
     let held = blocking.held.load();
     let records = blocking.records.load();
     let mut empty = Vec::new();
@@ -1284,13 +1307,7 @@ fn blocking_health(blocking: &Blocking, sources: &[config::blocking::Source]) ->
         empty.push(EmptySource {
             id: String::from(source.id().as_str()),
             state: last.map(|attempt| AttemptState::from(attempt.state)),
-            problem: last.and_then(|attempt| {
-                attempt
-                    .problem
-                    .as_ref()
-                    .map(ToString::to_string)
-                    .or_else(|| attempt.unreachable.clone())
-            }),
+            problem: last.and_then(|attempt| problem_of(attempt, sees)),
         });
     }
     BlockingHealth {
@@ -1399,9 +1416,18 @@ pub struct LastAttempt {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub succeeded_at: Option<i64>,
     /// Why that pass kept nothing, where it kept nothing. A gate's own numbers, or what could not be
-    /// reached.
+    /// reached. What could not be reached is the text, with addresses and ports, for an admin and for
+    /// the server's own uid or root on the socket with no credential. Every other role reads the
+    /// words of `unreached`, which name no address.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// Why that pass reached no body, by kind, for every role: `inside` (an address inside this
+    /// network, which a source reaches only with `private = true`), `redirected_inside`, `forbidden`
+    /// (an address no source reaches), `unresolved`, `unconnected`, `proxy`, `status`, `redirects`,
+    /// `answer`, `file` or `defect`. Absent where the pass kept a body, where a gate refused it, and
+    /// for a record of a build before the kinds. The set of words is closed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unreached: Option<UnreachedKind>,
     /// The body that pass refused, hashed, where this server read the whole of it.
     ///
     /// What `POST /api/blocking/sources/{id}/accept` names. A read that stopped at the size limit has
@@ -1533,10 +1559,10 @@ async fn blocking_sources(
     local: auth::FromSocket,
     client: crate::guard::Client,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds).await
-    {
-        return problem.into_response();
-    }
+    let sees = match auth::reader_or_socket(&state, &headers, local, client, now_seconds).await {
+        Ok(caller) => Sees::of(&caller),
+        Err(problem) => return problem.into_response(),
+    };
     let running = match state.blocking.as_ref() {
         // A task that ended is not a task that was never wired. Both leave this answer with nothing
         // true to say, and a 200 with numbers nobody is keeping current is the worse of the two.
@@ -1564,7 +1590,7 @@ async fn blocking_sources(
         .iter()
         .map(|source| {
             let next_at = next.next_at(source, &snapshot.blocking);
-            report_of(source, &held, &records, next_at)
+            report_of(source, &held, &records, next_at, sees)
         })
         .collect();
     drop(records);
@@ -1586,6 +1612,7 @@ pub(crate) fn report_of(
     held: &blocklist::Sources,
     records: &blocklist::record::Records,
     next_at: Option<i64>,
+    sees: Sees,
 ) -> SourceReport {
     let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
     let serving = held.get(&key);
@@ -1618,7 +1645,7 @@ pub(crate) fn report_of(
             fetched_at: last.and_then(|attempt| attempt.content_at),
             counts: SourceCounts::of(&compiled.counts),
         }),
-        last_attempt: last.map(last_attempt_of),
+        last_attempt: last.map(|attempt| last_attempt_of(attempt, sees)),
         interval_minutes: last.and_then(|attempt| attempt.interval_minutes),
         next_at,
     }
@@ -1626,16 +1653,13 @@ pub(crate) fn report_of(
 
 /// The row of one record, for the list of the sources and for the answer of a refresh of every
 /// source, so the two cannot drift about what a field means.
-pub(crate) fn last_attempt_of(attempt: &blocklist::record::Attempt) -> LastAttempt {
+pub(crate) fn last_attempt_of(attempt: &blocklist::record::Attempt, sees: Sees) -> LastAttempt {
     LastAttempt {
         state: AttemptState::from(attempt.state),
         at: attempt.checked_at,
         succeeded_at: attempt.succeeded_at,
-        problem: attempt
-            .problem
-            .as_ref()
-            .map(ToString::to_string)
-            .or_else(|| attempt.unreachable.clone()),
+        problem: problem_of(attempt, sees),
+        unreached: attempt.unreached.map(UnreachedKind::from),
         refused: attempt.refused.map(|body| body.to_string()),
         same_body_as: attempt
             .duplicate_of
@@ -1643,6 +1667,88 @@ pub(crate) fn last_attempt_of(attempt: &blocklist::record::Attempt) -> LastAttem
             .map(|id| String::from(id.as_str())),
         declared_expiry: attempt.declared_expiry,
         stored: attempt.stored,
+    }
+}
+
+/// What a caller reads of why a pass kept nothing.
+///
+/// The text of a failure can name addresses, hosts and ports of the house, so a role below admin
+/// reads the words of its kind instead ([`blocklist::record::Unreached::coarse`]). The view comes
+/// from the caller that the request proved: an admin by a token or a session, or a caller on the
+/// socket who sent no credential and whom the kernel names as the server's own uid or root. A
+/// credential sent on the socket is judged by its own role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Sees {
+    /// The text, with its addresses.
+    Full,
+    /// The words of the kind alone.
+    Coarse,
+}
+
+impl Sees {
+    /// The view of `caller`.
+    pub(crate) fn of(caller: &auth::Caller) -> Self {
+        match caller.role.may_manage_accounts() || caller.how == auth::How::Local {
+            true => Self::Full,
+            false => Self::Coarse,
+        }
+    }
+}
+
+/// Why `attempt` kept nothing, as `sees` reads it: the numbers of a gate for every caller, and the
+/// text of a failure to reach the source for a full view alone, else the words of its kind, or the
+/// words of a record that names none.
+fn problem_of(attempt: &blocklist::record::Attempt, sees: Sees) -> Option<String> {
+    if let Some(refusal) = &attempt.problem {
+        return Some(refusal.to_string());
+    }
+    let text = attempt.unreachable.as_ref()?;
+    Some(match sees {
+        Sees::Full => text.clone(),
+        Sees::Coarse => String::from(
+            attempt
+                .unreached
+                .map_or(blocklist::record::Unreached::FALLBACK, |kind| kind.coarse()),
+        ),
+    })
+}
+
+/// Why a pass reached no body, by kind, as `LastAttempt.unreached` gives it.
+///
+/// The set is closed: these 11 words and no other. A record of a build before the kinds gives no
+/// `unreached` at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UnreachedKind {
+    Inside,
+    RedirectedInside,
+    Forbidden,
+    Unresolved,
+    Unconnected,
+    Proxy,
+    Status,
+    Redirects,
+    Answer,
+    File,
+    Defect,
+}
+
+impl From<blocklist::record::Unreached> for UnreachedKind {
+    fn from(kind: blocklist::record::Unreached) -> Self {
+        use blocklist::record::Unreached;
+        match kind {
+            Unreached::Inside => Self::Inside,
+            Unreached::RedirectedInside => Self::RedirectedInside,
+            Unreached::Forbidden => Self::Forbidden,
+            Unreached::Unresolved => Self::Unresolved,
+            Unreached::Unconnected => Self::Unconnected,
+            Unreached::Proxy => Self::Proxy,
+            Unreached::Status => Self::Status,
+            Unreached::Redirects => Self::Redirects,
+            Unreached::Answer => Self::Answer,
+            Unreached::File => Self::File,
+            Unreached::Defect => Self::Defect,
+        }
     }
 }
 
@@ -1943,6 +2049,7 @@ async fn pass_over_one(
         &blocking.held.load(),
         &blocking.records.load(),
         next_at,
+        Sees::of(&caller),
     );
     drop(snapshot);
     // No entity tag, as for the list of the sources.
@@ -2564,7 +2671,7 @@ async fn read_blocking(
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A setting or a list the server cannot use, or a key that `blocking.toml` does not take"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back"),
@@ -2626,7 +2733,7 @@ async fn patch_blocking(
         (status = 200, body = Applied, description = "Applied, with the revision it became", example = json!({"revision": 2, "command": "api:9d04e7b3c15a28f6e0b1c4a7"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused (`already-refused`) by its key, while the same text sent again without a key is judged again, or a key that names a change of the records of a zone"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A file the server cannot use, or a key that `blocking.toml` does not take"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back"),
@@ -3547,7 +3654,7 @@ async fn still_carried(
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused, or a key that names a change of the records of a zone"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A setting the server cannot use"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back"),
@@ -3656,7 +3763,7 @@ async fn replace_server(
         (status = 200, body = Applied, description = "Applied, with the revision it became", example = json!({"revision": 2, "command": "api:c8a4f61b0d97e532ab146d80"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused, or a key that names a change of the records of a zone"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A file the server cannot use"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back"),
@@ -7095,7 +7202,7 @@ fn changed_of(row: &state::Recorded) -> Option<config::changes::Changes> {
     responses(
         (status = 200, body = Applied, description = "Applied, with the new revision it became", example = json!({"revision": 5, "command": "api:6c11a254b8879d46b4680d06"})),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused, a key that names a change of the records of a zone, or a rollback that changes the files of a frozen primary zone (`zone-frozen`). A request with a key that was refused goes again with a new key, or with none"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, or that still says `staged` because the server could not write its refusal, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, a revision that an older build recorded with a file under a name that the walk of the config root skips (`Revision N was recorded with the file`, whose `file` is `generations/N/<path>` and whose `setting` is `generation`), or a directory of its configuration that is gone or does not match its record. A rollback that changes a stub zone which holds the journal of a primary zone, or turns it into a primary, is refused too, its deletion first being the way out: `this stub holds the journal of a primary zone, and this rollback changes it`, whose `file` is the directory of the zone in the configuration root and whose `setting` is `zones`, whether or not that journal ends in a freeze (ADR-332). A rollback to a revision whose `zone.toml` turns `record_expiry` on is refused where the zone, with the changes of its journal, holds an expiry time at or before now (`expiry-past-on`, `setting` `record_expiry`, the records in `detail`), and while the clock gate does not trust the clock (`invalid-configuration`, the same `setting`). A rollback that turns the key off is never refused for its expiry times. A rollback to files whose every NS record of the apex has an expiry time, which a build before that rule took, is refused (`apex-ns-expiry`, `setting` `zones`, the file `records.zone`). The `file` names the directory of the revision, relative to the state root (`generations/N`) for a row that says `failed`, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed`", example = json!({"type": "/problems/invalid-configuration", "title": "The configuration would not be valid", "status": 422, "detail": "revision 4 failed, so a rollback cannot reach it", "file": "generations/4", "setting": "payload"})),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back"),
@@ -7117,8 +7224,10 @@ async fn rollback(
 
     // No stronger role than a write. A rollback restores the configuration files of
     // an older revision, and every one of those is a file an operator can change one
-    // setting at a time. So a rollback cannot reach a state an operator could not
-    // write.
+    // setting at a time. The one exception is what an admin alone gives in `blocking.toml`
+    // and `node.toml`: `change_on` judges the grants of a rollback by
+    // the record of its revision, so an operator's rollback to a revision that held one is
+    // refused with `needs-admin`.
     //
     // It used to need the role that changes who exists, because `users.toml` was one
     // of the files it restored: rolling back was a way to restore somebody's old
@@ -7897,6 +8006,75 @@ pub(crate) fn moving() -> Problem {
     )
 }
 
+/// What the task of a change did: the outcome of the save, or the grants that a caller below admin
+/// cannot give, where nothing was saved.
+enum Written {
+    Done(Result<config::Applied, CommandError>),
+    Needs(config::grants::Grants),
+}
+
+/// The 403 of a change that gives what an admin alone gives: it names each
+/// source and why, and no address.
+pub(crate) fn needs_admin(caller: &auth::Caller, grants: &config::grants::Grants) -> Problem {
+    use crate::problem::{Grant, GrantedSource};
+    let named = |ids: &[blocklist::SourceId]| {
+        ids.iter()
+            .map(|id| format!("`{}`", id.as_str()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut why = Vec::new();
+    if !grants.private().is_empty() {
+        why.push(format!(
+            "private = true on {} lets this server reach the network inside the house",
+            named(grants.private())
+        ));
+    }
+    if !grants.proxied().is_empty() {
+        why.push(format!(
+            "{} names a url outside the catalog of known lists through the outbound proxy, where \
+             this server cannot check where the proxy connects",
+            named(grants.proxied())
+        ));
+    }
+    if !grants.proxy().is_empty() {
+        why.push(format!(
+            "another outbound proxy under {} is where the fetch connects first, and an address of \
+             the house there would be knocked on",
+            named(grants.proxy())
+        ));
+    }
+    // The ids by grant, in the order of the reasons, so a client reads them without the words.
+    let sources = [
+        (Grant::Private, grants.private()),
+        (Grant::Proxied, grants.proxied()),
+        (Grant::Proxy, grants.proxy()),
+    ]
+    .into_iter()
+    .flat_map(|(grant, ids)| {
+        ids.iter().map(move |id| GrantedSource {
+            id: String::from(id.as_str()),
+            grant,
+        })
+    })
+    .collect();
+    Problem {
+        sources: Some(sources),
+        ..Problem::new(
+            StatusCode::FORBIDDEN,
+            "needs-admin",
+            "This change needs an admin",
+            format!(
+                "{} is a {}, and an admin alone makes this change: {}. An admin makes it, or take \
+                 that out of the change",
+                caller.name,
+                caller.role.label(),
+                why.join("; and ")
+            ),
+        )
+    }
+}
+
 /// Submit `change` as a command, and say what the route does next.
 pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Change<'_>) -> Step {
     let Change {
@@ -7971,16 +8149,51 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
     // applier checks both under its lock. The base moved is a check again, and a stale `If-Match`
     // is the conflict that it always was. Review found `If-Match` dropping the base, so a request
     // that named the newest revision acted on a view of an older one.
+    // A caller below admin gives nothing that an admin alone gives: the manager judges the grants of
+    // the change under its lock, and the save is pinned to the revision it judged.
+    let limited = Sees::of(caller) == Sees::Coarse;
     let writing = tokio::task::spawn_blocking(move || {
         let _place = place;
         let _keep = keep;
         // Without a key, a repeat of a refused change is judged again as a new attempt, and a
         // repeat of one that landed or has not settled gets its first answer.
-        match (keyed, base) {
+        let save = |command: Command, base: Option<u64>| match (keyed, base) {
             (true, Some(base)) => config.submit_on(command, base, false, now),
             (true, None) => config.submit(command, now),
             (false, base) => config.submit_without_key(command, base, now),
+        };
+        if !limited {
+            return Written::Done(save(command, base));
         }
+        // Where the route names no base, a revision that lands between the judge and the save is
+        // judged again, twice at most.
+        for _ in 0..3 {
+            let granting = match config.grants_of(&command, keyed, now) {
+                Ok(granting) => granting,
+                Err(error) => return Written::Done(Err(error)),
+            };
+            if !granting.grants.is_empty() {
+                return Written::Needs(granting.grants);
+            }
+            // Nothing that can give a grant, or no revision to pin to: the save of before.
+            if granting.revision.is_none() {
+                return Written::Done(save(command, base));
+            }
+            let pinned = match (base, granting.revision) {
+                (Some(base), Some(judged)) if base != judged => {
+                    return Written::Done(Err(CommandError::Moved { base }));
+                }
+                (Some(base), _) => Some(base),
+                (None, judged) => judged,
+            };
+            match save(command.clone(), pinned) {
+                Err(CommandError::Moved { .. }) if base.is_none() => continue,
+                done => return Written::Done(done),
+            }
+        }
+        Written::Done(Err(CommandError::Moved {
+            base: base.unwrap_or_default(),
+        }))
     });
 
     // A change takes milliseconds and waits for one lock. Past this, something is
@@ -7999,6 +8212,13 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
         Err(_) => return Step::Answer(still_writing(&id_for_answer).into_response()),
     };
 
+    let submitted = match submitted {
+        Ok(Written::Needs(grants)) => {
+            return Step::Answer(needs_admin(caller, &grants).into_response());
+        }
+        Ok(Written::Done(done)) => Ok(done),
+        Err(error) => Err(error),
+    };
     Step::Answer(match submitted {
         Ok(Err(CommandError::Moved { .. })) => return Step::Again,
         Ok(Ok(applied)) => (
@@ -8451,6 +8671,11 @@ mod put_blocking_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "routes/check_blocking_tests.rs"]
 mod check_blocking_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "routes/grant_tests.rs"]
+mod grant_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -9154,7 +9379,7 @@ mod tests {
             refresher: None,
         };
 
-        let health = blocking_health(&blocking, sources);
+        let health = blocking_health(&blocking, sources, Sees::Full);
         assert!(!health.ok, "one source is serving nothing");
         assert_eq!(health.sources, 2);
         assert_eq!(health.serving, 1);
@@ -9170,7 +9395,7 @@ mod tests {
             std::path::Path::new("/etc/tadoru/blocking.toml"),
         )
         .expect("a checked file");
-        let health = blocking_health(&blocking, one.sources());
+        let health = blocking_health(&blocking, one.sources(), Sees::Full);
         assert!(health.ok);
         assert_eq!(health.serving, 1);
         assert!(health.empty.is_empty());
@@ -9182,7 +9407,7 @@ mod tests {
             std::path::Path::new("/etc/tadoru/blocking.toml"),
         )
         .expect("a checked file");
-        let health = blocking_health(&blocking, never.sources());
+        let health = blocking_health(&blocking, never.sources(), Sees::Full);
         assert!(!health.ok);
         assert_eq!(health.empty[0].state, None);
         assert_eq!(health.empty[0].problem, None);
@@ -9197,7 +9422,7 @@ mod tests {
             std::path::Path::new("/etc/tadoru/blocking.toml"),
         )
         .expect("a checked file");
-        let health = blocking_health(&blocking, changed.sources());
+        let health = blocking_health(&blocking, changed.sources(), Sees::Full);
         assert!(!health.ok);
         assert_eq!(health.empty[0].id, "refused");
         assert_eq!(
@@ -9216,7 +9441,7 @@ mod tests {
             refreshing: std::sync::Arc::clone(&blocking.refreshing),
             refresher: None,
         };
-        let health = blocking_health(&blocking, changed.sources());
+        let health = blocking_health(&blocking, changed.sources(), Sees::Full);
         assert_eq!(health.empty[0].state, Some(AttemptState::Refused));
     }
 
@@ -9248,7 +9473,7 @@ mod tests {
         }));
         let records = blocklist::record::Records::new();
 
-        let row = report_of(source, &held, &records, None);
+        let row = report_of(source, &held, &records, None, Sees::Full);
         assert_eq!(row.action, SourceAction::Allow);
         assert_eq!(row.state, SourceReportState::Ok);
         assert_eq!(row.serving.as_ref().map(|serving| serving.rules), Some(2));
@@ -9260,7 +9485,7 @@ mod tests {
             refreshing: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
             refresher: None,
         };
-        let health = blocking_health(&blocking, file.sources());
+        let health = blocking_health(&blocking, file.sources(), Sees::Full);
         assert!(health.ok, "{health:?}");
         assert_eq!(health.serving, 1);
         assert!(health.empty.is_empty());
@@ -9307,11 +9532,11 @@ mod tests {
             ));
         let records = blocklist::record::Records::new();
 
-        let mixed = report_of(&sources[0], &held, &records, None);
+        let mixed = report_of(&sources[0], &held, &records, None, Sees::Full);
         assert_eq!(mixed.action, SourceAction::Block);
         assert_eq!(mixed.state, SourceReportState::Ok);
         assert_eq!(mixed.serving.as_ref().map(|serving| serving.rules), Some(2));
-        let exceptions = report_of(&sources[1], &held, &records, None);
+        let exceptions = report_of(&sources[1], &held, &records, None, Sees::Full);
         assert_eq!(exceptions.action, SourceAction::Block);
         assert_eq!(
             exceptions.serving.as_ref().map(|serving| serving.rules),
@@ -9324,7 +9549,7 @@ mod tests {
             refreshing: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
             refresher: None,
         };
-        let health = blocking_health(&blocking, sources);
+        let health = blocking_health(&blocking, sources, Sees::Full);
         assert!(!health.ok);
         assert_eq!(health.serving, 1);
         assert_eq!(health.empty.len(), 1);
