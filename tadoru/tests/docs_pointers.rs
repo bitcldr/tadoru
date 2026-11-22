@@ -2,7 +2,9 @@
 //! and they point at the code, not the other way. So no source file outside `console/` holds a
 //! docs path, the name of a feature file or of a folder of the design, an ADR, a decision, a
 //! phase, a task, a plan label or the ID of a review, an audit or a lane: in a comment, a test
-//! name, a message or a configuration file. A comment names the rule in words.
+//! name, a message or a configuration file. Nor does it stand in for a page with a vague phrase,
+//! such as "the design", "the feature file" or "the storage layout", quote a heading of one in
+//! brackets, or name a tool, a lane or an agent of the process. A comment names the rule in words.
 //!
 //! The scan reads each file of a source kind that git tracks, so a scratch file that nobody
 //! committed cannot fail it. Where the tree is no git checkout, or git is not installed, it walks
@@ -522,13 +524,9 @@ fn label(line: &[u8], at: usize) -> Option<usize> {
     let space_or_end = |at: usize| line.get(at).is_none_or(|b| *b == b' ');
     // Only in a comment: in code, `const T0: u64` and `Some(V6)` name values.
     let before = String::from_utf8_lossy(&line[..at]);
-    let lead = before.trim_start();
-    let in_comment = before.contains("//")
-        || ["#", "--", ";", "*", "/*"]
-            .iter()
-            .any(|marker| lead.starts_with(marker) && !lead.starts_with("#["));
+    let commented = in_comment(line, at);
     let in_string = before.ends_with('"');
-    if !in_comment && !in_string {
+    if !commented && !in_string {
         return None;
     }
     // Labels in a list, `G2, G4` or `R5a and R5b`, each a label: the end of the last one.
@@ -559,8 +557,156 @@ fn label(line: &[u8], at: usize) -> Option<usize> {
     let first_word = ["///", "//!", "//", "#", "--", ";", "*", "/*"].contains(&before.trim());
     // As the first word, alone or the first of a list: `R18.`, `R1, R12.`.
     let end = list(at)?;
-    (in_comment && first_word && line.get(end) == Some(&b'.') && space_or_end(end + 1))
+    (commented && first_word && line.get(end) == Some(&b'.') && space_or_end(end + 1))
         .then_some(end + 1)
+}
+
+/// Whether `at` is inside a comment of `line`: after `//`, or on a line that starts with the mark
+/// of a comment of its kind. An attribute `#[...]` is code.
+fn in_comment(line: &[u8], at: usize) -> bool {
+    let before = String::from_utf8_lossy(&line[..at]);
+    let lead = before.trim_start();
+    before.contains("//")
+        || ["#", "--", ";", "*", "/*"]
+            .iter()
+            .any(|marker| lead.starts_with(marker) && !lead.starts_with("#["))
+}
+
+/// Whether `byte` ends a word of a phrase. A `_` does, so a phrase also reads in a test name.
+fn edge(byte: u8) -> bool {
+    !(byte.is_ascii_alphanumeric() || byte >= 0x80)
+}
+
+/// The phrases that stand in for a design page, a process or the people of the process, each with
+/// whether a `_` may join its words, as in a test name.
+const PHRASES: [(&[&str], bool); 10] = [
+    (&["the", "design"], true),
+    (&["the", "feature", "file"], true),
+    (&["exit", "criterion"], true),
+    (&["exit", "criteria"], true),
+    (&["task", "list"], false),
+    (&["this", "feature"], true),
+    (&["storage", "layout"], true),
+    (&["codex"], true),
+    (&["the", "lane"], true),
+    (&["the", "lanes"], true),
+];
+
+/// The words after "the design" that name the design docs as a whole, the other repository, which
+/// a sentence may name: "the design docs", "the design tree".
+const WHOLE_DESIGN: [&str; 2] = ["docs", "tree"];
+
+/// A phrase that stands in for a design page or names the process, from `at`: "the design" (but not
+/// "the design docs" or "the design tree"), "the feature file", "exit criterion", "task list",
+/// "this feature", "storage layout", "Codex", "the lane" and "Zeus". The first letter of each word
+/// may be a capital. The end of the match.
+fn phrase(line: &[u8], at: usize) -> Option<usize> {
+    if at > 0 && !edge(line[at - 1]) {
+        return None;
+    }
+    // `word` at `from`, its first letter in either case: the end of it.
+    let word = |from: usize, word: &str| -> Option<usize> {
+        let end = from + word.len();
+        let found = line.get(from..end)?;
+        let (first, rest) = word.as_bytes().split_first()?;
+        (found[0].eq_ignore_ascii_case(first) && &found[1..] == rest).then_some(end)
+    };
+    let ends = |end: usize| line.get(end).is_none_or(|b| edge(*b));
+    if let Some(end) = word(at, "Zeus").filter(|end| line[at] == b'Z' && ends(*end)) {
+        return Some(end);
+    }
+    for (words, joined) in PHRASES {
+        let mut end = at;
+        let mut whole = true;
+        for (index, part) in words.iter().enumerate() {
+            if index > 0 {
+                match line.get(end) {
+                    Some(b' ') => end += 1,
+                    Some(b'_') if joined => end += 1,
+                    _ => {
+                        whole = false;
+                        break;
+                    }
+                }
+            }
+            match word(end, part) {
+                Some(after) => end = after,
+                None => {
+                    whole = false;
+                    break;
+                }
+            }
+        }
+        if !whole || !ends(end) {
+            continue;
+        }
+        let names_the_whole = words == ["the", "design"]
+            && matches!(line.get(end), Some(b' ' | b'_'))
+            && WHOLE_DESIGN
+                .iter()
+                .any(|after| word(end + 1, after).is_some_and(ends));
+        if !names_the_whole {
+            return Some(end);
+        }
+    }
+    None
+}
+
+/// A label of a list of the process, from `at`: "gap D5", "open item O3", or "q9 of v1". The end
+/// of the match.
+fn process_label(line: &[u8], at: usize) -> Option<usize> {
+    if at > 0 && !edge(line[at - 1]) {
+        return None;
+    }
+    let ends = |end: usize| line.get(end).is_none_or(|b| edge(*b));
+    // A capital and digits from `from`: the end of them.
+    let named = |from: usize| -> Option<usize> {
+        let count = digits(line, from + 1);
+        (line.get(from)?.is_ascii_uppercase() && count > 0).then_some(from + 1 + count)
+    };
+    for lead in ["gap ", "Gap ", "open item ", "Open item "] {
+        if line[at..].starts_with(lead.as_bytes())
+            && let Some(end) = named(at + lead.len())
+            && ends(end)
+        {
+            return Some(end);
+        }
+    }
+    // A question of a version of a plan: `q9 of v1`.
+    let count = digits(line, at + 1);
+    let after = at + 1 + count;
+    if line[at].is_ascii_alphabetic()
+        && count > 0
+        && line[after..].starts_with(b" of v")
+        && digits(line, after + " of v".len()) > 0
+    {
+        let end = after + " of v".len() + digits(line, after + " of v".len());
+        return ends(end).then_some(end);
+    }
+    None
+}
+
+/// A quoted heading in brackets in a comment, such as `("What blocks a sweep")`, from `at`: three
+/// words or more, the first with a capital, and most of the rest with a small letter or a code
+/// span, as a heading of a page is written. A label of the screen of one or two words, such as
+/// `("Save")`, passes, and so does a name with a capital in each word. The end of the match.
+fn quoted_heading(line: &[u8], at: usize) -> Option<usize> {
+    if !line[at..].starts_with(b"(\"") || !line.get(at + 2)?.is_ascii_uppercase() {
+        return None;
+    }
+    let length = line[at + 2..].iter().position(|b| *b == b'"')?;
+    let text = &line[at + 2..at + 2 + length];
+    let end = at + 2 + length + 1;
+    let words: Vec<&[u8]> = text
+        .split(|b| *b == b' ')
+        .filter(|part| !part.is_empty())
+        .collect();
+    let small = words[1..]
+        .iter()
+        .filter(|word| word[0].is_ascii_lowercase() || word[0] == b'`')
+        .count();
+    let heading = words.len() >= 3 && 2 * small > words.len() - 1;
+    (heading && line.get(end) == Some(&b')') && in_comment(line, at)).then_some(end + 1)
 }
 
 /// The first pointer in `line`, if it holds one.
@@ -570,7 +716,10 @@ fn pointer(line: &str) -> Option<&str> {
         let end = docs_name(bytes, at)
             .or_else(|| plan_name(bytes, at))
             .or_else(|| finding(bytes, at))
-            .or_else(|| label(bytes, at))?;
+            .or_else(|| label(bytes, at))
+            .or_else(|| phrase(bytes, at))
+            .or_else(|| process_label(bytes, at))
+            .or_else(|| quoted_heading(bytes, at))?;
         line.get(at..end)
     })
 }
@@ -648,8 +797,8 @@ fn no_source_file_of_the_server_points_at_the_design_docs() {
         .collect();
     assert!(
         found.is_empty(),
-        "name the rule in words, with no docs path, ADR, decision, phase, task or review ID \
-         ({} lines):\n{}",
+        "name the rule in words, with no docs path, ADR, decision, phase, task, review ID, \
+         quoted heading or stand-in for the design ({} lines):\n{}",
         found.len(),
         found.join("\n")
     );
@@ -701,7 +850,7 @@ fn the_scan_finds_each_kind_of_pointer() {
     for (line, found) in [
         ("// See tadoru-docs/server/README.md.", "tadoru-docs"),
         (
-            "// The design is in docs/07-parity/03-blocklists.md.",
+            "// The page is in docs/07-parity/03-blocklists.md.",
             "docs/07-",
         ),
         (
@@ -733,10 +882,7 @@ fn the_scan_finds_each_kind_of_pointer() {
         ),
         ("// The limit of point 6 (point 6).", "(point 6"),
         ("// The words of phase 05 come later.", "phase 05"),
-        (
-            "// The design page of the Blocklists of Phase 07.",
-            "Phase 07",
-        ),
+        ("// The page of the Blocklists of Phase 07.", "Phase 07"),
         ("// 07.01 task 15: the help of the update check.", "task 15"),
         ("// Tasks 11c and 13 write them.", "Tasks 11c"),
         ("// A server before 11.02 sends no key.", "before 11.02"),
@@ -749,7 +895,7 @@ fn the_scan_finds_each_kind_of_pointer() {
         ("// A restore refuses it (C-002 of r-b14).", "C-002"),
         ("// Found in r-b14.", "r-b14"),
         (
-            "// The aim of the fold (Zeus decision 690).",
+            "// The aim of the fold (the maintainer's decision 690).",
             "decision 690",
         ),
         ("// F188 moves the callers.", "F188"),
@@ -797,6 +943,48 @@ fn the_scan_finds_each_kind_of_pointer() {
             "R5a, R5b, R5d.",
         ),
         ("/// R1 and R12. Each store keeps its rows.", "R1 and R12."),
+        ("// The list of the design, written by hand.", "the design"),
+        ("/// The Design file holds the reason.", "The Design"),
+        ("# the design left open pending a number.", "the design"),
+        ("    fn the_example_of_the_design_decides() {", "the_design"),
+        (
+            "    fn reads_the_zone_of_the_feature_file() {",
+            "the_feature_file",
+        ),
+        ("// As the feature file says.", "the feature file"),
+        (
+            "/// The phase exit criterion: a flood of names.",
+            "exit criterion",
+        ),
+        ("//! The exit criteria of the log.", "exit criteria"),
+        ("/// The task list of that file carries it.", "task list"),
+        ("// IXFR in this feature.", "this feature"),
+        (
+            "/// The modes that the storage layout asks for.",
+            "storage layout",
+        ),
+        ("// Found by Codex review.", "Codex"),
+        ("// The sandbox of the lanes refuses it.", "the lanes"),
+        ("//! The probe of the lane found it.", "the lane"),
+        ("// Zeus read it on 2026-11-09.", "Zeus"),
+        ("/// as the paging by `to` did (gap D5).", "gap D5"),
+        ("// before the replay (open item O3).", "open item O3"),
+        (
+            "/// Break: a failed accept that leaks (q9 of v1).",
+            "q9 of v1",
+        ),
+        (
+            "/// What holds a record (\"What blocks a sweep\").",
+            "(\"What blocks a sweep\")",
+        ),
+        (
+            "/// takes the target in (\"The SOA follows `query_from`\").",
+            "(\"The SOA follows `query_from`\")",
+        ),
+        (
+            "    # have a design of their own (\"Limits while the repository is private\").",
+            "(\"Limits while the repository is private\")",
+        ),
     ] {
         assert_eq!(pointer(line), Some(found), "{line}");
     }
@@ -821,7 +1009,7 @@ fn the_scan_passes_the_facts_of_dns_and_of_the_code() {
         "// 2026-10-19 01:40 UTC is 21:40 in New York (UTC-4 in October).",
         "    assert_eq!(name(\"192.168.20.10\"), \"guest-network\");",
         "// A device from 10.20.30.3 asks, after 10.20.31.3.",
-        "// The maintainer chose this on 2026-11-17, and Zeus read the license that day.",
+        "// The maintainer chose this on 2026-11-17, and the license was read that day.",
         "// The rules 5 and 7 of the reader, and the point of a record.",
         "// X86-64, ISO-8859-1, ED25519, the port 5300 and the fold of 2,515 bytes.",
         "    let header = \"TADR\";",
@@ -837,6 +1025,20 @@ fn the_scan_passes_the_facts_of_dns_and_of_the_code() {
         "{ key: \"ipv6hint\", value: \"::FFFF:C000:201\" }",
         "// The table holds A1 and B2 of the sheet, at 10:30.",
         "#[cfg(test)]",
+        "// Review found it: the first draft ran them ahead of the switch.",
+        "// Found by review, and a second pass of review found the order.",
+        "//! No source file points at the design docs, nor into the design tree.",
+        "    fn no_page_points_into_the_design_tree() {",
+        "// The designation of a resolver, and the designated answer.",
+        "# a release build has none of them, with `test-support` or without.",
+        "// A lane of a road, a gap of 5 seconds, an open item, and the Q of a query.",
+        "// The card \"How answered\" of the console, and the text \"The journal took no change\".",
+        "// The button (\"Save\") and the link (\"Turn off\").",
+        "// The title (\"Multi PRO Plus\") of a list.",
+        "            *zone = String::from(\"Not An Id\");",
+        "    let pair = (\"The zone is not held\", 404);",
+        "// The steps 1 to 5 of the DNS-01 challenge, which the module comment lists.",
+        "// The zeus of a test, and a codec.",
         "    /// K2, stays Revoked and is no anchor.",
         "//! each control character (C0, DEL and C1) of every text is written as `\\x`.",
         "    const T0: u64 = 1_790_000_000;",
