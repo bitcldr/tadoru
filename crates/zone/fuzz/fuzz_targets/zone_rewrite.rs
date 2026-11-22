@@ -25,60 +25,58 @@
 //! - It answers. A change gives a text or `Rewrite::Canonical`, and never a panic.
 //! - `Canonical` comes for a text whose last byte is a backslash that escapes nothing, for every
 //!   change, and for no other text of one file. The zone of a text warns of such a backslash
-//!   (`ZoneWarning::DanglingEscape`, ADR-173) only where the text ends so. A comment that ends in a
+//!   (`ZoneWarning::DanglingEscape`) only where the text ends so. A comment that ends in a
 //!   backslash gives `Canonical` and no warning, so the other way does not hold.
 //! - A change of nothing gives the text back byte for byte, but for each backslash right before a
 //!   CRLF line end, which escapes the CR: `apply` writes it as `\013` in place, and nothing else
-//!   changes (ADR-174, reviews ECP-001 and ECP-002). The places come from the scan of the zone
-//!   crate (`crlf_escapes_for_fuzzing`). The oracle of `tests/support/escape_rules.rs` holds each
-//!   place: the last of an odd run of backslashes, a CR and an LF right after it, on the line that
-//!   it names, and each line that ends so with no `;` and no `"` named. So a lone CR, a CR before
-//!   a CR or a byte, and the last line are never touched. The zone of the text warns of the first
-//!   of them and their count. No such backslash gives `Canonical`.
+//!   changes. The places come from the scan of the zone crate (`crlf_escapes_for_fuzzing`). The
+//!   oracle of `tests/support/escape_rules.rs` holds each place: the last of an odd run of
+//!   backslashes, a CR and an LF right after it, on the line that it names, and each line that ends
+//!   so with no `;` and no `"` named. So a lone CR, a CR before a CR or a byte, and the last line
+//!   are never touched. The zone of the text warns of the first of them and their count. No such
+//!   backslash gives `Canonical`.
 //! - The text reads back into a zone, with no refusal of any kind, and the zone holds the records
 //!   and the records turned off of the replayed zone, each by its owner as written, its type, its
 //!   data and its lifetime. Its ANAMEs stay as they were, because a change carries no ANAME. It
 //!   warns of no backslash before a CRLF line end: the server writes none.
 //!
-//! The times of aging (A2b-2 of `10-dynamic-updates-later.md`, ADR-156): where the change part of
-//! the input starts with the byte 0xA2, its steps are four bytes, and a step whose first byte has
-//! its high bit set is a step of time. Without that byte, the steps are the three bytes above, with
-//! the same meaning. An old input whose change part starts with 0xA2 reads in the new format, but
-//! no seed of this target before A2b-2 started so, and the target had no regressions then, so the
-//! inputs kept in the repository keep their meaning. A step of time takes the
-//! served record that its second byte chooses, but the SOA, and sets its time (bit 6 clear) from
-//! the third and fourth bytes, inside the range of a mark, or clears it (bit 6 set). It is the add
-//! alone of a held record, the form of the frames. The target keeps a model of the times of its
-//! own: a set or a clear changes it, a removal or a turn off drops the time of its record, a new
-//! lifetime keeps it, and a turn on and a new record have none; a step of time on a record that
-//! the change turns on changes nothing, because a frame turns on no record with a time. It then
-//! holds:
+//! The times of aging: where the change part of the input starts with the byte 0xA2, its steps are
+//! four bytes, and a step whose first byte has its high bit set is a step of time. Without that
+//! byte, the steps are the three bytes above, with the same meaning. An old input whose change part
+//! starts with 0xA2 reads in the new format, but no seed of this target before this format started
+//! so, and the target had no regressions then, so the inputs kept in the repository keep their
+//! meaning. A step of time takes the served record that its second byte chooses, but the SOA, and
+//! sets its time (bit 6 clear) from the third and fourth bytes, inside the range of a mark, or
+//! clears it (bit 6 set). It is the add alone of a held record, the form of the frames. The target
+//! keeps a model of the times of its own: a set or a clear changes it, a removal or a turn off
+//! drops the time of its record, a new lifetime keeps it, and a turn on and a new record have none;
+//! a step of time on a record that the change turns on changes nothing, because a frame turns on no
+//! record with a time. It then holds:
 //!
 //! - the replayed zone has the times of the model, by record;
 //! - the text that `apply` wrote reads back with the same times, a record of a new lifetime whose
-//!   change gives no time included: rule 6 takes its mark away (A2b-4);
+//!   change gives no time included: rule 6 takes its mark away;
 //! - a set of a time past 9999-12-31T23:59:59Z (third and fourth bytes 0xFF) builds no change,
 //!   because no `Refreshed` holds such a time, and the target checks that. The replay tests hold a
 //!   raw frame with such a time to `ReplayError::TimeRange`. A set on the SOA gives
-//!   `Rewrite::Canonical`. Every change of this target moves the serial, so it
-//!   builds no frame of times alone at an equal serial: those come with A3;
+//!   `Rewrite::Canonical`. Every change of this target moves the serial, so it builds no frame of
+//!   times alone at an equal serial: this target builds none of those;
 //! - a valid change of times gives a text, but where it gives a time to the record of a line whose
 //!   comment has no mark and a later word starting `;refreshed=`, as the reader cuts the comment
 //!   and as a space, a tab or a CR delimit its words. A mark there would make that word a second
 //!   one, so `apply` gives `Canonical` there, and never a text.
 //!
-//! The notes of a record (ADR-334 points 1 and 4, task 9 of `11-console-parity/01-zone-editing.md`):
-//! where the change part starts with the byte 0xB1, the next byte says whether the zone has
-//! `record_expiry` (its low bit), and the steps are four bytes, as after 0xA2, with the steps of
-//! time. A step whose first byte has its high bit clear and bit 6 set is a step of notes. It takes
-//! the served or `;off` record that its second byte chooses, but the SOA, and its third byte keeps,
-//! clears or sets its comment (bits 0 and 1), from a list of hard comments that the fourth byte
-//! chooses or as a text of the step, and keeps, clears or sets its expiry time (bits 2 and 3),
-//! from the fourth and the third bytes. The text is read with the key, and so is the text that
-//! `apply` writes. The target keeps a model of the notes of its own: a step sets
-//! the notes of its record, a removal drops them, and a new lifetime, a turn off and a turn on
-//! keep them, by the identity of the record. The change states the notes of each record whose
-//! model differs from the zone, as a frame does, and it then holds:
+//! The notes of a record: where the change part starts with the byte 0xB1, the next byte says
+//! whether the zone has `record_expiry` (its low bit), and the steps are four bytes, as after 0xA2,
+//! with the steps of time. A step whose first byte has its high bit clear and bit 6 set is a step
+//! of notes. It takes the served or `;off` record that its second byte chooses, but the SOA, and
+//! its third byte keeps, clears or sets its comment (bits 0 and 1), from a list of hard comments
+//! that the fourth byte chooses or as a text of the step, and keeps, clears or sets its expiry time
+//! (bits 2 and 3), from the fourth and the third bytes. The text is read with the key, and so is
+//! the text that `apply` writes. The target keeps a model of the notes of its own: a step sets the
+//! notes of its record, a removal drops them, and a new lifetime, a turn off and a turn on keep
+//! them, by the identity of the record. The change states the notes of each record whose model
+//! differs from the zone, as a frame does, and it then holds:
 //!
 //! - the replayed zone has the notes of the model, by record;
 //! - the text that `apply` wrote reads back with the notes of the replayed zone, and with its
@@ -709,10 +707,9 @@ fuzz_target!(|data: &[u8]| {
             }
             if !clear && chosen.record_type() == RecordType::SOA {
                 // The SOA never ages, so no change carries a time on it: `Change::with_times`
-                // refuses it (B3C-002), and the document refuses it too, in its own tests. The
-                // change is the one of the steps so far, with the time of the model set, as any
-                // step of time builds it. The SOA of the change is the one with the serial moved
-                // on.
+                // refuses it, and the document refuses it too, in its own tests. The change is the
+                // one of the steps so far, with the time of the model set, as any step of time
+                // builds it. The SOA of the change is the one with the serial moved on.
                 let after = with_serial(&records, serial, by);
                 let target = match chosen.record_type() {
                     RecordType::SOA => after
@@ -919,8 +916,8 @@ fuzz_target!(|data: &[u8]| {
         times_in(&after),
         "the text does not hold the times of the changed zone: {result:?}"
     );
-    // And the notes, read back with the key of the zone, and the comment of the
-    // SOA, which the zone carries apart (review NW-002).
+    // And the notes, read back with the key of the zone, and the comment of the SOA, which the zone
+    // carries apart.
     assert_eq!(
         notes_in(&read),
         notes_in(&after),

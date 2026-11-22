@@ -652,8 +652,8 @@ fn frames_expected(
 }
 
 /// The octets of the whole frame at `at` of `data`, its length and check included, as its length
-/// field says. The bounds of a frame come from the journal and never from the writer, whose bound
-/// a frame that reads can pass (ADR-168, review RAU-001).
+/// field says. The bounds of a frame come from the journal and never from the writer, whose bound a
+/// frame that reads can pass.
 fn frame_at(data: &[u8], at: usize) -> usize {
     let field: [u8; 4] = data[at..at + 4].try_into().expect("the length of a frame that read");
     8 + u32::from_be_bytes(field) as usize

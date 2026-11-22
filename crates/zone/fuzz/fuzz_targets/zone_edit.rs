@@ -482,10 +482,10 @@ fn said(edit: &Edit, result: &Result<Edited, EditError>) -> Said {
 }
 
 /// Whether the NS records that the apex of `keyed` serves after `lists`, read from the request
-/// alone, hold one with no expiry time in `keyed`: those served before, by owner and data, less each
-/// removal and turn off, with each add and turn on of an NS of the apex. A record that `keyed` does
-/// not hold, served or off, is new and has none. The model of a request that the engine refused,
-/// which gives no zone after (review NE-C2-001).
+/// alone, hold one with no expiry time in `keyed`: those served before, by owner and data, less
+/// each removal and turn off, with each add and turn on of an NS of the apex. A record that `keyed`
+/// does not hold, served or off, is new and has none. The model of a request that the engine
+/// refused, which gives no zone after.
 fn left_untimed(keyed: &Zone, lists: &Lists) -> bool {
     apex_ns_left(keyed, lists).iter().any(|(owner, rdata)| {
         keyed
@@ -673,7 +673,7 @@ fn expiry_explained(
                 "cname-beside-data" | "data-at-cname" | "broken" | "change-too-large"
             );
             // The rule stands in for a later refusal only where the request leaves no NS of the
-            // apex without a time, by the model of the request (review NE-C2-001).
+            // apex without a time, by the model of the request.
             let broken = later && other.rule() == "apex-ns-expiry" && !left_untimed(keyed, lists);
             assert!(
                 one.rule() == other.rule() || broken,

@@ -32,8 +32,7 @@
 //!   circle. Where it does not fit, the model is empty, with the reason `bound`. A step that leaves
 //!   the serial leaves the model, and the same list. A start empties it. After each step, whatever
 //!   publish the input picks, the list is the model, difference for difference, of its length and
-//!   from its oldest start. No publish refuses two versions that served (R-IX7-001 and A-001 of
-//!   the review).
+//!   from its oldest start. No publish refuses two versions that served.
 
 #![no_main]
 
@@ -206,7 +205,7 @@ fuzz_target!(|data: &[u8]| {
         let after = applied.zone;
         let moved = after.soa().serial != before.soa().serial;
         // Two versions that served, the serial ahead, always give a difference with no limit, and
-        // the owners of the change give the same one (R-IX7-001 of the review).
+        // the owners of the change give the same one.
         let expected = moved.then(|| {
             let all = before
                 .difference(&after, Owners::All, usize::MAX)
@@ -234,7 +233,7 @@ fuzz_target!(|data: &[u8]| {
         let list_before = live
             .differences(the_zone(&live, &id))
             .map(|list| list as *const Differences);
-        // The same step as a journal and as a generation: one outcome, list for list (A-001).
+        // The same step as a journal and as a generation: one outcome, list for list.
         let as_journal = next_set
             .with_published(
                 &live,
@@ -264,7 +263,7 @@ fuzz_target!(|data: &[u8]| {
         );
         // The one outcome of a journal or a generation, whatever publish the input picks: the
         // difference kept at the end of the model of the list, or the bound where it does not fit,
-        // and never a refusal of two versions that served (R-IX7-001 and A-001 of the review).
+        // and never a refusal of two versions that served.
         let modelled = match (&expected, fits) {
             (Some(difference), Some(true)) => {
                 assert!(as_journal.emptied.is_empty(), "{:?}", as_journal.emptied);

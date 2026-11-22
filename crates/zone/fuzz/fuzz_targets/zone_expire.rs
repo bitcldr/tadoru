@@ -1,7 +1,6 @@
 //! Fuzz one sweep of aging: any zone, any intervals, any time of the clock of aging, any serial
-//! scheme and any time of the serial in, and `Zone::expire` gives the sweep that a model of
-//! ADR-156 point 8 of its own gives (A4c1 and A4c2 of
-//! `09-authoritative-zones/10-dynamic-updates-later.md`).
+//! scheme and any time of the serial in, and `Zone::expire` gives the sweep that a model of its own
+//! gives.
 //!
 //! The input is thirteen bytes and then the text of `records.zone` in the zone `home.arpa`:
 //!
@@ -38,10 +37,10 @@
 //!   nothing, the sweep is `Nothing`. Where the replay of the change of the model breaks a rule of
 //!   the zone, the sweep is `Refused` with that change and that error. Where it replays, the sweep
 //!   is `Removes` with that change, and the zone after is that replay. Review found a refusal that
-//!   the target could not tell from another (A4C-004).
+//!   the target could not tell from another.
 //! - The frame of a sweep has the octets that the model counts, the zone after keeps the times of
-//!   every other record, and the bound of the text that the change carries is the bound of the
-//!   zone after (A4N-005).
+//!   every other record, and the bound of the text that the change carries is the bound of the zone
+//!   after.
 //! - A second sweep of the zone after at the same time keeps the same protected records, and takes
 //!   something where the first left records, and nothing where it left none.
 //! - Two zones read from one input give one sweep, and the zone of the generated lines in the other
@@ -201,7 +200,7 @@ fn model(zone: &Zone, aging: (u64, u64), now: u64, soa: &Record<'_>, after: &Rec
             continue;
         }
         // The least timed member of the whole group, protected or not, orders the groups of one
-        // age. Review found the least member that a group removes in its place (A4C-003).
+        // age. Review found the least member that a group removes in its place.
         let Some(least) = members
             .iter()
             .map(|(record, _)| *record)
@@ -390,7 +389,7 @@ fuzz_target!(|data: &[u8]| {
     assert_eq!(swept.kept, expected.kept, "the kept records");
 
     // The change that the model makes, and its replay onto the zone: a refusal is right only where
-    // that replay breaks a rule of the zone, with the same error (A4C-004).
+    // that replay breaks a rule of the zone, with the same error.
     let wanted = (!expected.taken.is_empty()).then(|| {
         let mut taken = expected.taken.clone();
         taken.sort_by_cached_key(|record| key(record));

@@ -137,9 +137,9 @@ fn a_list_keeps_the_reason_it_started_empty_until_an_eviction_empties_it() {
 }
 
 /// A list ends at the zone whose SOA record it holds in exact form, and at no zone whose SOA
-/// differs in the case of a name or in its TTL alone, which the digest of `01-serial-witness.md`
-/// tells apart too. The control: the list of the zone ends at it. Break: a compare by `Record ==`,
-/// which reads names without their case, ends at the zone in another case.
+/// differs in the case of a name or in its TTL alone, which the digest of the zone tells apart too.
+/// The control: the list of the zone ends at it. Break: a compare by `Record ==`, which reads names
+/// without their case, ends at the zone in another case.
 #[test]
 fn a_list_ends_at_the_zone_whose_soa_it_holds_in_exact_form() {
     let read = |text: &str| {
@@ -446,10 +446,10 @@ fn a_set_built_new_has_no_list() {
     assert!(listed_at(&zones, "home-arpa").is_some(), "the control");
 }
 
-/// An operator's zone may carry the id of a zone that this build serves itself. The list beside
-/// the operator's zone is read through that zone alone: the built-in zone of the same id reads
-/// none, and so does a copy of the operator's zone that the set does not hold. The control reads
-/// the list through the zone of the set (C-001 of the review).
+/// An operator's zone may carry the id of a zone that this build serves itself. The list beside the
+/// operator's zone is read through that zone alone: the built-in zone of the same id reads none,
+/// and so does a copy of the operator's zone that the set does not hold. The control reads the list
+/// through the zone of the set.
 #[test]
 fn a_list_is_read_through_its_own_zone_alone() {
     let built_in = crate::Zones::new(Vec::new(), crate::Served::Upstream)

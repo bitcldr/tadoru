@@ -38,12 +38,12 @@
 //!   in lower case as wire bytes, the type, the canonical data), and adds the SOA with the serial
 //!   of the scheme. Where the model takes nothing, the sweep is `Nothing`.
 //! - `Refused`: its change is that of the whole prefix that the bound takes, with no note and no
-//!   time and the octets that the model counts, and its own frame replays into the same error
-//!   (review ZE-002). Where the bound left groups, every shorter prefix of the groups breaks a
-//!   rule too, as the scan of decision 507 tries each. The same sweep again gives
-//!   the same refusal. Where the bound takes more than 64 groups, the target replays a sample of
-//!   the prefixes, the 16 longest, the shortest and every 64th, because each is a rebuild, and a
-//!   large refusal whose bound left groups runs once, with no sweep after it.
+//!   time and the octets that the model counts, and its own frame replays into the same error.
+//!   Where the bound left groups, every shorter prefix of the groups breaks a rule too, as the scan
+//!   of the prefixes tries each. The same sweep again gives the same refusal. Where the bound takes
+//!   more than 64 groups, the target replays a sample of the prefixes, the 16 longest, the shortest
+//!   and every 64th, because each is a rebuild, and a large refusal whose bound left groups runs
+//!   once, with no sweep after it.
 //! - `Removes`: it takes a prefix of whole groups. Where the prefix is shorter than the one that
 //!   the bound takes, the bound left groups, and each longer prefix up to the whole one breaks a
 //!   rule, so the sweep took the longest prefix that passes.
@@ -564,12 +564,12 @@ fn check(
                 expected.octets(expected.taken),
                 "the octets of a refusal"
             );
-            // The returned change itself breaks that rule (review ZE-002).
+            // The returned change itself breaks that rule.
             let Err(ReplayError::Broken { error: broken, .. }) = zone.replay(&written) else {
                 panic!("the change of a refusal replays");
             };
             assert_eq!(error, &broken, "the error of a refusal");
-            // Where the bound left groups, the scan of decision 507 found no prefix: every shorter
+            // Where the bound left groups, the scan of the prefixes found none: every shorter
             // prefix breaks a rule too.
             if expected.left > 0 {
                 for count in prefixes(1, expected.taken - 1) {

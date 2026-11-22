@@ -33,12 +33,12 @@
 //! - Nothing else: the fold never gives a zone where the replay one by one refuses for another
 //!   reason, and never refuses where it gives one.
 //! - At each frame that the replay one by one applies, what the frame does to the times of the
-//!   records is the diff of the zones before and after it (ADR-307, `record_times.rs`).
-//! - At each such frame, the notes of the zone after it are those of a model of its own (ADR-334
-//!   point 4): the notes before it, less those of each identity that the zone after holds neither
-//!   served nor off, then each note of the frame in its order, which states the whole notes of a
-//!   record that the zone after holds. The comment of the SOA stays. A frame that keeps its serial
-//!   changes no record, served or off, whatever its times and its notes.
+//!   records is the diff of the zones before and after it (`record_times.rs`).
+//! - At each such frame, the notes of the zone after it are those of a model of its own: the notes
+//!   before it, less those of each identity that the zone after holds neither served nor off, then
+//!   each note of the frame in its order, which states the whole notes of a record that the zone
+//!   after holds. The comment of the SOA stays. A frame that keeps its serial changes no record,
+//!   served or off, whatever its times and its notes.
 //! - A zone that the run gives serves an NS of the apex with no expiry time. A
 //!   frame that leaves none is a zone that breaks a rule, so the rules above hold it: the fold
 //!   judges the end of the run, and the replay one by one each frame.
@@ -155,7 +155,7 @@ fn lines_of(zone: &Zone) -> (Vec<String>, Vec<String>) {
 }
 
 /// At each frame of a run that replays, the notes after it are those of the model, and the comment
-/// of the SOA stays (ADR-334 points 1 and 4). A frame that keeps its serial changes no record.
+/// of the SOA stays. A frame that keeps its serial changes no record.
 fn notes_follow(zone: &Zone, transactions: &[Transaction]) {
     let soa = zone.soa_comment().cloned();
     let mut model = model_of(zone);

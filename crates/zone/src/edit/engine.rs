@@ -1,5 +1,5 @@
-//! The engine of a record change: the lines that act, in the six steps of ADR-095 Decision 3, on
-//! the working sets of an update, and the zone after built by the replay of its change.
+//! The engine of a record change: the lines that act, in six steps, on the working sets of an
+//! update, and the zone after built by the replay of its change.
 //!
 //! The planner decides which lines act and with which lifetime. The engine applies them, and
 //! keeps the guards of the working sets as invariants: a line that would replace a record, or
@@ -36,11 +36,10 @@ pub(crate) struct Step {
     pub(crate) act: Act,
 }
 
-/// The lines that act, in the six steps of the engine, each step in the order of the octets of
-/// Decision 4, as ADR-095 says, so two orders of one request make one change. Review found the
-/// first step, which holds adds and turns on, ordered by its list first (RZ1-001). Equal octets
-/// name one identity, which the checks of the request refuse, and then the list and the place
-/// sent decide, so the order is total:
+/// The lines that act, in the six steps of the engine, each step in the order of the ordering
+/// octets, so two orders of one request make one change. Review found the first step, which holds
+/// adds and turns on, ordered by its list first. Equal octets name one identity, which the checks
+/// of the request refuse, and then the list and the place sent decide, so the order is total:
 /// 1. the adds and turns on of NS records at the apex
 /// 2. every removal, each record that a replace takes included
 /// 3. every turn off
@@ -86,11 +85,11 @@ impl Steps {
 }
 
 impl Zone {
-    /// Whether a record change can edit this zone: a zone of an operator that answers, in one
-    /// file. Config refuses a zone of this build and a stopped zone before it reads one, so those
-    /// two are guards ([`EditError::NotEditable`]). A zone that `$INCLUDE` splits takes hand edits
-    /// alone, and its `kind` comes before the stop, as ADR-095 Decision 5
-    /// answers `kind` in step 5 and a stopped zone in step 6 (RZN1-004).
+    /// Whether a record change can edit this zone: a zone of an operator that answers, in one file.
+    /// Config refuses a zone of this build and a stopped zone before it reads one, so those two are
+    /// guards ([`EditError::NotEditable`]). A zone that `$INCLUDE` splits takes hand edits alone,
+    /// and its `kind` comes before the stop, as the route checks `kind` before the gates, where a
+    /// stopped zone is one.
     pub(crate) fn editable(&self) -> Result<(), EditError> {
         if self.origin != Origin::Operator {
             return Err(EditError::NotEditable(NotEditable::BuiltIn));
@@ -113,9 +112,9 @@ impl Zone {
     /// zone wrote it, in its case and with its lifetime, to the list. A turn on takes the record of
     /// the list as its `;off` line wrote it, and serves it at the lifetime given. The serial moves
     /// once by `scheme` at `now`, also for a change of the list alone. Where no step acts, the
-    /// change holds `noted` alone and keeps the serial, as a frame of notes alone does (ADR-334
-    /// point 3). The zone after is the change replayed onto this zone, by the replay of the
-    /// journal, so a start that replays the journal serves the same zone.
+    /// change holds `noted` alone and keeps the serial, as a frame of notes alone does. The zone
+    /// after is the change replayed onto this zone, by the replay of the journal, so a start that
+    /// replays the journal serves the same zone.
     pub(crate) fn apply_steps(
         &self,
         steps: &Steps,
@@ -197,10 +196,9 @@ impl Zone {
     }
 
     /// The zone after `change`: the change replayed onto this zone through the replay of the
-    /// journal, after the checks of one transaction that a start runs (`Zone::alone`), so the
-    /// zone after is the zone that a start serves. `replaying` holds the sets of this zone. A
-    /// change that holds a record moves the serial, or it is a defect (RZN1-003). A change of notes
-    /// alone keeps it.
+    /// journal, after the checks of one transaction that a start runs (`Zone::alone`), so the zone
+    /// after is the zone that a start serves. `replaying` holds the sets of this zone. A change
+    /// that holds a record moves the serial, or it is a defect. A change of notes alone keeps it.
     pub(crate) fn replayed(
         &self,
         change: &Change,

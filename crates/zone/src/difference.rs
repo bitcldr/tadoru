@@ -1,6 +1,5 @@
-//! The difference of two versions of a zone: the records that one holds and the other does not,
-//! as one difference sequence of RFC 1995 section 4 (`docs/12-zone-replication/03-ixfr.md`, "The
-//! difference of two versions", ADR-195 Decision 1).
+//! The difference of two versions of a zone: the records that one holds and the other does not, as
+//! one difference sequence of RFC 1995 section 4.
 //!
 //! The walk compares the records of [`Zone::transferable`] owner by owner, by their exact forms:
 //! the owner and every name of the data in their case, the class, the type, the lifetime and the
@@ -10,13 +9,12 @@
 //!
 //! The walk is bounded by `limit`. It charges the octets of each record of the difference, and the
 //! octets of the index of the records of one owner while it holds one. It counts first, and keeps
-//! the records only where they fit, so a large edit costs the walk up to the bound, and no more
-//! (IX2P-003 of the plan pass, R-IX5-001 of its review). Beside the bound, it holds two buffers
-//! that a comparison writes the data of two records into: a fixed 128 KiB at most, whatever the
-//! zone, because the data of a record is at most 65,535 octets. A walk of `Owners::Of` also holds
-//! the key of each owner that it is given, outside `limit`: at most 254 octets each, so about the
-//! octets of the owners given, some 25 MiB for 100,000 owners (R-IX10-001 of the review). The
-//! change of a journal command holds those owners already.
+//! the records only where they fit, so a large edit costs the walk up to the bound, and no more.
+//! Beside the bound, it holds two buffers that a comparison writes the data of two records into: a
+//! fixed 128 KiB at most, whatever the zone, because the data of a record is at most 65,535 octets.
+//! A walk of `Owners::Of` also holds the key of each owner that it is given, outside `limit`: at
+//! most 254 octets each, so about the octets of the owners given, some 25 MiB for 100,000 owners.
+//! The change of a journal command holds those owners already.
 
 use std::cmp::Ordering;
 
@@ -34,9 +32,9 @@ mod tests;
 
 #[cfg(test)]
 thread_local! {
-    /// How many compares of owner keys this thread made in walks of `Owners::Of`, the dedup of
-    /// the keys and the walk of each key in both passes, so a test counts the work of the owners
-    /// rather than timing it (R-IX9A-001 and R-IX10-001 of the review).
+    /// How many compares of owner keys this thread made in walks of `Owners::Of`, the dedup of the
+    /// keys and the walk of each key in both passes, so a test counts the work of the owners rather
+    /// than timing it.
     pub(crate) static OWNER_WORK: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
@@ -58,9 +56,9 @@ impl Walked {
     /// The owners of `owners` in a zone at `apex`. The keys of `Owners::Of` are built once, for
     /// both passes: one key for each owner, then a sort and a dedup, so a change of n owners costs
     /// n keys and O(n log n) compares. The first build scanned the owners before each one, and a
-    /// change of 1,000 owners cost a million compares under the lock of the applier (R-IX9A-001).
-    /// The keys are at most 254 octets each, one for each owner of a change, which holds each of
-    /// those owners already, and `limit` does not charge them (see the module).
+    /// change of 1,000 owners cost a million compares under the lock of the applier. The keys are
+    /// at most 254 octets each, one for each owner of a change, which holds each of those owners
+    /// already, and `limit` does not charge them (see the module).
     fn of(apex: &Name<'_>, owners: Owners<'_>) -> Self {
         let Owners::Of(names) = owners else {
             return Self::All;

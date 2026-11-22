@@ -1,13 +1,11 @@
 //! Fuzz the merge of a zone file into a zone that exists: any text in, a refusal of the parse, a
-//! refusal of the planner, or a zone after, and never a panic (`11-console-parity/01-zone-editing.md`,
-//! "The import into a zone that exists").
+//! refusal of the planner, or a zone after, and never a panic.
 //!
 //! The first byte chooses: bit 0 is `replace`, and bit 1 reads the zone with `record_expiry`. With
 //! bit 2 clear, the rest is the text of the file, read at `home.arpa`. With bit 2 set, the rest
 //! builds a file that is known to merge: records at new names, of A and TXT, with comments, with
 //! expiry times where the zone takes them, and records added to a set that the zone serves at its
-//! lifetime. Such a file must merge, so a merge that refuses a file that it takes fails here
-//! (review ZI-001).
+//! lifetime. Such a file must merge, so a merge that refuses a file that it takes fails here.
 //!
 //! The zone holds two apex NS records, one with an expiry time where the zone reads them, a record
 //! with a comment and an expiry time, a set at 600 with a timed record, and records turned off,
@@ -24,8 +22,7 @@
 //!   `replace`, each named set serves the records of the file alone, at the lifetime of the file.
 //!   The notes follow the table of `Edit::of_import`, a record new to the zone has no time, and
 //!   every other record keeps its own. The records turned off stay as they were, with their
-//!   lifetimes and notes. The count of the records taken is the count that leave a named set
-//!   (review ZI-002).
+//!   lifetimes and notes. The count of the records taken is the count that leave a named set.
 //! - A change replays onto the zone before to the zone after, and the same file again is unchanged.
 //!
 //! The seeds come from `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`.

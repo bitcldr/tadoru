@@ -43,14 +43,14 @@
 //!   turned off, has the comment that the oracle of `tests/support/comment_rules.rs` reads from the
 //!   last line of its entry, the SOA as the comment of the SOA, and no record has another. The
 //!   text with every comment taken out reads as the same zone, with no comment.
-//! - The mark `;expires=` (ADR-334 points 1 and 2). The first byte also says whether the zone has
-//!   `record_expiry`: its quotient by 3 is odd. With the key, in a zone of one file, each record,
-//!   served or turned off, has the expiry time of the mark that the same oracle reads, with the
-//!   time that this target reads from its word, and no record has another, the SOA none. The text
-//!   reads as the same records without the key, where no record has an expiry time. A refusal of
-//!   an `;expires=` mark comes only with the key, and names a line that holds `;expires=`. Any other
-//!   refusal with the key is the refusal of the same text without it. A zone that reads serves an
-//!   NS of the apex with no expiry time, and a text refused for that rule reads without the key.
+//! - The mark `;expires=`. The first byte also says whether the zone has `record_expiry`: its
+//!   quotient by 3 is odd. With the key, in a zone of one file, each record, served or turned off,
+//!   has the expiry time of the mark that the same oracle reads, with the time that this target
+//!   reads from its word, and no record has another, the SOA none. The text reads as the same
+//!   records without the key, where no record has an expiry time. A refusal of an `;expires=` mark
+//!   comes only with the key, and names a line that holds `;expires=`. Any other refusal with the
+//!   key is the refusal of the same text without it. A zone that reads serves an NS of the apex
+//!   with no expiry time, and a text refused for that rule reads without the key.
 //! - No record is served and turned off at once, by its owner without case, its type and its data.
 //! - A `;refreshed=` mark changes no record. In a zone of one file, an entry has a mark
 //!   exactly where its comment opens with `;refreshed=`, the mark holds the time that an oracle of
@@ -68,21 +68,18 @@
 //!   where that check refuses it, at the same line. Where the byte before that backslash is part of
 //!   its word, the input without the backslash reads as the same zone, with no such warning for the
 //!   file. The export of a zone never ends so.
-//! - A backslash right before a CRLF line end, which escapes the CR. The scan of the
-//!   zone crate (`crlf_escapes_for_fuzzing`) names each, and the independent oracle of
-//!   `tests/support/escape_rules.rs`, which reads quotes, comments and escapes of its own, names the
-//!   same places (review REC-002). `Zone::check_new_text` of each file refuses what the oracle
-//!   gives: the first line that ends in a backslash right before its line end, a CRLF or an LF,
-//!   with `EscapedLineEnd`, and else the end, with `DanglingEscape` (review REC-001). In a
-//!   zone that read, each file that an `$INCLUDE` reached warns with `ZoneWarning::EscapedCrlf` at
-//!   the first line and with the count of the scan, exactly (review ECP-004), and a file that no
-//!   line reads warns of none. The input with `\013` in place of each such backslash reads as the
-//!   same zone, with no such warning for the file. Where the reader refuses with `EscapedLineEnd`,
-//!   the line that it names ends in an odd run of backslashes right before its LF, so it never
-//!   refuses the case, nor an escaped backslash (review REC-003).
-//!   The export never holds it.
-//!
-//! `docs/04-blocking-and-first-deploy/10-local-zone-lite.md` has the format and the limits.
+//! - A backslash right before a CRLF line end, which escapes the CR. The scan of the zone crate
+//!   (`crlf_escapes_for_fuzzing`) names each, and the independent oracle of
+//!   `tests/support/escape_rules.rs`, which reads quotes, comments and escapes of its own, names
+//!   the same places. `Zone::check_new_text` of each file refuses what the oracle gives: the first
+//!   line that ends in a backslash right before its line end, a CRLF or an LF, with
+//!   `EscapedLineEnd`, and else the end, with `DanglingEscape`. In a zone that read, each file that
+//!   an `$INCLUDE` reached warns with `ZoneWarning::EscapedCrlf` at the first line and with the
+//!   count of the scan, exactly, and a file that no line reads warns of none. The input with `\013`
+//!   in place of each such backslash reads as the same zone, with no such warning for the file.
+//!   Where the reader refuses with `EscapedLineEnd`, the line that it names ends in an odd run of
+//!   backslashes right before its LF, so it never refuses the case, nor an escaped backslash. The
+//!   export never holds it.
 
 #![no_main]
 
@@ -389,7 +386,7 @@ fn comments(zone: &Zone) -> (Option<String>, Vec<String>) {
 }
 
 /// The rules of the comment and the expiry time of a record in `text`, which reads as `zone` with
-/// `record_expiry` set to `expiry` (ADR-334 points 1 and 2).
+/// `record_expiry` set to `expiry`.
 fn comments_hold(text: &str, apex: &Name<'static>, zone: &Zone, expiry: bool) {
     let Some(entries) = entries_for_fuzzing(&files_of(text).0.with_record_expiry(expiry), apex)
     else {
@@ -581,11 +578,10 @@ fn dangling_holds(text: &str, apex: &Name<'static>, names: &[&'static str], zone
 }
 
 /// The places of a backslash right before a CRLF line end that the scan names in the file `name` of
-/// the input, `part`, held to the independent oracle of `escape_rules`: the same places,
-/// and the refusal of the check of a new text that the oracle gives. That is the first line that
-/// ends in a backslash right before its line end, a CRLF or an LF, with `EscapedLineEnd`, and else
-/// the backslash at the very end, with `DanglingEscape`, and else none (reviews REC-001 and
-/// REC-002).
+/// the input, `part`, held to the independent oracle of `escape_rules`: the same places, and the
+/// refusal of the check of a new text that the oracle gives. That is the first line that ends in a
+/// backslash right before its line end, a CRLF or an LF, with `EscapedLineEnd`, and else the
+/// backslash at the very end, with `DanglingEscape`, and else none.
 fn crlf_places(name: &str, part: &str) -> Vec<(usize, usize)> {
     let escapes = crlf_escapes_for_fuzzing(part);
     escape_rules::places_hold(part, &escapes);
@@ -775,7 +771,7 @@ fuzz_target!(|data: &[u8]| {
                 let mut lines = part_of(&text, file).unwrap_or_default().split('\n');
                 let written = lines.nth(*line - 1).unwrap_or_default();
                 // An odd run of backslashes ends the line before its LF: an even run is escaped
-                // backslashes, which a word holds (review REC-003).
+                // backslashes, which a word holds.
                 let run = written
                     .bytes()
                     .rev()
