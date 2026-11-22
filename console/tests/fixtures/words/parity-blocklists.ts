@@ -344,4 +344,9 @@ export const PARITY_BLOCKLISTS_WORDS: readonly (readonly [string, string, string
     "unreached",
   ],
   ["blocklists.unreached.other", "The server did not reach the list: {{kind}}.", "unreached"],
+  [
+    "blocklists.dialog.help.where",
+    'A file in the config root and a file from this computer are on this server, so "Reach an address inside your network" does not apply to them.',
+    "private",
+  ],
 ]

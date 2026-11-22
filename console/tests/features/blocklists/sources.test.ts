@@ -408,12 +408,21 @@ test("a list that moves to a file of the config root takes no private", () => {
   assert.equal(back.entry.private, true)
 })
 
-test("privateField gives the switch to an admin and the value as text to every other role, for a web address only", () => {
+test("privateField gives the switch to an admin, disabled in place for a path, and the value as text to every other role", () => {
   assert.equal(privateField("admin", "url"), "switch")
-  assert.equal(privateField("operator", "url"), "text")
-  assert.equal(privateField("viewer", "url"), "text")
-  for (const role of ["admin", "operator", "viewer"] as const) {
-    assert.equal(privateField(role, "path"), null)
-    assert.equal(privateField(role, "upload"), null)
+  assert.equal(privateField("admin", "path"), "disabled")
+  for (const role of ["operator", "viewer"] as const) {
+    assert.equal(privateField(role, "url"), "text")
+    assert.equal(privateField(role, "path"), "text")
   }
+  // A file from this computer opens the form of an upload, which has no such field.
+  for (const role of ["admin", "operator", "viewer"] as const) assert.equal(privateField(role, "upload"), null)
+})
+
+test("an edit of another member of a marked list keeps its private", () => {
+  const marked = { ...READ, private: true }
+  assert.deepEqual(sourceOf({ ...sourceInputs(marked), refresh_hours: "6" }, [], marked), {
+    ok: true,
+    entry: { ...marked, refresh_hours: 6 },
+  })
 })
