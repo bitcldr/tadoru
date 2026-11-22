@@ -783,7 +783,9 @@ nothing beyond it. A resolver that answers the whole internet is found within ho
 used to send large answers to somebody else's address.
 
 Two kinds of query need this list and one does not. A name this server holds a zone for is
-answered whatever the list says, because that answer is data on this machine. A name it has
+answered whatever the list says, to a client that `query_from` of the zone holds, because that
+answer is data on this machine. Over plain UDP, such an answer to a client outside this list counts
+against the rate limits ([How much one client can ask](#how-much-one-client-can-ask)). A name it has
 to ask an upstream about needs the list. So does a name already in the cache, because a
 cached answer is the same work with the cost already paid.
 
@@ -921,8 +923,24 @@ clients. Where it has no room for a new one, the server drops the entry of a cli
 window, or under half of every limit, and that client starts a new window at its next query. The
 entry of a client at or over half of a limit is not dropped before its window ends, so with 60 it
 can stay for up to an hour from the start of its window. An entry with a question waiting or a
-connection open is not dropped while they last. A client outside `allow_recursion` is not counted,
-because it gets REFUSED for every name this server does not hold anyway.
+connection open is not dropped while they last.
+
+A client outside `allow_recursion` is counted on what your zones answer it over plain UDP. The
+source of a datagram can be forged, and a zone answer goes to the address that the datagram names,
+so without a count your zones send large answers to somebody else for small queries. The count is
+of its own, in a second table of the same size, so strangers who fill it never take the counts of
+the clients of your network. It uses the same settings: `rate_udp_queries_per_minute` (or
+`rate_queries_per_minute`), `rate_window_minutes`, `rate_prefix` and `rate_bypass`. Past the bar,
+such a client gets an empty answer with the TC bit set, so a real client asks again over TCP and
+gets its answer there. A REFUSED with no record in it is not counted, because it is no larger than
+the query. Over TCP, DoT, DoH, DoQ and DoH over HTTP/3 such a client is not counted per query: a
+handshake proves its address, and the caps on connections hold.
+
+This bounds what a forged query can make your server send. It does not remove it. Under the bar, a
+zone answer can still be larger than the query: a long TXT set, a NXDOMAIN with its SOA, or a
+delegation with its glue. The zones that this build serves itself answer every client, and they
+are counted the same way. A client in `rate_bypass`, and a server with both bars at 0, are not
+bounded at all. `query_from` decides who reads your zones at all.
 
 `rate_prefix = "32/128"` makes the subnet the address, so two addresses are never counted together,
 and the SERVFAIL of one second is for the address that asked. Write `"16/48"` to count a larger

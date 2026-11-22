@@ -22,6 +22,9 @@ mod path_text;
 pub mod rate;
 pub mod scoped;
 mod search;
+/// The stranger mode of the fuzz target `pipeline`.
+#[cfg(any(test, fuzzing))]
+mod stranger_fuzzing;
 pub mod telemetry;
 mod transfer;
 mod update;
@@ -70,6 +73,8 @@ pub use gate::ConnectionGate;
 pub use search::{
     Bypass, Decision, Search, SearchAsk, SearchClient, SearchMatch, SearchRule, Searched,
 };
+#[cfg(fuzzing)]
+pub use stranger_fuzzing::stranger_for_fuzzing;
 #[doc(hidden)]
 pub use transfer::fuzz_control;
 #[cfg(fuzzing)]
@@ -361,6 +366,13 @@ pub struct DnsService {
     /// a table of its own, as it gives it a policy of its own, so it never changes the window of
     /// the service it was cloned from.
     rates: Arc<rate::RateTable>,
+    /// How much each client outside the recursion list has been answered from a zone over plain UDP
+    /// in its window. A table of its own, with the bound, the window and the grouping of
+    /// [`DnsService::rates`], so a flood of forged strangers fills, evicts and pins this table
+    /// alone, and a client this server resolves for keeps its own count, in a prefix that the
+    /// recursion list covers in part too. Only [`DnsService::charge_stranger`] charges it. Shared
+    /// by every clone and kept across a reload, as `rates` is.
+    strangers: Arc<rate::RateTable>,
     /// The costly failures each client prefix met a moment ago, which hold it off the same name
     /// for a second. Shared by every clone. It holds
     /// the grouping of its prefixes, so a builder gives the service it builds one of its own.
@@ -4145,6 +4157,7 @@ impl DnsService {
             sources: Arc::new(ArcSwap::from_pointee(blocklist::Sources::empty())),
             switch: Arc::new(ArcSwap::from_pointee(tadoru_core::Switch::On)),
             rates: Arc::default(),
+            strangers: Arc::default(),
             suppressed: Arc::default(),
             holds: Arc::default(),
             scoped: Arc::default(),
@@ -4334,6 +4347,27 @@ impl DnsService {
             .err()?;
         note_limited(over);
         Some(limited_response(query, ctx, out))
+    }
+
+    /// This service with `table` as its table of strangers, for a test that fills a small one.
+    #[cfg(test)]
+    fn with_strangers(mut self, table: rate::RateTable) -> Self {
+        self.strangers = Arc::new(table);
+        self
+    }
+
+    /// Charge one answer to `client`, a client outside the recursion list, to the table of
+    /// strangers, or say which key refused it. The same rules as [`rate::RateTable::charge_query`]
+    /// over plain UDP: the bar of UDP, `rate_bypass`, and nothing counted where both bars are off.
+    /// A method of its own, so a test charges it at a time it fixes.
+    fn charge_stranger(
+        &self,
+        client: std::net::IpAddr,
+        rates: &tadoru_core::RateLimits,
+        now: Instant,
+    ) -> Result<(), rate::Over> {
+        self.strangers
+            .charge_query(client, Transport::Udp, rates, now)
     }
 
     /// Admit one TCP connection from `client`, or refuse it, before anything on it is read.
@@ -5339,6 +5373,10 @@ impl DnsService {
             policy.settings.rate_window,
             policy.settings.rate_prefix,
         ));
+        self.strangers = Arc::new(rate::RateTable::with_shape(
+            policy.settings.rate_window,
+            policy.settings.rate_prefix,
+        ));
         self.suppressed = Arc::new(rate::Suppressed::grouped(policy.settings.rate_prefix));
         self.policy = Arc::new(ArcSwap::from_pointee(policy));
         self
@@ -5465,10 +5503,13 @@ impl DnsService {
             policy.keeps_set(owner, set)
         });
         // The window, the grouping and its regroup, the grouping of the suppression and the policy
-        // go in force under one write guard of the table, in that order, so a query that loads
-        // this policy reads this window and this grouping.
+        // go in force under one write guard of the table, in that order, so a query that loads this
+        // policy reads this window and this grouping. The table of strangers takes the same shape
+        // inside that guard, so a query that loads this policy reads this shape in both tables. The
+        // order of the two guards is always `rates`, then `strangers`.
         self.rates
             .set_shape_and(window, grouping, &limits, &self.suppressed, || {
+                self.strangers.set_shape_beside(window, grouping, &limits);
                 self.put_in_force(policy)
             });
         // Spans answer names they are not stored under, so no lookup under the new generation
@@ -5678,10 +5719,11 @@ impl DnsService {
         let transport = ctx.transport.label();
 
         // The rate limit, before the bytes are parsed, so a flood of malformed packets costs a
-        // client its budget exactly as a flood of queries does. The address comes from the
-        // socket, so nothing has to be read first. A client outside the access list is not
-        // counted: it gets REFUSED, which is a decision about each name rather than about the
-        // client.
+        // client its budget exactly as a flood of queries does. The address comes from the socket,
+        // so nothing has to be read first. A client outside the access list is not counted here: it
+        // gets REFUSED, which is a decision about each name rather than about the client. What a
+        // zone answers it over UDP is counted below, once the answer is known, in a table of its
+        // own.
         //
         // The policy is read here, once, for the whole of this query. A second read could land on
         // the other side of a generation change, and the answer would then be built from two
@@ -5957,6 +5999,23 @@ impl DnsService {
         // query past the query limit gets, and no row: there is no answer to account for.
         if answer.limited {
             return Streamed::Once(limited_response(query, &ctx, out));
+        }
+
+        // A client this server does not resolve for is counted on what it is answered, over plain
+        // UDP, where a forged source makes the answer a reflection. It reads the zones alone, so in
+        // practice this is an answer of a zone. A bare REFUSED is no larger than its query and goes
+        // uncounted; a REFUSED that carries the aliases of a chase counts. Past the bar the client
+        // gets an empty answer with TC set, so a real client asks again over TCP, and no row, as
+        // for every query that a limit stops.
+        if !recursion
+            && ctx.transport.is_datagram()
+            && !answer.is_bare_refusal()
+            && let Err(over) =
+                self.charge_stranger(ctx.client_ip(), &policy.settings.rates, Instant::now())
+        {
+            note_truncated(over);
+            let authoritative = answer.authoritative;
+            return Streamed::Once(truncated_reply(query, &request, authoritative, &ctx, out));
         }
 
         // What the row needs from the answer, taken before the answer's records are
@@ -6293,10 +6352,10 @@ impl DnsService {
                 // Code 18 names the reason: this server recurses, and not for this client. The fix
                 // is `allow_recursion`, on the operator's side.
                 //
-                // Over UDP the refusal goes without it. A stranger is not rate limited, and the
-                // source of a datagram can be forged, so a refusal larger than its query makes this
-                // server an amplifier (RFC 5358). A connection proved the address, so the code costs
-                // nothing there. Found by review.
+                // Over UDP the refusal goes without it. A bare refusal to a stranger is not
+                // counted, and the source of a datagram can be forged, so a refusal larger than its
+                // query makes this server an amplifier (RFC 5358). A connection proved the address,
+                // so the code costs nothing there. Found by review.
                 let refused = Answer::code(Rcode::REFUSED);
                 let refused = match ctx.transport.is_datagram() {
                     true => refused,
@@ -11743,6 +11802,28 @@ fn note_limited(over: rate::Over) {
     }
 }
 
+/// [`note_limited`] for an answer past the bar of a client outside the recursion list, which gets
+/// an empty answer with TC set rather than silence. The same counter and the same labels, and one
+/// line for the first refusal of a key's window, with its own text.
+fn note_truncated(over: rate::Over) {
+    counter!(
+        telemetry::RATE_LIMITED,
+        "limit" => over.limit.label(),
+        "scope" => over.scope.label(),
+    )
+    .increment(1);
+    if over.first {
+        tracing::warn!(
+            key = %over.key,
+            length = over.length,
+            scope = over.scope.label(),
+            limit = over.limit.label(),
+            "a client outside allow_recursion reached a rate limit, and this server answers what \
+             goes past it empty with TC set, so a real client asks again over TCP"
+        );
+    }
+}
+
 /// Write `response` to `query` within `budget`, padded where the query arrived over an encrypted
 /// transport and carried an OPT record. A padded answer
 /// moves [`telemetry::PADDED`].
@@ -11814,6 +11895,38 @@ fn limited_response(query: &[u8], ctx: &QueryContext, out: &mut Vec<u8>) -> Resp
     out.clear();
     out.extend_from_slice(&refused_header(query));
     Response::AnsweredThenClose
+}
+
+/// What a client outside the recursion list gets past its bar over UDP: an empty answer with TC
+/// set, so a real client asks again over TCP. The code that `response_to` gives (NOERROR, or
+/// BADVERS for a version this server does not speak), the question, AA where the answer it replaces
+/// had it, RA clear, and no record. An OPT record goes back where the query had one, with this
+/// server's payload size, the DO bit of the query and no option (RFC 6891 section 6.1.1, RFC 3225
+/// section 3).
+///
+/// It is never longer than `query`, the datagram that asked: a question that pointed into the
+/// header grows when it is written out in full, and such an answer is dropped rather than sent.
+fn truncated_reply(
+    query: &[u8],
+    request: &Message<'_>,
+    authoritative: bool,
+    ctx: &QueryContext,
+    out: &mut Vec<u8>,
+) -> Response {
+    out.clear();
+    let mut response = Message::response_to(request, ctx.max_udp_payload);
+    response.flags = response
+        .flags
+        .with_authoritative(authoritative)
+        .with_truncated(true)
+        .with_recursion_available(false);
+    match response.write_within(out, usize::from(ctx.max_udp_payload)) {
+        Ok(_) if out.len() <= query.len() => Response::Answered,
+        _ => {
+            out.clear();
+            Response::Drop
+        }
+    }
 }
 
 /// A REFUSED with nothing in it but a header, built from the query's first bytes without
@@ -13702,6 +13815,16 @@ impl<'a> Answer<'a> {
         }
     }
 
+    /// Whether this is a REFUSED with no record in any section, which is no larger than its query
+    /// and so is never counted against a client outside the recursion list. A refusal of
+    /// [`Answer::refused_in_zone`] that carries aliases is not bare.
+    fn is_bare_refusal(&self) -> bool {
+        self.rcode == Rcode::REFUSED
+            && self.records.is_empty()
+            && self.authorities.is_empty()
+            && self.additionals.is_empty()
+    }
+
     /// The same answer with one more Extended DNS Error, with no text. It goes after the codes the
     /// answer holds already.
     fn with_extended(mut self, code: InfoCode) -> Self {
@@ -14089,6 +14212,8 @@ mod tests {
     mod declared_network;
     mod fallback;
     mod memory;
+    /// The answers of a zone to a client outside the recursion list over UDP.
+    mod reflection;
     /// The walk of work that nobody waits on. The routes of the walk need debug
     /// assertions.
     #[cfg(debug_assertions)]
@@ -20606,10 +20731,10 @@ mod tests {
     }
 
     /// A client inside `encrypted_allow_recursion` and outside `allow_recursion` asks over plain
-    /// DNS and gets NODATA, and no rate limit is charged for it: three queries past a limit of one
-    /// all answer.
+    /// DNS and gets NODATA. That answer of a built-in zone counts in the table of strangers too:
+    /// past a limit of one, the next two are the empty answer with TC set.
     #[tokio::test]
-    async fn a_client_outside_the_plain_list_gets_nodata_and_is_not_charged() {
+    async fn a_client_outside_the_plain_list_gets_nodata_and_counts_as_a_stranger() {
         let service = designating(with_dead_upstream(service()).await);
         service.reload(
             3,
@@ -20619,9 +20744,13 @@ mod tests {
                 ..settings_of(&service)
             },
         );
-        for _ in 0..3 {
+        let message = answer_from(&service, &query_for(DESIGNATION, RecordType::SVCB)).await;
+        assert_nodata(&message, "outside the plain list");
+        for sent in 1..3 {
             let message = answer_from(&service, &query_for(DESIGNATION, RecordType::SVCB)).await;
-            assert_nodata(&message, "outside the plain list");
+            assert_eq!(message.rcode(), Rcode::NOERROR, "query {sent}");
+            assert!(message.flags.truncated(), "query {sent}");
+            assert!(message.answers.is_empty() && message.authorities.is_empty());
         }
     }
 
