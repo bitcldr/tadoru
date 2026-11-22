@@ -667,14 +667,13 @@ fn a_break_at_the_end_is_refused() {
 }
 
 /// A frame that deletes a line while off and adds its record again as new, with a time, replays to
-/// the record served with that time, and the bound of the text counts its mark (ADR-156 point 2:
-/// the adds come after the removals, and a new record takes its time). No `Change` writes the
-/// frame: a change reads that line and that add as a turn on, which has no time. So its frame
-/// refuses the time, and its bound lacks the mark. The target judged the bound of that change, and
-/// failed on the 32 octets of the mark. `support/replay_rules.rs` now keeps that add out of the
-/// change and counts its line and its mark by hand, and `every_journal_folds_as_it_replays` runs
-/// it on this input. Breaks: a replay that keeps the record off, or drops its time, and a bound
-/// that leaves the mark out.
+/// the record served with that time, and the bound of the text counts its mark (the adds come after
+/// the removals, and a new record takes its time). No `Change` writes the frame: a change reads
+/// that line and that add as a turn on, which has no time. So its frame refuses the time, and its
+/// bound lacks the mark. The target judged the bound of that change, and failed on the 32 octets of
+/// the mark. `support/replay_rules.rs` now keeps that add out of the change and counts its line and
+/// its mark by hand, and `every_journal_folds_as_it_replays` runs it on this input. Breaks: a
+/// replay that keeps the record off, or drops its time, and a bound that leaves the mark out.
 #[test]
 fn an_off_line_added_again_with_a_time_is_served_with_its_mark() {
     use zone::journal::{Addition, JournalError, Removal, Transaction};
@@ -820,9 +819,8 @@ fn every_rewrite_input_gives_its_text_back() {
     }
 }
 
-/// No regression input of `zone_rewrite` holds a backslash right before a CRLF line end, so the
-/// arm of the replay for one runs here, on the seed `escaped-crlf` of the target, which holds two
-/// (review RECA-008).
+/// No regression input of `zone_rewrite` holds a backslash right before a CRLF line end, so the arm
+/// of the replay for one runs here, on the seed `escaped-crlf` of the target, which holds two.
 #[test]
 fn a_rewrite_seed_with_a_backslash_before_a_crlf_line_end_gives_its_text_back() {
     let path = regressions_root()
@@ -884,8 +882,8 @@ fn a_mark_never_goes_before_a_later_word_of_a_mark() {
     assert_eq!(again.time_of(record), Some(time));
 }
 
-/// A comment with a mark and then a later word that holds `;refreshed=` twice, as a URL can,
-/// reads with its mark. ADR-156 counts a second mark only inside the word of the time or at the
+/// A comment with a mark and then a later word that holds `;refreshed=` twice, as a URL can, reads
+/// with its mark. The rule of aging counts a second mark only inside the word of the time or at the
 /// start of a later word. The oracle of the target applied the rule at every `;refreshed=`, so it
 /// took the text inside the word for a second mark and failed on a correct read. The zone reads,
 /// and `nas` and `www` hold their time, and `ns` holds none.

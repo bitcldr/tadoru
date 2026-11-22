@@ -1,8 +1,8 @@
-//! The oracle of a backslash right before a line end and at the very end of a zone file (ADR-173,
-//! ADR-174), shared by the fuzz targets `zone_read`, `zone_rewrite` and `stub_learn` and by the
-//! replay of the regressions, so each holds the zone crate to the same rule. It reads a text in a
-//! pass of its own, written apart from the scans of the zone crate, and the targets compare the
-//! two (review REC-002). Each includes this file by its path, and no crate exports it.
+//! The oracle of a backslash right before a line end and at the very end of a zone file, shared by
+//! the fuzz targets `zone_read`, `zone_rewrite` and `stub_learn` and by the replay of the
+//! regressions, so each holds the zone crate to the same rule. It reads a text in a pass of its
+//! own, written apart from the scans of the zone crate, and the targets compare the two. Each
+//! includes this file by its path, and no crate exports it.
 
 /// What the oracle finds in one text.
 #[derive(Debug, Default, PartialEq, Eq)]

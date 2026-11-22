@@ -47,7 +47,7 @@ fn crlf_of(stub: &StubServers) -> Vec<(String, usize, usize)> {
 }
 
 /// The warning that the oracle of `escape_rules` gives `text`, the file `named`: its first such
-/// line and the count of such lines, or none (review REC-004).
+/// line and the count of such lines, or none.
 fn crlf_oracle(text: &str, named: &str) -> Vec<(String, usize, usize)> {
     let found = crate::escape_rules::escapes_of(text).crlf;
     let first = found.first().map(|&(line, _)| line);
@@ -119,16 +119,16 @@ fn mended_and_ended(text: &str, named: &str) -> Option<(String, String, usize)> 
     Some((mended, ended, line))
 }
 
-/// Hold the reader of a `stub.zone` to its rules on any text: a stub or a refusal, never a panic.
-/// A stub holds the rules of its servers and timers within their bounds, its text reads back
-/// equal, and its state follows its age. A body that ends in a backslash that escapes nothing
-/// warns of `stub.zone` at its last line, and its text, which holds no such backslash, reads back
-/// with the same servers, timers and primaries and without that warning (ADR-173, review RBSA-001).
-/// So does a body with a backslash right before a CRLF line end, whose text writes the CR as `\013`.
+/// Hold the reader of a `stub.zone` to its rules on any text: a stub or a refusal, never a panic. A
+/// stub holds the rules of its servers and timers within their bounds, its text reads back equal,
+/// and its state follows its age. A body that ends in a backslash that escapes nothing warns of
+/// `stub.zone` at its last line, and its text, which holds no such backslash, reads back with the
+/// same servers, timers and primaries and without that warning. So does a body with a backslash
+/// right before a CRLF line end, whose text writes the CR as `\013`.
 pub fn learned_holds(apex: &Name<'_>, text: &str, named: &str) {
     // Where the text without a backslash at its end reads, the text with it reads too, with the
     // same servers, timers and primaries, and the warning of stub.zone at its last line. A reader
-    // that refuses such a backslash in a stub that runs fails here (review RBSC-002).
+    // that refuses such a backslash in a stub that runs fails here.
     if text.contains('\n')
         && let Some((mended, ended, line)) = mended_and_ended(text, named)
         && let Ok(read) = LearnedStub::read(apex, &mended)
@@ -274,7 +274,7 @@ pub fn sendable(address: std::net::IpAddr) -> bool {
 pub fn stub_holds(apex: &Name<'_>, text: &str, named: &str) {
     // Where the text without a backslash at its end reads, the text with it reads too, with the
     // same servers and the warning at its last line. A reader that refuses such a backslash in a
-    // stub that runs fails here (review RBSC-002).
+    // stub that runs fails here.
     if let Some((mended, ended, line)) = mended_and_ended(text, named)
         && let Ok(read) = StubServers::read(apex, &mended)
     {
@@ -343,13 +343,13 @@ pub fn stub_holds(apex: &Name<'_>, text: &str, named: &str) {
         servers.iter().filter(|server| !reachable(server)).count(),
         "{named}"
     );
-    // One warning of a backslash at the very end, at the line where the check of a new text
-    // refuses the same text, and none where it does not (ADR-173, review RBSA-001).
+    // One warning of a backslash at the very end, at the line where the check of a new text refuses
+    // the same text, and none where it does not.
     let dangling = refused_end(text, named).map(|line| (String::from("records.zone"), line));
     assert_eq!(dangling_of(&stub), Vec::from_iter(dangling), "{named}");
     // One warning of a backslash right before a CRLF line end, at the first line and with the count
-    // of the oracle, and none where it finds none (ADR-174, review REC-004). The check of a new text
-    // refuses the same first line.
+    // of the oracle, and none where it finds none. The check of a new text refuses the same first
+    // line.
     let crlf = crlf_oracle(text, "records.zone");
     assert_eq!(crlf_of(&stub), crlf, "{named}");
     let first = crlf.first().map(|(_, line, _)| *line);

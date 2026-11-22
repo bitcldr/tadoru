@@ -80,16 +80,16 @@ pub struct Change {
     pub off_removed: Vec<Record<'static>>,
     pub off_added: Vec<Record<'static>>,
     /// Set through [`Change::with_times`]. The crate sets it in its own writers and tests. Review
-    /// found a writer outside the checks setting it (B3C-003).
+    /// found a writer outside the checks setting it.
     pub(crate) times: Times,
     /// Set through [`Change::with_notes`], as the times are.
     pub(crate) notes: Vec<Noted>,
 }
 
-/// The times that a change gives the records that it adds as new: one time per
-/// record, by its [`RecordKey`], in canonical DNS order, the order of [`Zone::times`]. Built by
-/// [`Times::new`], which refuses a record twice, so the order of a list never decides which time a
-/// frame writes. Review found two entries of one record writing whichever came last (A1BP-004).
+/// The times that a change gives the records that it adds as new: one time per record, by its
+/// [`RecordKey`], in canonical DNS order, the order of [`Zone::times`]. Built by [`Times::new`],
+/// which refuses a record twice, so the order of a list never decides which time a frame writes.
+/// Review found two entries of one record writing whichever came last.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Times(Vec<(Record<'static>, Refreshed)>);
 
@@ -146,19 +146,18 @@ impl<'a> IntoIterator for &'a Times {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TimeChangeError {
     /// A zone that this build serves itself, which takes no transaction (`Zone::update` refuses it
-    /// too). Review found its frame refused by the replay (B3N-006).
+    /// too). Review found its frame refused by the replay.
     #[error("a zone that this server makes itself takes no change of times")]
     BuiltIn,
     /// A record of another class than IN: every zone of this server is of class IN, and the replay
-    /// refuses a frame with such a record. Review found it let through (B3C-001).
+    /// refuses a frame with such a record. Review found it let through.
     #[error("{name} {rtype} is not of class IN, so its time does not change")]
     Class {
         name: Name<'static>,
         rtype: RecordType,
     },
-    /// The zone does not serve the record as written: its owner in its case, its type, its data
-    /// and its lifetime. A time change is an add of a record that the zone serves (ADR-156 point
-    /// 2).
+    /// The zone does not serve the record as written: its owner in its case, its type, its data and
+    /// its lifetime. A time change is an add of a record that the zone serves.
     #[error("the zone does not serve {name} {rtype} as written, so its time does not change")]
     NotServed {
         name: Name<'static>,
@@ -204,8 +203,8 @@ pub enum TimesError {
         name: Name<'static>,
         rtype: RecordType,
     },
-    /// The list gives a time to the SOA, which never ages. The replay refuses
-    /// such a frame (`ReplayError::TimedSoa`). Review found it let through (B3C-002).
+    /// The list gives a time to the SOA, which never ages. The replay refuses such a frame
+    /// (`ReplayError::TimedSoa`). Review found it let through.
     #[error("the SOA never ages, so it takes no time")]
     Soa,
 }
@@ -215,10 +214,10 @@ impl Change {
     /// and none on the SOA. A time for a record that the change does not add would go unwritten.
     ///
     /// A time on a record that the change turns on is taken: the change of a checkpoint carries
-    /// one, for rule 9 of the document. No frame carries it, because a turn on has no time (ADR-156
-    /// point 1), so `journal::Transaction::change` refuses such a change. This check does not see
-    /// the records that a zone holds off, which the replay refuses a time on: a writer that builds
-    /// a change against a zone checks that itself.
+    /// one, for rule 9 of the document. No frame carries it, because a turn on has no time, so
+    /// `journal::Transaction::change` refuses such a change. This check does not see the records
+    /// that a zone holds off, which the replay refuses a time on: a writer that builds a change
+    /// against a zone checks that itself.
     pub fn with_times(mut self, times: Times) -> Result<Self, TimesError> {
         let added: HashSet<Identity> = self.added.iter().map(identity).collect();
         for (record, _) in &times {
@@ -265,9 +264,8 @@ impl Change {
 
     /// Carry the time of each record of `before` that this change replaces with a record of the
     /// same identity, its [`RecordKey`]: a new lifetime, or another case of the owner or of a name
-    /// in the data. A turn on gives no time, and neither does an add of a record
-    /// that the change does not also remove. Review found a replacement that lost its time
-    /// (A1P-001, A1P-002).
+    /// in the data. A turn on gives no time, and neither does an add of a record that the change
+    /// does not also remove. Review found a replacement that lost its time.
     pub(crate) fn carry_times(&mut self, before: &Zone) {
         if before.times.is_empty() {
             return;
@@ -293,10 +291,10 @@ impl Change {
         self.times = Times::new(entries).unwrap_or_default();
     }
 
-    /// Whether this change changes the times of records of `zone` and nothing else (ADR-156 point
-    /// 3): it removes nothing, turns nothing off or on, and adds only records of class IN that the
-    /// zone serves as written, none of them the SOA. Each add is then a set or a clear of a time.
-    /// Review found another class read as one (B3C-001).
+    /// Whether this change changes the times of records of `zone` and nothing else: it removes
+    /// nothing, turns nothing off or on, and adds only records of class IN that the zone serves as
+    /// written, none of them the SOA. Each add is then a set or a clear of a time. Review found
+    /// another class read as one.
     pub fn changes_times_alone(&self, zone: &Zone) -> bool {
         if !self.removed.is_empty()
             || !self.off_removed.is_empty()
@@ -381,7 +379,7 @@ impl Change {
             .iter()
             .map(|(record, time)| (identity(record), *time))
             .collect();
-        // Each record changes its time once in a change, as the replay holds (B1C-003).
+        // Each record changes its time once in a change, as the replay holds.
         let mut once: HashSet<Identity> = HashSet::new();
         let served = zone.served_as_written(self.added.iter());
         for record in &self.added {
@@ -411,7 +409,7 @@ impl Change {
             .map(|record| line(record, None))
             .fold(after, u64::saturating_add);
         // A note takes the place of the notes that its record had, which `before` or a line that
-        // joins counted. `None` where they pass the bound, as for a mark (review NW-001).
+        // joins counted. `None` where they pass the bound, as for a mark.
         self.notes.iter().try_fold(after, |after, noted| {
             let had = zone
                 .notes_of(&noted.record)
@@ -484,10 +482,9 @@ pub enum UpdateError {
     /// this build. The update fails with it and nothing is journaled, because the start could not
     /// replay the `Change`. It catches a `Change` that names a record the zone does not hold, or
     /// holds already and gives no time: an add of a record that the zone serves as written is a
-    /// time change only with a time (A3N-002). A `Change` that misses an edit of an owner would
-    /// still replay; the working
-    /// sets of an update edit an owner only through `Working::owner_mut`, which keeps that from
-    /// happening, and the tests and the fuzz target `zone_update` hold it.
+    /// time change only with a time. A `Change` that misses an edit of an owner would still replay;
+    /// the working sets of an update edit an owner only through `Working::owner_mut`, which keeps
+    /// that from happening, and the tests and the fuzz target `zone_update` hold it.
     #[error(
         "the change of the update does not replay onto the zone at the {rtype} record of {name}, \
          which is a defect of this server"
@@ -596,11 +593,11 @@ impl Zone {
     }
 
     /// [`Zone::update`] of a client at `sender`, over UDP where `udp` says so, with `reading`, the
-    /// clock of aging read once for this update (ADR-156 points 1, 7 and 9). In a zone whose policy
-    /// has `[update.aging]`, each record that the update adds new, and that the zone before did not
-    /// serve by its identity, takes the time of `reading`: the time of [`AgingNow::Running`] or
-    /// [`AgingNow::Held`], and none for [`AgingNow::Unavailable`], where the record stays static
-    /// and the update still applies.
+    /// clock of aging read once for this update. In a zone whose policy has `[update.aging]`, each
+    /// record that the update adds new, and that the zone before did not serve by its identity,
+    /// takes the time of `reading`: the time of [`AgingNow::Running`] or [`AgingNow::Held`], and
+    /// none for [`AgingNow::Unavailable`], where the record stays static and the update still
+    /// applies.
     ///
     /// A refresh is the group of a record that the update adds and still serves after it, a repeat
     /// add, a delete and an add, or a new member: the A, AAAA, PTR and DHCID records of its name,
@@ -684,10 +681,9 @@ impl Zone {
         .unwrap_or_default()
     }
 
-    /// The times of aging of an update, on `change`, its change with the carried times (ADR-156
-    /// points 1, 6 and 7): each record that it adds, that the update traced, and whose identity the
-    /// zone before did not serve, takes the time of `reading`, where it gives one. The SOA never
-    /// ages.
+    /// The times of aging of an update, on `change`, its change with the carried times: each record
+    /// that it adds, that the update traced, and whose identity the zone before did not serve,
+    /// takes the time of `reading`, where it gives one. The SOA never ages.
     ///
     /// A refresh is a record in the trace that the zone serves before and after the update, by its
     /// identity: a repeat add, a delete and an add, or an add at a new lifetime. A refresh, static
@@ -715,7 +711,7 @@ impl Zone {
             .collect();
         // A record that the change adds and whose identity the zone before served replaces it, so
         // its key is among the removals: one set of them, rather than a scan of its name for each
-        // add. Review found that scan quadratic under the lock of the applier (A3N-001).
+        // add. Review found that scan quadratic under the lock of the applier.
         let removed: HashSet<RecordKey> = change.removed.iter().map(record_key).collect();
         for record in &change.added {
             let key = record_key(record);
@@ -730,10 +726,10 @@ impl Zone {
         }
         if running {
             let interval = aging.no_refresh_interval().as_secs();
-            // The groups that the update triggers: each traced record that the sets still hold,
-            // a refresh of a record that the zone served before, static or timed, or a new member.
-            // A record that a later change of the update deleted triggers nothing. Review found a
-            // static member that triggered no refresh of its group (A3P-001).
+            // The groups that the update triggers: each traced record that the sets still hold, a
+            // refresh of a record that the zone served before, static or timed, or a new member. A
+            // record that a later change of the update deleted triggers nothing. Review found a
+            // static member that triggered no refresh of its group.
             let mut triggered: BTreeMap<GroupKey, &Record<'static>> = BTreeMap::new();
             for (key, traced) in &working.trace {
                 if working.held(&traced.name, key.1, &key.2).is_some() {
@@ -787,9 +783,9 @@ impl Zone {
                 };
                 // Each member that a rule of the sender covers at its name, by its type, and no
                 // other: a refresh by one client moves no time of a set that it may not change.
-                // Review found a refresh of the A that kept a DHCID of another policy
-                // alive (A3R-001). The answer is kept by owner and type, so a group of RFC 4703
-                // asks the rules four times at the most (A3F-001).
+                // Review found a refresh of the A that kept a DHCID of another policy alive. The
+                // answer is kept by owner and type, so a group of RFC 4703 asks the rules four
+                // times at the most.
                 if open {
                     for (key, _, held) in snapshot {
                         let covered = *covers
@@ -925,7 +921,7 @@ impl Zone {
         // An add of a record that the zone serves as written after the removals is a time change,
         // as the replay reads it, where the change gives it a time, which the loop below sets. No
         // writer of an update clears a time, so such an add without one is a defect. The SOA is
-        // never one. Review found such an add read as a clear (A3N-002).
+        // never one. Review found such an add read as a clear.
         let timed: HashSet<Identity> = change
             .times
             .iter()
@@ -943,7 +939,7 @@ impl Zone {
             }
         }
         // Each time is a `Refreshed`, which holds the range of a mark, so the start replays it. A
-        // time goes on a record only where the frame carries it: not on a turn on (B3C-003).
+        // time goes on a record only where the frame carries it: not on a turn on.
         let turned_on: HashSet<RecordKey> = change.off_removed.iter().map(record_key).collect();
         for (record, time) in &change.times {
             if !turned_on.contains(&record_key(record)) {
@@ -997,21 +993,21 @@ impl Zone {
     }
 
     /// The change of times alone that gives each record of `entries` its time, or clears it for
-    /// `None`, and the zone after it (ADR-156 points 2 and 3). The change adds each record whose
-    /// time it changes, as the zone serves it, in canonical DNS order, with [`Change::times`] the
-    /// times that it sets. Its frame is [`crate::journal::Transaction::change`] at the serial of
-    /// the zone, which the zone keeps. The zone after is this zone with its times changed, and no
-    /// record, set, name or compile of it touched: a change of times alone costs no replay of
-    /// records (point 3). The replay of the frame gives the same records, times and serial. It
-    /// compiles the zone again, so the case that a name keeps, where its records spell it in two
-    /// cases, and the order of the glue of one owner can differ (B3N-004).
+    /// `None`, and the zone after it. The change adds each record whose time it changes, as the
+    /// zone serves it, in canonical DNS order, with [`Change::times`] the times that it sets. Its
+    /// frame is [`crate::journal::Transaction::change`] at the serial of the zone, which the zone
+    /// keeps. The zone after is this zone with its times changed, and no record, set, name or
+    /// compile of it touched: a change of times alone costs no replay of records. The replay of the
+    /// frame gives the same records, times and serial. It compiles the zone again, so the case that
+    /// a name keeps, where its records spell it in two cases, and the order of the glue of one
+    /// owner can differ.
     ///
     /// A zone that this build serves itself is refused. Every entry is checked first, the whole
-    /// list: refused where it is of another class than IN, where the zone does not serve the
-    /// record as written, where it is the SOA, and where the list names a record twice by its
-    /// identity. Only then does an entry that changes nothing go: the time that the record holds,
-    /// or a clear of a static record. So a list that changes nothing gives the empty change, which
-    /// writes no frame. Review found a duplicate that two no-ops could hide (A1BP-010).
+    /// list: refused where it is of another class than IN, where the zone does not serve the record
+    /// as written, where it is the SOA, and where the list names a record twice by its identity.
+    /// Only then does an entry that changes nothing go: the time that the record holds, or a clear
+    /// of a static record. So a list that changes nothing gives the empty change, which writes no
+    /// frame. Review found a duplicate that two no-ops could hide.
     pub fn time_change(
         &self,
         entries: Vec<(Record<'static>, Option<Refreshed>)>,
@@ -1102,8 +1098,7 @@ impl Zone {
             Self::compile(self.id.clone(), self.apex.clone(), records, anames)?.with_off(off)?;
         // A warning about the files of the zone stays: the change is of records, not files.
         // `compile` makes the warnings about records again. Review found the others dropped. A
-        // backslash at the end of a file, or before a CRLF line end, is about the file too (ADR-173,
-        // ADR-174).
+        // backslash at the end of a file, or before a CRLF line end, is about the file too.
         let about_files = self
             .warnings
             .iter()
@@ -1118,9 +1113,9 @@ impl Zone {
             .cloned();
         zone.warnings.extend(about_files);
         zone.check_targets()?;
-        // Only the times of records that the zone after serves, as a guard: a time of a record
-        // that left the zone would otherwise come back with a record of its identity. Review found
-        // no such guard (A1C-001).
+        // Only the times of records that the zone after serves, as a guard: a time of a record that
+        // left the zone would otherwise come back with a record of its identity. Review found no
+        // such guard.
         zone.keep_times(times);
         // The notes follow the identity of their record: a new lifetime, a turn off, a turn on,
         // and a removal and an add of one record in one change keep them, and a record that
@@ -1577,11 +1572,10 @@ impl Working {
         })
     }
 
-    /// Move the serial of the SOA at `apex` by `scheme` at `now`, where the changes changed the zone,
-    /// or `moved` says that something else did, and left the serial where it was (RFC 2136 section
-    /// 3.6). A change that set a serial of its own keeps it. A record change moves the serial for a
-    /// change of the records turned off alone, which the working sets do not hold (ADR-095
-    /// Decision 3).
+    /// Move the serial of the SOA at `apex` by `scheme` at `now`, where the changes changed the
+    /// zone, or `moved` says that something else did, and left the serial where it was (RFC 2136
+    /// section 3.6). A change that set a serial of its own keeps it. A record change moves the
+    /// serial for a change of the records turned off alone, which the working sets do not hold.
     pub(crate) fn move_serial(
         &mut self,
         apex: &Name<'static>,
@@ -3939,8 +3933,8 @@ a.b.deep A     192.0.2.60
                 bytes
             }),
         ];
-        // The seeds of the aging branch (A3a4): timed records of a DHCP client and of TXT records,
-        // and a line `;aging` with the reading, the hours of the no-refresh interval and the time.
+        // The seeds of the aging branch: timed records of a DHCP client and of TXT records, and a
+        // line `;aging` with the reading, the hours of the no-refresh interval and the time.
         let aged = |reading: &str, prerequisites: &[Vec<u8>], updates: &[Vec<u8>]| {
             let mut bytes = seed(prerequisites, updates);
             let end = bytes.iter().position(|byte| *byte == 0).unwrap();

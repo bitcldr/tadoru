@@ -136,7 +136,7 @@ fn sources(directory: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
 /// of an include stays out of the directory of every other crate, from its library, its tests, its
 /// benchmarks and its fuzz targets. The manifest of the workspace belongs to no crate. A test of
 /// `zone` once took the harness of the memory tests from `config/src`, which `zone` must never
-/// name (review RJF-002).
+/// name.
 #[test]
 fn no_source_takes_a_file_of_another_crate() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));

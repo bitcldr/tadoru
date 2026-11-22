@@ -9,22 +9,19 @@ description = "Compiles an RFC 1035 master file into the zone a query is answere
 [dependencies]
 thiserror.workspace = true
 # A zone holds records, and a record is this crate's type. Reading a name written as text is
-# this crate's job too (`docs/04-blocking-and-first-deploy/10-local-zone-lite.md`).
+# this crate's job too.
 dns-proto.workspace = true
 # The checksum of each transaction of the journal of a zone, and of its header, which catches a
-# torn or flipped octet rather than a forger (ADR-037, `docs/09-authoritative-zones/05-dynamic-updates.md`).
+# torn or flipped octet rather than a forger.
 blake3.workspace = true
 
 [dev-dependencies]
 # The manifests that `tests/boundary.rs` reads, which holds this crate to the crates it may name.
 toml.workspace = true
 # The zone lookup against a map from an apex to its zone, which
-# `docs/04-blocking-and-first-deploy/11-first-deploy-safety.md` left open pending a number, and the
-# cost of an update, of a replay and of the readers of a journal
-# (`docs/09-authoritative-zones/05-dynamic-updates.md`), and the cost of the digest of a zone
-# (`docs/12-zone-replication/01-serial-witness.md`), the cost of the footprint of a zone
-# (`docs/12-zone-replication/02-axfr.md`), and the cost of the lists of differences
-# (`docs/12-zone-replication/03-ixfr.md`).
+# the design left open pending a number, and the cost of an update, of a replay and of the readers
+# of a journal, and the cost of the digest of a zone, the cost of the footprint of a zone, and the
+# cost of the lists of differences.
 criterion.workspace = true
 
 [features]

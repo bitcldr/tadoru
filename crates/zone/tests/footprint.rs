@@ -315,10 +315,9 @@ fn the_footprint_holds_what_a_version_of_a_zone_holds() {
     }
 }
 
-/// The table for `docs/99-reference/benchmarks.md`: the largest step of a version and its charge,
-/// for zones of 1,000, 10,000 and 100,000 records, of 300,000 names, and of the other shapes. Its
-/// children run as the case of the gate. Run by hand, in a release build, with the command at the
-/// top of this file.
+/// The table for the benchmarks: the largest step of a version and its charge, for zones of 1,000,
+/// 10,000 and 100,000 records, of 300,000 names, and of the other shapes. Its children run as the
+/// case of the gate. Run by hand, in a release build, with the command at the top of this file.
 #[test]
 #[ignore = "a measure for the benchmark page, run by hand"]
 fn measure_the_footprint() {

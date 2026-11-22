@@ -1,5 +1,4 @@
-//! How much memory the walk of `Zone::difference` holds at once (IX2P-003 of the plan pass of
-//! `docs/12-zone-replication/03-ixfr.md`, task 5a, and R-IX5-001 of its review).
+//! How much memory the walk of `Zone::difference` holds at once.
 //!
 //! The walk counts first and keeps no record until it knows that the difference fits its limit,
 //! and it charges each index that it builds against the limit. So a walk that stops holds at most
@@ -328,11 +327,11 @@ fn small_zones(lists: bool) -> Zones {
 }
 
 /// The count of the tables that index the lists of a set, the map, the ids and the ordered set of
-/// sizes, holds what a copy of them allocates (IX2P-004 of the plan pass). A copy of a set copies
-/// those tables and shares every list and every zone. So a thousand copies of a set of 200 zones
-/// with lists, less a thousand copies of the same set without, is a thousand copies of the tables.
-/// The count holds at least that, and at most three times it. The control is the set without
-/// lists, whose copies hold the zones, the index of the apexes and nothing of the lists.
+/// sizes, holds what a copy of them allocates. A copy of a set copies those tables and shares every
+/// list and every zone. So a thousand copies of a set of 200 zones with lists, less a thousand
+/// copies of the same set without, is a thousand copies of the tables. The count holds at least
+/// that, and at most three times it. The control is the set without lists, whose copies hold the
+/// zones, the index of the apexes and nothing of the lists.
 #[test]
 fn the_count_of_the_indexes_of_the_lists_holds_what_they_allocate() {
     const TEST: &str = "the_count_of_the_indexes_of_the_lists_holds_what_they_allocate";

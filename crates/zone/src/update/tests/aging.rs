@@ -1,6 +1,5 @@
-//! Aging in an update (A3 of `10-dynamic-updates-later.md`, ADR-156 points 1, 7 and 9): the trace
-//! of the adds, the time of a new record by each reading of the clock of aging. Every expected time
-//! is written out here, never computed by the code under test.
+//! Aging in an update: the trace of the adds, the time of a new record by each reading of the clock
+//! of aging. Every expected time is written out here, never computed by the code under test.
 
 use std::time::Duration;
 
@@ -30,7 +29,7 @@ ns.lab   A     192.0.2.53
 ";
 
 /// The intervals of these tests: a no-refresh interval of one day and a refresh interval of three,
-/// so a gate that reads the wrong one fails (A3N-005).
+/// so a gate that reads the wrong one fails.
 fn intervals() -> Aging {
     Aging::new(Duration::from_secs(DAY), Duration::from_secs(3 * DAY)).unwrap()
 }
@@ -148,8 +147,8 @@ fn the_trace_holds_the_adds_that_take_effect_or_change_nothing() {
 }
 
 /// An add of a record that the zone holds turned off never reaches the rules of an add, so it is
-/// not in the trace, and the update gives it no time (A3Q-008). Break: trace the add in the loop of
-/// the update before the check of the records held off.
+/// not in the trace, and the update gives it no time. Break: trace the add in the loop of the
+/// update before the check of the records held off.
 #[test]
 fn an_add_of_a_record_held_off_is_not_traced() {
     let zone = aged();
@@ -259,8 +258,8 @@ fn record_of(line: &str) -> Record<'static> {
 }
 
 /// A new record of any type takes the time: an alias at a new name, a TXT record, and a DS record
-/// at a cut, which can age. The frame carries each time and replays. Review found the
-/// stamp tested on A records alone (A3C-003). Break: stamp the A records alone.
+/// at a cut, which can age. The frame carries each time and replays. Review found the stamp tested
+/// on A records alone. Break: stamp the A records alone.
 #[test]
 fn a_new_record_of_any_type_takes_the_time() {
     let zone = aged();
@@ -295,8 +294,8 @@ fn a_new_record_of_any_type_takes_the_time() {
 
 /// A replacement of a timed record keeps its time with a held clock and with a clock that has no
 /// time: a new lifetime, and a delete and an add in another case. The change applies and replays
-/// from its frame. Review found no test of a carried time beside those readings
-/// (A3C-002). Break: clear the carried times where the reading gives no time.
+/// from its frame. Review found no test of a carried time beside those readings. Break: clear the
+/// carried times where the reading gives no time.
 #[test]
 fn a_carried_time_stays_with_a_held_clock_or_none() {
     let zone = aged();
@@ -322,7 +321,7 @@ fn a_carried_time_stays_with_a_held_clock_or_none() {
 
 /// `Zone::edit`, the writer of the API, gives a new record no time in a zone with aging, and a new
 /// lifetime keeps the carried time. Review found the API named as a caller of
-/// `Zone::update_strict` (A3C-004). Break: age the adds of an edit.
+/// `Zone::update_strict`. Break: age the adds of an edit.
 #[test]
 fn an_edit_of_the_api_gives_no_time() {
     use crate::{Add, Edit, Item, Lists, Sent, SetTtl};
@@ -365,8 +364,8 @@ fn an_edit_of_the_api_gives_no_time() {
 }
 
 /// `Zone::applied` takes an add of a record that the zone serves as written as a time change only
-/// where the change gives it a time. Without one it is a defect of the change, `Unreplayable`,
-/// and never a silent clear (A3N-002). Break: read such an add as a clear.
+/// where the change gives it a time. Without one it is a defect of the change, `Unreplayable`, and
+/// never a silent clear. Break: read such an add as a clear.
 #[test]
 fn an_add_as_written_with_no_time_is_unreplayable() {
     let zone = aged();
@@ -413,7 +412,7 @@ fn big(count: usize) -> Zone {
 /// The keys that one aged update computes grow with its adds and the records it touches, not with
 /// their product: 1,000 new records at a name of 50,000, inside the no-refresh interval. The count
 /// holds the bound and a clock does not. Review found a scan of the name for each add, under the
-/// lock of the applier (A3N-001). Break: the scan of the name for each add.
+/// lock of the applier. Break: the scan of the name for each add.
 #[test]
 fn an_aged_update_costs_its_adds_and_not_their_product() {
     let zone = big(50_000);
@@ -457,10 +456,9 @@ fn nas_at(at: u64) -> String {
 }
 
 /// A repeat add of a timed record moves its time once its no-refresh interval has passed, and not a
-/// second before. The move is a change of times alone: the change adds the record
-/// as the zone serves it, removes nothing and keeps the serial, and its frame replays (A3Q-002).
-/// Breaks: `>` for `>=`; the time change left out of the change; `Zone::applied` without the time
-/// changes of the replay.
+/// second before. The move is a change of times alone: the change adds the record as the zone
+/// serves it, removes nothing and keeps the serial, and its frame replays. Breaks: `>` for `>=`;
+/// the time change left out of the change; `Zone::applied` without the time changes of the replay.
 #[test]
 fn a_repeat_add_moves_a_time_once_its_no_refresh_interval_has_passed() {
     let zone = aged();
@@ -492,9 +490,8 @@ fn a_delete_and_an_add_refresh_as_a_repeat_add_does() {
     assert_eq!(times(&past.zone), [nas_at(DAY_1 + 2 * DAY)]);
 }
 
-/// An add at a new lifetime replaces the record. Inside the interval it keeps its carried time,
-/// and past it the time moves to the reading (D4 of the plan). Break: the carried time kept past
-/// the interval.
+/// An add at a new lifetime replaces the record. Inside the interval it keeps its carried time, and
+/// past it the time moves to the reading. Break: the carried time kept past the interval.
 #[test]
 fn a_new_lifetime_takes_the_carried_time_or_the_reading() {
     let zone = aged();
@@ -510,9 +507,9 @@ fn a_new_lifetime_takes_the_carried_time_or_the_reading() {
     assert_ne!(past.zone.soa().serial, zone.soa().serial);
 }
 
-/// Two TXT records at one owner are two groups: with one old and one fresh, a
-/// repeat add of both moves the old one and keeps the time of the fresh one (A3Q-003). Break: the
-/// gate on the newest time of the set.
+/// Two TXT records at one owner are two groups: with one old and one fresh, a repeat add of both
+/// moves the old one and keeps the time of the fresh one. Break: the gate on the newest time of the
+/// set.
 #[test]
 fn two_records_of_one_set_refresh_apart() {
     let text = format!(
@@ -604,8 +601,7 @@ fn a_refresh_beside_a_change_of_records_is_one_frame() {
 
 /// A repeat add of an old timed record and then its delete in the same update, past the interval:
 /// the record and its time are gone, and the frame replays without them. Review found a refresh
-/// that could bring a deleted record back (A3C-001). Break: refresh a record that the sets no
-/// longer hold.
+/// that could bring a deleted record back. Break: refresh a record that the sets no longer hold.
 #[test]
 fn a_repeat_add_then_a_delete_moves_nothing() {
     let zone = aged();
@@ -620,7 +616,7 @@ fn a_repeat_add_then_a_delete_moves_nothing() {
 }
 
 /// A repeat add in another case of the owner, past the interval, is a change of times alone of the
-/// record as the zone writes it (A3N-005). Break: the time change of the add as sent.
+/// record as the zone writes it. Break: the time change of the add as sent.
 #[test]
 fn a_repeat_add_in_another_case_moves_the_record_of_the_zone() {
     let zone = aged();
@@ -639,8 +635,8 @@ fn a_repeat_add_in_another_case_moves_the_record_of_the_zone() {
 }
 
 /// The keys of an aged update with 1,000 refreshes at a name of 50,000 timed TXT records, each a
-/// group of its own, grow with the adds and the records, not with their product (A3N-001). Breaks:
-/// the scan of the name for each refresh; the search of `added` for each moved record.
+/// group of its own, grow with the adds and the records, not with their product. Breaks: the scan
+/// of the name for each refresh; the search of `added` for each moved record.
 #[test]
 fn an_aged_refresh_costs_its_adds_and_not_their_product() {
     let mut text = String::from(AGED);
@@ -692,9 +688,9 @@ fn mark_at(seconds: u64) -> String {
     format!(" ;refreshed=2026-10-{:02}T{hours:02}:00:00Z", 1 + days)
 }
 
-/// The A, AAAA, PTR and DHCID records of one name are one group (ADR-156 point 7, RFC 4703): with
-/// an old A beside a fresh one, a repeat add of the old one moves neither, because the newest
-/// member keeps the gate closed. Break: each record a group of its own.
+/// The A, AAAA, PTR and DHCID records of one name are one group (RFC 4703): with an old A beside a
+/// fresh one, a repeat add of the old one moves neither, because the newest member keeps the gate
+/// closed. Break: each record a group of its own.
 #[test]
 fn a_fresh_member_keeps_its_group_inside_the_interval() {
     let zone = aged_with_lines(&format!(
@@ -740,7 +736,7 @@ fn the_snapshot_is_taken_after_the_removals() {
 }
 
 /// A static member is a trigger: a repeat add of a static A, or a delete and an add of it, moves
-/// the old DHCID beside it, and the A stays static (A3P-001). Break: a static trigger ignored.
+/// the old DHCID beside it, and the A stays static. Break: a static trigger ignored.
 #[test]
 fn a_static_member_moves_its_group() {
     let zone = aged_with_lines(&format!(
@@ -915,10 +911,10 @@ fn policy_of(types: UpdateTypes) -> UpdatePolicy {
 }
 
 /// A refresh moves only the members of its group that a rule of the sender covers at that name, by
-/// type. With a rule for A alone, a repeat add of the A past the interval moves the A and
-/// keeps the time of the DHCID, and with a rule for DHCID alone the other way round. The sweep
-/// judges the group by its newest member, so it keeps both while the A is fresh. Review
-/// found a refresh that moved a set the sender may not change (A3R-001). Break: move every member.
+/// type. With a rule for A alone, a repeat add of the A past the interval moves the A and keeps the
+/// time of the DHCID, and with a rule for DHCID alone the other way round. The sweep judges the
+/// group by its newest member, so it keeps both while the A is fresh. Review found a refresh that
+/// moved a set the sender may not change. Break: move every member.
 #[test]
 fn a_refresh_moves_only_the_members_that_the_sender_may_change() {
     let lines = format!(
@@ -970,7 +966,7 @@ fn now_system() -> SystemTime {
 }
 
 /// A PTR is in the group (RFC 4703): an old timed PTR alone moves past the interval, and a repeat
-/// add of a PTR moves the old DHCID beside it (A3R-003). Break: a PTR out of the group.
+/// add of a PTR moves the old DHCID beside it. Break: a PTR out of the group.
 #[test]
 fn a_ptr_refreshes_with_its_group() {
     let now = DAY_1 + 2 * DAY;
@@ -995,7 +991,7 @@ fn a_ptr_refreshes_with_its_group() {
 
 /// An add that a later change of the update deletes triggers nothing: with an old A and an old
 /// DHCID, an add of the A and then its delete, past the interval, removes the A and keeps the time
-/// of the DHCID (A3N2-001). Break: trigger the group of every traced record.
+/// of the DHCID. Break: trigger the group of every traced record.
 #[test]
 fn an_add_deleted_again_triggers_nothing() {
     let zone = aged_with_lines(&format!(
@@ -1018,9 +1014,9 @@ fn an_add_deleted_again_triggers_nothing() {
 }
 
 /// A fresh member that the update deletes and adds again counts as kept with its time, so it keeps
-/// the gate closed beside old members. A member with a time in the future keeps it closed too
-/// (A3N2-002). Breaks: the snapshot without the records removed and added again; a snapshot of
-/// the times before the reading alone.
+/// the gate closed beside old members. A member with a time in the future keeps it closed too.
+/// Breaks: the snapshot without the records removed and added again; a snapshot of the times before
+/// the reading alone.
 #[test]
 fn a_kept_fresh_member_or_a_future_one_keeps_the_gate_closed() {
     let now = DAY_1 + 2 * DAY;
@@ -1053,8 +1049,8 @@ fn a_kept_fresh_member_or_a_future_one_keeps_the_gate_closed() {
 
 /// One repeat add at a name of 50,000 timed A records past the interval moves the whole group in
 /// one frame, and the keys that it computes stay linear in the group. A frame of an update is
-/// bounded by the zone, not by the bound of the sweep (A3N2-006). Break: a scan of the name for
-/// each moved member.
+/// bounded by the zone, not by the bound of the sweep. Break: a scan of the name for each moved
+/// member.
 #[test]
 fn a_refresh_of_a_large_group_costs_the_group() {
     let zone = big(50_000);
@@ -1086,11 +1082,11 @@ fn rule_of(from: &str, types: UpdateTypes, udp: bool) -> UpdateRule {
     .unwrap()
 }
 
-/// A refresh reads the rules of its own sender and its own transport. The sender has a
-/// rule for A over UDP and a rule for DHCID over TCP alone, and another sender has a DHCID rule
-/// over UDP. A renewal of the A over UDP moves the A and keeps the DHCID, over TCP it moves both,
-/// and an IPv4 sender written as an IPv6 address mapped from it reads as itself (A3F-002). Breaks:
-/// the sender of a rule not read; its transport not read.
+/// A refresh reads the rules of its own sender and its own transport. The sender has a rule for A
+/// over UDP and a rule for DHCID over TCP alone, and another sender has a DHCID rule over UDP. A
+/// renewal of the A over UDP moves the A and keeps the DHCID, over TCP it moves both, and an IPv4
+/// sender written as an IPv6 address mapped from it reads as itself. Breaks: the sender of a rule
+/// not read; its transport not read.
 #[test]
 fn a_refresh_reads_the_rules_of_its_sender_and_its_transport() {
     let rules = vec![
@@ -1147,8 +1143,8 @@ fn a_refresh_reads_the_rules_of_its_sender_and_its_transport() {
 
 /// The rules of the sender are read once for an update, and the answer of each owner and type is
 /// kept: a refresh of a group of 50,000 timed A records under a policy of 200 rules of the sender
-/// visits the rules a few hundred times, not 50,000 times 200 (A3F-001). Break: ask the rules for
-/// each member.
+/// visits the rules a few hundred times, not 50,000 times 200. Break: ask the rules for each
+/// member.
 #[test]
 fn a_refresh_reads_the_rules_once_for_each_owner_and_type() {
     let mut rules: Vec<UpdateRule> = (0..199)
