@@ -50,22 +50,21 @@
 //!   both transports, whether the update applies or not. [`WHOLE`] covers every name at or below
 //!   the apex, and [`HOLED`] leaves names out, splits the types of one name over two rules, takes
 //!   UDP in some rules and holds a rule of another sender.
-//! - Aging (A3a4 of `10-dynamic-updates-later.md`, ADR-156 and ADR-165): where the text holds a
-//!   line `;aging <R|H|U> <hours> <seconds>`, the same update of the zone with `[update.aging]`
-//!   goes through `Zone::update_aged` at a running, a held or an unavailable reading of that time,
-//!   with a no-refresh interval of those hours. It refuses as `Zone::update` refuses. Where it
-//!   applies, it holds the same records and serial, its change is the change of `Zone::update`
-//!   then time changes of records served as written before and after, and its times are exactly
-//!   those of a model of its own: a kept record keeps its time, a new record takes the time of a
-//!   running or a held reading, and a running reading moves every timed record of a group that an
-//!   add triggers, where the newest of them is out of the interval. The group is the A, AAAA, PTR
-//!   and DHCID records of a name, or a record alone, and a refresh moves only the records that a
-//!   rule of the sender covers, by a reading of the policy of the target's own, under a
-//!   policy of every type and under [`WHOLE`], which leaves DHCID and PTR out below the apex, over
-//!   TCP and over UDP, and for a sender that no rule names: every
-//!   moved time is held to it on its own too. Its frame, written and read through the bytes of a
-//!   journal, replays to its zone, times included, with its bound, and a refresh alone is a change
-//!   of times alone. The records turned off stay.
+//! - Aging: where the text holds a line `;aging <R|H|U> <hours> <seconds>`, the same update of the
+//!   zone with `[update.aging]` goes through `Zone::update_aged` at a running, a held or an
+//!   unavailable reading of that time, with a no-refresh interval of those hours. It refuses as
+//!   `Zone::update` refuses. Where it applies, it holds the same records and serial, its change is
+//!   the change of `Zone::update` then time changes of records served as written before and after,
+//!   and its times are exactly those of a model of its own: a kept record keeps its time, a new
+//!   record takes the time of a running or a held reading, and a running reading moves every timed
+//!   record of a group that an add triggers, where the newest of them is out of the interval. The
+//!   group is the A, AAAA, PTR and DHCID records of a name, or a record alone, and a refresh moves
+//!   only the records that a rule of the sender covers, by a reading of the policy of the target's
+//!   own, under a policy of every type and under [`WHOLE`], which leaves DHCID and PTR out below
+//!   the apex, over TCP and over UDP, and for a sender that no rule names: every moved time is held
+//!   to it on its own too. Its frame, written and read through the bytes of a journal, replays to
+//!   its zone, times included, with its bound, and a refresh alone is a change of times alone. The
+//!   records turned off stay.
 //! - The policy covers what the update changes. The zone carries [`WHOLE`], and where its sender
 //!   is let in, each record that the change removes or adds is one that a rule covers: a type of
 //!   [`BELOW`] below the apex, or a type at the apex except the NS set. No record of the update
@@ -1141,7 +1140,7 @@ fn aging_choice(text: &str) -> Option<AgingChoice> {
 
 /// The sender of an aged update and its transport, as an address and as the text that a written
 /// rule of it holds: the sender of every update over TCP and over UDP, and a sender that no rule
-/// names, so the model reads the rules of a sender and of a transport (A3F-002).
+/// names, so the model reads the rules of a sender and of a transport.
 struct Sending {
     sender: IpAddr,
     from: &'static str,
@@ -1201,15 +1200,15 @@ fn aging_group(record: &Keyed) -> AgingGroup {
     }
 }
 
-/// The times after an update of a zone with aging, by a reading of ADR-156 points 1, 6, 7 and 9
-/// and ADR-165 that shares no code with `Zone::update_aged`. A record that the zone after serves
-/// and the zone before served by its identity keeps the time it had. A new record takes the time
-/// of a running or a held reading, and none where the reading has no time. The SOA never ages.
-/// Where the reading runs, each add of the section, but a SOA and an add of a record held off,
-/// whose record the zone after serves, triggers its group. The snapshot of a group is its timed
-/// records of the zone before that the zone after still serves. Where it is empty or its newest
-/// time plus the no-refresh interval is at or before the reading, each record of the snapshot that
-/// a written rule of the sender covers over its transport takes the reading, and no other.
+/// The times after an update of a zone with aging, by a reading of the rules of aging that shares
+/// no code with `Zone::update_aged`. A record that the zone after serves and the zone before served
+/// by its identity keeps the time it had. A new record takes the time of a running or a held
+/// reading, and none where the reading has no time. The SOA never ages. Where the reading runs,
+/// each add of the section, but a SOA and an add of a record held off, whose record the zone after
+/// serves, triggers its group. The snapshot of a group is its timed records of the zone before that
+/// the zone after still serves. Where it is empty or its newest time plus the no-refresh interval
+/// is at or before the reading, each record of the snapshot that a written rule of the sender
+/// covers over its transport takes the reading, and no other.
 fn expected_times(
     before: &Zone,
     after: &Zone,
@@ -1299,14 +1298,13 @@ fn expected_times(
     times
 }
 
-/// The aging branch (A3a4 of `10-dynamic-updates-later.md`): the same update of the zone with
-/// `[update.aging]` through `Zone::update_aged`, at the reading of `choice`. It refuses where
-/// `Zone::update` refuses, with the same error. Where it applies, it holds the same records and
-/// the same serial, its change removes what the change of `Zone::update` removes and adds what it
-/// adds, then time changes of records that the zone serves as written before and after, and its
-/// times are those of [`expected_times`]. Its frame replays onto the zone before to its zone after,
-/// times included, with the bound of the text that it carries, and a change of times alone keeps
-/// the serial.
+/// The aging branch: the same update of the zone with `[update.aging]` through `Zone::update_aged`,
+/// at the reading of `choice`. It refuses where `Zone::update` refuses, with the same error. Where
+/// it applies, it holds the same records and the same serial, its change removes what the change of
+/// `Zone::update` removes and adds what it adds, then time changes of records that the zone serves
+/// as written before and after, and its times are those of [`expected_times`]. Its frame replays
+/// onto the zone before to its zone after, times included, with the bound of the text that it
+/// carries, and a change of times alone keeps the serial.
 fn aging_explained(
     zone: &Zone,
     update: &Update<'_>,
@@ -1388,8 +1386,8 @@ fn aging_explained(
     let wanted = expected_times(zone, &applied.zone, update, &off, choice, written, sending);
     assert_eq!(found, wanted, "the times after the aged update");
     // The authorization of a refresh, on its own: each record of the zone before whose time moved
-    // is one that a rule of the sender covers. Review found a seed that moved a DHCID
-    // that the policy does not let the sender change (A3R-002).
+    // is one that a rule of the sender covers. Review found a seed that moved a DHCID that the
+    // policy does not let the sender change.
     for (record, time) in zone.times() {
         let moved = found
             .get(&keyed(record))
@@ -1420,7 +1418,7 @@ fn aging_explained(
             change,
         )
         .expect("the change of an aged update makes a frame");
-        // Through the bytes of a journal, as the start reads it (A3N2-005).
+        // Through the bytes of a journal, as the start reads it.
         let header = zone::journal::Header {
             zone: zone.id().clone(),
             id: zone::journal::JournalId::new([1; 16]),
@@ -1430,7 +1428,7 @@ fn aging_explained(
         };
         let mut bytes = Vec::new();
         header.write(&mut bytes);
-        // A change of a zone of this target is bounded, so its frame always writes (A3F-003).
+        // A change of a zone of this target is bounded, so its frame always writes.
         transaction
             .write(&mut bytes)
             .expect("the frame of an aged update writes");
@@ -1580,7 +1578,7 @@ fuzz_target!(|data: &[u8]| {
             }
         }
     }
-    // The aging branch, where the text names a reading of the clock of aging (A3a4).
+    // The aging branch, where the text names a reading of the clock of aging.
     if let Some(choice) = aging_choice(&text) {
         let other = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9));
         let runs = [

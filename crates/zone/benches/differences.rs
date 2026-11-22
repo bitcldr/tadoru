@@ -1,6 +1,6 @@
-//! The cost of the lists of differences of `docs/12-zone-replication/03-ixfr.md`, task 19:
-//! `Zone::difference`, the publish that decides the lists (`Zones::with_published`), the digest that
-//! the publish computes, and the eviction of the budget at its worst.
+//! The cost of the lists of differences: `Zone::difference`, the publish that decides the lists
+//! (`Zones::with_published`), the digest that the publish computes, and the eviction of the budget
+//! at its worst.
 //!
 //! Every publish of zones runs under the lock of the applier, so the time of `with_published` is
 //! the time that the lists add to that lock. The cases:
@@ -27,7 +27,7 @@
 //! cargo bench -p zone --bench differences
 //! ```
 //!
-//! The record goes in `docs/99-reference/benchmarks.md` with the commit.
+//! Record the numbers with the commit.
 
 // A benchmark panics where a program would answer, the same as a test: a fixture it cannot build is
 // a run that measures nothing, and the message says which step failed.

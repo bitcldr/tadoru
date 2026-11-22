@@ -15,7 +15,7 @@ use crate::journal::{JournalError, Noted, Transaction};
 use crate::update::{Applied, WKS, wks_head};
 use crate::{Expiry, Notes, RecordKey, SerialScheme, Zone, key_of, record_key};
 
-/// Whether a line acted, or was in effect already (ADR-095 Decision 2, "applied" and "in_effect").
+/// Whether a line acted, or was in effect already.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     Acted,
@@ -220,15 +220,15 @@ fn names_a_record(line: EditLine) -> bool {
 
 /// Plan `edit` against `zone`, with `lifetimes` for a new set that no line gives a lifetime.
 ///
-/// Each line is judged against the zone before the request, never against a part of it applied.
-/// The rules run in this order, and among the lines that break one, the line of the lowest rank
+/// Each line is judged against the zone before the request, never against a part of it applied. The
+/// rules run in this order, and among the lines that break one, the line of the lowest rank
 /// answers: a name outside the zone; the table of each list (`turned-off`, `absent`); a `set_ttl`
-/// item whose set ends empty, the records that a replace takes counted; two lifetimes of a new
-/// set, and an add at another lifetime than its set; an add that replaces a served record that
-/// stays (`replaces-record`); the NS set of the apex that the request leaves empty
-/// (`last-apex-ns`); and the NS set of the apex that it leaves with no record without an expiry
-/// time (`apex-ns-expiry`, ADR-334 point 5). The rules of the engine, a CNAME beside data, the
-/// zone after and the size of the change, come after them.
+/// item whose set ends empty, the records that a replace takes counted; two lifetimes of a new set,
+/// and an add at another lifetime than its set; an add that replaces a served record that stays
+/// (`replaces-record`); the NS set of the apex that the request leaves empty (`last-apex-ns`); and
+/// the NS set of the apex that it leaves with no record without an expiry time (`apex-ns-expiry`).
+/// The rules of the engine, a CNAME beside data, the zone after and the size of the change, come
+/// after them.
 ///
 /// A replace takes each served record of its set that no line of `add`,
 /// `remove`, `turn_off` or `turn_on` names, with the other removals. Its records turned off stay
@@ -362,11 +362,10 @@ pub(crate) fn plan(
         acts.insert(*line, !same);
     }
 
-    // The lifetime of each set that an add or a turn on names, as the request leaves it. A set
-    // that no replace names takes a set_ttl item, else the lifetime that the zone served the set
-    // with, else the lifetimes of its adds and turns on, which must agree, else the default of
-    // its type (ADR-095 Decision 3, rules 1 to 4, and ADR-334 point 9 for the type NS). A
-    // replaced set takes a set_ttl item, else the lifetime of its adds that state one, which the
+    // The lifetime of each set that an add or a turn on names, as the request leaves it. A set that
+    // no replace names takes a set_ttl item, else the lifetime that the zone served the set with,
+    // else the lifetimes of its adds and turns on, which must agree, else the default of its type.
+    // A replaced set takes a set_ttl item, else the lifetime of its adds that state one, which the
     // request alone made agree, else the lifetime served, else the default.
     let given = |line: EditLine| -> Option<Ttl> {
         match line.list() {
@@ -463,8 +462,8 @@ pub(crate) fn plan(
     }
 
     // An add or a turn on of a CNAME, a DNAME or a WKS record that replaces a record that the zone
-    // serves and that the request does not remove, turn off or take by a replace (ADR-095
-    // Decision 3). Two lines of the request that replace each other are refused alone.
+    // serves and that the request does not remove, turn off or take by a replace. Two lines of the
+    // request that replace each other are refused alone.
     let replacing = |line: &&EditLine| {
         matches!(line.list(), EditList::Add | EditList::TurnOn) && acts.get(*line) == Some(&true)
     };
@@ -663,8 +662,8 @@ pub(crate) fn plan(
         }
     }
     // Each note that acts, with its record as the zone after holds it: a served record at the
-    // lifetime of its set as the request leaves it, and a record off as the list holds it (review
-    // ZR-P-003). In the order of the octets of the notes.
+    // lifetime of its set as the request leaves it, and a record off as the list holds it. In the
+    // order of the octets of the notes.
     let turned_on: HashSet<RecordKey> = acting_keys(&acts, edit, EditList::TurnOn);
     let added_items: HashMap<RecordKey, &Item> = ranked
         .iter()
@@ -705,7 +704,7 @@ pub(crate) fn plan(
             },
             (None, Some(record)) => (*record).clone(),
             // A record that an add of the request brings: the record of the add, in its case, as
-            // the zone after holds it (reviews ZR-001 and ZR-A-002).
+            // the zone after holds it.
             (None, None) => added_items
                 .get(&key)
                 .copied()
@@ -790,10 +789,10 @@ impl Zone {
 }
 
 impl Zone {
-    /// The cap of the change of a record change, after the zone after is built, in the order of
-    /// ADR-095 Decision 5 (steps 8 and 9): [`MAX_CHANGE_RECORDS`] records in its four lists and its
-    /// notes, and [`MAX_CHANGE_OCTETS`] octets in its frame of the journal, its notes included. One `set_ttl` item retimes a whole
-    /// set, so the change is capped on its own.
+    /// The cap of the change of a record change, after the zone after is built, after the planner
+    /// and the engine, as the route caps a change: [`MAX_CHANGE_RECORDS`] records in its four lists
+    /// and its notes, and [`MAX_CHANGE_OCTETS`] octets in its frame of the journal, its notes
+    /// included. One `set_ttl` item retimes a whole set, so the change is capped on its own.
     fn capped(&self, applied: &Applied) -> Result<(), EditError> {
         let change = &applied.change;
         // Each note writes its record again in the section of notes, so it counts as a record.

@@ -466,13 +466,13 @@ fn the_glue_of_a_cut_that_names_itself_is_walked_once() {
 }
 
 /// The owners of `Owners::Of` cost compares that grow as n log n, far below n squared: one key for
-/// each owner, a sort and a dedup of the keys, and each key walked once in both passes (R-IX9A-001
-/// and R-IX10-001 of the review). Each run changes every host and names each owner twice, in two
-/// cases. The test counter counts each compare of two keys and each key walked. The count stays
-/// under n (log2 n + 5) for n owners named, and the count for each owner less than doubles from
-/// 400 owners to 4,000. The control: the run of 4 owners. The difference over the owners equals
-/// the difference over every owner. Break: a dedup that scans the keys kept for each owner, which
-/// counts each compare, grows about tenfold for each owner from 400 to 4,000.
+/// each owner, a sort and a dedup of the keys, and each key walked once in both passes. Each run
+/// changes every host and names each owner twice, in two cases. The test counter counts each
+/// compare of two keys and each key walked. The count stays under n (log2 n + 5) for n owners
+/// named, and the count for each owner less than doubles from 400 owners to 4,000. The control: the
+/// run of 4 owners. The difference over the owners equals the difference over every owner. Break: a
+/// dedup that scans the keys kept for each owner, which counts each compare, grows about tenfold
+/// for each owner from 400 to 4,000.
 #[test]
 fn the_owners_of_a_walk_cost_work_of_n_log_n() {
     let mut each = Vec::new();

@@ -1,5 +1,4 @@
-//! A change of records through the API, read as the records that the operator wants (ADR-095,
-//! ADR-158, `09-authoritative-zones/07-zone-types.md`).
+//! A change of records through the API, read as the records that the operator wants.
 //!
 //! Pure: [`Edit::new`] checks a request alone, before any lock and with no zone, and gives the
 //! request with each line beside its text as sent, so a refusal under the lock quotes the line it
@@ -17,8 +16,8 @@ use crate::{
     Expiry, NotAddable, RecordComment, RecordKey, addable, canonical_data, key_of, record_key,
 };
 
-/// One of the lists of a request, in the order of the fingerprint (ADR-095 Decision 4, ADR-334
-/// point 8) and of the outcomes that a row keeps.
+/// One of the lists of a request, in the order of the fingerprint and of the outcomes that a row
+/// keeps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum EditList {
     Add,
@@ -192,8 +191,7 @@ impl<T> NoteField<T> {
 }
 
 /// A note as the API reads it, unchecked: the record by its identity, which reads no lifetime, and
-/// what the note does to its comment and to its expiry time, in seconds since 1970 (ADR-334
-/// point 8).
+/// what the note does to its comment and to its expiry time, in seconds since 1970.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Note {
     pub item: Item,
@@ -225,8 +223,8 @@ fn note_comment(text: &str) -> Option<RecordComment> {
 }
 
 /// The lifetime of a set that the zone does not serve and that no line gives one: rule 4 of the
-/// lifetimes of ADR-095 Decision 3. An NS set takes `ns`, and a set of any other type takes the
-/// default. `config` finds each value in `zone.toml`, else in `[zones]`.
+/// lifetimes. An NS set takes `ns`, and a set of any other type takes the default. `config` finds
+/// each value in `zone.toml`, else in `[zones]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AddLifetimes {
     default: Ttl,
@@ -385,8 +383,8 @@ impl Lists {
     }
 }
 
-/// Why a request is refused alone, with no zone. None of them is stored under the key: the
-/// request gives the same answer each time (ADR-095 Decision 3, "The request alone").
+/// Why a request is refused alone, with no zone. None of them is stored under the key: the request
+/// gives the same answer each time.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RequestError {
     #[error("the request names no line")]
@@ -661,8 +659,8 @@ pub enum NotEditable {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Edit {
     lists: Lists,
-    /// The octets of Decision 4 of each line, list by list, in the order sent. Boxed, so an `Edit`
-    /// stays small inside the payload of a command.
+    /// The ordering octets of each line, list by list, in the order sent. Boxed, so an `Edit` stays
+    /// small inside the payload of a command.
     octets: Box<[Vec<Vec<u8>>; EditList::ALL.len()]>,
     /// The comment and the expiry time of each note, checked, in the order of `lists.notes`.
     noted: Vec<(NoteField<RecordComment>, NoteField<Expiry>)>,
@@ -681,10 +679,9 @@ impl Edit {
     }
 
     /// [`Edit::new`] with `limit` lines and items in place of [`MAX_UPDATE_RECORDS`], and no line
-    /// at all taken: the edit of the merge of a file (`11-console-parity/01-zone-editing.md`, "The
-    /// admission"). `limit` bounds the work of the checks alone. The cap of the change in
-    /// [`Zone::edit`](crate::Zone::edit), 10,000 records and 1 MiB of frame, is what limits a
-    /// merge. An edit of no line plans as unchanged.
+    /// at all taken: the edit of the merge of a file. `limit` bounds the work of the checks alone.
+    /// The cap of the change in [`Zone::edit`](crate::Zone::edit), 10,000 records and 1 MiB of
+    /// frame, is what limits a merge. An edit of no line plans as unchanged.
     pub(crate) fn within(lists: Lists, limit: usize) -> Result<Self, RequestError> {
         let lines: usize = EditList::ALL.iter().map(|list| lists.len(*list)).sum();
         if lines > limit {
@@ -748,8 +745,8 @@ impl Edit {
         self.len() == 0
     }
 
-    /// The octets of Decision 4 of each line of `list`, in the order sent. A record is its wire
-    /// form with no compression: the owner in lowercase, the type, the class and the lifetime
+    /// The ordering octets of each line of `list`, in the order sent. A record is its wire form
+    /// with no compression: the owner in lowercase, the type, the class and the lifetime
     /// (`0xFFFFFFFF` where the line gives none), RDLENGTH and the data in canonical form, each
     /// number big-endian. A set_ttl item is its owner in lowercase wire form, its type as a `u16`
     /// little-endian and its lifetime as a `u32` little-endian. A replace item is its owner in
@@ -775,8 +772,8 @@ impl Edit {
 
     /// The rank of a line: its list, then its octets, then its place in the order sent. Of two
     /// lines with equal octets, which the checks then refuse, the later one sent ranks second, so
-    /// the line that a refusal names follows a rule (RZ1-003). The lines of an `Edit` that passed
-    /// the checks hold no two equal octets in one list, so for them the order is strict.
+    /// the line that a refusal names follows a rule. The lines of an `Edit` that passed the checks
+    /// hold no two equal octets in one list, so for them the order is strict.
     pub(crate) fn rank(&self, line: EditLine) -> (EditList, &[u8], usize) {
         let octets = self.octets[line.list.at()]
             .get(line.index)
@@ -932,7 +929,7 @@ impl Replaces {
     }
 }
 
-/// The octets of Decision 4 of each line of `list`, in the order sent.
+/// The ordering octets of each line of `list`, in the order sent.
 fn octets_of(lists: &Lists, list: EditList) -> Vec<Vec<u8>> {
     match list {
         EditList::Add => lists
@@ -996,8 +993,8 @@ fn octets_of(lists: &Lists, list: EditList) -> Vec<Vec<u8>> {
     }
 }
 
-/// A record in the octets of Decision 4. Data past 65,535 octets has no wire form, which
-/// [`Edit::new`] refuses; its RDLENGTH here stops at the top, so the octets still tell it apart.
+/// A record in the ordering octets. Data past 65,535 octets has no wire form, which [`Edit::new`]
+/// refuses; its RDLENGTH here stops at the top, so the octets still tell it apart.
 pub(crate) fn record_octets(item: &Item, lifetime: Option<Ttl>) -> Vec<u8> {
     let mut out = Vec::new();
     item.owner.write_canonical(&mut out);

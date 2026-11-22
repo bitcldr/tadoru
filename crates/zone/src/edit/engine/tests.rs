@@ -345,7 +345,7 @@ fn a_split_zone_or_a_stopped_one_takes_no_edit() {
             .holds()
             .any(|held| identity(held) == identity(&record("laptop IN A 192.0.2.40")))
     );
-    // A zone both split and stopped is `kind`, as ADR-095 Decision 5 answers it first.
+    // A zone both split and stopped is `kind`, as the engine answers it first.
     assert_eq!(
         apply(
             &split.with_stopped(std::sync::Arc::from("behind its journal")),
@@ -356,8 +356,8 @@ fn a_split_zone_or_a_stopped_one_takes_no_edit() {
     );
 }
 
-/// The steps of `acts` in the order given, with the octets of Decision 4 of each line: a record
-/// with no lifetime stated.
+/// The steps of `acts` in the order given, with the ordering octets of each line: a record with no
+/// lifetime stated.
 fn sent_steps(acts: Vec<Act>) -> Steps {
     let mut counts = [0usize; 5];
     let placed = acts
@@ -386,10 +386,10 @@ fn item_of(record: &Record<'static>) -> Item {
     Item::new(record.name.clone(), record.rdata.clone())
 }
 
-/// The first step holds the adds and the turns on of NS records at the apex, and runs in the
-/// order of their octets, not of their lists: the turn on of `ns3` comes before the add of `nsb`,
-/// in the change, in the journal and in the zone. Both NS records of the apex go in the same
-/// request. Review found the add first (RZ1-001, RZN1-001).
+/// The first step holds the adds and the turns on of NS records at the apex, and runs in the order
+/// of their octets, not of their lists: the turn on of `ns3` comes before the add of `nsb`, in the
+/// change, in the journal and in the zone. Both NS records of the apex go in the same request.
+/// Review found the add first.
 #[test]
 fn the_first_step_runs_in_the_order_of_the_octets() {
     let before = zone();
@@ -423,9 +423,9 @@ fn the_first_step_runs_in_the_order_of_the_octets() {
     );
 }
 
-/// Records turned off join the list in the order of their octets, whatever the order of the
-/// zone. The set holds `two .13` before `two .10`, and the list after ends with `.10`, then `.13`,
-/// written here by hand rather than read back from a replay (RZ1-002).
+/// Records turned off join the list in the order of their octets, whatever the order of the zone.
+/// The set holds `two.13` before `two.10`, and the list after ends with `.10`, then `.13`, written
+/// here by hand rather than read back from a replay.
 #[test]
 fn turned_off_records_join_the_list_in_the_order_of_their_octets() {
     let before = zone();
@@ -452,7 +452,7 @@ fn turned_off_records_join_the_list_in_the_order_of_their_octets() {
 }
 
 /// Two adds at one name, an address and an alias, run in the order of their octets in each order
-/// sent: the address first, so the alias is the line that is refused (RZN1-002).
+/// sent: the address first, so the alias is the line that is refused.
 #[test]
 fn two_adds_at_one_name_name_the_same_line_in_each_order() {
     let address = record("fresh IN A 192.0.2.44");
@@ -485,7 +485,7 @@ fn two_adds_at_one_name_name_the_same_line_in_each_order() {
 }
 
 /// The zone after a change runs the checks of one transaction that a start runs, and refuses a
-/// change that holds something and leaves the serial where it was (RZN1-003).
+/// change that holds something and leaves the serial where it was.
 #[test]
 fn a_change_that_a_start_would_refuse_does_not_replay() {
     let before = zone();
@@ -529,7 +529,7 @@ fn a_change_that_a_start_would_refuse_does_not_replay() {
     );
 }
 
-/// The octets of Decision 4 of a drawn step, with no lifetime stated.
+/// The ordering octets of a drawn step, with no lifetime stated.
 fn octets_of(act: &Act) -> Vec<u8> {
     match act {
         Act::Add(record) => record_octets(&item_of(record), None),
@@ -638,7 +638,7 @@ fn named(acts: &[Act], error: &EditError) -> (String, Vec<u8>) {
 
 /// Two records turned off at one name, an address and an alias, both turned on in one request.
 /// Their octets put the address first (type A before CNAME), so the alias is the line refused, as
-/// `cname-beside-data`, in each order sent (RZ2-001).
+/// `cname-beside-data`, in each order sent.
 #[test]
 fn two_turns_on_at_one_name_name_the_alias_in_each_order() {
     let text = "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\nns IN A 192.0.2.1\n\

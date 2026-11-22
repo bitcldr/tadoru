@@ -369,14 +369,13 @@ impl Document {
     /// entry, and the serial word changes in place. A SOA in the generic form has no serial word,
     /// so it is removed and added as rules 1 and 3 say.
     ///
-    /// Rule 5: the `;refreshed=` mark of a record follows its time in `change`.
-    /// A record that `change` adds alone, which an entry already holds exactly, its lifetime
-    /// included, is a change of its time: the entry stays, and its mark is set, changed or taken
-    /// away to the time of the record in `change.times`, none for a clear. So does a removal and an
-    /// add again of the same record. A record of rule 6, and a record turned on in place by rule 9,
-    /// take the time of their added record, and lose the mark where `change.times` gives none: the
-    /// checkpoint gives every time (A2b-4 of `10-dynamic-updates-later.md`). An added record of
-    /// rule 3 with a time ends its line with the mark.
+    /// Rule 5: the `;refreshed=` mark of a record follows its time in `change`. A record that
+    /// `change` adds alone, which an entry already holds exactly, its lifetime included, is a
+    /// change of its time: the entry stays, and its mark is set, changed or taken away to the time
+    /// of the record in `change.times`, none for a clear. So does a removal and an add again of the
+    /// same record. A record of rule 6, and a record turned on in place by rule 9, take the time of
+    /// their added record, and lose the mark where `change.times` gives none: the checkpoint gives
+    /// every time. An added record of rule 3 with a time ends its line with the mark.
     ///
     /// The mark changes its time word in place, and it goes as rule 9 takes it away. On a comment
     /// with no mark, `refreshed=<time>` goes right after the `;`, with a blank after it only where
@@ -421,9 +420,8 @@ impl Document {
     /// records turned off is the order of the file.
     ///
     /// Rule 10: each backslash right before a CRLF line end, which escapes the CR, is written as
-    /// `\013` in the text that `apply` gives, on a line that the change touches or not (ADR-174
-    /// point 5, review RECA-001). The word keeps byte 13, so the text reads as the same records.
-    /// Every other byte stays.
+    /// `\013` in the text that `apply` gives, on a line that the change touches or not. The word
+    /// keeps byte 13, so the text reads as the same records. Every other byte stays.
     ///
     /// Rule 11: the notes of a record follow `change.notes`. A line that holds
     /// the record after the change, served or off, takes the notes that a note gives it, or loses
@@ -854,9 +852,9 @@ impl Document {
             let after = comment.span.start + 1;
             let rest = self.slice(after..comment.span.end)?;
             // A later word of the comment that starts `;refreshed=` is a comment while the comment
-            // has no mark, and a second mark once one opens it, which the reader refuses. So such
-            // a comment takes no mark here (the zone_rewrite fuzz target found it). The words are
-            // those of the reader, which a CR delimits too (review B2N-001).
+            // has no mark, and a second mark once one opens it, which the reader refuses. So such a
+            // comment takes no mark here (the zone_rewrite fuzz target found it). The words are
+            // those of the reader, which a CR delimits too.
             if crate::master::has_a_mark_word(rest.as_bytes()) {
                 return Err(Rewrite::Canonical);
             }
@@ -1010,7 +1008,7 @@ impl Document {
             {
                 let (index, added) = again;
                 // A new lifetime keeps the line, and the line takes the time of the added record,
-                // or none (A2b-4). The same record again is rule 5, a set or a clear.
+                // or none. The same record again is rule 5, a set or a clear.
                 if added.ttl != record.ttl {
                     plan.retimed.insert(at, added.ttl);
                 }
@@ -1161,7 +1159,7 @@ impl Document {
 /// The key by which [`Document::carried`] holds the notes of `record`: its identity, and for a SOA
 /// its owner and type alone. The zone carries the comment of its SOA to each new SOA, whose serial
 /// gives it another identity, so a SOA written anew by rule 3 keeps the comment of the line that
-/// went (ADR-334 point 1, review NW-002).
+/// went.
 fn carried_key(record: &Record<'_>) -> RecordKey {
     match record.record_type() {
         dns_proto::RecordType::SOA => (
@@ -1180,10 +1178,10 @@ fn write_owner(out: &mut String, owner: &Name<'_>, origin: &Name<'_>) -> Result<
 }
 
 /// `text` with the backslash of each escape of a CR right before an LF written as `\013`, and every
-/// other byte as it was (ADR-174, review ECP-001). The CR stays as the blank of the CRLF line end,
-/// and the word keeps byte 13, so the text reads as the same records. The server then writes no
-/// text that a new text is refused for: neither the lines that it keeps nor a line that its own
-/// rewrite makes so, as where a mark goes after a word that ends in an escaped CR.
+/// other byte as it was. The CR stays as the blank of the CRLF line end, and the word keeps byte
+/// 13, so the text reads as the same records. The server then writes no text that a new text is
+/// refused for: neither the lines that it keeps nor a line that its own rewrite makes so, as where
+/// a mark goes after a word that ends in an escaped CR.
 fn with_crlf_escapes_written(text: String) -> String {
     let mut escapes = crate::master::crlf_escapes(&text).peekable();
     if escapes.peek().is_none() {
@@ -1828,11 +1826,11 @@ mod tests {
     /// Rule 9 in place. A record turned off that is the record of the list as written, on one line
     /// with no parenthesis, takes the mark at the start of its line and keeps its comment and its
     /// lifetime from `$TTL`. One that took its owner from the line above gets it after the mark,
-    /// and the line below it gets its owner written. A record turned on loses the mark and keeps its
-    /// comment. A record turned on in another case or with another lifetime, and an entry in
+    /// and the line below it gets its owner written. A record turned on loses the mark and keeps
+    /// its comment. A record turned on in another case or with another lifetime, and an entry in
     /// parentheses, are written as a line of their own, which keeps the comment of the line that
     /// went, as the replay keeps the notes of the record (rule 11). Review found every line
-    /// rewritten, so its comment went (OF1-002). Break: carry no notes in `Document::carried`.
+    /// rewritten, so its comment went. Break: carry no notes in `Document::carried`.
     #[test]
     fn a_record_turned_off_or_on_keeps_its_line() {
         let text = format!(
@@ -2557,16 +2555,15 @@ mod tests {
         assert_eq!(applied(text, retimed), Ok(expected));
     }
 
-    /// The seeds of the `zone_rewrite` fuzz target: each text of the property, a text that ends in a
-    /// backslash that escapes nothing, and texts with a backslash right before a CRLF line end, one
-    /// before a mark and one at the end, and then the steps of a change after a NUL byte,
-    /// three bytes to a step. Here a removal, an add with a lifetime of 60, a new lifetime of a
-    /// set, a new serial, a record turned off and then on, a record added off, a record turned
-    /// off and deleted while off, and two replays with a flag rewritten. Then the seeds of the
-    /// steps of time (A2b-2), whose change part starts with the byte 0xA2, four bytes to a step,
-    /// and the seeds of the steps of notes, whose change part starts with the byte 0xB1. Written
-    /// with `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`, and held to that writer
-    /// here.
+    /// The seeds of the `zone_rewrite` fuzz target: each text of the property, a text that ends in
+    /// a backslash that escapes nothing, and texts with a backslash right before a CRLF line end,
+    /// one before a mark and one at the end, and then the steps of a change after a NUL byte, three
+    /// bytes to a step. Here a removal, an add with a lifetime of 60, a new lifetime of a set, a
+    /// new serial, a record turned off and then on, a record added off, a record turned off and
+    /// deleted while off, and two replays with a flag rewritten. Then the seeds of the steps of
+    /// time, whose change part starts with the byte 0xA2, four bytes to a step, and the seeds of
+    /// the steps of notes, whose change part starts with the byte 0xB1. Written with
+    /// `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`, and held to that writer here.
     #[test]
     fn seeds_for_the_zone_rewrite_target() {
         let steps = [
@@ -2608,10 +2605,10 @@ mod tests {
                     .step_by(10)
                     .map(|(at, text)| (format!("layout-{at}"), text)),
             );
-        // The steps of time (A2b-2): after the byte 0xA2, four bytes to a step, and a step of time
-        // where the first byte has its high bit set. Here a set, a new lifetime of a set, a clear, a
-        // set at the last moment of a mark, a set past it, a record turned off and on, a record
-        // added, and a set on it. They go on the hand texts, with marks and without.
+        // The steps of time: after the byte 0xA2, four bytes to a step, and a step of time where
+        // the first byte has its high bit set. Here a set, a new lifetime of a set, a clear, a set
+        // at the last moment of a mark, a set past it, a record turned off and on, a record added,
+        // and a set on it. They go on the hand texts, with marks and without.
         let timed = [
             0xA2u8, 0x80, 3, 0x12, 0x34, 0x02, 2, 76, 0, 0xC0, 3, 0, 0, 0x80, 1, 0xFF, 0xFE, 0x80,
             4, 0xFF, 0xFF, 0x04, 2, 0, 0, 0x05, 0, 0, 0, 0x01, 5, 60, 0, 0x80, 5, 1, 2, 0x80, 0, 7,
@@ -2628,7 +2625,7 @@ mod tests {
         );
         // Such words beside clean records, which take their marks: in a comment that a CR cuts,
         // inside quoted text, which is no comment, and inside a word of a comment, which takes a
-        // mark (reviews B2N-001 and B2C-001).
+        // mark.
         let beside = [
             (
                 "times-later-inside-a-word",
@@ -2690,8 +2687,7 @@ mod tests {
              nas IN A 192.0.2.5 ;refreshed=2026-10-21T12:00:00Z ;expires=2026-12-01T00:00:00Z\n\
              ;off old IN A 192.0.2.9 ;expires=2026-12-01T00:00:00Z gone\nmail IN A ( 192.0.2.25 ) ; m\n"
         );
-        // A SOA in the generic form with a comment, which every change writes anew (review
-        // NW-002).
+        // A SOA in the generic form with a comment, which every change writes anew.
         let generic_soa = String::from(
             "$TTL 300\n@ IN SOA \\# 51 026e7304686f6d650461727061000561646d696e04686f6d650461727061\
              000000000100000e100000025800093a800000012c ; the authority\n  IN NS ns\n\
@@ -2863,7 +2859,7 @@ mod tests {
         for comment in [
             "; see ;refreshed=x",
             ";refresh AAAA 2001:db8::25 ;refreshed=1979-03-19T23:10:01Z",
-            // A CR delimits a word of a comment, as a space and a tab do (review B2N-001).
+            // A CR delimits a word of a comment, as a space and a tab do.
             "; a\r;refreshed=x",
             ";\r;refreshed=x",
         ] {
@@ -2881,8 +2877,8 @@ mod tests {
         let text = format!("{HEAD}www IN A 192.0.2.1 ; see;refreshed=x\n");
         let (record, _) = held(&text, "www.home.arpa", dns_proto::RecordType::A);
         assert!(applied(&text, retimed(&record, Some(NEW_TIME))).is_ok());
-        // The rule holds for the line of the record alone: a clean record beside such a comment,
-        // or beside quoted text that holds the words, takes its mark (review B2C-001).
+        // The rule holds for the line of the record alone: a clean record beside such a comment, or
+        // beside quoted text that holds the words, takes its mark.
         let t = crate::civil::moment_text(NEW_TIME);
         for (other, rtype) in [
             (
@@ -2917,7 +2913,7 @@ mod tests {
 
     /// A removal and an add again of a record with a mark, with no time, is a clear: the mark goes,
     /// the rest of the line stays, and the record reads back with no time. Break: the pair that
-    /// writes a mark only for a set, which keeps the old mark (review B2C-004).
+    /// writes a mark only for a set, which keeps the old mark.
     #[test]
     fn the_same_record_removed_and_added_with_no_time_loses_its_mark() {
         let o = crate::civil::moment_text(OLD_TIME);
@@ -2993,8 +2989,8 @@ mod tests {
     /// Rule 6, rule 9 and rule 3 carry the time of their added record: a new lifetime with a time
     /// keeps the line, its lifetime and its mark changed; a record turned on in place gets the mark
     /// of its time; a new record ends its line with its mark; and a new lifetime with no time takes
-    /// the mark of the line away, since the checkpoint gives every time (A2b-4). Breaks: the time of
-    /// rule 6 or rule 9 dropped; a new lifetime with no time that keeps the old mark.
+    /// the mark of the line away, since the checkpoint gives every time. Breaks: the time of rule 6
+    /// or rule 9 dropped; a new lifetime with no time that keeps the old mark.
     #[test]
     fn rules_6_9_and_3_carry_the_time_of_the_added_record() {
         let t = crate::civil::moment_text(NEW_TIME);
@@ -3017,7 +3013,7 @@ mod tests {
             applied(&text, change),
             Ok(format!("{HEAD}www 90 IN A 192.0.2.1 ;refreshed={t}\n"))
         );
-        // With no time, the line loses its mark: the checkpoint gives every time (A2b-4).
+        // With no time, the line loses its mark: the checkpoint gives every time.
         let cleared = Change {
             removed: vec![record.clone()],
             added: vec![longer],
@@ -3058,7 +3054,7 @@ mod tests {
         let (_, found) = held(&result, "www.home.arpa", dns_proto::RecordType::AAAA);
         assert_eq!(found, Some(NEW_TIME), "{result}");
         assert!(result.ends_with(&format!(" ;refreshed={t}\n")), "{result}");
-        // Rule 3 at the end of the text, for an owner that no entry holds (review B2N-003).
+        // Rule 3 at the end of the text, for an owner that no entry holds.
         let new = self::record("new IN A 192.0.2.7");
         let change = timed(
             Change {
@@ -3079,8 +3075,8 @@ mod tests {
     /// A backslash right before a CRLF line end is written as `\013` in place in every text that
     /// `apply` gives, and every other byte stays: in a change of nothing and with an added record,
     /// after a mark that a clear takes away, and before a line that an add puts after a text that
-    /// ends in such a word (ADR-174, review ECP-001). The text reads as the same records, with no
-    /// such backslash. A comment, an escaped backslash, a quoted string and a CR before a CR stay.
+    /// ends in such a word. The text reads as the same records, with no such backslash. A comment,
+    /// an escaped backslash, a quoted string and a CR before a CR stay.
     #[test]
     fn a_backslash_before_a_crlf_line_end_is_written_as_a_decimal_escape() {
         let kept = "; a comment\\\r\nwww IN A 192.0.2.1 ; kept\r\nesc IN TXT a\\\\\r\n\

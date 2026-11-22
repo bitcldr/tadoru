@@ -1,9 +1,8 @@
 //! The zone lookup, and an independent implementation of it beside it.
 //!
-//! `Zones::covering_in` walks the suffixes of the query name and probes an index from an apex to its
-//! zone. It did not always: it filtered the whole set and took the longest match, and the set has a
-//! floor of 103 zones with `local_zones` on. This benchmark is what chose the index, and
-//! `docs/99-reference/benchmarks.md` holds the numbers from before and after.
+//! `Zones::covering_in` walks the suffixes of the query name and probes an index from an apex to
+//! its zone. It did not always: it filtered the whole set and took the longest match, and the set
+//! has a floor of 103 zones with `local_zones` on. This benchmark is what chose the index.
 //!
 //! So `zones/` is the crate's own lookup and `reference/` is an implementation written here. They are
 //! the same algorithm now, which makes two things worth having. The times should agree, and a gap
@@ -30,7 +29,7 @@
 //! cargo bench -p zone
 //! ```
 //!
-//! The record goes in `docs/99-reference/benchmarks.md` with the commit.
+//! Record the numbers with the commit.
 
 // A benchmark panics where a program would answer, the same as a test: a fixture it cannot build is
 // a run that measures nothing, and the message says which step failed.

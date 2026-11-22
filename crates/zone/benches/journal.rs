@@ -1,7 +1,6 @@
 //! The cost of the readers of a journal: `zone::journal::read`, which keeps every record of every
 //! frame, `zone::journal::Frames`, which keeps none, and `zone::journal::outline`, which keeps a
-//! summary of each frame and no record (ADR-171, review JFFP-007,
-//! `docs/09-authoritative-zones/05-dynamic-updates.md`).
+//! summary of each frame and no record.
 //!
 //! Each checks the form of each record of a frame: the record is read from its octets, written
 //! again and compared. `read` also takes each record owned. Three journals, each built once before
@@ -20,7 +19,7 @@
 //! cargo bench -p zone --bench journal
 //! ```
 //!
-//! The record goes in `docs/99-reference/benchmarks.md` with the commit.
+//! Record the numbers with the commit.
 
 // A benchmark panics where a program would answer, the same as a test: a fixture it cannot build is
 // a run that measures nothing, and the message says which step failed.

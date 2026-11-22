@@ -1,6 +1,5 @@
 //! The differences that a zone can send in an IXFR answer, oldest first, within the bounds of one
-//! list (`docs/12-zone-replication/03-ixfr.md`, "The differences of a zone" and "The bounds",
-//! ADR-195 Decision 5).
+//! list.
 //!
 //! A list ends at the SOA of its zone and carries its digest and the octets of a whole answer of
 //! it. It keeps the newest differences that fit three bounds: at most [`MAX_DIFFERENCES`]; twice
@@ -344,9 +343,9 @@ impl Lists {
 
     /// The memory that the lists hold: each list by [`Differences::heap_size`], and the tables that
     /// index them, by the rule of [`crate::Zone::footprint`]: the buckets of the map, two blocks of
-    /// each id, one in the map and one in the ordered set, and the nodes of the ordered set
-    /// (IX2P-004 of the plan pass). A node of the set holds at most 11 entries and at least 5,
-    /// but the root, and each counts at the size of an inner node, with its 12 edges.
+    /// each id, one in the map and one in the ordered set, and the nodes of the ordered set. A node
+    /// of the set holds at most 11 entries and at least 5, but the root, and each counts at the
+    /// size of an inner node, with its 12 edges.
     pub(crate) fn heap_size(&self) -> usize {
         let ids = |id: &ZoneId| heap_block(id.0.capacity());
         let node = 16 + 11 * size_of::<(usize, ZoneId)>() + 12 * size_of::<usize>();
@@ -366,11 +365,11 @@ impl Lists {
     /// Drop the oldest differences of the largest list while the lists pass `budget`, and give the
     /// zone of each list that lost every difference. The drops are planned first, on a copy of the
     /// ordered set: one at a time, the oldest difference of the largest list, which then counts
-    /// that much less. Then each list that loses any is built again once, without them (A-002 of
-    /// the review). A list that loses every difference stays, empty at its SOA. Of two lists of one
-    /// size, the one of the larger id is the larger. An empty list still holds its SOA, so a budget
-    /// below the empty lists ends with every list empty. The tables that index the lists do not
-    /// change while they lose differences, so they count once.
+    /// that much less. Then each list that loses any is built again once, without them. A list that
+    /// loses every difference stays, empty at its SOA. Of two lists of one size, the one of the
+    /// larger id is the larger. An empty list still holds its SOA, so a budget below the empty
+    /// lists ends with every list empty. The tables that index the lists do not change while they
+    /// lose differences, so they count once.
     pub(crate) fn evict(&mut self, budget: usize) -> Vec<ZoneId> {
         let mut over = self.heap_size().saturating_sub(budget);
         if over == 0 {

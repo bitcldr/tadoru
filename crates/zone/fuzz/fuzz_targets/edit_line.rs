@@ -76,7 +76,7 @@ fuzz_target!(|bytes: &[u8]| {
         let record = Record::new(owner, Class::IN, ttl, rdata);
         let line = Zone::master_line(&record);
         // A name that an origin completed never reads: where the text names no `invalid`, no name
-        // of the record ends in either origin of the reader (review of task 10, R10AA-007).
+        // of the record ends in either origin of the reader.
         if !text.to_ascii_lowercase().contains("invalid") {
             let written = line.to_ascii_lowercase();
             assert!(

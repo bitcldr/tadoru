@@ -23,7 +23,7 @@
 //! cargo bench -p zone --bench lookup
 //! ```
 //!
-//! The record goes in `docs/99-reference/benchmarks.md` with the commit.
+//! Record the numbers with the commit.
 
 // A benchmark panics where a program would answer, the same as a test: a fixture it cannot build is
 // a run that measures nothing, and the message says which step failed.

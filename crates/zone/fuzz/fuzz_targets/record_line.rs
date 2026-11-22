@@ -1,6 +1,5 @@
 //! Fuzz the line of a record for a zone: any octets in, one record of a reply read from them, and
-//! `zone::record_line` of it, which never panics (`11-console-parity/03-dns-client.md`, review
-//! RL-P-004).
+//! `zone::record_line` of it, which never panics.
 //!
 //! The first octet is where the record starts in the rest, which is the message. So the owner and
 //! the names in the data can point back into the message, as in a reply. What this target holds
