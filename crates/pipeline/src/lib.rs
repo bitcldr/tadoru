@@ -6066,6 +6066,14 @@ impl DnsService {
             Asked::of(&request),
             &policy,
         );
+        // ANY over plain UDP keeps one set of the name, from every source, and the transports that
+        // prove the address keep every set. After `written`, so the trim reads what this client may
+        // read, and the AD bit, judged on the whole, still holds for a part of it.
+        if ctx.transport.is_datagram()
+            && let Some(question) = request.questions.first()
+        {
+            one_set_of_any(&mut answer, question, dnssec_ok(&request));
+        }
         let soa_line = answer.soa_line.take();
 
         let mut response = Message::response_to(&request, ctx.max_udp_payload);
@@ -11060,6 +11068,136 @@ fn graced(answer: &mut Answer<'_>, question: Option<&Name<'_>>, asked: Asked, po
     answer.authorities = Vec::new();
 }
 
+/// What a key of [`one_set_of_any`] names: the records of one type at the name, or the signatures
+/// at the name that cover one type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AnySet {
+    Of(RecordType),
+    SignaturesOf(RecordType),
+}
+
+/// Keep one set of the name in an answer to QTYPE ANY over plain UDP (RFC 8482 section 4.1).
+///
+/// The set is the smallest complete one by [`Record::wire_len`], with, where DO is set, the RRSIG
+/// records at the name that cover it. The lowest type code breaks a tie. RRSIG, NSEC and NSEC3 are
+/// not candidates while another set is there, and with DO clear none of them stays. A name that
+/// holds only DNSSEC records keeps its smallest NSEC or NSEC3 set with its signatures, or else its
+/// smallest group of signatures of one covered type, whatever DO says, so a name with data never
+/// answers an empty NOERROR.
+///
+/// Of the other names, only a DNAME at an ancestor of the name stays, in the class of the
+/// question, with its signatures where DO is set: the synthesized CNAME at the name needs it
+/// (RFC 6672 section 3.2). That rule holds where the name holds no record too. The authority
+/// section keeps the proof of a wildcard, the NSEC, NSEC3 and RRSIG records, where DO is set, and
+/// nothing where it is clear. The additional section goes. An answer with no record, or with
+/// another code, is left as it is.
+fn one_set_of_any(answer: &mut Answer<'_>, question: &Question<'_>, dnssec_ok: bool) {
+    if question.qtype != RecordType::ANY
+        || answer.rcode != Rcode::NOERROR
+        || answer.records.is_empty()
+    {
+        return;
+    }
+    let meta = |rtype: RecordType| {
+        matches!(
+            rtype,
+            RecordType::RRSIG | RecordType::NSEC | RecordType::NSEC3
+        )
+    };
+    let covered = |record: &Record<'_>| match &record.rdata {
+        RData::Rrsig(signature) => Some(signature.type_covered()),
+        _ => None,
+    };
+    let at_name =
+        |record: &Record<'_>| record.name == question.name && record.class == question.qclass;
+    let key_of = |record: &Record<'_>| match covered(record) {
+        Some(rtype) => AnySet::SignaturesOf(rtype),
+        None => AnySet::Of(record.record_type()),
+    };
+    // Each key at the name once, in the order of the answer.
+    let mut keys: Vec<AnySet> = Vec::new();
+    for record in answer.records.iter().filter(|record| at_name(record)) {
+        let key = key_of(record);
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    let size = |key: AnySet, signed: bool| -> usize {
+        answer
+            .records
+            .iter()
+            .filter(|record| at_name(record))
+            .filter(|record| match (key, key_of(record)) {
+                (AnySet::Of(want), AnySet::Of(have)) => want == have,
+                (AnySet::Of(want), AnySet::SignaturesOf(have)) => signed && want == have,
+                (AnySet::SignaturesOf(want), AnySet::SignaturesOf(have)) => want == have,
+                (AnySet::SignaturesOf(_), AnySet::Of(_)) => false,
+            })
+            .map(Record::wire_len)
+            .sum()
+    };
+    let smallest = |candidates: Vec<AnySet>, signed: bool| {
+        candidates.into_iter().min_by_key(|key| {
+            let code = match key {
+                AnySet::Of(rtype) | AnySet::SignaturesOf(rtype) => rtype.value(),
+            };
+            (size(*key, signed), code)
+        })
+    };
+    let data: Vec<AnySet> = keys
+        .iter()
+        .copied()
+        .filter(|key| matches!(key, AnySet::Of(rtype) if !meta(*rtype)))
+        .collect();
+    let denials: Vec<AnySet> = keys
+        .iter()
+        .copied()
+        .filter(|key| matches!(key, AnySet::Of(rtype) if meta(*rtype)))
+        .collect();
+    let signatures: Vec<AnySet> = keys
+        .iter()
+        .copied()
+        .filter(|key| matches!(key, AnySet::SignaturesOf(_)))
+        .collect();
+    // The set, and whether its signatures go with it. `None` where the name holds no record, and
+    // the rest of the answer is then held to the rule of other names alone.
+    let kept = match smallest(data, dnssec_ok) {
+        Some(key) => Some((key, dnssec_ok)),
+        None => smallest(denials, true)
+            .or_else(|| smallest(signatures, true))
+            .map(|key| (key, true)),
+    };
+    let dname_above = |record: &Record<'_>| {
+        record.class == question.qclass
+            && record.name != question.name
+            && question.name.is_subdomain_of(&record.name)
+            && (record.record_type() == RecordType::DNAME
+                || (dnssec_ok && covered(record) == Some(RecordType::DNAME)))
+    };
+    answer.records.retain(|record| {
+        if !at_name(record) {
+            return dname_above(record);
+        }
+        let Some((kept, signed)) = kept else {
+            return false;
+        };
+        match (kept, key_of(record)) {
+            (AnySet::Of(want), AnySet::Of(have)) => want == have,
+            (AnySet::Of(want), AnySet::SignaturesOf(have)) => signed && want == have,
+            (AnySet::SignaturesOf(want), AnySet::SignaturesOf(have)) => want == have,
+            (AnySet::SignaturesOf(_), AnySet::Of(_)) => false,
+        }
+    });
+    match dnssec_ok {
+        true => answer
+            .authorities
+            .retain(|record| meta(record.record_type())),
+        false => answer.authorities.clear(),
+    }
+    answer.additionals.clear();
+    answer.required = 0;
+}
+
 /// The answer as this client gets it, and whether its AD bit is set.
 ///
 /// A Bogus answer is SERVFAIL to a client with CD clear, and the data to one with CD set (RFC
@@ -14212,6 +14350,8 @@ mod tests {
     mod declared_network;
     mod fallback;
     mod memory;
+    /// One set of the name for ANY over UDP.
+    mod minimal_any;
     /// The answers of a zone to a client outside the recursion list over UDP.
     mod reflection;
     /// The walk of work that nobody waits on. The routes of the walk need debug
@@ -15189,7 +15329,7 @@ mod tests {
         assert_eq!(message.answers.len(), 1);
         assert!(matches!(message.answers[0].rdata, RData::Aaaa(_)));
 
-        let message = answer_from(&service, &query_for(apex, RecordType::ANY)).await;
+        let message = answer_over_tcp(&service, &query_for(apex, RecordType::ANY)).await;
         let mut types: Vec<RecordType> = message
             .answers
             .iter()
@@ -15274,7 +15414,7 @@ mod tests {
         assert_eq!(message.answers.len(), 1);
         assert_eq!(message.answers[0].name.to_string(), "a.w.example.test.");
         assert!(matches!(message.answers[0].rdata, RData::A(_)));
-        let message = answer_from(&service, &query_for(under, RecordType::ANY)).await;
+        let message = answer_over_tcp(&service, &query_for(under, RecordType::ANY)).await;
         let mut types: Vec<RecordType> = message
             .answers
             .iter()
@@ -18341,7 +18481,7 @@ mod tests {
         );
         let query = query_for(b"\x07example\x04test\x00", RecordType::ANY);
 
-        let message = answer_from(&service, &query).await;
+        let message = answer_over_tcp(&service, &query).await;
 
         assert_eq!(message.answers.len(), 3);
         assert!(message.additionals.is_empty(), "{:?}", message.additionals);
@@ -19850,6 +19990,19 @@ mod tests {
             .into_owned()
     }
 
+    /// The answer of `query` over TCP, where ANY keeps every set of the name: for a test of the
+    /// data of an ANY answer rather than of its transport.
+    async fn answer_over_tcp(service: &DnsService, query: &[u8]) -> Message<'static> {
+        let mut out = Vec::new();
+        let outcome = service
+            .handle(query, context(Transport::Tcp), &mut out)
+            .await;
+        assert_eq!(outcome, Response::Answered, "it answered nothing");
+        Message::parse(&out)
+            .expect("a response this server wrote")
+            .into_owned()
+    }
+
     /// The same, from a client at this address rather than the default one.
     async fn answer_as(service: &DnsService, query: &[u8], client: &str) -> Message<'static> {
         let mut out = Vec::new();
@@ -19967,8 +20120,8 @@ mod tests {
             RData::Aaaa(std::net::Ipv6Addr::UNSPECIFIED)
         );
 
-        let any = answer_from(&service, &query_for(name, RecordType::ANY)).await;
-        assert_eq!(any.answers.len(), 2, "ANY gets both addresses");
+        let any = answer_over_tcp(&service, &query_for(name, RecordType::ANY)).await;
+        assert_eq!(any.answers.len(), 2, "ANY over TCP gets both addresses");
 
         // Every other type is an empty answer, except the one TXT carves out below: NOERROR
         // with no records, which RFC 2308 section 2.2 calls NODATA. A blocked MX answering an

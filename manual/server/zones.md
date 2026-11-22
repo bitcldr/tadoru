@@ -315,6 +315,16 @@ A name that exists only because something below it does answers NOERROR with no 
 How long a resolver remembers a denial is the smaller of the SOA's own lifetime and its
 minimum. Lower the minimum while you are changing the zone, and raise it afterwards.
 
+A question of type ANY over plain UDP gets one record set of the name: the smallest, with its
+signatures where the client set the DO bit. Over TCP, DoT, DoH and DoQ it gets every set. A large
+answer to a small query over UDP is what lets a forged query flood somebody else, so the server
+keeps that answer small (RFC 8482). The same holds for an answer from the cache or an upstream.
+
+```bash
+dig @127.0.0.1 -p 5300 nas.home.arpa ANY        # one set
+dig @127.0.0.1 -p 5300 nas.home.arpa ANY +tcp   # every set
+```
+
 ## A wildcard name
 
 An owner name can start with a star, written `*`. It answers for every name below it that no
@@ -458,7 +468,7 @@ the zone, also where those clients cannot ask for the target themselves.
 | Question at the name | Answer                                                                       |
 | -------------------- | ---------------------------------------------------------------------------- |
 | A or AAAA            | The addresses of that family. No records and the SOA where no target has one |
-| ANY                  | The records of the name and the addresses of both families                  |
+| ANY                  | The records and the addresses of both families, one set over UDP             |
 | Any other type       | The records of the name, as for any other name                              |
 
 While the name has no set of addresses, A, AAAA and ANY answer SERVFAIL with Extended DNS Error 14,

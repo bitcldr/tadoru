@@ -128,9 +128,10 @@ fn is_slip(out: &[u8], query: &[u8]) -> bool {
         && out.len() <= query.len()
 }
 
-/// The audit test of SEC-1: ten times the bar of ANY over UDP from a stranger. Each answer up to
-/// the bar carries the four sets, and each one past it is the empty answer with TC set, no longer
-/// than its query. Break: take the charge out of `answer`, and the answers past the bar are full.
+/// The test of the audit of reflection: ten times the bar of ANY over UDP from a stranger. Each
+/// answer up to the bar carries one set and is larger than its query. Each one past it is the empty
+/// answer with TC set, no longer than its query. Break: take the charge out of `answer`, and the
+/// answers past the bar are full.
 #[tokio::test]
 async fn a_stranger_past_the_bar_gets_an_empty_truncated_answer() {
     let service = reflecting();
@@ -141,7 +142,7 @@ async fn a_stranger_past_the_bar_gets_an_empty_truncated_answer() {
         let reply = Message::parse(&out).expect("a reply");
         if sent < BAR {
             assert!(!reply.flags.truncated(), "query {sent} under the bar");
-            assert!(reply.answers.len() >= 4, "query {sent} under the bar");
+            assert!(!reply.answers.is_empty(), "query {sent} under the bar");
             assert!(out.len() > query.len(), "the control amplifies");
         } else {
             assert!(is_slip(&out, &query), "query {sent} past the bar");
