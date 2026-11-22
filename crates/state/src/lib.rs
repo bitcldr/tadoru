@@ -31,9 +31,6 @@ pub mod prune_lock;
 pub mod record_times;
 /// The rewrite of each state store with the server stopped.
 pub mod rewrite;
-// The query log has a crate of its own. Its callers move to that crate one at a time, and until the
-// last of them has moved, this name keeps the old path.
-pub use query_log as telemetry;
 pub mod witness;
 
 pub use auth::{
@@ -63,11 +60,6 @@ pub use owner::Owner;
 pub use record_times::{
     RecordTimes, Timed, TimedRow, TimesFound, TimesHead, TimesPoint, TimesStart, TimesWrite,
     ZoneTimes,
-};
-pub use telemetry::{
-    Answered, Breakdown, Cursor, Filter, Folded, Hourly, Latency, Logged, NameFilter, NamePart,
-    Page, Position, QueryLog, QueryRow, Ranked, Retention, Source, Tallied, TelemetryStore, Top,
-    Transports, Values,
 };
 pub use witness::{
     APPLIED_KEEP_SECONDS, AppliedCommand, AppliedEntry, AppliedState, AuditState, FreezeHead,

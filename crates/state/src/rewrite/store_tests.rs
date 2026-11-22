@@ -23,7 +23,7 @@ fn made(root: &Path, store: Store) {
             drop(open(&path, Durability::Relaxed, crate::record_times::MIGRATIONS).unwrap())
         }
         Store::Telemetry => {
-            drop(crate::TelemetryStore::open(root, crate::Retention::default()).unwrap())
+            drop(query_log::TelemetryStore::open(root, query_log::Retention::default()).unwrap())
         }
     }
 }
@@ -218,7 +218,7 @@ fn each_store_keeps_its_rows_and_loses_what_it_dropped() {
 fn a_rewrite_keeps_the_counts_of_http3() {
     let dir = tempfile::tempdir().unwrap();
     made(dir.path(), Store::Telemetry);
-    let path = dir.path().join(crate::telemetry::FILE);
+    let path = dir.path().join(query_log::FILE);
     let connection = Connection::open(&path).unwrap();
     connection
         .execute_batch(
@@ -261,7 +261,7 @@ fn a_rewrite_keeps_the_counts_of_http3() {
 fn a_refused_query_log_keeps_its_count_of_the_lists() {
     let dir = tempfile::tempdir().unwrap();
     fixture(dir.path(), Store::Telemetry);
-    let path = dir.path().join(crate::telemetry::FILE);
+    let path = dir.path().join(query_log::FILE);
     let held = tempfile::tempdir().unwrap();
     {
         let writer = Connection::open(&path).unwrap();
@@ -274,13 +274,12 @@ fn a_refused_query_log_keeps_its_count_of_the_lists() {
         for side in ["", "-wal"] {
             std::fs::copy(
                 format!("{}{side}", path.display()),
-                held.path()
-                    .join(format!("{}{side}", crate::telemetry::FILE)),
+                held.path().join(format!("{}{side}", query_log::FILE)),
             )
             .unwrap();
         }
     }
-    let path = held.path().join(crate::telemetry::FILE);
+    let path = held.path().join(query_log::FILE);
     assert!(
         std::fs::metadata(format!("{}-wal", path.display()))
             .unwrap()
@@ -544,8 +543,8 @@ fn the_sweep_of_a_start_waits_for_an_account_command() {
 fn the_sweep_takes_the_leftover_of_the_query_log_only_at_its_place() {
     use std::os::unix::fs::MetadataExt as _;
 
-    use crate::telemetry::place_file::{self, Recorded};
-    use crate::telemetry::{Place, Root as Placed, StoreId};
+    use query_log::place_file::{self, Recorded};
+    use query_log::{Place, Root as Placed, StoreId};
 
     for (place, kept) in [
         (Some(Placed::Runtime), true),
