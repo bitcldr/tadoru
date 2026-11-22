@@ -137,8 +137,8 @@ pub const MAX_SET: usize = MAX_ZONES + served::SERVED_ZONES;
 
 /// How many records one zone holds.
 ///
-/// A large domain written by hand, or a reverse zone of a /16. Phase 04 held ten thousand, which
-/// was a house.
+/// A large domain written by hand, or a reverse zone of a /16. An early build held ten thousand,
+/// which was a house.
 pub const MAX_RECORDS: usize = 100_000;
 
 /// How many records the zones of an operator hold together.
@@ -298,9 +298,9 @@ impl core::fmt::Display for IdProblem {
 /// What a zone is called, which is the name of its directory.
 ///
 /// The zone's own name is a field inside the directory, so `zones/home-arpa/` can hold a zone
-/// called `home.arpa`. The two are not the same string, and ADR-022 is the reason: an identity
-/// stays while the content changes, so a zone renamed from `home.arpa` to `house.arpa` keeps
-/// its history and its rollbacks.
+/// called `home.arpa`. The two are not the same string, and the reason is that an identity stays
+/// while the content changes, so a zone renamed from `home.arpa` to `house.arpa` keeps its history
+/// and its rollbacks.
 ///
 /// It is checked like a name rather than kept as a string, because it decides a path. Without
 /// the check a zone called `../../etc` decides where a file is read.
@@ -381,8 +381,8 @@ pub enum ZoneError {
     NoApexNs { id: ZoneId, apex: Name<'static> },
 
     /// Every NS record that the apex serves has an expiry time, so the expiry sweep would take the
-    /// last name server of the zone. The apex keeps one NS record with no expiry time (ADR-334
-    /// point 5). A record turned off serves nothing, so it does not count.
+    /// last name server of the zone. The apex keeps one NS record with no expiry time. A record
+    /// turned off serves nothing, so it does not count.
     #[error(
         "zone {id} serves no NS record at {apex} without an expiry time, and the apex keeps one, \
          so that no expiry time takes the last name server of the zone"
@@ -805,10 +805,10 @@ pub(crate) fn more_lines(lines: &usize) -> String {
 pub enum Found<'a> {
     /// Records of the type asked for.
     Data(&'a [Record<'static>]),
-    /// Records this zone made for the name that was asked for, rather than records its file
-    /// holds. A [`Shape::Addresses`] zone answers this way for a name below its apex, and a
-    /// wildcard owner answers this way for a name it covers (`10-local-zone-lite.md`,
-    /// [RFC 4592](https://datatracker.ietf.org/doc/html/rfc4592) section 3.3.1).
+    /// Records this zone made for the name that was asked for, rather than records its file holds.
+    /// A [`Shape::Addresses`] zone answers this way for a name below its apex, and a wildcard owner
+    /// answers this way for a name it covers ([RFC
+    /// 4592](https://datatracker.ietf.org/doc/html/rfc4592) section 3.3.1).
     Made(Vec<Record<'static>>),
     /// A CNAME to follow, and its record.
     Alias(&'a Record<'static>),
@@ -1492,9 +1492,9 @@ pub struct Zone {
     /// that [`Zone::holds`] gives: never a record turned off, an ANAME or the SOA. A map for lookup
     /// alone: [`Zone::times`] gives them in canonical DNS order.
     times: HashMap<RecordKey, Refreshed>,
-    /// The notes of each record that has one, served or turned off, by its [`RecordKey`] (ADR-334
-    /// point 1). Never the SOA, and never a record that the zone does not hold
-    /// ([`Zone::keep_notes`]). No lookup, answer, serial or digest reads them.
+    /// The notes of each record that has one, served or turned off, by its [`RecordKey`]. Never the
+    /// SOA, and never a record that the zone does not hold ([`Zone::keep_notes`]). No lookup,
+    /// answer, serial or digest reads them.
     notes: HashMap<RecordKey, Notes>,
     /// The comment of the SOA, apart from `notes`, because each move of the serial gives the SOA
     /// another identity. Each change of records carries it to the new SOA.
@@ -1726,12 +1726,12 @@ impl Zone {
     /// It reads the text by the rules of a bare word, in lexical passes of its own: every line for
     /// a line end, and the last line for the end. A comment or a quoted string passes. An error of
     /// the text elsewhere hides nothing, so a file that the zone does not read yet, and a file with
-    /// a mistake, are held to it too (review RBS-001). Where the reader reads the whole text, the
-    /// check agrees with its warnings. The refusal is [`ZoneError::Line`], at the line of the first
-    /// such backslash: [`Problem::EscapedLineEnd`], the refusal of the reader for a backslash
-    /// before an LF, for the first line that ends in one before its CRLF or its LF, in the order of
-    /// the lines (reviews REC-001 and RECA-002), and [`Problem::DanglingEscape`] for the end. Each
-    /// line end comes before the last line, so a line end comes first.
+    /// a mistake, are held to it too. Where the reader reads the whole text, the check agrees with
+    /// its warnings. The refusal is [`ZoneError::Line`], at the line of the first such backslash:
+    /// [`Problem::EscapedLineEnd`], the refusal of the reader for a backslash before an LF, for the
+    /// first line that ends in one before its CRLF or its LF, in the order of the lines, and
+    /// [`Problem::DanglingEscape`] for the end. Each line end comes before the last line, so a line
+    /// end comes first.
     pub fn check_new_text(id: &ZoneId, file: &str, text: &str) -> Result<(), ZoneError> {
         match master::new_text_refusal(text) {
             None => Ok(()),
@@ -2799,10 +2799,9 @@ impl Zone {
     }
 
     /// Take `times` as the times of this zone, each one of a record that the zone serves and that
-    /// is no SOA, which never ages. The other keys go: every constructor of a
-    /// zone with times comes here, so no zone holds a time that no record of it can carry. Review
-    /// found the SOA let through (A1BP-003). The range needs no check, because [`Refreshed`] holds
-    /// it.
+    /// is no SOA, which never ages. The other keys go: every constructor of a zone with times comes
+    /// here, so no zone holds a time that no record of it can carry. Review found the SOA let
+    /// through. The range needs no check, because [`Refreshed`] holds it.
     ///
     /// The map is settled as it is stored: a caller that removed times from it leaves tombstones,
     /// and [`Zone::footprint`] reads its capacity.
@@ -2828,10 +2827,10 @@ impl Zone {
             .any(|held| update::identity(held) == written)
     }
 
-    /// The identities of `records` that this zone serves as written, as
-    /// [`Zone::serves_as_written`] reads each, with each name read once: a change that holds every
-    /// record of a name of 50,000 costs the name once, not once per record. Review found a refresh
-    /// of a whole group of RFC 4703 that read its name for each member (A3a3).
+    /// The identities of `records` that this zone serves as written, as [`Zone::serves_as_written`]
+    /// reads each, with each name read once: a change that holds every record of a name of 50,000
+    /// costs the name once, not once per record. Review found a refresh of a whole group of RFC
+    /// 4703 that read its name for each member.
     pub(crate) fn served_as_written<'r>(
         &self,
         records: impl Iterator<Item = &'r Record<'static>>,
@@ -2870,10 +2869,10 @@ impl Zone {
     }
 
     /// Each served record that has a time, with its time, in canonical DNS order: the owner by
-    /// [`Name::canonical_cmp`] (RFC 4034 section 6.1), then the type number, then the canonical data.
-    /// The order follows the records, never the history of the zone. It is not the order of the
-    /// export, which puts the SOA and the NS set of an owner first and keeps each set as the zone
-    /// holds it. Review found the two called one (A1C-002).
+    /// [`Name::canonical_cmp`] (RFC 4034 section 6.1), then the type number, then the canonical
+    /// data. The order follows the records, never the history of the zone. It is not the order of
+    /// the export, which puts the SOA and the NS set of an owner first and keeps each set as the
+    /// zone holds it. Review found the two called one.
     pub fn times(&self) -> Vec<(&Record<'static>, Refreshed)> {
         if self.times.is_empty() {
             return Vec::new();
@@ -3000,7 +2999,7 @@ impl Zone {
     }
 
     /// Whether the zone was read with `record_expiry`, so the mark `;expires=` of its files gives
-    /// the expiry time of a record ([`Files::with_record_expiry`], ADR-334 point 2).
+    /// the expiry time of a record ([`Files::with_record_expiry`]).
     pub fn record_expiry(&self) -> bool {
         self.record_expiry
     }
@@ -3056,7 +3055,7 @@ impl Zone {
 
     /// The records at `name`, with the NS and DS sets of a cut and the glue, as [`Zone::holds`]
     /// holds them: every record that the zone serves there, a glue record and a record below a cut
-    /// included (ADR-095 Decision 3, "serves").
+    /// included.
     pub(crate) fn held_at(&self, name: &Name<'_>) -> impl Iterator<Item = &Record<'static>> {
         self.parts_at(&key_of(name), true).iter()
     }
@@ -3090,7 +3089,7 @@ impl Zone {
     pub fn look_up<'z>(&'z self, name: &Name<'_>, rtype: RecordType) -> Found<'z> {
         let mut buffer = [0u8; KEY];
         let key = key_in(name, &mut buffer);
-        // A zone with no cut and no DNAME skips the walk, which is every zone of phase 04.
+        // A zone with no cut and no DNAME skips the walk.
         if !(self.cuts.is_empty() && self.dnames.is_empty())
             && let Some(found) = self.walk(name, key, rtype)
         {
@@ -3168,10 +3167,10 @@ impl Zone {
     /// The first cut or DNAME owner on the way from the apex down to `name`, and what it answers.
     ///
     /// `key` is the key of `name`, whose suffixes are its ancestors, so the walk reads them from
-    /// the shortest. The apex is the first step, for a DNAME alone: the apex is never a cut, and
-    /// it can hold a DNAME (RFC 6672 section 2.3). A cut answers a name at it or below it, except
-    /// the DS question at the cut. A DNAME answers a name below its owner, and the owner answers
-    /// as any other name. `None` leaves the name to the lookup of phase 04.
+    /// the shortest. The apex is the first step, for a DNAME alone: the apex is never a cut, and it
+    /// can hold a DNAME (RFC 6672 section 2.3). A cut answers a name at it or below it, except the
+    /// DS question at the cut. A DNAME answers a name below its owner, and the owner answers as any
+    /// other name. `None` leaves the name to the plain lookup.
     fn walk<'z>(&'z self, name: &Name<'_>, key: &[u8], rtype: RecordType) -> Option<Found<'z>> {
         let apex = key_in(&self.apex, &mut [0; KEY]).len();
         if key.len() < apex {
@@ -3220,8 +3219,8 @@ impl Zone {
                         ),
                     },
                     dns_proto::Rewrite::TooLong => Found::TooLong(dname),
-                    // The owner is a proper ancestor of the name, so this is unreachable. The
-                    // lookup of phase 04 answers rather than a panic on the query path.
+                    // The owner is a proper ancestor of the name, so this is unreachable. The plain
+                    // lookup answers rather than a panic on the query path.
                     dns_proto::Rewrite::NotBelow => return None,
                 });
             }
@@ -3433,9 +3432,9 @@ pub struct Zones {
     /// turned off is in `zones` and not here.
     ///
     /// The lookup walks the suffixes of the query name and probes this, rather than filtering the
-    /// whole set. The set has a floor of 103 zones with `local_zones` on, and a name has four or five
-    /// labels, so one is bounded by the build and the other by the question. `docs/99-reference/
-    /// benchmarks.md` has the measurement that chose this: 616 ns a query became 83 ns.
+    /// whole set. The set has a floor of 103 zones with `local_zones` on, and a name has four or
+    /// five labels, so one is bounded by the build and the other by the question. A benchmark chose
+    /// this: 616 ns a query became 83 ns.
     ///
     /// Lowercased at build time, because two names that differ only in case are the same name (RFC
     /// 1035 section 2.3.3) and the walk it replaces compared that way.
@@ -4031,7 +4030,7 @@ impl Zones {
         // The refusal names the name past the bound whose key comes first in the first zone that
         // holds one, as a walk in the order of the keys would. One pass over the names of each zone
         // finds it, with no second sort of the aliases: review found the sort of the first pass
-        // done again here (CL-002).
+        // done again here.
         for zone in self.answering() {
             let mut first: Option<&Held> = None;
             let mut first_key: &[u8] = &[];
@@ -4183,8 +4182,7 @@ impl Zones {
     /// The first zone at a suffix of `name` that `wanted` accepts, walking the longest suffix first.
     ///
     /// The whole point of the index. It probes at most one map entry per label of the query name,
-    /// where the walk it replaces read every zone in the set. `docs/99-reference/benchmarks.md` holds
-    /// the numbers and the reasoning.
+    /// where the walk it replaces read every zone in the set.
     ///
     /// No allocation and no buffer of its own. A name is already stored as decompressed wire bytes, so
     /// a suffix of it is a subslice, and lowercasing needs 255 bytes of stack at most. The whole name
@@ -4251,11 +4249,10 @@ impl Zones {
     }
 
     /// The differences that `zone` can send in an IXFR answer: the list beside it, where `zone` is
-    /// the operator's zone that this set holds at its id, the same zone and not a copy. `None` where
-    /// the set holds no list beside it, for a zone that this build serves itself, which never has
-    /// one even where an operator's zone carries the same id, and for a zone of another set. So a
-    /// caller reads a zone and its list from one set, and no id names a list for another zone
-    /// (C-001 of the review).
+    /// the operator's zone that this set holds at its id, the same zone and not a copy. `None`
+    /// where the set holds no list beside it, for a zone that this build serves itself, which never
+    /// has one even where an operator's zone carries the same id, and for a zone of another set. So
+    /// a caller reads a zone and its list from one set, and no id names a list for another zone.
     pub fn differences(&self, zone: &Zone) -> Option<&Differences> {
         #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         testing::DIFFERENCES_READ.with(|read| read.set(read.get() + 1));
@@ -4264,9 +4261,8 @@ impl Zones {
 
     /// Whether the apex of `zone` is inside its whole-zone time, after a new history: its list
     /// started empty for it ([`Emptied::WholeZoneTime`]) and holds no difference yet. Every IXFR
-    /// then gets the whole zone, a client at the serial of the zone too (`03-ixfr.md`, "The
-    /// whole-zone time"). It reads one reason of the list and hands out no difference, so it is not
-    /// a read of a list for [`Zones::differences`].
+    /// then gets the whole zone, a client at the serial of the zone too. It reads one reason of the
+    /// list and hands out no difference, so it is not a read of a list for [`Zones::differences`].
     pub fn in_whole_zone_time(&self, zone: &Zone) -> bool {
         self.list_of(zone)
             .is_some_and(|list| list.is_empty() && list.started() == Emptied::WholeZoneTime)
@@ -4327,11 +4323,10 @@ impl Zones {
 /// A set of zones that the rules of its names alone have passed ([`Zones::unchecked`]).
 ///
 /// It serves nothing, and no lookup of the set reads it. [`UncheckedZones::check`] runs the rules
-/// of the records and gives the [`Zones`] that a lookup reads. So a set that no check ran on
-/// cannot reach the query path, which is how ADR-011 makes the state unrepresentable.
-/// [`UncheckedZones::iter`] gives its zones one by one, which a caller reads at their files but
-/// cannot serve as a set. `Debug` shows its zones, for a test or a log. It does not stand in for
-/// a set:
+/// of the records and gives the [`Zones`] that a lookup reads. So a set that no check ran on cannot
+/// reach the query path, which makes the state unrepresentable. [`UncheckedZones::iter`] gives its
+/// zones one by one, which a caller reads at their files but cannot serve as a set. `Debug` shows
+/// its zones, for a test or a log. It does not stand in for a set:
 ///
 /// ```compile_fail
 /// let unchecked = zone::Zones::unchecked(Vec::new(), zone::Served::Upstream).unwrap();
@@ -4510,7 +4505,7 @@ pub(crate) mod manual {
 mod tests {
     use super::*;
 
-    /// The zone of the feature file, which every test here reads against.
+    /// The home zone, which every test here reads against.
     const HOME: &str = "\
 $TTL 300
 @       IN SOA  ns.home.arpa. admin.home.arpa. ( 1 3600 600 604800 300 )
@@ -4531,7 +4526,7 @@ files   IN CNAME nas
     }
 
     fn home() -> Zone {
-        Zone::read(id("home-arpa"), name("home.arpa"), HOME).expect("the zone of the feature file")
+        Zone::read(id("home-arpa"), name("home.arpa"), HOME).expect("the home zone")
     }
 
     fn read(text: &str) -> Result<Zone, ZoneError> {
@@ -4657,8 +4652,8 @@ files   IN CNAME nas
     }
 
     /// RFC 4592 section 4.9: a wildcard owner can itself be an empty non-terminal, holding no
-    /// record of its own because a name below it does. Codex review found this returning
-    /// NXDOMAIN, the same defect the phase 04 file's "half a wildcard" argument warned against.
+    /// record of its own because a name below it does. Codex review found this returning NXDOMAIN,
+    /// the same defect that the "half a wildcard" argument warned against.
     #[test]
     fn a_wildcard_that_is_only_an_empty_non_terminal_still_answers_nodata() {
         let zone = with_line("x.* IN A 192.168.1.1").expect("a name below an unowned wildcard");
@@ -4792,8 +4787,8 @@ files   IN CNAME nas
         );
     }
 
-    /// The zone of the feature file with `lines` added, built through `compile`. `extra` holds
-    /// records that a test builds in code rather than writes as a line.
+    /// The home zone with `lines` added, built through `compile`. `extra` holds records that a test
+    /// builds in code rather than writes as a line.
     fn compiled(lines: &str, extra: Vec<Record<'static>>) -> Result<Zone, ZoneError> {
         let apex = name("home.arpa");
         let file = master::read(&format!("{HOME}{lines}"), &apex).expect("lines that read");
@@ -7992,7 +7987,7 @@ ns.iot     IN A  192.168.6.2
     /// them. The budget of a set spends that count.
     #[test]
     fn a_zone_counts_its_owners_its_cuts_and_the_names_above_them() {
-        // The feature file holds the apex, `ns`, `nas`, `printer` and `files`. `a.b` adds `a.b`
+        // The home zone holds the apex, `ns`, `nas`, `printer` and `files`. `a.b` adds `a.b`
         // and `b`, and the cut at `lab` adds itself.
         let zone = with_line("a.b IN A 192.168.1.70\nlab IN NS ns.example.org.")
             .expect("a zone with a deep owner and a cut");
@@ -9237,7 +9232,7 @@ ns.iot     IN A  192.168.6.2
             "{both:?}"
         );
         // The line ends come in order: a backslash before an LF on line 9 comes before one before a
-        // CRLF on line 10, and the other way round (review REC-001).
+        // CRLF on line 10, and the other way round.
         for (text, line) in [
             ("a IN TXT b\\\nc IN TXT d\\\r\n", 9),
             ("a IN TXT b\\\r\nc IN TXT d\\\n", 9),

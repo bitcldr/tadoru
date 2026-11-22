@@ -262,9 +262,9 @@ fn a_seeded_run_keeps_the_sizes_in_step_and_the_sum_within_the_budget() {
     assert!(took > 0 && emptied > 0, "took {took}, emptied {emptied}");
 }
 
-/// Two lists of one size, four differences over the budget, lose two differences each, in turn,
-/// and each is built again once: two rebuilds. An eviction that built the largest list again after
-/// each difference that it dropped built four (A-002 of the review).
+/// Two lists of one size, four differences over the budget, lose two differences each, in turn, and
+/// each is built again once: two rebuilds. An eviction that built the largest list again after each
+/// difference that it dropped built four.
 #[test]
 fn an_eviction_builds_each_list_that_it_touches_once() {
     let live = grown((3, 3));

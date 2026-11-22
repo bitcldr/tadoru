@@ -689,7 +689,7 @@ mod tests {
             answer
         };
         // A server whose address is this machine, which the walk never asks, so the refresh fails
-        // with the refusal of the servers, as a static stub refuses it (ST1-002).
+        // with the refusal of the servers, as a static stub refuses it.
         let loopback = |learning: &Learning| -> Message<'static> {
             let mut answer = home(learning);
             if learning.question().name == name("dc1.home.arpa") {

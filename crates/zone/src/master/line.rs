@@ -1,5 +1,4 @@
-//! The reader of one line of a change of records through the API (ADR-095 Decision 2,
-//! `09-authoritative-zones/07-zone-types.md`).
+//! The reader of one line of a change of records through the API.
 //!
 //! A line is one record, read by the reader of a master file with no origin: the owner, a
 //! lifetime and a class where the line states them, the type and the data. The tokenizer and the
@@ -34,7 +33,7 @@ pub enum Line {
         lifetime: Option<Ttl>,
         rdata: RData<'static>,
     },
-    /// An ANAME, which a change of records does not take (ADR-095 Decision 3, `aname`).
+    /// An ANAME, which a change of records does not take (`aname`).
     Aname,
     /// A record of a type that a signer makes, in any form, which a change of records does not
     /// take (`signer-type`).
@@ -140,7 +139,7 @@ fn one_entry(text: &str) -> Result<Entry, LineError> {
         return Err(LineError::LineEnd);
     }
     // A backslash at the very end escapes nothing, and the cut drops it with no word, so the line
-    // would read as another record than its text (review of task 10, R10AA-003).
+    // would read as another record than its text.
     if text.bytes().rev().take_while(|byte| *byte == b'\\').count() % 2 == 1 {
         return Err(LineError::DanglingEscape);
     }
@@ -164,11 +163,11 @@ fn one_entry(text: &str) -> Result<Entry, LineError> {
     Ok(entry)
 }
 
-/// Whether `text` holds a `;`, and whether it holds a `(` or a `)`, outside every word of
-/// `places`. One pass over the text with a cursor over the places, which the cut pushes in order
-/// and which do not overlap, so the check is linear in the text and the words. A scan of every place
-/// for each such byte was quadratic, and one long line of quoted `;` held a worker of the runtime
-/// for seconds (review of task 10, R10A-1).
+/// Whether `text` holds a `;`, and whether it holds a `(` or a `)`, outside every word of `places`.
+/// One pass over the text with a cursor over the places, which the cut pushes in order and which do
+/// not overlap, so the check is linear in the text and the words. A scan of every place for each
+/// such byte was quadratic, and one long line of quoted `;` held a worker of the runtime for
+/// seconds.
 fn bare_syntax(text: &str, places: &[Range<usize>]) -> (bool, bool) {
     let (mut comment, mut grouping) = (false, false);
     let mut next = 0;
@@ -270,9 +269,9 @@ fn record_of(entry: &Entry, origin: &Name<'static>) -> Result<Read, LineError> {
             return Err(problem(Problem::NotRecordData { rtype }));
         }
         if SIGNED.contains(&rtype) {
-            // Its name is read under each origin, so a relative name of a signer type is a
-            // relative name, and only an absolute line is `signer-type` (review of task 10,
-            // R10A-2). Data that does not read keeps `signer-type`.
+            // Its name is read under each origin, so a relative name of a signer type is a relative
+            // name, and only an absolute line is `signer-type`. Data that does not read keeps
+            // `signer-type`.
             let named = signer_name(rtype, data).and_then(|word| name_of(word, origin, line).ok());
             Kind::Signed(rtype, named)
         } else if !HELD.contains(&rtype) && !data.first().is_some_and(generic) {

@@ -593,8 +593,8 @@ pub struct File {
     /// The records turned off, each written after the mark `;off `.
     pub off: Vec<Record<'static>>,
     /// The time of each record of `records` that a `;refreshed=` mark gives one, by its place in
-    /// `records`, in the order of the text. A `Refreshed`, so a time that no mark holds
-    /// never leaves the reader (review B1N-005).
+    /// `records`, in the order of the text. A `Refreshed`, so a time that no mark holds never
+    /// leaves the reader.
     pub refreshed: Vec<(usize, crate::Refreshed)>,
     /// The comment of each record of `records` that has one, by its place in `records`, in the
     /// order of the text: the text after the marks of the comment on the line where the record
@@ -605,8 +605,8 @@ pub struct File {
     /// after the record.
     pub off_comments: Vec<(usize, crate::RecordComment)>,
     /// The expiry time of each record of `records` that a `;expires=` mark gives one, by its place
-    /// in `records`, in the order of the text. Only a read of a zone with `record_expiry` gives
-    /// one ([`Files::with_record_expiry`], ADR-334 point 2).
+    /// in `records`, in the order of the text. Only a read of a zone with `record_expiry` gives one
+    /// ([`Files::with_record_expiry`]).
     pub expiries: Vec<(usize, crate::Expiry)>,
     /// The expiry time of each record of `off` that the `;expires=` mark of its `;off` line gives
     /// one, by its place in `off`.
@@ -677,9 +677,8 @@ impl<'a> Files<'a> {
         }
     }
 
-    /// The file `text` to merge into a zone (`11-console-parity/01-zone-editing.md`, "The import
-    /// into a zone that exists"): one file, the mark `;expires=` read whatever the zone says, so the
-    /// zone judges it, at most `limit` records, and the line of each record kept.
+    /// The file `text` to merge into a zone: one file, the mark `;expires=` read whatever the zone
+    /// says, so the zone judges it, at most `limit` records, and the line of each record kept.
     pub(crate) fn for_import(text: &'a str, limit: usize) -> Self {
         Self {
             record_expiry: true,
@@ -784,14 +783,14 @@ pub(crate) fn new_text_refusal(text: &str) -> Option<(usize, Problem)> {
 /// the text before its end hides nothing: the check of a new text refuses the backslash though
 /// the records do not read, and the read refuses the rest where it reads the file.
 ///
-/// No escape, quoted string or comment runs past a line end, so each line starts outside all
-/// three, and the last line decides. Only the parentheses that the lines above it leave open come
-/// in: a line that opens with the mark `;off ` after blanks holds a record after the mark
-/// (`Cut::off_entry`) where no parenthesis is open, and is a comment inside one (review RBSC-001).
-/// In a line, a `;` opens a comment to its end, a `"` a quoted string to the next `"`, and a
-/// backslash escapes the byte after it, inside a quoted string too. A backslash with no byte
-/// after it outside a quoted string or a comment escapes nothing. Where the cut reads the whole
-/// text, it marks that same backslash.
+/// No escape, quoted string or comment runs past a line end, so each line starts outside all three,
+/// and the last line decides. Only the parentheses that the lines above it leave open come in: a
+/// line that opens with the mark `;off ` after blanks holds a record after the mark
+/// (`Cut::off_entry`) where no parenthesis is open, and is a comment inside one. In a line, a `;`
+/// opens a comment to its end, a `"` a quoted string to the next `"`, and a backslash escapes the
+/// byte after it, inside a quoted string too. A backslash with no byte after it outside a quoted
+/// string or a comment escapes nothing. Where the cut reads the whole text, it marks that same
+/// backslash.
 pub(crate) fn dangling_line(text: &str) -> Option<usize> {
     let mut lines = text.split('\n');
     let last = lines.next_back().unwrap_or_default().as_bytes();
@@ -846,8 +845,7 @@ pub(crate) fn crlf_escapes(text: &str) -> LineEndScan<'_> {
 /// Each backslash of `text` right before its line end, a CRLF or an LF alone, in the order of the
 /// text: the escapes of [`crlf_escapes`], and each backslash right before an LF, which the reader
 /// refuses with [`Problem::EscapedLineEnd`]. The same pass, so the lines come in order whatever
-/// their line ends. The check of a new text refuses the first of them (ADR-174 point 3, reviews
-/// REC-001 and RECA-002).
+/// their line ends. The check of a new text refuses the first of them.
 pub(crate) fn line_end_escapes(text: &str) -> LineEndScan<'_> {
     LineEndScan {
         lf: true,
@@ -857,7 +855,7 @@ pub(crate) fn line_end_escapes(text: &str) -> LineEndScan<'_> {
 
 /// The line and the byte of each backslash of `text` right before a CRLF line end, by the scan of
 /// [`crlf_escapes`], for the fuzz targets alone: they hold the scan to the cut and to the text that
-/// `Document::apply` writes (ADR-174, reviews ECP-002 and ECP-004).
+/// `Document::apply` writes.
 #[cfg(fuzzing)]
 pub fn crlf_escapes_for_fuzzing(text: &str) -> Vec<(usize, usize)> {
     crlf_escapes(text)
@@ -1104,10 +1102,10 @@ impl<'a> Reader<'_, 'a, '_> {
         Ok(())
     }
 
-    /// The file that an `$INCLUDE` line names, and its text, under the rules of
-    /// `04-zone-files.md`: a `*.zone` file of the same directory, no deeper than
-    /// [`crate::MAX_INCLUDE_DEPTH`], no file twice in one chain, and [`crate::MAX_FILES`] files and
-    /// [`crate::MAX_TEXT_BYTES`] bytes in all.
+    /// The file that an `$INCLUDE` line names, and its text, under the rules of zone files: a
+    /// `*.zone` file of the same directory, no deeper than [`crate::MAX_INCLUDE_DEPTH`], no file
+    /// twice in one chain, and [`crate::MAX_FILES`] files and [`crate::MAX_TEXT_BYTES`] bytes in
+    /// all.
     fn included(
         &mut self,
         include: &Include,
@@ -1845,7 +1843,7 @@ impl<'a> Cut<'a> {
     /// Note the comment of the bytes `range`, from its `;` to the end of its line, on the entry
     /// that ends on that line: the entry is open, and no parenthesis is. Read the `;refreshed=`
     /// mark that opens it, and in a zone with `record_expiry` the `;expires=` mark
-    /// ([`expiry_mark`], ADR-334 point 1), which an `;off` line takes too.
+    /// ([`expiry_mark`]), which an `;off` line takes too.
     ///
     /// The mark is the exact text `;refreshed=` and a time of [`crate::civil::moment_of`], up to a
     /// blank or the end of the line. It stands only in the comment of the line where a record
@@ -4351,8 +4349,7 @@ mod tests {
     /// string and an escaped backslash at the end are no such backslash, and a last `;off` line
     /// holds a record. Where the cut reads a text to its end, the check agrees with its mark. An
     /// error before the end hides nothing: the cut refuses each text of the second list, on the
-    /// last line or on a line above it, and the check finds the backslash all the same (review
-    /// RBS-001).
+    /// last line or on a line above it, and the check finds the backslash all the same.
     #[test]
     fn the_check_of_a_new_text_finds_the_end_whatever_comes_before_it() {
         for (text, line) in [
@@ -4370,7 +4367,7 @@ mod tests {
             // A form feed is a word to the cut, so the `;` after it opens a comment.
             ("\x0c;off note IN TXT a\\", None),
             // Parentheses that close above the last line, or that a quoted string, a comment or an
-            // escape holds, leave none open for the mark (review RBSC-001).
+            // escape holds, leave none open for the mark.
             ("bad IN TXT ( a )\n;off note IN TXT a\\", Some(2)),
             ("note IN TXT ( a\n b ) c\\", Some(2)),
             ("bad IN TXT \"(\"\n;off note IN TXT a\\", Some(2)),
@@ -4416,7 +4413,7 @@ mod tests {
         // A backslash inside a quoted string that does not end escapes no end of a word.
         assert_eq!(dangling_line("note IN TXT \"a\\"), None);
         // A last line that opens with the mark inside parentheses is a comment to the cut, which
-        // refuses the parenthesis, and no backslash ends a word there (review RBSC-001).
+        // refuses the parenthesis, and no backslash ends a word there.
         for text in [
             "bad IN TXT (\n;off note IN TXT a\\",
             "bad IN TXT ( a\n\n  ;off note IN TXT a\\",
@@ -4519,10 +4516,9 @@ mod tests {
         }
     }
 
-    /// The scan of every line end takes a backslash right before an LF alone too, by the same rules,
-    /// in the order of the lines whatever their line ends (ADR-174 point 3, review REC-001): an
-    /// odd run counts and an even run does not, a quoted string and a comment give none, and the
-    /// record of an `;off` line counts.
+    /// The scan of every line end takes a backslash right before an LF alone too, by the same
+    /// rules, in the order of the lines whatever their line ends: an odd run counts and an even run
+    /// does not, a quoted string and a comment give none, and the record of an `;off` line counts.
     #[test]
     fn the_scan_of_every_line_end_takes_a_backslash_before_an_lf_too() {
         for (text, lines) in [

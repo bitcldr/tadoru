@@ -1,5 +1,4 @@
-//! The notes of a record: its comment and its expiry time, which the API and the console read
-//! (ADR-334 points 1 and 2, `11-console-parity/01-zone-editing.md`).
+//! The notes of a record: its comment and its expiry time, which the API and the console read.
 //!
 //! A note is no data of a record. It goes on no wire, it changes no answer, no serial and no
 //! digest, and the zone keeps it beside its records, by the identity of each record. The comment
@@ -206,8 +205,7 @@ impl Notes {
     }
 
     /// The octets that the notes add to the line of their record in [`Zone::export`] at most: the
-    /// comment, and [`crate::export::TIME_SLACK`] for the mark of an expiry time (ADR-334 point
-    /// 5).
+    /// comment, and [`crate::export::TIME_SLACK`] for the mark of an expiry time.
     pub(crate) fn text_bound(&self) -> u64 {
         let mark = match self.expiry {
             Some(_) => crate::export::TIME_SLACK,
@@ -387,10 +385,10 @@ impl Zone {
     }
 
     /// Take the notes `noted` of a frame of the journal: each states the whole notes of its record,
-    /// by its identity, and one with neither a comment nor an expiry time takes them away (ADR-334
-    /// point 4). The caller ran [`Zone::onto`] on the same frame, which refuses a note of a record
-    /// that this zone does not hold, served or off, and `Zone::alone`, which refuses a note of the
-    /// SOA. The map is settled again, as [`Zone::keep_notes`] settles it.
+    /// by its identity, and one with neither a comment nor an expiry time takes them away. The
+    /// caller ran [`Zone::onto`] on the same frame, which refuses a note of a record that this zone
+    /// does not hold, served or off, and `Zone::alone`, which refuses a note of the SOA. The map is
+    /// settled again, as [`Zone::keep_notes`] settles it.
     pub(crate) fn take_noted(&mut self, noted: &[Noted]) {
         if noted.is_empty() {
             return;
@@ -520,9 +518,9 @@ fn apex_ns_expiry_unchecked() -> bool {
 
 /// Run `run` with no check of [`ZoneError::ApexNsExpiry`] on this thread, and check again when
 /// `run` returns or panics. For a test of another crate that needs what a build before the rule
-/// took, such as a revision of the build of task 10 to roll back to. Every other rule of a zone
-/// still runs, and another thread still checks. The feature `test-support` turns it on in a build
-/// with debug assertions, which a crate names in its `[dev-dependencies]` alone.
+/// took, such as a revision of a build from before the rule to roll back to. Every other rule of a
+/// zone still runs, and another thread still checks. The feature `test-support` turns it on in a
+/// build with debug assertions, which a crate names in its `[dev-dependencies]` alone.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub fn without_apex_ns_expiry<T>(run: impl FnOnce() -> T) -> T {
     /// Gives the state before it back on its drop, a panic included.

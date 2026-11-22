@@ -30,8 +30,8 @@
 //! `home.arpa` with the DNSSEC OK bit set must get the real answer from the global tree.
 //!
 //! Each zone is a compiled [`Zone`], the same type an operator's own master file becomes. So the
-//! query path has one lookup for a name this server holds, and it does not ask which list the
-//! zone came from. See `docs/04-blocking-and-first-deploy/11-first-deploy-safety.md`.
+//! query path has one lookup for a name this server holds, and it does not ask which list the zone
+//! came from.
 
 use dns_proto::Name;
 
@@ -403,8 +403,8 @@ mod tests {
     /// The list does not count against the limit an operator's own zones are held to.
     ///
     /// `Zones::new` appends this list after the count check, so the limit is what an operator wrote
-    /// and `MAX_SET` is the bound on a lookup. The list was bigger than the limit of phase 04 once
-    /// RFC 7793 brought 64 more, and phase 09 raised the limit past it. The order of the two steps
+    /// and `MAX_SET` is the bound on a lookup. The list was bigger than the first limit once RFC
+    /// 7793 brought 64 more, and the limit was then raised past it. The order of the two steps
     /// holds either way.
     #[test]
     fn the_list_does_not_count_against_an_operator_s_own_limit() {

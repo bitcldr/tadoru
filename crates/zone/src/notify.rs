@@ -1,5 +1,4 @@
-//! The secondaries that a zone notifies when its serial changes (`docs/12-zone-replication/04-notify.md`,
-//! ADR-313).
+//! The secondaries that a zone notifies when its serial changes.
 //!
 //! The list lives here rather than in `config` for the reason the rules of a transfer do: `config`
 //! checks it as it reads a revision, and the task that sends NOTIFY reads it from the zones of the

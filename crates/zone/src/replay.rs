@@ -65,8 +65,7 @@ pub enum ReplayError {
     #[error("transaction {sequence} turns off a SOA record, and a zone holds one SOA")]
     OffSoa { sequence: u64 },
     /// A time on a record turned on, added off, or added while the zone holds it off. A record
-    /// turned off has no time, and a turn on gives none (ADR-156 points 1 and 2). No writer of
-    /// this build writes one.
+    /// turned off has no time, and a turn on gives none. No writer of this build writes one.
     #[error(
         "transaction {sequence} gives a refresh time to the {rtype} record at {name}, which is \
          turned on, turned off or added off, and such a record has no time"
@@ -339,14 +338,14 @@ impl Zone {
         self.takes_transactions().ok()?;
         let mut serial = self.soa().serial;
         let mut sets: Option<(Replaying, Off)> = None;
-        // What the transactions so far did to the notes of this zone, by identity: the notes that
-        // a record took, or `None` where it lost its own. A record with notes that a transaction
+        // What the transactions so far did to the notes of this zone, by identity: the notes that a
+        // record took, or `None` where it lost its own. A record with notes that a transaction
         // deleted, and that the zone after it holds neither served nor off, loses them there, in
-        // the replay one by one, though a later transaction adds it again. Then
-        // the notes of the transaction apply. The map holds an identity only where it differs
-        // from this zone, so it never holds more than the notes of this zone and those that the
-        // run gave, however long the run (review CR-003). It applies to the zone built at the end,
-        // which carries the notes of this zone, so a fold copies the notes once.
+        // the replay one by one, though a later transaction adds it again. Then the notes of the
+        // transaction apply. The map holds an identity only where it differs from this zone, so it
+        // never holds more than the notes of this zone and those that the run gave, however long
+        // the run. It applies to the zone built at the end, which carries the notes of this zone,
+        // so a fold copies the notes once.
         let mut changed: HashMap<RecordKey, Option<Notes>> = HashMap::new();
         for transaction in transactions {
             if !Self::alone(transaction, serial).ok()? {
@@ -500,7 +499,7 @@ impl Zone {
             return Err(ReplayError::NotedSoa { sequence });
         }
         // A time goes on a record that a change adds as new and nowhere else, and only within the
-        // range of a mark (ADR-156 points 2 and 5).
+        // range of a mark.
         for added in &transaction.added {
             let Some(time) = added.refreshed else {
                 continue;
@@ -635,14 +634,14 @@ impl Zone {
             after: transaction.serial_after,
         };
         // The keys that this frame adds or turns on. A set or a clear reads the sets as the
-        // removals left them, so a later add of such a key is no time change: it is a second add
-        // of one record, or a time on a record that the frame turned on. Review found both read as
-        // time changes (A1N-001).
+        // removals left them, so a later add of such a key is no time change: it is a second add of
+        // one record, or a time on a record that the frame turned on. Review found both read as
+        // time changes.
         let mut brought: HashSet<RecordKey> = HashSet::new();
-        // The keys whose time this frame changed. A second time change of one record in a frame
-        // is refused, as a second add of one record is: no writer writes one, and the bound of the
+        // The keys whose time this frame changed. A second time change of one record in a frame is
+        // refused, as a second add of one record is: no writer writes one, and the bound of the
         // text counts each time change once. Review found two sets of one record replayed last
-        // wins (B1C-003).
+        // wins.
         let mut retimed: HashSet<RecordKey> = HashSet::new();
         for added in &transaction.added {
             let record = &added.record;
@@ -651,7 +650,7 @@ impl Zone {
                 Addition::New => {
                     // The time of the add as a `Refreshed`. `alone` refused a time out of range
                     // already, and this refuses it again where a caller skips `alone`, rather than
-                    // read it as a clear (review B1N-005, B2N-008).
+                    // read it as a clear.
                     let time = match added.refreshed {
                         None => None,
                         Some(raw) => Some(
@@ -660,8 +659,8 @@ impl Zone {
                         ),
                     };
                     // The SOA never ages, so an add of it is never a time change. The check comes
-                    // before the set or the clear, so a frame at an equal serial cannot clear
-                    // the time of the SOA. Review found it read as one (A1P-006).
+                    // before the set or the clear, so a frame at an equal serial cannot clear the
+                    // time of the SOA. Review found it read as one.
                     let soa = record.record_type() == RecordType::SOA;
                     if soa && added.refreshed.is_some() {
                         return Err(ReplayError::TimedSoa { sequence });
@@ -715,7 +714,7 @@ impl Zone {
                     continue;
                 }
                 // A change of times alone turns nothing on and adds nothing off. `Zone::alone`
-                // refuses both already, and this holds the replay to it on its own (A1N-004).
+                // refuses both already, and this holds the replay to it on its own.
                 Addition::TurnedOn | Addition::AddedOff if times_alone => {
                     return Err(not_ahead());
                 }
@@ -1032,11 +1031,11 @@ mod tests {
 
     /// A record of the list is found by the identity of a record of a set: its owner in any case,
     /// its type and its canonical data, and not its lifetime. A record turned on in another case
-    /// and with another lifetime is served as the transaction writes it, and one deleted while
-    /// off with a name of its data in another case leaves the list. `Transaction::change` reads
-    /// the pair as turned on, and a record removed and added off with another lifetime as a
-    /// deletion and an add off, because the replay moves the record removed as it is. Review found
-    /// the list taken as written, so such a record turned on stopped the zone (OF1-001).
+    /// and with another lifetime is served as the transaction writes it, and one deleted while off
+    /// with a name of its data in another case leaves the list. `Transaction::change` reads the
+    /// pair as turned on, and a record removed and added off with another lifetime as a deletion
+    /// and an add off, because the replay moves the record removed as it is. Review found the list
+    /// taken as written, so such a record turned on stopped the zone.
     #[test]
     fn a_record_of_the_list_is_found_by_its_identity() {
         let zone = Zone::read(
@@ -1469,8 +1468,8 @@ mod tests {
 
     /// A journal whose zone breaks a rule after one transaction, and a later one mends, replays
     /// with the fold to the mended zone, where the replay one by one refuses the first. This is the
-    /// one difference of the fold, which `05-dynamic-updates.md` names. A zone at its head that
-    /// breaks a rule is refused as the replay one by one refuses it.
+    /// one difference of the fold. A zone at its head that breaks a rule is refused as the replay
+    /// one by one refuses it.
     #[test]
     fn a_fold_checks_the_rules_of_a_zone_at_the_head() {
         let start = zone();

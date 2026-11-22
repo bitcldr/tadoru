@@ -1,6 +1,5 @@
 //! The mark `;expires=` of a record, read where the zone has `record_expiry`, its refusals, its
-//! round trip through the export, and the rewrite of a line that holds it (ADR-334 points 1 and 2,
-//! task 6 of `11-console-parity/01-zone-editing.md`).
+//! round trip through the export, and the rewrite of a line that holds it.
 
 use std::collections::HashMap;
 

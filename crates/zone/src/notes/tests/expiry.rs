@@ -1,6 +1,6 @@
 //! The expiry time of a record in its notes, the export of its mark, its bound and its carry
-//! through a change (ADR-334 points 1, 2 and 5, task 6 of `11-console-parity/01-zone-editing.md`).
-//! The zones here take their expiry times through `Zone::keep_notes`, as a writer gives them.
+//! through a change. The zones here take their expiry times through `Zone::keep_notes`, as a writer
+//! gives them.
 
 use std::collections::HashMap;
 
@@ -132,7 +132,7 @@ fn a_comment_that_would_read_as_a_mark_is_written_with_a_space() {
     assert_eq!(plain.respaced().len(), 1);
 }
 
-/// The bound of ADR-094 counts 32 octets for each record with an expiry time, served or off, as
+/// The bound of the text counts 32 octets for each record with an expiry time, served or off, as
 /// for a time of aging, and a change counts them where a record leaves. Breaks: count no expiry in
 /// `Notes::text_bound`, and the bound does not move.
 #[test]

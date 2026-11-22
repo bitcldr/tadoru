@@ -213,11 +213,11 @@ fn rule_3_the_same_soa_and_content_keep_the_list() {
     assert_eq!(list(&changed.zones).len(), 2);
 }
 
-/// A freeze gives the zone a new `Arc` and keeps its list (`Zones::with_frozen`), so the reader of
-/// ADR-318 finds the list through the frozen zone itself: it ends at the frozen zone, and its
-/// digest is the digest of the frozen zone, because a freeze changes no record. The control: a
-/// zone that `with_zone` puts in place, with the same records, has no list. Break: a freeze that
-/// drops the list, as the other setters do, leaves the frozen zone with none.
+/// A freeze gives the zone a new `Arc` and keeps its list (`Zones::with_frozen`), so the reader
+/// finds the list through the frozen zone itself: it ends at the frozen zone, and its digest is the
+/// digest of the frozen zone, because a freeze changes no record. The control: a zone that
+/// `with_zone` puts in place, with the same records, has no list. Break: a freeze that drops the
+/// list, as the other setters do, leaves the frozen zone with none.
 #[test]
 fn a_frozen_zone_keeps_a_list_that_ends_at_it_with_its_digest() {
     let live = holding();
@@ -240,10 +240,10 @@ fn a_frozen_zone_keeps_a_list_that_ends_at_it_with_its_digest() {
     assert_eq!(replaced.differences(&held(&replaced)), None);
 }
 
-/// At the serial of the list, another SOA record (MNAME in another case alone), or another
-/// content under the same SOA, starts the list empty with `digest`, for a journal publish too.
-/// The publish computes the digest of the zone after itself, so the digest of the old content
-/// cannot keep the old list (IX2P-001). The control, the same content, keeps the list.
+/// At the serial of the list, another SOA record (MNAME in another case alone), or another content
+/// under the same SOA, starts the list empty with `digest`, for a journal publish too. The publish
+/// computes the digest of the zone after itself, so the digest of the old content cannot keep the
+/// old list. The control, the same content, keeps the list.
 #[test]
 fn rule_4_the_serial_of_the_list_with_another_content_starts_empty() {
     let live = holding();
@@ -361,8 +361,8 @@ fn a_chain_of_publishes_applies_from_each_start() {
     );
 }
 
-/// A publish of a zone that the set does not hold as an operator's zone, and one that names a
-/// zone twice in either order, is refused whole, and both sets keep what they held (IX2P-002).
+/// A publish of a zone that the set does not hold as an operator's zone, and one that names a zone
+/// twice in either order, is refused whole, and both sets keep what they held.
 #[test]
 fn a_publish_of_an_unknown_zone_or_of_one_zone_twice_is_refused_whole() {
     let live = holding();
@@ -558,7 +558,7 @@ fn a_journal_difference_of_exactly_the_room_is_kept_and_one_octet_more_is_bound(
 
 /// An operator's zone may carry the id of a zone that this build serves itself. A publish of that
 /// id publishes the operator's zone, which then reads its list, and the built-in zone of the same
-/// id still reads none (C-001 of the review).
+/// id still reads none.
 #[test]
 fn a_publish_of_an_id_that_a_built_in_zone_carries_publishes_the_operators_zone() {
     let built_in = Zones::new(Vec::new(), Served::Upstream)

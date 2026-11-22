@@ -1,6 +1,5 @@
 //! The records of a zone file to merge into a zone that exists, and the edit of the planner for
-//! them (`11-console-parity/01-zone-editing.md`, "The import into a zone that exists", reviews
-//! ZE-A-003 and ZE-A-015).
+//! them.
 //!
 //! [`RecordImport::read`] reads and checks the file alone, before any lock: the reader of a master
 //! file with the apex as its origin, at most [`MAX_IMPORT_RECORDS`] records, the SOA records and
