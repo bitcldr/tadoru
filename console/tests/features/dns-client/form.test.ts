@@ -1,7 +1,6 @@
-// The form of the DNS client (docs/07-parity/04-tools.md, "The layout of the DNS client" and "The
-// form of the DNS client"). The tests run no browser, so they read the source of form.tsx: every
-// field has its info button and its short help, the rows keep their order, and the button
-// "Options" gives the count of the changed options.
+// The form of the DNS client. The tests run no browser, so they read the source of
+// form.tsx: every field has its info button and its short help, the rows keep their
+// order, and the button "Options" gives the count of the changed options.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
@@ -112,7 +111,7 @@ test("from 56rem of the form, the groups of Options fill two columns, row by row
   }
 })
 
-// Task 8h: Options stands in three groups, each a fieldset with its heading, in a fixed order, and
+// Options stands in three groups, each a fieldset with its heading, in a fixed order, and
 // each cell of the grid is one whole group. In each group the switches come first, and the
 // field with an input last.
 test("Options stands in three groups: the question, EDNS and the attempts", () => {
@@ -139,8 +138,8 @@ test("Options stands in three groups: the question, EDNS and the attempts", () =
   assert.doesNotMatch(panel.slice(0, panel.indexOf(">")), /\bborder|\bp[lx]-/)
 })
 
-// Task 8h: the DO bit and the payload size stand under "Send EDNS", and
-// they are disabled while EDNS is off, in place of a hide, so no field moves.
+// The DO bit and the payload size stand under "Send EDNS", and they are
+// disabled while EDNS is off, in place of a hide, so no field moves.
 test("the DO bit and the payload size stand under Send EDNS and are disabled without it", () => {
   const panel = panelOf()
   assert.doesNotMatch(SOURCE, /fields\.edns \?/, "a part of the form hides without EDNS")
@@ -182,7 +181,7 @@ test("the DO bit and the payload size stand under Send EDNS and are disabled wit
   }
 })
 
-// Task 8h: the switch sits in the middle of a box as high as the line of the label, so the switch,
+// The switch sits in the middle of a box as high as the line of the label, so the switch,
 // the label and its info button share one line, and the short help starts under the label.
 test("the switch shares the line of its label", () => {
   const toggle = bodyOf("Toggle")
@@ -295,8 +294,8 @@ test("the placeholders of Payload size and Time of one attempt show the defaults
   assert.doesNotMatch(SOURCE, /placeholder="(1232|3000)"/)
 })
 
-// Task 8f: while Server starts with a scheme that the server reads, Transport shows its transport
-// and cannot change, and its line says that the scheme sets it and names the transport.
+// While Server starts with a scheme that the server reads, Transport shows its transport and
+// cannot change, and its line says that the scheme sets it and names the transport.
 // The choice of the user stays in the fields, so it shows again when the scheme goes. The test of
 // ask.ts holds the body, shownTransport and transportAfterPick.
 test("Transport shows the transport of the scheme of Server, disabled, with its own line", () => {
@@ -343,10 +342,10 @@ test("a refusal of a locked field from an ask before the lock does not show unde
   assert.match(SOURCE, /const errors = shownErrors\(checked \?\? refusal, fields\)/)
 })
 
-// C88-A-006: the form tells the page each change of its locked fields, and the page keeps the lock
-// that held as the last problem landed. A refusal of a field that was locked then shows under the
-// form (placeOf of states.ts, whose test holds the places), and a later change of the lock does
-// not move it.
+// The form tells the page each change of its locked fields, and the page keeps the lock that held
+// as the last problem landed. A refusal of a field that was locked then shows under the form
+// (placeOf of states.ts, whose test holds the places), and a later change of the lock does not
+// move it.
 test("the page places a refusal by the lock that held as it landed", () => {
   assert.match(SOURCE, /useEffect\(\(\) => onLockChange\(locked\), \[locked, onLockChange\]\)/)
   const page = readFileSync(join(ROOT, "features", "dns-client", "page.tsx"), "utf8")

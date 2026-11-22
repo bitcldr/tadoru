@@ -1,9 +1,9 @@
-// The rows of the query log of features/query-log/table.tsx, rendered (UI-12, UI-19, task 14 of
-// docs/07-parity/07-audit-fixes.md). A row opens the path panel through a button in its first
-// cell. Enter and Space on that button open the panel, a click elsewhere on the row opens it too,
-// and the focus comes back to the button when the panel closes. A screen reader hears the name of
-// the query in the name of the button, in the wide table and on a phone. The server is a stub of
-// fetch that answers 404, so the panel has no devices to read.
+// The rows of the query log of features/query-log/table.tsx, rendered. A row opens the path panel
+// through a button in its first cell. Enter and Space on that button open the panel, a click
+// elsewhere on the row opens it too, and the focus comes back to the button when the panel
+// closes. A screen reader hears the name of the query in the name of the button, in the wide
+// table and on a phone. The server is a stub of fetch that answers 404, so the panel has no
+// devices to read.
 import assert from "node:assert/strict"
 
 import { QueryClientProvider } from "@tanstack/react-query"

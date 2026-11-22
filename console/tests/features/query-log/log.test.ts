@@ -99,8 +99,8 @@ test("a count sends the after of the newest page, with the filters and the size"
 })
 
 // A count with no filter of the page would count rows that the page never
-// shows.
-// NC-P-002: the count with after sends the same part of the name as the pages.
+// shows. The count with after sends the same part of the name as the
+// pages.
 test("a count sends the part of the name, the type and the result of the page", () => {
   const filters: LogFilters = { ...NEWEST_FIRST, name: "ads", type: "A", result: "blocked" }
   const plan = pollPlan(

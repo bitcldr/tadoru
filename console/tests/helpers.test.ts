@@ -1,5 +1,5 @@
-// 07-server-state.md, "The test helpers of fetch". The client of Hey API calls
-// fetch(request), and the stubs keep the path, the headers, the body and the signal of each call.
+// The client of Hey API calls fetch(request), and the stubs keep the path, the headers, the body
+// and the signal of each call.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { setTimeout as tick } from "node:timers/promises"

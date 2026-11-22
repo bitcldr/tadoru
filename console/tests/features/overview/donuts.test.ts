@@ -291,7 +291,7 @@ test("each swatch of a donut is written out in full in the source", () => {
   }
 })
 
-// Decision 216: the popover of a record type says what a record of that type holds. Decision 241:
+// The popover of a record type says what a record of that type holds,
 // then an example of when a device asks for it.
 test("each record type of the ring has a fact and an example for its popover, with their text", () => {
   for (const key of ["A", "AAAA", "HTTPS", "PTR", "TXT"] as const) {
@@ -374,9 +374,9 @@ test("transportsDonut sums the transports of the hours, in a fixed order", () =>
   assert.equal(donut.missing, 0)
 })
 
-// Server 11.05 task 21: a query over DNS over HTTPS on HTTP/3 counts in `h3`, its own part between
-// DoH and DoQ, and not in Other. An hour that an older build counted has h3 at 0 and holds those
-// queries in `https`, so they stay in DoH.
+// A query over DNS over HTTPS on HTTP/3 counts in `h3`, its own part between DoH and DoQ, and
+// not in Other. An hour that an older build counted has h3 at 0 and holds those queries in
+// `https`, so they stay in DoH.
 test("transportsDonut counts h3 as its own part, after DoH", () => {
   const donut = transportsDonut([
     hour(0, { queries: 27, transports: { udp: 10, tcp: 0, tls: 0, https: 4, h3: 9, quic: 4 } }),
@@ -445,10 +445,10 @@ test("each transport has its words, its meaning and a neutral shade in the order
   )
 })
 
-// Decision 216: the popover of a transport names the settings of the node where the server
-// answers it, with the port that an address there takes where it names none. The server answers
-// plain DNS on 5300 by default, not 53. Each port is held to the description of its setting in the
-// OpenAPI document, and each setting is named by its label on the page of the node.
+// The popover of a transport names the settings of the node where the server answers it, with the
+// port that an address there takes where it names none. The server answers plain DNS on 5300 by
+// default, not 53. Each port is held to the description of its setting in the OpenAPI document,
+// and each setting is named by its label on the page of the node.
 test("each transport names its settings and their ports, as the OpenAPI document gives them", () => {
   const document = JSON.parse(readFileSync(new URL("../../fixtures/openapi.json", import.meta.url), "utf8")) as {
     components: { schemas: { Node: { properties: Record<string, { description: string }> } } }
@@ -460,7 +460,7 @@ test("each transport names its settings and their ports, as the OpenAPI document
     assert.ok(facts.length > 0, key)
     const texts = facts.map((fact) => english(fact.key) as string)
     for (const text of texts) assert.equal(typeof text, "string", key)
-    // Decision 241: how the transport works, then an example of a device that uses it.
+    // How the transport works, then an example of a device that uses it.
     assert.deepEqual(
       facts.slice(0, 2).map((fact) => fact.key),
       [`overview.transportParts.${key}.about`, `overview.transportParts.${key}.example`],
@@ -538,8 +538,8 @@ test("each donut of categories gives its own line of the queries with no part", 
   assert.match(english(types.key) as string, /queries have no record type/)
 })
 
-// Decision 140 of the maintainer: "How answered" has six parts by source that add up to the
-// queries, and Failed is a line under the ring.
+// "How answered" has six parts by source that add up to the queries,
+// and Failed is a line under the ring.
 const BY_SOURCE: Partial<Hour> = {
   queries: 90,
   cached: 30,
@@ -693,8 +693,9 @@ test("the Cached part of the donut by source is more than the cached answers of 
   assert.equal(cached, 35)
 })
 
-// Decision 216: each row of the legend opens a popover with the meaning of its part and more facts.
-// Decision 241: a part by source says what it means, then gives an example of when it happens.
+// Each row of the legend opens a popover with the meaning of its part
+// and more facts. A part by source says what it means, then gives an
+// example of when it happens.
 // Written by this server gives each of its three codes with an example.
 test("each part by source has its facts and an example for its popover, and the four parts of the chart have none", () => {
   const names = (key: string) => (SOURCE_LOOKS[key as keyof typeof SOURCE_LOOKS].facts ?? []).map((fact) => fact.key)

@@ -1,10 +1,10 @@
-// "Code that Node runs" of 06-typescript-style.md: node --test loads each pure
-// file with the type stripping of Node, with no build step. So a pure file
-// imports its code with a relative path that ends in .ts, and imports no
-// React package, no .tsx file and no hook. An import type line is not a value
-// import, because type stripping removes the whole line. A folder never holds
-// x.ts and x.tsx, because an import without an extension cannot tell them
-// apart.
+// The rule "Code that Node runs" of the TypeScript style: node --test loads
+// each pure file with the type stripping of Node, with no build step. So a
+// pure file imports its code with a relative path that ends in .ts, and
+// imports no React package, no .tsx file and no hook. An import type line is
+// not a value import, because type stripping removes the whole line. A folder
+// never holds x.ts and x.tsx, because an import without an extension cannot
+// tell them apart.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { stripTypeScriptTypes } from "node:module"

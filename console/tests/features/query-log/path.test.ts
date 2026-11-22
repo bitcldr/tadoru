@@ -210,9 +210,9 @@ test("a step of the forwarding mode has no zone, and each transport has its word
   )
 })
 
-// Each transport of a step that the server names in its OpenAPI document has words of its own, so
-// a word that the server adds, such as h3 with server 11.05 task 17, fails this test until the
-// console names it. A word that no document of this console holds still shows as "other".
+// Each transport of a step that the server names in its OpenAPI document has words of its
+// own, so a word that the server adds, such as h3, fails this test until the console
+// names it. A word that no document of this console holds still shows as "other".
 test("each transport of a step in the OpenAPI document has its own words", () => {
   const document = JSON.parse(readFileSync(new URL("../../fixtures/openapi.json", import.meta.url), "utf8")) as {
     components: { schemas: { QueryStepProtocol: { enum: Step["protocol"][] } } }
@@ -507,10 +507,10 @@ test("extendedErrorName gives the name of the IANA registry, or null", () => {
   assert.equal(extendedErrorName(36), null)
 })
 
-// Decision 241: under the description of a code comes an example of when it comes. A query gets
-// the example of its code, where the console has one. An update gets one line that says what a
-// dynamic update is, whatever its code. A line that says what the answer means in place of the
-// code, such as a block, gets no example.
+// Under the description of a code comes an example of when it comes. A query gets the example
+// of its code, where the console has one. An update gets one line that says what a dynamic
+// update is, whatever its code. A line that says what the answer means in place of the code,
+// such as a block, gets no example.
 test("the answer gives an example of when its code comes, where one fits", () => {
   for (const [rcode, name] of [
     [1, "FORMERR"],

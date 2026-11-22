@@ -334,8 +334,8 @@ test("the browser keeps no list of what the user types in Server, and does not c
   assert.ok(input.includes("spellCheck={false}"), "Server has no spellCheck off")
 })
 
-// ADR-079 and ADR-081: no hidden input of the form holds the text of Server, and the list never
-// takes it in. A name on the root of the Autocomplete gives the form a hidden input.
+// No hidden input of the form holds the text of Server, and the list never takes it in. A name
+// on the root of the Autocomplete gives the form a hidden input.
 // The opening tag of a JSX element, from its < to the > that ends it. A > inside braces, such as
 // the arrow of a callback, or inside a string, does not end the tag.
 function openingTag(source: string, name: string): string {
@@ -376,7 +376,7 @@ test("the list of Server has no name for the form, and is made of the static lis
   assert.match(root, /\bonValueChange=/, "the tag of Autocomplete.Root ends too soon")
   assert.doesNotMatch(root, /\bname=/)
   assert.doesNotMatch(box, /\binputRef\b|\bsubmitOnItemClick\b/)
-  // C77-A-201: a change that textChangeOf keeps returns before the text of the form changes.
+  // A change that textChangeOf keeps returns before the text of the form changes.
   const change = box.slice(box.indexOf("onValueChange="), box.indexOf("onChange(text)"))
   assert.match(change, /const change = textChangeOf\(details\.reason\)\s+if \(change === "keep"\) return\s/)
   assert.match(box, /const groups = useMemo\(\(\) => serverGroups\(local\), \[local\]\)/)

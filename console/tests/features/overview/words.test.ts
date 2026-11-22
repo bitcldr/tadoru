@@ -16,7 +16,7 @@ type CertificateState = NonNullable<Health["certificates"]>[number]["state"]
 type BlockingState = NonNullable<Health["blocking_disabled"]>["state"]
 type SecretReason = NonNullable<Health["secrets"]>[number]["reason"]
 
-// The 15 reasons of an unreadable secret of the node (server 11.07 task 7).
+// The 15 reasons of an unreadable secret of the node.
 const SECRET_REASONS: SecretReason[] = [
   "link",
   "not_a_file",
@@ -131,8 +131,8 @@ test("each key that the helpers give has a text", () => {
   for (const key of secrets) assert.ok(table.has(key), `the words table has no ${key}`)
 })
 
-// Decision 241: each problem of the status icon has a second line that says what it means and
-// what to do, so each key that the helpers give has its line of help, also the restart.
+// Each problem of the status icon has a second line that says what it means and what to
+// do, so each key that the helpers give has its line of help, also the restart.
 test("each problem that the helpers give has its line of help", () => {
   const sick: Health = {
     live: true,
@@ -233,10 +233,10 @@ test("each problem that the helpers give has its line of help", () => {
   for (const key of helps) assert.ok(table.has(key), `the words table has no ${key}`)
 })
 
-// 07.01 task 13c: the help of a certificate that the server makes names the causes of that source,
-// not ACME, and sends the user to the entry of the troubleshooting page of the server. The clock
-// that the server does not trust yet is the cause of each state, and a busy store, such as a
-// backup, is a cause of a failed renewal, which the server tries again every minute.
+// The help of a certificate that the server makes names the causes of that source, not ACME, and
+// sends the user to the entry of the troubleshooting page of the server. The clock that the
+// server does not trust yet is the cause of each state, and a busy store, such as a backup, is a
+// cause of a failed renewal, which the server tries again every minute.
 test("the help of a self-signed certificate names its own causes and the troubleshooting entry", () => {
   const help = (state: string) => String(english(`overview.health.help.certificate.selfSigned.${state}`))
   const clock = `"${english("settingsFields.node.clock_grace_minutes.label")}"`
@@ -244,13 +244,13 @@ test("the help of a self-signed certificate names its own causes and the trouble
     assert.ok(help(state).includes('"A self-signed certificate that does not serve"'), state)
     assert.ok(!help(state).includes("ACME"), state)
   }
-  // OC-A-001: the server reports a renewal that the clock blocks as renewal_failing, then expired.
+  // The server reports a renewal that the clock blocks as renewal_failing, then expired.
   // So expires_soon means that no renewal ran, and its help points to the store, the log and a
   // restart, and names the line of a failed renewal for the clock.
   for (const state of ["expired", "renewal_failing"]) {
     assert.ok(help(state).includes("does not trust the clock"), state)
     assert.ok(help(state).includes(clock), state)
-    // OC-A-003: an untrusted clock stops only a certificate that ends later.
+    // An untrusted clock stops only a certificate that ends later.
     assert.ok(help(state).includes("cannot make a certificate that ends later"), state)
   }
   assert.ok(help("expires_soon").includes("no renewal ran"))
@@ -260,14 +260,14 @@ test("the help of a self-signed certificate names its own causes and the trouble
   const failed = String(english("overview.health.certificate.renewal_failing")).split("}} ")[1]
   assert.ok(help("expires_soon").includes(`"${failed}"`))
   assert.ok(!help("expires_soon").includes(clock))
-  // OC-A-002: a certificate that waits is tried every minute, and the rest at the hourly check.
+  // A certificate that waits is tried every minute, and the rest at the hourly check.
   assert.ok(help("renewal_failing").includes("backup"))
   assert.ok(help("renewal_failing").includes("every minute"))
   assert.ok(help("renewal_failing").includes("every hour"))
   assert.ok(help("expired").includes("tadoru health"))
 })
 
-// FS-A-002: a refused read of the files is reload_failed both where an older
+// A refused read of the files is reload_failed both where an older
 // certificate still serves (with expires_at) and where none served yet (with
 // none). Its one line of help says what each case means, and so does the
 // line of a file that waits for its first read.
@@ -297,9 +297,9 @@ test("the help of a refused read holds with and without a certificate that serve
   assert.match(waiting as string, /no certificate serves/)
 })
 
-// C78-A-001: a certificate serves, and the password of its PKCS #12 file
-// changes while a revision lands. The server sends reload_failed with
-// expires_at and the problem PASSWORD_MOVED of tadoru/src/listeners.rs.
+// A certificate serves, and the password of its PKCS #12 file changes
+// while a revision lands. The server sends reload_failed with expires_at
+// and the problem PASSWORD_MOVED of tadoru/src/listeners.rs.
 // Nothing was refused, so the help names this case too, and asks for a fix
 // only where the words name a refusal.
 test("the help of reload_failed holds for a password that waits for the next read", () => {
@@ -328,8 +328,8 @@ test("the help of reload_failed holds for a password that waits for the next rea
   assert.match(help as string, /If they name a refusal, fix what they name/)
 })
 
-// The labels of the cards (01-shell.md, the labels of the values): each key is in
-// the source and in the words table.
+// The labels of the cards: each key is in the source and in the words
+// table.
 test("the labels of the values use keys of the table", () => {
   const source = ["features/overview/cards.tsx"]
     .map((path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"))
@@ -350,9 +350,9 @@ test("the labels of the values use keys of the table", () => {
   }
 })
 
-// The three percentiles are of the whole range, as the other cards are, so
-// the card names the range and no single hour (decision 179 of the
-// maintainer). The line of the slowest hour is gone: the chart shows each hour.
+// The three percentiles are of the whole range, as the other cards are, so the
+// card names the range and no single hour. The line of the slowest hour is
+// gone: the chart shows each hour.
 test("the response time card names the range beside its title, and no hour", () => {
   const source = readFileSync(new URL("../../../features/overview/cards.tsx", import.meta.url), "utf8")
   const title = source.indexOf('t("overview.cards.responseTime")')
@@ -388,8 +388,8 @@ test("the list of response times has the range as its description", () => {
 })
 
 // Query activity covers the range too, so it names the range beside its
-// title, as Response time does. Blocklists shows a current count, which no
-// range changes, so it names none (decisions 184 and 185 of the maintainer).
+// title, as Response time does. Blocklists shows a current count, which
+// no range changes, so it names none.
 test("the query activity card names the range beside its title, and Blocklists names none", () => {
   const source = readFileSync(new URL("../../../features/overview/cards.tsx", import.meta.url), "utf8")
   assert.match(
@@ -410,8 +410,8 @@ test("the three cards share the five rows of the grid", () => {
   assert.equal(source.match(/<Card\n/g)?.length, 3)
 })
 
-// The note of an hour that is behind shows only where the card says so, in the notes under the
-// figures, with the other notes (decision 212 of the maintainer).
+// The note of an hour that is behind shows only where the card says so, in the
+// notes under the figures, with the other notes.
 test("the response time card shows the note of an hour that is behind with its other notes", () => {
   const source = readFileSync(new URL("../../../features/overview/cards.tsx", import.meta.url), "utf8")
   assert.match(source, /\{card\.note \|\| card\.behind \? \(\s*<div className="flex flex-col gap-1">/)
@@ -419,7 +419,7 @@ test("the response time card shows the note of an hour that is behind with its o
     source,
     /return <p className="text-muted-foreground text-sm">\{t\("overview\.cards\.latencyBehind"\)\}<\/p>/,
   )
-  // The empty card and the card with no times show the note under their line (Athena BH-A-001).
+  // The empty card and the card with no times show the note under their line.
   assert.match(
     source,
     /\{t\(card\.kind === "empty" \? "overview\.noQueries" : "overview\.cards\.latencyNone"\)\}\s*<\/p>\s*\{card\.behind \? <BehindNote \/> : null\}/,

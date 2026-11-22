@@ -118,9 +118,9 @@ test("a range whose hours keep no times has no figures", () => {
   assert.deepEqual(latencyCard(latency(answer)), { kind: "none", behind: false })
 })
 
-// The figures start at `since` where the server left hours out (decision 161
-// of the maintainer). Where every question is counted, a later `since` is only
-// a quiet first hour, and the card does not name it.
+// The figures start at `since` where the server left hours out. Where
+// every question is counted, a later `since` is only a quiet first
+// hour, and the card does not name it.
 test("the card names the hour where the times start only where hours were left out", () => {
   const later = START + 5 * HOUR_MS
   assert.deepEqual(cardNote(latency({ answers: 30, queries: 40, since: later })), { kind: "since", hour: later })
@@ -135,15 +135,15 @@ test("hours left out after the first hour of the range give the general note", (
   assert.deepEqual(cardNote(latency({ answers: 30, queries: 40, since: START - HOUR_MS })), { kind: "some" })
 })
 
-// Every range ends now, so an hour is nearly always still being counted.
-// The card has no note of it (Zeus, review RC-002).
+// Every range ends now, so an hour is nearly always still being counted. The
+// card has no note of it.
 test("the card has no note of an hour that is still being counted", () => {
   assert.equal(cardNote(latency({ counting: true })), null)
 })
 
-// An hour that is behind gives only what the last fold counted, so the times can be minutes behind
-// the query log. It is rare, so it has a note, beside the note of the hours left out (decision 212
-// of the maintainer).
+// An hour that is behind gives only what the last fold counted, so the times can be
+// minutes behind the query log. It is rare, so it has a note, beside the note of the
+// hours left out.
 test("the card says where an hour of the range is behind, and not where it is only counted", () => {
   assert.equal(cardBehind(latency({ counting: true })), false)
   assert.equal(cardBehind(latency({ counting: true, behind: true })), true)
@@ -161,8 +161,9 @@ test("the note of an hour that is behind shows beside the note of the hours left
   assert.equal(some.behind, true)
 })
 
-// An hour with no bucket before its first fold counts no query yet, and the server marks the range
-// behind all the same (Athena BH-A-001). So an empty card and a card with no times carry the note.
+// An hour with no bucket before its first fold counts no query yet, and the
+// server marks the range behind all the same. So an empty card and a card with
+// no times carry the note.
 test("a card with no figures keeps the note of an hour that is behind", () => {
   const none = { p50: undefined, p95: undefined, p99: undefined, since: undefined, counting: true, behind: true }
   assert.deepEqual(latencyCard(latency({ ...none, answers: 0, queries: 0 })), { kind: "empty", behind: true })

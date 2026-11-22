@@ -288,7 +288,8 @@ test("the group This server matches its words too", () => {
   )
 })
 
-// C77-A-201: Escape on a closed list makes Base UI empty the text with the reason "escape-key".
+// Escape on a closed list makes Base UI empty the text with the reason
+// "escape-key".
 // The field keeps its text, so a second Escape loses nothing.
 test("Escape keeps the text, a pick puts the entry, and every other reason is typing", () => {
   assert.equal(textChangeOf("escape-key"), "keep")

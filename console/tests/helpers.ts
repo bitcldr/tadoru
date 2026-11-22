@@ -133,15 +133,15 @@ export function sourceFiles(folder: string = ROOT): string[] {
 }
 
 // The one file that may use web storage, and its one use: the key "theme" of
-// localStorage (ADR-045.6). The file also names the type of the stand-in of
-// localStorage, which a test passes. The words can stand in a comment, so the
-// check skips comment lines and looks for code that reads them as names.
+// localStorage. The file also names the type of the stand-in of localStorage,
+// which a test passes. The words can stand in a comment, so the check skips
+// comment lines and looks for code that reads them as names.
 const THEME_FILE = join("lib", "theme.ts")
 const THEME_KEY_USE = /\blocalStorage\.(getItem|setItem)\("theme"[,)]/g
 const THEME_STORAGE_TYPE = 'localStorage: Pick<Storage, "getItem" | "setItem">'
 
-// Whether the file at path, relative to the repository, uses
-// localStorage, sessionStorage or indexedDB against ADR-003.
+// Whether the file at path, relative to the repository, uses localStorage,
+// sessionStorage or indexedDB, which nothing secret may use.
 export function usesWebStorage(path: string, source: string): boolean {
   let code = source
     .split("\n")

@@ -487,9 +487,9 @@ test("afterPass of a running answer or a failure reads the whole list again", ()
   assert.equal(afterPass(sources, { ok: false, problem: another }), null)
 })
 
-// The setting Blocking of blocking.toml. Only false
-// turns blocking off. A server before 11.02 task 8 sends no key, and the
-// schema allows null, so both read as on.
+// The setting Blocking of blocking.toml. Only false turns blocking off.
+// An older server sends no key, and the schema allows null, so both
+// read as on.
 test("settingOffShown is true for enabled false alone", () => {
   assert.equal(settingOffShown({ enabled: false }), true)
   assert.equal(settingOffShown({ enabled: true }), false)
@@ -573,8 +573,7 @@ test("nextReadWait runs no timer where nothing can change", () => {
   assert.equal(nextReadWait(source({ next_at: NEXT }), AT_MS, NEXT_MS + 1, NEXT_MS + 1), null)
 })
 
-// Task 7a: the menu of a row (docs/07-parity/03-blocklists.md, "The row of an
-// uploaded list").
+// The menu of a row.
 const UPLOADED = { id: "ours", path: "blocklists/ours.txt" }
 const OTHER_PATH = { id: "local", path: "lists/local.txt" }
 const AT_URL = { id: "pro", url: "https://cdn.example/pro.txt" }
@@ -616,7 +615,7 @@ test("downloadProblem names the list, and reads again after a 404 or a 409 no-li
   assert.deepEqual(downloadProblem(of(409, "/problems/stale-revision"), "ours"), { phrase, readAgain: false })
 })
 
-// Task 7b: the review of "Delete" and its answers.
+// The review of "Delete" and its answers.
 const FACT_LABELS = ["blocklists.review.list", "blocklists.dialog.action", "blocklists.review.where"]
 
 test("deleteReview of a block list with no group names the list, its action and its file", () => {
@@ -683,8 +682,9 @@ test("deleteAnswer gives each outcome of the delete its place", () => {
   assert.deepEqual(deleteAnswer({ kind: "aborted" }, "ours"), { kind: "aborted" })
 })
 
-// UL-A-001: the key of a delete with an unknown outcome goes once a read shows that the delete
-// landed, so a delete of a new list of the same name never replays the old 200.
+// The key of a delete with an unknown outcome goes once a read shows that the
+// delete landed, so a delete of a new list of the same name never replays the
+// old 200.
 test("deleteKept drops the key of a delete once a read holds no uploaded list of its id", () => {
   const kept = { key: "key-1", request: { id: "ours" }, etag: '"r2"' }
   const ours = { id: "ours", path: "blocklists/ours.txt" }
@@ -705,8 +705,8 @@ test("deleteKept drops the key of a delete once a read holds no uploaded list of
   assert.equal(next.etag, '"r4"')
 })
 
-// UL-A-001R: another session can upload a new ours between the delete that landed and the next read
-// of this page. That read still holds an uploaded ours, but its tag moved, so the key goes.
+// Another session can upload a new ours between the delete that landed and the next read of
+// this page. That read still holds an uploaded ours, but its tag moved, so the key goes.
 test("deleteKept drops the key of a delete once the read moved from its tag", () => {
   const kept = { key: "key-1", request: { id: "ours" }, etag: '"r5"' }
   const ours = { id: "ours", path: "blocklists/ours.txt" }

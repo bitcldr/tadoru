@@ -1,8 +1,8 @@
 // The fold of the sidebar to a rail of icons, rendered: the frame of the
-// dashboard of components/shell/dashboard-frame.tsx with its sidebar and its top bar, on a wide
-// screen. The design is in docs/01-foundation/01-shell.md. The pure parts, such as
-// sidebarOpenFromCookie and the shortcut of the search, are in sidebar.test.ts. Each assert
-// compares a text, a number or a boolean, never an element.
+// dashboard of components/shell/dashboard-frame.tsx with its sidebar and its top bar, on a
+// wide screen. The pure parts, such as sidebarOpenFromCookie and the shortcut of the
+// search, are in sidebar.test.ts. Each assert compares a text, a number or a boolean, never
+// an element.
 import assert from "node:assert/strict"
 
 import { fireEvent, screen, waitFor, within } from "@testing-library/react"

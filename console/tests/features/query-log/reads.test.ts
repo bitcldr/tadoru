@@ -92,7 +92,7 @@ function watch(
   return { client, observer, stop, data }
 }
 
-// ADR-053. The walk keeps the pages between the newest one and the one that shows, as disabled
+// The walk keeps the pages between the newest one and the one that shows, as disabled
 // queries. "Newer" enables such a page again, and its cursor gives the same rows, so it reads
 // nothing.
 test("Newer shows a page of the walk again with no read", async () => {
@@ -206,10 +206,10 @@ test("a refused cursor of a count gives refused, and reads nothing more", async 
   older.stop()
 })
 
-// A-QL-001 and A-QL2-001. The page that shows gets a refused cursor, and its query stays enabled
-// while the log restarts, as in the panel before its next render. The restart removes the pages
-// with a cursor with no read, so the refused cursor is sent once. The newest page reads again,
-// and the next "Older" sends its new before.
+// The page that shows gets a refused cursor, and its query stays enabled while the log
+// restarts, as in the panel before its next render. The restart removes the pages with a cursor
+// with no read, so the refused cursor is sent once. The newest page reads again, and the next
+// "Older" sends its new before.
 test("a restart reads the newest page again, and never sends the refused cursor again", async () => {
   const refused = () => problem(400, { type: "/problems/bad-cursor", title: "The cursor cannot be read" })
   const { urls, send } = server(page({ before: "b1" }, row(NOW, "a")), refused, page({ before: "b2" }, row(NOW, "a")))
@@ -236,8 +236,8 @@ test("a restart reads the newest page again, and never sends the refused cursor 
   next.stop()
 })
 
-// A-QL-004. "Older" from the newest page while a poll reads it again: the read stops, so the
-// newest page keeps the copy whose before the walk took.
+// "Older" from the newest page while a poll reads it again: the read
+// stops, so the newest page keeps the copy whose before the walk took.
 test("leaving the newest page stops its read, and the page keeps the before of the walk", async () => {
   const late = heldAnswer()
   const { send } = server(page({ before: "b1" }, row(NOW, "a")), late.held)
@@ -302,7 +302,7 @@ test("a filter of the page goes with the page and its count, and the pages of ea
   stop()
 })
 
-// NC-P-002. name_contains uses no index, so a count can read its rows and find none. Its answer
+// name_contains uses no index, so a count can read its rows and find none. Its answer
 // still moves `after`, and the next count starts there. So a matching row counts once.
 test("a count of a part of a name moves after past the rows that miss, and counts a match once", async () => {
   const ads: LogFilters = { ...ALL, name: "ads" }
@@ -326,8 +326,9 @@ test("a count of a part of a name moves after past the rows that miss, and count
   stop()
 })
 
-// NC-P-002. A new part of the name is a new key, so a new walk with its own newest page. A count
-// of the old part that ends late fills only the page of the old part.
+// A new part of the name is a new key, so a new walk with its own
+// newest page. A count of the old part that ends late fills only the
+// page of the old part.
 test("a new part of the name reads its own newest page, and a late count of the old part stays out", async () => {
   const ads: LogFilters = { ...ALL, name: "ads" }
   const ad: LogFilters = { ...ALL, name: "ad" }
@@ -354,10 +355,10 @@ test("a new part of the name reads its own newest page, and a late count of the 
   fresh.stop()
 })
 
-// Decision 633 and task 22 of server 11.04: two reads that can pass over many rows run at once,
-// and a third waits a second for a place, then gets 429 busy with Retry-After: 1. Such a read has a
-// filter other than the device alone, a sort by duration, a before, or a count with a filter or a
-// range. The page reads once more after that second.
+// Two reads that can pass over many rows run at once, and a third waits a second for a place, then
+// gets 429 busy with Retry-After: 1. Such a read has a filter other than the device alone, a sort
+// by duration, a before, or a count with a filter or a range. The page reads once more after that
+// second.
 const busy = () => problem(429, { type: "/problems/busy", title: "Busy" })
 const guardBusy = () => problem(429, { type: "/problems/too-many-in-flight", title: "Too many attempts at once" })
 
@@ -397,8 +398,8 @@ test("a second busy gives the problem, and a 429 of the guard gives it at once",
   guarded.stop()
 })
 
-// RL-A-002. A filter that is not a part of a name takes a place too, so its first busy reads once
-// more after a second as well.
+// A filter that is not a part of a name takes a place too, so its first
+// busy reads once more after a second as well.
 test("the first busy of a page of a type reads that page once more after one second", async () => {
   const typed: LogFilters = { ...ALL, type: "AAAA" }
   const { urls, send } = server(busy, page({}, row(NOW, "v6.example.")))
@@ -411,9 +412,9 @@ test("the first busy of a page of a type reads that page once more after one sec
   stop()
 })
 
-// RL-A-002. Every older page takes a place, with no filter too. Its first busy reads it once more,
-// and a second one gives the problem of that page. afterProblem in paging.test.ts holds that a
-// busy keeps the walk.
+// Every older page takes a place, with no filter too. Its first busy reads it once more, and a
+// second one gives the problem of that page. afterProblem in paging.test.ts holds that a busy
+// keeps the walk.
 test("an older page reads once more after a busy, and a second busy gives the problem of that page", async () => {
   const { urls, send } = server(
     page({ before: "b1" }, row(NOW, "a")),
@@ -442,8 +443,8 @@ test("an older page reads once more after a busy, and a second busy gives the pr
   oldest.stop()
 })
 
-// RL-A-002. A count with a range or a filter takes a place. A busy count gives its problem at once,
-// with no second try, and the rows and the count stay. The next poll counts from the same after.
+// A count with a range or a filter takes a place. A busy count gives its problem at once, with
+// no second try, and the rows and the count stay. The next poll counts from the same after.
 test("a busy count gives its problem, keeps the count, and the next poll counts again from the same after", async () => {
   const day: LogFilters = { ...ALL, range: "24h" }
   const { urls, send } = server(page({}, row(NOW, "a")), busy, page({ after: "a2" }, row(NOW + 1, "n")))

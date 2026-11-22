@@ -81,9 +81,9 @@ test("every other problem shows as it came", () => {
   }
 })
 
-// C88-A-006: a refusal of a field that is locked as the reply lands, such as the payload size after
-// a switch of EDNS to off while the query ran, cannot show under that field, which is disabled and
-// shows no error. So it ends under the form, and the focus goes there.
+// A refusal of a field that is locked as the reply lands, such as the payload size after a switch
+// of EDNS to off while the query ran, cannot show under that field, which is disabled and shows no
+// error. So it ends under the form, and the focus goes there.
 const PAYLOAD = problem(422, "/problems/unusable-query", { setting: "payload_size", detail: "payload_size: too large" })
 const TRANSPORT = problem(422, "/problems/target-refused", { setting: "transport", detail: "transport: no" })
 

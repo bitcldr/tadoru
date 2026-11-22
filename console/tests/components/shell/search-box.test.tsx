@@ -1,8 +1,7 @@
-// The search box of components/shell/search-box.tsx, rendered (decision 323, the design in
-// docs/01-foundation/09-search.md, "The box"): the frame, the field of the input, the results with
-// the icon of their kind, the line of no result, the note of the zones and the footer. The box sits
-// in the router of tests/render-page.tsx, and GET /api/zones is a stub. Each assert compares a
-// text, a number or a boolean, never an element.
+// The search box of components/shell/search-box.tsx, rendered: the frame, the field of the input,
+// the results with the icon of their kind, the line of no result, the note of the zones and the
+// footer. The box sits in the router of tests/render-page.tsx, and GET /api/zones is a stub. Each
+// assert compares a text, a number or a boolean, never an element.
 import assert from "node:assert/strict"
 
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"

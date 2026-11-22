@@ -146,7 +146,7 @@ test("withRead keeps the read, drops what it makes stale, names it, and a save c
   assert.deepEqual(startSave(next, TAG)?.state.dropped, [])
 })
 
-// 07.07 task 9: the page puts the read that it shows into the state in the same render.
+// The page puts the read that it shows into the state in the same render.
 test("withShownRead takes a new read once, as withRead does, and keeps the state for the same read or none", () => {
   const edit = { kind: "edit" as const, old: NAS, line: "nas.home.arpa. IN A 192.168.1.21" }
   const state = { ...initialRecords(), draft: withEdit(initialRecords().draft, edit) }

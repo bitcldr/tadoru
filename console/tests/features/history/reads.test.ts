@@ -1,5 +1,5 @@
-// 07-server-state.md, "What each rule of today becomes": the pages of the History page are an
-// infinite query, and the rollback is a mutation that resets them.
+// The pages of the History page are an infinite query, and the rollback
+// is a mutation that resets them.
 import assert from "node:assert/strict"
 import { afterEach, test } from "node:test"
 

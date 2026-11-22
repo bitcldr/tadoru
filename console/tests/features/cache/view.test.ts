@@ -268,10 +268,9 @@ test("entryPart names the part of an entry only where the name is in another par
   assert.deepEqual(entryPart({}, { forward: "corp.example." }), { kind: "main" })
 })
 
-// A denial that came with an SOA shows that record on its own row. From 11.05
-// task 11 of the server on, a denial can come with no SOA, and then the key
-// is absent. Such a denial shows no SOA row, so no label stands over an empty
-// line.
+// A denial that came with an SOA shows that record on its own row. A newer
+// server can send a denial with no SOA, and then the key is absent. Such a
+// denial shows no SOA row, so no label stands over an empty line.
 test("denialSoa gives the SOA of a denial, and nothing for a denial with none", () => {
   const soa = "example.com. 60 IN SOA a. b. 1 2 3 4 5"
   assert.equal(denialSoa({ soa }), soa)

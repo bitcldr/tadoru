@@ -179,9 +179,9 @@ test("a failed count gives its problem, and a stopped count gives nothing", asyn
   stop()
 })
 
-// ADR-073.4. A page with a cursor whose answer has reset holds the newest lines of a new run. The
-// restart removes the pages with a cursor with no read, and the newest page reads again. The older
-// page stays watched while the walk restarts, as in the panel before its next render.
+// A page with a cursor whose answer has reset holds the newest lines of a new run. The restart
+// removes the pages with a cursor with no read, and the newest page reads again. The older page
+// stays watched while the walk restarts, as in the panel before its next render.
 test("a restart removes the pages with a cursor with no read, and reads the newest page again", async () => {
   const { urls, send } = server(
     page({ older: "e-1", newer: "e-2" }, line(2)),
@@ -207,8 +207,8 @@ test("a restart removes the pages with a cursor with no read, and reads the newe
   newest.stop()
 })
 
-// SL2-A-005. "Older" from the newest page while a poll reads it again: the read stops, so the
-// newest page keeps the copy whose older the walk took, and no line falls between the two pages.
+// "Older" from the newest page while a poll reads it again: the read stops, so the newest page
+// keeps the copy whose older the walk took, and no line falls between the two pages.
 test("leaving the newest page stops its read, and the page keeps the older of the walk", async () => {
   const late = heldAnswer()
   const { send } = server(page({ older: "e-1", newer: "e-2" }, line(2)), late.held)
@@ -273,9 +273,9 @@ test("an empty newest page offers a quieter level, except under Trace", () => {
   assert.deepEqual(emptyText("trace"), { title: "serverLog.empty", description: null })
 })
 
-// SL3B-A-001. Each new read of the newest page, the poll at the top and "Back to newest", says
-// whether its newest line comes from a new run of the server: a seq below the one that the page
-// held. A higher seq is the same run.
+// Each new read of the newest page, the poll at the top and "Back to newest", says whether its
+// newest line comes from a new run of the server: a seq below the one that the page held. A
+// higher seq is the same run.
 test("a new read of the newest page with a lower seq is a new run, for the poll and for Back to newest", async () => {
   const TOP = { newest: true, atTop: true }
   for (const read of ["poll", "newest"] as const) {

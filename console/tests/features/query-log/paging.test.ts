@@ -42,8 +42,8 @@ test("a sort sends its sort and order on each page, and newest first sends neith
   assert.deepEqual(pageRead(oldest, null, NOW), { limit: 100, sort: "time", order: "asc" })
 })
 
-// NC-P-002: every page of a walk sends the same part of the name, so the
-// server filters each page by it.
+// Every page of a walk sends the same part of the name, so the server
+// filters each page by it.
 test("the part of the name goes with each page as name_contains, and never as name", () => {
   assert.deepEqual(pageRead(filters({ range: "all", name: "ads" }), null, NOW), { nameContains: "ads", limit: 100 })
   assert.deepEqual(pageRead(filters({ range: "all", name: "ads" }), "v1.3", NOW), {

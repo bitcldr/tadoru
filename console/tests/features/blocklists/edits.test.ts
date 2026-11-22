@@ -107,7 +107,7 @@ test("removalAction takes the read, else the report, and the draft only for an a
   assert.equal(removalAction(state, added, { id: "d", action: "block" } as SourceReport), "allow")
 })
 
-// Another session uploaded a list while this page held a change (ADR-069.5).
+// Another session uploaded a list while this page held a change.
 test("the uploaded lists that a newer read adds over the read before it and the draft", () => {
   const ours = { id: "ours", path: "blocklists/ours.txt" }
   const tiny = { id: "tiny", path: "./blocklists/tiny.txt" }

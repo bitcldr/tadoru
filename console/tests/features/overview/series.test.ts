@@ -210,8 +210,9 @@ test("the chart of queries has the title of its panel as its name, and a line fo
   assert.match(chart, /<p className="sr-only">\s*\{queriesSummary\(points, range\)/)
 })
 
-// An hour that is only being counted is up to 10 seconds behind the query log, so it gives no note.
-// An hour that is behind gives only what the last fold counted (decision 212 of the maintainer).
+// An hour that is only being counted is up to 10 seconds behind the query log,
+// so it gives no note. An hour that is behind gives only what the last fold
+// counted.
 test("behindFrom gives no hour where no hour of the chart is behind", () => {
   const to = START + 3 * HOUR_MS
   assert.equal(behindFrom([], START, to), null)
@@ -234,9 +235,9 @@ test("behindFrom leaves out an hour outside the range of the chart", () => {
   assert.equal(behindFrom([early, late], START, START + 3 * HOUR_MS), null)
 })
 
-// The hourly read leaves out an hour with no bucket before its first fold, so the latency read can
-// be behind where no hour of the chart is. The chart then has the note with no hour (Zeus decision
-// 218, Athena BH-A-002).
+// The hourly read leaves out an hour with no bucket before its first fold, so the
+// latency read can be behind where no hour of the chart is. The chart then has the
+// note with no hour.
 test("chartBehind names the oldest hour that is behind, else says the newest hours from the times", () => {
   const to = START + 3 * HOUR_MS
   const newest = hour(START + 3 * HOUR_MS, { queries: 9, counting: true, behind: true })
