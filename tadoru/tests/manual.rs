@@ -1,9 +1,9 @@
 //! What every page in `manual/` must be true of.
 //!
-//! The manual is for whoever runs the server, and the design tree is for whoever changes
-//! the code. A page here that points into `docs/` sends a reader to a file about a
-//! decision rather than about their server, so no page does (`AGENTS.md`). This is the
-//! test that keeps it that way, over every page at once rather than per page.
+//! The manual is for whoever runs the server, and the design tree is for whoever changes the code.
+//! A page here that points into `docs/` sends a reader to a file about a decision rather than about
+//! their server, so no page does. This is the test that keeps it that way, over every page at once
+//! rather than per page.
 //!
 //! The pages held to a list the code owns have their own tests beside that code:
 //! `manual/server/configuration.md` in `crates/config/src/raw.rs`, `manual/server/cli.md` in

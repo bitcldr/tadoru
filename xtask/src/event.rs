@@ -348,8 +348,8 @@ mod tests {
 
     #[test]
     fn a_fork_with_a_branch_named_main_is_refused() {
-        // F3: `branches: [main]` of the workflow matches this run, since it reads the branch
-        // name and not the repository. The event is a push, in the fork.
+        // `branches: [main]` of the workflow matches this run, since it reads the branch name and
+        // not the repository. The event is a push, in the fork.
         let fork = ci_run_with("head_repository", json!({ "full_name": "stranger/tadoru" }));
         assert!(matches!(fork, Err(Error::RunFromFork { head, .. }) if head == "stranger/tadoru"));
         // A fork that was deleted after its run leaves no head repository.

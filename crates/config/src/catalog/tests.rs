@@ -30,7 +30,7 @@ pub(super) enum Match {
 }
 
 /// The rival products that the maintainer named, each letter one on (`a` is written `b`). So this
-/// file does not spell them either: AGENTS.md says that no text names them, tests included.
+/// file does not spell them either: no text names them, tests included.
 pub(super) const RIVALS: &[(&str, Match)] = &[
     ("ufdiojujvn", Match::Inside),
     ("qjipmf", Match::Inside),

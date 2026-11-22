@@ -140,9 +140,9 @@ async fn closed(lingering: &Lingering, transports: &Transports) {
     );
 }
 
-/// H1. An answer over HTTP/3: the query goes with ID 0, padded to a block of 128 octets because it
-/// has an OPT record, the answer comes back with the time of the handshake and the `Age` of its
-/// head, and the socket goes back. Break: send the ID of TCP, or leave the `Age` out.
+/// An answer over HTTP/3: the query goes with ID 0, padded to a block of 128 octets because it has
+/// an OPT record, the answer comes back with the time of the handshake and the `Age` of its head,
+/// and the socket goes back. Break: send the ID of TCP, or leave the `Age` out.
 #[tokio::test]
 async fn an_answer_comes_back_over_http3() {
     let server = raw(&[b"h3"], TransportConfig::default());
@@ -211,10 +211,10 @@ async fn a_head_that_is_not_a_dns_answer_is_http() {
     }
 }
 
-/// H4. A body of exactly 65535 octets, a whole DNS message, answers, and one octet more is too
-/// long. A body of 200 000 octets stops at the bound of the read, before the bound of 128 KiB of
-/// the stream that the glue holds, so the reads stop past 65535 octets. Breaks: a bound of 65534;
-/// no bound of the read, and the stream fails at the bound of the glue.
+/// A body of exactly 65535 octets, a whole DNS message, answers, and one octet more is too long. A
+/// body of 200 000 octets stops at the bound of the read, before the bound of 128 KiB of the stream
+/// that the glue holds, so the reads stop past 65535 octets. Breaks: a bound of 65534; no bound of
+/// the read, and the stream fails at the bound of the glue.
 #[tokio::test]
 async fn the_body_takes_65535_octets_and_no_more() {
     for length in [65_535, 65_536, 200_000] {
@@ -280,7 +280,7 @@ async fn request_of(connection: &quinn::Connection) -> (quinn::SendStream, quinn
     (send, recv)
 }
 
-/// H5a. The credit of the peer: the client lets the server open three unidirectional streams, the
+/// The credit of the peer: the client lets the server open three unidirectional streams, the
 /// control stream and the two of QPACK, and no fourth, and no bidirectional stream. A fourth open
 /// and a bidirectional one wait for credit, which does not fail the attempt, so the request then
 /// answers. Break: a client configuration that grants more.
@@ -325,9 +325,9 @@ async fn the_server_gets_three_streams_of_its_own_and_no_request() {
     );
 }
 
-/// H5b. A server that opens a second control stream breaks HTTP/3 (RFC 9114 section 6.2.1): the
-/// attempt is `malformed` with a fixed reason. Break: read the error of the connection as a close
-/// of the peer, and it is `unreachable`.
+/// A server that opens a second control stream breaks HTTP/3 (RFC 9114 section 6.2.1): the attempt
+/// is `malformed` with a fixed reason. Break: read the error of the connection as a close of the
+/// peer, and it is `unreachable`.
 #[tokio::test]
 async fn a_second_control_stream_is_malformed() {
     let mut server = raw(&[b"h3"], TransportConfig::default());
@@ -360,8 +360,8 @@ async fn a_second_control_stream_is_malformed() {
     );
 }
 
-/// H6a. A request that the server rejects with `H3_REQUEST_REJECTED` is `unreachable`. Break: read
-/// a reset as a rule broken.
+/// A request that the server rejects with `H3_REQUEST_REJECTED` is `unreachable`. Break: read a
+/// reset as a rule broken.
 #[tokio::test]
 async fn a_rejected_request_is_unreachable() {
     let mut server = raw(&[b"h3"], TransportConfig::default());
@@ -435,10 +435,10 @@ fn holding() -> Raw {
     raw(&[b"h3"], transport)
 }
 
-/// H6b. A server that grants no request stream, sends a GOAWAY, and grants credit at once: the
-/// attempt ends `unreachable`, and no request stream ever reaches the server, which the end of the
-/// connection shows with no wait of time. Break: leave the race of the open
-/// against the GOAWAY out, and the request opens on the new credit.
+/// A server that grants no request stream, sends a GOAWAY, and grants credit at once: the attempt
+/// ends `unreachable`, and no request stream ever reaches the server, which the end of the
+/// connection shows with no wait of time. Break: leave the race of the open against the GOAWAY out,
+/// and the request opens on the new credit.
 #[tokio::test]
 async fn a_goaway_before_the_open_opens_no_request() {
     let mut transport = TransportConfig::default();
@@ -469,10 +469,10 @@ async fn a_goaway_before_the_open_opens_no_request() {
     assert!(accepted.is_err(), "a request opened after the GOAWAY");
 }
 
-/// H6c. A GOAWAY while the open waits for credit, which the driver read and the watch has not seen,
-/// and then credit: the flag of `h3`, read before each poll of the open, opens nothing. The test
-/// holds the driver and a watch of its own, so the watch stays `Open`. Break: read the watch alone,
-/// and the open takes the credit.
+/// A GOAWAY while the open waits for credit, which the driver read and the watch has not seen, and
+/// then credit: the flag of `h3`, read before each poll of the open, opens nothing. The test holds
+/// the driver and a watch of its own, so the watch stays `Open`. Break: read the watch alone, and
+/// the open takes the credit.
 #[tokio::test]
 async fn a_goaway_that_the_watch_has_not_seen_opens_no_request() {
     let mut transport = TransportConfig::default();
@@ -609,11 +609,11 @@ fn post() -> Request<()> {
     crate::http3_quic::tests::post()
 }
 
-/// H7. A server that takes the request and never answers: the attempt reaches the read of the head,
-/// and is a timeout at its deadline of 2 s, well within an outer bound of 8 s and far below the idle
-/// timeout of QUIC of 30 s, so a read with no deadline fails here. The
-/// test requires the request to arrive and the attempt to wait for the head before it waits for the
-/// timeout. Break: a read of the head with no deadline.
+/// A server that takes the request and never answers: the attempt reaches the read of the head, and
+/// is a timeout at its deadline of 2 s, well within an outer bound of 8 s and far below the idle
+/// timeout of QUIC of 30 s, so a read with no deadline fails here. The test requires the request to
+/// arrive and the attempt to wait for the head before it waits for the timeout. Break: a read of
+/// the head with no deadline.
 #[tokio::test]
 async fn a_server_that_never_answers_is_a_timeout() {
     unmarked();
@@ -660,11 +660,12 @@ enum Phase {
     Trailers,
 }
 
-/// H8. A cancel of the attempt in each phase, which the test reaches before it cancels: the server
-/// reads a stop of its response with `H3_REQUEST_CANCELLED`, and where the request had not ended,
-/// a reset of it with the same code. The close waits for the cancel to leave once, and the socket
-/// then closes and the budget takes its place back. Breaks: take the count of the stops after the open, and
-/// the close of the HEADERS phase does not wait; set the mark of a whole response at any return.
+/// A cancel of the attempt in each phase, which the test reaches before it cancels: the server
+/// reads a stop of its response with `H3_REQUEST_CANCELLED`, and where the request had not ended, a
+/// reset of it with the same code. The close waits for the cancel to leave once, and the socket
+/// then closes and the budget takes its place back. Breaks: take the count of the stops after the
+/// open, and the close of the HEADERS phase does not wait; set the mark of a whole response at any
+/// return.
 #[tokio::test]
 async fn a_cancel_stops_the_request_in_each_phase() {
     for phase in [Phase::Headers, Phase::Head, Phase::Body, Phase::Trailers] {
@@ -929,9 +930,9 @@ async fn the_dns_client_resumes_no_session_over_http3() {
     assert_eq!(sessions.lookups.load(Ordering::SeqCst), warm);
 }
 
-/// H9. The steps before the socket: a gate that refuses the target, a machine with no trust store,
-/// and a budget with no place left each end the attempt with no socket. Break: take the place of
-/// the budget before the gate.
+/// The steps before the socket: a gate that refuses the target, a machine with no trust store, and
+/// a budget with no place left each end the attempt with no socket. Break: take the place of the
+/// budget before the gate.
 #[tokio::test]
 async fn the_attempt_meets_the_gate_the_trust_store_and_the_budget_first() {
     let server = raw(&[b"h3"], TransportConfig::default());
