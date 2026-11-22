@@ -300,7 +300,7 @@ export const PARITY_BLOCKLISTS_WORDS: readonly (readonly [string, string, string
   ],
   [
     "problem.grants.proxy",
-    "The change sends the list {{id}} through an outbound proxy that no list used before.",
+    "The change sends the list {{id}} through an outbound proxy that no list goes through now.",
     "needs-admin",
   ],
   [

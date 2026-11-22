@@ -51,7 +51,7 @@ test("ProblemLines names each list of a needs-admin and its reach, under the wor
   assert.deepEqual(items, [
     "The change lets the list nas reach an address inside your network.",
     "The change reads the list lan from a web address that is not a known list, through the outbound proxy.",
-    "The change sends the list mirror through an outbound proxy that no list used before.",
+    "The change sends the list mirror through an outbound proxy that no list goes through now.",
     "The change gives the list later a reach that only an admin gives: tunnel.",
   ])
   const texts = [...view.container.querySelectorAll("p, li")].map((line) => line.textContent ?? "")

@@ -446,10 +446,15 @@ what the change gives it:
   "Reach an address inside your network" for a list. A new list with it on gives the same line.
   So does a new name or a new web address for such a list.
 - "The change reads the list ads from a web address that is not a known list, through the outbound
-  proxy.": the server reads lists through the outbound proxy of "This node". The change adds a list
-  that "Add a known list" does not hold.
-- "The change sends the list ads through an outbound proxy that no list used before.": a change of
-  "This node" sends the lists through another outbound proxy, or through a new one.
+  proxy.": the server reads the list through the outbound proxy of "This node", and "Add a known
+  list" does not hold its web address. A new list gives this line, and so does a new name or a new
+  web address for a list. A change of "This node" can give it too: it turns on "Downloads of
+  blocklists", or it removes an entry of "Hosts that go direct" that such a list used. A list that
+  already went through the proxy with the same name and web address gives no line.
+- "The change sends the list ads through an outbound proxy that no list goes through now.": the
+  lists go through a proxy that no list of the running revision went through. A change of "This
+  node" that sets another outbound proxy, or a new one, gives it. A change of the lists can give it
+  too. An example is the first list at a web address, with a proxy set and the lists direct before.
 
 Ask an admin to make the change, or take that part out of your changes. A list of the running
 revision stays as it is. So you can still change its other fields, or remove it.

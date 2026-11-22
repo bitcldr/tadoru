@@ -943,9 +943,13 @@ restart.
   but "Forwarders" are on. With a proxy set, the server refuses a save with no box on, and its
   words show under the boxes. Many HTTP proxies carry port 443 alone, so turn on "Forwarders" only
   where the proxy carries the ports of your forwarders.
-- Only an `admin` can send the blocklists through another proxy, or through a new one. The server
-  refuses such a save of an `operator` with "This change needs an admin". A line under it names
-  each list: "The change sends the list ads through an outbound proxy that no list used before.".
+- Some changes of the outbound proxy need an `admin`. The server refuses such a save of an
+  `operator` with "This change needs an admin", and a line under it names each list:
+  - Another proxy, or a new one, while the lists go through it: "The change sends the list ads
+    through an outbound proxy that no list goes through now.".
+  - "Downloads of blocklists" turned on, or an entry of "Hosts that go direct" removed, for a list
+    from a web address that is not a known list: "The change reads the list ads from a web address
+    that is not a known list, through the outbound proxy.".
 - "Hosts that go direct" takes one entry on each line: a host suffix such as `lan`, which holds
   every name under it, an address, or a subnet. Up to 64 entries.
 - "Proxy user" is the user name that the server gives the proxy, where the proxy asks for one.
