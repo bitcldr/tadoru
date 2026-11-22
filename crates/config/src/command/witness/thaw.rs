@@ -1,5 +1,4 @@
-//! The thaw against the serial witness (ADR-194 Decision 7, ADR-304,
-//! `docs/12-zone-replication/01-serial-witness.md`, "The thaw", task 10).
+//! The thaw against the serial witness.
 //!
 //! A thaw stays one frame from the frozen head H, and its record binds its serial to the mark
 //! that the generation commits. So the thaw chooses its serial before its record, from the row of
@@ -19,7 +18,8 @@ pub(in crate::command) enum ThawCause {
     Row(MoveReason),
     /// The candidate is at or past the bound from the first serial `first` of the row.
     Bound { first: u32 },
-    /// The row passes the candidate, and only the rule of phase 09 needs a serial ahead of H.
+    /// The row passes the candidate, and only the rule without the witness needs a serial ahead of
+    /// H.
     Head,
 }
 
@@ -27,13 +27,13 @@ pub(in crate::command) enum ThawCause {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::command) enum ThawJudged {
     /// The process holds no witness, the edited zone is turned off, or the seed of a first start
-    /// owes the row of the apex: the rules of phase 09 alone.
+    /// owes the row of the apex: the rules without the witness alone.
     Unjudged,
     /// A stop of the witness holds the apex of the edited zone whatever the thaw writes: a fenced
     /// row, a row past the bound, or no row in a store whose history is lost. The thaw is refused
-    /// with its reason, before its record (R-W10-002).
+    /// with its reason, before its record.
     Held { reason: String },
-    /// The serial as written serves: it passes the row, and the rule of phase 09 against H.
+    /// The serial as written serves: it passes the row, and the rule without the witness against H.
     AsWritten,
     /// The thaw must write `to`: ahead of H in one step, and ahead of the row at `witness` inside
     /// the bound where the apex has a row, for `cause`.
@@ -54,8 +54,8 @@ pub(in crate::command) enum ThawJudged {
 impl ConfigManager {
     /// The judgment of the serial of a thaw of `candidate`, the zone that the edited files make,
     /// from the frozen head `head`, by `scheme` at the time `now`. `same_as_freeze` says that its
-    /// records are those of the zone at the freeze, so the rule of phase 09 takes the serial of
-    /// the freeze. Nothing is written.
+    /// records are those of the zone at the freeze, so the rule without the witness takes the
+    /// serial of the freeze. Nothing is written.
     pub(in crate::command) fn judge_thaw(
         &self,
         candidate: &zone::Zone,
@@ -69,14 +69,14 @@ impl ConfigManager {
             return ThawJudged::Unjudged;
         };
         // A zone turned off serves nothing, and the witness does not cover it: the serve gate
-        // judges it as it is turned on again (R-W102-002).
+        // judges it as it is turned on again.
         if !witnessed(candidate) {
             return ThawJudged::Unjudged;
         }
         let apex = apex_of(candidate);
         let row = held.rows.get(&apex);
         // A stop of the witness at the apex, as an edit of the frozen zone to another apex meets
-        // it: the thaw would commit and publish the zone stopped (R-W10-002).
+        // it: the thaw would commit and publish the zone stopped.
         if let Some(Stop::Lasting(reason) | Stop::Spent(reason)) = held.stop_of(candidate) {
             return ThawJudged::Held { reason };
         }
@@ -93,14 +93,14 @@ impl ConfigManager {
             scheme,
             at,
         );
-        // The rule of phase 09: a change of the records moves the serial ahead of H.
+        // The rule without the witness: a change of the records moves the serial ahead of H.
         let ahead_of_head = same_as_freeze || zone::is_ahead(serial, head);
         let (wanted, cause) = match judged {
             Judgment::Same | Judgment::Ahead if ahead_of_head => return ThawJudged::AsWritten,
             Judgment::Same | Judgment::Ahead => (scheme.next(head, at), ThawCause::Head),
             Judgment::MovePast { to, reason } => (to, ThawCause::Row(reason)),
-            // The edit passes the bound, or no move has room: a serial past the row where one
-            // has room, and else the stop that `thaw_to` gives (D7).
+            // The edit passes the bound, or no move has room: a serial past the row where one has
+            // room, and else the stop that `thaw_to` gives.
             Judgment::Stop(WitnessStop::Bound) => {
                 let (first, last) = row.map_or((serial, serial), |row| (row.first(), row.serial()));
                 (scheme.next(last, at), ThawCause::Bound { first })

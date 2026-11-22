@@ -276,11 +276,11 @@ fn a_write_that_fails_after_its_commit_warns_once_for_the_row_that_it_left() {
     assert_eq!(served(&live, "lab-test").0, line + 1);
 }
 
-/// A `SerialMove` whose row commits and then fails reads the rows back (R-W19B-001): the row
-/// of the move is on the disk, the copy that `GET /api/zones/{id}` reads gives it, the move gives
-/// the warning of a spent arc once as it passes the line, and the zone stays stopped. The row of
-/// `lab.test` holds F with exactly 2^28 serials left at its serial 1, so the move to 2 passes the
-/// line. Break: return at once from the failed write of a move, and this fails.
+/// A `SerialMove` whose row commits and then fails reads the rows back: the row of the move is on
+/// the disk, the copy that `GET /api/zones/{id}` reads gives it, the move gives the warning of a
+/// spent arc once as it passes the line, and the zone stays stopped. The row of `lab.test` holds F
+/// with exactly 2^28 serials left at its serial 1, so the move to 2 passes the line. Break: return
+/// at once from the failed write of a move, and this fails.
 #[cfg(debug_assertions)]
 #[test]
 fn a_move_whose_row_fails_after_its_commit_reads_the_rows_back() {
@@ -337,10 +337,9 @@ fn a_move_whose_row_fails_after_its_commit_reads_the_rows_back() {
     );
 }
 
-/// A zone that the witness stops and that `zone.toml` then turns off is named `off` by the
-/// health report, and the gauge of the stops no longer counts it (R-W19B-003). The control: before
-/// the zone is turned off, the gauge counts it under `witness`. Break: count a zone turned off,
-/// and this fails.
+/// A zone that the witness stops and that `zone.toml` then turns off is named `off` by the health
+/// report, and the gauge of the stops no longer counts it. The control: before the zone is turned
+/// off, the gauge counts it under `witness`. Break: count a zone turned off, and this fails.
 #[test]
 fn a_stopped_zone_turned_off_leaves_the_gauge() {
     use super::waits::{switch_lab, waiting};
@@ -360,10 +359,9 @@ fn a_stopped_zone_turned_off_leaves_the_gauge() {
 }
 
 /// The gauges reach a recorder that comes after the witness is read, as the binary installs its
-/// recorder in the publish of the start, after it opens the witness (R-W19-002). The rows of
-/// `example.test` and `lab.test` stand, and the start writes none, as each zone serves its row, so
-/// no write of the store sets the rows. Break: drop the
-/// rows from the gauges of a new view, and this fails.
+/// recorder in the publish of the start, after it opens the witness. The rows of `example.test` and
+/// `lab.test` stand, and the start writes none, as each zone serves its row, so no write of the
+/// store sets the rows. Break: drop the rows from the gauges of a new view, and this fails.
 #[test]
 fn the_gauges_reach_a_recorder_that_comes_after_the_witness_is_read() {
     let (dir, manager, _live) = running(1);

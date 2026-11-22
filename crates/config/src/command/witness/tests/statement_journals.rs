@@ -1,7 +1,6 @@
-//! The journal commands around a statement of a freeze state (task 16b of
-//! `01-serial-witness.md`, ADR-315): a cut or a remake carries a statement only where it records
-//! `read`. A cut or a remake of a damaged journal records `unread`, so the zone needs a new
-//! statement, whether the cut keeps the place of the statement or not.
+//! The journal commands around a statement of a freeze state: a cut or a remake carries a statement
+//! only where it records `read`. A cut or a remake of a damaged journal records `unread`, so the
+//! zone needs a new statement, whether the cut keeps the place of the statement or not.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::freeze::{cut_after_damage, example_journal};
@@ -97,10 +96,10 @@ fn remade_again(dir: &tempfile::TempDir) {
     manager.make_remake(made, &command).unwrap();
 }
 
-/// A gone journal stated not frozen serves its files, and a freeze of it is refused until an
-/// update makes its journal again; the freeze then lands (O-6 of the plan). That is the way out
-/// for a zone that was frozen when its journal went: state `--not-frozen`, start, let the first
-/// update make the journal again, and freeze it. The control: the freeze after the update.
+/// A gone journal stated not frozen serves its files, and a freeze of it is refused until an update
+/// makes its journal again; the freeze then lands. That is the way out for a zone that was frozen
+/// when its journal went: state `--not-frozen`, start, let the first update make the journal again,
+/// and freeze it. The control: the freeze after the update.
 #[test]
 fn a_stated_gone_journal_takes_a_freeze_once_an_update_makes_it_again() {
     let dir = super::freeze::seeded_pair();

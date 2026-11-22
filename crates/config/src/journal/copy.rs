@@ -1,7 +1,7 @@
-//! The copy of a cut: `updates.jnl.new` with the header of the cut, then each frame that
-//! the cut keeps, as the journal it cuts holds it, as the prune copies its frames.
-//! The writer writes no kept frame again, so a frame that an older build wrote past
-//! `zone::journal::MAX_FRAME` is kept too (review JFFP-008 of `10-dynamic-updates-later.md`).
+//! The copy of a cut: `updates.jnl.new` with the header of the cut, then each frame that the cut
+//! keeps, as the journal it cuts holds it, as the prune copies its frames. The writer writes no
+//! kept frame again, so a frame that an older build wrote past `zone::journal::MAX_FRAME` is kept
+//! too.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -31,7 +31,7 @@ thread_local! {
 
 impl Journal {
     /// Write the cut that `header` names to `updates.jnl.new`, from `source`, the octets of the
-    /// journal that it cuts: step 1 of the order of ADR-079 for a cut.
+    /// journal that it cuts: step 1 of the order of a new journal, for a cut.
     ///
     /// `header` must keep that journal: its zone, its base and base checksum, and a cut of its id
     /// at a point at or past the base. Each frame of `source` up to the point is read and checked
@@ -252,8 +252,7 @@ mod tests {
     /// second frame holds 40 records and the others one, and the writer is held to one octet less
     /// than the second frame. The control: under that bound the writer refuses the second frame
     /// with `TooLong`, and takes the first. The copy then holds the header of the cut and the
-    /// octets of the first two frames as the old file holds them, and reads as those two frames
-    /// (review JFFP-008).
+    /// octets of the first two frames as the old file holds them, and reads as those two frames.
     #[cfg(debug_assertions)]
     #[test]
     fn a_frame_past_the_bound_of_the_writer_is_copied_as_the_file_holds_it() {
@@ -289,9 +288,9 @@ mod tests {
         assert_eq!(reading.end, zone::journal::End::Whole);
     }
 
-    /// A header that does not keep the journal that the cut copies, a source of another zone, and
-    /// a frame that stops before the point make nothing: no `.new`, and for another zone no
-    /// directory of it. Each is its error, with its words or its offset (plan pass CBP-005).
+    /// A header that does not keep the journal that the cut copies, a source of another zone, and a
+    /// frame that stops before the point make nothing: no `.new`, and for another zone no directory
+    /// of it. Each is its error, with its words or its offset.
     #[test]
     fn a_cut_that_its_journal_does_not_hold_makes_nothing() {
         let other = ZoneId::new("lab").unwrap();

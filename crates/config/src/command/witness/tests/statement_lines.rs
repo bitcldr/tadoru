@@ -11,8 +11,8 @@ use crate::command::{Stated, stated_from_flags, statement_finished_line};
 /// The message of neither flag and of both.
 const FLAGS: &str = "state one of --not-frozen or --frozen-at <serial>";
 
-/// Each flag alone gives its statement, and neither or both give the message of the table of
-/// task 15. Break: take `--not-frozen` beside `--frozen-at`.
+/// Each flag alone gives its statement, and neither or both give the message of the table. Break:
+/// take `--not-frozen` beside `--frozen-at`.
 #[test]
 fn the_flags_give_one_statement_or_the_message() {
     assert_eq!(stated_from_flags(true, None), Ok(Stated::NotFrozen));

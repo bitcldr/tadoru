@@ -1,5 +1,5 @@
 //! What the prune of a journal does with a zone at a tick: the new header base, the rules that
-//! leave a zone alone, the due rule, the yield, and the order of the zones (ADR-151, points 1 to 3).
+//! leave a zone alone, the due rule, the yield, and the order of the zones.
 //!
 //! It reads no file, no database and no clock. Its caller reads the kept revisions, the ledger,
 //! the header of the file and what the server holds of the zone, and the timer acts on the answer.
@@ -21,12 +21,10 @@ pub const CHECKPOINT_BYTES: u64 = 4 * 1024 * 1024;
 /// A due zone gives way to waiting updates for at most this many seconds.
 pub const CHECKPOINT_WAIT_SECONDS: u64 = 600;
 
-/// More dropped frames than this make a zone due: the number of ADR-070, which the checkpoint
-/// holds.
+/// More dropped frames than this make a zone due: the number that the checkpoint holds.
 pub const DUE_FRAMES: u64 = CHECKPOINT_TRANSACTIONS;
 
-/// More dropped octets than this make a zone due: the number of ADR-070, which the checkpoint
-/// holds.
+/// More dropped octets than this make a zone due: the number that the checkpoint holds.
 pub const DUE_OCTETS: u64 = CHECKPOINT_BYTES;
 
 /// How long a due zone gives way to waiting updates at most: the wait of a checkpoint.
@@ -51,7 +49,7 @@ pub struct Unread {
     pub revision: u64,
 }
 
-/// What the server holds of a zone at the tick, for the gates of point 2.
+/// What the server holds of a zone at the tick, for the gates of the plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Now {
     /// The zone is held stopped, lost, or at its files.
@@ -85,7 +83,8 @@ pub enum Left {
     /// The file is not the current journal of the chain under the running revision.
     NotCurrent,
     /// The header base of the file is below the base that the ledger records, or the same with
-    /// another checksum, which the rule of point 5 reads as damage. The start stops such a zone.
+    /// another checksum, which the rule of the header base reads as damage. The start stops such a
+    /// zone.
     Broken,
     /// The journals of the ledger, or the header of the file, did not read, so the caller has no
     /// chain to give [`plan`], and leaves the zone alone. A plan of part of the ledger can lose
@@ -99,7 +98,7 @@ pub enum Plan {
     /// Leave the zone alone.
     Left(Left),
     /// The new header base of `journal`, with what it drops. `due` says whether the dropped part
-    /// passes the numbers of ADR-070.
+    /// passes the numbers that the checkpoint holds.
     Base {
         journal: [u8; 16],
         base: u64,
@@ -125,8 +124,8 @@ pub struct Zone<'a> {
     pub now: Now,
 }
 
-/// The plan of the prune for `zone` (points 1 and 2). `octets(sequence)` gives the octets of the
-/// frames of the file at or below `sequence`, past its header.
+/// The plan of the prune for `zone`. `octets(sequence)` gives the octets of the frames of the file
+/// at or below `sequence`, past its header.
 ///
 /// The caller gives every journal of the zone that the ledger records, and the header of the
 /// file. Where either does not read, it calls nothing, and leaves the zone alone with
@@ -220,9 +219,9 @@ pub fn plan(zone: &Zone<'_>, octets: impl Fn(u64) -> u64) -> Result<Plan, Unread
     })
 }
 
-/// Whether a due zone gives way to waiting updates: where `busy` says that updates wait, for up
-/// to [`YIELD`] after it became due, and no longer once its dropped part passes twice the numbers
-/// of ADR-070, as a checkpoint gives way. With nothing waiting, it never gives way.
+/// Whether a due zone gives way to waiting updates: where `busy` says that updates wait, for up to
+/// [`YIELD`] after it became due, and no longer once its dropped part passes twice those numbers,
+/// as a checkpoint gives way. With nothing waiting, it never gives way.
 pub fn gives_way(busy: bool, waited: Duration, frames: u64, octets: u64) -> bool {
     busy && waited < YIELD && frames <= 2 * DUE_FRAMES && octets <= 2 * DUE_OCTETS
 }
@@ -444,7 +443,7 @@ mod tests {
 
     /// A cut keeps the numbering, so a mark behind it in the journal it cut still holds the base
     /// back. The base never goes below the header base of the file, here raised above the base of
-    /// the ledger by a prune before a crash (point 5).
+    /// the ledger by a prune before a crash.
     #[test]
     fn a_cut_keeps_the_marks_behind_it() {
         let ledger = [
@@ -473,7 +472,7 @@ mod tests {
         assert_eq!(base_of(plan_of(&kept, 3, &ledger, OPEN)).0, 700);
     }
 
-    /// Each gate of point 2 leaves the zone alone, and a record that does not read stops the tick
+    /// Each gate of the plan leaves the zone alone, and a record that does not read stops the tick
     /// before any gate, with a message that names the revision.
     #[test]
     fn the_gates_leave_a_zone_alone() {
@@ -541,8 +540,8 @@ mod tests {
         );
     }
 
-    /// The due rule counts frames and octets past the numbers of ADR-070, and the yield ends with
-    /// nothing waiting, after ten minutes, or past twice the numbers, at each edge.
+    /// The due rule counts frames and octets past the numbers that the checkpoint holds, and the
+    /// yield ends with nothing waiting, after ten minutes, or past twice the numbers, at each edge.
     #[test]
     fn the_edges_of_the_due_rule_and_the_yield() {
         let ledger = [row(1, 1, 0, None, false)];
@@ -590,7 +589,7 @@ mod tests {
 
     /// A zone whose journal holds damage goes behind every zone with none, those that gave up a
     /// tick included: A is damaged and due first, B is due later and gave up, so the tick takes B.
-    /// Review found a damaged zone that held off a zone that gave up (JFRN-001).
+    /// Review found a damaged zone that held off a zone that gave up.
     #[test]
     fn a_damaged_zone_goes_behind_a_zone_that_gave_up() {
         let start = Instant::now();

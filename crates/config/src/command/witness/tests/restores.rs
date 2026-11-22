@@ -392,9 +392,9 @@ fn put_ledger(dir: &tempfile::TempDir, staged: &std::path::Path) {
 
 /// A node whose witness is lost, restored from an archive whose ledger holds no mark and that
 /// carries no copy: the preflight writes the mark into the staged ledger, so the merge reads the
-/// loss and makes the store again, and the next start keeps the lost history (A-001). The
-/// control: a node with no mark comes back as a first start. Break: write no mark into the staged
-/// ledger, and the lost node comes back as a first start too.
+/// loss and makes the store again, and the next start keeps the lost history. The control: a node
+/// with no mark comes back as a first start. Break: write no mark into the staged ledger, and the
+/// lost node comes back as a first start too.
 #[test]
 fn a_lost_witness_stays_lost_over_an_archive_with_no_mark() {
     for lost in [true, false] {
@@ -477,8 +477,8 @@ fn past_the_bound_copy(dir: &std::path::Path) -> SerialWitness {
 }
 
 /// The settles that a step wrote before a later refusal stand, and the refusal carries them for
-/// their lines, in the preflight and in the merge (C-003). The control: a copy that merges gives
-/// the same settles. Break: give the refusal with no settles.
+/// their lines, in the preflight and in the merge. The control: a copy that merges gives the same
+/// settles. Break: give the refusal with no settles.
 #[test]
 fn the_settles_before_a_refusal_come_with_it() {
     for refused in [true, false] {
@@ -533,7 +533,7 @@ fn the_settles_before_a_refusal_come_with_it() {
 
 /// A name of the witness here that is not the state root's alone names the way out of where the
 /// restore stands: the restore again before the mark, the same archive again on a run again and
-/// after the files (A-004).
+/// after the files.
 #[test]
 fn a_name_of_the_witness_here_names_the_way_out_of_its_stage() {
     let dir = served_node();

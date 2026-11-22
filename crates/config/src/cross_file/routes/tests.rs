@@ -287,7 +287,8 @@ fn check_set_routes_by_the_node_of_its_set() {
     crate::check_set_of_history(root, &onion).unwrap();
 }
 
-/// A forwarder under onion with addresses, which a build before task 14 took.
+/// A forwarder under onion with addresses, which a build from before the refusal of a listed
+/// `onion` forwarder took.
 const LISTED_ONION: &str = "forwarders = [\"tls://resolver.onion (192.0.2.1)\"]\n";
 
 /// A generation of the history keeps passing a listed entry under onion, in the check of its set
@@ -358,8 +359,7 @@ fn an_entry_with_no_list_on_a_direct_route_keeps_its_refusal_under_socks5() {
         ("tls://dns.example", &bypassed),
         ("tls://localhost:53", &socks()),
         ("tls://localhost", &socks()),
-        // A path that does not read is checked where the entry is made, on SOCKS5 alone (review
-        // PS-Y-001).
+        // A path that does not read is checked where the entry is made, on SOCKS5 alone.
         ("https://dns.example", &bypassed),
         ("tls://dns.example/path", &bypassed),
         ("https://localhost", &socks()),
@@ -503,11 +503,12 @@ fn submit_and_snapshot_of_route_by_the_node_of_the_set() {
     }
 }
 
-/// A running generation that a build before task 14 left with a listed entry under onion still
-/// starts: `snapshot_of`, which a start runs, serves the entry and logs the warning with its way
-/// out. The next change that keeps the entry is refused, the change that takes it out passes, and
-/// a rollback to the generation that held it is refused. Break: judge the running
-/// generation as a new one, drop the warning, or let a change keep the entry.
+/// A running generation that a build from before the refusal of a listed `onion` forwarder left
+/// with a listed entry under onion still starts: `snapshot_of`, which a start runs, serves the
+/// entry and logs the warning with its way out. The next change that keeps the entry is refused,
+/// the change that takes it out passes, and a rollback to the generation that held it is refused.
+/// Break: judge the running generation as a new one, drop the warning, or let a change keep the
+/// entry.
 #[test]
 fn a_running_generation_with_a_listed_onion_entry_starts_with_a_warning() {
     let dir = tempfile::tempdir().unwrap();
@@ -748,8 +749,8 @@ fn the_running_anchors_keep_a_named_and_a_kept_entry() {
 
 /// The refusal of a named entry off a SOCKS5 route names the other way out, a SOCKS5 proxy for the
 /// forwarders, with both settings, and the refusal of a listed entry under `onion` names the named
-/// form and the same settings (decision 798, Q1). An address with no list names neither, because
-/// no proxy reaches an address by its name. Break: drop the way out, or add it for an address.
+/// form and the same settings. An address with no list names neither, because no proxy reaches an
+/// address by its name. Break: drop the way out, or add it for an address.
 #[test]
 fn a_named_entry_off_socks5_names_the_way_through_a_proxy() {
     let way = "outbound_proxy and forwarders in outbound_proxy_for of node.toml";
@@ -765,11 +766,10 @@ fn a_named_entry_off_socks5_names_the_way_through_a_proxy() {
     assert!(words.contains(way) && !words.contains("later"), "{words}");
 }
 
-/// A change of `node.toml` that takes the SOCKS5 route away from a named forwarder is refused,
-/// and the generation that runs stays: an empty `outbound_proxy`, `forwarders` taken out of
-/// `outbound_proxy_for`, the name put in the bypass list, and the proxy moved to HTTP (task 15,
-/// "a revision that removes the proxy under a named entry"). Break: check the set against the
-/// routes of the node that runs in place of those of the new set.
+/// A change of `node.toml` that takes the SOCKS5 route away from a named forwarder is refused, and
+/// the generation that runs stays: an empty `outbound_proxy`, `forwarders` taken out of
+/// `outbound_proxy_for`, the name put in the bypass list, and the proxy moved to HTTP. Break: check
+/// the set against the routes of the node that runs in place of those of the new set.
 #[test]
 fn a_change_that_takes_the_socks5_route_from_a_named_entry_is_refused() {
     let dir = tempfile::tempdir().unwrap();

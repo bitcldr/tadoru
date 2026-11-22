@@ -152,11 +152,10 @@ fn a_settle_that_fails_after_the_append_is_settled_by_the_next_start() {
     assert_eq!(settle_of(&dir), CommandState::Activated);
 }
 
-/// A statement that writes no frame over a gone journal, faulted before its transaction, leaves
-/// no row, and the zone stays gone and `freeze-uncertain`, not lost. The control: a command at
+/// A statement that writes no frame over a gone journal, faulted before its transaction, leaves no
+/// row, and the zone stays gone and `freeze-uncertain`, not lost. The control: a command at
 /// `received` that names the zone, as a statement recorded before its activation would leave it,
-/// makes the gone journal read as lost, which is why `--not-frozen` writes no such row
-/// (D2 of the plan).
+/// makes the gone journal read as lost, which is why `--not-frozen` writes no such row.
 #[test]
 fn a_statement_with_no_frame_leaves_no_row_that_makes_a_gone_journal_lost() {
     for received in [false, true] {

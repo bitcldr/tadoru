@@ -137,10 +137,10 @@ fn each_case_of_list_gives_its_words() {
 
 /// The line of a quarantine row names the serials that pass its arc of old serials, and names
 /// `raise` with `--old-serials` for an arc that no serial passes: of 2^31 - 1 steps, of 2^31 steps,
-/// and every serial (IX14B-P-003, ADR-322 point 7). The controls: an arc of 2^31 - 2 steps names
-/// its one passing serial, and an arc of one serial and one of 10 steps name the serials ahead of
-/// them. Break: work out the serials ahead of an arc with no check that one is, and the long arcs
-/// name serials that do not pass them.
+/// and every serial. The controls: an arc of 2^31 - 2 steps names its one passing serial, and an
+/// arc of one serial and one of 10 steps name the serials ahead of them. Break: work out the
+/// serials ahead of an arc with no check that one is, and the long arcs name serials that do not
+/// pass them.
 #[test]
 fn the_line_of_a_quarantine_row_names_what_passes_its_arc() {
     let half = 1_u32 << 31;
@@ -472,11 +472,11 @@ fn a_command_and_a_restore_each_name_who_settled() {
     );
 }
 
-/// The binary can open the witness while zone transfers stay shut, so no line of a
-/// command says that an IXFR answers or that a secondary transfers: the whole-zone time is the
-/// deadline that the quarantine row records, and a fresh transfer is named only where a secondary
-/// transfers the zone from this node. Break: the words of B1 before review, "an IXFR answers with
-/// the whole zone" and "Start a fresh transfer".
+/// The binary can open the witness while zone transfers stay shut, so no line of a command says
+/// that an IXFR answers or that a secondary transfers: the whole-zone time is the deadline that the
+/// quarantine row records, and a fresh transfer is named only where a secondary transfers the zone
+/// from this node. Break: the words "an IXFR answers with the whole zone" and "Start a fresh
+/// transfer".
 #[test]
 fn no_line_holds_only_while_transfers_are_open() {
     let (dir, manager, _live) = serving();

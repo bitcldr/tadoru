@@ -98,10 +98,9 @@ fn included() -> Payload {
     ])
 }
 
-/// A start with nothing changed writes no row, no journal frame and no revision, and each SOA
-/// keeps its serial (the exit criterion of ADR-095 Decision 12). The zones: a static zone, a
-/// dynamic zone with three journal transactions, a zone that an `$INCLUDE` splits, and a frozen
-/// zone. Two starts after the first change nothing.
+/// A start with nothing changed writes no row, no journal frame and no revision, and each SOA keeps
+/// its serial. The zones: a static zone, a dynamic zone with three journal transactions, a zone
+/// that an `$INCLUDE` splits, and a frozen zone. Two starts after the first change nothing.
 ///
 /// The control: a record of the static zone changed by hand in the configuration root with the
 /// server stopped, and its serial kept. The next start adopts the edit and moves its serial once,

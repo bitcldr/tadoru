@@ -1,5 +1,4 @@
-//! The decision of a statement of a freeze state with the server stopped (task 15c of
-//! `01-serial-witness.md`, ADR-194 Decision 10, ADR-315).
+//! The decision of a statement of a freeze state with the server stopped.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::freeze::{example_journal, remade, seeded_pair};
@@ -157,8 +156,8 @@ fn a_freeze_over_updates_past_the_files_is_refused() {
             let (manager, _live, _witness, replayed) = started(&dir, NOW + 60, |_| {});
             replayed.unwrap();
             drop(manager);
-            // The zone is stopped in doubt, so an update reaches it only from a process that
-            // holds no witness, as phase 09 serves it.
+            // The zone is stopped in doubt, so an update reaches it only from a process that holds
+            // no witness, where a doubt stops no zone.
             let live = Arc::new(Live::starting());
             let manager = ConfigManager::open(&roots_of(&dir))
                 .unwrap()
@@ -260,10 +259,10 @@ pub(super) fn frozen_in_doubt() -> tempfile::TempDir {
     dir
 }
 
-/// A journal that ends in a freeze that stands: `--not-frozen` is refused, and names
-/// `--frozen-at` at the serial of the freeze and a thaw. `--frozen-at` at that serial writes no
-/// frame and binds the freeze where it stands; another serial is refused with it (W15P-001). The
-/// control: a journal that ends thawed takes `--not-frozen`, and `--frozen-at` there appends.
+/// A journal that ends in a freeze that stands: `--not-frozen` is refused, and names `--frozen-at`
+/// at the serial of the freeze and a thaw. `--frozen-at` at that serial writes no frame and binds
+/// the freeze where it stands; another serial is refused with it. The control: a journal that ends
+/// thawed takes `--not-frozen`, and `--frozen-at` there appends.
 #[test]
 fn a_journal_that_ends_in_a_freeze_that_stands_takes_that_freeze_alone() {
     let dir = frozen_in_doubt();
@@ -298,12 +297,12 @@ fn a_journal_that_ends_in_a_freeze_that_stands_takes_that_freeze_alone() {
     assert!(appends.appends());
 }
 
-/// Over a freeze that stands, the two refusals never point at each other (C-001, A-003): where no
-/// thaw frame from the freeze passes the serial W that the zone served, `--not-frozen` names
-/// `--frozen-at` and the thaw with the server stopped of ADR-312, and `--frozen-at` at the freeze
-/// is taken, since it writes no frame. Neither refusal writes a statement. The control: W at the
-/// freeze names the thaw once the zone serves. Break: the bound from the head checked over a
-/// freeze that stands, which refuses `--frozen-at` there and names `--not-frozen`.
+/// Over a freeze that stands, the two refusals never point at each other: where no thaw frame from
+/// the freeze passes the serial W that the zone served, `--not-frozen` names `--frozen-at` and the
+/// thaw with the server stopped, and `--frozen-at` at the freeze is taken, since it writes no
+/// frame. Neither refusal writes a statement. The control: W at the freeze names the thaw once the
+/// zone serves. Break: the bound from the head checked over a freeze that stands, which refuses
+/// `--frozen-at` there and names `--not-frozen`.
 #[test]
 fn the_refusals_over_a_freeze_that_stands_do_not_point_at_each_other() {
     for far in [true, false] {
@@ -391,11 +390,11 @@ fn a_waiting_thaw_and_a_command_of_no_zone_refuse_a_statement() {
     ));
 }
 
-/// `--frozen-at` on a zone that serves its files is refused, and `--not-frozen` is taken (t15c-6):
-/// a rollback with the server stopped lists `example-test`, whose journal a remake of a damaged
-/// one made under an older revision, so nothing places its files against that journal, and its
-/// freeze state is in doubt. The control: the same zone before the rollback takes `--frozen-at`.
-/// Break: no check of a zone that serves its files.
+/// `--frozen-at` on a zone that serves its files is refused, and `--not-frozen` is taken: a
+/// rollback with the server stopped lists `example-test`, whose journal a remake of a damaged one
+/// made under an older revision, so nothing places its files against that journal, and its freeze
+/// state is in doubt. The control: the same zone before the rollback takes `--frozen-at`. Break: no
+/// check of a zone that serves its files.
 #[test]
 fn a_freeze_of_a_zone_that_serves_its_files_is_refused() {
     let dir = in_doubt();

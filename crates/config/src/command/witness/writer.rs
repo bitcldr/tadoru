@@ -1,13 +1,12 @@
-//! The serial witness of the journal writers (ADR-194 Decision 7,
-//! `docs/12-zone-replication/01-serial-witness.md`, "Every writer of a serial", task 11).
+//! The serial witness of the journal writers.
 //!
 //! An update, the record of an ACME challenge and a change of records count their serial from the
 //! row of their apex, not from the serial of the zone before. Each judges the zone that its change
-//! builds right after its engine, before anything counts the change, and writes the row last
-//! before its append. A journal transaction goes one frame from its head, as a thaw goes from the
-//! frozen head, so a writer takes the judgment of a thaw with its head at the serial of the zone
-//! before. A change that keeps that serial changes the times of aging alone, which the digest
-//! leaves out: it serves no new content, so it is `Same`, and writes no row (W11-001, ADR-156).
+//! builds right after its engine, before anything counts the change, and writes the row last before
+//! its append. A journal transaction goes one frame from its head, as a thaw goes from the frozen
+//! head, so a writer takes the judgment of a thaw with its head at the serial of the zone before. A
+//! change that keeps that serial changes the times of aging alone, which the digest leaves out: it
+//! serves no new content, so it is `Same`, and writes no row.
 
 use state::{WitnessRow, WitnessWrite};
 use zone::MoveReason;
@@ -49,7 +48,8 @@ pub(in crate::command) fn crashes_after(step: WriterCrash) -> bool {
 /// What the serial witness says of the change of a journal writer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::command) enum Written {
-    /// The process holds no witness, or the witness does not cover the zone: the rules of phase 09.
+    /// The process holds no witness, or the witness does not cover the zone: the rules without the
+    /// witness.
     Unjudged,
     /// The change serves no new content under a serial that the row holds: a change of the times
     /// of aging alone, or the content of the row at its serial. No row is written.
@@ -104,8 +104,8 @@ impl ConfigManager {
         }
         let id = before.id();
         let from = before.soa().serial;
-        // The replay takes an equal serial only for a change of times alone,
-        // which the digest leaves out: the content served stays (W11-001).
+        // The replay takes an equal serial only for a change of times alone, which the digest
+        // leaves out: the content served stays.
         if applied.zone.soa().serial == from {
             if applied.zone.digest() == before.digest() {
                 return Ok((applied, Written::Same));
@@ -159,9 +159,9 @@ impl ConfigManager {
                     },
                 ))
             }
-            // No serial serves in one frame: the change is refused, and the zone stops for as
-            // long as the process runs, with `witness-bound` where the history of the apex has no
-            // next serial (ADR-194 Decision 1, W11-002).
+            // No serial serves in one frame: the change is refused, and the zone stops for as long
+            // as the process runs, with `witness-bound` where the history of the apex has no next
+            // serial.
             ThawJudged::Stopped {
                 stop,
                 first,
@@ -170,7 +170,7 @@ impl ConfigManager {
                 let reason = self.writer_stop(before, stop, (first, witness));
                 match stop {
                     // The history of the apex is spent: the stop holds the apex, whichever zone
-                    // serves it, and not this zone id (R-W11-001).
+                    // serves it, and not this zone id.
                     zone::ThawStop::Exhausted => {
                         self.spend(id, &applied.zone, &reason, now);
                         BoundLine::new(before, first, witness).log();
@@ -186,15 +186,14 @@ impl ConfigManager {
     /// zone stopped. Each later publish stops whichever zone serves the apex
     /// ([`ConfigManager::witness_spent_of`]).
     ///
-    /// First it writes the mark of a spent history into the store at `now`, so the next start
-    /// stops the apex too. The mark comes before the publish of the stop: a
-    /// crash between the two leaves a mark, and the next start stops the zone. A write that fails
-    /// can be on the disk all the same, so the rows read back from the store. The stop of this
-    /// process stands either way: it never waits for the disk. Where the rows do not read back
-    /// either, nothing says what the store holds, so the apex stops until the process ends with one
-    /// reason, the spent history and the failed read together (R-SPA-001). That reason too is kept
-    /// by the apex and never by the zone id, so an id moved to another apex serves there, and
-    /// another id at the spent apex stops (R-BAT3-001, decision 94).
+    /// First it writes the mark of a spent history into the store at `now`, so the next start stops
+    /// the apex too. The mark comes before the publish of the stop: a crash between the two leaves
+    /// a mark, and the next start stops the zone. A write that fails can be on the disk all the
+    /// same, so the rows read back from the store. The stop of this process stands either way: it
+    /// never waits for the disk. Where the rows do not read back either, nothing says what the
+    /// store holds, so the apex stops until the process ends with one reason, the spent history and
+    /// the failed read together. That reason too is kept by the apex and never by the zone id, so
+    /// an id moved to another apex serves there, and another id at the spent apex stops.
     fn spend(&self, id: &zone::ZoneId, zone: &zone::Zone, reason: &str, now: i64) {
         let apex = apex_of(zone);
         let mut reason = reason.to_owned();

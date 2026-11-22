@@ -126,10 +126,10 @@ pub const DIRECTORY_MODE: u32 = 0o750;
 
 /// How large one configuration file may be.
 ///
-/// A configuration file is text somebody edits. `blocking.toml` is the one that can hold
-/// thousands of entries, and 10,000 allow entries with their notes is under a megabyte. Four
-/// mebibytes is room for that and a bound on what every generation check has to parse. Phase
-/// 03 left the bound for the first file that could reach it.
+/// A configuration file is text somebody edits. `blocking.toml` is the one that can hold thousands
+/// of entries, and 10,000 allow entries with their notes is under a megabyte. Four mebibytes is
+/// room for that and a bound on what every generation check has to parse. It is the bound for the
+/// first file that could reach it.
 ///
 /// The whole set has its own bound, which is larger. One file could be all of it before this. A
 /// master file of a zone has a bound of its own, [`MAX_ZONE_FILE_BYTES`], and so has a file
@@ -215,11 +215,10 @@ pub fn make_roots(roots: &Roots) -> Result<(), ConfigError> {
 
 /// Write any config file that is not there, with its documented defaults.
 ///
-/// For a first boot, and for a first boot only. Once a generation is running,
-/// the generation is what the configuration is, and a file that is missing from
-/// the config root is a **deletion somebody made**, which the reconcile in
-/// `05-file-watcher.md` turns into a command. Writing it back first would undo
-/// that deletion before anything could notice it. Found by review.
+/// For a first boot, and for a first boot only. Once a generation is running, the generation is
+/// what the configuration is, and a file that is missing from the config root is a **deletion
+/// somebody made**, which the reconcile of the file watcher turns into a command. Writing it back
+/// first would undo that deletion before anything could notice it. Found by review.
 pub fn write_missing_defaults(roots: &Roots) -> Result<Prepared, ConfigError> {
     let mut written = Vec::new();
     for file in ConfigFile::ALL {
@@ -346,10 +345,9 @@ pub fn check_file_name(path: &Path, root: &Path) -> Result<(), ConfigError> {
 /// nothing. The rest of a zone needs its pair and its other files. `tadoru config apply` runs this before its own test
 /// of no change, so the same text again is refused too.
 ///
-/// The routes of the forwarders of `server.toml` need `node.toml`, so they are left to the check
-/// of the set too: an encrypted entry with no list of addresses reads as the named form, which
-/// the set holds to a SOCKS5 route (`11-console-parity/08-outbound-proxy.md`, task 15, review
-/// PW-P-003). [`check_file_routed`] judges them against the routes of a `node.toml`.
+/// The routes of the forwarders of `server.toml` need `node.toml`, so they are left to the check of
+/// the set too: an encrypted entry with no list of addresses reads as the named form, which the set
+/// holds to a SOCKS5 route. [`check_file_routed`] judges them against the routes of a `node.toml`.
 pub fn check_file(path: &Path, text: &str) -> Result<(), ConfigError> {
     check_file_as(
         path,
@@ -389,11 +387,11 @@ pub fn routes_of_node(text: Option<&str>, path: &Path) -> Result<Routes, ConfigE
 }
 
 /// [`check_file`] for a file of the generation that a restore makes active, which is read as the
-/// generation that runs. A forwarder of `server.toml` under `onion` with addresses,
-/// which a build before task 14 of `11-console-parity/08-outbound-proxy.md` took, is not refused,
-/// and logs the warning that a start logs for it. Every other check of the file runs, as in
-/// [`check_file`], and the routes of the forwarders are left to [`check_set_of_running`], which
-/// holds them to the `node.toml` of the same generation.
+/// generation that runs. A forwarder of `server.toml` under `onion` with addresses, which a build
+/// from before the refusal of a listed `onion` forwarder took, is not refused, and logs the warning
+/// that a start logs for it. Every other check of the file runs, as in [`check_file`], and the
+/// routes of the forwarders are left to [`check_set_of_running`], which holds them to the
+/// `node.toml` of the same generation.
 pub fn check_file_of_running(path: &Path, text: &str) -> Result<(), ConfigError> {
     check_file_as(
         path,
@@ -502,9 +500,9 @@ pub fn check_set(root: &Path, files: &[(&str, &str)]) -> Result<(), ConfigError>
 }
 
 /// [`check_set`] for the generation that a restore makes active, which is read as the generation
-/// that runs. A forwarder under `onion` with addresses, which a build before task 14
-/// of `11-console-parity/08-outbound-proxy.md` took, passes with the warning that a start logs for
-/// it, and the next change that keeps it is refused. Every other check runs, as in [`check_set`].
+/// that runs. A forwarder under `onion` with addresses, which a build from before the refusal of a
+/// listed `onion` forwarder took, passes with the warning that a start logs for it, and the next
+/// change that keeps it is refused. Every other check runs, as in [`check_set`].
 ///
 /// It gives each such entry, so the restore, which runs before any log is open, prints the
 /// warning in its report.
@@ -531,21 +529,20 @@ pub fn check_set_of_running(
 /// A list of proxies whose allow entries hold a whole family passes too, as in
 /// [`check_file_of_history`], and a rollback refuses it.
 ///
-/// The forwarders of its `server.toml` take their routes from the `node.toml` of the same set,
-/// so a generation whose two files disagree is refused, as an active one is.
-/// A forwarder under `onion` with addresses passes, which a build before task 14 of
-/// `11-console-parity/08-outbound-proxy.md` took, and a rollback refuses it.
+/// The forwarders of its `server.toml` take their routes from the `node.toml` of the same set, so a
+/// generation whose two files disagree is refused, as an active one is. A forwarder under `onion`
+/// with addresses passes, which a build from before the refusal of a listed `onion` forwarder took,
+/// and a rollback refuses it.
 pub fn check_set_of_history(root: &Path, files: &[(&str, &str)]) -> Result<(), ConfigError> {
     check_set_as(root, files, Held::History, cross_file::Judged::History).map(|_| ())
 }
 
 /// Check that each `path` source of the `blocking.toml` of `files`, the whole set of the generation
 /// that a restore makes active, names its file as the set does: the refusal of a file of the set in
-/// another case, which the check of a generation applies (`11-console-parity/02-allow-and-block-
-/// lists.md`, review LP-C2-001). [`check_set`] has the texts alone, so a restore runs this too,
-/// before it replaces anything. A generation of the history needs no such check: a rollback to it
-/// refuses it. A `blocking.toml` that does not read is refused by the other checks, so it passes
-/// here. `file` is what a refusal names.
+/// another case, which the check of a generation applies. [`check_set`] has
+/// the texts alone, so a restore runs this too, before it replaces anything. A generation of the
+/// history needs no such check: a rollback to it refuses it. A `blocking.toml` that does not read
+/// is refused by the other checks, so it passes here. `file` is what a refusal names.
 pub fn check_list_paths(file: &Path, files: &generation::FileSet) -> Result<(), ConfigError> {
     let Some(text) = files
         .get(Path::new(blocking::FILE))
@@ -1075,8 +1072,8 @@ mod tests {
     /// The rules of a zone replace those of `[zones]` whole, from a config root read as a start
     /// reads it: a zone with no rules takes the rules of `[zones]`, a zone with its own takes those
     /// alone, and `allow = []` closes the zone. A is an address that only `[zones]` allows, and B
-    /// one that only the rules of `own` allow. This is the config half of review AZ-005. The
-    /// decision itself is `Policy::may_transfer`, which the `tadoru` task holds to this table.
+    /// one that only the rules of `own` allow. This is the config half of the rule. The decision
+    /// itself is `Policy::may_transfer`, which the `tadoru` task holds to this table.
     #[test]
     fn the_rules_of_a_zone_replace_those_of_the_table_whole() {
         let dir = tempfile::tempdir().unwrap();

@@ -152,8 +152,9 @@ enum ByChain {
 }
 
 /// What the chain decides for zone `zone`, whose journal is at `path`, where the parent holds the
-/// zone and does not mark it. `None` where the zone has no anchor under the parent, or
-/// the ledger cannot answer: the zone then keeps the rules of ADR-074, ADR-076 and ADR-077.
+/// zone and does not mark it. `None` where the zone has no anchor under the parent, or the ledger
+/// cannot answer: the zone then keeps the rules that the doc of [`marks`] gives for a journal with
+/// no anchor.
 ///
 /// A journal that is lost or does not read keeps the anchor as base and head, where the records
 /// and the apex match the parent's (`unchanged`), and lists the zone otherwise. A missing journal
@@ -327,14 +328,13 @@ fn moved_base(
     Ok(floor)
 }
 
-/// The marks of the zones of a new generation (`docs/09-authoritative-zones/05-dynamic-updates.md`,
-/// ADR-070), and the zones whose journal it cannot mark.
+/// The marks of the zones of a new generation, and the zones whose journal it cannot mark.
 ///
 /// Where a rollback or a restore puts back other files, each zone that the parent marked or listed
 /// is unmarked, whatever its journal holds, and so is each zone whose current journal under the
-/// parent is lost (ADR-079, `lost_under`). A journal with history is never marked, and an empty
-/// one is marked at its base. Otherwise a journal that reads whole and belongs to its zone is
-/// marked this way:
+/// parent is lost (`lost_under`). A journal with history is never marked, and an empty one is
+/// marked at its base. Otherwise a journal that reads whole and belongs to its zone is marked this
+/// way:
 ///
 /// - Where the parent does not hold the zone, the journal is unmarked, empty or not. No journal is
 ///   made for a zone that does not exist, so the journal is left from a state that the parent knows
@@ -367,8 +367,8 @@ fn moved_base(
 /// - Any other journal with history is unmarked: under files put back, and for a zone whose
 ///   records or apex changed.
 /// - Where the files follow the parent, the parent holds the zone and does not mark it, and the
-///   zone has an anchor under the parent, its chain decides before the rules above (ADR-079,
-///   `unmarked_by_chain`). A journal
+///   zone has an anchor under the parent, its chain decides before the rules above
+///   (`unmarked_by_chain`). A journal
 ///   that is lost or does not read keeps the anchor as base and head where the records and the
 ///   apex match the parent's, and lists the zone otherwise. A missing journal that is not lost
 ///   records nothing, and a listed zone stays listed. Any other journal takes the first marking

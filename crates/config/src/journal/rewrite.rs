@@ -1,6 +1,6 @@
-//! The file side of the prune of a journal (ADR-151, point 4): the copy of the frames past the new
-//! base to `updates.jnl.prune`, the rounds that catch up with the frames that land meanwhile, and
-//! the rename over `updates.jnl`.
+//! The file side of the prune of a journal: the copy of the frames past the new base to
+//! `updates.jnl.prune`, the rounds that catch up with the frames that land meanwhile, and the
+//! rename over `updates.jnl`.
 //!
 //! The copy runs outside the lock of the applier, and the caller takes the lock for the last
 //! catch-up and the rename alone. It reads the journal a frame at a time with
@@ -26,15 +26,15 @@ use super::{
 };
 
 /// The name of the copy of a prune, in the directory of its zone. It is not `updates.jnl.new`, so
-/// the finisher of a replacement of ADR-079 never takes it.
+/// the finisher of a replacement of a journal never takes it.
 pub const PRUNED: &str = "updates.jnl.prune";
 
-/// The most frames past the end of a copy that the last step appends under the lock of the
-/// applier. A proposal of ADR-151, which the build can move.
+/// The most frames past the end of a copy that the last step appends under the lock of the applier.
+/// A starting value, which the build can move.
 pub const DELTA_FRAMES: u64 = 256;
 
-/// The most octets past the end of a copy that the last step appends under the lock of the
-/// applier. A proposal of ADR-151, which the build can move.
+/// The most octets past the end of a copy that the last step appends under the lock of the applier.
+/// A starting value, which the build can move.
 pub const DELTA_OCTETS: u64 = 1024 * 1024;
 
 /// The octets of a checksum at the end of each frame.
@@ -118,9 +118,9 @@ pub enum Renamed {
     Unsynced(JournalFileError),
 }
 
-/// Delete a stray `updates.jnl.prune` of zone `zone`, as the start and each prune do: a prune
-/// that failed, or a crash, left it, and no writer reads it as a journal. It never touches the
-/// `updates.jnl.new` of a replacement of ADR-079.
+/// Delete a stray `updates.jnl.prune` of zone `zone`, as the start and each prune do: a prune that
+/// failed, or a crash, left it, and no writer reads it as a journal. It never touches the
+/// `updates.jnl.new` of a replacement of a journal.
 pub fn remove_stray(zones: &Path, zone: &ZoneId) -> Result<bool, JournalFileError> {
     let directory = zones.join(zone.as_str());
     let path = directory.join(PRUNED);
@@ -404,11 +404,10 @@ impl Copy {
         }
     }
 
-    /// [`Copy::delta`], or `None` where the file holds more than `most` octets past the end of
-    /// the copy when it is measured, before any frame of them is read. Under the lock of the
-    /// applier, the prune asks for [`DELTA_OCTETS`] at most, so its last hold parses no more.
-    /// Review found the last hold parsing a tail of any length before it checked the bound
-    /// (JFG-001).
+    /// [`Copy::delta`], or `None` where the file holds more than `most` octets past the end of the
+    /// copy when it is measured, before any frame of them is read. Under the lock of the applier,
+    /// the prune asks for [`DELTA_OCTETS`] at most, so its last hold parses no more. Review found
+    /// the last hold parsing a tail of any length before it checked the bound.
     pub fn delta_within(&self, most: u64) -> Result<Option<Delta>, JournalFileError> {
         let old = &self.old;
         let mut file = File::open(old).map_err(|source| io(old, "open the journal", source))?;
@@ -504,11 +503,11 @@ impl Copy {
     }
 
     /// Read the copy again from its own file, and hold it to what the copy wrote: the header, then
-    /// each frame to the end of the copy with the history that the copy kept, and nothing after
-    /// (ADR-151 point 4 step 6). The first check reads the file whole, opened by `whole`, and the
-    /// caller runs it outside the lock of the applier. A check after an append reads only the
-    /// frames past the last check, so the check under the lock reads the last delta and no more. A
-    /// file that does not read so is an error, and the drop of the copy deletes it.
+    /// each frame to the end of the copy with the history that the copy kept, and nothing after.
+    /// The first check reads the file whole, opened by `whole`, and the caller runs it outside the
+    /// lock of the applier. A check after an append reads only the frames past the last check, so
+    /// the check under the lock reads the last delta and no more. A file that does not read so is
+    /// an error, and the drop of the copy deletes it.
     pub fn check(
         &mut self,
         whole: impl FnOnce(&Path) -> std::io::Result<File>,
@@ -629,13 +628,13 @@ impl Copy {
 }
 
 /// Check that `updates.jnl` of zone `zone` is the copy that a prune renamed over it, as its last
-/// check `checked` read it: the same file, with the length of that check, and the header `header`
-/// (ADR-151 point 4 step 6, ADR-172 point 1). It reads the header alone, so the last hold of the
-/// lock of the applier stays bounded by the last delta. [`Copy::check`] read the frames of the same
-/// file before. Another file, another length or another header changed. Last, the name, read with
-/// no link followed, must still give the file that the check opened, so a rename of another file
-/// over the name after the open, or a link in place of it, changed too, on a Unix target. Review
-/// found the open file checked and the name never looked at again (JFG-002).
+/// check `checked` read it: the same file, with the length of that check, and the header `header`.
+/// It reads the header alone, so the last hold of the lock of the applier stays bounded by the last
+/// delta. [`Copy::check`] read the frames of the same file before. Another file, another length or
+/// another header changed. Last, the name, read with no link followed, must still give the file
+/// that the check opened, so a rename of another file over the name after the open, or a link in
+/// place of it, changed too, on a Unix target. Review found the open file checked and the name
+/// never looked at again.
 pub fn check_renamed(
     zones: &Path,
     zone: &ZoneId,
@@ -665,10 +664,9 @@ pub fn check_renamed(
         }
         Err(HeaderReadError::Io(source)) => return Err(read(&path, source)),
     }
-    // The name last. Only a Unix target gives a file a device and an inode here, so the compare
-    // of the two holds there alone, and a link is refused on every target. The
-    // docs name no other target. A check that fails closed elsewhere would stop every zone at each
-    // prune, because a failed check stops the zone (RJG-001).
+    // The name last. Only a Unix target gives a file a device and an inode here, so the compare of
+    // the two holds there alone, and a link is refused on every target. A check that fails closed
+    // elsewhere would stop every zone at each prune, because a failed check stops the zone.
     let named = std::fs::symlink_metadata(&path)
         .map_err(|source| io(&path, "look at the name of the journal", source))?;
     if !named.file_type().is_file() || identity(&named) != identity(&metadata) {

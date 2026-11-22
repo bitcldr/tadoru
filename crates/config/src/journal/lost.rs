@@ -79,9 +79,9 @@ pub struct Known {
 /// `pairs` are the pairs of a journal id and a sequence that the reader knows: the places and the
 /// highest sequences of the ledger, the marks of the running revision, and a head of this process.
 /// The point of the cut that made the current journal is a pair too, and this adds it. These are
-/// the pairs of ADR-079. The floor is not one: a remake holds its own header base, and the base
-/// mark comes in with the marks. A pair that does not count for the current journal is no reason
-/// for a stop. A missing file and a header cut short end at the floor.
+/// the pairs of the rule of a lost journal. The floor is not one: a remake holds its own header
+/// base, and the base mark comes in with the marks. A pair that does not count for the current
+/// journal is no reason for a stop. A missing file and a header cut short end at the floor.
 ///
 /// The checks go in a fixed order: another journal in the file, then a pair past the end, then a
 /// missing file that a waiting command can have written to. A pair is read against the end of the

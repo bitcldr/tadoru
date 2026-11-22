@@ -1,5 +1,4 @@
-//! The rule of ADR-320 point 3 for a store in memory, judged on the node
-//! ([`super::telemetry_counts_fit`], task 14 of `11-console-parity/04-logs-and-stats.md`). The
+//! The rule for a store in memory, judged on the node ([`super::telemetry_counts_fit`]). The
 //! figures are worked by hand in the tests of `state::telemetry::place`: at 64 MiB, 204 days fit
 //! and 205 do not, and 1826 days need 571 MiB.
 
@@ -122,10 +121,10 @@ fn the_refusal_names_the_setting_that_the_change_moved() {
     }
 }
 
-/// A change of `server.toml` alone is taken for a node in memory that the days outgrow (review
-/// LG-A-017): its place is the one that runs. `Retention::at` gives that node the reason that the
-/// start will turn telemetry off with. The control: the same node with no revision
-/// running is refused. Break: judge a place that did not change.
+/// A change of `server.toml` alone is taken for a node in memory that the days outgrow: its place
+/// is the one that runs. `Retention::at` gives that node the reason that the start will turn
+/// telemetry off with. The control: the same node with no revision running is refused. Break: judge
+/// a place that did not change.
 #[test]
 fn a_change_of_server_toml_alone_is_taken_for_a_node_in_memory() {
     let memory = node(Storage::Memory, 64);

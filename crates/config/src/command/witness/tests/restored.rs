@@ -107,7 +107,7 @@ fn restored(
         let _ =
             std::fs::remove_file(state_root(dir).join(format!("{}{side}", state::control::FILE)));
     }
-    // The staged ledger goes in place, with what the preflight wrote into it (A-001).
+    // The staged ledger goes in place, with what the preflight wrote into it.
     drop(staged);
     state::backup::online_backup(
         &staged_dir.path().join(state::control::FILE),
@@ -571,9 +571,9 @@ fn a_restore_keeps_the_later_whole_zone_time_of_each_apex() {
 
 /// A row with the mark of a spent history: the preview says that the zone stops with
 /// `witness-bound` and names the reset, and the start after the restore stops it with the same
-/// reason. The control: the same row with no mark gives no line, and the zone
-/// serves. Break: give the mark a note and no stop, as before task 11g2, and the preview says that
-/// the zone serves while the start stops it.
+/// reason. The control: the same row with no mark gives no line, and the zone serves. Break: give
+/// the mark a note and no stop, as a build before the stop of a spent history did, and the preview
+/// says that the zone serves while the start stops it.
 #[test]
 fn the_preview_names_a_row_with_the_mark_of_a_spent_history() {
     for spent in [true, false] {

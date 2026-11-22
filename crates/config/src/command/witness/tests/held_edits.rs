@@ -1,8 +1,7 @@
-//! The edit of a zone whose freeze state is in doubt waits in the configuration root (task 12h of
-//! `01-serial-witness.md`, ADR-309). The pass of the start adopts the edits that wait before the
-//! replay reads the journals, so without the hold an edit of a zone that a remake left in doubt
-//! reaches a revision before the start finds the doubt. Where the zone was frozen, that edit skips
-//! its thaw.
+//! The edit of a zone whose freeze state is in doubt waits in the configuration root. The pass of
+//! the start adopts the edits that wait before the replay reads the journals, so without the hold
+//! an edit of a zone that a remake left in doubt reaches a revision before the start finds the
+//! doubt. Where the zone was frozen, that edit skips its thaw.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::freeze::seeded_pair;
@@ -165,7 +164,7 @@ fn a_statement_ends_the_hold_of_the_edit() {
         }
         let (manager, live, _) = a_start(&dir, NOW + 200);
         // The pass of the start holds every zone with a journal until its replay, and the pass of
-        // the watcher after it takes the edit of a zone that the replay found certain (A-001).
+        // the watcher after it takes the edit of a zone that the replay found certain.
         crate::watcher::Reconciler::new(Arc::clone(&manager))
             .reconcile(NOW + 210)
             .unwrap();
@@ -198,9 +197,9 @@ fn the_start_holds_the_edit_of_a_zone_whose_journal_is_gone() {
     assert!(stop.contains(STOP_FREEZE_UNCERTAIN), "{stop}");
 }
 
-/// A start that holds no serial witness takes the same edit, as phase 09 does: the hold is a part of
-/// the stop of the witness. The control is the first test, whose start holds the witness.
-/// Break: a hold with no witness held.
+/// A start that holds no serial witness takes the same edit: the hold is a part of the stop of the
+/// witness, and with no witness a doubt stops no zone. The control is the first test, whose start
+/// holds the witness. Break: a hold with no witness held.
 #[test]
 fn a_start_with_no_witness_takes_the_edit() {
     let dir = seeded_pair();
@@ -218,7 +217,10 @@ fn a_start_with_no_witness_takes_the_edit() {
     crate::watcher::Reconciler::new(Arc::clone(&manager))
         .reconcile_at_start(NOW + 100)
         .unwrap();
-    assert!(edit_running(&manager), "phase 09 takes the edit");
+    assert!(
+        edit_running(&manager),
+        "a process with no witness takes the edit"
+    );
 }
 
 /// How the journal of `lab.test` stands at the start of
@@ -227,21 +229,21 @@ fn a_start_with_no_witness_takes_the_edit() {
 enum Journal {
     /// Frozen and thawed, whole.
     Thawed,
-    /// The same, with a torn last append, which the replay cuts (A-005).
+    /// The same, with a torn last append, which the replay cuts.
     Torn,
-    /// The same journal put back over the journal that a cut of it made: whole and thawed, but
-    /// not the journal that the ledger holds now, so the replay stops the zone (A-001).
+    /// The same journal put back over the journal that a cut of it made: whole and thawed, but not
+    /// the journal that the ledger holds now, so the replay stops the zone.
     PutBack,
 }
 
 /// Before the first replay, with the witness held, the files of every zone with a journal wait,
-/// since only the replay reads whether its freeze state is in doubt (A-001, A-005). The pass of
-/// the start leaves each edit in the configuration root. After the replay, a pass of the watcher
-/// takes the edit of a zone that the replay found certain: the whole thawed journal, and the torn
-/// one that the replay cut, with no line of a doubt. It keeps holding the edit of the zone whose
-/// old journal was put back, which the replay stops `freeze-uncertain`. Break: the reading before
-/// the replay that walks the ledger from the header of the file, which takes the edit of the
-/// journal put back, and of the whole thawed one, at the start.
+/// since only the replay reads whether its freeze state is in doubt. The pass of the start leaves
+/// each edit in the configuration root. After the replay, a pass of the watcher takes the edit of a
+/// zone that the replay found certain: the whole thawed journal, and the torn one that the replay
+/// cut, with no line of a doubt. It keeps holding the edit of the zone whose old journal was put
+/// back, which the replay stops `freeze-uncertain`. Break: the reading before the replay that walks
+/// the ledger from the header of the file, which takes the edit of the journal put back, and of the
+/// whole thawed one, at the start.
 #[test]
 fn the_start_holds_each_edit_of_a_zone_with_a_journal_until_its_replay() {
     for journal in [Journal::Thawed, Journal::Torn, Journal::PutBack] {
@@ -320,10 +322,10 @@ fn cut_lab(dir: &tempfile::TempDir) {
 }
 
 /// A command of the running server is refused for a zone whose freeze state is in doubt, as for a
-/// frozen zone: an edit of its records and a delete of the zone each leave the
-/// revision and the configuration root as they were, and name the statement. The control: after
-/// `settle-freeze --not-frozen` with the server stopped and a start, both land. Break: commands
-/// that pass the hold, as the first build of task 12h let them.
+/// frozen zone: an edit of its records and a delete of the zone each leave the revision and the
+/// configuration root as they were, and name the statement. The control: after `settle-freeze
+/// --not-frozen` with the server stopped and a start, both land. Break: commands that pass the
+/// hold, as the first build with the hold let them.
 #[test]
 fn a_command_is_refused_for_a_zone_whose_freeze_state_is_in_doubt() {
     for stated in [false, true] {
@@ -388,9 +390,9 @@ fn a_command_is_refused_for_a_zone_whose_freeze_state_is_in_doubt() {
 }
 
 /// The wait for the replay of the start and the doubt that the replay finds are two lines, each
-/// logged once (A-006): the start logs that the files wait for its replay, and the first pass of
-/// the watcher after it logs that they wait for a statement, which a second pass does not log
-/// again. Break: one key for both waits, so the line of the doubt never logs.
+/// logged once: the start logs that the files wait for its replay, and the first pass of the
+/// watcher after it logs that they wait for a statement, which a second pass does not log again.
+/// Break: one key for both waits, so the line of the doubt never logs.
 #[test]
 fn the_line_of_a_doubt_logs_once_after_the_wait_for_the_replay() {
     let dir = seeded_pair();
@@ -436,12 +438,12 @@ enum Writer {
     Rollback,
 }
 
-/// Before the replay of a process that holds the witness, every writer of the files of a zone
-/// with a journal is refused, as the pass of the start holds its edit, since only the replay says
-/// whether the zone is frozen (A-001, decision 93): a delete, a change that does not build, a zone
-/// made while the directory is gone, and a rollback. The control: after the replay finds the zone
-/// certain, the same writer lands, or for the change that does not build, gets its own error.
-/// Break: refuse only an edit before the replay.
+/// Before the replay of a process that holds the witness, every writer of the files of a zone with
+/// a journal is refused, as the pass of the start holds its edit, since only the replay says
+/// whether the zone is frozen: a delete, a change that does not build, a zone made while the
+/// directory is gone, and a rollback. The control: after the replay finds the zone certain, the
+/// same writer lands, or for the change that does not build, gets its own error. Break: refuse only
+/// an edit before the replay.
 #[test]
 fn each_writer_of_the_files_waits_for_the_replay_of_the_start() {
     for writer in [
@@ -521,8 +523,9 @@ fn each_writer_of_the_files_waits_for_the_replay_of_the_start() {
 }
 
 /// A zone in doubt whose directory goes while a new zone comes gets one line of its own, which
-/// names the statement, and not the line of a frozen zone, which names a thaw (A-006). The control: a frozen zone moved the
-/// same way gets the line of a frozen zone. Break: the line of a frozen zone for both.
+/// names the statement, and not the line of a frozen zone, which names a thaw. The control: a
+/// frozen zone moved the same way gets the line of a frozen zone. Break: the line of a frozen zone
+/// for both.
 #[test]
 fn a_moved_zone_in_doubt_names_the_statement_and_no_thaw() {
     for doubted in [true, false] {
