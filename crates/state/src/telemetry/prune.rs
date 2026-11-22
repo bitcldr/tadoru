@@ -27,7 +27,7 @@ use super::{
 };
 
 /// The target of the events here. It is fixed, so that a move of the module keeps the target that
-/// `manual/observability.md` names.
+/// `manual/server/observability.md` names.
 const TARGET: &str = "state::telemetry::prune";
 
 /// The write-ahead log that the snapshot of a fold holds: its smallest

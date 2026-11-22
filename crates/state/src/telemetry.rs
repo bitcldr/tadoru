@@ -33,7 +33,7 @@ use crate::open::open;
 use crate::open::{Durability, Freed, Migration, Steps, open_committing_with};
 
 /// The target of the events here. It is fixed, so that a move of the module keeps the target that
-/// `manual/observability.md` names.
+/// `manual/server/observability.md` names.
 const TARGET: &str = "state::telemetry";
 
 pub mod bands;
@@ -6426,14 +6426,14 @@ mod tests {
         assert_eq!(Source::from_label(""), None);
     }
 
-    /// `manual/query-log.md` names every source a row can hold, so a new one cannot go unnamed.
+    /// `manual/server/query-log.md` names every source a row can hold, so a new one cannot go unnamed.
     #[test]
     fn the_manual_names_every_source() {
         let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .and_then(std::path::Path::parent)
             .expect("the workspace root is two directories up")
-            .join("manual/query-log.md");
+            .join("manual/server/query-log.md");
         let text = std::fs::read_to_string(&page).expect("the manual page is there");
         for source in Source::ALL {
             let word = format!("`{}`", source.label());

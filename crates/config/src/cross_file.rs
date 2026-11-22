@@ -496,7 +496,7 @@ fn no_forward_at_the_apex_of_a_stub(
 ///
 /// What this cannot catch is a loop with one end elsewhere: a router that forwards the suffix back
 /// here, or a rule that rewrites the destination. The log says the forward timed out, and
-/// `manual/troubleshooting.md` says to look at the router.
+/// `manual/server/troubleshooting.md` says to look at the router.
 pub fn no_forward_points_here(
     root: &Path,
     server: &Server,

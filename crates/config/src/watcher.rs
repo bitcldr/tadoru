@@ -1277,7 +1277,7 @@ pub(crate) fn skipped_name(name: &std::ffi::OsStr) -> Option<Skipped> {
 
 /// How the name of a file an editor has not finished starts.
 ///
-/// Two lists rather than a chain of calls, because `manual/zones.md` publishes this rule to
+/// Two lists rather than a chain of calls, because `manual/server/zones.md` publishes this rule to
 /// whoever writes a zone, and a test in [`crate::zones`] holds the page to these two names.
 /// Review asked for it: the page promised a skip that nothing held the code to.
 pub(crate) const SKIPPED_STARTS: [&str; 1] = ["."];

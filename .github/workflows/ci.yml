@@ -161,7 +161,7 @@ jobs:
       - name: cargo bench --no-run
         run: cargo bench --workspace --no-run
 
-  # The checks of the console in console/, as console/manual/building.md lists them. mise itself is
+  # The checks of the console in console/, as manual/console/building.md lists them. mise itself is
   # the release binary of its pinned version, checked against its published sha256, on both runners.
   # It installs the Node and the pnpm of mise.toml. pnpm has an exact version there, but Node has
   # only its major, so the two runners can run different releases of Node 26, and no checksum holds
@@ -495,7 +495,7 @@ jobs:
           done < <(grep -o '](\([a-z0-9-]*\)/)' cookbook/README.md | sed 's/^](//; s/\/)$//')
           exit "$status"
 
-  # The image of packaging/Dockerfile, built from the source of this commit, as manual/install.md
+  # The image of packaging/Dockerfile, built from the source of this commit, as manual/server/install.md
   # builds it. It starts, answers its own health check and one query, and names its commit. It
   # builds only where a change touches a file of the image. `ci passed` needs this job, so a broken
   # source image blocks the release of that push. A release builds its own image from
@@ -572,7 +572,7 @@ jobs:
             --build-arg SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
             --build-arg TADORU_COMMIT="$(git rev-parse --short HEAD)" .
 
-      # Host networking, as manual/install.md says. The default listener is the loopback of the
+      # Host networking, as manual/server/install.md says. The default listener is the loopback of the
       # host at port 5300.
       - name: Start the image and ask it
         if: steps.changed.outputs.build == 'true'

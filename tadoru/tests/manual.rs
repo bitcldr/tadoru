@@ -6,11 +6,11 @@
 //! test that keeps it that way, over every page at once rather than per page.
 //!
 //! The pages held to a list the code owns have their own tests beside that code:
-//! `manual/configuration.md` in `crates/config/src/raw.rs`, `manual/cli.md` in
-//! `tadoru/src/main.rs`, and the generated `manual/api.md` in
-//! `crates/api/src/reference.rs`. `manual/observability.md` names every metric, and the
+//! `manual/server/configuration.md` in `crates/config/src/raw.rs`, `manual/server/cli.md` in
+//! `tadoru/src/main.rs`, and the generated `manual/server/api.md` in
+//! `crates/api/src/reference.rs`. `manual/server/observability.md` names every metric, and the
 //! names live in six crates, so its test is here and reads their `telemetry.rs` files.
-//! `manual/crates.md` names every crate of `crates/`, and its test is here too, because the
+//! `manual/server/crates.md` names every crate of `crates/`, and its test is here too, because the
 //! list is the directory and no one crate owns it.
 
 // A test panics where a program would answer, and that is the point of `expect` here: the
@@ -19,7 +19,7 @@
 
 use std::path::PathBuf;
 
-/// The `manual/` directory, from this crate.
+/// The `manual/` directory, from this crate. It holds the index of the manual, `README.md`.
 fn manual() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -27,21 +27,29 @@ fn manual() -> PathBuf {
         .join("manual")
 }
 
-/// Every page, by name and content.
+/// The `manual/server/` directory: the pages of the server.
+fn server() -> PathBuf {
+    manual().join("server")
+}
+
+/// The index and every page of the server, by name under `manual/` and content.
 fn pages() -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for entry in std::fs::read_dir(manual()).expect("manual/ is there") {
+    let mut out = vec![(
+        String::from("README.md"),
+        std::fs::read_to_string(manual().join("README.md")).expect("the index reads"),
+    )];
+    for entry in std::fs::read_dir(server()).expect("manual/server/ is there") {
         let path = entry.expect("a directory entry").path();
         if path.extension().is_some_and(|kind| kind == "md") {
             let name = path
                 .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
+                .map(|name| format!("server/{}", name.to_string_lossy()))
                 .unwrap_or_default();
             out.push((name, std::fs::read_to_string(&path).expect("a page reads")));
         }
     }
     out.sort();
-    assert!(out.len() > 5, "manual/ has almost nothing in it");
+    assert!(out.len() > 5, "manual/server/ has almost nothing in it");
     out
 }
 
@@ -120,7 +128,7 @@ fn design_file(word: &str) -> bool {
 /// "Found by review" is the design tree's own note about how a decision was reached.
 /// Whoever runs the server needs the rule and the reason for it, and not the history of
 /// the argument. The generated page is what let one through: a doc comment on a type ends
-/// up in `manual/api.md` word for word, so the note travelled with it.
+/// up in `manual/server/api.md` word for word, so the note travelled with it.
 #[test]
 fn no_page_says_where_a_rule_came_from() {
     for (name, page) in pages() {
@@ -201,15 +209,15 @@ fn metric_names() -> Vec<String> {
     names
 }
 
-/// `manual/observability.md` lists every metric, and no metric that is not there.
+/// `manual/server/observability.md` lists every metric, and no metric that is not there.
 ///
 /// The page has one table row per metric, with the name alone in the first cell. A row of
 /// another table, such as an alert, holds an expression there and is not read. A metric that
 /// arrives without its row fails here, and so does a row for a metric that went away.
 #[test]
 fn the_page_of_metrics_names_every_metric() {
-    let page = std::fs::read_to_string(manual().join("observability.md"))
-        .expect("manual/observability.md reads");
+    let page = std::fs::read_to_string(server().join("observability.md"))
+        .expect("manual/server/observability.md reads");
     let rows: Vec<String> = page
         .lines()
         .filter_map(|line| line.strip_prefix("| `"))
@@ -226,31 +234,31 @@ fn the_page_of_metrics_names_every_metric() {
     for name in &names {
         assert!(
             rows.contains(name),
-            "manual/observability.md has no row for the metric {name}"
+            "manual/server/observability.md has no row for the metric {name}"
         );
     }
     for row in &rows {
         assert!(
             names.contains(row),
-            "manual/observability.md has a row for {row}, which no scanned file declares"
+            "manual/server/observability.md has a row for {row}, which no scanned file declares"
         );
     }
 }
 
-/// `manual/backup.md` on a frozen journal at a restore (task 18b, decision 91 BP-002). A restore
+/// `manual/server/backup.md` on a frozen journal at a restore (task 18b, decision 91 BP-002). A restore
 /// refuses a frozen journal that the serial witness after it leaves out of reach of a thaw, so the
 /// page no longer says that every frozen journal that no thaw takes gives a warning and the restore
 /// goes on, and it names the refusal and its way out. The words are read with the line breaks
 /// folded, so a break inside the old sentence does not hide it. Break: put the old sentence back.
 #[test]
 fn the_backup_page_names_the_refusal_of_a_frozen_journal() {
-    let page = std::fs::read_to_string(manual().join("backup.md")).expect("backup.md reads");
+    let page = std::fs::read_to_string(server().join("backup.md")).expect("backup.md reads");
     let folded = page.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
         !folded.contains(
             "a frozen journal that no thaw can take gives a warning, and the restore goes on"
         ),
-        "manual/backup.md still says that the restore goes on over every such journal"
+        "manual/server/backup.md still says that the restore goes on over every such journal"
     );
     for words in [
         "too far past the freeze for a thaw to pass it in one step, the restore is refused",
@@ -260,18 +268,18 @@ fn the_backup_page_names_the_refusal_of_a_frozen_journal() {
     ] {
         assert!(
             folded.contains(words),
-            "manual/backup.md does not say {words:?}"
+            "manual/server/backup.md does not say {words:?}"
         );
     }
 }
 
-/// `manual/zones.md` on a hand edit of a zone with no update rule (R-B8-003 of r-b8). Once the
+/// `manual/server/zones.md` on a hand edit of a zone with no update rule (R-B8-003 of r-b8). Once the
 /// serial witness is open, a crash after the row of a change and before the change leaves the
 /// zone a journal entry at the next start, so a hand edit waits for its checkpoint: the page names
 /// that exception beside the rule that such a zone takes a hand edit at once. Break: drop it.
 #[test]
 fn the_zones_page_names_the_hand_edit_that_a_crash_holds_back() {
-    let page = std::fs::read_to_string(manual().join("zones.md")).expect("zones.md reads");
+    let page = std::fs::read_to_string(server().join("zones.md")).expect("zones.md reads");
     let folded = page.split_whitespace().collect::<Vec<_>>().join(" ");
     for words in [
         "A zone without an update rule takes a hand edit at once.",
@@ -281,17 +289,17 @@ fn the_zones_page_names_the_hand_edit_that_a_crash_holds_back() {
     ] {
         assert!(
             folded.contains(words),
-            "manual/zones.md does not say {words:?}"
+            "manual/server/zones.md does not say {words:?}"
         );
     }
 }
 
-/// The count of `README.md` is the count of `manual/rfcs.md`: "Tadoru implements N RFCs ... and M
+/// The count of `README.md` is the count of `manual/server/rfcs.md`: "Tadoru implements N RFCs ... and M
 /// drafts" names as many RFCs and drafts as the page has rows, one row for each (review R-NTB-005).
 /// Break: add a row to the page and leave the count.
 #[test]
 fn the_readme_counts_the_rows_of_the_page_of_rfcs() {
-    let page = std::fs::read_to_string(manual().join("rfcs.md")).expect("rfcs.md reads");
+    let page = std::fs::read_to_string(server().join("rfcs.md")).expect("rfcs.md reads");
     let readme = std::fs::read_to_string(manual().parent().expect("the root").join("README.md"))
         .expect("README.md reads");
     let rows = |prefix: &str| page.lines().filter(|line| line.starts_with(prefix)).count();
@@ -303,7 +311,7 @@ fn the_readme_counts_the_rows_of_the_page_of_rfcs() {
     assert!(readme.contains(&claim), "README.md does not say {claim:?}");
 }
 
-/// The crates of `crates/` that `manual/crates.md` must name: each directory there with a
+/// The crates of `crates/` that `manual/server/crates.md` must name: each directory there with a
 /// `Cargo.toml`, sorted.
 fn workspace_crates() -> Vec<String> {
     let crates = repository().join("crates");
@@ -334,12 +342,12 @@ fn crates_in_table(page: &str) -> Vec<String> {
     names
 }
 
-/// `manual/crates.md` has a row for each crate of `crates/` and no other, and it says how many there
+/// `manual/server/crates.md` has a row for each crate of `crates/` and no other, and it says how many there
 /// are in the words "The Tadoru workspace has N crates and one binary". A new crate that arrives without its row fails here, and so does a row of a crate
 /// that went away. Break: drop the row of `crates/http3-quic`, or set the count to 15.
 #[test]
 fn the_page_of_crates_names_every_crate() {
-    let page = std::fs::read_to_string(manual().join("crates.md")).expect("crates.md reads");
+    let page = std::fs::read_to_string(server().join("crates.md")).expect("crates.md reads");
     let crates = workspace_crates();
     assert!(
         crates.len() > 10,
@@ -349,7 +357,7 @@ fn the_page_of_crates_names_every_crate() {
     assert_eq!(
         crates_in_table(&page),
         crates,
-        "the rows of manual/crates.md"
+        "the rows of manual/server/crates.md"
     );
     let claim = format!(
         "The Tadoru workspace has {} crates and one binary",
@@ -357,7 +365,7 @@ fn the_page_of_crates_names_every_crate() {
     );
     assert!(
         page.contains(&claim),
-        "manual/crates.md does not say {claim:?}"
+        "manual/server/crates.md does not say {claim:?}"
     );
 }
 
@@ -382,10 +390,10 @@ fn repository() -> PathBuf {
         .to_path_buf()
 }
 
-/// The pages of both manuals live in these directories of the repository.
+/// The index and the pages of both parts of the manual live in these directories of the
+/// repository.
 fn manual_roots() -> Vec<PathBuf> {
-    let root = repository();
-    vec![root.join("manual"), root.join("console").join("manual")]
+    vec![manual(), server(), manual().join("console")]
 }
 
 /// The lines of a page that are prose: not inside a code fence.
@@ -522,7 +530,7 @@ fn link_targets(page: &str) -> Vec<(usize, String)> {
 /// The file that a link names, if it is a file of this repository under `root` and every
 /// name of its path has the case that the directory holds. A file system that ignores case
 /// finds `Install.md`, and GitHub does not. The `..` of the link is resolved on the names,
-/// so `../manual/install.md` is compared with what the directory holds under `manual`.
+/// so `../manual/server/install.md` is compared with what the directory holds under `manual`.
 fn linked_file(dir: &Path, root: &Path, file: &str) -> Option<PathBuf> {
     let found = std::fs::canonicalize(dir.join(file)).ok()?;
     if !found.is_file() || !found.starts_with(root) {
@@ -595,13 +603,43 @@ fn broken_links(dir: &Path, root: &Path) -> Vec<(String, usize, Fault, String)> 
     problems
 }
 
-/// Every relative link and anchor of both manuals leads somewhere.
+/// Every relative link and anchor of the index and of both parts of the manual leads somewhere.
 #[test]
 fn every_link_and_anchor_of_the_manuals_leads_somewhere() {
     for dir in manual_roots() {
+        assert!(
+            !page_names(&dir).is_empty(),
+            "{} holds no page, so its links are not checked",
+            dir.display()
+        );
         let problems = broken_links(&dir, &repository());
         assert!(problems.is_empty(), "{}: {problems:#?}", dir.display());
     }
+}
+
+/// The names of the pages directly in `dir`, sorted.
+fn page_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .expect("the manual directory is there")
+        .map(|entry| entry.expect("a directory entry").path())
+        .filter(|path| path.extension().is_some_and(|kind| kind == "md"))
+        .filter_map(|path| Some(path.file_name()?.to_string_lossy().into_owned()))
+        .collect();
+    names.sort();
+    names
+}
+
+/// The index is the one page at the top of `manual/`, and the old folder of the console pages is
+/// gone. A page of the server outside `manual/server/` would miss the checks of the design tree
+/// above, and a page left in `console/manual/` would miss the check of its links. Break: put a page
+/// beside the index.
+#[test]
+fn every_page_is_in_its_part() {
+    assert_eq!(page_names(&manual()), ["README.md"]);
+    assert!(
+        !repository().join("console").join("manual").exists(),
+        "console/manual/ is back: the pages of the console are in manual/console/"
+    );
 }
 
 /// The check itself: a good page passes, and each kind of fault is found, by kind.

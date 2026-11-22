@@ -44,7 +44,7 @@ use super::{
 };
 
 /// The target of the events here. It is fixed, so that a move of the module keeps the target that
-/// `manual/observability.md` names.
+/// `manual/server/observability.md` names.
 const TARGET: &str = "state::telemetry::folding";
 
 /// How often the progress handler of the thread reads the cancel: every this many steps of the

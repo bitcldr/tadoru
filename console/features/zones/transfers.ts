@@ -71,7 +71,7 @@ export function transfersLines(
 // `serial` is null where the read carries no serial, such as a zone whose
 // apex has no row, and the row then shows a dash. Both serials are the last
 // copy that the witness published, and the served serial can be ahead of the
-// serial of the zone (server manual/api.md, ZoneRow).
+// serial of the zone (server manual/server/api.md, ZoneRow).
 export type SerialLine = { row: "servedSerial" | "firstSerial"; serial: number | null }
 
 export function serialLines(

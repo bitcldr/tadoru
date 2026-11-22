@@ -1,4 +1,4 @@
-//! The journal-sync and delete cells of `manual/databases.md` match the connection that each
+//! The journal-sync and delete cells of `manual/server/databases.md` match the connection that each
 //! store's own constructor configures. The tables and the inventory of files are held by
 //! `tests/databases_page.rs`, which sees only the public API.
 //!
@@ -53,7 +53,7 @@ fn the_page_states_the_sync_and_the_delete_of_each_store() {
     drop(crate::telemetry::TelemetryStore::open(root, Retention::default()).unwrap());
     drop(control);
 
-    let page_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manual/databases.md");
+    let page_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manual/server/databases.md");
     let page = std::fs::read_to_string(page_path).unwrap();
     for file in [
         "control.sqlite",

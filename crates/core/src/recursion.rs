@@ -38,7 +38,7 @@ impl Recursion {
     ///
     /// These are not every address a home network uses. A house with a routed IPv6 prefix from its
     /// provider has global addresses inside it, and no default can guess the prefix. That operator
-    /// adds their own range, and `manual/configuration.md` says so beside the setting.
+    /// adds their own range, and `manual/server/configuration.md` says so beside the setting.
     ///
     /// Text rather than parsed values, because the manual page publishes this list and a test holds
     /// the page to it. [`Recursion::default`] parses it.

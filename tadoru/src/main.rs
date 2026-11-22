@@ -5261,7 +5261,7 @@ mod tests {
         assert_eq!(forwarder.seen(), [Some(1400)], "forwarded");
 
         let server = Offered::bind(true).await;
-        // The refusal fails the attempt, as `manual/troubleshooting.md` says.
+        // The refusal fails the attempt, as `manual/server/troubleshooting.md` says.
         let refused = walk
             .with_dnssec(true)
             .resolve(
@@ -5698,11 +5698,11 @@ mod tests {
 
     /// The manual names every command and every flag.
     ///
-    /// `manual/cli.md` is written rather than generated, because a page of `--help`
+    /// `manual/server/cli.md` is written rather than generated, because a page of `--help`
     /// output is not a page anybody reads. The list of commands and flags is still the
     /// code's, so this test owns it: a subcommand or a flag added without its mention in
     /// the manual fails the build.
-    /// Every `tadoru zone` command that `manual/zones.md` names is a command of this binary. The
+    /// Every `tadoru zone` command that `manual/server/zones.md` names is a command of this binary. The
     /// page of zones is not the page of commands, so a renamed command left it behind before this.
     #[test]
     fn the_zones_page_names_commands_that_exist() {
@@ -5711,7 +5711,7 @@ mod tests {
         let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("the workspace root is one directory up")
-            .join("manual/zones.md");
+            .join("manual/server/zones.md");
         let text = std::fs::read_to_string(&page).expect("the manual page is there");
         let command = Args::command();
         let zone = command
@@ -5725,11 +5725,14 @@ mod tests {
                     .next()
             })
             .collect();
-        assert!(!named.is_empty(), "manual/zones.md names no zone command");
+        assert!(
+            !named.is_empty(),
+            "manual/server/zones.md names no zone command"
+        );
         for name in named {
             assert!(
                 zone.find_subcommand(name).is_some(),
-                "manual/zones.md names `tadoru zone {name}`, which this binary does not have"
+                "manual/server/zones.md names `tadoru zone {name}`, which this binary does not have"
             );
         }
 
@@ -5750,13 +5753,13 @@ mod tests {
                 .take_while(|word| !word.starts_with('>') && !word.starts_with('#'))
                 .collect();
             if let Err(error) = <Args as clap::Parser>::try_parse_from(&words) {
-                panic!("manual/zones.md has `{line}`, which does not parse: {error}");
+                panic!("manual/server/zones.md has `{line}`, which does not parse: {error}");
             }
             parsed += 1;
         }
         assert!(
             parsed > 0,
-            "manual/zones.md has no example of a zone command"
+            "manual/server/zones.md has no example of a zone command"
         );
     }
 
@@ -5767,7 +5770,7 @@ mod tests {
         let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("the workspace root is one directory up")
-            .join("manual/cli.md");
+            .join("manual/server/cli.md");
         let text = std::fs::read_to_string(&page).expect("the manual page is there");
 
         let command = Args::command();
@@ -5815,7 +5818,7 @@ mod tests {
         }
         assert!(
             missing.is_empty(),
-            "manual/cli.md does not name {missing:?}"
+            "manual/server/cli.md does not name {missing:?}"
         );
     }
 
@@ -7626,7 +7629,7 @@ mod tests {
         let manual = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("the workspace root is one directory up")
-            .join("manual");
+            .join("manual/server");
         for (page, words) in [
             ("cli.md", both),
             ("zones.md", both),
@@ -7638,7 +7641,7 @@ mod tests {
             let text = std::fs::read_to_string(manual.join(page)).expect("the page reads");
             assert!(
                 folded(&text).to_lowercase().contains(words),
-                "manual/{page} does not say {words:?}"
+                "manual/server/{page} does not say {words:?}"
             );
         }
     }

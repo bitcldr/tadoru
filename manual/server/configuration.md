@@ -1343,7 +1343,7 @@ Raspberry Pi with no clock battery is one. A signature is judged against the clo
 clock that reads 1970 can judge nothing. `clock_grace_names` names the servers a time client
 asks for, and those names answer without validation until the clock is set.
 `clock_grace_minutes` is how long that lasts, and `clock_synchronized_file` is the file
-whose presence says a time client set the clock. `manual/install.md` says which file your
+whose presence says a time client set the clock. `manual/server/install.md` says which file your
 time client writes.
 
 The server keeps the root's keys current with no setting. About once a day, it asks the root

@@ -25,7 +25,7 @@ use super::upkeep::Deadline;
 use crate::error::StoreError;
 
 /// The target of the events here. It is fixed, so that a move of the module keeps the target that
-/// `manual/observability.md` names.
+/// `manual/server/observability.md` names.
 const TARGET: &str = "state::telemetry::room";
 
 /// The migration that copies `queries`.

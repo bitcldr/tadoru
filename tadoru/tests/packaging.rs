@@ -1568,7 +1568,7 @@ fn gate_holds_every_job(ci: &str) {
 }
 
 /// A pull request runs no fuzz, not even a build: each job of ci.yml that runs cargo-fuzz is a
-/// job of PUSH_ONLY. The console job runs the five checks of console/manual/building.md, with a
+/// job of PUSH_ONLY. The console job runs the five checks of manual/console/building.md, with a
 /// mise that its digest checks before it runs, and `ci passed` needs it.
 #[test]
 fn a_pull_request_runs_no_fuzz_and_the_console_checks() {
@@ -2298,7 +2298,6 @@ fn each_console_entry_is_in_or_out_of_the_image() {
         "components.json",
         "docs",
         "eslint.config.mjs",
-        "manual",
         "openapi-ts.config.ts",
         "tests",
         "vitest.config.ts",

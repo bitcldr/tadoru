@@ -33,7 +33,7 @@ const DOH_PATH = "/dns-query"
 // Whether an address is IPv6, which goes in brackets before a port.
 const isSix = (address: string) => address.includes(":")
 
-// The text of an entry, in the forms that the server reads (manual/dns-client.md of the server, "Ask
+// The text of an entry, in the forms that the server reads (manual/server/dns-client.md of the server, "Ask
 // a server"). A plain or TCP entry names its port only where it is not 53. An encrypted entry names
 // the name of the certificate, its port where it is not the default, the path of DoH, and the
 // address in parentheses, so the query goes to that address alone.
@@ -156,7 +156,7 @@ export type NodeListeners = Pick<
   | "http_path"
 >
 
-// The port of each list of listeners where an entry leaves it out (manual/configuration.md of the
+// The port of each list of listeners where an entry leaves it out (manual/server/configuration.md of the
 // server).
 const LIST_PORTS = { listen: 5300, tls_listen: 853, https_listen: 443, http3_listen: 443, quic_listen: 853 } as const
 
@@ -190,7 +190,7 @@ export function listenerOf(entry: string, defaultPort: number): Listener | null 
   if (address === null || isLinkLocal(address)) return null
   const port = match?.[2] === undefined ? defaultPort : Number(match[2])
   if (port < 1 || port > 65535) return null
-  // The configuration refuses a wildcard in each list of DNS listeners (manual/configuration.md of
+  // The configuration refuses a wildcard in each list of DNS listeners (manual/server/configuration.md of
   // the server). The guard stays for an answer of an older server: the gate reads a wildcard as
   // the loopback address of its family.
   if (address === "0.0.0.0") return { address: "127.0.0.1", port }

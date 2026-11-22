@@ -196,7 +196,7 @@ fn a_change_that_waited_while_the_lock_was_replaced_waits_for_the_new_one() {
 
 /// A backup of an unresolved store carries the `current` that the disk holds, which names the
 /// generation of the commit that failed, whole. A restore of it serves that generation, with the
-/// one before it kept (review BL-P-007, `manual/backup.md`).
+/// one before it kept (review BL-P-007, `manual/server/backup.md`).
 #[test]
 fn a_backup_of_an_unresolved_store_restores_the_current_on_the_disk() {
     let root = tempfile::tempdir().unwrap();

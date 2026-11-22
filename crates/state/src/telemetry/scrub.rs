@@ -28,7 +28,7 @@ use super::room::{self, Checkpointed};
 use super::{StoreError, gate, names};
 
 /// The target of the events here. It is fixed, so that a move of the module keeps the target that
-/// `manual/observability.md` names.
+/// `manual/server/observability.md` names.
 const TARGET: &str = "state::telemetry::scrub";
 
 /// The pages that one chunk of the scrub gives back: 4 MiB at the page of 4 KiB, the chunk of the

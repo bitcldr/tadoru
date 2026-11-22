@@ -1,7 +1,7 @@
 /*
  * Tailwind reads the classes of these sources alone: the folders of code and the page that the
  * image of the server copies (the root .dockerignore). Without source(none), it reads each file
- * that git does not ignore, tests/, docs/ and manual/ too. The image leaves them out, so a build
+ * that git does not ignore, tests/ and docs/ too. The image leaves them out, so a build
  * there gave other CSS than a build of the checkout. tests/app/tailwind-sources.test.ts holds the
  * list to .dockerignore. `pnpm check:same-build`, run by hand, builds both ways and compares out/.
  */

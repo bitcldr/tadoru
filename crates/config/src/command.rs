@@ -6273,7 +6273,7 @@ fn summarize(payload: &Payload) -> String {
         // told apart (`command/updates.rs`). The sender stays out, even of the digest: the row is
         // kept, backed up and listed by the audit, and an IPv4 address in a digest is found by
         // trying each of the 2^32, which would reach a backup where `store_clients` is off
-        // (`manual/query-log.md`). An update id is random and made by the server, so no sender
+        // (`manual/server/query-log.md`). An update id is random and made by the server, so no sender
         // reuses one. Nothing reads the summary back but that comparison.
         Payload::ZoneUpdate {
             zone,
@@ -9554,7 +9554,7 @@ mod tests {
 
     /// A rollback past the content that is kept is refused, and names what is missing.
     ///
-    /// `manual/cli.md` says a rollback reaches the last ten revisions the server ran, so
+    /// `manual/server/cli.md` says a rollback reaches the last ten revisions the server ran, so
     /// the answer beyond that has to be one a person can read. The audit row stays, so
     /// the log offers a revision whose files are gone.
     #[test]
@@ -13309,7 +13309,7 @@ mod tests {
             .submit(command("c3", Payload::Rollback { to: 1 }), 300)
             .expect_err("that generation is not what it was");
         assert!(error.to_string().contains("recorded as holding"), "{error}");
-        // The words that `manual/troubleshooting.md` quotes for a rollback to such a directory.
+        // The words that `manual/server/troubleshooting.md` quotes for a rollback to such a directory.
         assert_eq!(
             refused_target(error).problem,
             "is not what this revision was recorded as holding"

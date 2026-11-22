@@ -26,7 +26,7 @@ use super::Room;
 use crate::error::StoreError;
 
 /// The target of the events here. It is fixed, so that a move of the module keeps the target that
-/// `manual/observability.md` names.
+/// `manual/server/observability.md` names.
 const TARGET: &str = "state::telemetry::guard";
 
 /// The steps of the machine of SQLite between two calls of the handler of the guard.

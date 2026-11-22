@@ -786,7 +786,7 @@ fn each_flag_reaches_its_option() {
 }
 
 /// `@` and a server, in any place among the words, names the server, and the forms of
-/// `manual/cli.md` read: `@h3://` and `@tcp://` with a host name. A server named twice, no name,
+/// `manual/server/cli.md` read: `@h3://` and `@tcp://` with a host name. A server named twice, no name,
 /// and a word past the type are refused. Break: read only the first word as a server.
 #[test]
 fn a_server_after_at_names_the_server() {
@@ -809,7 +809,7 @@ fn a_server_after_at_names_the_server() {
     }
 }
 
-/// Each form of a server in `manual/cli.md` reads through the checks of the route into the
+/// Each form of a server in `manual/server/cli.md` reads through the checks of the route into the
 /// transport that the manual names. Break: drop `--transport` from the options.
 #[test]
 fn each_server_of_the_manual_reads_with_its_transport() {
@@ -911,14 +911,14 @@ fn shell_words(line: &str) -> Vec<String> {
     words
 }
 
-/// Each example of `tadoru dig` in `manual/cli.md` parses, and passes the checks of the route.
+/// Each example of `tadoru dig` in `manual/server/cli.md` parses, and passes the checks of the route.
 /// Break: write `--server https://... --transport h3` in the manual, which the checks refuse.
 #[test]
 fn each_example_of_the_manual_is_a_query() {
     let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
-        .join("manual/cli.md");
+        .join("manual/server/cli.md");
     let text = std::fs::read_to_string(page).unwrap();
     let examples: Vec<&str> = text
         .lines()

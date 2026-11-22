@@ -23,7 +23,7 @@ runtime, TLS, QUIC and HTTP.
 - DHCP (Dynamic Host Configuration Protocol) is planned.
 
 Tadoru is early. A release is a Linux binary for amd64 and arm64, and an image, but no package yet.
-[Install and run](manual/install.md) says where a release is, or how to build it from source.
+[Install and run](manual/server/install.md) says where a release is, or how to build it from source.
 
 The web console lives in the `console/` directory of this repository. [Tadoru Console](console/README.md) describes it.
 
@@ -53,20 +53,20 @@ Not built yet: secondary zones, incremental zone transfers, TSIG and DHCP.
 
 ## Supported RFCs
 
-Tadoru implements 97 RFCs (Requests for Comments) and 2 drafts, in full or in part. [Supported RFCs](manual/rfcs.md) lists each one
+Tadoru implements 97 RFCs (Requests for Comments) and 2 drafts, in full or in part. [Supported RFCs](manual/server/rfcs.md) lists each one
 with a link, what it defines, and its state.
 
 ## Installation
 
-You run Tadoru from a container, a systemd unit, or a checkout. [Install and run](manual/install.md) has the steps for
+You run Tadoru from a container, a systemd unit, or a checkout. [Install and run](manual/server/install.md) has the steps for
 each, the first start, and where every file lands. `packaging/` holds the container image, the systemd unit and an
 example compose file.
 
 ## Build Instructions
 
-Tadoru builds with `cargo` on a recent stable Rust. [Build and test from source](manual/building.md) has the toolchain,
-the tests, the lints and the fuzz targets. [The crates](manual/crates.md) says what each crate holds. The console has
-its own build in `console/`. [Building and Testing the Console from Its Source](console/manual/building.md) has its
+Tadoru builds with `cargo` on a recent stable Rust. [Build and test from source](manual/server/building.md) has the toolchain,
+the tests, the lints and the fuzz targets. [The crates](manual/server/crates.md) says what each crate holds. The console has
+its own build in `console/`. [Building and Testing the Console from Its Source](manual/console/building.md) has its
 steps.
 
 ## Documentation
@@ -75,28 +75,28 @@ steps.
 
 | Page                                                   | Read it for                                                     |
 | ------------------------------------------------------ | --------------------------------------------------------------- |
-| [Install and run](manual/install.md)                   | A container, the systemd unit, a checkout, and where files land |
-| [Configuration](manual/configuration.md)               | Every setting, its default and its range                        |
-| [The command line](manual/cli.md)                      | Every command and flag                                          |
-| [Accounts](manual/accounts.md)                         | Roles, the setup token, passwords, tokens and sessions          |
-| [Console and remote API](manual/console.md)            | The API over TLS for a script on another host, and a proxy      |
+| [Install and run](manual/server/install.md)                   | A container, the systemd unit, a checkout, and where files land |
+| [Configuration](manual/server/configuration.md)               | Every setting, its default and its range                        |
+| [The command line](manual/server/cli.md)                      | Every command and flag                                          |
+| [Accounts](manual/server/accounts.md)                         | Roles, the setup token, passwords, tokens and sessions          |
+| [Console and remote API](manual/server/console.md)            | The API over TLS for a script on another host, and a proxy      |
 | [Tadoru Console](console/README.md)                    | The web console: what it shows, and how to build it             |
-| [API Reference](manual/api.md)                         | Every route, with a call you can run                            |
-| [Blocking](manual/blocking.md)                         | Name a blocklist, allow a name, and read the counts             |
-| [Clients](manual/clients.md)                           | Name a client, and which entry wins                             |
-| [Local Zones](manual/zones.md)                         | Write a zone this server answers itself                         |
-| [The DNS client](manual/dns-client.md)                 | Ask any DNS server a question, and copy an answer into a zone   |
-| [DNSSEC](manual/dnssec.md)                             | What AD, CD and a failed signature mean to a client             |
-| [Encrypted DNS](manual/encrypted-dns.md)               | DNS over TLS and HTTPS, a certificate, and a reverse proxy      |
-| [The query log](manual/query-log.md)                   | Reading the query log, privacy and retention                    |
-| [Logs and metrics](manual/observability.md)            | Read the log, choose what it holds, and every metric            |
-| [Backup and restore](manual/backup.md)                 | Backup, restore, and what a restore replaces                    |
-| [The databases](manual/databases.md)                   | What each SQLite file holds, its tables, and what a backup does |
-| [Measure how fast it answers](manual/benchmarks.md)    | Measure how fast your own hardware answers                      |
-| [When something is refused](manual/troubleshooting.md) | What a refusal means, and what to do                            |
-| [Supported RFCs](manual/rfcs.md)                       | Every RFC that the server follows, and how much of it           |
-| [Build and test from source](manual/building.md)       | Build from source, tests, lints and fuzzing                     |
-| [The crates](manual/crates.md)                         | What each crate of the workspace holds                          |
+| [API Reference](manual/server/api.md)                         | Every route, with a call you can run                            |
+| [Blocking](manual/server/blocking.md)                         | Name a blocklist, allow a name, and read the counts             |
+| [Clients](manual/server/clients.md)                           | Name a client, and which entry wins                             |
+| [Local Zones](manual/server/zones.md)                         | Write a zone this server answers itself                         |
+| [The DNS client](manual/server/dns-client.md)                 | Ask any DNS server a question, and copy an answer into a zone   |
+| [DNSSEC](manual/server/dnssec.md)                             | What AD, CD and a failed signature mean to a client             |
+| [Encrypted DNS](manual/server/encrypted-dns.md)               | DNS over TLS and HTTPS, a certificate, and a reverse proxy      |
+| [The query log](manual/server/query-log.md)                   | Reading the query log, privacy and retention                    |
+| [Logs and metrics](manual/server/observability.md)            | Read the log, choose what it holds, and every metric            |
+| [Backup and restore](manual/server/backup.md)                 | Backup, restore, and what a restore replaces                    |
+| [The databases](manual/server/databases.md)                   | What each SQLite file holds, its tables, and what a backup does |
+| [Measure how fast it answers](manual/server/benchmarks.md)    | Measure how fast your own hardware answers                      |
+| [When something is refused](manual/server/troubleshooting.md) | What a refusal means, and what to do                            |
+| [Supported RFCs](manual/server/rfcs.md)                       | Every RFC that the server follows, and how much of it           |
+| [Build and test from source](manual/server/building.md)       | Build from source, tests, lints and fuzzing                     |
+| [The crates](manual/server/crates.md)                         | What each crate of the workspace holds                          |
 
 [The Tadoru Cookbook](cookbook/README.md) has recipes, with their scripts, that put the server to work on one kind of
 machine. The first one runs it on a Raspberry Pi that updates itself each night after a backup.

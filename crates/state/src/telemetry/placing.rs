@@ -17,7 +17,7 @@ use super::place_file::{self, BootId, Cleanup, Identity, PlaceFile, PlaceUnwritt
 use super::{Place, Root, Storage, StoreId};
 
 /// The target of the events here. It is fixed, so that a move of the module keeps the target that
-/// `manual/observability.md` names.
+/// `manual/server/observability.md` names.
 const TARGET: &str = "state::telemetry::placing";
 
 /// What the start read of the file, for the write after the open.

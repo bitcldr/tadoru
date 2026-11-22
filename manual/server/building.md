@@ -15,7 +15,7 @@ Fuzzing needs a nightly toolchain and the `cargo-fuzz` tool. Nothing else needs 
 
 Run every command on this page at the root of the repository, unless the page says otherwise. The web console lives in
 the `console/` directory of the same repository. It has its own tools and its own build, which
-[Building and Testing the Console from Its Source](../console/manual/building.md) describes.
+[Building and Testing the Console from Its Source](../console/building.md) describes.
 
 ## Build
 
@@ -119,7 +119,7 @@ cargo test -p dns-proto  # the tests of one crate
 ```
 
 Two tests hold the written pages of this manual to the code. If a setting or a command has no entry on its page, the
-build fails. The section "What is generated" in [The Tadoru Manual](README.md) says which pages they cover.
+build fails. The section "What is generated" in [The Tadoru Manual](../README.md) says which pages they cover.
 
 ## Lints and format
 

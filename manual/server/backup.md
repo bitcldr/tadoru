@@ -472,7 +472,7 @@ of the state root each to a regular file with one name, or to no file, for three
 - A directory, a pipe or a device at that name is no ledger, so a restore can neither keep it nor
   replace it.
 
-`manual/troubleshooting.md` has the message of each.
+`manual/server/troubleshooting.md` has the message of each.
 
 After it writes, the restored configuration becomes a revision of its own, which is also
 what writes your config root.

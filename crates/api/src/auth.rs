@@ -698,7 +698,7 @@ pub fn session_id(headers: &HeaderMap) -> Option<String> {
 ///
 /// A TCP door adds `Secure`, so a browser sends the cookie over TLS alone. The socket keeps it
 /// without, for a bridge of plain HTTP on the same machine, where Safari sends no `Secure` cookie.
-/// A TLS proxy in front of the socket adds the flag itself (`manual/accounts.md`,
+/// A TLS proxy in front of the socket adds the flag itself (`manual/server/accounts.md`,
 /// `10-web-console/01-console-listener.md`, "The session cookie on a TCP door").
 ///
 /// `value` is a credential this server made, or empty. It holds the octets of a cookie value of

@@ -1,7 +1,7 @@
 // Builds the console two times and compares the two out/ folders (`pnpm check:same-build`). One
 // build reads a copy of the checkout: the files that git tracks or does not ignore. The other
 // reads a copy of only the entries that the image of the server copies, which the root
-// .dockerignore names. So tests/, docs/ and manual/ are not there. Tailwind reads only the sources
+// .dockerignore names. So tests/ and docs/ are not there. Tailwind reads only the sources
 // that app/globals.css names, so the two builds must give the same files and the same digest.
 // Both builds run with the Node of this machine, not in the Docker stage of the image. The check
 // needs node_modules/ and two full builds, so it is a script that a person runs by hand, not a

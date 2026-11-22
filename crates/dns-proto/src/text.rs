@@ -606,7 +606,7 @@ fn number_of(word: &Word) -> Result<u32, TextError> {
 }
 
 /// The units of a lifetime that [`seconds_of`] reads, each a lowercase letter and the seconds it
-/// stands for. Public because `manual/zones.md` names them, and a test of `zone` holds the page to
+/// stands for. Public because `manual/server/zones.md` names them, and a test of `zone` holds the page to
 /// this list.
 pub const LIFETIME_UNITS: [(u8, u64); 5] = [
     (b'w', 604_800),

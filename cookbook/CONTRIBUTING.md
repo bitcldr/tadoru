@@ -110,7 +110,7 @@ pass it to the tool as a file, as `tadoru backup --passphrase-file` does.
 
 A recipe that changes the server makes a backup first. A failed backup stops it. It never deletes or moves the
 configuration root or the state root. It runs `tadoru backup` as the account of the server, as
-[Backup and restore](../manual/backup.md) says.
+[Backup and restore](../manual/server/backup.md) says.
 
 Keep each recipe on its own. If two recipes share a trap, both explain it, and neither one points at the other.
 

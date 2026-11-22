@@ -20,7 +20,7 @@ use rusqlite::{Connection, params};
 use super::StoreError;
 
 /// The target of the events here. It is fixed, so that a move of the module keeps the target that
-/// `manual/observability.md` names.
+/// `manual/server/observability.md` names.
 const TARGET: &str = "state::telemetry::pages";
 
 /// The offset of the byte of the header of a database that says how many bytes at the end of

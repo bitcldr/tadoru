@@ -6277,7 +6277,7 @@ impl DnsService {
         // The zone lookup runs for a client outside the list only, so an ordinary query pays
         // nothing for this. `Policy::Applied` is the row for both, the same as the protocol
         // refusals above: no rule of the blocking policy was skipped for this client, and
-        // `manual/query-log.md` says what `applied` covers.
+        // `manual/server/query-log.md` says what `applied` covers.
         //
         // A suffix forward is on the asking side of this gate, not the zone side. A forward for a
         // reverse name beats the zone this build serves, so the query leaves the machine, and
@@ -6305,7 +6305,7 @@ impl DnsService {
                 return (Some(refused), state::telemetry::Policy::Applied);
             }
             // `Applied` because no rule of the blocking policy was skipped for this client:
-            // the policy does not apply to them at all, which `manual/query-log.md` says this
+            // the policy does not apply to them at all, which `manual/server/query-log.md` says this
             // value covers. What must not happen is the answer-side test running for them, and
             // the caller holds that rather than this value: it runs the test only where this
             // server resolves for the client, which is where the lists read the question.
@@ -18925,7 +18925,7 @@ mod tests {
     /// The answer-side test does not run for a client this server does not resolve for.
     ///
     /// Such a client is answered from a local zone without the question going through the lists,
-    /// and the row reads `applied` because no rule was skipped for them (`manual/query-log.md`).
+    /// and the row reads `applied` because no rule was skipped for them (`manual/server/query-log.md`).
     /// Reading that value alone ran the answer-side test for them, so a local alias chain came
     /// back blocked, with the disable switch off as well. Found by review.
     #[tokio::test]

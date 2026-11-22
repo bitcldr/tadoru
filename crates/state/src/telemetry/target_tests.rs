@@ -1,5 +1,5 @@
 //! Each event of the query log names its target, so a move of a module keeps the target that
-//! `manual/observability.md` names, and the filters of `TADORU_LOG` that name `state` still cover the
+//! `manual/server/observability.md` names, and the filters of `TADORU_LOG` that name `state` still cover the
 //! query log. The test reads the files of the module by their place under `src/`, which a move of
 //! the module to another crate keeps.
 

@@ -2,7 +2,7 @@
 
 The scripts that measure how fast this server answers.
 
-**`manual/benchmarks.md` is how to run it.** That page has what to install and what to type on each
+**`manual/server/benchmarks.md` is how to run it.** That page has what to install and what to type on each
 machine. It also says how to read the block a run prints, and where the numbers go. It is the page an
 operator finds, so the commands live there rather than here. This file is the rest: what the fixture
 is, and why.

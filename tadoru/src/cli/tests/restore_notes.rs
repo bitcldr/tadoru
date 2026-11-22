@@ -130,7 +130,7 @@ fn records_of(roots: &Roots) -> String {
 }
 
 /// A restore of `archive` onto the fresh node `roots`, and what a new machine needs before its
-/// restored zone serves, as `manual/backup.md` says: the accept of the serial witness, a start,
+/// restored zone serves, as `manual/server/backup.md` says: the accept of the serial witness, a start,
 /// and the statement that the zone, whose journal the archive does not carry, is not frozen.
 fn restored_onto(roots: &Roots, archive: &Path) {
     restore(roots, archive, None, true, "0.1.0").unwrap();
@@ -447,7 +447,7 @@ fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_
     clock.stop().unwrap().unwrap();
 }
 
-/// `manual/backup.md` says each point of "The backup boundary" and of "A downgrade", so a later
+/// `manual/server/backup.md` says each point of "The backup boundary" and of "A downgrade", so a later
 /// edit cannot drop one in silence (review T25A-A-003): the notes of the journal after the last
 /// checkpoint are not in the archive, and a checkpoint before a backup carries them; a restore keeps
 /// the clock file of its root, so a root with none holds the clock until the resume; a zone that a
@@ -457,9 +457,10 @@ fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_
 /// Break: a sentence of the section dropped.
 #[test]
 fn the_manual_says_what_the_backup_boundary_and_a_downgrade_say() {
-    let page =
-        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../manual/backup.md"))
-            .unwrap();
+    let page = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../manual/server/backup.md"),
+    )
+    .unwrap();
     let flat = page.split_whitespace().collect::<Vec<_>>().join(" ");
     for said in [
         "## Notes, expiry times and the way back",
@@ -477,6 +478,6 @@ fn the_manual_says_what_the_backup_boundary_and_a_downgrade_say() {
         "A pending or applied merge stops every zone at the start",
         "step 1 is yours to keep",
     ] {
-        assert!(flat.contains(said), "manual/backup.md lacks: {said}");
+        assert!(flat.contains(said), "manual/server/backup.md lacks: {said}");
     }
 }

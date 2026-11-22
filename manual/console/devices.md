@@ -2,7 +2,7 @@
 
 The devices page shows each device that `clients.toml` names on the server, the addresses that pick
 each device, and the group of each device. A device is an entry of `clients.toml`, which the server
-manual calls a client ([Clients](../../manual/clients.md)). The page also shows each group and what
+manual calls a client ([Clients](../server/clients.md)). The page also shows each group and what
 the group blocks. Did the query log show a blocked query from a device? Then use this page to find
 the group of that device and the rules of the group. To open the page, click "Devices" in the
 sidebar.

@@ -24,7 +24,7 @@ import { strictIpv4 } from "../../../features/zones/value-checks.ts"
 const APEX = "home.arpa."
 
 // The example data of each type, as "The types you can write" in
-// manual/zones.md of the server gives it, with each name absolute, as the
+// manual/server/zones.md of the server gives it, with each name absolute, as the
 // server writes it back.
 const EXAMPLES: [string, string][] = [
   ["A", "192.168.1.10"],
@@ -45,7 +45,7 @@ const EXAMPLES: [string, string][] = [
   ["SSHFP", "4 2 9D3E11F6A0B1C2D3E4F5061728394A5B6C7D8E9FA0B1C2D3E4F506172839B2E1"],
   ["APL", "1:192.168.0.0/16 !1:192.168.1.0/24"],
   ["DHCID", "AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA="],
-  // From manual/cli.md of the server, the record that tadoru zone tlsa prints.
+  // From manual/server/cli.md of the server, the record that tadoru zone tlsa prints.
   ["TLSA", "3 1 1 DD6D23ED338B24A325764C9639D762089DC276A9E83FEF2D74E9042BCADA9A77"],
   ["SVCB", "1 svc.example.com. alpn=h2 port=8443"],
 ]

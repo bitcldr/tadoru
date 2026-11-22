@@ -32,7 +32,7 @@ use super::place_file::{self, BootId, Cleanup, Identity, PlaceFile, Recorded};
 use super::{Place, Root};
 
 /// The target of the events here. It is fixed, so that a move of the module keeps the target that
-/// `manual/observability.md` names.
+/// `manual/server/observability.md` names.
 const TARGET: &str = "state::telemetry::old_copy";
 
 /// The names of a store in the state root, which a look there counts with the leftovers of a

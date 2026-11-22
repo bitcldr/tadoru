@@ -507,7 +507,7 @@ jobs:
 
       # A named volume rather than a bind mount. Docker copies the image's own `/data` into a new
       # named volume, ownership included, which is what lets uid 65532 write there. A bind mount
-      # keeps the host directory's owner, and manual/install.md says to chown it.
+      # keeps the host directory's owner, and manual/server/install.md says to chown it.
       - name: Start the server
         run: |
           docker volume create --label "$TEST_LABEL" tadoru-data
@@ -572,7 +572,7 @@ jobs:
           docker logs tadoru
           exit 1
 
-      # Host networking is what manual/install.md tells an operator to use, so it is the one this
+      # Host networking is what manual/server/install.md tells an operator to use, so it is the one this
       # asserts answers a query. The default listener is the host's own loopback at port 5300.
       - name: Host networking answers a query
         run: |
