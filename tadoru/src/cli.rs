@@ -5036,6 +5036,19 @@ impl Held {
                 std::io::Error::from(errno)
             )
         })?;
+        // In a test build the root is moved to a number of 7 or more, whatever other threads hold.
+        // The sandbox of the lanes refuses a file made under `/proc/self/fd/5` and `/proc/self/fd/6`
+        // with "Permission denied", and which number a root gets depends on what the tests beside
+        // it hold, so a test that asserts that a pass stored its list failed now and then. A server
+        // does not run there, so the build of the server does not do this.
+        #[cfg(test)]
+        let root = rustix::io::fcntl_dupfd_cloexec(&root, 7).map_err(|errno| {
+            format!(
+                "{}: {}",
+                roots.state.path.display(),
+                std::io::Error::from(errno)
+            )
+        })?;
         let mut held = roots.clone();
         held.state.path = std::path::PathBuf::from(format!("/proc/self/fd/{}", root.as_raw_fd()));
         Ok(Self {
@@ -11173,6 +11186,34 @@ mod tests {
     /// assertions, so a release build of the tests leaves it out.
     #[cfg(debug_assertions)]
     mod witness_crashes;
+
+    /// In a test build, `Held::open` names the state root by a descriptor number of 7 or more,
+    /// whatever other threads hold, because the sandbox of the lanes refuses a file made under
+    /// `/proc/self/fd/5` and `/proc/self/fd/6`. Break: take the `fcntl_dupfd_cloexec` out of
+    /// `Held::open`. The test then fails when it runs alone (`--exact`), where the root is the
+    /// first free number, 3 or 4. In a run of many tests the plain number can be 7 or more by
+    /// chance, so only the run alone shows the break.
+    #[test]
+    fn a_held_root_is_named_by_a_descriptor_of_seven_or_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let decided = |name: &str| Decided {
+            path: dir.path().join(name),
+            source: Source::Flag,
+        };
+        let roots = Roots {
+            config: decided("config"),
+            state: decided("state"),
+            runtime: decided("run"),
+        };
+        let held = Held::open(&roots).unwrap();
+        let name = held.roots.state.path.display().to_string();
+        let number: i32 = name
+            .strip_prefix("/proc/self/fd/")
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(number >= 7, "{name}");
+    }
 
     /// A data directory with one adopted generation, the way a first start
     /// leaves it.
