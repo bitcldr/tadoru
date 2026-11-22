@@ -62,7 +62,7 @@ h3-quinn.workspace = true
 # latch of the QUIC listeners.
 http3-quic = { workspace = true, features = ["test-support"] }
 # The query log, for the test that a proxy's client reaches its row.
-state.workspace = true
+query-log.workspace = true
 tempfile.workspace = true
 # A certificate for the TLS tests, made in the test rather than read from a file, because a key
 # in the repository trips a secret scanner.

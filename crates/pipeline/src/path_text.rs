@@ -2,7 +2,7 @@
 //! row records"). `resolver` records the path, `state` stores the text and holds its bound, and
 //! `api` reads it back.
 
-use state::telemetry::MAX_PATH_TEXT;
+use query_log::MAX_PATH_TEXT;
 
 /// The path of an answer as the query log stores it: `{"steps": [..], "left_out": n}`.
 ///

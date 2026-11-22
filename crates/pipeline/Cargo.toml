@@ -11,8 +11,9 @@ description = "Answers one DNS query, whatever transport it arrived on. Knows no
 dns-proto.workspace = true
 cache.workspace = true
 # The query log's sender, which never blocks and never touches the database on
-# this thread (`docs/03-config-store-and-api/11-query-log.md`).
-state.workspace = true
+# this thread. The crate of the query log alone, so the query path does not build the archive,
+# the accounts or their crypto.
+query-log.workspace = true
 resolver.workspace = true
 tadoru-core.workspace = true
 # The blocking test, which is a set lookup and nothing else. The crate is pure, so the
