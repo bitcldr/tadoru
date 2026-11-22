@@ -1,4 +1,4 @@
-//! Tests of the output of `tadoru dig` (11.03 task 18): the escape of each control character, an
+//! Tests of the output of `tadoru dig`: the escape of each control character, an
 //! Extended DNS Error through the conversion of the route, `--json` as the route writes it, and the
 //! exit code of each outcome.
 
@@ -302,7 +302,7 @@ async fn json_and_text_are_chosen_by_the_flag() {
 
 /// Each way the command ends: an outcome other than `answered` is 1 with its reason on standard
 /// error, a refused option and a default server that does not read are 2 with their words on
-/// standard error and nothing on standard output, and a failed conversion is 1 (decision 730).
+/// standard error and nothing on standard output, and a failed conversion is 1.
 /// Break: the code of a refused run 1, or the words of a default server sent to standard output.
 #[test]
 fn each_end_of_the_command_has_its_code_and_its_words() {

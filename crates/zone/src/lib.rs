@@ -6,8 +6,7 @@
 //! [`Zones::covering`] picks the zone that holds a name.
 //!
 //! This crate is pure. Text in, compiled data out, and it never opens a file: `config` reads
-//! the two files of a zone and compiles them while it checks a generation
-//! (`00-project/01-architecture.md`).
+//! the two files of a zone and compiles them while it checks a generation.
 //!
 //! It never panics on input, which is the rule `dns-proto` and `blocklist` follow. A master
 //! file is text somebody wrote by hand, and a refusal names the line.
@@ -33,8 +32,6 @@
 //! let absent = Name::from_text("nothing.home.arpa").unwrap();
 //! assert!(matches!(zone.look_up(&absent, RecordType::A), Found::Missing));
 //! ```
-//!
-//! See `docs/04-blocking-and-first-deploy/10-local-zone-lite.md`.
 
 mod civil;
 mod difference;
@@ -128,8 +125,7 @@ use dns_proto::{Name, RData, Record, RecordType, Soa, Ttl};
 ///
 /// A homelab has one or two, and a small hosting setup has a few dozen. Two hundred is still one
 /// screen of `zone list`. This is the limit on the files, and the zones this build serves itself
-/// are added after it, so [`MAX_SET`] is how many one set holds
-/// (`09-authoritative-zones/01-zone-lookup.md`).
+/// are added after it, so [`MAX_SET`] is how many one set holds.
 pub const MAX_ZONES: usize = 200;
 
 /// How many zones one set holds.
@@ -181,11 +177,11 @@ pub const MAX_NAMES: usize = 300_000;
 /// out.
 const KEY: usize = 254;
 
-/// How many ANAME records one name holds (`03-aname.md`).
+/// How many ANAME records one name holds.
 pub const MAX_ANAMES: usize = 8;
 
 /// How deep the `$INCLUDE` lines of one zone nest. `records.zone` is level 0, and a file it
-/// includes is level 1. Deeper nesting is a layout nobody edits by hand (`04-zone-files.md`).
+/// includes is level 1. Deeper nesting is a layout nobody edits by hand.
 pub const MAX_INCLUDE_DEPTH: usize = 4;
 
 /// How many files one zone reads, `records.zone` and each `$INCLUDE` counted. A zone split by
@@ -201,7 +197,7 @@ pub const MAX_TEXT_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_ANAME_OWNERS: usize = 1_000;
 
 /// One ANAME record of a master file: the owner, its lifetime, and the target whose addresses the
-/// owner answers with (ADR-068). It has no type number, so it is no [`Record`], and no answer
+/// owner answers with. It has no type number, so it is no [`Record`], and no answer
 /// carries it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Aname {
@@ -250,7 +246,7 @@ impl Budget {
     /// ANAME counts as a record, as each ANAME line counts toward [`MAX_RECORDS`] in the reader.
     pub fn add(&mut self, zone: &Zone) -> Result<(), ZoneError> {
         let targets: usize = zone.anames.values().map(|owner| owner.targets.len()).sum();
-        // The records turned off count too: they are read and held (ADR-069).
+        // The records turned off count too: they are read and held.
         self.spend(zone.records() + targets + zone.off.len(), zone.names())
     }
 
@@ -276,7 +272,7 @@ impl Budget {
 
 /// Why some text is not a zone id.
 ///
-/// A detail enum, not the crate error, which is [`ZoneError`] (`06-rust-style.md`).
+/// A detail enum, not the crate error, which is [`ZoneError`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IdProblem {
     Empty,
@@ -504,7 +500,7 @@ pub enum ZoneError {
     },
 
     /// An ANAME record where the zone cannot hold one: beside an address or an alias, at or below
-    /// a cut, below a DNAME owner, or past [`MAX_ANAMES`] at one name (`03-aname.md`).
+    /// a cut, below a DNAME owner, or past [`MAX_ANAMES`] at one name.
     #[error("zone {id} holds an ANAME at {name}, and {rule}")]
     AnamePlace {
         id: ZoneId,
@@ -604,7 +600,7 @@ pub enum ZoneError {
         rtype: RecordType,
     },
 
-    /// A record that the zone serves and holds turned off at once (ADR-069). The two lines say
+    /// A record that the zone serves and holds turned off at once. The two lines say
     /// opposite things about one record, owner, type and data.
     #[error(
         "zone {id} holds the {rtype} record of {name} both served and turned off. Delete one of \
@@ -677,7 +673,7 @@ pub enum ZoneError {
     ///
     /// Every program on the machine reads `localhost` as itself, so a zone that answers it with
     /// another address sends a program that trusts the name to a stranger. The refusal stops the
-    /// revision that holds the zone (`11-first-deploy-safety.md`).
+    /// revision that holds the zone.
     #[error("zone {id} answers {name} with {address}, and every name under localhost is loopback")]
     NotLoopback {
         id: ZoneId,
@@ -695,8 +691,7 @@ pub enum ZoneError {
     /// `localhost` would have to answer every name under it in both address families, and a file
     /// cannot promise that: a zone with one A record answers NODATA for AAAA, and a zone with one
     /// name answers NXDOMAIN for the next one. A zone at `onion` is a thing RFC 7686 says an
-    /// operator must not configure. So the apex is refused rather than read
-    /// (`11-first-deploy-safety.md`).
+    /// operator must not configure. So the apex is refused rather than read.
     #[error("zone {id} is {apex}, and this server answers {reserved} itself. Use another name")]
     ReservedZone {
         id: ZoneId,
@@ -760,8 +755,8 @@ pub enum ZoneWarning {
     /// and a file that looks like part of the zone and is not misleads whoever reads the directory.
     #[error("zone {id} holds the file {file}, and no $INCLUDE line reads it")]
     Unread { id: ZoneId, file: String },
-    /// A master file of the zone that ends in a backslash that escapes nothing, on line `line`
-    /// (ADR-173). The reader drops it, as every build did, so the file keeps loading. A new text of
+    /// A master file of the zone that ends in a backslash that escapes nothing, on line `line`.
+    /// The reader drops it, as every build did, so the file keeps loading. A new text of
     /// the file that keeps it is refused ([`Zone::check_new_text`]).
     #[error(
         "zone {id}: the file {file} ends on line {line} in a backslash that escapes nothing, so \
@@ -774,7 +769,7 @@ pub enum ZoneWarning {
         line: usize,
     },
     /// A master file of the zone with a backslash right before a CRLF line end on `lines` lines, the
-    /// first of them `line` (ADR-174). The backslash escapes the CR, and the word keeps it, as in
+    /// first of them `line`. The backslash escapes the CR, and the word keeps it, as in
     /// every build, so the file keeps loading. A new text of the file that keeps it is refused
     /// ([`Zone::check_new_text`]).
     #[error(
@@ -842,7 +837,7 @@ pub enum Found<'a> {
     TooLong(&'a Record<'static>),
     /// An A, AAAA or ANY question at the owner of an ANAME, or at a name that a wildcard owner of
     /// one covers. The query path answers the addresses from the set that the flattening task
-    /// keeps for `owner` (`09-authoritative-zones/03-aname.md`).
+    /// keeps for `owner`.
     ///
     /// `data` holds the other records of the owner for an ANY question, and nothing for A and
     /// AAAA. The records of a wildcard owner are copies named for the name that was asked for, as
@@ -905,8 +900,7 @@ pub enum Shape {
     /// section 6.4 asks for NODATA for every type at every name under it. An NXDOMAIN at
     /// `_dns.resolver.arpa` tells a client that the name does not exist, and its later SVCB query
     /// then has a negative answer in the cache of the client. The apex answers its own SOA and NS
-    /// records, as the reverse zones of RFC 6303 do
-    /// (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
+    /// records, as the reverse zones of RFC 6303 do.
     Empty,
 }
 
@@ -916,16 +910,14 @@ pub enum Shape {
 /// on. `onion`, because RFC 7686 section 2 item 6 says an operator must not configure a server as
 /// authoritative for it, and item 5 says such a server must answer NXDOMAIN. And `resolver.arpa`,
 /// because its answer describes the listeners of this server, and RFC 9462 section 6.4 asks for
-/// NODATA under it. A zone there could only answer something else
-/// (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
+/// NODATA under it. A zone there could only answer something else.
 ///
 /// `local` is not here. RFC 6762 section 22.1 item 5 says a server should not answer for it by
 /// default and may offer an override, so a zone an operator writes is that override.
 ///
 /// A `[[forward]]` for `onion` is a different thing and is allowed. RFC 7686 item 4 requires
 /// NXDOMAIN of a caching server "where not explicitly adapted to interoperate with Tor", and
-/// pointing that suffix at a resolver that speaks Tor is the adaptation
-/// (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+/// pointing that suffix at a resolver that speaks Tor is the adaptation.
 pub fn reserved_apex(name: &Name<'_>) -> Option<&'static str> {
     ["localhost", "onion", "resolver.arpa"]
         .into_iter()
@@ -958,7 +950,7 @@ pub fn ds_goes_upstream(name: &Name<'_>) -> bool {
 ///
 /// A suffix forward sits between the two: it beats a zone this build serves itself, and it loses
 /// to a zone an operator wrote. So the set has to tell the two apart, and a lookup that answers
-/// with a zone is not enough on its own (`12-reverse-forwarding.md`).
+/// with a zone is not enough on its own.
 ///
 /// [`Shape`] is a different question and cannot stand in for this. The reverse zones and `home.arpa`
 /// are [`Shape::Written`], which is what an operator's zone is as well.
@@ -1018,8 +1010,7 @@ pub fn under_localhost(name: &Name<'_>) -> bool {
 ///
 /// The last two labels, for the reason [`under_localhost`] reads the last one. The query path asks
 /// this for every question, ahead of the forwards, because RFC 9462 section 6.1 keeps these names
-/// on this server even where a `[[forward]]` for `arpa` covers them
-/// (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
+/// on this server even where a `[[forward]]` for `arpa` covers them.
 pub fn under_resolver_arpa(name: &Name<'_>) -> bool {
     let count = name.label_count();
     let mut last = name.labels().skip(count.saturating_sub(2));
@@ -1062,7 +1053,7 @@ pub(crate) fn canonical_data(rdata: &RData<'_>) -> Vec<u8> {
 
 /// What tells one record from another: its owner in any case, its type, and its
 /// [`canonical_data`]. The lifetime is no part of it. A set holds each record once by it, and a
-/// record is served or turned off by it, never both (ADR-069).
+/// record is served or turned off by it, never both.
 pub(crate) type RecordKey = (Vec<u8>, RecordType, Vec<u8>);
 
 #[cfg(test)]
@@ -1193,7 +1184,7 @@ impl Held {
 
 /// Refuse an ANAME of `zone` whose target leads to an ANAME owner in the zones that `holding`
 /// finds: at the target itself, under a wildcard owner, or at the end of a chain of local CNAME and
-/// DNAME records (`03-aname.md`). Two owners that point at each other would feed each other the
+/// DNAME records. Two owners that point at each other would feed each other the
 /// last good set, and the old addresses would never leave. The owners go in the order of their
 /// keys, so a file names the same refusal every time.
 ///
@@ -1272,7 +1263,7 @@ fn follow<'a>(name: &Name<'_>, holding: impl Fn(&Name<'_>) -> Option<&'a Zone>) 
 /// Only the owners that hold an NS, PTR, SRV or MX record are sorted, and a record takes the zone
 /// that answers its owner only once it is of one of those types. In a zone of hosts, few records
 /// are, and the sort and the lookup of every owner took 96 percent of [`Zones::with_zone`] on a set
-/// of one million records (`docs/99-reference/benchmarks.md`).
+/// of one million records.
 fn check_alias_targets<'a>(
     zone: &'a Zone,
     holding: impl Fn(&Name<'_>) -> Option<&'a Zone>,
@@ -1466,23 +1457,22 @@ pub struct Zone {
     /// [`served`] sets the other one.
     origin: Origin,
     /// The ANAME records, one set per owner, by [`key_of`] the owner. Apart from `names`, so a
-    /// lookup never answers one (ADR-068).
+    /// lookup never answers one.
     anames: HashMap<Vec<u8>, AnameOwner>,
-    /// Who can change the zone with an update. `None` takes no update (ADR-071). `config` sets it
+    /// Who can change the zone with an update. `None` takes no update. `config` sets it
     /// from `zone.toml`, and an update keeps it.
     policy: Option<UpdatePolicy>,
     /// Why the zone answers SERVFAIL for every name in it, or `None` where it answers. `config`
-    /// stops a zone whose files are known to be behind its journal at the start
-    /// (`09-authoritative-zones/05-dynamic-updates.md`).
+    /// stops a zone whose files are known to be behind its journal at the start.
     stopped: Option<Arc<str>>,
     /// The freeze that stands, or `None` where the zone is thawed. `config` reads it from the
-    /// journal at the start, and keeps it for each generation (`09-authoritative-zones/06-freeze-thaw.md`).
+    /// journal at the start, and keeps it for each generation.
     /// A frozen zone answers as before.
     frozen: Option<journal::Frozen>,
     /// Whether the zone answers. `false` for a zone that `zone.toml` turns off: it stays in its
-    /// set with its journal, and what answers passes over it (`09-authoritative-zones/07-zone-types.md`).
+    /// set with its journal, and what answers passes over it.
     enabled: bool,
-    /// The records turned off, each an `;off` line of the file (ADR-069). Apart from `names`, so
+    /// The records turned off, each an `;off` line of the file. Apart from `names`, so
     /// they do not exist for the lookup and satisfy no rule of the zone or of a set. They count
     /// toward [`MAX_RECORDS`] and the budget of a set.
     off: Vec<Record<'static>>,
@@ -1492,12 +1482,12 @@ pub struct Zone {
     /// Whether an `$INCLUDE` line split the records over more than one file. An update, a replay
     /// and a stop keep it, because they change no file.
     split: bool,
-    /// Whether the zone was read with `record_expiry`, so its files hold the mark `;expires=`
-    /// (ADR-334 point 2). The export writes the words of a comment by it. An update, a replay and a
+    /// Whether the zone was read with `record_expiry`, so its files hold the mark `;expires=`.
+    /// The export writes the words of a comment by it. An update, a replay and a
     /// stop keep it.
     record_expiry: bool,
     /// The time of each served record that has one, in whole seconds since 1970, by its
-    /// [`RecordKey`] (ADR-156). A record with no time is static and never ages. The marks of the
+    /// [`RecordKey`]. A record with no time is static and never ages. The marks of the
     /// files give the times, and the journal changes them ([`Zone::replay`]). Every key is a record
     /// that [`Zone::holds`] gives: never a record turned off, an ANAME or the SOA. A map for lookup
     /// alone: [`Zone::times`] gives them in canonical DNS order.
@@ -1511,8 +1501,8 @@ pub struct Zone {
     soa_comment: Option<RecordComment>,
 }
 
-/// The values that a zone's `zone.toml` sets in place of `[zones]` of `server.toml`
-/// (`09-authoritative-zones/08-zone-defaults.md`). `None` where the file names none, so the table
+/// The values that a zone's `zone.toml` sets in place of `[zones]` of `server.toml`.
+/// `None` where the file names none, so the table
 /// decides. `config` checks each value before it builds one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Overrides {
@@ -1543,21 +1533,21 @@ impl Overrides {
     }
 
     /// These values with `ns_ttl` of the zone's `zone.toml`, or with `None` where it names none,
-    /// so `ns_ttl` of `[zones]` decides, and else a `default_ttl` (ADR-334 point 12).
+    /// so `ns_ttl` of `[zones]` decides, and else a `default_ttl`.
     #[must_use]
     pub fn with_ns_ttl(self, ns_ttl: Option<u32>) -> Self {
         Self { ns_ttl, ..self }
     }
 
     /// These values with the `[[transfer.allow]]` rules of the zone's `zone.toml`, or with `None`
-    /// where it names none, so the rules of `[zones]` decide (ADR-190 point 2).
+    /// where it names none, so the rules of `[zones]` decide.
     #[must_use]
     pub fn with_transfer(self, transfer: Option<TransferRules>) -> Self {
         Self { transfer, ..self }
     }
 
     /// These values with the notify list of the zone's `zone.toml`, or with `None` where it names
-    /// none, so the list of `[zones]` decides (ADR-313). `Some` of an empty list notifies nobody.
+    /// none, so the list of `[zones]` decides. `Some` of an empty list notifies nobody.
     #[must_use]
     pub fn with_notify(self, notify: Option<NotifyTargets>) -> Self {
         Self { notify, ..self }
@@ -1617,7 +1607,7 @@ impl Zone {
     }
 
     /// [`Zone::read_files`], with the [`Document`] of [`Files::START`] beside the zone: the text as
-    /// it was written, which [`Document::apply`] writes a change back into (`04-zone-files.md`). A
+    /// it was written, which [`Document::apply`] writes a change back into. A
     /// caller that only serves the zone reads it with `read_files`, because the document holds the
     /// text and a second copy of every record.
     pub fn read_document(
@@ -1658,7 +1648,7 @@ impl Zone {
             .collect();
         // The comments and the expiry times name places too. The comment of the SOA goes apart
         // from the notes, and the reader gives each record one comment and one expiry time at
-        // most, of the line where it ends, and none on the SOA (ADR-334).
+        // most, of the line where it ends, and none on the SOA.
         let mut soa = None;
         let mut found: HashMap<RecordKey, (Option<RecordComment>, Option<Expiry>)> =
             HashMap::with_capacity(file.comments.len() + file.off_comments.len());
@@ -1728,8 +1718,8 @@ impl Zone {
     }
 
     /// Refuse `text`, a new text of the master file `file` of zone `id`, where a backslash stands
-    /// right before a line end, a CRLF (ADR-174) or an LF, or where the text ends in a backslash
-    /// that escapes nothing (ADR-173). The reader of a zone takes such a file with [`ZoneWarning::EscapedCrlf`]
+    /// right before a line end, a CRLF or an LF, or where the text ends in a backslash
+    /// that escapes nothing. The reader of a zone takes such a file with [`ZoneWarning::EscapedCrlf`]
     /// or [`ZoneWarning::DanglingEscape`], so a file that runs keeps loading. A caller that takes a
     /// new text of the file holds it to this check instead.
     ///
@@ -1775,7 +1765,7 @@ impl Zone {
         let mut names: HashMap<Vec<u8>, Held> = HashMap::new();
         for record in records {
             // Whether this record answers `localhost` or a name under it, where the only answer a
-            // program on the machine can take is a loopback address (`11-first-deploy-safety.md`).
+            // program on the machine can take is a loopback address.
             //
             // The owner rather than the apex. Review found the apex test missing a zone higher up
             // that holds a `localhost` name: the root zone is the clear case, and `Zones::new`
@@ -2001,7 +1991,7 @@ impl Zone {
             }
             // A set holds each record once (RFC 2181 section 5). Two copies in a file are a
             // mistake, and they make the line of a record ambiguous for the checkpoint that
-            // rewrites the file (`09-authoritative-zones/04-zone-files.md`). The canonical form of
+            // rewrites the file. The canonical form of
             // RFC 4034 section 6.2 decides, so a name in the data that differs in case alone is the
             // same record. A payload that does not read by its layout compares by its bytes.
             let mut seen = HashSet::new();
@@ -2081,7 +2071,7 @@ impl Zone {
     }
 
     /// The ANAME records of a file, one set per owner, by [`key_of`] the owner. An owner outside the
-    /// apex is refused, and so is a ninth ANAME record at one name (`03-aname.md`). The limit counts
+    /// apex is refused, and so is a ninth ANAME record at one name. The limit counts
     /// records, so a target written twice counts twice, and the set holds it once.
     fn aname_owners(
         id: &ZoneId,
@@ -2123,7 +2113,7 @@ impl Zone {
     }
 
     /// Refuse an ANAME where the zone cannot hold one: beside an address or an alias, at or below a
-    /// cut, or below a DNAME owner (`03-aname.md`). The owners go in the order of their keys, so a
+    /// cut, or below a DNAME owner. The owners go in the order of their keys, so a
     /// file names the same refusal every time.
     fn check_aname_places(&self) -> Result<(), ZoneError> {
         let refuse = |name: &Name<'static>, rule| ZoneError::AnamePlace {
@@ -2671,8 +2661,8 @@ impl Zone {
     ///
     /// A chain check needs this rather than plain `held`, because a wildcard-owned CNAME is a
     /// real edge in the chain graph. Its target is the same whatever name matched the wildcard,
-    /// so the graph this walks is exactly as static as one built from ordinary CNAMEs alone
-    /// (`02-decisions.md` ADR-056). Skipping it let `*.a IN CNAME x.b` beside `*.b IN CNAME x.a`
+    /// so the graph this walks is exactly as static as one built from ordinary CNAMEs alone.
+    /// Skipping it let `*.a IN CNAME x.b` beside `*.b IN CNAME x.a`
     /// pass validation and loop at query time instead, found by Codex review.
     ///
     /// An empty non-terminal is checked before the wildcard, the same order `look_up` already
@@ -2809,7 +2799,7 @@ impl Zone {
     }
 
     /// Take `times` as the times of this zone, each one of a record that the zone serves and that
-    /// is no SOA, which never ages (ADR-156 point 1). The other keys go: every constructor of a
+    /// is no SOA, which never ages. The other keys go: every constructor of a
     /// zone with times comes here, so no zone holds a time that no record of it can carry. Review
     /// found the SOA let through (A1BP-003). The range needs no check, because [`Refreshed`] holds
     /// it.
@@ -2831,7 +2821,7 @@ impl Zone {
     }
 
     /// Whether this zone serves `record` as written: its owner in its case, its type, its data and
-    /// its lifetime. An add of such a record is a change of its time (ADR-156 point 2).
+    /// its lifetime. An add of such a record is a change of its time.
     pub(crate) fn serves_as_written(&self, record: &Record<'_>) -> bool {
         let written = update::identity(record);
         self.held_at(&record.name)
@@ -2872,7 +2862,7 @@ impl Zone {
         served
     }
 
-    /// The time of `record` in this zone (ADR-156), by its [`RecordKey`]: its owner in any case,
+    /// The time of `record` in this zone, by its [`RecordKey`]: its owner in any case,
     /// its type and its canonical data, whatever its lifetime. `None` for a static record and for a
     /// record that the zone does not serve.
     pub fn time_of(&self, record: &Record<'_>) -> Option<Refreshed> {
@@ -2896,7 +2886,7 @@ impl Zone {
         timed
     }
 
-    /// The zone with `off` as its records turned off (ADR-069). Refused: a record turned off outside
+    /// The zone with `off` as its records turned off. Refused: a record turned off outside
     /// the zone, one record turned off twice, a record that the zone also serves, each by its
     /// [`RecordKey`], and a zone past [`MAX_RECORDS`] with them. Each record is read once, so the
     /// check costs the records and not their pairs.
@@ -2963,8 +2953,8 @@ impl Zone {
             .collect()
     }
 
-    /// The records turned off, each an `;off` line of the file, in the order of the files
-    /// (ADR-069). No lookup reads them.
+    /// The records turned off, each an `;off` line of the file, in the order of the files.
+    /// No lookup reads them.
     pub fn turned_off(&self) -> &[Record<'static>] {
         &self.off
     }
@@ -3004,7 +2994,7 @@ impl Zone {
     }
 
     /// Whether an `$INCLUDE` line split the records of the zone over more than one file. A change
-    /// of records cannot be written back into such a zone (`04-zone-files.md`).
+    /// of records cannot be written back into such a zone.
     pub fn split(&self) -> bool {
         self.split
     }
@@ -3135,8 +3125,7 @@ impl Zone {
         };
 
         // A zone whose names do not exist answers so for its own apex as well. The record it holds
-        // there is the SOA a negative answer carries, and not something a question reaches
-        // (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+        // there is the SOA a negative answer carries, and not something a question reaches.
         if self.shape == Shape::Nothing {
             return Found::Missing;
         }
@@ -3434,7 +3423,7 @@ pub enum Served {
 pub struct Zones {
     /// Each zone behind an `Arc`, so a set built for one changed zone shares every unchanged zone of
     /// an operator with the set it came from rather than copying it. The zones this build serves
-    /// itself are made again for each set (`09-authoritative-zones/05-dynamic-updates.md`).
+    /// itself are made again for each set.
     zones: Vec<Arc<Zone>>,
     /// What the set serves itself, which [`Zones::with_zone`] builds the next set with. An empty
     /// set (`Zones::default`) serves nothing whatever this says, because no build made it.
@@ -3452,8 +3441,8 @@ pub struct Zones {
     ///
     /// One zone per apex, which every set has refused two of by the time this is built.
     by_apex: HashMap<Vec<u8>, usize>,
-    /// The differences that each zone of an operator can send in an IXFR answer, beside it
-    /// (`docs/12-zone-replication/03-ixfr.md`). A set that a generation, a start or a check builds
+    /// The differences that each zone of an operator can send in an IXFR answer, beside it.
+    /// A set that a generation, a start or a check builds
     /// has none. Each setter below that replaces or stops a zone drops its list and keeps the
     /// others, and `Zones::with_published` alone sets one.
     lists: differences::Lists,
@@ -3469,7 +3458,7 @@ impl Zones {
     /// The served zones are added after both refusals, so they do not count against
     /// [`MAX_ZONES`]: the limit is what an operator wrote, and this build chose the rest. A served
     /// zone whose apex an operator's own zone that answers already holds is left out, which is how an
-    /// operator's file wins (`11-first-deploy-safety.md`).
+    /// operator's file wins.
     ///
     /// `localhost` is the exception, and a zone of an operator's own at it or under it is refused.
     /// A zone that takes the name has to keep the whole promise: both address families, and every
@@ -3490,8 +3479,7 @@ impl Zones {
     /// serves. A zone this build serves itself, or one whose id the set does not hold, is refused
     /// (`ZoneError::NotHeld`): a zone comes or goes with a generation, in the order of its files. Every refusal of a set runs on the
     /// new one, so a zone that did not change is refused where the new zone breaks it, such as an
-    /// MX target that became an alias. An update builds its set this way
-    /// (`09-authoritative-zones/05-dynamic-updates.md`).
+    /// MX target that became an alias. An update builds its set this way.
     pub fn with_zone(&self, zone: Zone) -> Result<Self, ZoneError> {
         let mut zones: Vec<Arc<Zone>> = self
             .zones
@@ -3551,8 +3539,7 @@ impl Zones {
     /// [`Zones::with_zone`] does for one, and every refusal of a set run once, on the set with all
     /// of them. A set checked after each zone can refuse a mixture of new and old zones that the
     /// whole set does not break, such as an MX target that one zone adds and another stops being an
-    /// alias of. The start puts back the zones of every journal it replays this way
-    /// (`09-authoritative-zones/05-dynamic-updates.md`).
+    /// alias of. The start puts back the zones of every journal it replays this way.
     pub fn with_zones(&self, zones: Vec<Zone>) -> Result<Self, ZoneError> {
         let ids: Vec<ZoneId> = zones.iter().map(|zone| zone.id.clone()).collect();
         let mut set = Self::from_shared(self.replaced(zones)?, self.served)?;
@@ -3584,7 +3571,7 @@ impl Zones {
     /// [`Zones::with_zones`] puts each zone in place, and every refusal of a set run once, on the
     /// set with all of them. Each zone is the `Arc` that `from` holds, so nothing is copied. The
     /// check of an update puts the zones that it replayed back to the zones served this way, while
-    /// it holds the lock of the applier (`09-authoritative-zones/05-dynamic-updates.md`).
+    /// it holds the lock of the applier.
     ///
     /// An id that either set does not hold as an operator's zone is refused (`ZoneError::NotHeld`),
     /// as [`Zones::with_zones`] refuses it. Passing over it would publish the zone that `self`
@@ -3766,8 +3753,7 @@ impl Zones {
 
     /// The name where the chain from `name` leaves the data of this set: a name that no zone holds,
     /// or one at or below a cut. The flattening task asks for that name through the route of a name
-    /// of no zone, so a server with no such route cannot flatten a target that leaves
-    /// (`03-aname.md`).
+    /// of no zone, so a server with no such route cannot flatten a target that leaves.
     ///
     /// `None` where the data of a zone ends the chain, with an answer, NODATA or NXDOMAIN, and where
     /// the chain meets an ANAME owner, which every set refuses for a target. `None` too where the
@@ -3797,7 +3783,7 @@ impl Zones {
     /// `[[forward]]` or a stub covers a name: the built-in zone of `resolver.arpa` first, then a
     /// zone of an operator, then a forward or a stub, and only then another built-in zone. So a
     /// chain leaves at a name of a built-in zone, such as `home.arpa`, that a forward or a stub
-    /// covers, as the query path sends it there (`03-aname.md`). A cut of a zone of an operator
+    /// covers, as the query path sends it there. A cut of a zone of an operator
     /// still ends its data, and the name below it leaves. Review found a forward over a built-in
     /// zone read as the zone.
     pub fn exit_by_route(
@@ -3832,7 +3818,7 @@ impl Zones {
     /// Every zone that the chain from `name` reads, in the order the chain reaches them and each
     /// once: the zone that holds `name`, and the zone of each CNAME or DNAME target after it, as
     /// [`Zones::exit`] follows the chain. A stopped zone ends the chain and is not in the list.
-    /// The check of `query_from` reads it for the target of an ANAME (`03-aname.md`), because the
+    /// The check of `query_from` reads it for the target of an ANAME, because the
     /// flattened set carries what each of these zones answered.
     pub fn zones_on_chain(&self, name: &Name<'_>) -> Vec<&Zone> {
         let reached: std::cell::RefCell<Vec<&Zone>> = std::cell::RefCell::new(Vec::new());
@@ -4140,7 +4126,7 @@ impl Zones {
     /// The class comes first for a reason review found. An operator's zone for `in-addr.arpa` is
     /// shorter than the served zone for `10.in-addr.arpa`, so the longest apex alone gave every
     /// name under `10.in-addr.arpa` to a zone with nothing in it. An operator's file has to win
-    /// wherever it covers a name (`11-first-deploy-safety.md`).
+    /// wherever it covers a name.
     ///
     /// One walk of the query name's suffixes, longest first.
     ///
@@ -4165,7 +4151,7 @@ impl Zones {
     ///
     /// [`Zones::covering`] answers with the classes in order, which is what a name with no forward
     /// between them needs. A suffix forward sits between the two classes, so the query path asks
-    /// each class on its own (`12-reverse-forwarding.md`). The cross-file check asks the same way.
+    /// each class on its own. The cross-file check asks the same way.
     ///
     /// One class, so the first hit of the walk is the longest match and the answer. That is what makes
     /// this the simpler of the two.
@@ -4177,10 +4163,10 @@ impl Zones {
     /// under `resolver.arpa`. The built-in zone answers that ahead of any zone of an operator, as
     /// RFC 9462 section 6.4 asks ([`under_resolver_arpa`]). The rules of a set read the zones this
     /// way, so they read no data that the server never serves. Public because the checks across
-    /// the files read the owners of ANAMEs the same way (`03-aname.md`).
+    /// the files read the owners of ANAMEs the same way.
     ///
     /// It reads the zones alone, not the forwards. The query path asks the zones of an operator,
-    /// then the suffix forwards, then the built-in zones (`12-reverse-forwarding.md`). Only under
+    /// then the suffix forwards, then the built-in zones. Only under
     /// `resolver.arpa` does the built-in zone answer ahead of the forwards. So where a
     /// `[[forward]]` covers another name that a built-in zone holds, this gives the built-in zone,
     /// and the query path takes the forward.
@@ -6841,7 +6827,7 @@ ns.iot     IN A  192.168.6.2
         assert!(Zones::new(alone.collect(), Served::Upstream).is_ok());
     }
 
-    /// A record turned off does not exist for the lookup (ADR-069): it answers no question, makes
+    /// A record turned off does not exist for the lookup: it answers no question, makes
     /// no empty non-terminal, satisfies no apex NS rule, and is no cut, no wildcard and no alias.
     #[test]
     fn a_record_turned_off_does_not_exist_for_the_lookup() {
@@ -7677,7 +7663,7 @@ ns.iot     IN A  192.168.6.2
     }
 
     /// A CNAME written in the generic form is a CNAME, and the zone holds it to the rules of one:
-    /// `nas` holds an address, so an alias there is refused (ADR-066).
+    /// `nas` holds an address, so an alias there is refused.
     #[test]
     fn a_cname_in_the_generic_form_is_held_to_the_rules_of_a_cname() {
         let refused = with_line(r"nas IN TYPE5 \# 15 036E617304686F6D65046172706100")
@@ -7745,7 +7731,7 @@ ns.iot     IN A  192.168.6.2
     /// `check_chains` only ever followed a literal owner's alias. `q.a.home.arpa` never has one
     /// of its own: it synthesizes from `*.a.home.arpa`, to `x.b.home.arpa`, which synthesizes
     /// from `*.b.home.arpa`, back to `x.a.home.arpa`, which synthesizes from `*.a.home.arpa`
-    /// again (`02-decisions.md` ADR-056).
+    /// again.
     #[test]
     fn a_loop_of_wildcard_aliases_is_refused() {
         let refused = read(&format!("{HOME}*.a IN CNAME x.b\n*.b IN CNAME x.a\n"))
@@ -9137,8 +9123,8 @@ ns.iot     IN A  192.168.6.2
     }
 
     /// A backslash right before a CRLF line end reads as every build read it, with the CR in the
-    /// word, and the zone warns once for the file, with the first line and the count of such lines
-    /// (ADR-174). Its warning comes before the one of a backslash at the end of the same file.
+    /// word, and the zone warns once for the file, with the first line and the count of such lines.
+    /// Its warning comes before the one of a backslash at the end of the same file.
     #[test]
     fn a_backslash_before_a_crlf_line_end_warns_with_its_first_line_and_count() {
         let read = |extra: &str| {
@@ -9215,7 +9201,7 @@ ns.iot     IN A  192.168.6.2
 
     /// The check of a new text refuses the first backslash right before a CRLF line end, with the
     /// refusal of a backslash before an LF line end, before a backslash at the end of the text and
-    /// whatever error comes before it (ADR-174). The controls pass: an escaped backslash, a CR
+    /// whatever error comes before it. The controls pass: an escaped backslash, a CR
     /// before a second CR, a comment and a quoted string.
     #[test]
     fn a_new_text_with_a_backslash_before_a_crlf_line_end_is_refused() {
@@ -9290,7 +9276,7 @@ ns.iot     IN A  192.168.6.2
     }
 
     /// A backslash at the very end of a file reads as every build read it, and the zone warns
-    /// with the file and the line, in an included file too (ADR-173). The check of a new text
+    /// with the file and the line, in an included file too. The check of a new text
     /// refuses the same text at the same line, and passes a text that does not end so.
     #[test]
     fn a_backslash_at_the_end_of_a_file_warns_and_a_new_text_is_refused() {

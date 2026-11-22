@@ -1,6 +1,6 @@
 //! The crates that `zone` may name. It depends on `dns-proto` and on crates outside the workspace
-//! alone, so its fuzz build stays small and no crate of the server leaks into the pure engine
-//! (ADR-073, `docs/00-project/01-architecture.md`). Review found `tadoru-core` added for the rule
+//! alone, so its fuzz build stays small and no crate of the server leaks into the pure engine.
+//! Review found `tadoru-core` added for the rule
 //! of the addresses that a query can go to, which lives in `dns-proto`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]

@@ -8,7 +8,7 @@
 //!
 //! The rules read no clock: each call takes a [`Sample`] and the verdict of the clock gate. A step
 //! of the wall clock holds the clock, and so do a clock more than 5 minutes away from the wall
-//! (ADR-354) and an incoherent sample. A quiet hour of boot time with the gate `Synchronized`, or
+//! and an incoherent sample. A quiet hour of boot time with the gate `Synchronized`, or
 //! the resume, ends the hold. A change that holds the clock takes effect before its write, and
 //! the end of a hold takes effect only after its write, the sync of the directory included. A
 //! write that fails holds the clock until the resume.
@@ -198,7 +198,7 @@ pub enum Found {
     /// No file, and no zone relies on the clock: a new clock.
     New,
     /// No file, and a zone relies on the clock: the clock holds until the resume, and the new file
-    /// holds that hold (ADR-334 point 7).
+    /// holds that hold.
     Lost,
     /// A file that does not read: the clock holds until the resume, and keeps the file.
     Unread(ClockUnread),
@@ -221,7 +221,7 @@ pub enum Found {
 pub struct Started {
     pub found: Found,
     /// The write of the running mark failed, so the clock holds until the resume, and this run
-    /// sweeps nothing (ADR-156 point 10).
+    /// sweeps nothing.
     pub unwritten: Option<Unwritten>,
 }
 
@@ -231,7 +231,7 @@ pub struct Tick {
     /// The wall clock stepped since the last tick.
     pub step: Option<Step>,
     /// The clock ran more than 5 minutes away from the wall, over corrections that were no step
-    /// each: `Forward` where the wall is ahead of the clock (ADR-354).
+    /// each: `Forward` where the wall is ahead of the clock.
     pub drift: Option<Step>,
     /// The sample was not coherent, so the clock holds.
     pub unsampled: bool,
@@ -276,13 +276,13 @@ pub enum ResumeRefused {
     #[error("the zone clock is still held: {0}")]
     Unwritten(Unwritten),
     /// The resume with the server stopped is on the disk, and the clear of the running mark after
-    /// it failed, so the next start holds the clock for one quiet hour (review ZC3-P-003).
+    /// it failed, so the next start holds the clock for one quiet hour.
     #[error("the resume is written, and the running mark could not be cleared: {0}")]
     Unfinished(Unwritten),
     /// The clock of the server is stopped: nothing writes.
     #[error("the zone clock of this server is stopped")]
     Stopped,
-    /// A panic left the lock of the clock poisoned: nothing writes in this run (review ZC3-A-002).
+    /// A panic left the lock of the clock poisoned: nothing writes in this run.
     #[error("the zone clock of this server broke after a panic, and holds until a restart")]
     Poisoned,
 }
@@ -317,7 +317,7 @@ impl ZoneClock {
             ClockFile::Unread(why) => (None, Some(why)),
         };
         let file_time = stored.map(|stored| stored.time());
-        // The clock never begins before the time of the file (ADR-156 point 10).
+        // The clock never begins before the time of the file.
         let begins = file_time.map_or(at.wall, |time| time.max(at.wall));
         let behind = file_time
             .and_then(|time| time.duration_since(at.wall).ok())
@@ -388,7 +388,7 @@ impl ZoneClock {
             tick.unwritten = self.publish_or_hold(at);
             return tick;
         }
-        // A running clock more than 5 minutes away from the wall holds (ADR-354).
+        // A running clock more than 5 minutes away from the wall holds.
         let gap = nanos_since_1970(at.wall).saturating_sub(nanos_since_1970(self.now(at)));
         if let Some(drift) = step_of(gap).filter(|_| self.hold.is_none()) {
             self.hold_quiet(at, drift.forward());
@@ -517,7 +517,7 @@ impl ZoneClock {
         self.file_time
     }
 
-    /// Where the last write that this clock meant failed, until a later write takes (task 22).
+    /// Where the last write that this clock meant failed, until a later write takes.
     pub fn last_failed(&self) -> Option<Failed> {
         self.last_failed
     }
@@ -612,7 +612,7 @@ impl ZoneClock {
 }
 
 /// The next write of the zone clock in `state_root` fails at the sync of its directory, on any
-/// thread, for a test of a route (review ZC3-P-006). Never in a build without debug assertions.
+/// thread, for a test of a route. Never in a build without debug assertions.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub fn fail_next_directory_sync_for_tests(state_root: &Path) {
     file::by_root::arm(state_root, file::WriteStep::SyncDirectory);
@@ -632,7 +632,7 @@ pub fn clock_failures_left_for_tests(state_root: &Path) -> usize {
 }
 
 /// A build without debug assertions holds no hook above. A twin of its name makes such a build
-/// fail to compile where the gate is lost (`04-command-write-path.md`).
+/// fail to compile where the gate is lost.
 #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
 #[allow(dead_code)]
 fn fail_next_directory_sync_for_tests() {}

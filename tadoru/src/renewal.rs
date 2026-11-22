@@ -1,9 +1,9 @@
 //! The ACME renewal task of this server: the binary builds it from the listeners, the
-//! configuration that runs and the clock gate, and spawns it (`08-encrypted-transports/06-acme.md`).
+//! configuration that runs and the clock gate, and spawns it.
 //!
 //! `acme` holds the task and depends on neither `server` nor the listeners. This module gives it
 //! what it reads and where it writes. That includes the channel of DNS-01 records, which hands
-//! each change to the command applier as a command of its own kind (ADR-082).
+//! each change to the command applier as a command of its own kind.
 
 use std::sync::Arc;
 
@@ -62,8 +62,7 @@ impl Renewal {
         let live_changes = live.changed();
         let task = acme::task::Task {
             // The way of the run: each commit writes the routes of its revision into it, and the
-            // secret task each change of the password, so each request reads both of now
-            // (`08-outbound-proxy.md`, task 15).
+            // secret task each change of the password, so each request reads both of now.
             client: acme::client::Client::new(roots, crate::RELEASE_VERSION, way),
             store: self.store.clone(),
             sinks: listeners.acme_sinks((

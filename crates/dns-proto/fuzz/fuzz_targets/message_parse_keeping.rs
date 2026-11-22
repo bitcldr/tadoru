@@ -1,5 +1,5 @@
 //! Fuzz the reader that keeps the data of classes other than IN as octets,
-//! `Message::parse_keeping_classes` (11.03 task 11b).
+//! `Message::parse_keeping_classes`.
 //!
 //! The driver lives in the crate, in `src/message/keeping.rs`, because it reads the layouts of the
 //! well-known types, which are private to the crate. Its module doc lists what it holds the reader

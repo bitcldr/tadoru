@@ -2,7 +2,7 @@
 // of the form of a device and of a group, the entry that each form gives
 // back, and the checks of "Done". A test holds the members to the schemas
 // ClientsClient and ClientsGroup of tests/fixtures/openapi.json. The design
-// is in docs/03-filter/03-devices.md (ADR-062).
+// is in docs/03-filter/03-devices.md.
 
 import { type Built, putMember, textOf } from "../../lib/blocking/names.ts"
 import type { Entry } from "../../lib/drafts/list-changes.ts"
@@ -82,7 +82,7 @@ export function deviceInputs(entry: Entry = {}): DeviceInputs {
 }
 
 // True when the form of a device holds something other than what it opened
-// with, so a close asks first (ADR-049).
+// with, so a close asks first.
 export function deviceEdited(opened: DeviceInputs, now: DeviceInputs): boolean {
   return (Object.keys(opened) as (keyof DeviceInputs)[]).some((key) => opened[key] !== now[key])
 }
@@ -177,7 +177,7 @@ export function toggleSource(named: readonly string[], id: string, on: boolean):
 }
 
 // True when the form of a group holds something other than what it opened
-// with, so a close asks first (ADR-049). A change that the user takes back
+// with, so a close asks first. A change that the user takes back
 // is no change, also a list checked off and on that comes back at another
 // place. The checked lists count only where both say "Only these lists", and
 // the two addresses only where both say "Address", because groupOf leaves
@@ -192,7 +192,7 @@ export function groupEdited(opened: GroupInputs, now: GroupInputs): boolean {
 
 // The entry of a group. It starts from the entry that the form opened, so a
 // member that the console does not know stays. A group of the read keeps its
-// name (decision 156). A new group needs a name that no other group of the
+// name. A new group needs a name that no other group of the
 // draft holds (`taken`), and not `default`, which is always there. An empty
 // part goes out, or stays null where the read gave null, so an entry that the
 // user did not change equals the read. Blocking on goes out of a new group.

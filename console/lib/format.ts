@@ -2,7 +2,7 @@ import { format } from "date-fns"
 
 // Number and time forms for the screen. Each number helper takes the language
 // of the console, so the forms follow `Intl`. For English, that is "48,210"
-// and "18.0%" (see docs/02-monitor/02-overview.md).
+// and "18.0%".
 
 export function formatCount(n: number, lang: string): string {
   return new Intl.NumberFormat(lang).format(n)

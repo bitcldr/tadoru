@@ -1,5 +1,4 @@
-//! `[[transfer.allow]]`: who can transfer a zone, read and checked
-//! (`docs/12-zone-replication/02-axfr.md`, ADR-190).
+//! `[[transfer.allow]]`: who can transfer a zone, read and checked.
 //!
 //! The rules stand in `[zones]` of `server.toml` as `[[zones.transfer.allow]]`, and in `zone.toml`
 //! of a primary as `[[transfer.allow]]`, which replace the rules of `[zones]` whole. One reader
@@ -138,7 +137,7 @@ impl Family {
     }
 
     /// The shortest prefix that does not warn: a network wider than a `/8` of IPv4 or a `/16` of
-    /// IPv6 reaches most of its family (`02-axfr.md`).
+    /// IPv6 reaches most of its family.
     pub const fn floor(self) -> u8 {
         match self {
             Self::V4 => 8,
@@ -230,8 +229,8 @@ impl std::fmt::Display for Refusing {
     }
 }
 
-/// Something about the transfer of a zone that a revision passes and an operator wants to know
-/// (`02-axfr.md`, "The warnings of a revision"). Nothing here refuses a revision (ADR-190 point 4).
+/// Something about the transfer of a zone that a revision passes and an operator wants to know.
+/// Nothing here refuses a revision.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TransferWarning {
     /// The networks of the rules of the zone, together, hold every address of a family.
@@ -256,13 +255,13 @@ pub enum TransferWarning {
     )]
     PastQueryFrom { id: ZoneId, networks: Listed<IpNet> },
     /// Zones of this server below the zone whose `query_from` does not hold networks of its
-    /// rules whole (ADR-303). A client there is refused the transfer of the whole zone.
+    /// rules whole. A client there is refused the transfer of the whole zone.
     #[error(
         "zone {id} transfers to ranges that zones below it refuse in part, so the transfer is \
          refused there: {below}"
     )]
     PastDescendants { id: ZoneId, below: Listed<Refusing> },
-    /// The zone holds an ANAME, and a transfer of it is refused (ADR-068).
+    /// The zone holds an ANAME, and a transfer of it is refused.
     #[error("zone {id} holds an ANAME, and no transfer carries it")]
     Aname { id: ZoneId },
     /// A record that no message of a transfer holds, even alone. The transfer of the zone ends

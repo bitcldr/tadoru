@@ -1,4 +1,4 @@
-//! `GET /api/logs` through the built binary (`11-console-parity/04-logs-and-stats.md`, task 8b):
+//! `GET /api/logs` through the built binary:
 //! the server hands the ring of its log to the API, an operator reads the lines that the server
 //! wrote at its start, by level, and a viewer is refused.
 

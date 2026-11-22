@@ -1,5 +1,5 @@
 //! The hook of `connect_gated`: each step that sends something polls inside it, and no write
-//! reaches the socket once it closes (review RC-A-001 of `09-update-check.md`).
+//! reaches the socket once it closes.
 //!
 //! A test makes the hook refuse at a point that it controls: from the start, in its `open` after the
 //! socket opens, or in the fake proxy after a message came and before its reply. No test waits on
@@ -268,7 +268,7 @@ impl AsyncWrite for Writer {
     }
 }
 
-/// Each poll of a write runs inside the hook (review TG-P-001). A first poll can write nothing
+/// Each poll of a write runs inside the hook. A first poll can write nothing
 /// and wait, or write a part and wait. Where the hook refuses from the next poll on, that poll is
 /// refused, and the writer gets no further call and no further byte. The control, with a hook
 /// that runs each poll, writes every byte. Break: poll the write inside the hook on its first poll

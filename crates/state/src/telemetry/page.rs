@@ -1,5 +1,4 @@
-//! The cursor of the query log: pages that give each row once, in both directions
-//! (`docs/10-web-console/06-query-log.md`, "The cursor").
+//! The cursor of the query log: pages that give each row once, in both directions.
 
 use std::net::IpAddr;
 
@@ -35,7 +34,7 @@ pub enum Cursor {
     After(i64),
 }
 
-/// The column that a page sorts its rows by (`06-query-log.md`, "The sort").
+/// The column that a page sorts its rows by.
 ///
 /// Each one has a key that orders every row once: `(at, id)` for `Time`, and
 /// `(elapsed_us, at, id)` for `Duration`. Neither column changes after the write, so a row keeps
@@ -176,7 +175,7 @@ const COLUMNS: &str = "at, client, name, qtype, rcode, answers, elapsed_us, sour
 impl Filter {
     /// Whether a page of this filter, range, order and cursor can read many rows that it does
     /// not give, because a condition is outside the seek of its walk, or the walk sorts its range
-    /// whole (`06-query-log.md`, "The filters"). The route gives such a read one of two places.
+    /// whole. The route gives such a read one of two places.
     ///
     /// | Cursor   | Sort     | No place where                                             |
     /// | -------- | -------- | ---------------------------------------------------------- |
@@ -187,7 +186,7 @@ impl Filter {
     ///
     /// The first page along time seeks its range and the key of its index, in both directions.
     /// A `Before` comes from the caller, and its ceiling is checked on each row, not sought: a
-    /// ceiling far below its place passes over every row above it (review RL-A-001). The walk by
+    /// ceiling far below its place passes over every row above it. The walk by
     /// duration seeks no filter, and a small range is read whole and sorted. The newer walk seeks
     /// `id` alone, so it reads every other condition on the rows past `after`, and those can be
     /// every row: a cursor past the sequence starts again from the first, so its value says
@@ -251,8 +250,8 @@ impl Reader {
         self.sorted(from, to, filter, Order::NEWEST_FIRST, cursor, limit)
     }
 
-    /// One page of the rows of `from..=to` that `filter` matches, in `order`, from `cursor`
-    /// (`06-query-log.md`, "The sort"). The rules of [`Reader::filtered`] hold in every order.
+    /// One page of the rows of `from..=to` that `filter` matches, in `order`, from `cursor`.
+    /// The rules of [`Reader::filtered`] hold in every order.
     ///
     /// A `Before` position of another order is refused, because its place means nothing in this
     /// one. An `After` is an `id`, the same in every order: the newer read takes the rows past
@@ -759,7 +758,7 @@ fn rows(walk: Walk, edge: Option<Edge>, range: Range, filter: &Filter) -> Sql {
 /// It is one comparison of row values on `(at, id)`, the key of each index of the time walk, so
 /// SQLite starts the range at the position itself. A bound on `at` alone, with `id` checked on
 /// each entry, starts at the top of the position's millisecond, and a place inside many rows of
-/// one millisecond passes over each row above it (task 22b of `04-logs-and-stats.md`).
+/// one millisecond passes over each row above it.
 fn older_upper(sql: &mut Sql, start: Position, range: Range) {
     let (upper, below) = if start.at <= range.to {
         (start.at, start.id)
@@ -804,7 +803,7 @@ fn past(start: Position) -> String {
 /// The value of `id` in a comparison of row values whose last part is `id`, the rowid that ends
 /// each index. The rowid has no collation of its own, and SQLite 3.50 makes the rowid part of the
 /// seek only where the comparison names one. Without it, the seek stops at `at`, and reads each
-/// entry of that millisecond to check its `id` (task 22b of `04-logs-and-stats.md`). Binary is
+/// entry of that millisecond to check its `id`. Binary is
 /// the collation of the rowid in every index, and it does not change how two integers compare.
 const ID: &str = "? COLLATE BINARY";
 

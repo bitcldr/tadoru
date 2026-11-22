@@ -2,7 +2,7 @@
 //! `11-console-parity/04-logs-and-stats.md`, Zeus decisions 662 Q4 and 786, review QP-P-007): DNS
 //! answers at each start in memory that turns telemetry off, while the store is full, and while the
 //! largest read of the API runs, and the health says why. The guard of the memory of a read is
-//! tested in `state` (task 16c), where a test sets its limit: no read of the API passes a quarter of
+//! tested in `state`, where a test sets its limit: no read of the API passes a quarter of
 //! the room on demand, and the binary has no hook for it (Zeus decision 796).
 //!
 //! The tests that need no mount run in every suite: a runtime root on the disk of `/var/tmp`,
@@ -17,8 +17,8 @@
 //!
 //! Root makes the last two, as `mount -t tmpfs -o size=96m none DIR` and `mount -t ramfs none DIR`,
 //! with the directory owned by the user of the test. Task 20 runs them for a release. Every wait has
-//! an outer limit: each command of the test runs within [`LIMIT`], and is killed and reaped past it
-//! (review QP-X-104), and each server is killed when its test ends.
+//! an outer limit: each command of the test runs within [`LIMIT`], and is killed and reaped past it,
+//! and each server is killed when its test ends.
 
 #![cfg(target_os = "linux")]
 // A test panics where a program would answer, and that is the point of `expect` here: the message
@@ -307,7 +307,7 @@ fn run_within(command: &mut Command) -> std::process::Output {
 }
 
 /// Run `command` in a process group of its own, and wait for its end and for the end of its
-/// output, both within `limit` (reviews QP-X-104 and QP-Z-003). Past the limit, the whole group is
+/// output, both within `limit`. Past the limit, the whole group is
 /// killed and the child reaped: a child that ended while a process that it started still holds its
 /// output is caught too.
 fn run_within_limit(
@@ -326,7 +326,7 @@ fn run_within_limit(
         .ok()
         .and_then(rustix::process::Pid::from_raw)
         .ok_or_else(|| format!("{command:?} has no process id"))?;
-    // Kill the whole group directly, and say where that fails (review QP-V-003).
+    // Kill the whole group directly, and say where that fails.
     let kill_group = || {
         rustix::process::kill_process_group(group, rustix::process::Signal::KILL)
             .map_err(|error| format!("killing the group of {command:?}: {error}"))
@@ -439,7 +439,7 @@ fn a_command_whose_output_outlives_it_ends_at_the_limit() {
         "{:?}",
         began.elapsed()
     );
-    // The process that held the output is killed with its group (review QP-V-003).
+    // The process that held the output is killed with its group.
     let pid = std::fs::read_to_string(&pid_file).expect("the pid of the descendant");
     let pid = pid.trim();
     let killed = Instant::now();
@@ -470,7 +470,7 @@ fn mount_of(variable: &str) -> PathBuf {
 }
 
 /// 1826 days of counts need 571 MiB, so this room fits the default, and no check of the counts
-/// comes before the check of the mount (review QP-P-007).
+/// comes before the check of the mount.
 const FITTING: &str = "telemetry_storage = \"memory\"\ntelemetry_memory_mib = 571\n";
 
 /// A runtime root on the disk: DNS answers, and the health names memory as asked, no effective
@@ -522,7 +522,7 @@ fn counts_that_do_not_fit_turn_telemetry_off_and_dns_answers() {
 }
 
 /// A `telemetry.place` that does not read, in memory: DNS answers, telemetry is off with
-/// `place_unread`, the old copy is not known, and the file stays byte for byte (review QP-P-006).
+/// `place_unread`, the old copy is not known, and the file stays byte for byte.
 /// Break: report the old copy on the disk alone.
 #[test]
 fn a_place_file_that_does_not_read_turns_telemetry_off_and_dns_answers() {
@@ -768,7 +768,7 @@ fn a_backup_beside_a_server_in_memory_leaves_the_query_log_out() {
     let tmpfs = mount_of("TADORU_TEST_TMPFS");
     assert_eq!(file_system(&tmpfs), "tmpfs", "{}", tmpfs.display());
     let roots = Roots::under("memory-backup", &tmpfs);
-    // The default room, with days of counts that fit it (review QP-A-104).
+    // The default room, with days of counts that fit it.
     let (server, listen) = roots.start(
         "telemetry_storage = \"memory\"\n",
         "stats_retention_days = 30\n",

@@ -1,4 +1,4 @@
-//! The rotation through the proxy (`11-console-parity/08-outbound-proxy.md`, task 9): each request
+//! The rotation through the proxy: each request
 //! takes the route of its own host, and a refusal of the proxy at each step leaves the key files as
 //! the rotation of today leaves them after any failure on the way.
 //!

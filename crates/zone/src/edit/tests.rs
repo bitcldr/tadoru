@@ -384,7 +384,7 @@ fn two_adds_or_turns_on_that_replace_each_other_are_refused() {
             Err(RequestError::ReplacesItself { line: at })
         );
     };
-    // Two adds, an add and a turn on, and two turns on (ADR-158).
+    // Two adds, an add and a turn on, and two turns on.
     refused(
         Lists {
             add: vec![add(&cname("a"), None), add(&cname("b"), None)],
@@ -647,7 +647,7 @@ fn replace(owner: &str, rtype: RecordType) -> Replace {
 }
 
 /// A replace item is its owner in lowercase wire form, then its type as a `u16` little-endian, and
-/// its text is `<owner> <TYPE>` as sent (ADR-334 point 8). Break: write the type big-endian.
+/// its text is `<owner> <TYPE>` as sent. Break: write the type big-endian.
 #[test]
 fn a_replace_item_has_the_octets_of_v4_and_its_text() {
     let lists = Lists {

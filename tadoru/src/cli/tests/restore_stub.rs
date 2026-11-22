@@ -325,7 +325,7 @@ fn a_restore_over_a_frozen_stub_names_its_deletion() {
 #[test]
 fn a_run_again_of_an_unfinished_restore_skips_the_stub_checks() {
     // The stops before the pointer of the generations is put back: after them the stub of the
-    // running revision is the one of the archive, which the check finds equal (SR-A-006).
+    // running revision is the one of the archive, which the check finds equal.
     for step in ["after the mark", "before the files"] {
         let (_dir, roots, archive) = over(Target::OtherSettings);
         super::super::RESTORE_STOPS_AT.with(|at| at.set(Some(step)));

@@ -2,7 +2,7 @@
 //!
 //! This is the only place in the server that makes an outbound HTTP request. It is in this
 //! crate rather than in `blocklist` on purpose: `blocklist` is pure and `pipeline` depends on
-//! it, so the socket stays out of the request path's dependencies (ADR-029).
+//! it, so the socket stays out of the request path's dependencies.
 //!
 //! The rules it keeps, each because of what happens without it:
 //!
@@ -23,8 +23,8 @@
 //! - One timeout over the whole thing: the connection, the handshake, the request and the
 //!   body. A host that accepts a connection and then says nothing is the case a per-read
 //!   timeout misses.
-//! - Each hop takes the route of its own host, from the routes of the revision
-//!   (`11-console-parity/08-outbound-proxy.md`, "The redirect of a list", decision 333). A hop
+//! - Each hop takes the route of its own host, from the routes of the revision.
+//!   A hop
 //!   through the proxy sends the name to the proxy, and this machine looks up nothing for it. A
 //!   hop through the proxy to another host or port than the first URL is refused, because no
 //!   lookup here can check where the proxy connects. A hop that goes direct keeps the lookup and
@@ -87,7 +87,7 @@ pub enum Fetched {
     /// A body, with the validators to send next time.
     ///
     /// The validators belong to this body. A refused body's validators are never stored as
-    /// the artifact's own (`02-atomic-list-compilation.md`).
+    /// the artifact's own.
     Body {
         bytes: Vec<u8>,
         etag: Option<String>,
@@ -105,7 +105,7 @@ pub enum Fetched {
 ///
 /// Two answers, because the pass does two different things with them. A body past the limit
 /// is a gate refusal with numbers an operator reads. Everything else is a source that could
-/// not be reached, which keeps the content it had (`02-atomic-list-compilation.md`).
+/// not be reached, which keeps the content it had.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Problem {
     /// The decoded body passed the limit while it was being read.
@@ -124,7 +124,7 @@ pub enum Problem {
 ///
 /// The routes are a fact of the revision, so one fetch keeps them for all of its hops. The password
 /// is read again before each new tunnel, so a write or a clear between two hops reaches the next
-/// one (review SP-P-002).
+/// one.
 #[derive(Debug, Clone, Default)]
 pub struct Way {
     routes: Routes,
@@ -186,7 +186,7 @@ impl std::fmt::Debug for Password {
 /// Where a lookup and a socket of a fetch come from: this machine, or the fixture of a test.
 ///
 /// Every lookup and every socket of a fetch goes through here, so a test that counts them counts
-/// them all (review SP-P-004).
+/// them all.
 #[derive(Clone)]
 pub(crate) enum Net {
     /// The resolver and the sockets of this machine.
@@ -238,7 +238,7 @@ enum Leg {
 /// it is refused where the routes send a list through a proxy, and it goes direct, as before the
 /// proxy, where they do not. A host under `onion` is refused where its route is direct, in every
 /// form and before any lookup (RFC 7686, review SP-P-001), and where its route is an HTTP proxy,
-/// because `CONNECT` to it can make the proxy ask the public DNS for it (decision 581). A SOCKS5
+/// because `CONNECT` to it can make the proxy ask the public DNS for it. A SOCKS5
 /// proxy takes it as a name.
 ///
 /// Another host or port is the host as written and the port: a case of letters is the same host,
@@ -562,7 +562,7 @@ impl Fetcher {
     /// A direct name is resolved here rather than inside `connect`, for two reasons. The rule needs
     /// the addresses a name gave, and connecting to the address that was checked leaves no
     /// second lookup for an origin to answer differently. Through the proxy nothing is looked up:
-    /// the proxy gets the name, and the password of now (review SP-P-002).
+    /// the proxy gets the name, and the password of now.
     async fn connect(
         &self,
         address: &Address,
@@ -778,7 +778,7 @@ impl Fetcher {
         let gzip = match gzip.as_deref() {
             None | Some("") | Some("identity") => false,
             Some("gzip" | "x-gzip") => true,
-            // The word is the publisher's, so the refusal names none (task 8s).
+            // The word is the publisher's, so the refusal names none.
             Some(_) => {
                 return Err(Problem::Unreachable(String::from(
                     "the body has an encoding other than gzip, and this reads gzip or nothing",
@@ -826,7 +826,7 @@ impl Address {
             .split_once("://")
             .ok_or_else(|| Problem::Unreachable(String::from("the url does not read")))?;
         // A URL can come from a redirect, and any part past its host can hold a credential, so
-        // each refusal shows it by its scheme and its host alone (decision 478).
+        // each refusal shows it by its scheme and its host alone.
         let shown = config::url::shown(text);
         // A scheme is case-insensitive (RFC 3986 section 3.1).
         if !scheme.eq_ignore_ascii_case("https") {
@@ -1857,7 +1857,7 @@ pub(crate) mod tests {
     }
 
     /// Each refusal of a URL, from the configuration or from a redirect, shows its scheme and its
-    /// host alone (decision 478). Break: the URL quoted whole.
+    /// host alone. Break: the URL quoted whole.
     #[test]
     fn a_refused_url_shows_its_scheme_and_host_alone() {
         for (url, said) in [

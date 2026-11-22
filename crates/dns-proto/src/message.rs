@@ -197,7 +197,7 @@ pub struct Message<'a> {
     /// field rather than a computed view. At most one can exist, which this
     /// makes structural.
     pub edns: Option<Edns<'a>>,
-    /// The full twelve-bit response code, stored whole (ADR-016).
+    /// The full twelve-bit response code, stored whole.
     ///
     /// The wire splits it: four bits in the header, eight more in the OPT record.
     /// Storing either half alone means dropping the EDNS state silently rewrites
@@ -235,7 +235,7 @@ impl<'a> Message<'a> {
 
     /// Read a whole message as [`Message::parse`] does, but for the payload of a record of a class
     /// other than IN, which is kept opaque ([`RData::Unknown`]) and not read by its type. The DNS
-    /// client reads a reply with it (decisions 495 and 501).
+    /// client reads a reply with it.
     ///
     /// - A record of class IN is read by its type, as [`Message::parse`] reads it.
     /// - A record of any other class keeps its payload opaque, because RFC 1035 section 4.1.3 makes
@@ -258,7 +258,7 @@ impl<'a> Message<'a> {
     }
 
     /// The steps of [`Message::parse`], where `record` reads each record of the three sections of
-    /// records. The two readers of a message differ in it alone (decision 501).
+    /// records. The two readers of a message differ in it alone.
     fn parse_with(message: &'a [u8], record: ParseOne<'a, Record<'a>>) -> Result<Self, ProtoError> {
         let header = Header::parse(message)?;
         let mut pos = Header::LEN;
@@ -369,7 +369,7 @@ impl<'a> Message<'a> {
     }
 
     /// A REFUSED to `query`, read from its bytes with a bound on the work, and with `payload_size`
-    /// as the size this server advertises (`08-encrypted-transports/05-padding.md`).
+    /// as the size this server advertises.
     ///
     /// The reader takes the header, the one question, and the owner name and fixed fields of at
     /// most two additional records. It skips the data of each record, and so reads no EDNS option
@@ -751,7 +751,7 @@ impl<'a> Message<'a> {
         let mut stale = false;
         for step in [Kept::Codes, Kept::Nothing] {
             // The next step runs where this one dropped any record, with TC or without. An
-            // explanation never costs a record (ADR-055), and that holds for an additional record
+            // explanation never costs a record, and that holds for an additional record
             // that is extra information too.
             if matches!(result, Ok((_, (stop, _))) if stop == SECTIONS) {
                 break;

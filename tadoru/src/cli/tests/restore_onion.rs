@@ -1,5 +1,5 @@
 //! A restore of an archive whose active configuration holds a forwarder under onion with
-//! addresses, which a build before 11.08 task 14 took (decision 776).
+//! addresses, which a build before 11.08 task 14 took.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::sync::{Arc, Mutex};
@@ -10,8 +10,7 @@ use super::*;
 const LISTED_ONION: &str = "forwarders = [\"tls://resolver.onion (192.0.2.1)\"]\n";
 
 /// What `run` logs at `WARN` and above on this thread. A second dispatcher stays alive for the
-/// test binary, so a callsite that another test's thread meets first is still wanted here
-/// (decision 607).
+/// test binary, so a callsite that another test's thread meets first is still wanted here.
 fn warnings(run: impl FnOnce()) -> String {
     #[derive(Clone, Default)]
     struct Kept(Arc<Mutex<Vec<u8>>>);
@@ -87,7 +86,7 @@ fn restores_with_its_warning(witnessed: bool) {
     backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
 
     // The command as it runs, with no subscriber of the log: the warning is in its report, in the
-    // preview and in the run (review PS-Y-002).
+    // preview and in the run.
     let other = adopted();
     for yes in [false, true] {
         let mut report = Vec::new();

@@ -295,8 +295,8 @@ impl Delegations {
 
     /// Drop the DS evidence held for the zone at `apex`, where it is still `failed`, the evidence
     /// that failed its check. The next chase asks the parent for the DS set, so a forged referral
-    /// does not hold the zone Bogus after the attacker is gone
-    /// (`07-dnssec-validation/01-chain-of-trust.md`). Newer evidence and the servers stay.
+    /// does not hold the zone Bogus after the attacker is gone.
+    /// Newer evidence and the servers stay.
     pub fn forget_signer(&self, apex: &Name<'_>, failed: &Signer) {
         let apex = apex.clone().into_owned();
         self.write(&apex).forget_signer(&apex, failed);
@@ -345,7 +345,7 @@ impl Delegations {
         within_counts(delegation)
     }
 
-    /// Remove the cuts `flush` asks for, and say how many went (`06-advanced-cache/04-cache-api.md`).
+    /// Remove the cuts `flush` asks for, and say how many went.
     ///
     /// A name alone takes the cut at that name. `Below` takes every cut at or below it. Both also
     /// take the closest cut above the name that the store holds, unless that cut is the root's.
@@ -387,7 +387,7 @@ impl Delegations {
     }
 
     /// The cut at `name`, where the store holds one, and each cut below it counted into `below`
-    /// where the caller passes one (`06-advanced-cache/04-cache-api.md`). It reads the store and
+    /// where the caller passes one. It reads the store and
     /// changes nothing, so a browse does not make a zone look used to eviction.
     pub fn survey(
         &self,
@@ -587,7 +587,7 @@ struct Held {
     /// lock.
     failed: AtomicU64,
     /// How many times the walk chose among this zone's servers, wrapping. It decides which turns
-    /// explore a slower server (`05-ns-selection.md`). One counter per zone rather than one for
+    /// explore a slower server. One counter per zone rather than one for
     /// the store, so one busy zone cannot spend the explore turns of a quiet one.
     turns: AtomicU64,
     /// How many times in a row the zone failed with no useful reply between, which lengthens
@@ -1810,7 +1810,7 @@ mod tests {
     }
 
     /// Each zone counts its own turns, so a hundred choices in one zone leave the explore turns of
-    /// another where they were (`05-ns-selection.md`). The zones the store does not hold share one
+    /// another where they were. The zones the store does not hold share one
     /// counter, so each still gets turns past zero.
     #[test]
     fn two_zones_do_not_share_their_turns() {

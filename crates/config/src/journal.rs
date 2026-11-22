@@ -1,5 +1,4 @@
-//! The file of the journal of a zone, `STATE_ROOT/zones/<zone-id>/updates.jnl`
-//! (`docs/09-authoritative-zones/05-dynamic-updates.md`, ADR-070).
+//! The file of the journal of a zone, `STATE_ROOT/zones/<zone-id>/updates.jnl`.
 //!
 //! `zone::journal` writes and reads the bytes. This module owns the file for the command applier:
 //! it creates it with its header, appends one transaction at a time and syncs it before it
@@ -115,8 +114,8 @@ pub fn frozen_zones(state_root: &Path) -> Vec<(ZoneId, FrozenJournal)> {
     frozen
 }
 
-/// A new random journal id, of 128 random bits, for the caller to put in a new header
-/// (ADR-037). Two ids of one zone meet with a chance of one in 2^64 after 2^32 journals.
+/// A new random journal id, of 128 random bits, for the caller to put in a new header.
+/// Two ids of one zone meet with a chance of one in 2^64 after 2^32 journals.
 pub fn new_id() -> JournalId {
     JournalId::new(rand::random())
 }
@@ -135,7 +134,7 @@ pub struct JournalMark {
     pub checksum: [u8; 32],
 }
 
-/// The two marks of one zone in a generation (ADR-070). The base is the transaction that the
+/// The two marks of one zone in a generation. The base is the transaction that the
 /// `records.zone` of the generation already holds, and the head is the last transaction when the
 /// generation was made. The zone at the head is that file with the journal replayed from the base
 /// to the head.
@@ -169,7 +168,7 @@ pub enum JournalFileError {
         #[source]
         source: std::io::Error,
     },
-    /// The write or the sync of an append failed, at `stage` (ADR-095 Decision 5). The frame can
+    /// The write or the sync of an append failed, at `stage`. The frame can
     /// be whole on the disk, short, or not there, and after a sync that failed a read can find it
     /// in the cache and not on the disk.
     #[error("{path}: could not {}: {source}", .stage.doing())]
@@ -217,7 +216,7 @@ pub enum JournalFileError {
     /// itself as the journal it replaces. Nothing is made.
     #[error("{path}: the header of the new journal would not read back as it is")]
     Unreadable { path: PathBuf },
-    /// The journal changed under the copy of a prune, which gives the copy up (ADR-151): another
+    /// The journal changed under the copy of a prune, which gives the copy up: another
     /// journal in place, or a file cut below the end of the copy.
     #[error("{path}: the journal {what}, so the prune gives its copy up")]
     Changed { path: PathBuf, what: String },
@@ -636,7 +635,7 @@ impl Journal {
         }
         // `sync_data` writes the length of the file with its data, because a reader needs the
         // length to find the data (fdatasync(2)). The write and the sync fail apart, and the error
-        // names which (ADR-095 Decision 5): a sync that failed can leave a frame that a later
+        // names which: a sync that failed can leave a frame that a later
         // read finds in the cache and not on the disk.
         let written = if fail_for_a_test() {
             Err((
@@ -750,7 +749,7 @@ thread_local! {
 }
 
 // A build without debug assertions holds no hook above. A twin of its name makes such a build
-// fail to compile where the gate is lost (`04-command-write-path.md`).
+// fail to compile where the gate is lost.
 #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
 thread_local! {
     #[allow(dead_code)]
@@ -803,7 +802,7 @@ pub fn fail_next_new_journal_for_tests() {
 }
 
 /// A build without debug assertions holds no hook above. A twin of its name makes such a build
-/// fail to compile where the gate is lost (`04-command-write-path.md`).
+/// fail to compile where the gate is lost.
 #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
 #[allow(dead_code)]
 fn fail_next_new_journal_for_tests() {}

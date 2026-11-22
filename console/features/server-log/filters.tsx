@@ -14,7 +14,7 @@ import {
 } from "@/lib/polling/server-log-filters"
 
 // The filters of the server log: the time range, the level, and the line that says what the ring
-// holds (docs/07-parity/05-server-log.md, "The filters"). The server filters the lines, and the
+// holds. The server filters the lines, and the
 // page never filters the loaded lines (ADR-015.2). Each filter lives in the query string, so a pick
 // mounts a new panel.
 // `pollPlace` gets the place at the end of the row of the level, where the page puts its poll bar.

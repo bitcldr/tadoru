@@ -2,7 +2,7 @@
 //!
 //! The rule itself, [`sendable`], lives in `dns-proto` beside `IpNet`, because the recursive walk,
 //! the configuration reader and the static stubs of `zone` hold the same rule, and `zone` depends
-//! on `dns-proto` alone (ADR-073). A second copy of the list is how two of them come to disagree,
+//! on `dns-proto` alone. A second copy of the list is how two of them come to disagree,
 //! and then a hint the reader took is one the walk never asks. This module names it for the
 //! crates that read `core`, and adds the rule of an address that routes on the internet. See
 //! `docs/05-recursive-resolver/01-iterative-resolution.md`.
@@ -20,7 +20,7 @@ use dns_proto::ip_net::embeds_ipv4_address;
 use crate::Transport;
 
 /// Whether `address` is a host somewhere on a network, which is what a query can go to. The rule
-/// lives in `dns-proto`, so `zone` holds a static stub to it too (ADR-073).
+/// lives in `dns-proto`, so `zone` holds a static stub to it too.
 pub use dns_proto::ip_net::sendable;
 
 /// Whether `address` routes on the internet, which is what an EDNS Client Subnet option can
@@ -185,7 +185,7 @@ const LOCAL_USE_LAYOUTS: [u8; 4] = [48, 56, 64, 96];
 /// One DNS listener that this server holds bound now: its address and port, and its transport.
 ///
 /// The binary publishes the list after each bind and each close, and the rule of the target of the
-/// DNS client reads it (`11-console-parity/03-dns-client.md`, review DC-C-002). A listener of the
+/// DNS client reads it. A listener of the
 /// wildcard address counts as loopback: `0.0.0.0` as `127.0.0.1`, and `::` as `::1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DnsListener {
@@ -398,8 +398,7 @@ impl std::fmt::Display for Refusal {
     }
 }
 
-/// Whether the DNS client may send an attempt over `transport` to `address` at `port`
-/// (`11-console-parity/03-dns-client.md`, "The rule of the target", ADR-338).
+/// Whether the DNS client may send an attempt over `transport` to `address` at `port`.
 ///
 /// The five steps:
 ///
@@ -801,7 +800,7 @@ mod tests {
     }
 
     /// Inside `64:ff9b:1::/48`, each of the four layouts must give an allowed address, unless a
-    /// prefix of `rebind_nat64` names the layout (review DC-C-001).
+    /// prefix of `rebind_nat64` names the layout.
     #[test]
     fn a_local_use_address_meets_the_rule_in_each_of_four_layouts() {
         // 8.8.8.8 in each of the layouts of 48, 56, 64 and 96.
@@ -1066,7 +1065,7 @@ mod tests {
     }
 
     /// A prefix of `rebind_nat64` whose length RFC 6052 does not allow refuses every address inside
-    /// it, wherever it is, and nothing outside it (review CT-A-009).
+    /// it, wherever it is, and nothing outside it.
     #[test]
     fn an_unreadable_configured_prefix_refuses_every_address_inside_it() {
         let odd = [net("2001:db8:64::/80")];
@@ -1096,7 +1095,7 @@ mod tests {
     }
 
     /// A loopback address refused itself names the way through a listener. A loopback address
-    /// inside a form of translation does not, because no listener takes it (review CT-A-001).
+    /// inside a form of translation does not, because no listener takes it.
     #[test]
     fn only_a_loopback_address_itself_names_the_way_through_a_listener() {
         assert_eq!(

@@ -5,12 +5,12 @@
 //!
 //! - The user of the command owns the state root. It takes the lock. Free, the command writes the
 //!   file itself, with the server stopped: the way out of a start that a secret of the node stops.
-//!   Held, it asks the socket (review SS-P-007).
+//!   Held, it asks the socket.
 //! - The user does not own it, such as root. It takes no lock, and asks the socket. Nobody there,
 //!   or a free lock, is the refusal of the owner.
 //!
 //! Either way, the process on the socket gets a request only where it is of the owner of the state
-//! root and holds its lock (review SK-A-001), so a process on the socket beside a free lock never
+//! root and holds its lock, so a process on the socket beside a free lock never
 //! gets a value. A command that went to the socket never falls back to the files (`online`).
 //!
 //! With the server stopped, the command writes the file through [`Files`], in the order of a write
@@ -176,8 +176,7 @@ pub(crate) fn set(
         }
     };
     // The try of the stopped server: the kind of the proxy of the active generation of the root
-    // that is held, which the next start runs, must carry the value. No request tests it
-    // (ADR-346, `08-outbound-proxy.md` task 15, decision 798).
+    // that is held, which the next start runs, must carry the value. No request tests it.
     if secret == NodeSecret::OutboundProxyPassword
         && let Err(stop) = bound.fits_the_proxy(roots, &value)
     {
@@ -344,8 +343,8 @@ fn unchanged(secret: NodeSecret, state_root: &Path, failed: Failed) -> String {
     );
     match (directory, failed.cause) {
         // A directory at the name: the rename cannot replace it and the unlink cannot remove it,
-        // and this command removes no directory (review SS-P-006). The way out stays in the state
-        // root, which the account that runs this can write (review SS-X-005).
+        // and this command removes no directory. The way out stays in the state
+        // root, which the account that runs this can write.
         (true, _) => {
             let at = state_root.join("secrets/node").join(secret.name());
             let away = state_root.join(format!("{secret}.moved"));
@@ -390,7 +389,7 @@ struct Bound {
 
 impl Bound {
     /// Open the state root of `roots`, judge its owner, take its lock and prove that the lock is
-    /// the lock of that directory, and refuse a restore that did not finish (review SS-P-001).
+    /// the lock of that directory, and refuse a restore that did not finish.
     /// Where the user does not own the state root, or a server holds its lock, the server of the
     /// state root on the socket takes the change instead.
     fn open(roots: &Roots, secret: NodeSecret, change: Change) -> Result<Taken, Stop> {
@@ -402,7 +401,7 @@ impl Bound {
         if let Some(refusal) = refusal_of_owner(euid(), owner, path, &change.command(secret)) {
             // No lock is taken here, as before the rule of the owner. The server that holds the
             // state root writes as itself, so the change goes to it. Where nobody answers, or the
-            // lock is free, no server runs, and the rule of the owner stands (review SK-A-002).
+            // lock is free, no server runs, and the rule of the owner stands.
             let reached = online::reach(roots, root.as_fd(), owner);
             let unasked = |error| {
                 format!(
@@ -422,7 +421,7 @@ impl Bound {
         #[cfg(test)]
         hook(&AFTER_THE_CHECK);
         // The lock file that a start makes. This command makes none, in this root or in any root
-        // that the path names by now (review SS-P-001).
+        // that the path names by now.
         let lock = match rustix::fs::statat(&root, state::owner::FILE, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(lock) => lock,
             Err(Errno::NOENT) => {
@@ -457,7 +456,7 @@ impl Bound {
         // The proof: the connection that the lock opened is a descriptor of the lock file of the
         // directory that was judged. So it is a new descriptor of that file, which was not there
         // before the lock. A path that named another root at the lock opens no such descriptor,
-        // and nothing is written (review SS-X-001).
+        // and nothing is written.
         let held_after = state::descriptors_of(identity).map_err(Stop::failed)?;
         if held_after.iter().all(|number| held_before.contains(number)) {
             return Err(Stop::failed(format!(
@@ -492,7 +491,7 @@ impl Bound {
     /// `outbound_proxy_password`, as the try of a running server asks it of the revision in force.
     /// The generation is read through the descriptor of the root that was judged and locked, never
     /// by the path, so a path that names another installation by now cannot lend its proxy to the
-    /// check (review PW-P-006). No active generation, or one with no proxy, takes any value that the
+    /// check. No active generation, or one with no proxy, takes any value that the
     /// rule of the store takes. The words name the state root of `roots`.
     fn fits_the_proxy(&self, roots: &Roots, value: &tadoru_core::Secret) -> Result<(), Stop> {
         use std::os::fd::AsRawFd as _;
@@ -583,7 +582,7 @@ impl Bound {
 
 /// A state root of `owner` whose lock somebody holds. The lock has decided already that the files
 /// are not this command's: the server of the state root on the socket takes the change, and
-/// otherwise the words say what was seen (reviews SS-P-007 and SK-P-004).
+/// otherwise the words say what was seen.
 fn held(roots: &Roots, root: BorrowedFd<'_>, owner: u32) -> Result<Taken, Stop> {
     let nobody = || {
         format!(

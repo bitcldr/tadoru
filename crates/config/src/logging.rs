@@ -1,5 +1,4 @@
-//! What the server logs and how it writes a line: `log_level` and `log_format` of `node.toml`
-//! (`01-wire-format-and-transports/09-observability-skeleton.md`).
+//! What the server logs and how it writes a line: `log_level` and `log_format` of `node.toml`.
 //!
 //! The file names a level and a format. The syntax of `TADORU_LOG`, a level for each target, stays
 //! with the environment variable, because a list of targets is a tool for a person who reads the

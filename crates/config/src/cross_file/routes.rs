@@ -26,7 +26,7 @@ use crate::server::{Entry, Server, Unrouted, entry_refused, shown_forwarder};
 /// The `Server` of `server`, each forwarder on its route by `routes`, or the refusal of the first
 /// entry that its route does not take. The check of one file passes [`Routes::direct`]. The read
 /// of a set passes the routes of its `node.toml`, the history included, so a generation whose two
-/// files disagree is refused as well (review PS-P-004).
+/// files disagree is refused as well.
 ///
 /// `judged` is the generation that is checked, which decides one refusal alone: that of a listed
 /// entry under `onion`, which a build before this one took. Every other check of a route runs on
@@ -48,8 +48,7 @@ pub(crate) fn routed_by(
     server.finish(|file, entry| entry_routed(file, routing, judged, entry, &mut Vec::new()))
 }
 
-/// What the check of one `server.toml` holds the routes of its forwarders to
-/// (`11-console-parity/08-outbound-proxy.md`, task 15).
+/// What the check of one `server.toml` holds the routes of its forwarders to.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Routing<'a> {
     /// The routes of the `node.toml` that the file pairs with.
@@ -57,8 +56,8 @@ pub(crate) enum Routing<'a> {
     /// No route is judged here, because the check of the set judges them, with its own
     /// `node.toml` and under the lock of the write: a reader that takes a value out of a text that
     /// a write judged or will judge, such as the anchors of the running generation, and the check
-    /// of one file whose set is not known yet, such as `tadoru config apply` to a running server
-    /// (review PW-P-003). An entry with no list of addresses reads as the named form, and every
+    /// of one file whose set is not known yet, such as `tadoru config apply` to a running server.
+    /// An entry with no list of addresses reads as the named form, and every
     /// check of an entry that needs no route still runs: the text of the named form, QUIC or
     /// HTTP/3 with no list, and a listed entry under `onion` by `judged`.
     Deferred,
@@ -66,7 +65,7 @@ pub(crate) enum Routing<'a> {
 
 /// [`routed`], with each listed entry under `onion` that a generation judged as running serves
 /// put in `kept`, for a caller that prints the warning itself: the restore, which runs before
-/// any log is open (review PS-Y-002).
+/// any log is open.
 pub(crate) fn routed_noting(
     server: Unrouted,
     routes: &Routes,
@@ -76,8 +75,8 @@ pub(crate) fn routed_noting(
     server.finish(|file, entry| entry_routed(file, Routing::Node(routes), judged, entry, kept))
 }
 
-/// The words of the warning of a listed entry under `onion` that a running generation serves
-/// (decision 773). The log of a start and the report of a restore say the same.
+/// The words of the warning of a listed entry under `onion` that a running generation serves.
+/// The log of a start and the report of a restore say the same.
 const KEPT_WORDS: &str = "a forwarder under onion with addresses is served as before, and its \
                           addresses go past Tor. The next change of the configuration is refused \
                           until the entry is taken out, so take it out";
@@ -105,21 +104,21 @@ impl std::fmt::Display for KeptOnion {
 }
 
 /// Which generation the routes of its forwarders are checked for, for a listed entry under
-/// `onion` (decision 773).
+/// `onion`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Judged {
     /// A generation that a change or a rollback makes, a config root that `load` reads, and the
     /// check of one file: the entry is refused.
     New,
     /// The generation that runs, read again from its directory (`ConfigManager::snapshot_of`), as
-    /// at a start, and the one that a restore makes active, which the start after it reads so
-    /// (decision 776). The entry is served as before, and a warning names the way out, so a
+    /// at a start, and the one that a restore makes active, which the start after it reads so.
+    /// The entry is served as before, and a warning names the way out, so a
     /// server of an older build that holds one still starts. A change that keeps it is refused.
     Running,
     /// A generation of the history, which a backup carries: the entry passes, and a rollback to
-    /// it refuses it, as for the lists of proxies of ADR-349 (review PS-A-001). A reader that takes
+    /// it refuses it, as for the lists of proxies of ADR-349. A reader that takes
     /// one value out of a text that a write took, such as the anchors of the generation that runs,
-    /// judges it so too: it serves nothing, so it warns of nothing (review PW-P-007).
+    /// judges it so too: it serves nothing, so it warns of nothing.
     History,
 }
 
@@ -345,7 +344,7 @@ pub fn take_onion_as_an_older_build_for_tests(on: bool) {
 }
 
 /// A build without debug assertions holds no hook above. A twin of its name makes such a build
-/// fail to compile where the gate is lost (`04-command-write-path.md`).
+/// fail to compile where the gate is lost.
 #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
 #[allow(dead_code)]
 fn take_onion_as_an_older_build_for_tests() {}

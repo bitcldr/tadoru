@@ -103,8 +103,8 @@ test("a write that the server did not make keeps the drawer, with the words of t
   })
 })
 
-// A 503 secret-uncertain can mean that the server does not know whether the change took
-// (decision 744), so the drawer keeps the value for a save again.
+// A 503 secret-uncertain can mean that the server does not know whether the change took,
+// so the drawer keeps the value for a save again.
 test("an uncertain write keeps the drawer and its value, says to look at the state, and reads again", () => {
   assert.deepEqual(secretOutcome("write", refusedWith(UNCERTAIN)), {
     close: false,

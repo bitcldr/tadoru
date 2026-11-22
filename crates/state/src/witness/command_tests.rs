@@ -1,4 +1,4 @@
-//! The kinds `accept` and `raise` of the table of transitions (ADR-194 Decision 2).
+//! The kinds `accept` and `raise` of the table of transitions.
 
 use super::tests::{EXPIRE, audited, refusal, row, served, store};
 use super::*;
@@ -73,7 +73,7 @@ fn a_raise_moves_w_ahead_with_room_for_one_more_step() {
         assert!(problem.contains(said), "{problem}");
     }
     audited(&store, &[raise(raised(0, HALF - 2), FreezeHead::NotFrozen)]).unwrap();
-    // A raise keeps the EXPIRE of the row, and a new row holds none (ADR-195).
+    // A raise keeps the EXPIRE of the row, and a new row holds none.
     assert_eq!(store.read_all().unwrap().rows, [kept(raised(0, HALF - 2))]);
 
     let (_dir, store) = self::store();

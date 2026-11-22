@@ -15,7 +15,7 @@
 //! `Fresh(WholeZoneTime)` at every publish, whatever else the publish is (`03-ixfr.md`, "The
 //! whole-zone time", tasks 11a and 14b5). It is inside it until its `until` passed and both the zone
 //! before the publish and the zone after it serve a serial ahead of the arc of old serials of its
-//! quarantine row (ADR-322 point 4), so no difference starts or ends at a serial of the arc. The
+//! quarantine row, so no difference starts or ends at a serial of the arc. The
 //! manager keeps the `until` and the arc of each quarantine row that the start read
 //! ([`ConfigManager::hold_whole_zone_times`]). Every writer of the table runs with the server
 //! stopped, so nothing reads it again before the next start.
@@ -88,7 +88,7 @@ impl PublishedAs<'_> {
     ///
     /// A fresh zone starts its list empty for its reason, whatever the zone before.
     ///
-    /// Every other zone publishes as a generation (ADR-316). It is the zone that serves, the same
+    /// Every other zone publishes as a generation. It is the zone that serves, the same
     /// `Arc`, so rule 3 keeps its list for two SOA records compared, and no digest. A setter that
     /// put it back from the set that serves, such as `Zones::with_zones_from`, dropped its list.
     fn of<'o>(&self, zone: &Zone, before: &Zones, owners: &'o [Name<'static>]) -> Publish<'o> {
@@ -131,7 +131,7 @@ pub(in crate::command) struct Listed {
 }
 
 /// The apexes whose new history the process said, in lowercased wire form, so the line of each
-/// goes out once: at the first publish that lands inside its whole-zone time (task 15a2).
+/// goes out once: at the first publish that lands inside its whole-zone time.
 pub(in crate::command) type Said = Arc<Mutex<BTreeSet<Vec<u8>>>>;
 
 /// The lists of a publish that start empty, each with its zone, its apex, its serial and its
@@ -173,8 +173,8 @@ impl EmptiedLists {
     }
 
     /// The line of each list that started empty: a debug line for each reason, and a warning for
-    /// another content at the serial of the list, which the serial witness never lets through
-    /// (`03-ixfr.md`, "Log lines"). Each counts in `dns_zone_differences_emptied_total`. Then the
+    /// another content at the serial of the list, which the serial witness never lets through.
+    /// Each counts in `dns_zone_differences_emptied_total`. Then the
     /// line of each new history that the process did not say yet.
     pub(in crate::command) fn log(&self) {
         for (id, apex, serial, reason) in &self.lists {
@@ -232,8 +232,8 @@ fn published(
     after.with_published(before, named)
 }
 
-/// The line of a new history of an apex, which sends whole zones (ADR-322). Where no serial passes
-/// its arc of old serials, the wait ends only once `raise` states them (ADR-322 point 7).
+/// The line of a new history of an apex, which sends whole zones. Where no serial passes
+/// its arc of old serials, the wait ends only once `raise` states them.
 fn history_line(row: &state::QuarantineRow) {
     let apex = apex_shown(&row.apex);
     let (until, command) = (utc_text(row.until), hex(&row.command));
@@ -263,7 +263,7 @@ impl ConfigManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = deadlines;
     }
 
-    /// Keep the differences of each zone beside it, or not (`03-ixfr.md`).
+    /// Keep the differences of each zone beside it, or not.
     #[must_use]
     pub fn with_difference_lists(mut self, lists: DifferenceLists) -> Self {
         self.difference_lists = lists;
@@ -302,7 +302,7 @@ impl ConfigManager {
         // at the serial of the zone, which a new history can reuse (IX5P-001 of the plan pass). It
         // is inside it before its `until`, and while the zone after the publish, or the operator's
         // zone of its id and apex before it, serves a serial that is not ahead of the arc of old
-        // serials (ADR-322 point 4). The check is pairwise, so it reads no history.
+        // serials. The check is pairwise, so it reads no history.
         let now = self.wall_now();
         let deadlines = self
             .whole_zone_times

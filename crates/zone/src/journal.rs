@@ -1,5 +1,4 @@
-//! The journal of a zone as bytes: the header and the transactions of `updates.jnl`
-//! (`docs/09-authoritative-zones/05-dynamic-updates.md`, ADR-070).
+//! The journal of a zone as bytes: the header and the transactions of `updates.jnl`.
 //!
 //! This module writes and reads the bytes alone. The file belongs to the command applier in
 //! `config`, which opens, appends and syncs it, and which decides what a short last frame means
@@ -28,7 +27,7 @@ mod layout {
 
     /// The first octets of every journal. The digit is the version of the format.
     pub(super) const MAGIC: [u8; 8] = *b"TADORUJ1";
-    /// The octets of a checksum, which `blake3` gives (ADR-037).
+    /// The octets of a checksum, which `blake3` gives.
     pub(super) const CHECKSUM: usize = 32;
     /// The header: the magic, the length of the zone id and the id padded with zeros to the
     /// longest id, the journal id, the base and its checksum, the flag of a replacement, its
@@ -46,14 +45,14 @@ mod layout {
     pub(super) const NOTE: usize = 4 + 8;
 }
 
-/// The most octets of one frame that the writer writes, its length and check included: 512 MiB
-/// (ADR-168). The writer refuses a longer transaction as it encodes it. The reader takes any length
+/// The most octets of one frame that the writer writes, its length and check included: 512 MiB.
+/// The writer refuses a longer transaction as it encodes it. The reader takes any length
 /// that four octets say, as every build did, so no journal on a disk stops reading.
 ///
 /// It follows from the largest transaction that a writer of today makes, as an argument. A frame
 /// removes records of the zone before and adds records of the zone after, and its other writers
 /// hold 1 MiB at most (an edit, ADR-095) or no record (a mark). The room holds the zone after a
-/// change to a text bound of 16 MiB, with every name in full (ADR-094). A zone read from its files
+/// change to a text bound of 16 MiB, with every name in full. A zone read from its files
 /// holds 32 MiB of text and 100,000 records at most. A record in wire form takes at most 16/3
 /// octets for each octet of its text, which a list of `::` in an `ipv6hint` gives (16 octets for
 /// `::,`), and 832 more: 256 for each of its three names at most, which its text can leave out or
@@ -107,7 +106,7 @@ pub fn with_writer_bound<T>(bound: usize, run: impl FnOnce() -> T) -> T {
 }
 
 /// A build without debug assertions holds no hook above. A twin of its name makes such a build
-/// fail to compile where the gate is lost (`04-command-write-path.md`).
+/// fail to compile where the gate is lost.
 #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
 #[allow(dead_code)]
 fn with_writer_bound() {}
@@ -119,7 +118,7 @@ thread_local! {
     static SCRATCH_HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The largest capacity of the lists of records of a frame that [`read`] decoded, noted after
     /// each frame, read or refused, since a test set it to zero: the lists take no size from a
-    /// count of the frame (ADR-171).
+    /// count of the frame.
     static LISTS_HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -146,7 +145,7 @@ pub struct Header {
     pub id: JournalId,
     /// The sequence number of the transaction before the first frame. The first journal of a zone
     /// starts at 0. A cut keeps the base of the journal that it cuts, so it keeps its numbering. A
-    /// remake starts at 0 again, with a numbering of its own (ADR-079). The prune moves the base
+    /// remake starts at 0 again, with a numbering of its own. The prune moves the base
     /// forward later, of any journal, so the reader holds no rule of the base.
     pub base: u64,
     /// The checksum of the transaction before the first frame, or zeros where there was none.
@@ -155,7 +154,7 @@ pub struct Header {
     pub replacement: Option<Replacement>,
 }
 
-/// How a journal replaces another (ADR-079).
+/// How a journal replaces another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Replacement {
     /// A cut keeps the frames of `from` up to the sequence `at`, and its header base
@@ -177,7 +176,7 @@ pub enum Kind {
 
 impl Kind {
     /// Whether the kind is a mark of the journal, a freeze, a thaw or a base, which changes no
-    /// record (`06-freeze-thaw.md`).
+    /// record.
     pub fn is_mark(self) -> bool {
         self != Self::Change
     }
@@ -195,7 +194,7 @@ impl core::fmt::Display for Kind {
     }
 }
 
-/// How a record left the zone (`07-zone-types.md`).
+/// How a record left the zone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Removal {
     Deleted,
@@ -203,7 +202,7 @@ pub enum Removal {
     DeletedWhileOff,
 }
 
-/// How a record came into the zone (`07-zone-types.md`).
+/// How a record came into the zone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Addition {
     New,
@@ -229,7 +228,7 @@ pub struct Added {
 }
 
 /// The notes of one record after a transaction: its comment and its expiry time, or `None` where
-/// the transaction clears them (ADR-334 point 4). A note states the whole notes of its record.
+/// the transaction clears them. A note states the whole notes of its record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Noted {
     pub record: Record<'static>,
@@ -281,7 +280,7 @@ pub enum JournalError {
     #[error("a freeze records one serial, and this one moves it from {before} to {after}")]
     FreezeMovesSerial { before: u32, after: u32 },
     /// A time of the change that no `Addition::New` of the frame carries: a time on a record that
-    /// the change turns on, or on a record that it does not add (ADR-156 point 2). The frame would
+    /// the change turns on, or on a record that it does not add. The frame would
     /// drop it, so it is refused. Review found such a time dropped without a word (B3C-003).
     #[error("the time of {name} {rtype} goes on no new record of the frame")]
     TimeUnwritten {
@@ -293,7 +292,7 @@ pub enum JournalError {
 impl Transaction {
     /// The freeze at `sequence` of a zone at `serial`, made at `time` by the command whose digest
     /// is `command`. It holds no record, and its serial before and after are the serial of the
-    /// zone at the freeze (`06-freeze-thaw.md`).
+    /// zone at the freeze.
     pub fn freeze(sequence: u64, serial: u32, time: u64, command: [u8; 16]) -> Self {
         Self {
             kind: Kind::Freeze,
@@ -311,7 +310,7 @@ impl Transaction {
     /// The change at `sequence` that holds `change`, from the first serial of `serials` to the
     /// second, made at `time` by the command whose digest is `command`.
     ///
-    /// A record of `change` goes with the flag that says how it moved (`07-zone-types.md`). A
+    /// A record of `change` goes with the flag that says how it moved. A
     /// record removed and added off as written is turned off, because the replay moves the record
     /// removed to the list. A record removed off and added with the same owner in any case, type
     /// and canonical data is turned on, whatever its lifetime, because the replay takes a record of
@@ -322,10 +321,10 @@ impl Transaction {
     /// off. Review found the records turned off in the order of the zone, which a record change
     /// does not keep (RZ1-002). The records added come in the order of `change.added`, then those
     /// added off. Only an `Addition::New` takes a refresh time, the one that `change.times` holds
-    /// for that record (ADR-156). A record turned on or added off has none, so a change that gives
+    /// for that record. A record turned on or added off has none, so a change that gives
     /// one a time, or gives a time to a record that it does not add, is refused with
     /// [`JournalError::TimeUnwritten`] rather than written without it (B3C-003). The notes of
-    /// `change` are the notes of the frame, in their order (ADR-334 point 4).
+    /// `change` are the notes of the frame, in their order.
     pub fn change(
         sequence: u64,
         (serial_before, serial_after): (u32, u32),
@@ -401,7 +400,7 @@ impl Transaction {
                     true => Addition::TurnedOn,
                     false => Addition::New,
                 };
-                // Only a new record carries a time (ADR-156 point 2).
+                // Only a new record carries a time.
                 let refreshed = match how {
                     Addition::New => times.get(&crate::update::identity(record)).copied(),
                     _ => None,
@@ -779,7 +778,7 @@ impl Transaction {
     ///
     /// A freeze, a thaw or a base that holds a record or a note is refused, and so is a freeze that
     /// moves the serial. The reader reads such a frame as damage, because it does not write again.
-    /// A frame past [`MAX_FRAME`] is refused too (ADR-168), as soon as its encoding passes the
+    /// A frame past [`MAX_FRAME`] is refused too, as soon as its encoding passes the
     /// bound, and before the octets of a comment that would pass it are copied.
     ///
     /// The notes come after the adds, where the transaction holds one: their count, then each
@@ -894,7 +893,7 @@ impl Transaction {
 
 /// Read a journal: the header, then each transaction until the bytes end or a frame does not
 /// read. A transaction reads only where each of its records, written again on its own, gives the
-/// octets it was read from, so a name compressed into a record reads as damage (ADR-171).
+/// octets it was read from, so a name compressed into a record reads as damage.
 pub fn read(bytes: &[u8]) -> Result<Reading, HeaderError> {
     let (header, transactions, _, end) = scan(bytes, |frame, sequence, scratch| {
         let (transaction, checksum) = transaction_of(frame, sequence, scratch)?;
@@ -1019,7 +1018,7 @@ fn frame_octets(head: &[u8]) -> Result<usize, Option<Damage>> {
     }
     // A size that no transaction has is damage, though the frame is short too: the length passed
     // its check, so it is the length that was written. Review found it read as short. Any length
-    // that four octets say reads, past the bound of the writer too (ADR-168), so the frame of an
+    // that four octets say reads, past the bound of the writer too, so the frame of an
     // older build reads as it did. A sum that a target cannot hold is damage of the size.
     let length = usize::try_from(length).map_err(|_| Some(Damage::Size))?;
     if length < layout::SMALLEST {
@@ -1082,8 +1081,8 @@ fn transaction_of(
 /// The frame written again must be the same octets, or two journals that read alike can differ
 /// on disk. A record is read from a slice of its own and written with no compression. So the
 /// frame writes again to its octets where each record does, and the marks and the freeze keep
-/// their rules. The check holds one record at a time, and no copy of the frame (ADR-171). The
-/// format alone holds this, so a frame past the bound of the writer reads too (ADR-168). The kinds
+/// their rules. The check holds one record at a time, and no copy of the frame. The
+/// format alone holds this, so a frame past the bound of the writer reads too. The kinds
 /// of damage come in the order of the check that wrote the whole frame again. A field that does
 /// not read comes first, then the sequence, then the form.
 fn frame_body<'a>(
@@ -1131,7 +1130,7 @@ pub enum Stop {
     Ceiling,
 }
 
-/// One whole frame that [`Frames`] read: what its readers take of it, and no record (ADR-171).
+/// One whole frame that [`Frames`] read: what its readers take of it, and no record.
 #[derive(Debug)]
 pub struct Frame<'a> {
     /// The sequence of its transaction.
@@ -1148,7 +1147,7 @@ pub struct Frame<'a> {
 /// length and no further, and to no more than the source holds, and a smaller frame after it keeps
 /// it as it is. Each record of a frame is read, checked against its octets and dropped, so at its
 /// peak the reading of a frame holds the octets of the frame, one decoded record, and that record
-/// written again for the check of its form (ADR-171). It checks the comment of a note in place, and
+/// written again for the check of its form. It checks the comment of a note in place, and
 /// makes no copy of it.
 ///
 /// A ceiling makes it read no octet at or past an offset, so a reader that measured a file reads
@@ -1392,7 +1391,7 @@ struct Walked {
 /// [`RecordComment::new`] takes as it stands, and an expiry time where [`Expiry::new`] takes it, so
 /// each note writes again to its octets. A comment is checked in place and given to `take` as a
 /// slice of the frame, so its length takes no memory, and a reader that keeps no record copies no
-/// comment (ADR-171 point 4, review JN-A-002).
+/// comment.
 fn walk<'a>(
     bytes: &'a [u8],
     scratch: &mut Vec<u8>,
@@ -1474,7 +1473,7 @@ fn walk<'a>(
 }
 
 /// A freeze that stands: the freeze at `sequence`, of the zone at `serial`, made at `since` in
-/// seconds since 1970 (`06-freeze-thaw.md`).
+/// seconds since 1970.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Frozen {
     pub sequence: u64,
@@ -1501,7 +1500,7 @@ impl Freezing {
     }
 }
 
-/// Why the marks of a journal are in an order that no writer makes (`06-freeze-thaw.md`).
+/// Why the marks of a journal are in an order that no writer makes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum OrderError {
     /// A change or a base after a freeze with no thaw between them: nothing appends to a frozen
@@ -1639,7 +1638,7 @@ impl<'a> Cursor<'a> {
 
     /// One record, read from a slice that starts at it, so a name can point at nothing before it,
     /// as the writer wrote it on its own. It is written again into `scratch`, with no compression,
-    /// and the form says whether that gives the octets it was read from (ADR-171).
+    /// and the form says whether that gives the octets it was read from.
     fn record(&mut self, scratch: &mut Vec<u8>) -> Option<(Record<'a>, Form)> {
         let rest = self.bytes.get(self.pos..)?;
         let (record, length) = Record::parse(rest, 0).ok()?;
@@ -2176,7 +2175,7 @@ mod tests {
 
     /// A transaction with no note writes no section of notes, so its frame is the frame of the
     /// build before ADR-334, octet for octet: a change with a record of each list, and a freeze,
-    /// against the octets that the writer of that build wrote for them (ADR-334 point 4).
+    /// against the octets that the writer of that build wrote for them.
     #[test]
     fn a_frame_with_no_note_is_the_frame_of_today() {
         let mut bytes = Vec::new();
@@ -2283,7 +2282,7 @@ mod tests {
         assert_eq!(reading.transactions[0].0, written);
         assert!(held_to_reading(&bytes, "a long comment").is_some());
         // The readers that keep no record check the comment in place, and copy none of it. The
-        // reading that keeps each record makes it once (review JN-A-002).
+        // reading that keeps each record makes it once.
         crate::notes::COMMENTS_MADE.with(|made| made.set(0));
         outline(&bytes).unwrap();
         extent(&bytes).unwrap();
@@ -2381,7 +2380,7 @@ mod tests {
     }
 
     /// Every comment holds the form that the reader of the journal takes, however it was made, so
-    /// the writer never writes a frame that each reader refuses (review JN-A-001). A text with a
+    /// the writer never writes a frame that each reader refuses. A text with a
     /// line feed makes no comment, and each comment that the reader of a file keeps, blanks and
     /// marks inside included, is taken again as it stands, written in a frame and read back.
     #[test]
@@ -2416,7 +2415,7 @@ mod tests {
 
     /// A second note of one record, by its owner in any case, its type and its canonical data,
     /// reads, as two adds of one record read: the replay refuses it, where the frame holds every
-    /// record (ADR-171 point 4). Without it, the checks of the frame alone take the notes, and so
+    /// record. Without it, the checks of the frame alone take the notes, and so
     /// do they with none.
     #[test]
     fn a_second_note_of_one_record_reads_and_does_not_replay() {
@@ -2640,7 +2639,7 @@ mod tests {
 
     /// A length that passes its check and says a size no transaction has is damage, whether the
     /// file holds that many octets or not. A length past the bound of the writer is no damage: the
-    /// frame of an older build reads as it did (ADR-168).
+    /// frame of an older build reads as it did.
     #[test]
     fn an_impossible_size_is_damage() {
         let (bytes, starts) = journal();
@@ -3249,7 +3248,7 @@ mod tests {
 
     /// Every seed of the target `journal_read` that is a journal, as it is or sealed as one frame,
     /// reads as the check that wrote the whole frame again read it: the same transactions, the
-    /// same end and the same kind of damage (ADR-171). The seeds hold a journal of each kind of
+    /// same end and the same kind of damage. The seeds hold a journal of each kind of
     /// damage, the marks and their order, and a frame of many short records.
     #[test]
     fn a_frame_reads_as_the_check_that_wrote_it_again_did() {
@@ -3892,7 +3891,7 @@ mod tests {
     /// The reader checks a frame with no bound of the writer: with the writer held to 100 octets,
     /// which refuses each frame of [`journal`] now, the journal still reads whole. Review found a
     /// reader that took the bound of the writer passing every test, because no frame of a test
-    /// passed the bound (JFF-004). The reader now writes each record again on its own (ADR-171).
+    /// passed the bound (JFF-004). The reader now writes each record again on its own.
     #[test]
     fn the_reader_takes_a_frame_past_the_bound_of_the_writer() {
         let (bytes, starts) = journal();
@@ -3990,7 +3989,7 @@ mod tests {
     }
 
     /// The wire form of a record takes at most 16/3 octets for each octet of its line in a master
-    /// file, and 832 more, which the comment of [`MAX_FRAME`] counts on (ADR-168). Each line is the
+    /// file, and 832 more, which the comment of [`MAX_FRAME`] counts on. Each line is the
     /// widest text that its type reads to the least wire: a short owner left to the origin, no
     /// lifetime and no class, and one record of each type that the master reader reads. A list of
     /// `::` in an `ipv6hint` is the widest of all.
@@ -4390,7 +4389,7 @@ mod tests {
         let hows: Vec<Addition> = turning.added.iter().map(|added| added.how).collect();
         assert_eq!(hows, [Addition::TurnedOn, Addition::AddedOff]);
         let flagged = marked(&[turning]);
-        // A change of times alone (ADR-156): at an equal serial, with no removal, every record added
+        // A change of times alone: at an equal serial, with no removal, every record added
         // as new, one with a time and one with none.
         let mut alone = transaction(42);
         alone.serial_after = alone.serial_before;
@@ -4418,7 +4417,7 @@ mod tests {
         let short_fields =
             &short_records[layout::HEADER + layout::LENGTH..short_records.len() - layout::CHECKSUM];
         // A change that removes a record of every variant, and the frames of two faults each
-        // behind a header base of 49, so that each follows a wrong sequence (ADR-171).
+        // behind a header base of 49, so that each follows a wrong sequence.
         let mut every = transaction(42);
         every.removed = every_variant()
             .into_iter()
@@ -4447,7 +4446,7 @@ mod tests {
         ] = two_faults().0.map(|(_, body, _, _)| behind_a_gap(&body));
         // A change with notes, one a comment and an expiry time and one that clears, then a frame
         // of notes alone at an equal serial, and a frame with two notes of one record, which
-        // reads (ADR-334 point 4).
+        // reads.
         let mut with_notes = transaction(42);
         with_notes.noted = vec![
             noted(

@@ -1,4 +1,4 @@
-//! The freeze and the thaw of a zone through the API (`09-authoritative-zones/06-freeze-thaw.md`):
+//! The freeze and the thaw of a zone through the API:
 //! `POST /api/zones/{id}/freeze` and `POST /api/zones/{id}/thaw`.
 //!
 //! Each submits the freeze or the thaw to the config manager, which does the work under the lock
@@ -12,13 +12,13 @@
 //! derived from the change and the running revision would bind every later freeze of the zone at
 //! that revision to the answer of the first, such as a freeze refused for a stopped zone that a cut
 //! has since brought back. So a bare retry meets the refusal that answers it instead: a freeze
-//! refuses a frozen zone, and a thaw a zone that is not frozen (ADR-087 point 3). Neither route
+//! refuses a frozen zone, and a thaw a zone that is not frozen. Neither route
 //! takes `If-Match`: a freeze changes the journal and not the configuration, and the frozen state
 //! decides a retry better than a revision does.
 //!
 //! The caller needs the role `operator` or `admin`. The kernel's word on the socket proves an
 //! operator here too, for the server's own uid and root, and a credential that arrives wins over
-//! it (ADR-087).
+//! it.
 
 use axum::Json;
 use axum::extract::rejection::PathRejection;

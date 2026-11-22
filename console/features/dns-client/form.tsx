@@ -60,7 +60,7 @@ export function fieldId(id: string, field: AskField): string {
   return `${id}-${field}`
 }
 
-// The form of the DNS client (docs/07-parity/04-tools.md, "The form of the DNS client"). It keeps
+// The form of the DNS client. It keeps
 // its values in its own state, and nothing else does, so a move away loses them. "Ask" is never
 // disabled while a query runs, so it keeps the focus: it only waits. A refusal of a field of
 // Options opens Options. Each field shows a short help, and its whole help opens from the info
@@ -78,8 +78,8 @@ export function AskForm({ id, refusal, busy, onAsk, onLockChange }: AskFormProps
     setChecked(null)
     if (opensOptions(refusal)) setOpened(true)
   }
-  // A scheme at the start of Server names the transport, so Transport shows it and cannot change
-  // (ADR-084). The choice of the user stays in the fields, and comes back when the scheme goes.
+  // A scheme at the start of Server names the transport, so Transport shows it and cannot change.
+  // The choice of the user stays in the fields, and comes back when the scheme goes.
   const scheme = schemeTransport(fields.server)
   // With a scheme, the body sends no transport, and without EDNS no DO bit and no payload size. So
   // a refusal of such a field is one of an ask before, and it does not show under a field that the
@@ -358,7 +358,7 @@ type FieldHeadProps = {
   help: string
 }
 
-// The label of a field and the info button beside it (03-design-system.md, "Layout"). The button
+// The label of a field and the info button beside it. The button
 // stays out of the label, so a click on the label still focuses the input. The line is as high as
 // the button, so the inputs of one row start on one line, and as high as the empty line above Ask,
 // so Ask starts on the line of the input of Type. The button sits at the top of the line: in the

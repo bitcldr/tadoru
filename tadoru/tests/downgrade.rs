@@ -3,7 +3,7 @@
 //! test takes an older build from a variable and runs at the check of a release:
 //!
 //! - `TADORU_OLD_BINARY`: a build before schema 24 of `control.sqlite`, such as one of schema 23.
-//!   The way back of the lists (task 29 of `11-console-parity/02-allow-and-block-lists.md`) needs
+//!   The way back of the lists needs
 //!   it to be from before the key `action` of a source too, such as the parent of `b6dc7bf9c`,
 //!   which is before schema 24 as well, so one build serves both.
 //! - `TADORU_OLD_BINARY_BEFORE_T24`: a build of schema 24 from before the merge of a zone file, of
@@ -261,7 +261,7 @@ fn copied(from: &Path, to: &Path) {
     assert!(status.success());
 }
 
-/// The way back through a start (review ZE-C-003): the older build makes an archive, and this
+/// The way back through a start: the older build makes an archive, and this
 /// build upgrades a copy of its root at a start. The older build refuses to start on the upgraded
 /// copy, and names both versions of the schema. It restores the archive into a fresh state root,
 /// and the older server starts on it. The upgraded copy holds what this build left in it: each

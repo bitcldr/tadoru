@@ -18,7 +18,7 @@
 //! - Only an answer over DoT, DoH or DoQ to a query with an OPT record carries
 //!   padding: one option, last, and to a block of 468 or the ceiling. Where it
 //!   carries none, it had no room for the option, or it took an exit of step 5
-//!   of the padded writer (`08-encrypted-transports/05-padding.md`).
+//!   of the padded writer.
 //! - An update (opcode 5) is read by its own reader, because `Message::parse`
 //!   refuses the records of a deletion. A request whose header reads is
 //!   answered: the header and the zone section where the update reads, and the
@@ -28,11 +28,10 @@
 //!   that points into the header does, the answer goes without the section and
 //!   keeps its OPT record. The
 //!   service holds one zone, `home.arpa`, whose policy names the client, so
-//!   an update reaches every verdict of the branch
-//!   (`09-authoritative-zones/05-dynamic-updates.md`). The zone is frozen for
+//!   an update reaches every verdict of the branch.
+//!   The zone is frozen for
 //!   some inputs, and then an update that its policy lets in is REFUSED, with
-//!   code 18 and the text `zone frozen` over a connection
-//!   (`09-authoritative-zones/06-freeze-thaw.md`).
+//!   code 18 and the text `zone frozen` over a connection.
 //! - A query over TCP or TLS whose first byte divided by 5 is odd goes through
 //!   `DnsService::handle_stream`, the entry of a stream transport, and divided
 //!   by 10 picks a client that the transfer rule of `home.arpa` names or a
@@ -42,14 +41,13 @@
 //!   A transfer comes over TCP alone, and its messages read back through
 //!   `Reader` to the records of the zone. The checks live in
 //!   `crates/pipeline/src/transfer/fuzzing.rs`, so `cargo test` runs the seeds
-//!   through them (`12-zone-replication/02-axfr.md`).
+//!   through them.
 //! - Divided by 20, an odd first byte opens the gate `Settings::ixfr` of that
 //!   mode over zones whose lists hold differences, and takes UDP too, through
 //!   `handle`. Each answer to the named client is the one that the fixture
 //!   expects, a run of differences applies strictly to the version at the
 //!   serial of the client and gives the zone, and a query over UDP reads no
-//!   list. Divided by 40, an odd byte makes the budget of a transfer tight
-//!   (`12-zone-replication/03-ixfr.md`).
+//!   list. Divided by 40, an odd byte makes the budget of a transfer tight.
 
 #![no_main]
 
@@ -166,8 +164,7 @@ fuzz_target!(|data: &[u8]| {
     let ctx = QueryContext {
         // A client the default `allow_recursion` holds. The documentation address `192.0.2.1` is
         // outside it, so every well-formed query stopped at the access list and the target fuzzed
-        // the refusal rather than the pipeline. Found by review
-        // (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+        // the refusal rather than the pipeline. Found by review.
         //
         // The quotient of the first byte picks the sender of an update: the client that the rule
         // of `home.arpa` names, or one it does not. The seeds of 0 to 4 keep the first, and so

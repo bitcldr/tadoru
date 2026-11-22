@@ -67,9 +67,9 @@ export const families: readonly { key: QueryKey; kind: "plain" | "pages" | "rest
   { key: keys.info, kind: "plain" },
   { key: keys.stats, kind: "plain" },
   { key: keys.blocking, kind: "plain" },
-  // A page of the log reads with a cursor, and its poll merges a count into the newest page (ADR-053).
+  // A page of the log reads with a cursor, and its poll merges a count into the newest page.
   { key: keys.queries, kind: "pages" },
-  // A page of the server log reads with a cursor, and its poll counts the new lines (ADR-073).
+  // A page of the server log reads with a cursor, and its poll counts the new lines.
   { key: keys.logs, kind: "pages" },
   { key: keys.cache, kind: "pages" },
   { key: ["settings"], kind: "plain" },

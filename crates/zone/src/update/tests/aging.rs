@@ -259,7 +259,7 @@ fn record_of(line: &str) -> Record<'static> {
 }
 
 /// A new record of any type takes the time: an alias at a new name, a TXT record, and a DS record
-/// at a cut, which can age (ADR-164). The frame carries each time and replays. Review found the
+/// at a cut, which can age. The frame carries each time and replays. Review found the
 /// stamp tested on A records alone (A3C-003). Break: stamp the A records alone.
 #[test]
 fn a_new_record_of_any_type_takes_the_time() {
@@ -295,7 +295,7 @@ fn a_new_record_of_any_type_takes_the_time() {
 
 /// A replacement of a timed record keeps its time with a held clock and with a clock that has no
 /// time: a new lifetime, and a delete and an add in another case. The change applies and replays
-/// from its frame (ADR-165). Review found no test of a carried time beside those readings
+/// from its frame. Review found no test of a carried time beside those readings
 /// (A3C-002). Break: clear the carried times where the reading gives no time.
 #[test]
 fn a_carried_time_stays_with_a_held_clock_or_none() {
@@ -457,7 +457,7 @@ fn nas_at(at: u64) -> String {
 }
 
 /// A repeat add of a timed record moves its time once its no-refresh interval has passed, and not a
-/// second before (ADR-156 point 6). The move is a change of times alone: the change adds the record
+/// second before. The move is a change of times alone: the change adds the record
 /// as the zone serves it, removes nothing and keeps the serial, and its frame replays (A3Q-002).
 /// Breaks: `>` for `>=`; the time change left out of the change; `Zone::applied` without the time
 /// changes of the replay.
@@ -510,7 +510,7 @@ fn a_new_lifetime_takes_the_carried_time_or_the_reading() {
     assert_ne!(past.zone.soa().serial, zone.soa().serial);
 }
 
-/// Two TXT records at one owner are two groups (ADR-156 point 7): with one old and one fresh, a
+/// Two TXT records at one owner are two groups: with one old and one fresh, a
 /// repeat add of both moves the old one and keeps the time of the fresh one (A3Q-003). Break: the
 /// gate on the newest time of the set.
 #[test]
@@ -539,7 +539,7 @@ fn two_records_of_one_set_refresh_apart() {
     );
 }
 
-/// A held clock and a clock with no time move no time, however old the record (ADR-156 point 9).
+/// A held clock and a clock with no time move no time, however old the record.
 /// Break: the gate open on a held reading.
 #[test]
 fn a_held_clock_or_no_time_moves_nothing() {
@@ -915,9 +915,9 @@ fn policy_of(types: UpdateTypes) -> UpdatePolicy {
 }
 
 /// A refresh moves only the members of its group that a rule of the sender covers at that name, by
-/// type (ADR-167). With a rule for A alone, a repeat add of the A past the interval moves the A and
+/// type. With a rule for A alone, a repeat add of the A past the interval moves the A and
 /// keeps the time of the DHCID, and with a rule for DHCID alone the other way round. The sweep
-/// judges the group by its newest member, so it keeps both while the A is fresh (ADR-164). Review
+/// judges the group by its newest member, so it keeps both while the A is fresh. Review
 /// found a refresh that moved a set the sender may not change (A3R-001). Break: move every member.
 #[test]
 fn a_refresh_moves_only_the_members_that_the_sender_may_change() {
@@ -1086,7 +1086,7 @@ fn rule_of(from: &str, types: UpdateTypes, udp: bool) -> UpdateRule {
     .unwrap()
 }
 
-/// A refresh reads the rules of its own sender and its own transport (ADR-167). The sender has a
+/// A refresh reads the rules of its own sender and its own transport. The sender has a
 /// rule for A over UDP and a rule for DHCID over TCP alone, and another sender has a DHCID rule
 /// over UDP. A renewal of the A over UDP moves the A and keeps the DHCID, over TCP it moves both,
 /// and an IPv4 sender written as an IPv6 address mapped from it reads as itself (A3F-002). Breaks:

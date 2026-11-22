@@ -1,4 +1,4 @@
-// The target of "Search lists for this name" in the path of one answer (decision 181). The design
+// The target of "Search lists for this name" in the path of one answer. The design
 // is in docs/02-monitor/03-query-log.md.
 import { addressForm, inSubnet } from "../../lib/address-form.ts"
 import type { DevicePolicy } from "../../lib/api/devices.ts"
@@ -12,7 +12,7 @@ const DEFAULT = "default"
 // The name, the device and the type of the row, or null where privacy hides the name or the
 // address. A search picks a device by an address as a query from it does, but it has no
 // listener. So a row of a device that its own address does not pick, such as one that its
-// listening address picks, searches the device by its name (decision 192). Every other row,
+// listening address picks, searches the device by its name. Every other row,
 // and every row while the devices are unread, searches by the address.
 export function searchTargetOf(row: Query, devices: DevicePolicy | null): SearchTarget | null {
   if (!present(row.name) || !present(row.client)) return null

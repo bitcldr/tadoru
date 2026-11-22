@@ -1,4 +1,4 @@
-// The filters in the head of the table of the query log (decision 620), and decision 241: the
+// The filters in the head of the table of the query log, and decision 241: the
 // list of the header Result says what each result word means, and the path panel says beside the
 // result of a row what it means. The tests run no browser, so they read the source.
 import assert from "node:assert/strict"
@@ -63,7 +63,7 @@ test("the bar holds no filter of a column, and the filters no native select", ()
   for (const key of ["queries.type", "queries.resultLabel", "queries.code", "queries.device", "queries.name"]) {
     assert.doesNotMatch(bar, new RegExp(`t\\("${key.replace(".", "\\.")}"\\)`), key)
   }
-  // Blocking and Group are the choice box of the console (ADR-076), with "Any" first.
+  // Blocking and Group are the choice box of the console, with "Any" first.
   assert.equal(bar.match(/<ChoiceBox\b/g)?.length, 2)
   assert.match(bar, /\{ value: "", label: t\("queries\.policyAny"\) \}/)
   assert.match(bar, /\{ value: "", label: t\("queries\.groupAny"\) \}/)
@@ -125,7 +125,7 @@ test("the refused table has the state, and a close of a head resets its text", (
 })
 
 // Decision 620: Name finds each name that holds the text, so the box of the names under a name
-// went. The server builds its console (ADR-071), so the head always has its control.
+// went. The server builds its console, so the head always has its control.
 test("the head Name has no box, and a line says what the text finds", () => {
   assert.doesNotMatch(heads, /Checkbox|subtree|probeView/)
   assert.match(heads, /<FieldDescription id=\{`\$\{id\}-help`\}>\{t\("queries\.nameHelp"\)\}<\/FieldDescription>/)

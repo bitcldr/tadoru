@@ -1,5 +1,5 @@
 //! The side of the command path of `pending-lists.toml`, the lists of bytes that a pass of the
-//! watcher owes (task 10d of `11-console-parity/02-allow-and-block-lists.md`). The watcher writes
+//! watcher owes. The watcher writes
 //! the record before the first command of a pass ([`crate::watcher`]), and here:
 //!
 //! - the record is read against the history of the ledger: a record of a revision past the one

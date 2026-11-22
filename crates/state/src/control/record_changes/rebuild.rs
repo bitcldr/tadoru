@@ -35,7 +35,7 @@ use rusqlite::Connection;
 /// in a column that is `NOT NULL`, or a value that is not of the declared type. `STRICT` would
 /// change a `REAL` 1.0 into the `INTEGER` 1 there, so a row that a start could not read would
 /// read, and a flag of `REAL` 0.0, which counts against the shared quotas, would turn into a 0,
-/// which does not (review RC-A-003). The refusal names the rowid and the columns of up to 20 such
+/// which does not. The refusal names the rowid and the columns of up to 20 such
 /// rows, as migration 12 names its commands, and the ledger stays at 22 until an operator mends
 /// them. Only damage, or a schema changed by hand, can put such a value in a `STRICT` table.
 ///
@@ -339,7 +339,7 @@ pub(in crate::control) const MIGRATION_23: &str = "
 const GIVE_BACK_PAGES: u64 = 4096;
 
 /// After migration 23 commits, outside its transaction: give the pages of the old table back to
-/// the file system, in chunks, and cut the write-ahead log to nothing (review RC-A-002). The
+/// the file system, in chunks, and cut the write-ahead log to nothing. The
 /// rebuild leaves the pages of the old table on the free list, as many as the table, and a log of
 /// its size, so the file and the log stay about twice the table where nothing gives them back.
 ///

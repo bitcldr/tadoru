@@ -5,7 +5,7 @@
 //! the response builders of `https.rs`. So the refusals, the status codes and the cache lifetime
 //! are the same on HTTP/1.1, HTTP/2 and HTTP/3. See `docs/08-encrypted-transports/03-doq.md`.
 //!
-//! h3 runs on the glue of `http3-quic` (ADR-367), which bounds what h3 holds of each stream and
+//! h3 runs on the glue of `http3-quic`, which bounds what h3 holds of each stream and
 //! connection. The setup of HTTP/3 and the head of each request have a deadline of their own, and
 //! a client that stops the answer of a query drops the query.
 
@@ -37,8 +37,7 @@ type Stream = h3::server::RequestStream<http3_quic::BidiStream<Bytes>, Bytes>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Waits {
     /// How long the setup of HTTP/3 can take: the control and QPACK streams of the server, opened
-    /// and written. A peer that gives them no credit keeps the connection in no other state
-    /// (review H3-Q-006).
+    /// and written. A peer that gives them no credit keeps the connection in no other state.
     pub setup: Duration,
     /// How long the head of a request can take from its accept. Past it the stream drops, so the
     /// glue resets and stops it with `H3_REQUEST_REJECTED`, and the pipeline never sees it.
@@ -58,7 +57,7 @@ impl Waits {
 /// `arrived_on` is the address of the endpoint. Each request reads the client's address again,
 /// because a QUIC connection can move to a new address. `max_streams` is the limit of request
 /// streams of the endpoint: twice as many heads that drop before they resolve close the
-/// connection, because h3 keeps the ID of each (ADR-367 point 5).
+/// connection, because h3 keeps the ID of each.
 #[allow(clippy::too_many_arguments)]
 pub async fn serve(
     connection: quinn::Connection,
@@ -97,8 +96,8 @@ pub async fn serve(
     // Told by the request whose answer asks for the close, before that answer goes out. The loop
     // then takes no more requests.
     let closing = Arc::new(tokio::sync::Notify::new());
-    // The one point of admission for the requests of this connection, as on the other connections
-    // (`08-encrypted-transports/07-proxy-protocol.md`). Once a request closes it, every later
+    // The one point of admission for the requests of this connection, as on the other connections.
+    // Once a request closes it, every later
     // request is refused, and the requests it admitted before finish.
     let gate = Arc::new(pipeline::ConnectionGate::default());
     loop {
@@ -123,9 +122,8 @@ pub async fn serve(
                 let resolver = match accepted {
                     Ok(Some(resolver)) => resolver,
                     // A GOAWAY of the client, and every request it admitted is done: the
-                    // connection ends with `H3_NO_ERROR` (review H3-A-105). Each request held its
-                    // stream until the client had its whole answer, so the close cuts none
-                    // (review H3-X-203).
+                    // connection ends with `H3_NO_ERROR`. Each request held its
+                    // stream until the client had its whole answer, so the close cuts none.
                     Ok(None) => {
                         quic.close(Protocol::Http3.no_error(), b"");
                         break;
@@ -133,11 +131,10 @@ pub async fn serve(
                     Err(_) => break,
                 };
                 // The deadline of the head counts from the accept, not from the first poll of its
-                // task (review H3-X-107).
+                // task.
                 let head_by = tokio::time::Instant::now() + waits.head;
                 while requests.try_join_next().is_some() {}
-                // A connection that moved to a peer in the mapped form is on a forged path
-                // (`04-blocking-and-first-deploy/05-client-identity.md`).
+                // A connection that moved to a peer in the mapped form is on a forged path.
                 let Some(client) =
                     crate::peer_of(quic.remote_address(), Protocol::Http3.transport().label())
                 else {
@@ -180,7 +177,7 @@ pub async fn serve(
                     // A client that stops the answer drops the query, as a reset of HTTP/2 does.
                     let answering = answer(request, &mut stream, &mut data, context, &service, &http);
                     // An answer that is ready wins over a stop that came with it, so an answer that
-                    // asks for the close of the connection is never lost (review H3-A-110).
+                    // asks for the close of the connection is never lost.
                     let mut stopped = taken.stopped;
                     let (response, close) = tokio::select! {
                         biased;
@@ -346,8 +343,8 @@ async fn answer(
         pipeline::Response::Drop => (status(StatusCode::BAD_REQUEST), false),
         // A claim the running policy no longer trusts, or a gate that drains. The request gets no
         // answer from the pipeline. The connection stays, so the requests it admitted before
-        // finish, and the gate refuses every request after this one
-        // (`08-encrypted-transports/07-proxy-protocol.md`). Found by review: the close path of
+        // finish, and the gate refuses every request after this one.
+        // Found by review: the close path of
         // this loop cuts every request but the one that asked for it.
         pipeline::Response::Close => (status(StatusCode::SERVICE_UNAVAILABLE), false),
     }
@@ -678,8 +675,8 @@ mod tests {
         holds_the_answer(&response, &body);
     }
 
-    /// HTTP/3 reads the deny entries of `http_trust` as the HTTPS and the plain listener do
-    /// (ADR-342). A peer that a deny entry takes out is the client, so a request with no client
+    /// HTTP/3 reads the deny entries of `http_trust` as the HTTPS and the plain listener do.
+    /// A peer that a deny entry takes out is the client, so a request with no client
     /// header is answered. A peer beside the deny is a proxy, so the same request gets 400, and
     /// one that names its client is answered. The policy holds the same list, as the binary
     /// builds both from one revision.
@@ -715,7 +712,7 @@ mod tests {
 
     /// A browser gets the page over HTTP/3 too: the page of the port of the endpoint, with its
     /// headers, from a client, and the page of a proxy door, with no port, from a proxy in
-    /// `http_trust` (`11-console-parity/07-web-service.md`, task 4). Break: HTTP/3 that passes no
+    /// `http_trust`. Break: HTTP/3 that passes no
     /// page to the reader, or the door of a direct client for a proxy.
     #[tokio::test]
     async fn a_browser_gets_the_page_over_http3() {
@@ -867,7 +864,7 @@ mod tests {
     }
 
     /// A query over DoH on HTTP/3 counts under the transport `h3`, apart from `https`, which
-    /// DoH on HTTP/2 keeps (decision 678). On IPv4 loopback, so it runs on every machine. Break:
+    /// DoH on HTTP/2 keeps. On IPv4 loopback, so it runs on every machine. Break:
     /// `Protocol::transport` of `Http3` that answers `Https`.
     #[test]
     fn a_query_over_http3_counts_under_h3() {
@@ -954,7 +951,7 @@ mod tests {
     }
 
     /// An unknown frame of 1 GiB on a request stream ends that stream with `H3_EXCESSIVE_LOAD`,
-    /// and a query on the same connection is answered (ADR-367).
+    /// and a query on the same connection is answered.
     #[tokio::test]
     async fn a_frame_past_its_bound_ends_its_stream_and_the_connection_answers_on() {
         let (address, root) = serving();
@@ -1018,7 +1015,7 @@ mod tests {
 
     /// A head that comes after its deadline: the stream is reset and stopped with
     /// `H3_REQUEST_REJECTED`, never ended, and the pipeline never sees the query. Without the
-    /// deadline, the query would be answered (review H3-A-113).
+    /// deadline, the query would be answered.
     #[test]
     fn a_late_head_is_rejected_and_never_reaches_the_pipeline() {
         let tally = testing::Tally::default();
@@ -1056,7 +1053,7 @@ mod tests {
 
     /// A client that stops the answer of a query that waits on its upstream drops the query: the
     /// server resets the stream within two seconds, where the query would wait ten, and no answer
-    /// is counted (review H3-X-108).
+    /// is counted.
     #[test]
     fn a_stopped_answer_drops_its_query() {
         let tally = testing::Tally::default();
@@ -1100,7 +1097,7 @@ mod tests {
 
     /// A peer that gives the server no unidirectional stream, or no credit on one, holds the
     /// setup of HTTP/3: it closes at its deadline with `H3_EXCESSIVE_LOAD`, and its admission goes
-    /// back (reviews H3-Q-006 and H3-A-114).
+    /// back.
     #[test]
     fn a_setup_that_gets_no_credit_closes_at_its_deadline_and_frees_its_place() {
         let tally = testing::Tally::default();
@@ -1131,7 +1128,7 @@ mod tests {
     /// A peer that grants exactly the three unidirectional streams of the server, and sends
     /// SETTINGS and then a GOAWAY an octet at a time: the server sees the GOAWAY and ends the
     /// connection with `H3_NO_ERROR`. With grease, h3 would lose the GOAWAY while it waits for a
-    /// fourth stream (reviews H3-Q-007 and H3-A-105).
+    /// fourth stream.
     #[tokio::test]
     async fn a_goaway_from_a_peer_of_three_streams_is_seen() {
         let (address, root) = serving();
@@ -1145,7 +1142,7 @@ mod tests {
     }
 
     /// A frame past its bound in the body of a POST: the stream is reset with 0x107 and gets no
-    /// answer, no 400 and no FIN, and the connection answers on (review H3-A-114).
+    /// answer, no 400 and no FIN, and the connection answers on.
     #[tokio::test]
     async fn a_breach_in_a_body_gets_no_answer() {
         let (address, root) = serving();
@@ -1159,7 +1156,7 @@ mod tests {
     }
 
     /// A DATA frame that FIN cuts closes the connection with `H3_FRAME_ERROR` and never panics,
-    /// and a new connection is answered (review H3-X-101).
+    /// and a new connection is answered.
     #[tokio::test]
     async fn a_data_frame_cut_by_fin_closes_the_connection_and_never_panics() {
         let (address, root) = serving();
@@ -1177,7 +1174,7 @@ mod tests {
     }
 
     /// A query whose head holds `:status`, or `:path` twice, which h3 would fold, resets with
-    /// `H3_MESSAGE_ERROR`, and the pipeline never sees it (ADR-369, review H3-Y-202). The control,
+    /// `H3_MESSAGE_ERROR`, and the pipeline never sees it. The control,
     /// the same head without them, is answered.
     #[test]
     fn a_malformed_head_never_reaches_the_pipeline() {
@@ -1210,7 +1207,7 @@ mod tests {
     }
 
     /// Each task of a request holds the places of its connection, so they come back only once the
-    /// task has dropped its stream (review DQ-P-001): three requests whose heads wait are three
+    /// task has dropped its stream: three requests whose heads wait are three
     /// holders, beside the one of the serving of the connection, and the place comes back after
     /// they end. Break: a request task of `serve` spawned without `holding`: one holder.
     #[test]
@@ -1346,7 +1343,7 @@ mod tests {
 
     /// A raw peer of quinn, as [`raw`] makes it, that grants no unidirectional stream, so the
     /// setup of HTTP/3 of the server waits for its deadline, and the probe that tells once the
-    /// setup of its connection waits, which is after the `Closer` exists (review DC-P-002).
+    /// setup of its connection waits, which is after the `Closer` exists.
     async fn stalling_setup(
         address: SocketAddr,
         root: rustls::pki_types::CertificateDer<'static>,
@@ -1380,7 +1377,7 @@ mod tests {
 
     /// A connection whose setup of HTTP/3 waits, because its peer grants no stream, closes with
     /// `H3_NO_ERROR` when the task of its connection is aborted, as a reload aborts the loop of a
-    /// listener that it retires (task 20c). The loop is aborted alone, with no close of the
+    /// listener that it retires. The loop is aborted alone, with no close of the
     /// endpoint, so nothing else gives the code. Break: no `Closer`, so quinn closes with 0.
     #[tokio::test]
     async fn an_aborted_setup_closes_with_no_error() {

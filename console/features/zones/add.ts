@@ -112,8 +112,8 @@ function serialOf(draft: AddDraft): { serial?: SerialScheme } {
   return draft.serial === "default" ? {} : { serial: draft.serial }
 }
 
-// True when the draft differs from the empty form, so a close asks first
-// (ADR-049). A choice counts, such as Stub or a file, and so does the text of
+// True when the draft differs from the empty form, so a close asks first.
+// A choice counts, such as Stub or a file, and so does the text of
 // a field that the chosen kind hides, because the form keeps it. A change
 // that the user takes back is no change. The flags that say whether the user
 // typed Name or Id do not count: they show nothing.
@@ -216,8 +216,8 @@ export function addBody(draft: AddDraft): NewZone {
 }
 
 // The pending change of each zone and action: its key and body. startPending
-// sets it before the send, and keepPending drops it once the outcome is known
-// (ADR-023). An add has no zone yet, so its slot has an empty id.
+// sets it before the send, and keepPending drops it once the outcome is known.
+// An add has no zone yet, so its slot has an empty id.
 export type ZonePending = ReadonlyMap<string, Pending<unknown>>
 
 function slotOf(action: ZoneAction, id: string): string {
@@ -231,7 +231,7 @@ export function sentFor(pending: ZonePending, action: ZoneAction, id: string, bo
 }
 
 // The map with `sent` in its slot, set before the send. A second click while
-// the first try is in flight then finds the same key (ADR-023).
+// the first try is in flight then finds the same key.
 export function startPending(
   pending: ZonePending,
   action: ZoneAction,

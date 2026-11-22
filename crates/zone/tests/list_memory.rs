@@ -1,5 +1,5 @@
 //! What a full list of differences holds by `Differences::heap_size`, set beside what the allocator
-//! gives it (`docs/12-zone-replication/03-ixfr.md`, task 19). The budget of the lists of all zones,
+//! gives it. The budget of the lists of all zones,
 //! `DIFFERENCES_BUDGET`, counts by `heap_size`, which undercounts on purpose, as the cache does.
 //! This measure says by how much, for the benchmark page, and gates nothing.
 //!

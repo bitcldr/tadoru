@@ -24,7 +24,7 @@ const ROLES: Role[] = ["admin", "operator", "viewer"]
 type Row = { group: string; page: string; path: string }
 
 // A copy of the table under "The sidebar" of the design page "Page Map" of the console. The design
-// leaves this repository (decision 918), so the test reads no page of it. A change of the table
+// leaves this repository, so the test reads no page of it. A change of the table
 // changes the design page, this copy and navigation together. The table is the source of truth for
 // the sidebar: its groups, its pages and their paths, in order.
 const PAGE_MAP_ROWS: readonly Row[] = [

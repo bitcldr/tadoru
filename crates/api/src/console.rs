@@ -1,5 +1,5 @@
 //! The door of `console_listen`: the API under `/api`, and the files of the console on every
-//! other path (`10-web-console/01-console-listener.md`, "Serving a console file").
+//! other path.
 //!
 //! A console path reads no credential and no body, and counts no failed attempt, so it needs no
 //! guard and no address. Its answers carry the headers of a console file and none of the headers

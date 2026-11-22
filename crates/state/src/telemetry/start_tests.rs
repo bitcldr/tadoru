@@ -1,4 +1,4 @@
-//! The open of the query log in its writer thread (`10-web-console/06-query-log.md`, task 2):
+//! The open of the query log in its writer thread:
 //! what each call answers while the database opens and after it did not, the rows and the drops
 //! of the start, and the stop while it opens. Each test holds the open with a gate of
 //! [`super::gate`], and waits on a signal with an outer limit that only a hung test meets.

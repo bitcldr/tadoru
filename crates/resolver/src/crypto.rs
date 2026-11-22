@@ -1,9 +1,7 @@
 //! The one file that calls the crypto library: keys, signatures and digests.
 //!
-//! ring checks every algorithm this server supports (ADR-046). Nothing else in the crate names it,
+//! ring checks every algorithm this server supports. Nothing else in the crate names it,
 //! and a test holds that. So a change of crypto library is a change of this file.
-//!
-//! See `docs/07-dnssec-validation/02-signature-validation.md`.
 
 use dns_proto::{Algorithm, DigestType};
 use ring::{digest as hash, signature};
@@ -11,7 +9,7 @@ use ring::{digest as hash, signature};
 use crate::keys::{Support, Unusable};
 
 /// A public key in the form the crypto call takes. An enum, because the set of algorithms is closed
-/// here and each needs its own bytes (ADR-006, ADR-011).
+/// here and each needs its own bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PublicKey {
     Rsa {

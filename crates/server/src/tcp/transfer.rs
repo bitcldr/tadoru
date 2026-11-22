@@ -1,4 +1,4 @@
-//! The messages of a zone transfer on one connection (`12-zone-replication/02-axfr.md`, ADR-193).
+//! The messages of a zone transfer on one connection.
 //!
 //! The pipeline hands the task of a query a [`Transfer`], and the task queues its messages in the
 //! channel of the connection, between the answers of the other queries. One transfer holds at most
@@ -31,7 +31,7 @@ pub(super) struct Streams {
     /// Wakes the reader of the connection, which then stops reading.
     closing: Arc<Notify>,
     /// The transfers in flight on the connection. The idle timer of its reader is off while this
-    /// is above 0 (ADR-193 point 6).
+    /// is above 0.
     count: watch::Sender<usize>,
     /// The latest deadline of a transfer of the connection, which bounds a half-closed one.
     latest: std::sync::Mutex<Option<Instant>>,
@@ -401,7 +401,7 @@ async fn run(
             if Instant::now() >= deadline {
                 break 'queue Queue::Cut(CutReason::TimeLimit);
             }
-            // The gate of the connection, before each message (ADR-193 point 5).
+            // The gate of the connection, before each message.
             if streams.draining() {
                 break 'queue Queue::Cut(CutReason::Drain);
             }

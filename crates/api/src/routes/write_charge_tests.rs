@@ -4,7 +4,7 @@
 //! request, lets the deadline pass, and reads the protected budget: the bytes stay taken after
 //! the `503`, and come back once the held change lets the task end. The writes of the accounts,
 //! the tokens and the setup stall their task with a test hook instead, and let the timeout of the
-//! request pass (task 26e).
+//! request pass.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering::SeqCst;
@@ -41,7 +41,7 @@ async fn until(what: &str, ready: impl Fn() -> bool) {
 
 /// How long a task let go by its stall may take to end. The writes of a password and the setup hash
 /// a password after the stall, which an unoptimized build of a test does many times slower than a
-/// release build, beside the other tests of the binary (review SC-A-004).
+/// release build, beside the other tests of the binary.
 const TO_END: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Run the runtime until `ready` holds, for at most [`TO_END`] of the wall clock: a wait on the end
@@ -165,7 +165,7 @@ const CHECKS: &[Case] = &[
 ];
 
 /// A new zone, a change of the settings of a zone, and two refusals under a key, which are
-/// recorded with an identity made of the body: a new zone whose id is taken (review WC-A-003),
+/// recorded with an identity made of the body: a new zone whose id is taken,
 /// and a change of a zone that is not there.
 const ZONES: &[Case] = &[
     Case {
@@ -383,7 +383,7 @@ async fn a_change_of_records_keeps_its_charge_past_its_answer() {
 
 /// `case` with its blocking task of `stage` stalled inside the task: the handler answers
 /// `out-of-time` at its deadline, the bytes stay taken after that answer, and they come back once
-/// the stall lets the task end (review WC-C-002).
+/// the stall lets the task end.
 async fn a_stalled_task_keeps_its_charge(case: &Case, stage: crate::zone_records::Stage) {
     let name = format!("{} {} stalled at {stage:?}", case.method, case.path);
     let served = served();
@@ -441,8 +441,8 @@ fn charged_open(bodies: &crate::guard::Budgets) -> usize {
 
 /// `request` on `router`, with the next task of a write of the accounts or the tokens stalled
 /// inside the task: the timeout of the request answers `503` while the task runs on, the bytes of
-/// the body stay taken after that answer, and they come back once the stall lets the task end
-/// (task 26e). `charged` reads the budget of the route.
+/// the body stay taken after that answer, and they come back once the stall lets the task end.
+/// `charged` reads the budget of the route.
 async fn a_held_write_of_the_accounts_keeps_its_charge(
     name: &str,
     router: &Router,
@@ -547,7 +547,7 @@ async fn the_setup_keeps_its_charge_past_its_answer() {
 
 /// The read of the setup token holds the token of the body, and it can run past the budget of the
 /// reads: the request answers `accounts-busy`, the read keeps the charge after that answer, and
-/// gives it back when it ends (review SC-A-001). Break: capture no charge in the read.
+/// gives it back when it ends. Break: capture no charge in the read.
 #[tokio::test]
 async fn the_read_of_the_setup_token_keeps_its_charge_past_accounts_busy() {
     let (_dir, mut state, _manager, token) = crate::testing::fresh();

@@ -66,7 +66,7 @@ fn server(sink: &Sink) -> Pipe {
 }
 
 /// The wait of the thread `log` for its next item ends one interval after its last try of the
-/// ring, whatever came between (review LR-P-002). Break: a wait of the whole interval from each
+/// ring, whatever came between. Break: a wait of the whole interval from each
 /// moment, and the wait after 60 ms is 100 ms.
 #[test]
 fn retry_waits_for_an_absolute_deadline() {
@@ -92,7 +92,7 @@ fn retry_waits_for_an_absolute_deadline() {
 }
 
 /// Plain text and a barrier move the backlog of the ring too, so a line waits no longer where only
-/// they come (review LR-P-002). The interval is one hour, so no wait ends: the line reaches the
+/// they come. The interval is one hour, so no wait ends: the line reaches the
 /// ring by the items alone, by plain text and a barrier, and by a barrier alone (review
 /// 7C-A-006). Break C2: no try of the ring before an item, and the ring is empty after the drain.
 #[test]
@@ -122,7 +122,7 @@ fn plain_items_and_barriers_drain_the_backlog() {
 }
 
 /// A line that a reader held back reaches the ring on a quiet log, at the end of a wait of the
-/// thread `log` (review LG-A-007). Break C3: `recv` with a backlog, and the line waits for an item
+/// thread `log`. Break C3: `recv` with a backlog, and the line waits for an item
 /// that never comes, past the deadline.
 #[test]
 fn a_held_line_reaches_the_ring_on_a_quiet_log() {
@@ -187,11 +187,11 @@ fn a_held_ring_keeps_256_lines_and_the_rest_go_on() {
     assert!(warnings(&sink).is_empty());
 }
 
-/// Lines of 1 MiB and of 7 MiB under a held ring pin nothing (reviews LG-A-001 and LR-P-006).
+/// Lines of 1 MiB and of 7 MiB under a held ring pin nothing.
 /// Each is sent and written apart. While the ring is still held, no buffer of the pipe is alive,
 /// the copies of the backlog take 64 KiB each, and each budget kept its bound. Once the reader lets
 /// go, the ring holds the two copies, each with its mark. At each step of the ring, what it counts
-/// stays within 4 MiB and covers the copies alive (review 7C-A-004). Break C7: the ring shares the
+/// stays within 4 MiB and covers the copies alive. Break C7: the ring shares the
 /// buffer of a long line, and the buffer of the pipe stays alive in the backlog.
 #[test]
 fn a_long_line_under_a_held_ring_pins_nothing() {
@@ -685,7 +685,7 @@ fn an_event_in_a_span_that_the_filter_asked_for_stays_out_of_the_ring() {
     }
 }
 
-/// The marks of an event are put back after an event inside it (task 8s, review LS4-A-003): a
+/// The marks of an event are put back after an event inside it: a
 /// `with_event` inside another sets its own target and its own word on the ring, and the outer
 /// writer still reads its own after it. Break: the marks of the outer event cleared, not put back,
 /// after the inner one.
@@ -720,7 +720,7 @@ fn the_marks_of_an_event_come_back_after_an_event_inside_it() {
 /// An event logged in the `Debug` of a field of another event goes to no subscriber, because
 /// tracing does not enter a dispatcher again from inside it. The outer events keep their own marks:
 /// an event of rustls whose field logs an event of `tadoru` stays out of the ring, and an event of
-/// `tadoru` whose field logs one of rustls reaches it, in both forms (task 8s, review LS4-A-003).
+/// `tadoru` whose field logs one of rustls reaches it, in both forms.
 /// Break: a mark taken from the field rather than the event.
 #[test]
 fn an_event_inside_the_debug_of_a_field_leaves_the_marks_of_the_outer_one() {

@@ -955,7 +955,7 @@ async fn the_answer_of_a_thread_that_did_not_judge() {
     let task = panicked.id();
     let answer = answered(Err(panicked), deadline).unwrap_err();
     assert_eq!(answer.kind, "/problems/internal");
-    // The task and the word, never the payload of the panic (decision 469).
+    // The task and the word, never the payload of the panic.
     assert_eq!(
         answer.detail,
         format!("this build could not read the list: task {task} panicked")

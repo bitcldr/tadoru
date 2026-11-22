@@ -50,7 +50,7 @@ pub(super) fn run(
 ) -> Result<Vec<String>, String> {
     let read = lines_of(which, body, from)?;
     // Absolute, the roots and the file, so the command to run again works from any directory and
-    // reaches this installation (review IC-K-001).
+    // reaches this installation.
     let absolute = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let mut roots = roots.clone();
     for root in [&mut roots.config, &mut roots.state, &mut roots.runtime] {
@@ -101,7 +101,7 @@ fn into_word(which: Place) -> &'static str {
     }
 }
 
-/// Keep each command id, `api:` and its hex digits, that `body` names (review IC-P-004).
+/// Keep each command id, `api:` and its hex digits, that `body` names.
 fn commands_in(body: &str, named: &mut Vec<String>) {
     let mut rest = body;
     while let Some(at) = rest.find("api:") {
@@ -207,7 +207,7 @@ impl Run<'_> {
     }
 
     /// The words of a refusal. Only a `422` and `already-refused` settle an earlier try that can
-    /// have landed (review IC-P-001).
+    /// have landed.
     fn refused(&self, answer: &Answer, landed: bool) -> String {
         let document: Option<serde_json::Value> = serde_json::from_str(&answer.body).ok();
         let field = |name: &str| document.as_ref().and_then(|document| document.get(name));
@@ -273,7 +273,7 @@ impl Run<'_> {
     }
 
     /// The words of a run where a try can have landed. The command to run again names every root,
-    /// so it reaches this installation after the server stops (reviews IC-X-001, IC-A-001).
+    /// so it reaches this installation after the server stops.
     fn can_have_landed(&self) -> String {
         let socket = self.roots.runtime.path.join(crate::socket::SOCKET);
         let mut said = format!(

@@ -229,7 +229,7 @@ fn sometimes() -> Result<Arc<dyn ProducesTickets>, rustls::Error> {
 
 /// A ticketer whose source cannot make a key still builds, so the configuration of the
 /// certificate serves: it seals no ticket, and once the source works again the next seal makes
-/// the first key (ADR-305).
+/// the first key.
 #[test]
 fn a_first_key_that_cannot_be_made_costs_the_tickets_alone() {
     let _alone = FAILING.lock().unwrap_or_else(PoisonError::into_inner);

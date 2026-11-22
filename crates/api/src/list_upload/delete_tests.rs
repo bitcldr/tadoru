@@ -73,7 +73,7 @@ async fn within<T>(wait: impl std::future::Future<Output = T>) -> T {
         .expect("waited 30 seconds")
 }
 
-/// No field of `problem` names a root of the server (review LD-P-004).
+/// No field of `problem` names a root of the server.
 fn names_no_root(server: &Server, problem: &serde_json::Value) {
     let text = problem.to_string();
     for root in [
@@ -356,7 +356,7 @@ async fn a_file_that_another_source_reads_is_refused_and_nothing_changes() {
     let (status, again) = call(&server.router, delete("taken", &key)).await;
     assert_eq!(status, StatusCode::CONFLICT, "{again}");
     assert_eq!(again["type"], "/problems/already-refused", "{again}");
-    // Words that the delete built itself, which name no path, stay on the repeat (decision 543).
+    // Words that the delete built itself, which name no path, stay on the repeat.
     assert!(
         again["detail"]
             .as_str()
@@ -417,7 +417,7 @@ async fn a_source_that_a_group_names_is_422_and_nothing_changes() {
     let (status, body) = call(&server.router, delete("grouped", &[])).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(body["setting"], "group.kids.sources", "{body}");
-    // The words of the check of the configuration are not quoted (decision 543).
+    // The words of the check of the configuration are not quoted.
     assert!(
         body["detail"]
             .as_str()
@@ -513,8 +513,7 @@ async fn a_revision_that_moves_before_the_write_deletes_nothing() {
 }
 
 /// A write of the delete that panics, and a record of its refusal that panics: each answer names
-/// the command and says that its outcome is not known, and none holds the text of the panic
-/// (review LD-P-003).
+/// the command and says that its outcome is not known, and none holds the text of the panic.
 #[tokio::test]
 async fn a_task_that_panics_names_the_command_and_not_its_text() {
     use crate::list_upload::write::hooks as write_hooks;
@@ -552,7 +551,7 @@ async fn a_task_that_panics_names_the_command_and_not_its_text() {
 
 /// The checkout as a projection that failed leaves it after a delete: both files as they were
 /// before, and the record of the projection naming both. A reconcile makes no command and no
-/// revision, brings back no source, and takes the list file out of the checkout (review LD-P-008).
+/// revision, brings back no source, and takes the list file out of the checkout.
 #[tokio::test]
 async fn a_failed_projection_of_a_delete_brings_nothing_back() {
     let server = serving("projected").await;
@@ -575,8 +574,7 @@ async fn a_failed_projection_of_a_delete_brings_nothing_back() {
 }
 
 /// The checkout as a projection that stopped after `blocking.toml` and before the list leaves it:
-/// the new `blocking.toml`, the old list file, and the record naming that file. The same holds
-/// (review LD-P-008).
+/// the new `blocking.toml`, the old list file, and the record naming that file. The same holds.
 #[tokio::test]
 async fn a_projection_that_stopped_before_the_list_brings_nothing_back() {
     let server = serving("half").await;
@@ -651,7 +649,7 @@ async fn a_refusal_of_the_check_names_no_path_first_or_again() {
 
 /// A malformed `If-Match` is `400`, and nothing is recorded: on a delete that would land, and on one
 /// that the route refuses. The same key with no such header goes on as if the first had not been
-/// sent (review LD-A-006).
+/// sent.
 #[tokio::test]
 async fn a_malformed_if_match_is_400_and_records_nothing() {
     let server = serving("malformed").await;
@@ -705,7 +703,7 @@ async fn a_stored_refusal_of_the_applier_answers_only_safe_words_on_its_repeat()
             "configuration, setting configuration: the certificate file /etc/tadoru/cert.pem does \
              not read",
         ),
-        // Words of a check that hold a piece of the delete's own words (review LD-H-001).
+        // Words of a check that hold a piece of the delete's own words.
         String::from(
             "configuration, setting configuration: the certificate file /api/private/cert, and a \
              delete never removes the list of another source.pem does not read",
@@ -751,7 +749,7 @@ async fn a_stored_refusal_of_the_applier_answers_only_safe_words_on_its_repeat()
 }
 
 /// The words that the delete built itself are known as whole words, with each field what the delete
-/// puts there, and nothing else is (review LD-H-001): the words of `deletion` and of
+/// puts there, and nothing else is: the words of `deletion` and of
 /// `Unowned::problem` for each refusal pass, and words that hold a piece of them, or a field that
 /// the delete never writes, do not. Break: match a piece of the words.
 #[tokio::test]

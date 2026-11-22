@@ -23,9 +23,7 @@
 //! cannot name a type inside this crate. This module is the file: the keys, the
 //! bounds and the refusals. `core` holds the lookup and refuses a key that is
 //! taken, and this module turns that refusal into a message with the file and both
-//! clients in it (`00-project/01-architecture.md`).
-//!
-//! See `docs/04-blocking-and-first-deploy/05-client-identity.md`.
+//! clients in it.
 
 use std::net::IpAddr;
 use std::path::Path;
@@ -155,8 +153,7 @@ pub enum Selection {
 ///
 /// What the file said, with the names compiled and the mode read. It is not what a
 /// request holds: a request needs a key per source to find the content the refresh task
-/// owns, and that key is built where a snapshot is published
-/// (`06-client-groups.md`).
+/// owns, and that key is built where a snapshot is published.
 ///
 /// `blocked` is an `Option` because the default is a setting of another file. A group
 /// that names no `mode` answers the way `blocking.toml` says, and this crate checks one
@@ -190,7 +187,7 @@ pub struct GroupConfig {
     /// the `blocking.toml` setting gives.
     ///
     /// Per group because one group can need Firefox to keep its own encrypted resolver while the
-    /// rest of the house does not (`09-bypass-prevention.md`).
+    /// rest of the house does not.
     pub canary: Option<bool>,
     /// Whether the Private Relay names are refused for this group, or `None` for the answer the
     /// `blocking.toml` setting gives.
@@ -321,8 +318,7 @@ pub fn from_text(text: &str, path: &Path) -> Result<Checked, ConfigError> {
 /// The groups are read before the clients, because a client's `group` key names one and
 /// a `[[group]]` block can sit anywhere in the file. So the group list is complete
 /// before anything resolves a name against it, and the refusal for a group nobody
-/// declared does not depend on the order somebody wrote the blocks in
-/// (`06-client-groups.md`).
+/// declared does not depend on the order somebody wrote the blocks in.
 pub fn validate(raw: raw::Clients, file: &Path) -> Result<Checked, ConfigError> {
     let groups = groups_of(raw.group.unwrap_or_default(), file)?;
     let named = raw.client.unwrap_or_default();
@@ -1672,7 +1668,7 @@ block = ["games.example.net"]
 
     /// Both built-in settings are absent on a group that writes neither, and each carries the
     /// group's own answer where it wrote one. Absent is what takes the `blocking.toml` answer, so
-    /// the difference between absent and `false` is the whole point (`09-bypass-prevention.md`).
+    /// the difference between absent and `false` is the whole point.
     #[test]
     fn a_group_can_write_the_built_in_settings() {
         let file = checked(

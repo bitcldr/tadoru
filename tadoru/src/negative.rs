@@ -307,7 +307,7 @@ fn publish(
         tracing::info!(
             suffix = %entry.suffix(),
             until = unix(entry.until()),
-            // No note: it is free text of the configuration, which the API shows (task 8s).
+            // No note: it is free text of the configuration, which the API shows.
             "a negative trust anchor started, so the names under it are not validated"
         );
         // The write path refuses such an entry. A start, a restore and a rollback do not, so an

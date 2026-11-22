@@ -1,5 +1,5 @@
 // The line of a conflict of the three list pages is ConflictLine of components/forms/list-parts.tsx,
-// with one pair of words under lists (UI-2). Each page keeps the words of its own file in
+// with one pair of words under lists. Each page keeps the words of its own file in
 // `conflict` and `pickFirst`, and no page keeps a pair of its own.
 import assert from "node:assert/strict"
 import { test } from "node:test"

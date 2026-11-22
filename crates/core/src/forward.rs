@@ -15,7 +15,7 @@ use dns_proto::Name;
 ///
 /// The note lives on [`Dnssec::Insecure`] rather than beside it. A note says why validation is off,
 /// so a note on a forward that validates explains nothing, and a shape that cannot hold one cannot
-/// be written by mistake (ADR-011). Review found the note as a field of its own, where `config` was
+/// be written by mistake. Review found the note as a field of its own, where `config` was
 /// the only thing keeping the pair honest.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Dnssec {
@@ -99,7 +99,7 @@ impl Forward {
     ///
     /// The first destination is its own argument, so an entry with none cannot be built. A forward
     /// with nowhere to send a query is not a forward, and a `Vec` a caller has to keep non-empty is
-    /// an invariant written in a comment (ADR-011). Review asked for this twice.
+    /// an invariant written in a comment. Review asked for this twice.
     ///
     /// The note, where there is one, is inside `dnssec`. `config` bounds its length and refuses a
     /// control character in it, because the text reaches a log line.
@@ -145,8 +145,7 @@ impl Forward {
     ///
     /// `true` by default, so a forward is as guarded as the ordinary upstream list. A forward to a
     /// resolver on this network answers private addresses for the names it handed out, which is
-    /// what the check refuses, so that case sets it `false`
-    /// (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+    /// what the check refuses, so that case sets it `false`.
     #[must_use]
     pub fn rebind_protection(&self) -> bool {
         self.rebind_protection
@@ -162,15 +161,14 @@ impl Forward {
     ///
     /// It is shown where the forward is shown: in the file, on the API and in the log line of a
     /// load. No client receives it. An `insecure` forward is never a negative trust anchor, and a
-    /// broken public name goes in `[[negative_trust_anchor]]`, which has a note of its own
-    /// (ADR-051).
+    /// broken public name goes in `[[negative_trust_anchor]]`, which has a note of its own.
     #[must_use]
     pub fn note(&self) -> Option<&str> {
         self.dnssec.note()
     }
 }
 
-/// What a stub zone says about the answers of its route (`09-authoritative-zones/07-zone-types.md`):
+/// What a stub zone says about the answers of its route:
 /// whether they are held to the rebinding check, and whether they are validated.
 ///
 /// In `core` beside [`Forward`], whose two settings these are, because `config` reads them from the
@@ -275,14 +273,13 @@ impl Forwards {
 }
 
 /// Which route a proof of a denial came by, so the spans it leaves answer only names that go the
-/// same way (`07-dnssec-validation/03-denial-of-existence.md`).
+/// same way.
 ///
 /// A span answers names nobody asked about. Take a `[[forward]]` for `corp.example.com` to a
 /// server inside the network. The public `example.com` can deny that name, and its span must not
 /// answer it. So `cache` keeps the spans of each route apart, and `pipeline` names the route. A
 /// stub is a route of its own too: a span that the public root proves for `local.` must not answer
-/// NXDOMAIN for `_ldap._tcp.dc._msdcs.corp.local` under a stub of an Active Directory domain
-/// (`09-authoritative-zones/07-zone-types.md`).
+/// NXDOMAIN for `_ldap._tcp.dc._msdcs.corp.local` under a stub of an Active Directory domain.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Via {
     /// The ordinary upstream list, or the recursive walk.

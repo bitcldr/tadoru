@@ -38,7 +38,7 @@ impl Stream {
     }
 
     // No access to the socket itself: a read of it, such as `peek` or `try_read`, would skip the
-    // early bytes of an HTTP tunnel (review OT-A-008). The addresses and the options alone.
+    // early bytes of an HTTP tunnel. The addresses and the options alone.
 
     /// The address at the other end of the socket: the destination, or the proxy.
     pub fn peer_addr(&self) -> io::Result<SocketAddr> {

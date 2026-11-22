@@ -17,7 +17,7 @@
 //! - A file that the parse takes always makes an edit (`Edit::of_import`): a failure there is a
 //!   defect. The planner refuses with a rule that an import can reach in this zone, and never with
 //!   `unreplayable` or a guard. In a zone without `record_expiry`, a file with an expiry time on a
-//!   record that it adds is always refused (review ZI-P-002).
+//!   record that it adds is always refused.
 //! - Where it applies or is unchanged, the whole zone after is the zone before and the file: each
 //!   record that the zone serves, its lifetime, its notes and its time of aging. Without `replace`
 //!   the zone after serves every record that it served and every record of the file. With
@@ -60,7 +60,7 @@ www 600 IN A 192.0.2.13
 /// The rules that a merge into this zone can reach. Not `kind`, because the zone is one file; not
 /// `absent` and `two-lifetimes`, because every note names an add and the parse makes the lifetimes
 /// of a set agree; and not `last-apex-ns`, because a merge takes away only the records of a set
-/// that it names, which keeps the records of the file (review ZI-A-002).
+/// that it names, which keeps the records of the file.
 const REFUSALS: [&str; 11] = [
     "outside-zone",
     "turned-off",
@@ -202,7 +202,7 @@ fn merge(zone: &Zone, import: &RecordImport) -> Result<Edited, EditError> {
 
 /// The lines of `text` that a refusal can name: each line, and after a last line end the empty
 /// line where the text ends, which a refusal at the end of the text names, such as a parenthesis
-/// that no line closes (review ZI-A-008).
+/// that no line closes.
 fn lines(text: &str) -> usize {
     text.split('\n').count()
 }

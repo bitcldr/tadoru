@@ -18,7 +18,7 @@ fn serve_to(store: &SerialWitness, name: &str, first: u32, serial: u32) {
 
 /// An import that adds or changes a row puts its apex in the table, because it brings a history of
 /// another store, and a seed of a first start puts its row there, because its zone served before
-/// the witness (decision 122). The controls: an import that changes nothing, and a serve, leave
+/// the witness. The controls: an import that changes nothing, and a serve, leave
 /// their apex out. Break: leave the import or the seed out of the mark, and its case fails.
 #[test]
 fn an_import_that_changes_a_row_and_a_seed_uncover_their_apex() {
@@ -43,7 +43,7 @@ fn an_import_that_changes_a_row_and_a_seed_uncover_their_apex() {
 }
 
 /// Each audited command takes its apex out, because its quarantine row then holds what lies before
-/// the first serial (ADR-322 point 2). The control: an apex that the command does not name stays.
+/// the first serial. The control: an apex that the command does not name stays.
 /// Break: no cover at the command, and the apex stays marked.
 #[test]
 fn an_audited_command_covers_its_apex() {

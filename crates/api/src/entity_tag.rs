@@ -1,4 +1,4 @@
-//! The entity tag of a read of the configuration, and the `If-Match` of a change (ADR-099).
+//! The entity tag of a read of the configuration, and the `If-Match` of a change.
 //!
 //! A read whose body is the configuration answers with the revision that it is from and the
 //! record of that revision in its `ETag`: `"<revision>.<record>"`, where `<record>` is 32
@@ -380,7 +380,7 @@ mod tests {
         }
     }
 
-    /// Each of the 32 digits of the record part changed gives another tag (ADR-099).
+    /// Each of the 32 digits of the record part changed gives another tag.
     #[test]
     fn a_tag_with_one_digit_changed_is_another_tag() {
         let tag = RecordTag::of(12, &identity());
@@ -663,7 +663,7 @@ mod tests {
             assert_eq!(status, StatusCode::CONFLICT, "{at}: {answer}");
             assert_eq!(without_sent(&answer, words), expected, "{at}");
             // Without a key, a repeat of a refused change is judged again, so it is stale again
-            // rather than `already-refused` (ADR-200).
+            // rather than `already-refused`.
             if index == 0 {
                 let (_, _, again) = call(&router, send(route, &[stale.as_str()], None)).await;
                 assert_eq!(

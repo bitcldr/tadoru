@@ -4,7 +4,6 @@
 //! asks each forwarding route once, at a start and at each reload, and records what it found here.
 //! The health endpoint reads it, and one log line names each route. The server never turns
 //! validation off by itself: a switch an answer can flip is a downgrade an attacker can make.
-//! See `docs/07-dnssec-validation/01-chain-of-trust.md`.
 
 use std::sync::Mutex;
 

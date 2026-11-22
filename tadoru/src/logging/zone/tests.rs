@@ -1,4 +1,4 @@
-//! The tests of the zone of the log lines (task 12 of `11-console-parity/04-logs-and-stats.md`).
+//! The tests of the zone of the log lines.
 //!
 //! The process cannot set `TZ` for itself, because the edition of the crate makes
 //! `std::env::set_var` unsafe and `unsafe_code` is denied. So each test that needs a zone runs in
@@ -360,7 +360,7 @@ fn child(name: &str, tz: Option<&str>) {
         .spawn()
         .unwrap();
     // The wait has a deadline, so a child that hangs fails the test and releases the lock of the
-    // suite, which the run holds (review LT-A-005). Its output is small, so the pipes never fill.
+    // suite, which the run holds. Its output is small, so the pipes never fill.
     let until = std::time::Instant::now() + CHILD_LIMIT;
     let ended = loop {
         if child.try_wait().unwrap().is_some() {
@@ -471,7 +471,7 @@ fn a_missing_zone_file_gives_utc_and_one_warning() {
 /// is not there. The child can only check the branch that its own machine has: a machine with
 /// `/etc/localtime` checks that there is no warning, and one without it checks the warning. The
 /// other branch is held by the table of `has_zone`, which takes the path of the file as an
-/// argument (review LT-A-008).
+/// argument.
 #[test]
 fn no_tz_gives_what_etc_localtime_gives() {
     child("the_child_with_no_tz", None);
@@ -531,7 +531,7 @@ fn the_child_with_no_tz() {
 }
 
 /// The places of the zone files: a `TZDIR` that is set replaces the usual places, and one that is
-/// empty or unset leaves them (review LT-A-001). Break: `TZDIR` added to the usual places.
+/// empty or unset leaves them. Break: `TZDIR` added to the usual places.
 #[test]
 fn tzdir_replaces_the_usual_places() {
     use std::ffi::OsString;
@@ -547,7 +547,7 @@ fn tzdir_replaces_the_usual_places() {
 }
 
 /// A rule after a colon reads as it does without: the offset is the one of the rule, with no
-/// warning, as the C library reads it (review LT-A-001). Break: a colon that makes the rule a file
+/// warning, as the C library reads it. Break: a colon that makes the rule a file
 /// name, and the offset 0 with a warning.
 #[test]
 fn a_rule_after_a_colon_gives_its_offset() {
@@ -582,8 +582,8 @@ fn zone_file_of_one_hour() -> Vec<u8> {
 }
 
 /// The library reads the zone once, so a file that goes away while the server runs changes nothing
-/// until a restart: the next find still gives the offset of the file, and writes no warning
-/// (review LT-A-002). Break: a refresh that asks `has_zone_now` and writes 0 where it says no.
+/// until a restart: the next find still gives the offset of the file, and writes no warning.
+/// Break: a refresh that asks `has_zone_now` and writes 0 where it says no.
 #[test]
 fn a_zone_file_that_goes_away_leaves_the_offset_alone() {
     let dir = tempfile::tempdir().unwrap();

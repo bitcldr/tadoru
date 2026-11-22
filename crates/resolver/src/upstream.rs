@@ -10,8 +10,6 @@
 //!   "addresses": ["cloudflare-dns.com (1.1.1.1:853)",
 //!                 "cloudflare-dns.com (1.0.0.1:853)"] }
 //! ```
-//!
-//! See `docs/02-forwarder-and-cache/01-upstream-client.md`.
 
 use std::net::SocketAddr;
 
@@ -21,8 +19,7 @@ use tadoru_core::{Destination, RequestKind, Route, Routes, Target};
 /// How to speak to an upstream.
 ///
 /// A `Copy` enum, because it is a metric label and a key of the latency table. What an encrypted
-/// protocol needs beyond it, the name and the path, sits on [`UpstreamAddress`]
-/// (`08-encrypted-transports/04-encrypted-forwarders.md`).
+/// protocol needs beyond it, the name and the path, sits on [`UpstreamAddress`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UpstreamProtocol {
     /// Plain DNS over UDP, port 53 by default.
@@ -92,8 +89,8 @@ impl UpstreamProtocol {
 /// Its peer is the socket address of the entry, including for the encrypted protocols.
 /// `cloudflare-dns.com (1.1.1.1:853)` carries both because connecting to a resolver by hostname
 /// alone needs a resolver, which is the problem this server exists to solve. The one exception is
-/// an encrypted upstream that a SOCKS5 proxy reaches by its name (ADR-346): its peer is the name
-/// and port, and this machine never looks the name up (`11-console-parity/08-outbound-proxy.md`).
+/// an encrypted upstream that a SOCKS5 proxy reaches by its name: its peer is the name
+/// and port, and this machine never looks the name up.
 ///
 /// The peer is the identity of the address in every key and every output: the marks, the pool,
 /// the allowances of a resolution, the labels, the path and the errors. It is the socket address
@@ -104,7 +101,7 @@ impl UpstreamProtocol {
 ///
 /// The fields are private, and the constructors of [`Upstream`] are the way to make one for an
 /// encrypted protocol. So a TLS, HTTPS or QUIC address always carries the name its certificate
-/// must hold, and an HTTPS one its path (ADR-011).
+/// must hold, and an HTTPS one its path.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct UpstreamAddress {
     peer: Destination,
@@ -292,29 +289,28 @@ impl Upstream {
 
     /// The upstreams of one checked destination, an entry of `forwarders` or of the `to` of a
     /// `[[forward]]`: one per address, of the entry's protocol, so the latency choice works on each
-    /// address (`08-encrypted-transports/04-encrypted-forwarders.md`). The upstreams of an
+    /// address. The upstreams of an
     /// encrypted entry share its name, its port and, for HTTPS, its path.
     ///
     /// The route is chosen once, for the whole entry: `routes.select` of the kind `forwarders` on
     /// `Target::forwarder(entry)`. Every address takes it, and no address is selected alone, so
-    /// `tls://dns.lan (192.0.2.1)` with `lan` in the bypass list goes direct
-    /// (`11-console-parity/08-outbound-proxy.md`, decision 675). Through a proxy:
+    /// `tls://dns.lan (192.0.2.1)` with `lan` in the bypass list goes direct.
+    /// Through a proxy:
     ///
     /// - a plain entry asks over TCP alone, on the pool of `tcp://`, so its protocol and its label
     ///   are `tcp` and no datagram leaves;
     /// - an entry of QUIC or HTTP/3 makes no upstream, because a proxy carries TCP alone.
     ///
     /// An encrypted entry with no address, `Addresses::ByProxy`, is one upstream whose peer is its
-    /// name at its port, on a route through a SOCKS5 proxy alone, which resolves the name
-    /// (ADR-346).
+    /// name at its port, on a route through a SOCKS5 proxy alone, which resolves the name.
     /// This machine never looks the name up. On a direct route or through an HTTP proxy it makes no
-    /// upstream, with an error line, and the check of a revision refuses it first (task 14).
+    /// upstream, with an error line, and the check of a revision refuses it first.
     ///
-    /// A split entry makes no upstream either. The check of a revision refuses it first (task 14),
+    /// A split entry makes no upstream either. The check of a revision refuses it first,
     /// so here it fails closed with an error line: nothing is asked and nothing goes direct.
     ///
     /// A name under `onion` with listed addresses, whose route is direct, is asked at its addresses
-    /// as before this task (review PR-A-011). Task 14 refuses it at the check of a revision, and
+    /// as before this task. Task 14 refuses it at the check of a revision, and
     /// then the selector's refusal can make no upstream here too.
     #[must_use]
     pub fn routed(forwarder: &tadoru_core::Forwarder, routes: &Routes) -> Vec<Self> {
@@ -383,9 +379,9 @@ impl Upstream {
     }
 
     /// The peer of an entry of `Addresses::ByProxy` under `route`: its name at its port, which a
-    /// SOCKS5 proxy resolves (ADR-346, decision 336). Only a route through a SOCKS5 proxy carries
+    /// SOCKS5 proxy resolves. Only a route through a SOCKS5 proxy carries
     /// it. A direct route needs a lookup on this machine, and an HTTP proxy resolves the name
-    /// itself, so for a name under `onion` it can ask the public DNS (decision 581). The cause of a
+    /// itself, so for a name under `onion` it can ask the public DNS. The cause of a
     /// refusal ends the error line of [`Upstream::routed`].
     fn named_peer(
         entry: &tadoru_core::EncryptedForwarder,

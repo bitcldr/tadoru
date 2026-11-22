@@ -195,7 +195,7 @@ fn the_user_fits_the_kind_of_its_proxy() {
 
 /// The four settings written back read to the same routes, the user with them, and an unset user
 /// writes no key. `tadoru config show` names an unset user as no user, not a list built into the
-/// server (review PS-P-007). Break: drop a setting from the write-back, or the text of the unset
+/// server. Break: drop a setting from the write-back, or the text of the unset
 /// user.
 #[test]
 fn the_settings_written_back_read_to_the_same_routes() {

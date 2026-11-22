@@ -7,8 +7,6 @@
 //! This module reads no file. The binary loads the two files that `node.toml` names, builds the
 //! configuration with [`server_config`], and hands this module a pointer it reads per handshake.
 //! So a certificate that a reload replaces needs no new listener.
-//!
-//! See `docs/08-encrypted-transports/01-dot.md`.
 
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -40,12 +38,11 @@ pub(crate) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Three times the default idle wait of plain TCP, 10 seconds. A phone keeps one connection and
 /// asks again a few seconds later, and at 10 seconds nearly every query pays for a new handshake.
 /// RFC 7858 section 3.4 sets no value and asks for a longer one while the server is quiet. It stays
-/// apart from `tcp_idle_timeout_seconds`; DoT takes the read and the write waits of the node
-/// (`11-console-parity/06-transport-settings.md`).
+/// apart from `tcp_idle_timeout_seconds`; DoT takes the read and the write waits of the node.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The waits of a DNS over TLS connection: its own idle wait of 30 seconds, and the read and the
-/// write wait of `waits`, the node's (`11-console-parity/06-transport-settings.md`).
+/// write wait of `waits`, the node's.
 fn dot_waits(waits: crate::tcp::Waits) -> crate::tcp::Waits {
     crate::tcp::Waits {
         idle: IDLE_TIMEOUT,
@@ -66,16 +63,15 @@ const ALPN: &[u8] = b"dot";
 ///
 /// One pointer, read per handshake. It holds nothing while the certificate comes from ACME and the
 /// first order has not finished. A listener has to run then, because the TLS-ALPN-01 challenge
-/// needs it. A ClientHello that arrives while it holds nothing gets no handshake
-/// (`08-encrypted-transports/06-acme.md`).
+/// needs it. A ClientHello that arrives while it holds nothing gets no handshake.
 pub type Live = Arc<ArcSwapOption<Config>>;
 
 /// The TLS configuration of a DoT or DoH listener, with its store of sessions.
 ///
 /// rustls calls a store with a key and a value alone, so the store cannot tell one handshake
 /// from another. So no handshake runs on this configuration as it is: [`Config::handshake`]
-/// gives each one a copy whose store is a view of [`Sessions`] for that handshake alone
-/// (ADR-175). The copy shares the certificate, the provider and every other choice.
+/// gives each one a copy whose store is a view of [`Sessions`] for that handshake alone.
+/// The copy shares the certificate, the provider and every other choice.
 #[derive(Debug)]
 pub struct Config {
     /// Every choice of the listener, with a store that keeps nothing, so a handshake that ran on
@@ -97,7 +93,7 @@ impl Config {
     }
 
     /// Make this configuration the one that serves its listener for the gauge of stored sessions,
-    /// and show its counts (ADR-305). The binary calls it when it puts the configuration in its
+    /// and show its counts. The binary calls it when it puts the configuration in its
     /// slot, and again once the recorder of metrics runs.
     pub fn serve(&self) {
         self.sessions.serve();
@@ -127,7 +123,7 @@ pub const ACME_TLS_ALPN: &[u8] = b"acme-tls/1";
 
 /// The TLS-ALPN-01 challenge configurations of the pending ACME orders, by server name: an entry
 /// of `acme_names`, in lower case and without a final dot. The ACME task writes it, and the accept
-/// loops of DoT and DoH read it per ClientHello (`08-encrypted-transports/06-acme.md`).
+/// loops of DoT and DoH read it per ClientHello.
 pub type Challenges = Arc<ArcSwap<std::collections::HashMap<String, Arc<ServerConfig>>>>;
 
 /// The configuration that answers a TLS-ALPN-01 challenge with `certificate`, the self-signed
@@ -194,7 +190,7 @@ pub fn server_config(certified: CertifiedKey) -> Result<Config, rustls::Error> {
 
 /// The TLS configuration of an encrypted TCP listener, offering `alpn` in its order. Every other
 /// choice is the one [`server_config`] describes, so DoT and DoH differ in the application
-/// protocol alone (`08-encrypted-transports/02-doh.md`). `transport` labels the evictions of its
+/// protocol alone. `transport` labels the evictions of its
 /// store of sessions.
 pub(crate) fn config_offering(
     certified: CertifiedKey,
@@ -220,7 +216,7 @@ pub(crate) fn config_offering(
 /// The TLS configuration of a QUIC endpoint, limited to `versions`, with tickets from `ticketer`,
 /// whose keys each seal for 6 hours and open for 12 after they were made, by either clock
 /// (`crate::tickets`, ADR-305). rustls takes early data only from its store of sessions, so these
-/// tickets keep 0-RTT off a second time (`08-encrypted-transports/03-doq.md`).
+/// tickets keep 0-RTT off a second time.
 pub(crate) fn config_of_versions(
     certified: CertifiedKey,
     alpn: Vec<Vec<u8>>,
@@ -255,7 +251,7 @@ fn base_config(
 ///
 /// A DoT listener is a TCP socket, so this is the bind of `tcp.rs` under the name of this
 /// transport. The pair of this and [`serve_bound`] is what lets a configuration change bind
-/// before it publishes anything (`03-config-store-and-api/07-hot-reload.md`).
+/// before it publishes anything.
 pub fn bind(address: SocketAddr) -> io::Result<Bound> {
     crate::tcp::bind(address)
 }
@@ -326,8 +322,7 @@ pub async fn serve_bound(
 ///
 /// A source in `proxy_protocol_from` sends its PROXY header before the handshake, because a load
 /// balancer that relays TLS does not open it. The header and the handshake share one deadline, so
-/// a load balancer that sends nothing holds a slot for 10 seconds at most
-/// (`08-encrypted-transports/07-proxy-protocol.md`).
+/// a load balancer that sends nothing holds a slot for 10 seconds at most.
 async fn serve_handshake<S>(
     mut stream: S,
     mut admission: Admission,
@@ -351,7 +346,7 @@ async fn serve_handshake<S>(
         }
     };
     // The sessions of a relayed connection count against the client the header named, so the
-    // clients behind one load balancer do not share the quota of its address (ADR-305).
+    // clients behind one load balancer do not share the quota of its address.
     let holder = relayed.client_address.unwrap_or(client.ip());
     let Some(handshaken) =
         accept_tls(stream, &certificate, &challenges, client, holder, deadline).await
@@ -475,7 +470,7 @@ where
     // A ClientHello that offers `acme-tls/1` is a TLS-ALPN-01 check. It gets the challenge
     // configuration of its server name, where it offers that protocol alone and the table holds
     // one. Any other offer of it closes the connection: a client that sends no server name, an IP
-    // address or a name rustls refuses finds nothing in the table (`06-acme.md`).
+    // address or a name rustls refuses finds nothing in the table.
     //
     // An empty slot closes the connection after the ClientHello, with no handshake.
     //
@@ -913,8 +908,7 @@ mod tests {
     }
 
     /// A load balancer that relays TLS unopened sends its version 2 header before the handshake.
-    /// The handshake runs after it, and the query on the session is answered
-    /// (`08-encrypted-transports/07-proxy-protocol.md`).
+    /// The handshake runs after it, and the query on the session is answered.
     #[tokio::test]
     async fn a_header_before_the_handshake_is_read() {
         let service = DnsService::new().with_zones(zones());
@@ -958,7 +952,7 @@ mod tests {
     /// The sessions of a connection behind a load balancer count against the client its PROXY
     /// header names, not against the load balancer. Thirty-three clients of one named address
     /// leave 32 sessions of it and count one eviction under `address`. The session of the load
-    /// balancer itself, behind a `LOCAL` header, stays (ADR-305).
+    /// balancer itself, behind a `LOCAL` header, stays.
     #[tokio::test]
     async fn a_relayed_client_holds_the_sessions_of_its_own_address() {
         let tally = Arc::new(crate::testing::Tally::default());
@@ -1040,7 +1034,7 @@ mod tests {
     }
 
     /// An answer over DoT to a query with an OPT record is padded to a block of 468 octets, with
-    /// the padding option last in its OPT record (`08-encrypted-transports/05-padding.md`).
+    /// the padding option last in its OPT record.
     #[tokio::test]
     async fn an_answer_over_tls_is_padded() {
         let (address, listener) = listening(DnsService::new().with_zones(zones()));
@@ -1367,7 +1361,7 @@ mod tests {
 
     /// A resumption through the listener, which runs the callback and the step after the
     /// handshake, leaves one entry in the store, in the resumed part, and its ticket keeps the
-    /// chain of the full handshake (ADR-305).
+    /// chain of the full handshake.
     #[tokio::test]
     async fn a_resumption_through_the_listener_keeps_the_chain_of_the_full_handshake() {
         let certificate = served();

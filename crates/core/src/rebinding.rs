@@ -25,8 +25,7 @@ use crate::destination;
 /// `0.0.0.0` for a name it blocks, which is what this server's own `zero` mode answers, so
 /// refusing it would turn every blocked answer from an upstream into a failure. A browser that
 /// reads `0.0.0.0` as its own machine makes the exception a way in, and the answer to that is the
-/// blocked-answer mode of this server rather than a rule that breaks every upstream filter
-/// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+/// blocked-answer mode of this server rather than a rule that breaks every upstream filter.
 ///
 /// Only A and AAAA records carry an address this reads. A SVCB or HTTPS record carries address
 /// hints, and `dns-proto` keeps those types as opaque bytes, so a private hint passes. The design
@@ -48,7 +47,7 @@ impl Rebinding {
     ///
     /// The last two are separate lists because they are separate rules. A prefix in `inside` is
     /// inside. A prefix in `nat64` holds an address that carries another address, and the one it
-    /// carries is what decides (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    /// carries is what decides.
     #[must_use]
     pub fn new(
         on: bool,
@@ -109,8 +108,7 @@ impl Rebinding {
     /// An alias from outside into a local zone hands a client an address one query later, and the
     /// rule that refuses it has to mean the same thing by "inside" as the address check does. A
     /// second copy of the ranges is a second copy that drifts, and an operator's prefix that
-    /// reached one half and not the other is the same defect with a setting behind it
-    /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    /// reached one half and not the other is the same defect with a setting behind it.
     #[must_use]
     pub fn points_inside(&self, address: IpAddr) -> bool {
         if unspecified(address) {
@@ -220,7 +218,7 @@ impl Rebinding {
     ///
     /// The allow list is not read here, and [`Rebinding::allows`] is the caller's to ask. An
     /// allowed answer reaches the client and must still stay out of a shared cache, so the two
-    /// decisions are not one (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    /// decisions are not one.
     ///
     /// Only records of the type the question asked for are read, and every type for an ANY
     /// question. A record of another type is not stored under this question and no stub resolver
@@ -246,7 +244,7 @@ impl Rebinding {
     /// forward is there to answer private addresses for the names that resolver handed out. A record
     /// for a name the exemption does not cover is still refused, so one answer cannot carry a private
     /// address for a name the destination was not asked about, and the cache cannot then hand that
-    /// record to a query nobody forwarded (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+    /// record to a query nobody forwarded.
     /// Review found the first draft exempting the whole answer.
     ///
     /// A predicate rather than the suffix itself, because the answer needs a fact this crate does not

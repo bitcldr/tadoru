@@ -311,7 +311,7 @@ fn rows_at_the_ends_of_time_measure_and_fold() {
 /// division of the fold, and the span of the identifiers as the waiting rows and their rebuilds:
 /// rows at -3,600,000 and -1 are in two hours, the rows that went leave their identifiers in the
 /// span, and with the exact measure out of its time the quick figure decides. Break: take the
-/// hours of the shape with `div_euclid`, and the backlog has one hour (review RG-P-003).
+/// hours of the shape with `div_euclid`, and the backlog has one hour.
 #[test]
 fn a_walk_past_its_bound_counts_from_the_ends_of_the_log() {
     let log = log();
@@ -494,7 +494,7 @@ fn a_fold_that_rebuilds_an_hour_twice_stays_under_its_figure() {
 /// Past its time, the walk of the quick figure counts every hour of the log, each waiting row as a
 /// rebuild and every row in one hour, as past its bound of rows: ten waiting rows in two hours of a
 /// log of 32 hours. Control: in its time, the walk finds the two hours. Break: walk with no
-/// deadline, and the walk past its time finds the two hours (decision 228).
+/// deadline, and the walk past its time finds the two hours.
 #[test]
 fn a_walk_past_its_time_counts_every_hour() {
     let log = log();
@@ -533,7 +533,7 @@ fn a_walk_past_its_time_counts_every_hour() {
 /// rows, end the walk out of time, which the quick figure takes as past its bound. Control: a
 /// deadline that does not pass answers the ten rows. Breaks: check the deadline only every 1,024
 /// rows, and the walk past its time after the first read answers the rows; check it only before
-/// each read, and the walk past its time at the last read answers them (review RG-C-001).
+/// each read, and the walk past its time at the last read answers them.
 #[test]
 fn a_walk_that_runs_out_of_time_while_it_reads_is_past() {
     let log = log();
@@ -561,7 +561,7 @@ fn a_walk_that_runs_out_of_time_while_it_reads_is_past() {
 /// The time of the quick figure of a redaction of `client` with `TADORU_WAITING_ROWS` rows waiting
 /// (65,536 by default), each with a path of `TADORU_PATH_BYTES` bytes (3,000 by default), beside
 /// `TADORU_FOLDED_ROWS` folded rows (100,000): the header, the walk and the probes, from a cold
-/// cache of the file and again warm. A measure, not a bound (review RG-P-009).
+/// cache of the file and again warm. A measure, not a bound.
 /// `cargo test --release -p state --lib -- --ignored measure_the_quick_figure_of_a_redaction`
 /// with `--nocapture`.
 #[test]

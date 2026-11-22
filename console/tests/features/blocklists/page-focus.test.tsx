@@ -1,8 +1,8 @@
 // The focus of the Blocklists page of features/blocklists/page.tsx, rendered: after an add, an edit,
 // a removal and its question, after "Undo", and after the delete of an uploaded list and its
 // review, the focus lands where docs/03-filter/02-blocklists.md says. The
-// page finds its rows through useFocusTarget (UI-9), and the form and the question come from
-// useEntryDialog (UI-2). The conflict line is the ConflictLine of the core. The server is a stub
+// page finds its rows through useFocusTarget, and the form and the question come from
+// useEntryDialog. The conflict line is the ConflictLine of the core. The server is a stub
 // of fetch.
 import assert from "node:assert/strict"
 

@@ -1,7 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-//! Whether the public forwarders of the catalog answer
-//! (`11-console-parity/05-resolver-and-forwarders.md`, "The catalog of public forwarders", task 20).
+//! Whether the public forwarders of the catalog answer.
 //!
 //! The test asks each profile one question over each transport that it lists, and it needs the
 //! network and the trust store of the machine. So `cargo test` skips it, and the nightly job

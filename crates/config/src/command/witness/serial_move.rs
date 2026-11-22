@@ -89,7 +89,7 @@ impl ConfigManager {
         let Some(wait) = self.wait_for_move(id) else {
             return MoveOutcome::Nothing;
         };
-        // The owed result first, as every writer of a journal (ADR-095 Decision 6).
+        // The owed result first, as every writer of a journal.
         match self.tried_barrier(id, &|| self.wall_now()) {
             Barrier::Open => {}
             // A result that a try of this process settles holds the move until it settles. A row
@@ -492,7 +492,7 @@ impl ConfigManager {
         match published.zones.with_zone(candidate) {
             Ok(zones) => {
                 // The zone before was stopped, so its list starts empty. Every other zone keeps
-                // its list (`03-ixfr.md`, ADR-316).
+                // its list.
                 let fresh = super::super::lists::PublishedAs::Fresh {
                     id,
                     fresh: zone::Fresh::ServedNothing,

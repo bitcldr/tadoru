@@ -1,6 +1,5 @@
 //! One connection to the server on the socket, kept for every request of one command, with the
-//! uid and the pid of the process that answers on it, as the kernel names them at the connect
-//! (reviews SK-P-002 and SK-A-001).
+//! uid and the pid of the process that answers on it, as the kernel names them at the connect.
 //!
 //! [`Running`](super::Running) connects anew for each request, so a process that took the name of
 //! the socket between two requests would get the second one. `tadoru secret` checks the process on
@@ -86,7 +85,7 @@ pub(crate) struct Held {
     pid: Option<i32>,
     sender: hyper::client::conn::http1::SendRequest<http_body_util::Full<Wiped>>,
     /// A second descriptor of the same socket, which is only polled, to see a close of the other
-    /// end before a request goes (review SK-A-004).
+    /// end before a request goes.
     probe: std::os::fd::OwnedFd,
     /// The task that drives the connection. It holds a request that it has not written yet, so it
     /// is ended and awaited before an error is answered.
@@ -231,7 +230,7 @@ impl Held {
         }
         let sent = tokio::time::timeout_at(end, async {
             // `hyper` gives the request back where it did not begin to write it, such as on a
-            // connection that the other end closed while the value was asked (review SK-A-004).
+            // connection that the other end closed while the value was asked.
             let response = match self.sender.try_send_request(request).await {
                 Ok(response) => response,
                 Err(mut refused) => {

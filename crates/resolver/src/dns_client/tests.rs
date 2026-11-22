@@ -324,7 +324,7 @@ fn of_name(length: usize) -> ClientQuery {
 
 /// With EDNS over DoT, DoH and DoQ, the query is padded to a block of 128 (RFC 8467 section 4.1).
 /// The option has a header of four octets: a query of 124 octets takes it with no padding octet and
-/// ends at 128, and one of 125 goes to 256 (review DC-P-003).
+/// ends at 128, and one of 125 goes to 256.
 #[test]
 fn an_encrypted_query_with_edns_is_padded_to_128_octets() {
     for transport in [
@@ -460,7 +460,7 @@ fn only_a_udp_query_that_asks_again_has_a_retry_over_tcp() {
     }
 }
 
-/// A query that was to be padded and that the writer did not pad is refused (review DC-A-008).
+/// A query that was to be padded and that the writer did not pad is refused.
 #[test]
 fn a_query_that_the_writer_did_not_pad_is_refused() {
     assert_eq!(padded(Padded::Yes), Ok(()));
@@ -576,7 +576,7 @@ fn a_reply_to_another_type_another_class_or_another_name_is_not_an_answer() {
 }
 
 /// The name is compared without case, and the octets keep the case of the server: nothing writes the
-/// case of the query over them (review DC-P-009).
+/// case of the query over them.
 #[test]
 fn a_reply_in_another_case_answers_and_keeps_the_case_of_the_server() {
     for spelling in ["WWW.EXAMPLE.COM", "www.example.com", "wWw.eXaMpLe.CoM"] {
@@ -711,7 +711,7 @@ fn a_reply_past_the_bound_of_its_transport_is_never_read() {
     }
 }
 
-/// The first rule broken is the verdict, in the order of the rules (review DC-P-005).
+/// The first rule broken is the verdict, in the order of the rules.
 #[test]
 fn the_first_rule_broken_is_the_verdict() {
     let sent = sent_over(&query(), Transport::Udp);
@@ -825,7 +825,7 @@ fn chaos(data: &[u8]) -> (Sent, Vec<u8>) {
 }
 
 /// A CH A holds a name and 16 bits, which `dns-proto` reads as an IPv4 address of four octets. Its
-/// data is kept as octets and not read by its type (decision 495, review DC-P-001), in its plain
+/// data is kept as octets and not read by its type, in its plain
 /// form and in a compressed one. `Message::parse` is the control: it refuses the plain one and reads
 /// the compressed one as IPv4.
 #[test]
@@ -1039,7 +1039,7 @@ fn the_rules_keep_their_order_with_a_chaos_ns() {
     assert_eq!(sent.judge(&reply.octets()), Err(Broken::Keepalive));
 }
 
-/// The rule of a length field names both lengths, for the attempt over DoQ (task 9).
+/// The rule of a length field names both lengths, for the attempt over DoQ.
 #[test]
 fn the_framing_rule_names_both_lengths() {
     let text = Broken::Framing {
@@ -1097,7 +1097,7 @@ fn the_route_gate_takes_a_listener_for_its_own_transport_alone() {
 }
 
 /// The gate reads the list of now: after the reconciler publishes the close of a listener, the next
-/// check refuses its address (review DC-C-002).
+/// check refuses its address.
 #[test]
 fn the_route_gate_reads_the_listeners_of_now() {
     let (publish, bound) = watch::channel::<Arc<[DnsListener]>>(Arc::from(vec![DnsListener {
@@ -1251,8 +1251,7 @@ fn kind(verdict: &Result<Answer, Broken>) -> &'static str {
 
 /// Replies drawn from their parts, each part right or wrong by chance, and the lengths around 4096
 /// and 65535 at times. The verdict is the one that the oracle gives from the parts, accepted octets
-/// come back octet for octet, and no text of a broken rule holds the label `zzevilzz` of a drawn name
-/// (reviews DC-P-005 and DC-P-006).
+/// come back octet for octet, and no text of a broken rule holds the label `zzevilzz` of a drawn name.
 #[test]
 fn judge_agrees_with_an_oracle_of_the_rules() {
     let mut draws = Draws(0x9e37_79b9_7f4a_7c15);
@@ -1578,7 +1577,7 @@ fn the_message_is_the_last_attempt_that_answered() {
 }
 
 /// Two attempts are a reply only where the first went over UDP and answered with TC, and the retry
-/// went over TCP (review DC-A-006).
+/// went over TCP.
 #[test]
 fn a_retry_follows_a_truncated_udp_answer_alone() {
     let cut = || attempt(Transport::Udp, answered(Transport::Udp, REPLY_FLAGS | TC));
@@ -1722,7 +1721,7 @@ fn the_register_ends_once_every_socket_closed() {
 }
 
 /// The text of a reply past the bound of its transport says that the count is a lower bound,
-/// because over DoQ it is where the reads stopped (review DQ9-A-005).
+/// because over DoQ it is where the reads stopped.
 #[test]
 fn a_reply_past_the_bound_says_at_least() {
     let text = Broken::TooLong {

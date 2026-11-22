@@ -1,6 +1,5 @@
 //! The counts of an hour stay within the budget of ADR-320: `Retention::COUNTS_PER_DAY` for the 24
-//! hours of a day, which `config` checks against a quarter of `retention_mib`
-//! (`03-config-store-and-api/13-stats.md`, "What the buckets weigh").
+//! hours of a day, which `config` checks against a quarter of `retention_mib`.
 //!
 //! The worst hour of the store, built through the code that the fold writes with, on the harsh path
 //! of the current hour, which the fold writes again every five minutes ([`PASSES`] times):

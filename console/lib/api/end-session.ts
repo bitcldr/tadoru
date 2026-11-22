@@ -1,4 +1,4 @@
-// The end of a session in the cache of queries (07-server-state.md, "The end of a session"). A
+// The end of a session in the cache of queries. A
 // login, a log out, a setup and a 401 that ends the session change the session, and the cache must
 // lose every answer of the old session. No React here: a test runs it in Node.
 import type { QueryClient } from "@tanstack/query-core"

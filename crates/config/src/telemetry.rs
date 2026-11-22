@@ -1,12 +1,11 @@
 //! The names of the metrics that `config` records. The binary serves them (`manual/observability.md`).
 //!
-//! Each move of a serial past the serial witness, and the zones that the witness stops
-//! (`docs/12-zone-replication/01-serial-witness.md`, "What an operator sees"). The store records
+//! Each move of a serial past the serial witness, and the zones that the witness stops.
+//! The store records
 //! its own in `state::witness::names`. The binary describes each one.
 
 /// Each list of differences that started empty at a publish that landed, by `reason`: `start`,
-/// `served-nothing`, `move`, `apex`, `whole-zone-time`, `bound`, `budget`, `refused` or `digest`
-/// (`12-zone-replication/03-ixfr.md`, "Log lines").
+/// `served-nothing`, `move`, `apex`, `whole-zone-time`, `bound`, `budget`, `refused` or `digest`.
 pub const DIFFERENCES_EMPTIED: &str = "dns_zone_differences_emptied_total";
 /// Each move of the serial of a zone past the serial that its apex served, by [`REASON`]:
 /// `behind`, `same-serial-other-records`, `undefined` or `digest-version`.

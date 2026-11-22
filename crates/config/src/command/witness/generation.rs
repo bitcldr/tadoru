@@ -34,7 +34,7 @@ pub(in crate::command) enum Class {
     /// A thaw or a checkpoint, whose file is bound to its journal, so neither moves a serial in
     /// the gate. A thaw chooses its serial past the row before its record binds it
     /// (`witness/thaw.rs`). A checkpoint writes the head of its journal into its file, and a zone
-    /// whose head is behind its row waits for its `SerialMove` (task 10). A move is refused.
+    /// whose head is behind its row waits for its `SerialMove`. A move is refused.
     JournalBound,
     /// A zone of a change of the files or of a thaw that does not change its files, such as a
     /// zone that the reconcile of a start meets beside an edit of `server.toml`. Nothing of it is
@@ -120,7 +120,7 @@ pub(in crate::command) struct GenerationGate {
     pub(in crate::command) judged: Vec<zone::ZoneId>,
     /// Each zone whose wait for its move ends, since the generation serves it (D3).
     pub(in crate::command) ended: Vec<zone::ZoneId>,
-    /// The line of each stop of `stops` at the bound (task 12a).
+    /// The line of each stop of `stops` at the bound.
     pub(in crate::command) bound: Vec<BoundLine>,
     /// Each zone that the generation read under an id that the process had not read, and the
     /// doubt of the freeze state of each in doubt, which the process keeps once it flips (task
@@ -288,9 +288,9 @@ impl ConfigManager {
                 .into_iter()
                 .map(|(id, _)| id),
         );
-        // The zones whose freeze state is in doubt (ADR-309): those that this process holds, and
+        // The zones whose freeze state is in doubt: those that this process holds, and
         // each that this generation brings under an id that the process had not read, with the
-        // doubt that its reading found (task 12g). The process keeps the reading of every such
+        // doubt that its reading found. The process keeps the reading of every such
         // zone, turned off, stopped or held back too, and with no witness held, so a zone turned on
         // later keeps its doubt, and the command applier knows the freeze state of the others
         // (R-W12-001).
@@ -342,7 +342,7 @@ impl ConfigManager {
             // A zone that waits for its move is judged where the generation serves the text that
             // it stages for it, changed or turned on: where that serves, the wait ends (D3). A
             // zone that waits frozen is judged by its own thaw, which chose its serial past the
-            // row, so the wait ends with it (task 10e). A wait for an owed result or a restart
+            // row, so the wait ends with it. A wait for an owed result or a restart
             // stays.
             // A zone that the rollback stops is judged whatever its wait for a move, so a stronger
             // stop of the gate wins over the rollback's (W10-003). A wait for a thaw, an owed
@@ -381,7 +381,7 @@ impl ConfigManager {
             let apex = apex_of(zone);
             let row = held.rows.get(&apex);
             // A zone whose freeze state is not certain is stopped through every generation, and
-            // is not judged (ADR-309). One that this generation brings under a fresh id stops here,
+            // is not judged. One that this generation brings under a fresh id stops here,
             // and the process keeps its doubt once the generation flips.
             if let Some((_, doubt)) = fresh.iter().find(|(fresh, _)| fresh == id) {
                 gate.stops.push((id.clone(), doubt.reason(id)));

@@ -5,14 +5,13 @@
 //! for certain. See `docs/07-dnssec-validation/05-clock-sanity-gate.md`.
 //!
 //! It also records the commit of the build. `TADORU_COMMIT` names it, and `GET /api/info` and
-//! `tadoru --version` show it (`docs/10-web-console/02-session-and-node.md`). The script runs no
+//! `tadoru --version` show it. The script runs no
 //! `git`, because a source archive has no repository.
 //!
 //! And it records the version that the binary names. `TADORU_RELEASE_VERSION` names it in a build
 //! of the release workflow: the version of `Cargo.toml`, or that version and `dev.N` in a build of
 //! main. `tadoru_core::effective_version` checks it, and a name of another version fails the build.
-//! Without it the binary names the version of `Cargo.toml`
-//! (`18-ops-polish/01-packaging-final.md`, "The version rules").
+//! Without it the binary names the version of `Cargo.toml`.
 
 #[path = "src/commit.rs"]
 mod commit;

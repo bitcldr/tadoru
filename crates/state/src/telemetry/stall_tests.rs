@@ -302,7 +302,7 @@ const BACK: &str = "the query log's write-ahead log is back to a size that needs
 /// An outside reader holds the log while rows come and the prune by age deletes them: the data
 /// stays within its size, no row goes by size, and the log grows. The warning comes once past an
 /// eighth of the size, not again at the next pass, and again once the log doubles. After the reader
-/// lets go, the next pass cuts the log and says it is back under (decision 733). Breaks: count the
+/// lets go, the next pass cuts the log and says it is back under. Breaks: count the
 /// log, and rows go by size; warn at each pass; no warning at the doubling.
 #[test]
 fn an_outside_reader_grows_the_log_and_the_log_says_so() {
@@ -378,7 +378,7 @@ fn a_failed_checkpoint_has_words_of_its_own() {
 }
 
 /// A log that a fold of the server holds gives no warning: the fold has its allowance and its
-/// cancel (ADR-325), and is not another program to close. The same log held by another connection
+/// cancel, and is not another program to close. The same log held by another connection
 /// warns. Break: no look at the fold, and the first pass warns of another connection.
 #[test]
 fn a_log_that_a_fold_holds_gives_no_warning() {
@@ -405,7 +405,7 @@ fn a_log_that_a_fold_holds_gives_no_warning() {
 }
 
 /// A recount of the lists on its own thread holds the log while it reads, with no fold: its log
-/// gives no warning that names another program (review LS-Y-001). The words of an outside reader
+/// gives no warning that names another program. The words of an outside reader
 /// with the same log are the control of `an_outside_reader_grows_the_log_and_the_log_says_so`.
 /// Break: no look at the recount, and the pass warns of another connection.
 #[test]
@@ -1223,7 +1223,7 @@ fn the_give_back_of_the_open_has_the_budget_of_a_pass() {
     assert!(free_pages(&reader) > 0, "control: pages are left");
     assert!(!mostly_free_now(&reader), "control: under the share");
     // The first prune that the test asks for comes after the first turn, so after the chunks that it
-    // gives back (review LS-X-003).
+    // gives back.
     let pruned = prune_now::ask(&path, 0);
     ready.release();
     pruned

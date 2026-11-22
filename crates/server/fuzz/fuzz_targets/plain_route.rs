@@ -1,6 +1,5 @@
 //! Fuzz the choices of a plain HTTP address: the way of a connection at its accept and after its
-//! PROXY header, what a request of a proxy asks for, and the answer of the challenge path
-//! (`11-console-parity/07-web-service.md`, "One port for plain DoH and HTTP-01").
+//! PROXY header, what a request of a proxy asks for, and the answer of the challenge path.
 //!
 //! The first octet chooses the mode at the accept, the mode of the request, the method, and
 //! whether the peer is listed in `proxy_protocol_from`, the peer is trusted, and the sender of a

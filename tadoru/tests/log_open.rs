@@ -1,5 +1,4 @@
-//! The query log opens beside the start, through the built binary
-//! (`10-web-console/06-query-log.md`).
+//! The query log opens beside the start, through the built binary.
 //!
 //! A gate of `state::telemetry::gate` holds the writer of the query log inside the first step of
 //! its upgrade, for as long as the test keeps a file. A server that opened the log before it
@@ -179,7 +178,7 @@ impl Roots {
     /// One request over the API socket, as HTTP/1.0 so the answer is not chunked: the status,
     /// the head and the body. The connect, the write and the read share one deadline of
     /// [`REQUEST_LIMIT`], so a server that takes the request and never answers fails the test
-    /// rather than hanging it past the limit of [`Roots::wait`] (review SS-K-001).
+    /// rather than hanging it past the limit of [`Roots::wait`].
     fn request(&self, line: &str, cookie: &str, body: &str) -> (u16, String, String) {
         let request = format!(
             "{line} HTTP/1.0\r\nHost: localhost\r\ncookie: {cookie}\r\n\
@@ -352,7 +351,7 @@ fn a_stop_while_the_query_log_opens_leaves_it_at_a_whole_step() {
 }
 
 /// The server answers DNS and its API while the gate holds the writer of the query log before its
-/// place settles, and the log opens once the gate lets go (review SS-P-008).
+/// place settles, and the log opens once the gate lets go.
 ///
 /// Breaks with the place settled on the start path: the gate then holds the start itself, and the
 /// socket never answers.
@@ -381,7 +380,7 @@ fn the_server_answers_while_the_place_of_the_query_log_settles() {
 }
 
 /// A peer that takes the request and never answers makes the exchange fail at its deadline, and
-/// does not hold it (review SS-K-001). The test waits for the answer 30 seconds at most, so a
+/// does not hold it. The test waits for the answer 30 seconds at most, so a
 /// broken exchange fails it rather than hanging it. Break: read on the thread of the caller, with
 /// no deadline, and the test fails at its outer wait.
 #[test]

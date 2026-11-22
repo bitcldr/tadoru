@@ -24,7 +24,7 @@ const FOCUS_RING = "focus-visible:ring-ring/50 rounded-md outline-none focus-vis
 // The blocking switch, at the right end of the top bar. It shows the state of
 // blocking as an icon and a word in its color. An operator and an admin can
 // turn blocking off from a menu, and on with one button. A viewer sees the
-// state and the countdown, with no menu and no button (ADR-007). At 360 px,
+// state and the countdown, with no menu and no button. At 360 px,
 // the words "Blocking on" and "Blocking off" are only for screen readers, and
 // the end time moves into the tooltip of the countdown. The design is in
 // docs/03-filter/01-blocking-switch.md. While the setting of blocking.toml

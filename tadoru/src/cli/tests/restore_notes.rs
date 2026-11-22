@@ -353,8 +353,7 @@ fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_
             .is_err_and(|error| error.to_string().contains("it has no journal")),
         "the checkpoint is no way out here: {checkpoint:?}"
     );
-    // A change of records is the stored `409` `zone-listed`, whose way out is the remake too
-    // (review MJ-A-001).
+    // A change of records is the stored `409` `zone-listed`, whose way out is the remake too.
     let listed = {
         use config::command::record_change::{
             CallerId, IdempotencyKey, QuotaScope, RecordSubmission,
@@ -437,7 +436,7 @@ fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_
         "the zone serves its journal"
     );
     // The time between the file of the clock and the start ahead is the outage of a stopped
-    // server, inside which a record waits for the resume (task 17).
+    // server, inside which a record waits for the resume.
     clock.resume().unwrap();
     let swept = manager.submit_record_expiry(&id, &clock, now + 1);
     assert!(

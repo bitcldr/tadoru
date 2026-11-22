@@ -1,4 +1,4 @@
-//! The watch of the certificate files (`11-console-parity/07-web-service.md`, decision 326).
+//! The watch of the certificate files.
 //!
 //! Every 30 seconds a task reads the metadata of each file that the running revision names, after
 //! symbolic links, and reads the files themselves only where it moved from `observed` or a read is
@@ -158,7 +158,7 @@ impl Reading {
 
 /// A slot that waits for the first read of its PKCS #12 file, because the password moved before
 /// the commit of its revision and nothing served before. It keeps the order of its reads and its
-/// refusal apart from a certificate, which it does not have yet (review PS-X-002).
+/// refusal apart from a certificate, which it does not have yet.
 #[derive(Debug)]
 pub(super) struct Awaiting {
     pub(super) file: std::path::PathBuf,
@@ -212,7 +212,7 @@ impl Listeners {
             return Ok(None);
         };
         if look == Look::Metadata && !self.moved(source) {
-            // A watch that does not read is due no more, so no reader waits for it (PS-A-005).
+            // A watch that does not read is due no more, so no reader waits for it.
             if source.is_pkcs12() {
                 self.pkcs12.forget_due();
             }
@@ -252,7 +252,7 @@ impl Listeners {
     ///
     /// A read of a PKCS #12 file stores only where the generation of its password still holds,
     /// and the whole store runs under the read lock of the book of the secrets, after the
-    /// publishing lock and the slots (ADR-343 point 7). So a read that took the old password
+    /// publishing lock and the slots. So a read that took the old password
     /// writes nothing after a write of the secret, not even a refusal.
     pub(super) fn store_certificate(&self, live: &config::Live, reading: Reading) -> Watched {
         let Reading {
@@ -358,7 +358,7 @@ impl Listeners {
             watched = match outcome {
                 Ok(watched) => {
                     watch.warned = None;
-                    // After a switch of source, the file of the new source now serves (PS-A-003).
+                    // After a switch of source, the file of the new source now serves.
                     current.file = file;
                     watched
                 }
@@ -486,7 +486,7 @@ impl Schedule {
     }
 
     /// After `look` ran at `now`. A look that the gate turned away stays due, and the time of the
-    /// content read does not move, so an hourly read that did not run still runs (PS-P-009).
+    /// content read does not move, so an hourly read that did not run still runs.
     fn after(&mut self, look: Look, now: Instant, watched: &Watched) {
         if *watched == Watched::Busy {
             self.due = Some(wider(look, self.due));

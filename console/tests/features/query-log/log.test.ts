@@ -1,4 +1,4 @@
-// One page of the query log, and the rule of the poll (ADR-053).
+// One page of the query log, and the rule of the poll.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 

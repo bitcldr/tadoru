@@ -24,7 +24,7 @@ use tokio::task::JoinHandle;
 
 pub use crate::chase::testing::{NOW, Signed};
 /// A fake SOCKS5 proxy and a fake HTTP proxy on loopback, which tunnel every destination to one
-/// origin and record what they were asked (`11-console-parity/08-outbound-proxy.md`).
+/// origin and record what they were asked.
 pub use crate::proxy::fake as proxy;
 
 /// The answer to each query: the bytes of the query in, the bytes of the reply out.

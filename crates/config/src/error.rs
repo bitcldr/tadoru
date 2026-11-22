@@ -24,7 +24,7 @@ pub struct ConfigError {
 }
 
 /// A rule whose refusal a client tells apart by its name, as the API gives it in the type of its
-/// problem (ADR-334 point 2, decision 388).
+/// problem.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rule {
     /// `record_expiry` turned on where the zone at its head holds an expiry time at or before now.

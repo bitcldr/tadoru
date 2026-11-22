@@ -1,6 +1,6 @@
 //! One ACME order from start to end: the account key, the order machine driven through the client,
 //! the challenges put in their tables and taken out after, the certificate written to the store, and
-//! the publish under the source generation (`08-encrypted-transports/06-acme.md`).
+//! the publish under the source generation.
 //!
 //! The renewal task decides when an order runs. This file runs one.
 
@@ -23,7 +23,7 @@ use crate::store::{AccountRecord, ChallengeLine, OrderRecord, Store, StoreError}
 pub const ORDER_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// How many times the task sends a command of a DNS-01 record that did not settle: the same id
-/// for an add, and a new id for each try of a removal (ADR-082).
+/// for an add, and a new id for each try of a removal.
 pub const DNS01_TRIES: usize = 3;
 
 /// How often the wait for the name servers asks again (step 3).
@@ -67,7 +67,7 @@ pub type Publish = Arc<
 
 /// A change of the record of one DNS-01 challenge. The command applier of `config` owns the
 /// journal of a zone, so the task hands the change to the binary, which makes the command of it
-/// from the live configuration (ADR-082).
+/// from the live configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Dns01Change {
     /// Add the record of `name`, a name of `acme_names`, with `value`, the digest of section 8.4,
@@ -98,7 +98,7 @@ pub struct Dns01Request {
 }
 
 /// Submits one try of a change of a record to the command applier, and answers how it ended, as
-/// `config` types it (ADR-082). The applier syncs a ledger and a journal, so the binary runs it on
+/// `config` types it. The applier syncs a ledger and a journal, so the binary runs it on
 /// a blocking thread, and the future waits for it.
 pub type Dns01Submit =
     Arc<dyn Fn(Dns01Request) -> Pin<Box<dyn Future<Output = AcmeOutcome> + Send>> + Send + Sync>;
@@ -592,7 +592,7 @@ impl Run<'_> {
                         }
                         // A refusal for now names the zone, its reason and the way out, as the
                         // applier gives it, such as the thaw of a frozen zone or the room of a
-                        // full set (`09-acme-dns01.md`). The order fails either way (ADR-082).
+                        // full set. The order fails either way.
                         let problem = match outcome {
                             AcmeOutcome::RefusedRetry(_) => "cannot go in now",
                             _ => "was refused",

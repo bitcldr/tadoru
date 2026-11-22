@@ -24,11 +24,11 @@ use crate::{ContentDigest, Emptied, Zone, ZoneId};
 mod tests;
 
 /// The most differences that the list of one zone keeps: the count of transactions of a
-/// checkpoint (ADR-070). A secondary that missed more changes takes the whole zone.
+/// checkpoint. A secondary that missed more changes takes the whole zone.
 pub const MAX_DIFFERENCES: usize = 1_000;
 
 /// The memory that the lists of every zone of a set hold together, by [`Differences::heap_size`]
-/// and the tables that index them (ADR-195 Decision 5). Past it, the oldest differences of the
+/// and the tables that index them. Past it, the oldest differences of the
 /// largest list go first.
 pub const DIFFERENCES_BUDGET: usize = 64 * 1024 * 1024;
 
@@ -55,7 +55,7 @@ pub struct Differences {
     heap: usize,
     list: Box<[Arc<Difference>]>,
     /// Why the list last started empty. It stays while the list gains differences, so a reader
-    /// of an empty list can name the reason (`03-ixfr.md`, "The decision in the pipeline").
+    /// of an empty list can name the reason.
     started: Emptied,
 }
 
@@ -149,7 +149,7 @@ impl Differences {
 
     /// Why the list last started empty: the reason of the publish that emptied it, or `Budget`
     /// where an eviction took its last difference. A reader reads it where the list is empty, so
-    /// an IXFR into a whole-zone time names it (`03-ixfr.md`, task 13).
+    /// an IXFR into a whole-zone time names it.
     pub fn started(&self) -> Emptied {
         self.started
     }
@@ -210,16 +210,16 @@ impl Differences {
 
     /// Whether the list ends at `zone`: its SOA is the SOA record of `zone` in exact form, the case
     /// of each name and the TTL included. A list that does not end at its zone reads as empty, with
-    /// the reason `stale` (`03-ixfr.md`, "The decision in the pipeline"). The digest is not
+    /// the reason `stale`. The digest is not
     /// computed again here: [`Zones::with_published`](crate::Zones::with_published) computed it from
     /// this very zone when it set the list, and [`Zones::differences`](crate::Zones::differences)
-    /// gives a list only for that zone (ADR-318).
+    /// gives a list only for that zone.
     pub fn ends_at(&self, zone: &Zone) -> bool {
         zone.soa_record()
             .is_some_and(|soa| wire_form(soa) == wire_form(&self.soa))
     }
 
-    /// The digest of the zone that the list ends at (`01-serial-witness.md`).
+    /// The digest of the zone that the list ends at.
     pub fn digest(&self) -> ContentDigest {
         self.digest
     }

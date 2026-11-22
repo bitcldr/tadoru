@@ -4,8 +4,6 @@
 //! Section 6 says how: every name in full, every ASCII letter of the owner and of some payload names
 //! in lowercase, and the records of a set in one order. This is wire format with no crypto, so it
 //! lives here. Phase 13 signs the same bytes that phase 07 checks.
-//!
-//! See `docs/07-dnssec-validation/02-signature-validation.md`.
 
 use core::cmp::Ordering;
 

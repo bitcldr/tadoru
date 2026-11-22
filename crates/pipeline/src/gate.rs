@@ -1,5 +1,4 @@
-//! The one point of admission for the queries of one connection
-//! (`08-encrypted-transports/07-proxy-protocol.md`).
+//! The one point of admission for the queries of one connection.
 //!
 //! A connection can carry many queries, and a revision can withdraw the trust that a connection
 //! was opened under while some of them run. So each connection holds a gate. `DnsService::handle`

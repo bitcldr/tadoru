@@ -1,5 +1,5 @@
-//! The stream mode of the fuzz target `pipeline` with the gate `Settings::ixfr` open
-//! (`12-zone-replication/03-ixfr.md`, task 18). The zones hold lists of differences that
+//! The stream mode of the fuzz target `pipeline` with the gate `Settings::ixfr` open.
+//! The zones hold lists of differences that
 //! `Zones::with_published` built, so a query reaches every path of tasks 12 to 14: the differences
 //! over TCP, the SOA over UDP, the whole-zone time, the descendants and the retained budget.
 //!
@@ -249,7 +249,7 @@ enum Expect {
 }
 
 /// The serial of the client of a query of `qtype` that passes the checks of its shape, 0 for an
-/// AXFR, or `None` where one of them answers it (`02-axfr.md`): an OPT record of a later version or
+/// AXFR, or `None` where one of them answers it: an OPT record of a later version or
 /// with a bad client subnet, a record in the answer or additional section, and an authority section
 /// that is not the one SOA of class IN at the name of the question for an IXFR, or not empty for
 /// an AXFR.

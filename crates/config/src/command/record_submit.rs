@@ -1,7 +1,7 @@
 //! The way of a change of records through the API into the applier, steps 1 to 17 of ADR-095
 //! Decision 5: the repeat of a key, the gates of the zone, the plan of the change, its room and
 //! its checks across files, the admission of its row against the quotas and the bounds of the
-//! audit (Decision 10), the refusals of the append that are known before the rows, the answers
+//! audit, the refusals of the append that are known before the rows, the answers
 //! that the key keeps, and the landing of a change that acts (steps 13 to 17, `settle.rs`): its
 //! journal, its pending row, its append, its publish and its settlement.
 //!
@@ -55,7 +55,7 @@ pub const RECORD_LIMITS: state::RecordLimits = state::RecordLimits {
 };
 
 /// How long a change waits where a bound of the audit holds it, in seconds: one tick of the
-/// checkpoints, which fold the journals (ADR-095 Decision 10).
+/// checkpoints, which fold the journals.
 pub const AUDIT_RETRY: u64 = 60;
 
 /// A bound of the audit that a start met.
@@ -275,7 +275,7 @@ fn answer_of(repeat: Repeat) -> Option<RecordChangeAnswer> {
 /// The answer that the row `row` of the key gives before the lock, where it gives one: a settled
 /// row of the same caller answers its stored answer, and `key-reused` for other lines. A pending
 /// row, whatever its lines, goes on to the lookup under the lock, which holds its zone, so a retry
-/// while the first request runs waits for it (ADR-095 Decision 5). So do no row, a row of another
+/// while the first request runs waits for it. So do no row, a row of another
 /// caller and a row whose answer does not read. The lookup before the lock of each request and
 /// [`ConfigManager::record_repeat`] share this one rule (review of task 10, R10A-3).
 fn before_the_lock(
@@ -300,7 +300,7 @@ pub const RECOVERY_OWED: &str = "An earlier change with this key waits for the s
                                  same key.";
 
 /// The detail of `recovery-owed` where only a later build decides the change, because the running
-/// revision does not read its journal (ADR-170 point 1): a restart of this build does not clear
+/// revision does not read its journal: a restart of this build does not clear
 /// it (review of the plan of task 10, T10P-004).
 pub const RECOVERY_LATER_BUILD: &str = "An earlier change with this key waits for a build of the \
                                         server that reads its journal, and a restart of this \
@@ -379,7 +379,7 @@ struct Refusal {
 impl ConfigManager {
     /// What the running revision `revision` reads of each journal, taken under the lock of the
     /// applier for every start of a record change, so the store pins each command whose place a
-    /// reading still needs (ADR-095 Decision 10). For each zone of an operator that the snapshot
+    /// reading still needs. For each zone of an operator that the snapshot
     /// serves, the journals of its chain that a reading reads, each from the floor of the chain:
     /// the current one to its end, and each that a cut replaced through its cut point. A journal
     /// behind a remake, of a deleted zone or of an archive is read by nothing. A journal that a
@@ -387,7 +387,7 @@ impl ConfigManager {
     /// the revision lists with no anchor serves its files, and its journals pin from 0: more than
     /// it must, which is the safe error. The header of the file of each zone is read under the
     /// lock and given to the chain, as the update path gives it, so a current journal that only
-    /// its header names is read too (ADR-079), and the fallback from 0 takes it as well. Only a
+    /// its header names is read too, and the fallback from 0 takes it as well. Only a
     /// journal file proven missing is no journal. A record, a chain or a header that does not
     /// read, a file that cannot be looked at, and a header that names another zone are each a
     /// `503`, as the maintainer chose, because bases that read too little would let a pinned
@@ -441,7 +441,7 @@ impl ConfigManager {
                 .join(crate::zones::DIR)
                 .join(id.as_str())
                 .join(crate::journal::FILE);
-            // Only a file proven missing is no journal (ADR-079). Any other error of the disk can
+            // Only a file proven missing is no journal. Any other error of the disk can
             // hide a journal that the running zone reads, so it holds the change back.
             let header = match std::fs::symlink_metadata(&path) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -511,7 +511,7 @@ impl ConfigManager {
         Ok(bases)
     }
 
-    /// The one entry point of [`super::Payload::RecordChange`] (ADR-095 Decision 1), up to step 12
+    /// The one entry point of [`super::Payload::RecordChange`], up to step 12
     /// of Decision 5 in this build. A repeat of a settled row answers before the lock. Under the
     /// lock: the check that the request is still wanted, the repeat by the key id, the published
     /// snapshot, the zone and its kind, the gates of the zone in their order, and `Zone::edit` with
@@ -635,7 +635,7 @@ impl ConfigManager {
             });
         };
         // Step 1, first under the lock: a zone that owes the result of a change of records tries
-        // it, at the clock of the request (task 7a3), and takes no change where it stays owed. A
+        // it, at the clock of the request, and takes no change where it stays owed. A
         // pending row that a start left waits for a start.
         match self.tried_barrier(change.zone(), clock) {
             Barrier::Open => {}
@@ -757,7 +757,7 @@ impl ConfigManager {
         }
         // A bare `*` holds for whatever is current, as no `If-Match` does, so it reads no version.
         // An empty list holds for no version, so it is stale whatever the version is, and reads
-        // none either: a version that is not known now does not turn it into a `503` (task 10b).
+        // none either: a version that is not known now does not turn it into a `503`.
         if let Some(precondition) = submission.precondition()
             && !precondition.is_any()
         {
@@ -799,7 +799,7 @@ impl ConfigManager {
             }
             Ok(Some(true)) => {
                 // A zone with no journal at all takes no checkpoint, as after a restore onto a new
-                // machine, so its way out is the remake (decision 538, review MJ-A-001).
+                // machine, so its way out is the remake.
                 let missing = std::fs::symlink_metadata(self.journal_path(id))
                     .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
                 let detail = match missing {
@@ -946,8 +946,8 @@ impl ConfigManager {
                 };
             }
         };
-        // Where the process holds the serial witness, the serial counts from the row of the apex
-        // (ADR-194 Decision 7), before the outcomes, the room and the checks count it. A change
+        // Where the process holds the serial witness, the serial counts from the row of the apex,
+        // before the outcomes, the room and the checks count it. A change
         // that no serial can take is a `503` that keeps nothing.
         let (applied, written) = match self.judge_writer(zone, *applied, scheme, (serial_at, now)) {
             Ok(judged) => judged,
@@ -1029,7 +1029,7 @@ impl ConfigManager {
         // stand-in of the digest, which has the length of the digest of the command that the
         // start draws.
         // A merge that the engine applied is pending whatever its counts: a change of notes
-        // alone adds and removes nothing (ZI2-P-005).
+        // alone adds and removes nothing.
         let outcomes = match merge {
             None => acting_outcomes(outcomes.lines(), applied.zone.soa().serial),
             Some((work, _)) => import_counts(&outcomes, work.import(), applied.zone.soa().serial),
@@ -1326,7 +1326,7 @@ impl ConfigManager {
     }
 
     /// The repeat lookup before the lock, alone, for a route that asks it before it takes a place
-    /// among the writers, and again where every place is taken (ADR-095 Decision 5): a settled row
+    /// among the writers, and again where every place is taken: a settled row
     /// of the same caller and request answers, and another request under the key is `key-reused`.
     /// Anything else goes on to the lock, where [`ConfigManager::submit_record_change`] looks
     /// again, so this writes nothing and holds nothing (review of the plan of task 10, T10P-007).
@@ -1345,7 +1345,7 @@ impl ConfigManager {
     /// request does not go on. A pending row, of this request or of another under the same key,
     /// which another writer of the ledger started, holds its zone as owing its result
     /// (`Owed::Started`) before the answer, so no writer of the zone's journal passes it until a
-    /// start decides it (ADR-095 Decision 6). A zone that owes a result already keeps it.
+    /// start decides it. A zone that owes a result already keeps it.
     fn locked_repeat(
         &self,
         row: Option<&state::RecordChange>,
@@ -1405,9 +1405,9 @@ pub(in crate::command) fn version_octets(version: &str) -> Option<[u8; 16]> {
 }
 
 /// The scheme of the serial and the default lifetimes of a change of `zone`: each from its
-/// `zone.toml`, else from `[zones]` of `server` (`08-zone-defaults.md`). A new NS set takes the
+/// `zone.toml`, else from `[zones]` of `server`. A new NS set takes the
 /// most specific key: `ns_ttl` of `zone.toml`, then of `[zones]`, then `default_ttl` of
-/// `zone.toml`, then of `[zones]` (ADR-334 point 9). A lifetime that is no lifetime is a defect,
+/// `zone.toml`, then of `[zones]`. A lifetime that is no lifetime is a defect,
 /// because config bounds it, so it is a `500`.
 fn edit_settings(
     zone: &zone::Zone,
@@ -1666,7 +1666,7 @@ pub(super) mod tests {
 
     /// The record route writes the times of what it changes: a record that it adds takes the time
     /// of its frame, one that it turns off takes the time of the turn and its off flag, and one
-    /// that it removes loses its row (ADR-307 Decision 5). Break: queue nothing in the settle of a
+    /// that it removes loses its row. Break: queue nothing in the settle of a
     /// record change.
     #[test]
     fn a_record_change_writes_the_times_of_what_it_changes() {
@@ -2008,7 +2008,7 @@ pub(super) mod tests {
     }
 
     /// A rename of the account and another `If-Match` get the first answer of the key: a repeat
-    /// compares the caller id and the fingerprint alone (ADR-095 Decision 4). A stored
+    /// compares the caller id and the fingerprint alone. A stored
     /// `version-moved` holds after the version comes back, so a refusal under a key never turns
     /// into an apply.
     #[test]
@@ -3635,7 +3635,7 @@ pub(super) mod tests {
 
     /// A key of a change of `v3` used again by the same lines with a note, of `v4`, is
     /// `key-reused`, and so is the other way, while a repeat of the same lines gets the stored
-    /// answer (task 14).
+    /// answer.
     #[test]
     fn a_key_is_reused_across_the_two_fingerprints() {
         let (_dir, manager, _live) = serving();
@@ -3688,8 +3688,7 @@ pub(super) mod tests {
     }
 
     /// A refusal of the zone at a note and at a replace item is stored with the list, the index
-    /// and the excerpt of that line, which quotes no comment, and a repeat gets the same bytes
-    /// (task 14).
+    /// and the excerpt of that line, which quotes no comment, and a repeat gets the same bytes.
     #[test]
     fn a_refusal_at_a_note_or_a_replace_item_is_stored_with_its_line() {
         let (_dir, manager, _live) = serving();
@@ -3953,7 +3952,7 @@ pub(super) mod tests {
     /// An NS set that a change adds with no lifetime takes the most specific key, as each level
     /// joins: `default_ttl` of `[zones]`, then of `zone.toml`, then `ns_ttl` of `[zones]`, which
     /// wins over `default_ttl` of `zone.toml`, then `ns_ttl` of `zone.toml`. An A record of the same
-    /// change keeps the `default_ttl` in force at each level (ADR-334 point 9). Each change lands,
+    /// change keeps the `default_ttl` in force at each level. Each change lands,
     /// and the published zone serves both sets at those lifetimes. The keys hold through a
     /// restart from the same roots, where the next change lands with them, and through a rollback
     /// to them from distinct values of the server and the zone (review NT-002).
@@ -4254,7 +4253,7 @@ pub(super) mod tests {
     }
 
     /// A set past the room notes the zones with updates due, stores nothing, and the same key
-    /// goes on once a checkpoint of one frees its room (ADR-094).
+    /// goes on once a checkpoint of one frees its room.
     #[test]
     fn a_set_past_the_room_notes_the_zones_with_updates_due() {
         use crate::command::updates::tests::{add_room_zone, other_command};
@@ -4316,7 +4315,7 @@ pub(super) mod tests {
     }
 
     /// A bound of the text that drifted below the records that a change removes is a `503` that
-    /// stores nothing, and the same key goes on once it is counted again (ADR-094).
+    /// stores nothing, and the same key goes on once it is counted again.
     #[test]
     fn a_bound_that_drifted_is_counted_again() {
         let (_dir, manager, _live) = serving();
@@ -4621,7 +4620,7 @@ pub(super) mod tests {
 
     /// The tick asks the barrier of a zone before it reads the zone: an owed zone whose head is
     /// at its journal, and which the reading would drop as below its limits, is refused with the
-    /// barrier, and its failure is kept (ADR-095 Decision 6).
+    /// barrier, and its failure is kept.
     #[test]
     fn the_tick_asks_the_barrier_before_it_reads_the_zone() {
         let (_dir, manager, _live) = serving();

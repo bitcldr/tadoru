@@ -3,9 +3,9 @@
 //!
 //! The resume trusts the wall clock as it is and ends a hold of the clock, and an open outage of a
 //! stopped server. The gate `Wrong` refuses it. It sits outside `/api/zones/{id}`, because `clock`
-//! is a valid zone id (review ZE-A-017). The caller needs the role `operator` or `admin`, and the
+//! is a valid zone id. The caller needs the role `operator` or `admin`, and the
 //! kernel's word on the socket proves an operator for it, as ADR-156 point 15 decided, and a
-//! credential that arrives wins over it (ADR-087).
+//! credential that arrives wins over it.
 //!
 //! A resume changes the state of the clock of this node and no configuration, so it makes no
 //! command in the ledger. It has no durable audit and no replay by a key: a second resume trusts
@@ -73,8 +73,8 @@ pub async fn resume(
         return off().into_response();
     };
     // The lock, the sample and the verdict of the gate are taken on the blocking pool, in that
-    // order, because a write syncs the disk (review ZC3-P-002).
-    // A panic inside the call is a broken clock, as a poisoned lock is (review ZC3-A-002).
+    // order, because a write syncs the disk.
+    // A panic inside the call is a broken clock, as a poisoned lock is.
     let answer = match tokio::task::spawn_blocking(move || clock.resume()).await {
         Ok(answer) => answer,
         Err(_) => Err(ResumeRefused::Poisoned),

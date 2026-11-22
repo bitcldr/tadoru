@@ -495,8 +495,8 @@ fn a_serve_never_goes_back_moves_its_first_serial_or_passes_the_bound() {
     assert_eq!(serials, [3, 100 + HALF - 1]);
 }
 
-/// The witness reads the one rule of RFC 1982 in the server, `dns_proto::is_ahead`
-/// (`02-axfr.md`). By hand at the edges: a serial equal to itself, one step across the wrap in
+/// The witness reads the one rule of RFC 1982 in the server, `dns_proto::is_ahead`.
+/// By hand at the edges: a serial equal to itself, one step across the wrap in
 /// each direction, the last distance that is ahead, and 2^31 apart in each direction, which is no
 /// order. Then a seeded sweep, with the edge distances from each seed, against the rule as RFC
 /// 1982 section 3.2 words it, and a serve across the wrap with a serve back as its control.
@@ -673,7 +673,7 @@ fn each_way_in_past_the_limit_is_refused() {
         .record(&[WitnessWrite::Serve(served("h7.test", 1, 2))])
         .unwrap();
     // A reset of an apex with no zone deletes its witness row, and its place goes with it at once,
-    // though its quarantine row stays: the two tables have limits of their own (ADR-177).
+    // though its quarantine row stays: the two tables have limits of their own.
     audited(
         &store,
         &[WitnessWrite::Forget {

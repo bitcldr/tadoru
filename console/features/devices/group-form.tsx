@@ -44,12 +44,12 @@ type GroupFormProps = {
   onDone: (entry: Entry, edited: boolean) => void
 }
 
-// One [[group]] of clients.toml in the form drawer (ADR-049). "Done" puts it
+// One [[group]] of clients.toml in the form drawer. "Done" puts it
 // in the draft, and "Save changes" sends it. The name of a group does not
-// change after its add (decision 156), so only a new group has an input for
+// change after its add, so only a new group has an input for
 // it. The ids of the lists come from GET /api/blocking as the form opens.
-// The own names of the group are two text areas, one name on each line
-// (decision 158). The design is in docs/03-filter/03-devices.md, under "The
+// The own names of the group are two text areas, one name on each line.
+// The design is in docs/03-filter/03-devices.md, under "The
 // form of a group".
 export function GroupForm({ open, onClose, finalFocus, ...rest }: GroupFormProps) {
   const { t } = useTranslation()

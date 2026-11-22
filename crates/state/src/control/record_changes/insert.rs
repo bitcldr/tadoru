@@ -1,4 +1,4 @@
-//! The start of a row of `record_changes`, with its command and its zone (ADR-095, Decision 6).
+//! The start of a row of `record_changes`, with its command and its zone.
 
 use std::num::NonZeroU64;
 
@@ -16,11 +16,11 @@ use super::stored::stored_between;
 use crate::error::StoreError;
 
 /// The request that every row of a record change holds, and the command that it records, of
-/// origin `api` by the user `user` (ADR-095 Decision 1).
+/// origin `api` by the user `user`.
 #[derive(Debug, Clone, Copy)]
 pub struct RecordRequest<'a> {
     pub key: RecordKey,
-    /// The caller id, which never changes (ADR-095 Decision 4).
+    /// The caller id, which never changes.
     pub caller: &'a str,
     pub fingerprint: [u8; 32],
     /// The field lines of `If-Match` joined with `, `, where the request sent one.
@@ -33,7 +33,7 @@ pub struct RecordRequest<'a> {
     pub user: &'a str,
     /// Whether the row counts against the quotas of its zone and of the server: not for a caller of
     /// the socket or an account with the role `admin`, which count against their own caller
-    /// quotas alone (ADR-095 Decision 10). The row keeps it, whatever the role becomes.
+    /// quotas alone. The row keeps it, whatever the role becomes.
     pub counts_shared_quotas: bool,
     pub summary: &'a str,
     /// The route the row comes from, which the row keeps whatever its result.
@@ -125,8 +125,8 @@ impl RecordStart {
 /// How many command ids a start draws, the first and three more, before it gives up.
 const DRAWS: usize = 4;
 
-/// The quotas of record changes in the window, and the bounds of their audit, which config sets
-/// (ADR-095 Decision 10). Each is at least 1, so a start past a quota always has a counted row.
+/// The quotas of record changes in the window, and the bounds of their audit, which config sets.
+/// Each is at least 1, so a start past a quota always has a counted row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecordLimits {
     /// The journal rows of one caller.
@@ -185,7 +185,7 @@ pub enum RecordStarted {
     /// The start would pass a quota, so nothing is written.
     OverQuota(RecordOverQuota),
     /// The pinned commands of the zone are at their bound, so this journal start is refused, with
-    /// nothing written, until a checkpoint folds the journal (ADR-095 Decision 10).
+    /// nothing written, until a checkpoint folds the journal.
     PinnedZone,
     /// The pinned commands of the server are at their bound, so this journal start is refused,
     /// with nothing written.
@@ -199,7 +199,7 @@ pub enum RecordStarted {
 
 /// The first bound that a start of a record change meets, in the order of the start: a quota,
 /// then, for a journal start, the pinned commands of its zone and of the server, then the room of
-/// the audit (ADR-095 Decisions 5 and 10). A start answers each as the [`RecordStarted`] of the
+/// the audit. A start answers each as the [`RecordStarted`] of the
 /// same name, and [`ControlStore::admit_record_change`] gives it before a start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordBound {
@@ -234,14 +234,14 @@ impl From<RecordBound> for RecordStarted {
 
 impl ControlStore {
     /// Start a record change with its command and its zone, in one SQL transaction, as `start`
-    /// gives it for the command id that the transaction draws (ADR-095 Decision 6). So the body
+    /// gives it for the command id that the transaction draws. So the body
     /// of a settled answer names its own command. It writes, in the order that the triggers of
     /// migration 10 ask, the row of `commands`, of origin `api` with no revision at the state that
     /// follows the start, its one row of `command_zones`, and the row of `record_changes`. A
     /// settled start finishes the command at `now`.
     ///
-    /// The command id is `records:`, the hex of the key id, `:` and 16 random octets in hex
-    /// (Decision 4). The summary, the user and the problem are cut to [`MAX_TEXT`] at a character
+    /// The command id is `records:`, the hex of the key id, `:` and 16 random octets in hex.
+    /// The summary, the user and the problem are cut to [`MAX_TEXT`] at a character
     /// boundary, as the excerpt is cut by its type. A caller, a precondition, a revision or a zone
     /// that a row does not keep is refused before the lock, and a start that a row does not keep is
     /// refused with nothing written.

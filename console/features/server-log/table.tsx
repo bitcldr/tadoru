@@ -13,8 +13,8 @@ import { foldOf, levelWord, lineTime } from "@/features/server-log/lines"
 // The rows that the user unfolded, by the seq of their line, and the change of one.
 export type Fold = { open: ReadonlySet<number>; onFold: (seq: number, open: boolean) => void }
 
-// The lines of one page, newest first: the time, the level and the line as the log wrote it
-// (docs/07-parity/05-server-log.md, "The table"). A line of text wraps, so the rows have no fixed
+// The lines of one page, newest first: the time, the level and the line as the log wrote it.
+// A line of text wraps, so the rows have no fixed
 // height, and a page holds 500 lines at most, so the table keeps every row in the DOM. The browser
 // does not move the view when lines come in above it.
 export function LineTable({
@@ -127,7 +127,7 @@ function Time({ line, range }: { line: LogLine; range: ServerLogRange }) {
 
 const LEVEL_CLASS = { crimson: "text-crimson", ochre: "text-ochre", muted: "text-muted-foreground" } as const
 
-// The word of the level carries it, so the color is never alone (03-design-system.md, "Color").
+// The word of the level carries it, so the color is never alone.
 // A phone has no head row with the tip of the levels, so there the word opens its own meaning.
 function Level({ line, tip = false }: { line: LogLine; tip?: boolean }) {
   const { t } = useTranslation()
@@ -149,7 +149,7 @@ function Level({ line, tip = false }: { line: LogLine; tip?: boolean }) {
 // hidden="until-found", the rest stays in the DOM with it, so the find of the browser still finds
 // it, and a find that opens it unfolds the row (the event beforematch). The rest is then a block
 // while it is folded, because the browser hides content of until-found only in a box that is not
-// inline. Elsewhere, such as in an older Safari, the rest has a plain hidden (SL4-A-001). React
+// inline. Elsewhere, such as in an older Safari, the rest has a plain hidden. React
 // types `hidden` as a boolean, so a layout effect sets until-found before the browser paints.
 function Text({ line, fold }: { line: LogLine; fold: Fold }) {
   const { t } = useTranslation()
@@ -203,7 +203,7 @@ function untilFound(): boolean {
 }
 
 // The name of the column Level, with a popup that says what each level means. A tap, a click,
-// Enter or Space opens it. A resting pointer opens nothing, as for every help popup (decision 536).
+// Enter or Space opens it. A resting pointer opens nothing, as for every help popup.
 function LevelTip({ label }: { label: string }) {
   const { t } = useTranslation()
   return (

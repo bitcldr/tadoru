@@ -14,7 +14,7 @@ type EmptyPageProps = {
 
 // A page of the map that has no content yet. It shows its title and an
 // empty state that says what goes there. It offers no action, because the
-// action does not exist yet (ADR-007).
+// action does not exist yet.
 export function EmptyPage({ title, description, emptyTitle = "emptyPage.title" }: EmptyPageProps) {
   const { t } = useTranslation()
   return (

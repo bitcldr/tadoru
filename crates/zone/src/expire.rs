@@ -1,4 +1,4 @@
-//! The sweep of aging (ADR-156 point 8): which timed records of a zone are stale, and which of them
+//! The sweep of aging: which timed records of a zone are stale, and which of them
 //! a sweep never removes (`09-authoritative-zones/05-dynamic-updates.md`, the aging tasks of
 //! `10-dynamic-updates-later.md`).
 //!
@@ -88,8 +88,7 @@ pub struct Kept {
     pub left: usize,
 }
 
-/// A zone that no sweep takes, of aging or of expiry. The scheduler passes over each of these too
-/// (ADR-156 point 14).
+/// A zone that no sweep takes, of aging or of expiry. The scheduler passes over each of these too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum NotSwept {
     #[error("this server makes the zone itself, and it takes no sweep")]
@@ -107,7 +106,7 @@ pub enum NotSwept {
     #[error("the change of the sweep does not replay onto the zone, a defect of this build")]
     Unreplayable,
     /// The zone does not turn its expiry times on (`record_expiry`), so no record of it goes at
-    /// its expiry time, whatever a replay left it (ADR-334 point 2). Only
+    /// its expiry time, whatever a replay left it. Only
     /// [`Zone::remove_expired`] gives it.
     #[error("the zone does not turn its expiry times on")]
     ExpiryOff,
@@ -151,7 +150,7 @@ pub(crate) enum Protection {
 }
 
 /// The deadline of a record of time `time`: the time past both intervals, in seconds since 1970,
-/// or `None` where it overflows, which is a deadline never reached (ADR-156 point 6).
+/// or `None` where it overflows, which is a deadline never reached.
 pub(crate) fn deadline(time: u64, no_refresh: u64, refresh: u64) -> Option<u64> {
     time.checked_add(no_refresh)?.checked_add(refresh)
 }
@@ -162,7 +161,7 @@ pub(crate) fn deadline(time: u64, no_refresh: u64, refresh: u64) -> Option<u64> 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Stale {
     pub(crate) newest: Refreshed,
-    /// The least timed member, protected or not, which orders groups of one age (ADR-156 point 8).
+    /// The least timed member, protected or not, which orders groups of one age.
     pub(crate) least: Record<'static>,
     /// In canonical DNS order.
     pub(crate) removes: Vec<Record<'static>>,
@@ -241,7 +240,7 @@ pub(crate) fn select(groups: &[(usize, u64)], base: u64, limits: Limits) -> Sele
 
 impl Zone {
     /// One sweep of aging of this zone at `now`, a time of the running clock of aging, with the
-    /// intervals of `aging` (ADR-156 point 8). The stale groups go whole, the oldest first by their
+    /// intervals of `aging`. The stale groups go whole, the oldest first by their
     /// newest member, then in canonical DNS order, while the records that the sweep removes stay
     /// within 1,000 and its frame within 1 MiB. The first group that does not fit waits, with every
     /// group after it, for a later sweep (`Kept::left`). A first group that alone passes the bound
@@ -287,7 +286,7 @@ impl Zone {
             }
         }
         // The oldest first by the newest member, then by the least record of the whole group,
-        // its protected members included (ADR-156 point 8). Review found the least record that the
+        // its protected members included. Review found the least record that the
         // group removes taken in its place (A4C-003).
         candidates.sort_by(|one, other| {
             one.newest
@@ -380,12 +379,12 @@ impl Zone {
     }
 
     /// The protection of each record that a sweep never removes, by its identity, judged on this
-    /// zone, the zone before the sweep (ADR-156 point 8). The SOA never has a time, so it needs no
+    /// zone, the zone before the sweep. The SOA never has a time, so it needs no
     /// entry. The NS records of the apex, and the A and AAAA records at the owner of a server that
     /// one of them names inside the zone, are `NsAddress`. The NS records of each cut, and the
     /// address records of a server that one of them names inside the zone, glue or not, are `Glue`
-    /// where no other rule took them. The DS records of a cut are not protected: they can age
-    /// (ADR-164). Review found that removing an NS record of a cut can leave its glue below no cut,
+    /// where no other rule took them. The DS records of a cut are not protected: they can age.
+    /// Review found that removing an NS record of a cut can leave its glue below no cut,
     /// which the zone refuses, so every sweep after it failed (A4P-001).
     pub(crate) fn protection(&self) -> HashMap<RecordKey, Protection> {
         let mut protected: HashMap<RecordKey, Protection> = HashMap::new();

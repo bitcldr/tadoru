@@ -1,5 +1,5 @@
 // The picker of the public forwarders of features/settings/forwarder-picker.tsx, rendered in its
-// drawer (docs/07-parity/02-forwarders.md, "The picker", ADR-088 point 8). Enter in "Find a
+// drawer. Enter in "Find a
 // service" sends nothing and picks nothing, because the picker has no form element, and each link
 // that opens a new tab has rel="noopener noreferrer". GET /api/forwarders/catalog is a stub. Each
 // assert compares a text, a number or a boolean, never an element.

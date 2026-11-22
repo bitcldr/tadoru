@@ -63,8 +63,8 @@ type TransfersDrawerProps = {
 }
 
 // "Transfers and NOTIFY of home.arpa": the form drawer of the settings of
-// zone.toml that the panel shows, then its review in the same drawer
-// (ADR-049, ADR-051). The form lives inside the drawer, so each open starts
+// zone.toml that the panel shows, then its review in the same drawer.
+// The form lives inside the drawer, so each open starts
 // from the read. The design is in docs/06-serve/04-zone-replication.md,
 // under "Change the transfers of a zone".
 export function TransfersDrawer({ open, onClose, onClosed, finalFocus, name, ...rest }: TransfersDrawerProps) {
@@ -184,7 +184,7 @@ function TransfersForm({ onClose, rows, replication, tag, limits, saving, onSave
       : null
 
   // Each view has its own key, so a change of view always mounts a new
-  // footer, and the Cancel that goes ends the arm (ADR-052).
+  // footer, and the Cancel that goes ends the arm.
   if (view === "review") {
     return (
       <div key={view} className="flex min-h-0 flex-1 flex-col">

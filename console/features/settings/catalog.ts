@@ -127,7 +127,7 @@ export function safeLink(text: string): string | null {
   }
 }
 
-// What a pick does with the entries in the field now (decision 358).
+// What a pick does with the entries in the field now.
 export type ListMode = "replace" | "add"
 
 // The lines of an input that are not blank, each without the spaces at its ends.
@@ -175,7 +175,7 @@ export function resolutionInput(
 }
 
 // The line of recurse shows, and the pick sets "Resolution mode" to forward, where the picker of
-// Forwarders opens while the draft has the mode at recurse (decision 359). A forward by name
+// Forwarders opens while the draft has the mode at recurse. A forward by name
 // works in both modes.
 export function setsForward(target: PickerTarget, resolution: string | undefined): boolean {
   return target === "forwarders" && resolution === "recurse"
@@ -226,7 +226,7 @@ export function outcomeOfUse(
   return { kind: "use", changes: pickChanges(target, inputs, { entries: choice.entries, mode }) }
 }
 
-// The view of the entry form of a forward: the form, or the picker in its place (ADR-050). "Back"
+// The view of the entry form of a forward: the form, or the picker in its place. "Back"
 // and "Use this forwarder" go back to the form. A close by the user in the picker acts as "Back".
 // A close in the form gives "drawer": the drawer applies ADR-049, point 4. The entry form sends
 // no close: the drawer runs "Back" for each close in the picker, and handles the rest itself.

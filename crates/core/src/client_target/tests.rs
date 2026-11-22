@@ -955,7 +955,7 @@ fn a_tcp_entry_is_a_plain_target_over_tcp() {
 }
 
 /// `tcp://` and a host name is a named target asked over TCP alone, on port 53 or the port that it
-/// names, with or without the transport `tcp` (11.05 task 21). Another transport disagrees with the
+/// names, with or without the transport `tcp`. Another transport disagrees with the
 /// scheme. Port 0, a name that is no name of a certificate, a name under `onion`, a name in
 /// brackets and a list of addresses are refused, each by its rule. Breaks: read `tcp://name` as a
 /// target over UDP; keep the refusal of `forwarders` for a name.

@@ -1,9 +1,9 @@
 //! The routes and the password of the outbound proxy that each request of the server for itself
-//! reads (`11-console-parity/08-outbound-proxy.md`, task 15, ADR-346).
+//! reads.
 //!
 //! One [`Ways`] for the run holds the handle of each caller. Its clones share them:
 //!
-//! - the password of the forwarders, whose pools key a tunnel by its stamp (task 11), of the lists,
+//! - the password of the forwarders, whose pools key a tunnel by its stamp, of the lists,
 //!   of ACME and of the update check;
 //! - the routes of the revision in force, which ACME, the update check and the secret task read.
 //!   The forwarders take the routes of each revision in their settings, and the lists those of the
@@ -72,7 +72,7 @@ impl Ways {
         self.acme.set_password(password.clone());
         self.updates.set_password(password);
         // A revision can come between the try of the change and this, so the password is held to
-        // the routes of now too, with the same warning (review PW-A-103).
+        // the routes of now too, with the same warning.
         warn_misfit(&self.routes.load(), self.password.load().as_deref());
     }
 

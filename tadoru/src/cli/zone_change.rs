@@ -1,5 +1,5 @@
-//! `tadoru zone change`: the record route over the socket (ADR-095 Decision 11), with the sets to
-//! replace and the notes of records (ADR-334 point 8).
+//! `tadoru zone change`: the record route over the socket, with the sets to
+//! replace and the notes of records.
 //!
 //! The command reads the version of the records, sends the change with that version as `If-Match`
 //! and a random key of its own as `Idempotency-Key`, and says what each line did. Every try of one

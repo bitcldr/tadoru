@@ -8,11 +8,11 @@
 //! that the audit row names.
 //!
 //! Version 2 of an intent also holds, for each apex, the EXPIRE that the command states and the
-//! quarantine row that it writes, before and after (ADR-195). Its fingerprint covers both. An audit
+//! quarantine row that it writes, before and after. Its fingerprint covers both. An audit
 //! row of version 1 keeps its own form, so it still settles by its own fingerprint.
 //!
 //! Version 3 also holds the arc of old serials of each quarantine row, before and after, and the
-//! arc that a `raise` states (ADR-322). An audit row of version 1 or 2 keeps its form the same way.
+//! arc that a `raise` states. An audit row of version 1 or 2 keeps its form the same way.
 
 use super::{OldSerials, SerialWitness, WitnessRow, WitnessState};
 

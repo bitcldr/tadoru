@@ -1,4 +1,4 @@
-//! The types of a row of `record_changes` (ADR-095, Decision 6). Each holds its bounds, so a row
+//! The types of a row of `record_changes`. Each holds its bounds, so a row
 //! that a type holds is a row that the table takes, and a reader that gets one holds a row that
 //! the table keeps.
 
@@ -25,11 +25,11 @@ pub(crate) fn answers_at(settled: Option<i64>, now: i64) -> bool {
     }
 }
 
-/// The most octets of the excerpt of a refused line (ADR-095 Decision 2).
+/// The most octets of the excerpt of a refused line.
 pub const MAX_EXCERPT: usize = 200;
 /// The most lines of a request, `set_ttl` items included, and so the most outcomes of a row.
 pub const MAX_RECORD_LINES: usize = 1000;
-/// The most octets of a stored answer (ADR-095 Decision 6).
+/// The most octets of a stored answer.
 pub const MAX_ANSWER: usize = 16 * 1024;
 
 /// The key id of a record change: the first 16 octets of the hash of a caller and a key (ADR-095
@@ -80,8 +80,7 @@ impl RecordPlace {
     }
 }
 
-/// The version of the inputs of the records of a zone, which the `ETag` of an answer names
-/// (ADR-095 Decision 7).
+/// The version of the inputs of the records of a zone, which the `ETag` of an answer names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecordsVersion([u8; 16]);
 
@@ -95,7 +94,7 @@ impl RecordsVersion {
     }
 }
 
-/// One of the seven lists of a request (ADR-095 Decision 2, ADR-334 point 8), in the order of the
+/// One of the seven lists of a request, in the order of the
 /// fingerprint `v4`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordList {
@@ -177,8 +176,8 @@ impl RecordOutcome {
     }
 }
 
-/// Which route a row of a key came from: a change of records, or the merge of a zone file
-/// (`11-console-parity/01-zone-editing.md`, "The import into a zone that exists"). A row keeps it
+/// Which route a row of a key came from: a change of records, or the merge of a zone file.
+/// A row keeps it
 /// as `kind`, and it never changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordKind {
@@ -373,7 +372,7 @@ impl RecordRefusal {
 }
 
 /// The status of a refusal or a failure that the row keeps: 400 to 599, and never `429` or `503`,
-/// which say "send it again" and record no row (ADR-095 Decision 9).
+/// which say "send it again" and record no row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProblemStatus(u16);
 
@@ -401,7 +400,7 @@ impl AnswerBody {
     }
 }
 
-/// Where a record change stands (ADR-095 Decision 6).
+/// Where a record change stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecordResult {
     /// Before its append settles, at the place that the append means. A pending row keeps no
@@ -482,7 +481,7 @@ impl RecordChange {
         &self.command
     }
 
-    /// The caller id, which never changes (ADR-095 Decision 4).
+    /// The caller id, which never changes.
     pub fn caller(&self) -> &str {
         &self.caller
     }

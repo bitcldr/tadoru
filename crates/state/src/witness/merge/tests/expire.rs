@@ -1,4 +1,4 @@
-//! The merge of the largest EXPIRE and of the quarantine rows (task 6a, ADR-195, ADR-177).
+//! The merge of the largest EXPIRE and of the quarantine rows.
 
 use super::*;
 use crate::witness::{MAX_QUARANTINE_ROWS, OldSerials, QuarantineRow, UNKNOWN_EXPIRE};
@@ -180,7 +180,7 @@ fn a_larger_expire_alone_fences_no_row() {
     }
 }
 
-/// The quarantine rows come in by the union of their apexes (ADR-195). For an apex on both sides
+/// The quarantine rows come in by the union of their apexes. For an apex on both sides
 /// the later deadline and the larger EXPIRE stay, each from its own side, with the id of the
 /// command whose deadline stays, the one of this node where the two are equal. A row of one side
 /// alone stays or comes in as it is. A row whose deadline passed counts nowhere: a passed row of
@@ -304,7 +304,7 @@ fn an_apex_with_a_quarantine_row_and_no_witness_row_on_one_side() {
 }
 
 /// A union of the quarantine rows past their own limit fails before any change, and names the
-/// union and the limit (ADR-177). An apex on both sides counts once. The control: once one row of
+/// union and the limit. An apex on both sides counts once. The control: once one row of
 /// this node has passed its deadline, the same merge lands, because a passed row counts on neither
 /// side: the passed row of this node goes, and the passed row of the copy stays out.
 #[test]
@@ -664,7 +664,7 @@ fn a_copy_row_whose_deadline_passes_its_own_expire_merges() {
 
 /// A passed quarantine row of the copy comes in where a witness row of the merged store stands at
 /// its apex, of this node or of the copy, because the prune keeps such a row, and stays out where
-/// none stands (ADR-322 point 5). The control: a row before its deadline comes in either way.
+/// none stands. The control: a row before its deadline comes in either way.
 #[test]
 fn a_passed_row_of_the_copy_comes_in_beside_a_witness_row_of_either_side() {
     let (_dir, local) = store();
@@ -699,8 +699,8 @@ fn put_old(dir: &tempfile::TempDir, name: &str, old: OldSerials) {
 }
 
 /// The merge keeps, for an apex on both sides, the shortest arc that holds both arcs of old
-/// serials, and every serial where one side holds every serial, as a copy of an older build does
-/// (ADR-322 point 6). The controls: an apex on one side keeps its own arc, and a second merge
+/// serials, and every serial where one side holds every serial, as a copy of an older build does.
+/// The controls: an apex on one side keeps its own arc, and a second merge
 /// changes nothing. Break: the union keeps the local arc, and the first case holds 10 to 20.
 #[test]
 fn the_merge_takes_the_shortest_arc_of_both_sides() {

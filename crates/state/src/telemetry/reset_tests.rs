@@ -237,7 +237,7 @@ fn the_main_file_goes_first() {
 /// SR-P-005: the state that a crash leaves at each point of a reset after its first removal, and
 /// the next start. Each one finishes the reset: the store opens empty and sound, the reason comes
 /// from the marker, and the marker goes. A marker beside the whole store is in
-/// `reset_found_tests.rs` (task 19c). Break: read a marker as nothing to do.
+/// `reset_found_tests.rs`. Break: read a marker as nothing to do.
 #[test]
 fn a_crash_at_each_point_of_a_reset_is_finished_by_the_next_start() {
     let reason = Emptied::Room {
@@ -432,7 +432,7 @@ fn a_marker_that_does_not_go_keeps_telemetry_off_and_a_later_start_keeps_its_row
         let telemetry = started(asked(&roots, Storage::Memory));
         assert_eq!(telemetry.store.lifecycle(), Lifecycle::Ready, "{step}");
         // A marker that did not go says that the removals were done, so this start finishes the
-        // reset with its reason (review QP-A-001). A sync that failed came after the marker went.
+        // reset with its reason. A sync that failed came after the marker went.
         match step {
             "unlink" => assert!(
                 matches!(
@@ -467,7 +467,7 @@ fn a_marker_that_does_not_go_keeps_telemetry_off_and_a_later_start_keeps_its_row
 }
 
 /// A directory at the name of the marker reads as a marker that does not read, and cannot be
-/// removed: telemetry stays off, and the directory stays for a person (review SR-X-001). Break:
+/// removed: telemetry stays off, and the directory stays for a person. Break:
 /// warn and go on to `Ready`.
 #[test]
 fn a_directory_at_the_name_of_the_marker_keeps_telemetry_off() {

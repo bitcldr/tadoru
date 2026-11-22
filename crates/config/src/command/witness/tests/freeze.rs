@@ -1,4 +1,4 @@
-//! `freeze-uncertain` (task 12 of `01-serial-witness.md`, ADR-194 Decision 9, ADR-309).
+//! `freeze-uncertain`.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::thaws::{freeze, thaw};
@@ -55,7 +55,7 @@ pub(super) fn seeded_pair() -> tempfile::TempDir {
     dir
 }
 
-/// A journal that is gone stops its zone with `freeze-uncertain` (ADR-309): `example.test` took an
+/// A journal that is gone stops its zone with `freeze-uncertain`: `example.test` took an
 /// update and a checkpoint, and its journal is deleted with the server stopped. Phase 09 serves such a zone at its
 /// files, since the files hold every known transaction, and the next update makes the journal
 /// again. A freeze in it would be gone with no word. With the witness held, the zone stops, no
@@ -205,7 +205,7 @@ fn a_thaw_that_the_start_could_not_append_is_no_doubt() {
 
 /// The stop of an uncertain freeze lasts until the process ends: a generation that changes
 /// another file keeps it (D13 of task 12). A command that deletes the zone is refused, as for a
-/// frozen zone, and names the statement (decision 93), so the zone and its stop stay. The control:
+/// frozen zone, and names the statement, so the zone and its stop stay. The control:
 /// `lab.test`, with no doubt, serves through the same generations. Break: a delete of a zone in
 /// doubt that lands, which drops what the stop holds.
 #[test]
@@ -341,7 +341,7 @@ pub(super) fn ahead_by_five(dir: &tempfile::TempDir) {
 }
 
 /// A remade journal whose old journal did not read stops its zone with `freeze-uncertain`, which
-/// names the remake (task 12e, ADR-309). The row lies ahead of the zone, and no `SerialMove` comes:
+/// names the remake. The row lies ahead of the zone, and no `SerialMove` comes:
 /// the start judges no zone in doubt. A second start keeps the stop. Then the remade journal is
 /// damaged and cut, and the zone stays `freeze-uncertain`: a cut does not lift it. The control:
 /// the same zone with its first journal whole, behind the same row, moves at its start.
@@ -452,7 +452,7 @@ fn folded(links: &[Link]) -> Option<(usize, ReplacedBy)> {
     doubt
 }
 
-/// The walk of the ledger back from the journal of a zone (ADR-309), over a seeded sample of
+/// The walk of the ledger back from the journal of a zone, over a seeded sample of
 /// chains of up to six cuts and remakes after a first journal, with each reading and none: it
 /// gives the doubt that [`folded`] gives, naming the same journal. A journal that the ledger does
 /// not hold is a doubt too. The hand-written cases come first.
@@ -690,7 +690,7 @@ fn reading_of(dir: &tempfile::TempDir, journal: [u8; 16]) -> Option<state::Freez
         .freeze_read
 }
 
-/// The rule of what a cut or a remake records (ADR-309 point 2), over every case by hand: `read`
+/// The rule of what a cut or a remake records, over every case by hand: `read`
 /// only where it read the journal whole, that journal was certain, and the freeze state carried
 /// over.
 #[test]
@@ -846,7 +846,7 @@ fn remade_twice(doubt: bool) -> state::FreezeRead {
 }
 
 /// A replacement that reads a whole journal still records `unread` where that journal is itself in
-/// doubt (ADR-309 point 2): the second remake of a listed zone reads every frame of the journal of
+/// doubt: the second remake of a listed zone reads every frame of the journal of
 /// the first, and records `unread` where the first recorded `unread`. The control: where the first
 /// recorded `read`, the second records `read` too.
 #[cfg(debug_assertions)]
@@ -857,7 +857,7 @@ fn a_replacement_of_a_journal_in_doubt_records_unread() {
 }
 
 /// The command applier records `held` where it makes a missing journal again in a process whose
-/// start read the zone with no doubt (ADR-309 point 3): the journal goes while the server runs,
+/// start read the zone with no doubt: the journal goes while the server runs,
 /// and an update makes it again. The next start serves the zone. The control: a start with no
 /// witness that finds the journal gone serves the zone at its files, and its first update makes
 /// the journal again as `unread`, which a later start with the witness stops.
@@ -1063,7 +1063,7 @@ fn example_batch(make: bool, meta: String, records: Option<String>) -> Payload {
 /// deleted with the server stopped and its journal kept, and a generation of the running server
 /// makes it again with `enabled = false`. The gate judges no zone that is off, and the process
 /// keeps the reading with its doubt all the same. A command of the running server that turns it on
-/// is refused, as for a frozen zone, and names the statement (decision 93). Turned on with the
+/// is refused, as for a frozen zone, and names the statement. Turned on with the
 /// server stopped, the next start finds it in doubt, so the zone stops with `freeze-uncertain`,
 /// and gets no row and no wait. The control: the same zone over its first journal is turned on by
 /// the running server, and serves.

@@ -1,6 +1,6 @@
 // The rules that the writes of their own routes share: the upload of a list
-// file, the delete of an uploaded list and the import of the Rules page
-// (ADR-069). Each shows a review in the drawer before it sends, and each
+// file, the delete of an uploaded list and the import of the Rules page.
+// Each shows a review in the drawer before it sends, and each
 // keeps its key only while the outcome is unknown. The design is in
 // docs/07-parity/03-blocklists.md, under "The review of a write".
 
@@ -54,7 +54,7 @@ export type PendingWrite<Request> = { key: string; request: Request }
 // The key of the pending write while its request is the same as this one.
 // Else a new key. So a change of any part of the request, such as a new name
 // after a refusal, never sends a key that the server knows with another
-// command (decision 372).
+// command.
 export function writeKey<Request>(pending: PendingWrite<Request> | null, request: Request, random?: Random): string {
   if (pending !== null && sameValue(pending.request, request)) return pending.key
   return newKey(random)
@@ -85,8 +85,7 @@ export function keySettles(answer: SentOutcome<unknown>): boolean {
 // The upload of an unknown outcome landed or not, so the check of a taken
 // name skips the id of the same request, and the resend with the kept key
 // gets the first answer. A request with another file, action or accept gets
-// a new key, so the check runs, and "Add a list" never replaces a list
-// (decision 367).
+// a new key, so the check runs, and "Add a list" never replaces a list.
 export function pendingFor<Request>(pending: PendingWrite<Request> | null, request: Request): boolean {
   return pending !== null && sameValue(pending.request, request)
 }
@@ -96,7 +95,7 @@ export function pendingFor<Request>(pending: PendingWrite<Request> | null, reque
 export type PendingSend<Request> = PendingWrite<Request> & { etag: string }
 
 // The key and the tag of the next send of `request`, for an upload, for the
-// delete of an uploaded list (ADR-072) and for an import. A request that the
+// delete of an uploaded list and for an import. A request that the
 // pending key covers is the resend of a write whose outcome is unknown, so it
 // keeps the key and the tag of its first try (ADR-069.3). A newer read can
 // hold a list that another session uploaded under the same name. With the
@@ -129,7 +128,7 @@ export function nextPending<Pending extends PendingWrite<unknown>>(
 
 // The outcome of an upload, of a delete of an uploaded list and of an
 // import, as the page takes it. A 500 of the route can name a command whose write did not
-// end, so its outcome is not known (decision 510, ADR-072). The problem
+// end, so its outcome is not known. The problem
 // names the command in its detail alone, which the console does not read
 // (ADR-040.6), so every 500 counts as unknown, and the key stays. The other
 // 500 of the route recorded nothing, so the resend with the same key is a

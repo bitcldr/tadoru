@@ -141,8 +141,8 @@ fn the_unit_asks_for_one_capability_and_no_root() {
 /// The runtime directory comes from systemd, and the command line names no root.
 ///
 /// `RuntimeDirectory` makes /run/tadoru, and `RuntimeDirectoryPreserve=yes` keeps it from a stop
-/// to the next start, so a query log in memory survives a restart and a reboot empties it
-/// (`11-console-parity/04-logs-and-stats.md`, task 19f). A start takes over the socket that a
+/// to the next start, so a query log in memory survives a restart and a reboot empties it.
+/// A start takes over the socket that a
 /// stopped server left, and the workflow shows it. `ExecStart` passes no root, because the
 /// compiled-in defaults are already the three the unit creates and allows. An earlier draft passed
 /// `--data-dir /var/lib/tadoru`, which puts the config root inside the state root.
@@ -187,26 +187,24 @@ fn the_unit_names_no_root_on_the_command_line() {
 /// An address of `tls_listen`, `https_listen` or `http_listen` is one of the four, and so is
 /// `doh.sock`. Each has the connection budget of TCP and its own listening socket, and no UDP
 /// worker, so each costs less than a plain address. The four are therefore counted at the cost of a
-/// plain one, whatever the mix (`08-encrypted-transports/01-dot.md`, `02-doh.md`).
+/// plain one, whatever the mix.
 ///
 /// An address of `quic_listen` or `http3_listen` is not one of the four. A QUIC endpoint serves
 /// every connection on its one UDP socket, so it costs that socket and its handle, whatever its
-/// connections (`03-doq.md`). The test counts four of them on top, at two descriptors each.
+/// connections. The test counts four of them on top, at two descriptors each.
 ///
 /// An address of `api_listen` or `console_listen` is a door of the API, and not one of the four
 /// either. A door has its own cap of connections, `api::tcp::CONNECTIONS`, and its listening
-/// socket. The test counts two doors on top, one of each list, at that weight
-/// (`10-web-console/01-console-listener.md`).
+/// socket. The test counts two doors on top, one of each list, at that weight.
 ///
 /// Each socket of a listener of DNS has one handle more, a second descriptor of the same socket
 /// that the task serving it holds, so that a revision can set its buffers and its backlog: each
-/// UDP worker, each TCP listening socket and each QUIC socket. `doh.sock` and the doors have none
-/// (`11-console-parity/06-transport-settings.md`).
+/// UDP worker, each TCP listening socket and each QUIC socket. `doh.sock` and the doors have none.
 ///
 /// A revision that replaces a listener binds the new sockets in its preflight, while the old ones
-/// still serve with their connections, and the commit stops the old ones after
-/// (`03-config-store-and-api/07-hot-reload.md`). Review found that a revision replacing two busy
-/// plain addresses passed the limit of 8192 (SH-C-001, decision 424). So the test counts a
+/// still serve with their connections, and the commit stops the old ones after.
+/// Review found that a revision replacing two busy
+/// plain addresses passed the limit of 8192. So the test counts a
 /// revision that replaces every listener at once, the connections of the old and the new listeners
 /// together after its commit, and the other files of the process on top.
 /// `listeners::tests::a_listener_costs_two_descriptors_a_socket_and_a_replacement_holds_both`
@@ -294,7 +292,7 @@ fn the_unit_allows_the_families_the_server_uses() {
 }
 
 /// The two images: the one of a developer and a pull request, and the one of a release, which
-/// copies the binaries of the release build into the same layout (ADR-359).
+/// copies the binaries of the release build into the same layout.
 const DOCKERFILES: [&str; 2] = ["Dockerfile", "release/Release.Dockerfile"];
 
 /// The image runs unprivileged, holds one volume, and keeps the socket out of it.
@@ -1337,7 +1335,7 @@ fn the_scheduled_checks_run_on_the_runner_in_one_chain() {
 }
 
 /// `.github/workflows/README.md` is the map: it has a row for each workflow file, and names no file
-/// that is gone. The two scheduled files that `scheduled.yml` replaced stay gone (ADR-375).
+/// that is gone. The two scheduled files that `scheduled.yml` replaced stay gone.
 #[test]
 fn the_map_of_the_workflows_names_each_file() {
     let dir = root().join(".github/workflows");
@@ -1444,7 +1442,7 @@ fn image_source_builds_the_dockerfile_and_is_outside_the_gate() {
     gate_holds_every_job(&ci);
 }
 
-/// The jobs of ci.yml that a pull request skips on purpose (ADR-375).
+/// The jobs of ci.yml that a pull request skips on purpose.
 const PUSH_ONLY: [&str; 2] = ["fuzz-replay", "image-source"];
 
 /// `ci passed` needs every other job of ci.yml and names each once: in ALWAYS where it runs on
@@ -2107,7 +2105,7 @@ fn the_console_tools_have_one_pnpm() {
 }
 
 /// The image builds the console from `console/` in a Node stage, and the server with the feature
-/// `console`, from the `console/out/` of that stage (ADR-351). The Node major is that of the root
+/// `console`, from the `console/out/` of that stage. The Node major is that of the root
 /// `mise.toml`, and pnpm comes from `packageManager` through corepack, so the Dockerfile names no
 /// pnpm of its own. Node no longer ships corepack, so the stage installs a pinned one with npm, and
 /// that is the one npm line of the file. The stage runs on the platform of the build, so a build for two platforms builds

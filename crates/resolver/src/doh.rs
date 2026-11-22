@@ -4,7 +4,7 @@
 //! The query goes as a POST with ID 0, and the body of a 2xx answer of type
 //! `application/dns-message` is the answer. HTTP/2 matches the answer to its query, so the ID
 //! matches nothing. The client offers `h2` alone and refuses any other result of the negotiation
-//! before it sends an HTTP octet (`08-encrypted-transports/04-encrypted-forwarders.md`).
+//! before it sends an HTTP octet.
 //!
 //! This module works on the bytes of a message. The caller writes the query and reads the answer,
 //! with the same checks that a TCP answer passes, and then takes the `Age` off its lifetimes.

@@ -1,5 +1,4 @@
-//! The names of the certificate that the node makes, in one spelling
-//! (`11-console-parity/07-web-service.md`, "A certificate that the server makes", ADR-344 point 2).
+//! The names of the certificate that the node makes, in one spelling.
 //!
 //! The set holds `tls_server_name` where it is set, `localhost`, and each IP address of the
 //! encrypted listeners and of the doors of the console and the API. Names are lowercase and
@@ -74,7 +73,7 @@ impl Names {
         Self { server, dns, ips }
     }
 
-    /// The names of the leaf `der`, read by `x509-parser` (ADR-061): its `dNSName` entries,
+    /// The names of the leaf `der`, read by `x509-parser`: its `dNSName` entries,
     /// lowercase, and its `iPAddress` entries, canonical. `None` where the leaf does not read, has
     /// no `subjectAltName`, or holds a name of another kind or an address of another length, so
     /// such a leaf equals no set that the node asks for.

@@ -6,7 +6,7 @@
 //! datagram leaves, and the first datagram that offered more than [`Offer::FALLBACK`] and got no
 //! reply turns it. From then on every datagram of the question offers at most 1232, so a large
 //! answer comes back with TC and is read over TCP. Nothing turns it back, and nothing outlives the
-//! question (`11-console-parity/06-transport-settings.md`, task 9b).
+//! question.
 //!
 //! The offer also says whether a client waits on the question. The offer reaches every exchange of
 //! the question: the walk, the lookup of the address of a name server inside the walk, and each
@@ -67,7 +67,7 @@ impl Offer {
     }
 
     /// Whether a client waits on the question. A walk of a question that nobody waits on sends no
-    /// group (ADR-341 point 4).
+    /// group.
     pub fn waited_on(&self) -> bool {
         !self.unwaited
     }

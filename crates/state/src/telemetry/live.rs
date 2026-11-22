@@ -1,5 +1,4 @@
-//! The read of the clock hours that the folding has not reached, with a bound on its work
-//! (`10-web-console/07-hourly-stats.md`, "The work of a live read is bounded").
+//! The read of the clock hours that the folding has not reached, with a bound on its work.
 //!
 //! A read of `hourly`, `top` or `top-blocked` that reaches the two clock hours counts their rows
 //! that wait past the watermark, with the code of the folding. One probe per clock hour says
@@ -34,7 +33,7 @@ use crate::error::StoreError;
 /// The most rows of one live hour that a read counts. An hour with more answers its bucket, which
 /// is short of its newest rows, until the folding reaches them. The rows of dynamic updates count
 /// too, because they cost the walk as much. One count of two hours of this many rows takes about
-/// 0.3 s, well under [`LIVE_WAIT`] (`docs/99-reference/benchmarks.md`).
+/// 0.3 s, well under [`LIVE_WAIT`].
 pub const LIVE_ROWS: usize = 30_000;
 
 /// How long one count of the live hours answers every read, with no new count.

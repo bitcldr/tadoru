@@ -165,7 +165,7 @@ pub async fn import_entries(
     body: axum::body::Bytes,
 ) -> Response {
     // The bytes of the body, which each task that holds the body or its text keeps until it ends,
-    // also past the answer (review IR-C-001).
+    // also past the answer.
     let charge = charge.map(|axum::Extension(charge)| charge);
     let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
         Ok(caller) => caller,
@@ -247,9 +247,9 @@ pub async fn import_entries(
         address: written.address,
     };
     let content = match (written.added, unkeyed) {
-        // Nothing to add and no key: nothing is submitted (decision 261). The base and the
+        // Nothing to add and no key: nothing is submitted. The base and the
         // `If-Match` are held under the lock of the applier first, so the answer never says that
-        // a revision that no longer runs holds the file (review IR-P-001).
+        // a revision that no longer runs holds the file.
         (0, true) => {
             return match write::confirm(&request).await {
                 Ok(()) => answer_unchanged(base, &counts),
@@ -257,7 +257,7 @@ pub async fn import_entries(
             };
         }
         // Nothing to add, with a key: the command is recorded with the bytes that run, as a keyed
-        // upload of the same text is, so a retry of the key gets this answer (ADR-337 point 11).
+        // upload of the same text is, so a retry of the key gets this answer.
         (0, false) => text,
         (_, _) => written.content,
     };
@@ -315,7 +315,7 @@ async fn digest_of(
 /// its command by a batch that starts with a `ReplaceFile` of `blocking.toml`: `PUT /api/blocking`
 /// sends a lone `ReplaceFile`, `PATCH` sends `Set` and `Unset`, and the upload of a list starts its
 /// batch with the list file. So a key used on two routes is two commands, and a key sent again with
-/// another file or another `into` is another command (decision 638). Nothing applies this payload.
+/// another file or another `into` is another command. Nothing applies this payload.
 fn identity_of(into: ImportInto, digest: &[u8; 32]) -> config::Payload {
     let file = PathBuf::from(config::blocking::FILE);
     config::Payload::Batch(vec![
@@ -530,7 +530,7 @@ fn answer(landed: Landed, counts: Option<&Counts>) -> Response {
             }
         }
         // A repeat says what the ledger keeps, and no count of this request: the counts of the
-        // first try are not kept, and this one did not write (review IR-P-002).
+        // first try are not kept, and this one did not write.
         Landed::Repeat(repeated) => ListImported {
             revision: repeated.first().revision,
             command: Some(repeated.first().id.to_string()),

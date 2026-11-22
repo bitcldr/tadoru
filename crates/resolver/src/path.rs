@@ -8,8 +8,6 @@
 //! A caller that writes no row passes [`Path::off`], which records nothing and allocates nothing.
 //! A step is built in a closure that [`Path::record`] calls only where the path records, so a path
 //! that is off clones no name.
-//!
-//! See `docs/10-web-console/06-query-log.md`, "The path of an answer".
 
 use std::borrow::Cow;
 use std::time::Duration;
@@ -48,7 +46,7 @@ pub struct Path {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
     /// The server: its address and port, the form of the query log, or the name and port of an
-    /// upstream that a proxy reaches by its name (`11-console-parity/08-outbound-proxy.md`). The
+    /// upstream that a proxy reaches by its name. The
     /// address is the one the upstream was built with, never a canonical form of it.
     pub server: Destination,
     pub protocol: UpstreamProtocol,
@@ -133,10 +131,9 @@ pub enum Purpose {
     Answer,
     /// The address of a name server.
     Lookup,
-    /// A question of the chain of trust (`07-dnssec-validation/01-chain-of-trust.md`).
+    /// A question of the chain of trust.
     Chain,
-    /// The server's own question to an upstream at rest, sent before the question of the client
-    /// (`02-forwarder-and-cache/05-latency-based-selection.md`).
+    /// The server's own question to an upstream at rest, sent before the question of the client.
     Probe,
 }
 
@@ -213,7 +210,7 @@ impl Path {
     /// [`Path::nested`]. Steps past it, and the `left_out` of the child, go to `left_out`.
     ///
     /// With `Purpose::Answer`, this joins two paths: the answer of a chase across two routes
-    /// carries both, the first route first (ADR-179).
+    /// carries both, the first route first.
     pub fn absorb(&mut self, child: Self, purpose: Purpose) {
         if !self.on {
             return;
@@ -233,8 +230,7 @@ impl Path {
 
     /// [`Path::absorb`], keeping `spare` places of the room free, so a step that must be kept comes
     /// after. A step that would take one of them goes to `left_out`. A race joins the paths of
-    /// its losers so, and keeps a place for the step of the reply that went out
-    /// (`11-console-parity/05-resolver-and-forwarders.md`, "The path of a race").
+    /// its losers so, and keeps a place for the step of the reply that went out.
     pub(crate) fn absorb_leaving(&mut self, child: Self, purpose: Purpose, spare: usize) {
         if !self.on {
             return;

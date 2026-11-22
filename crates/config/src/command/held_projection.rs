@@ -1,4 +1,4 @@
-//! Tests of the projection through held directories (`05-file-watcher.md`, ADR-030). The
+//! Tests of the projection through held directories. The
 //! projection runs holding the lock of the applier, so a link followed there writes the
 //! configuration outside the config root, and a pipe read there holds every command.
 

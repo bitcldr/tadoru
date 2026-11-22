@@ -1,4 +1,4 @@
-// The reads of the overview that hang on its range, as queries of the cache (07-server-state.md).
+// The reads of the overview that hang on its range, as queries of the cache.
 // The key names the range, not its ends. Each read takes the ends from the clock when it starts,
 // so each poll reads the same query, and a panel keeps its data while it reads. Tests give their
 // own fetch as the last parameter.

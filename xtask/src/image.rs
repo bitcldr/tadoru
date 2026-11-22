@@ -9,7 +9,7 @@
 //! (`layer.rs`).
 //!
 //! An attestation manifest of BuildKit is refused, not skipped. It is an entry of the image index,
-//! so it is part of the digest that the release publishes (ADR-358), and a release publishes no
+//! so it is part of the digest that the release publishes, and a release publishes no
 //! attestation while the repository is private. The build turns it off with `--provenance=false`
 //! and `--sbom=false`. Layers are gzip or plain tar: BuildKit writes gzip by default, and a zstd
 //! layer is refused rather than read with a new dependency of the helper.

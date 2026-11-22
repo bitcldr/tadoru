@@ -1,5 +1,5 @@
 //! Tests of the handler of the record route on a router of the handler alone, as the route stands
-//! before its row in the table of the guard (task 10g).
+//! before its row in the table of the guard.
 
 use axum::Router;
 use axum::body::Body;
@@ -13,7 +13,7 @@ mod guarded;
 mod imports;
 mod notes;
 // The times of the records need the hooks of `config` that a build with debug assertions holds
-// alone (`04-command-write-path.md`), so a release build of the tests leaves them out.
+// alone, so a release build of the tests leaves them out.
 #[cfg(debug_assertions)]
 mod times;
 

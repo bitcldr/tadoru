@@ -1,5 +1,5 @@
-// The read and the change of the blocking switch, as a query and a mutation of the cache
-// (07-server-state.md, "What each rule of today becomes"). contexts/blocking.tsx watches them, and
+// The read and the change of the blocking switch, as a query and a mutation of the cache.
+// contexts/blocking.tsx watches them, and
 // these rules decide each step. The query holds the Switch, so the end of a timed off is fixed at
 // the time of its read. Each time is in epoch milliseconds of the browser. Tests give their own
 // fetch as the last parameter.

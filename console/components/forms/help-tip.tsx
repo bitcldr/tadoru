@@ -16,7 +16,7 @@ type HelpTipProps = {
 }
 
 // The button beside the label that opens the whole help of a field, with its
-// context and its example (ADR-067). A tap, a click, Enter or Space opens it,
+// context and its example. A tap, a click, Enter or Space opens it,
 // as the popup of a donut legend opens, and a pointer that only passes over
 // the form opens nothing. Escape closes it, and the focus goes back to the
 // button. Its name is "About" and the label, and the popup takes the label as

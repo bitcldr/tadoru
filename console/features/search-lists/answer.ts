@@ -184,7 +184,7 @@ export function shownTab(asked: MatchTab | undefined, tabs: MatchTabs): MatchTab
 // every other rule. `fact` is the key fact after what the rule does: the rule of a blocklist, and
 // the place of every other rule. A rule with no rule gives its origin in words. "List hagezi-pro"
 // and "Rule ads.example.com" name themselves. A place, such as "Patterns", does not, so
-// `factLabel` gives the key of its label (03-design-system.md, "Words").
+// `factLabel` gives the key of its label.
 export type CardLine = { lead: Phrase; fact: Phrase; factLabel: string | null }
 
 export function cardLine(row: MatchRow, tab: MatchTab): CardLine {

@@ -57,7 +57,7 @@ pub(crate) async fn guard<F: Future>(read: F) -> Result<F::Output, CutFrame> {
 /// Whether `payload` is the panic of the assert of `h3`. Its message is a literal with no
 /// argument, so its payload is a `&'static str`. The payload is compared with the start of that
 /// message alone, and never written or kept: a panic that is not the assert goes on to the panic
-/// hook, the one writer of a payload (task 8s of `04-logs-and-stats.md`).
+/// hook, the one writer of a payload.
 fn is_the_assert(payload: &(dyn Any + Send)) -> bool {
     payload
         .downcast_ref::<&'static str>()
@@ -94,7 +94,7 @@ mod tests {
         assert_eq!(panicked, Err(CutFrame));
     }
 
-    /// Any other panic unwinds on and ends its task (review HP-A-001). Break: map every panic to
+    /// Any other panic unwinds on and ends its task. Break: map every panic to
     /// `CutFrame`.
     #[tokio::test]
     async fn another_panic_unwinds_on() {

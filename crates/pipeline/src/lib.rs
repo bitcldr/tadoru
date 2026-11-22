@@ -10,8 +10,6 @@
 //! A later phase adds work to a stage rather than a layer to a stack. Phase 02
 //! puts the cache and the forwarder in `route`. Phase 04 puts blocking in
 //! `policy`.
-//!
-//! See `docs/01-wire-format-and-transports/07-request-pipeline.md`.
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
@@ -61,12 +59,11 @@ use dns_proto::{
 // `QueryContext` carries this type, so a transport that cannot name it cannot
 // call `handle`. It moved to `core` because `Observed` holds one, and a crate
 // below this one cannot name a type inside it. Re-exported rather than
-// duplicated, so there stays one definition of a transport in the workspace
-// (`05-client-identity.md`).
+// duplicated, so there stays one definition of a transport in the workspace.
 pub use tadoru_core::Transport;
 
 // `QueryContext` carries this type, so a transport reads its peer through it once, and no rule can
-// meet an address in the mapped form (`05-client-identity.md`).
+// meet an address in the mapped form.
 pub use tadoru_core::PeerAddress;
 
 pub use gate::ConnectionGate;
@@ -100,19 +97,18 @@ pub struct QueryContext {
     /// is also the size that the OPT record of the answer offers.
     pub max_udp_payload: u16,
     pub received_at: Instant,
-    /// The address of the client behind a trusted proxy, which the proxy named in a header
-    /// (`08-encrypted-transports/02-doh.md`). `None` where nobody claimed one, and then `client` is
+    /// The address of the client behind a trusted proxy, which the proxy named in a header.
+    /// `None` where nobody claimed one, and then `client` is
     /// the client. Set through [`QueryContext::with_client_address`].
     pub client_address: Option<std::net::IpAddr>,
     /// The claims the transport acted on, so that `handle` can check them against the policy that
-    /// admits this query (`08-encrypted-transports/07-proxy-protocol.md`).
+    /// admits this query.
     pub relays: Relays,
     /// The gate of the connection this query came on, or `None` for a datagram.
     pub gate: Option<Arc<ConnectionGate>>,
 }
 
-/// The claims a transport acted on, so that `handle` can check them against its own policy
-/// (`08-encrypted-transports/07-proxy-protocol.md`).
+/// The claims a transport acted on, so that `handle` can check them against its own policy.
 ///
 /// A revision can change `proxy_protocol_from`, `http_trust` or `http_client_header` while a
 /// connection is open. The transport decided under the policy it read, and `handle` reads the
@@ -198,7 +194,7 @@ impl Relays {
 /// gets [`Response::Close`].
 ///
 /// First the claims the transport acted on, against the policy that admits this request, before
-/// anything reads a claim (`08-encrypted-transports/07-proxy-protocol.md`). A revision between the
+/// anything reads a claim. A revision between the
 /// transport's read of the lists and this one would otherwise let a revoked claim pass under the
 /// new policy. The connection stops admitting, and the queries it admitted before finish under the
 /// policy they started with.
@@ -230,8 +226,8 @@ impl QueryContext {
     /// The field holds one form of each address. An IPv4 address written as IPv6
     /// (`::ffff:192.0.2.1`) is kept as the IPv4 address, which is what the access list and the
     /// client table hold. The deprecated compatible form, `::192.0.2.1`, is refused, because the
-    /// configuration refuses it in every list, so no rule could name the client
-    /// (`08-encrypted-transports/07-proxy-protocol.md`). `::` and `::1` mean themselves.
+    /// configuration refuses it in every list, so no rule could name the client.
+    /// `::` and `::1` mean themselves.
     #[must_use]
     pub fn with_client_address(mut self, address: std::net::IpAddr) -> Option<Self> {
         let address = address.to_canonical();
@@ -264,8 +260,7 @@ impl QueryContext {
     /// What this server saw, as the observed part of an identity.
     ///
     /// The whole context is not that part: the payload limit and the arrival
-    /// moment are about answering the query rather than about who asked
-    /// (`05-client-identity.md`).
+    /// moment are about answering the query rather than about who asked.
     pub const fn observed(&self) -> Observed {
         Observed {
             client: self.client,
@@ -289,20 +284,20 @@ pub enum Response {
     ///
     /// For a client over a rate limit on a stream. Silence there protects nothing, because the
     /// connection already cost this server its state, and a client that gets silence waits for
-    /// its own timeout (`05-recursive-resolver/07-rate-limiting.md`). A datagram transport never
+    /// its own timeout. A datagram transport never
     /// gets this, because a limited datagram is dropped.
     AnsweredThenClose,
     /// Nothing was written. Send nothing, stop reading the connection, and let the queries it
     /// admitted before finish.
     ///
     /// For a query whose transport acted on a claim that the running policy no longer trusts, or
-    /// that reached a connection whose gate drains (`08-encrypted-transports/07-proxy-protocol.md`).
+    /// that reached a connection whose gate drains.
     /// Over HTTP/2 the stream gets a reset, and a datagram is dropped.
     Close,
 }
 
 /// What a stream transport does with a query: write one message, as [`DnsService::handle`]
-/// answers, or write the messages of a zone transfer (`12-zone-replication/02-axfr.md`, ADR-193).
+/// answers, or write the messages of a zone transfer.
 ///
 /// A separate type rather than a variant of [`Response`], so a transport that never carries a
 /// transfer never matches one.
@@ -339,65 +334,62 @@ pub struct DnsService {
     /// What the running generation says, and what was built from it.
     ///
     /// One pointer, read once per query and swapped whole when a generation
-    /// activates (`07-hot-reload.md`). Whole is the point: a query that read the
+    /// activates. Whole is the point: a query that read the
     /// deadline from one generation and the upstream list from another would be
     /// answered under a configuration that never existed.
     policy: Arc<ArcSwap<Policy>>,
     /// Where a row per answered query goes, when there is a query log.
     ///
     /// `None` means the log is off or its database could not be opened, and the
-    /// server answers either way: losing the log is not worth losing DNS
-    /// (`08-state-stores.md`).
+    /// server answers either way: losing the log is not worth losing DNS.
     queries: Option<state::QueryLog>,
     /// The compiled blocklists, which the refresh task owns and swaps.
     ///
     /// Its own pointer rather than part of the policy, because the two change for different
     /// reasons: the policy changes when a revision does, and this changes when a source is
-    /// fetched. A request reads both once (`02-atomic-list-compilation.md`).
+    /// fetched. A request reads both once.
     sources: Arc<ArcSwap<blocklist::Sources>>,
     /// Whether blocking is on, read once per query beside the policy.
     ///
     /// Its own pointer rather than part of the policy: it is runtime state that a restart
-    /// forgets, not a generation, and `api` writes it directly without depending on this crate
-    /// (`04-blocking-responses.md`).
+    /// forgets, not a generation, and `api` writes it directly without depending on this crate.
     switch: Arc<ArcSwap<tadoru_core::Switch>>,
-    /// How much each client has asked in its window (`05-recursive-resolver/07-rate-limiting.md`).
+    /// How much each client has asked in its window.
     ///
     /// Shared by every clone and kept across a reload. A generation changes the limits, the window
     /// and the grouping, and a client that was over them stays counted. A builder gives the service it builds
     /// a table of its own, as it gives it a policy of its own, so it never changes the window of
-    /// the service it was cloned from (review RW-P-004).
+    /// the service it was cloned from.
     rates: Arc<rate::RateTable>,
     /// The costly failures each client prefix met a moment ago, which hold it off the same name
-    /// for a second (`05-recursive-resolver/07-rate-limiting.md`). Shared by every clone. It holds
+    /// for a second. Shared by every clone. It holds
     /// the grouping of its prefixes, so a builder gives the service it builds one of its own.
     suppressed: Arc<rate::Suppressed>,
-    /// The failures of chases across routes, held for the question that met them (ADR-179).
+    /// The failures of chases across routes, held for the question that met them.
     holds: Arc<ChaseHolds>,
-    /// Answers that are true for part of the internet only, which a client subnet option earned
-    /// (`05-recursive-resolver/08-ecs.md`). Shared by every clone, beside the plain cache.
+    /// Answers that are true for part of the internet only, which a client subnet option earned.
+    /// Shared by every clone, beside the plain cache.
     scoped: Arc<scoped::Scoped>,
-    /// How many resolutions run at once, kept across a reload (`09-outbound-network.md`).
+    /// How many resolutions run at once, kept across a reload.
     capacity: Arc<rate::Capacity>,
-    /// What a cache snapshot needs to know about `store_names`
-    /// (`06-advanced-cache/03-persistent-cache.md`). `reload` holds the lock across its swap, and
+    /// What a cache snapshot needs to know about `store_names`.
+    /// `reload` holds the lock across its swap, and
     /// `cache_snapshot` holds it across its read of the policy.
     names: Arc<Mutex<NamesKept>>,
     /// How many flushes ran, outside the policy so a reload keeps it. Each resolution reads it at
-    /// its start, and the walk of the recursive mode reads the same one
-    /// (`06-advanced-cache/04-cache-api.md`).
+    /// its start, and the walk of the recursive mode reads the same one.
     flushes: Arc<tadoru_core::Flushes>,
     /// The address set of each ANAME owner, which the flattening task of the binary writes and a
-    /// query at an owner reads (`09-authoritative-zones/03-aname.md`). Shared by every clone and
+    /// query at an owner reads. Shared by every clone and
     /// kept across a reload.
     flattened: Arc<flattened::Flattened>,
     /// The channel to the command applier that takes an update, with the queue of each zone, where
-    /// the binary set one (`09-authoritative-zones/05-dynamic-updates.md`). `None` answers an
+    /// the binary set one. `None` answers an
     /// update that the policy lets in with NOTIMP.
     updates: Option<update::Updates>,
     /// The servers that each stub zone that learns them learned last, which the refresh task of the
     /// binary writes. Shared by every clone and kept across a reload, because a revision does not
-    /// hold them (`09-authoritative-zones/07-zone-types.md`).
+    /// hold them.
     learned: Arc<LearnedStubs>,
     /// The stub routes of the policy in force, published with each policy that is put in force
     /// ([`DnsService::stubs_in_force`]), for the zone routes of the API. A builder gets one of its
@@ -406,21 +398,21 @@ pub struct DnsService {
     /// The servers known to refuse the OPT record, by address and transport, for the life of this
     /// service. Every policy it builds puts the table in the client of its forwarders, so a reload
     /// of any setting keeps what was learned, and a change of the latency settings, which starts
-    /// the health of a route again, keeps it too (`02-forwarder-and-cache/01-upstream-client.md`).
+    /// the health of a route again, keeps it too.
     edns_marks: Arc<resolver::EdnsMarks>,
     /// The servers that lost a datagram of more than 1232 bytes, by address and port, each offered
     /// 1232 at most for a minute. Every policy it builds puts the table in the client of its
     /// forwarders and of its walk, so the two share it and a reload keeps it. A change of
-    /// `edns_upstream_payload` clears it (`11-console-parity/06-transport-settings.md`, task 9f).
+    /// `edns_upstream_payload` clears it.
     payload_marks: Arc<resolver::PayloadMarks>,
     /// The counts of the zone transfers: the starts, the places, the octets and the versions they
-    /// hold (`12-zone-replication/02-axfr.md`). Shared by every clone and kept across a reload, so
+    /// hold. Shared by every clone and kept across a reload, so
     /// a revision resets none of them.
     transfers: Arc<transfer::Transfers>,
 }
 
 /// The servers that each stub zone that learns them learned at its last refresh, by the id of its
-/// zone (`09-authoritative-zones/07-zone-types.md`).
+/// zone.
 ///
 /// The refresh task of the binary puts each stub here after it wrote its `stub.zone`, and then
 /// calls [`DnsService::reload_learned_stubs`]. Each build of the stub routes reads it. A stub with
@@ -540,10 +532,10 @@ pub struct Settings {
     pub stale_wait: Duration,
     /// How long a failed refresh with stale data behind it is remembered. While it lives, the
     /// stale answer goes out at once with no refresh, which is the failure recheck timer of RFC
-    /// 8767 section 5 (ADR-038).
+    /// 8767 section 5.
     pub stale_reset_ttl: Ttl,
-    /// When a hit refreshes a cached answer before it expires, or `None` where prefetch is off
-    /// (`06-advanced-cache/02-prefetch.md`). Off in the default here, so a test that counts
+    /// When a hit refreshes a cached answer before it expires, or `None` where prefetch is off.
+    /// Off in the default here, so a test that counts
     /// upstream queries counts the ones it caused. The server builds it from `server.toml`, where
     /// it is on by default.
     pub prefetch: Option<tadoru_core::Prefetch>,
@@ -551,14 +543,13 @@ pub struct Settings {
     /// Whether a query log row may carry the name that was asked for.
     ///
     /// Applied here, where the row is made, because what is not written cannot
-    /// leak (`12-privacy-levels.md`).
+    /// leak.
     pub store_names: bool,
     /// Whether a row may carry who asked: the address, and the client name with it.
     pub store_clients: bool,
     /// What this revision blocks.
     pub blocking: Blocking,
-    /// Which clients this server does work for
-    /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    /// Which clients this server does work for.
     ///
     /// Read once per query, before anything is awaited. A query that needs the cache or an
     /// upstream is answered REFUSED for a client outside it, and a name a local zone holds is
@@ -570,8 +561,7 @@ pub struct Settings {
     /// A query over an encrypted transport reads [`Settings::encrypted_recursion`] instead.
     /// [`Settings::recursion_for`] picks between the two.
     pub recursion: tadoru_core::Recursion,
-    /// Which clients this server does work for over TLS, HTTPS and QUIC
-    /// (`08-encrypted-transports/01-dot.md`).
+    /// Which clients this server does work for over TLS, HTTPS and QUIC.
     ///
     /// A separate list, so that opening it to a phone outside the house leaves UDP closed. An
     /// encrypted transport needs the TCP or QUIC handshake first, which proves that the client
@@ -580,15 +570,13 @@ pub struct Settings {
     /// Whether this node listens on a transport that reads [`Settings::encrypted_recursion`]: DNS
     /// over TLS, over HTTPS, over QUIC or over HTTP/3, or plain HTTP from a reverse proxy. The
     /// lookup of an ANAME reads it, because a target behind a `[[forward]]` or a stub goes only to
-    /// the clients of each list that a listener of this node reads
-    /// (`09-authoritative-zones/03-aname.md`).
+    /// the clients of each list that a listener of this node reads.
     pub encrypted_listener: bool,
-    /// How much one client inside that list can ask, and who is exempt
-    /// (`05-recursive-resolver/07-rate-limiting.md`).
+    /// How much one client inside that list can ask, and who is exempt.
     pub rates: tadoru_core::RateLimits,
     /// How many minutes one count of a client runs over, from `rate_window_minutes` in
-    /// `server.toml`. Each limit of a minute in [`Settings::rates`] counts that many times over it
-    /// (`11-console-parity/06-transport-settings.md`, "The window"). One minute by default. A reload
+    /// `server.toml`. Each limit of a minute in [`Settings::rates`] counts that many times over it.
+    /// One minute by default. A reload
     /// puts it in the rate table, which every reader of the window reads.
     pub rate_window: rate::Window,
     /// The two prefix lengths that group clients beside their address, from `rate_prefix` in
@@ -599,22 +587,21 @@ pub struct Settings {
     /// The largest answer over UDP that this server sends, and the size that the OPT record of
     /// each answer offers, from `edns_answer_payload` in `server.toml`. [`DnsService::handle`] and
     /// [`DnsService::handle_stream`] fold it into [`QueryContext::max_udp_payload`], under the cap
-    /// of the listener (`11-console-parity/06-transport-settings.md`). 1232 by default.
+    /// of the listener. 1232 by default.
     pub edns_answer_payload: u16,
-    /// What this server does with the EDNS Client Subnet option, in both directions
-    /// (`05-recursive-resolver/08-ecs.md`). Off by default.
+    /// What this server does with the EDNS Client Subnet option, in both directions.
+    /// Off by default.
     pub subnets: tadoru_core::SubnetPolicy,
     /// How many resolutions run at once across every client, forwarded or walked. A query past it
-    /// is answered SERVFAIL (`05-recursive-resolver/09-outbound-network.md`).
+    /// is answered SERVFAIL.
     pub max_resolutions: usize,
     /// The suffixes that go to a resolver the operator chose, rather than to the ordinary upstream
-    /// list (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+    /// list.
     ///
     /// A name inside one of these beats a zone this build serves itself, and loses to a zone an
     /// operator wrote. Empty in a revision that names none, which is the default.
     pub forwards: tadoru_core::Forwards,
-    /// Whether an answer from outside may point at a private address, and which names may
-    /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    /// Whether an answer from outside may point at a private address, and which names may.
     ///
     /// Read once per answer that arrived from an upstream, before the answer reaches the cache.
     /// Not once per query: a query the cache answers is reading an answer this already passed.
@@ -625,25 +612,23 @@ pub struct Settings {
     /// Who each query is, by the address it came from and the address it arrived on.
     ///
     /// One lookup per row the query log takes, and the name that comes back is what
-    /// the row holds (`05-client-identity.md`). Not one per query: a query nothing logs
+    /// the row holds. Not one per query: a query nothing logs
     /// asks nobody who it was.
     ///
     /// Behind an `Arc` so a query reads the table and never copies it. The copy happens
     /// once, where the binary builds these settings for a revision.
     pub clients: Arc<tadoru_core::Clients>,
-    /// What each group blocks, numbered the way the client table's group ids count
-    /// (`06-client-groups.md`).
+    /// What each group blocks, numbered the way the client table's group ids count.
     ///
     /// Behind an `Arc` for the reason the table is: a query reads it and copies nothing.
     pub groups: Arc<Groups>,
-    /// The names this server answers for itself
-    /// (`04-blocking-and-first-deploy/10-local-zone-lite.md`).
+    /// The names this server answers for itself.
     ///
     /// Compiled where the revision was validated, so a lookup here is a map read and has no
     /// error case. Behind an `Arc` for the reason the two above are: every clone of the service
     /// and every query under this revision read one copy of the table.
     pub zones: Arc<zone::Zones>,
-    /// The stub zones of the revision, beside its zones (`09-authoritative-zones/07-zone-types.md`).
+    /// The stub zones of the revision, beside its zones.
     /// A name under a stub that is on goes to the walk from its servers, for a client that has
     /// recursion and sets RD. Checked against `zones` where the revision was. Empty by default.
     pub stubs: Arc<zone::Stubs>,
@@ -652,46 +637,46 @@ pub struct Settings {
     /// `[[forward]]`: protection on, and validated.
     pub stub_rules: Vec<tadoru_core::StubRule>,
     /// The networks whose clients get answers from a zone an operator wrote, from `query_from` of
-    /// `[zones]` in `server.toml` (`09-authoritative-zones/08-zone-defaults.md`). Every other
+    /// `[zones]` in `server.toml`. Every other
     /// client gets REFUSED for the names of such a zone. The zones that this build serves itself
     /// answer everybody. The default holds every address.
     pub zone_query_from: Vec<dns_proto::IpNet>,
     /// Who can transfer a zone whose `zone.toml` names no `[[transfer.allow]]` of its own, from
-    /// `[[zones.transfer.allow]]` of `server.toml` (`12-zone-replication/02-axfr.md`, ADR-190). A
+    /// `[[zones.transfer.allow]]` of `server.toml`. A
     /// zone that names rules of its own carries them in its `Overrides`, and they replace these
     /// whole. No rule by default, so no client can transfer any zone, loopback included.
     pub zone_transfer: zone::TransferRules,
-    /// How an IXFR is answered (`12-zone-replication/03-ixfr.md`, ADR-195 point 7). `Whole` by
+    /// How an IXFR is answered. `Whole` by
     /// default, the answers of `02-axfr.md`; a server of one node opens `Incremental`.
     pub ixfr: Ixfr,
     /// The zones this build serves itself, alone: [`zone::Zones::new`] of no zone, under the
     /// `local_zones` of the revision. [`Settings::zones`] leaves out a built-in zone whose apex a
     /// zone of an operator holds, and a client outside `query_from` of that zone is answered from
-    /// this one instead, as it would be where the operator wrote no zone there
-    /// (`09-authoritative-zones/08-zone-defaults.md`). Empty by default.
+    /// this one instead, as it would be where the operator wrote no zone there.
+    /// Empty by default.
     pub built_in_zones: Arc<zone::Zones>,
-    /// What answers are validated with, where DNSSEC validation is on
-    /// (`07-dnssec-validation/01-chain-of-trust.md`). `None` leaves it off, and the server works as
+    /// What answers are validated with, where DNSSEC validation is on.
+    /// `None` leaves it off, and the server works as
     /// phase 06 did. Its chain store is the ordinary route's. Each `[[forward]]` gets a store of
     /// its own, because a link one route proved says nothing true about another route's zone.
     pub dnssec: Option<Arc<resolver::Validator>>,
     /// Every `[[negative_trust_anchor]]` of the file, active or not. The validator reads the active
     /// entries from its own list, which the NTA task publishes. The snapshot load reads this one,
-    /// and drops every name at or below a suffix of it (`07-dnssec-validation/04-trust-anchors.md`).
+    /// and drops every name at or below a suffix of it.
     pub negative_anchors: tadoru_core::NegativeAnchors,
     /// The load balancers that must send a PROXY protocol header, from `proxy_protocol_from` in
-    /// `node.toml` (`08-encrypted-transports/07-proxy-protocol.md`). A transport reads it through
+    /// `node.toml`. A transport reads it through
     /// [`DnsService::expects_proxy_header`], for each connection and for each datagram.
     pub proxy_protocol_from: Vec<dns_proto::IpNet>,
     /// The reverse proxies whose HTTP client header names the client, from `http_trust` in
-    /// `node.toml` (`08-encrypted-transports/02-doh.md`). `handle` checks the claim of each DoH
+    /// `node.toml`. `handle` checks the claim of each DoH
     /// request against it, beside the list the transport read. A sender is in it where
-    /// [`tadoru_core::AccessList::allows`] says so, so a deny entry takes a proxy out (ADR-342).
+    /// [`tadoru_core::AccessList::allows`] says so, so a deny entry takes a proxy out.
     pub http_trust: tadoru_core::AccessList,
     /// The name of that header, `http_client_header`, compared without case.
     pub http_client_header: Box<str>,
     /// The SVCB records this node answers for `_dns.resolver.arpa`, or `None` where it advertises
-    /// no encrypted endpoint (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
+    /// no encrypted endpoint.
     pub designation: Option<designation::Designation>,
     /// Whether a certificate serves the encrypted listeners now, which the listener set keeps
     /// current between revisions. `None` asks nothing. The designation names no listener while
@@ -703,8 +688,7 @@ pub struct Settings {
 impl Settings {
     /// The policy this query runs under.
     ///
-    /// Two array reads after the address lookup: the client's group, and the group itself
-    /// (`06-client-groups.md`).
+    /// Two array reads after the address lookup: the client's group, and the group itself.
     ///
     /// The `default` group where the table and the group list disagree about how many
     /// groups there are. Both come from one file, checked together, so a snapshot cannot
@@ -733,7 +717,7 @@ impl Settings {
     ///
     /// `Some` means every name no zone and no `[[forward]]` covers is walked to, and
     /// `forwarding.upstreams` is then empty: the configuration reader refuses a file that asks for
-    /// both (`05-recursive-resolver/01-iterative-resolution.md`). The rest of `forwarding` still
+    /// both. The rest of `forwarding` still
     /// applies, because its deadline bounds a walk as it bounds a forward, and the `[[forward]]`
     /// entries use its timeout and retries.
     pub fn recurse(&self) -> Option<&resolver::Iteration> {
@@ -763,7 +747,7 @@ pub enum WalkBase {
     /// The walk from the root, where the server recurses.
     Root(resolver::Iteration),
     /// The walk that the stub zones are bound to where the server forwards, and so has no walk
-    /// from the root (`09-authoritative-zones/07-zone-types.md`). It has no root hints, and every
+    /// from the root. It has no root hints, and every
     /// walk made from it starts at the servers of a stub and never goes above its apex.
     Stubs(resolver::Iteration),
 }
@@ -838,8 +822,7 @@ impl Default for Groups {
 /// The `config` half of this is `config::clients::GroupConfig`, which holds the sources as
 /// the file named them. Here they are keys into the refresh task's map, resolved where the
 /// snapshot becomes settings: `sources = "all"` is every source of the revision, and a
-/// source added tomorrow is a new revision that builds this again
-/// (`06-client-groups.md`).
+/// source added tomorrow is a new revision that builds this again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
     /// What the group is called, which is what a log row carries.
@@ -854,9 +837,9 @@ pub struct Group {
     /// The pattern rules of this group, compiled: the allow half and the block half.
     ///
     /// Compiled while the revision was validated, because a compile can fail and a query cannot
-    /// refuse a revision that is already current (`07-regex-rules.md`). Two groups whose rules
+    /// refuse a revision that is already current. Two groups whose rules
     /// are the same list hold the same two lists, and every group of the revision holds the one
-    /// program (ADR-034).
+    /// program.
     pub patterns: blocklist::GroupPatterns,
     /// What a blocked answer is for this group.
     ///
@@ -870,19 +853,18 @@ pub struct Group {
     /// `blocking.toml` answer where it did not. Per group rather than per server, because the
     /// setting changes what this server protects and what it refuses: a group that keeps its
     /// lists can still tolerate one vendor's alias behavior, and turning the group's blocking
-    /// off instead would take every rule away from it (`08-cname-cloaking.md`). Review found
+    /// off instead would take every rule away from it. Review found
     /// the first version, which was one switch for everybody.
     pub cname_blocking: bool,
     /// Whether `use-application-dns.net` is answered NXDOMAIN for this group.
     ///
     /// Resolved the same way as `blocked`. On by default, because a resolver that filters names
-    /// and lets Firefox switch to another resolver filters nothing after the next update
-    /// (`09-bypass-prevention.md`).
+    /// and lets Firefox switch to another resolver filters nothing after the next update.
     pub canary: bool,
     /// Whether the two Private Relay start-up names are answered NXDOMAIN for this group.
     ///
     /// Off by default, and resolved the same way. Private Relay is a feature people pay for, so
-    /// the operator asks for this rather than finding it (`09-bypass-prevention.md`).
+    /// the operator asks for this rather than finding it.
     pub private_relay_blocked: bool,
 }
 
@@ -908,9 +890,9 @@ impl Default for Group {
 
 /// What a revision says about blocking, for every group.
 ///
-/// The operator's own entries travel here, compiled, because they are configuration
-/// (`01-blocklist-engine.md`). Which sources a query tests is not here: a group names those,
-/// and [`Group`] carries the keys (`06-client-groups.md`). The first version held one source
+/// The operator's own entries travel here, compiled, because they are configuration.
+/// Which sources a query tests is not here: a group names those,
+/// and [`Group`] carries the keys. The first version held one source
 /// list beside the entries, which was the list of the one group there was.
 ///
 /// What a blocked answer is is not here either, for the same reason. It was, and then a
@@ -923,7 +905,7 @@ pub struct Blocking {
     /// The setting `enabled` of `blocking.toml`: false turns blocking off for every client, as a
     /// revision. Blocking is in force where this is true and the switch in memory is on. Each path
     /// reads the two together, through `DnsService::blocking_off` or `blocking_off_at`, so no path
-    /// reads one state alone (`11-console-parity/02-allow-and-block-lists.md`).
+    /// reads one state alone.
     pub enabled: bool,
     /// How long a blocked answer lives.
     pub ttl: Ttl,
@@ -936,7 +918,7 @@ pub struct Blocking {
     /// global exceptions answer before them, in the first allow tier.
     ///
     /// The baseline tier: it applies to every group that tests anything, and a group's own
-    /// entries are read before it (`06-client-groups.md`). The word baseline rather than
+    /// entries are read before it. The word baseline rather than
     /// global, because a group allow entry cancels one of these.
     pub entries: Arc<blocklist::Rules>,
 }
@@ -1022,8 +1004,7 @@ struct Policy {
     ///
     /// One client per suffix rather than one shared, because a `Forwarder` holds the health and the
     /// latency of its own destinations. A router that is slow must not make a public upstream look
-    /// slow, and a shared value averages the two
-    /// (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+    /// slow, and a shared value averages the two.
     ///
     /// The entry and its client are one value rather than two lists read by the same index. Review
     /// found the pair drifting apart without a sound: a missing client answered `None`, and the
@@ -1040,7 +1021,7 @@ struct Policy {
     /// the old list is not an answer under the new one, so the key changes and
     /// the old entries stop being found. Everything else here is about timing
     /// and retries, and changing those does not make a stored answer wrong, so
-    /// the key does not move and the cache survives (`07-hot-reload.md`).
+    /// the key does not move and the cache survives.
     cache_generation: Generation,
     /// The questions being asked upstream right now, for this generation.
     ///
@@ -1087,17 +1068,15 @@ impl Policy {
     /// reordered list. `rebind_inside` runs the other way, because it makes the check refuse more
     /// than it did. A prefix that leaves the setting widens what is served and needs no flush, and
     /// this reads the whole list rather than the direction, because one flush on a rare edit costs
-    /// less than a rule that has to be right about which way it went
-    /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    /// less than a rule that has to be right about which way it went.
     /// The whole map from suffix to destination is part of that identity, not only the ordinary
     /// list. Two destinations can answer one name differently, which is what a router answering for
     /// `home.lan` means, so an answer fetched under the old map is not an answer under the new one.
     /// A change to one entry therefore moves the generation and the answers cached under the old
-    /// map stop being found, which is the property ADR-004 buys
-    /// (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+    /// map stop being found, which is the property ADR-004 buys.
     fn cache_generation_after(running: &Self, settings: &Settings) -> Generation {
         // The settings an answer depends on are one value, `AnswerIdentity`, which a snapshot
-        // carries as well, so the live rule and the snapshot read one list (ADR-040). Two rules
+        // carries as well, so the live rule and the snapshot read one list. Two rules
         // stay here, because the identity cannot hold them. A new store of zone cuts has forgotten
         // the cuts that stop a denial's reach, and it is known by its pointer alone. And turning
         // the rebinding check off moves nothing, because it stores nothing a server with it on
@@ -1138,21 +1117,20 @@ impl Policy {
     /// from anywhere else carries no exemption. And [`Policy::elsewhere`] takes the longest apex
     /// between the forwards and the stubs, so a nested route keeps its own names: an unprotected
     /// parent for `home.lan` above a child for `secure.home.lan` does not cover a name under the
-    /// child, whatever the child's own setting is, and a stub and a forward nest the same way
-    /// (`09-authoritative-zones/07-zone-types.md`).
+    /// child, whatever the child's own setting is, and a stub and a forward nest the same way.
     ///
     /// Two versions of this were wrong, and review found both. Reading the suffix alone exempted a
     /// name a protected child covered, and the cache kept a private address the child refuses. Adding
     /// "and the covering forward is unprotected" fixed that one and left another: an unprotected
     /// parent could still inject a cached address for an unprotected child's names, which is a second
-    /// destination's business (`12-reverse-forwarding.md`).
+    /// destination's business.
     fn exempts(&self, answering: Option<&Name<'_>>, name: &Name<'_>) -> bool {
         let Some(suffix) = answering else {
             return false;
         };
         // The route of the record's own name: the stub or the forward of the longest apex that
         // covers it. So a stub exempts the names under its apex, and a stub or a forward nested in
-        // it keeps its own setting (`09-authoritative-zones/07-zone-types.md`).
+        // it keeps its own setting.
         match self.elsewhere(name) {
             Route::Stub(stub) => stub.apex == *suffix,
             Route::Forwarded(forwarder) => {
@@ -1167,8 +1145,7 @@ impl Policy {
     /// The question an alias from outside has to be read against. A zone answer never reaches
     /// [`DnsService::rebound`], which runs on the upstream path alone, and neither does an answer
     /// from a `[[forward]]` whose `rebind_protection` is off. So an alias into either of those hands
-    /// a client a private address that no rule here ever sees
-    /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    /// a client a private address that no rule here ever sees.
     ///
     /// It asks the three classes in the order [`Policy::route`] asks them: an operator's zone, then a
     /// forward, then a zone this build serves. That order is the point rather than a detail. A first
@@ -1245,7 +1222,7 @@ impl Policy {
     /// What this server's own data says about one name, for the rule above.
     ///
     /// A name at or below a cut is not data of the zone. A client that asks for it with recursion
-    /// gets the answer of the route that a name of no zone takes (ADR-067), so the rule reads that
+    /// gets the answer of the route that a name of no zone takes, so the rule reads that
     /// route: a `[[forward]]` that covers the name, at, below or above the cut, decides as it does
     /// for any name it covers. With no forward, the query goes to the ordinary route, and the check
     /// of addresses reads its answer, so the name leads nowhere here.
@@ -1333,7 +1310,7 @@ impl Policy {
     /// What the route that covers `name` means for the rule above: the stub or the `[[forward]]` of
     /// the longest apex, read by its protection, or `None` where neither covers it. A stub reads as
     /// a forwarded suffix does, so an alias from outside into an unprotected stub leads into this
-    /// network (`09-authoritative-zones/07-zone-types.md`). Review found the stubs left out.
+    /// network. Review found the stubs left out.
     fn route_leads(&self, name: &Name<'_>) -> Option<LeadsTo> {
         let protected = match self.elsewhere(name) {
             Route::Stub(stub) => stub.protected,
@@ -1372,12 +1349,10 @@ impl Policy {
     /// The ordinary upstream list, the walk from the root, or one `[[forward]]`. A server with a
     /// forward and no `forwarders` does recursion for the names of that suffix, so it offers
     /// recursion and the RA bit has to say so. Review found both answer paths reading the ordinary
-    /// list alone (`12-reverse-forwarding.md`). Named for what it answers rather than for
-    /// forwarding, which stopped being the only way once the walk existed
-    /// (`05-recursive-resolver/01-iterative-resolution.md`).
+    /// list alone. Named for what it answers rather than for
+    /// forwarding, which stopped being the only way once the walk existed.
     ///
-    /// A stub zone is such a route too, so a server whose only route is a stub sets the bit
-    /// (`09-authoritative-zones/07-zone-types.md`).
+    /// A stub zone is such a route too, so a server whose only route is a stub sets the bit.
     fn offers_recursion(&self) -> bool {
         self.forwarder.is_some() || !self.by_suffix.is_empty() || !self.stubs.is_empty()
     }
@@ -1460,15 +1435,15 @@ impl Policy {
 
     /// Where an answer of the route `answering` to `question` holds an alias and not its target,
     /// and the chain reaches a name of another route: that name, and the places of the aliases
-    /// before it (ADR-179). The answer is NOERROR with nothing of the type asked at the end of its
+    /// before it. The answer is NOERROR with nothing of the type asked at the end of its
     /// chain and no SOA, so it denies nothing. Such an answer is judged as its aliases, and the
-    /// chase asks the target on its own route (`07-dnssec-validation/01-chain-of-trust.md`). The
+    /// chase asks the target on its own route. The
     /// upstream proved nothing at the target, and the target is not its route's to answer.
     ///
     /// The ordinary route's denial counts too: NXDOMAIN, or NODATA with its SOA. A public resolver
     /// that follows an alias into the suffix of a forward or the apex of a stub cannot see the zone
     /// there, so it denies a name that the other route answers, with a signed proof of the public
-    /// tree. A forward's denial of a public name stays the forward's answer (ADR-178).
+    /// tree. A forward's denial of a public name stays the forward's answer.
     ///
     /// `None` for a question for the alias itself or for every type, whose answer is the alias, and
     /// for an RRSIG question, which judges nothing. `None` too where the chain loops, runs past the
@@ -1561,7 +1536,7 @@ impl Policy {
     }
 
     /// The route of a name that no zone holds: the stub or the `[[forward]]` of the longest apex
-    /// that covers `name`, and the ordinary route otherwise (ADR-067). A stub and a forward at one
+    /// that covers `name`, and the ordinary route otherwise. A stub and a forward at one
     /// apex are refused where the revision is checked, so the two never tie. Never a zone.
     fn elsewhere(&self, name: &Name<'_>) -> Route<'_> {
         let stub = self.stub_for(name);
@@ -1589,7 +1564,7 @@ impl Policy {
     /// it. The upstream route and the zones that this build serves itself answer everybody.
     ///
     /// Each name takes the route of the query path. A name at or below a cut of a zone keeps the
-    /// rule of that zone, whose `query_from` refuses an outsider there too (`08-zone-defaults.md`),
+    /// rule of that zone, whose `query_from` refuses an outsider there too,
     /// and then takes the route of a name that no zone holds ([`Policy::elsewhere`]): a forward or a
     /// stub at, below or above the cut, as the query path answers it. Review found such a name
     /// read as the zone alone.
@@ -1651,7 +1626,7 @@ impl Policy {
             match self.route(&step, dnssec_ok) {
                 // A stopped zone answers SERVFAIL for every name in it, as the query path answers
                 // it, so the chain ends there with nothing read, and the lookup fails as SERVFAIL
-                // rather than as a refusal (`05-dynamic-updates.md`). Review found it refused.
+                // rather than as a refusal. Review found it refused.
                 Route::Zone(zone) if zone.stopped().is_some() => break,
                 Route::Zone(zone) => {
                     if zone.origin() == zone::Origin::Operator && !covers(&list_of(zone), &open) {
@@ -1678,8 +1653,8 @@ impl Policy {
     /// [`Policy::may_flatten`] for the zone of the owner, as a lookup under this policy would judge
     /// it. The hand-over of a revision and the publish of new zones ask it of every set, so a
     /// change of a recursion list, a listener, a route, a `query_from`, or of the shape of a zone,
-    /// such as a cut that makes a forward answer a name, drops a set that it forbids
-    /// (`09-authoritative-zones/03-aname.md`). Review found a list of inputs that missed the shape
+    /// such as a cut that makes a forward answer a name, drops a set that it forbids.
+    /// Review found a list of inputs that missed the shape
     /// of a zone. A lookup asks with DO clear, so the chain is judged so too.
     fn keeps_set(&self, owner: &flattened::OwnerKey, set: &flattened::FlatSet) -> bool {
         set.chains()
@@ -1687,8 +1662,8 @@ impl Policy {
             .all(|(qtype, names)| self.may_flatten(owner.zone(), names, *qtype, false).is_ok())
     }
 
-    /// Whether `client` may ask `holder` about `name` of type `qtype`, by `query_from`
-    /// (`09-authoritative-zones/08-zone-defaults.md`): inside the list of the zone, its own from
+    /// Whether `client` may ask `holder` about `name` of type `qtype`, by `query_from`:
+    /// inside the list of the zone, its own from
     /// `zone.toml` or else that of `[zones]`.
     ///
     /// A DS question at the apex of a zone of the operator below `holder` asks `holder`, which
@@ -1739,7 +1714,7 @@ impl Policy {
         // section 6.1 asks a forwarder not to send it on, and section 6.4 asks for NODATA under
         // it. A `[[forward]]` for `arpa` covers it, and so does a zone of an operator's at `arpa`,
         // which answers NXDOMAIN for a name it does not hold. A zone at `resolver.arpa` itself is
-        // refused (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
+        // refused.
         if zone::under_resolver_arpa(name)
             && let Some(zone) = self.settings.zones.covering_in(name, zone::Origin::BuiltIn)
         {
@@ -1809,8 +1784,8 @@ impl Policy {
     /// is read by [`Policy::route`], as the query path reads it, so a name under `resolver.arpa` is
     /// the built-in zone's.
     ///
-    /// A stopped zone answers SERVFAIL for every name in it, an alias into it included
-    /// (`09-authoritative-zones/05-dynamic-updates.md`). An answer from outside that leads into it
+    /// A stopped zone answers SERVFAIL for every name in it, an alias into it included.
+    /// An answer from outside that leads into it
     /// carries data for a name that this server says it cannot answer, or sends the client there,
     /// so the caller answers SERVFAIL too. For a question of any type but CNAME, the names read are
     /// the owner of each record, the target of each CNAME and of each SVCB or HTTPS record, and
@@ -2048,7 +2023,7 @@ impl Policy {
     }
 
     /// Every chain store this policy holds: the ordinary route's, one per `[[forward]]` that
-    /// validates, and one per stub that validates (`07-dnssec-validation/01-chain-of-trust.md`).
+    /// validates, and one per stub that validates.
     /// A flush and the probe of a negative trust anchor reach each one. Review found the stores
     /// of the stubs left out.
     fn chain_stores(&self) -> impl Iterator<Item = &resolver::Chain> {
@@ -2072,7 +2047,7 @@ impl Policy {
 
     /// Every delegation store this policy holds, each once: the store of the walk the stubs are made
     /// from, which is the walk from the root where this server recurses, and the store of the walk
-    /// of each stub that has servers to start at (`09-authoritative-zones/07-zone-types.md`). A
+    /// of each stub that has servers to start at. A
     /// flush reaches each one. Review found the stores of the stubs left out, so a flushed cut
     /// under a stub led the walk on.
     fn delegation_stores(&self) -> impl Iterator<Item = &resolver::Delegations> {
@@ -2126,7 +2101,7 @@ impl Policy {
             {
                 // The unsigned zone that holds the cut is the boundary where the route of the child
                 // has nobody to ask, so the chain reads Insecure there rather than unbuilt, as a
-                // stub below a cut reads (`07-zone-types.md`). Review found it SERVFAIL.
+                // stub below a cut reads. Review found it SERVFAIL.
                 match self.elsewhere(&routed.name) {
                     Route::Upstream if self.forwarder.is_none() => return ChainRoute::Local,
                     Route::Stub(stub) if stub.forwarder.is_none() => return ChainRoute::Local,
@@ -2155,7 +2130,7 @@ impl Policy {
     /// ([`renew_chains`]), and the rest of the cache stays. A snapshot carries the whole list
     /// ([`Policy::identity`]), so a snapshot of other routes above does not load. No pointer is in
     /// it, such as the chain store of a route, so a start of the server under the same routes reads
-    /// the same value (`09-authoritative-zones/07-zone-types.md`).
+    /// the same value.
     fn routes_above(&self) -> Vec<(String, String)> {
         let mut above = Vec::new();
         for (forward, forwarder) in &self.by_suffix {
@@ -2194,8 +2169,7 @@ impl Policy {
     }
 
     /// The part of the cache of each `[[forward]]`, at its trust epoch: what a snapshot
-    /// holds beside the shared part, and where a load files the names of each forward
-    /// (`06-advanced-cache/03-persistent-cache.md`).
+    /// holds beside the shared part, and where a load files the names of each forward.
     fn forward_parts(&self) -> Vec<tadoru_core::Partition> {
         self.by_suffix
             .iter()
@@ -2204,8 +2178,8 @@ impl Policy {
             .collect()
     }
 
-    /// The identity of the answers of this policy, which a snapshot carries
-    /// (`06-advanced-cache/03-persistent-cache.md`): that of its settings, and the routes above its
+    /// The identity of the answers of this policy, which a snapshot carries:
+    /// that of its settings, and the routes above its
     /// validating forwards ([`Policy::routes_above`]).
     fn identity(&self) -> identity::AnswerIdentity {
         identity::AnswerIdentity::of(&self.settings).with_routes_above(self.routes_above())
@@ -2286,8 +2260,7 @@ enum Route<'p> {
     /// reads `dnssec` and `note` through, and the suffix travels on the [`Forwarder`] because that
     /// is what names it in a log line.
     Forwarded(&'p Arc<Forwarder>),
-    /// A stub zone an operator wrote, whose servers a walk starts at
-    /// (`09-authoritative-zones/07-zone-types.md`).
+    /// A stub zone an operator wrote, whose servers a walk starts at.
     Stub(&'p StubRoute),
     /// The ordinary upstream list, which is every name nothing above covers.
     Upstream,
@@ -2329,7 +2302,7 @@ struct StubRoute {
     /// walk.
     forwarder: Option<Arc<Forwarder>>,
     /// The trust epoch of the route, the one of its forwarder where it has one, kept across a time
-    /// with none (`09-authoritative-zones/07-zone-types.md`).
+    /// with none.
     epoch: u64,
 }
 
@@ -2338,8 +2311,7 @@ impl Route<'_> {
     ///
     /// A zone is data on this machine, so answering from one costs nothing and hides nothing. The
     /// other two are work done for whoever asked, which is what the recursion list decides about.
-    /// Asking a router on a client's behalf is still work done for them
-    /// (`11-first-deploy-safety.md`).
+    /// Asking a router on a client's behalf is still work done for them.
     fn asks_elsewhere(&self) -> bool {
         matches!(self, Self::Forwarded(_) | Self::Stub(_) | Self::Upstream)
     }
@@ -2351,7 +2323,7 @@ impl Route<'_> {
 /// the suffix, its entries, the upstreams built from them, with the route and the protocol of
 /// each, the alpha, the timeout and the deadline. The history is measured against them, which is
 /// what [`DnsService::reload`] compares for the ordinary list. The chain store and the trust epoch
-/// of a validating forward go with the history (decision 716).
+/// of a validating forward go with the history.
 ///
 /// Matched by suffix rather than by place in the file. An entry added above another one moves every
 /// place below it, and the history belongs to the destinations rather than to a line number.
@@ -2369,7 +2341,7 @@ fn build_suffix_forwarders(
             // leave every address past the retry budget untried and would average them into one
             // number. Review found that: `to = [a, b, c]` never reached `c`.
             // Each entry takes the route of its whole entry, from the routes that the ordinary
-            // list was built with (`11-console-parity/08-outbound-proxy.md`, task 12).
+            // list was built with.
             let upstreams: Vec<Upstream> = forward
                 .to()
                 .flat_map(|entry| Upstream::routed(entry, &settings.forwarding.routes))
@@ -2392,7 +2364,7 @@ fn build_suffix_forwarders(
                 // route of its entry and its protocol, so a change of route, such as from one proxy
                 // to another, or of a plain entry from UDP to TCP through a proxy, keeps no
                 // history, no rest, no chain store and no trust epoch: each was measured or proved
-                // over the old way (decision 716).
+                // over the old way.
                 if !same.to().eq(forward.to()) || held.upstreams != forwarding.upstreams {
                     return None;
                 }
@@ -2408,7 +2380,7 @@ fn build_suffix_forwarders(
             });
             // A forward the operator wrote `dnssec = "insecure"` for validates nothing, and
             // neither does one inside such a forward: its chain runs through a name the operator
-            // took out of validation (`07-dnssec-validation/01-chain-of-trust.md`).
+            // took out of validation.
             let validates = *forward.dnssec() == tadoru_core::Dnssec::Validate
                 && !inside_insecure(settings, forward.suffix());
             // A store of its own, because a link this route proves says nothing about another
@@ -2459,8 +2431,7 @@ fn build_suffix_forwarders(
 /// takes a new one from `epochs` ([`Epochs::next`]), as a stub does, so no answer that the old
 /// store proved is read under the new one, nor one that another service over the cache proved under
 /// its own new store. A forward that `running` does not hold starts at 0: its suffix moved the
-/// cache generation, because the forwards are in `AnswerIdentity`
-/// (`09-authoritative-zones/07-zone-types.md`).
+/// cache generation, because the forwards are in `AnswerIdentity`.
 fn forward_epoch(
     running: Option<&Policy>,
     suffix: &Name<'static>,
@@ -2531,7 +2502,7 @@ impl<'c> Epochs<'c> {
 enum RouteWalk {
     /// The walk from the root of the ordinary route.
     Root(resolver::Iteration),
-    /// The walk of one stub zone, from its servers (`09-authoritative-zones/07-zone-types.md`).
+    /// The walk of one stub zone, from its servers.
     Stub(resolver::StubWalk),
 }
 
@@ -2545,8 +2516,7 @@ impl RouteWalk {
     }
 }
 
-/// The gauges of the lists of differences of `zones`, against the budget of 64 MiB
-/// (`12-zone-replication/03-ixfr.md`, "Metrics").
+/// The gauges of the lists of differences of `zones`, against the budget of 64 MiB.
 fn note_differences(zones: &zone::Zones) {
     gauge!(telemetry::ZONE_DIFFERENCES).set(zones.differences_count() as f64);
     gauge!(telemetry::ZONE_DIFFERENCES_BYTES).set(zones.differences_heap_size() as f64);
@@ -2570,8 +2540,7 @@ fn stubs_in_force_of(policy: &Policy) -> zone::StubsInForce {
     }
 }
 
-/// One route per stub zone that is on, keeping the store of a walk whose servers are the same
-/// (`09-authoritative-zones/07-zone-types.md`).
+/// One route per stub zone that is on, keeping the store of a walk whose servers are the same.
 ///
 /// The walk of each stub is made from [`Settings::stub_base`]. A server of a stub named outside it
 /// gets its address from `ordinary`, the ordinary route of the policy, which asks about no private
@@ -2640,7 +2609,7 @@ fn build_stub_routes(
             // A stub that validates checks its answers by the chain of trust, with a chain store of
             // its own, because a link one route proved says nothing true about another route's
             // zone. A stub that is `insecure`, or that sits inside an insecure forward or stub,
-            // checks nothing (`09-authoritative-zones/07-zone-types.md`). A stub at a cut of a zone
+            // checks nothing. A stub at a cut of a zone
             // of this server validates: the unsigned zone above takes the place of a signed parent,
             // so its answers read Insecure, as those of a forward there do.
             let validates = rule.is_none_or(|rule| *rule.dnssec() == tadoru_core::Dnssec::Validate)
@@ -2756,7 +2725,7 @@ fn build_stub_routes(
 /// Give a new chain store to each validating stub and each validating `[[forward]]` of `policy`
 /// that kept the store of `running`, where the DS question at its apex or its suffix goes to another
 /// chain store than it did. The links of the route rest on the DS set that the route above gave, so
-/// a route above that changed leaves them no proof (`09-authoritative-zones/07-zone-types.md`): a
+/// a route above that changed leaves them no proof: a
 /// zone of this server that comes or goes over the name, a `[[forward]]` or a stub added above it,
 /// or the route above given a new store. Review found them kept, for the stubs and then for the
 /// forwards.
@@ -2869,8 +2838,8 @@ fn renew_chains(policy: &mut Policy, running: &Policy, epochs: &Epochs<'_>) -> b
 }
 
 /// Give the walk of each stub the route of each of its servers named under a private name of this
-/// server: the route that [`Policy::route`] gives that name, as a question of a client takes it
-/// (`09-authoritative-zones/07-zone-types.md`). A zone of this server gives the addresses it holds,
+/// server: the route that [`Policy::route`] gives that name, as a question of a client takes it.
+/// A zone of this server gives the addresses it holds,
 /// a `[[forward]]` its forwarders, and another stub its walk, which takes no such route of its own,
 /// so one lookup never leads to another. A name of the ordinary route takes that route as before.
 /// Review found such a server passed over, although its name has a route of its own.
@@ -2987,8 +2956,7 @@ fn addresses_in(zone: &zone::Zone, server: &Name<'_>) -> Vec<std::net::IpAddr> {
 
 /// The name outside the stub at `apex` that the chain of `records` ends at, where the chain for
 /// `question` leaves the stub and holds no answer at its end. The walk of a stub gives such a
-/// chain, and the rest is chased on the route of the name it ends at
-/// (`09-authoritative-zones/07-zone-types.md`).
+/// chain, and the rest is chased on the route of the name it ends at.
 ///
 /// `resolver::ChainEnd` says where the chain ends, so this route reads it as the DNSSEC check
 /// does. A question for the alias itself ends at its own name. An ANY question stops at an
@@ -3089,7 +3057,7 @@ struct AliasExit {
 /// bounded by its records and with no check of a loop.
 ///
 /// A chase that `ask_elsewhere` starts on a route that validates carries the one deadline and the
-/// one budget of its question too, which every route of the chase spends from (ADR-179). Every
+/// one budget of its question too, which every route of the chase spends from. Every
 /// other chase carries none, and each of its routes resolves as before.
 #[derive(Debug, Clone)]
 struct ChaseState {
@@ -3129,7 +3097,7 @@ impl ChaseState {
 }
 
 /// The work that one client question can still do across the routes that its aliases cross: one
-/// deadline, and the chain questions and the crypto budget that its chases share (ADR-179). Without
+/// deadline, and the chain questions and the crypto budget that its chases share. Without
 /// it, each crossing had a deadline, 24 questions and a crypto budget of its own, so eight crossings
 /// gave nine of each. The halves of a chase run one after another, so the share moves from one
 /// chase to the next. The first half resolves as any question does: only a later half is bound by
@@ -3143,7 +3111,7 @@ struct Spend {
     left: std::sync::Mutex<Option<resolver::Share>>,
     /// The size that the datagrams of the question offer, on every route it crosses: once a
     /// datagram of one half that offered more than 1232 bytes was lost, every half after it offers
-    /// 1232 (task 9g of `11-console-parity/06-transport-settings.md`, decision 418).
+    /// 1232.
     offer: resolver::Offer,
 }
 
@@ -3165,7 +3133,7 @@ impl Spend {
 
     /// Whether an earlier half spent any of the share. A later half that runs out of a share that
     /// nobody reduced ran out of a whole budget, which is a failure of the name, as for any
-    /// question (ADR-179 point 6). A share that a chase holds now reads as reduced.
+    /// question. A share that a chase holds now reads as reduced.
     fn reduced(&self) -> bool {
         self.left
             .lock()
@@ -3228,7 +3196,7 @@ impl Spend {
 /// with no record of the routes it went through, counted with the failures of the walk.
 ///
 /// It is `failed`, because the same data loops again: a chase across routes holds its own question
-/// off for `failure_ttl` (ADR-179).
+/// off for `failure_ttl`.
 fn chain_failure<'a>() -> Answer<'a> {
     counter!(telemetry::RECURSION_FAILURES, "reason" => resolver::Bound::Aliases.label())
         .increment(1);
@@ -3238,8 +3206,8 @@ fn chain_failure<'a>() -> Answer<'a> {
     }
 }
 
-/// The failures of chases across routes, each held for the question of the client that met it
-/// (ADR-179 point 4). Not in the cache, because a failure entry is keyed by one part, and a chase
+/// The failures of chases across routes, each held for the question of the client that met it.
+/// Not in the cache, because a failure entry is keyed by one part, and a chase
 /// rests on every route it crossed: a hold records the trust epoch of every route and the count of
 /// flushes, and a move of either drops it. Nothing of the half that leaves is cached, so without
 /// a hold each retry asks the first route again, and RFC 9520 section 3.2 asks a resolver not to.
@@ -3373,8 +3341,7 @@ enum RouteKind {
 /// after the check, before the NTA task lifts the entry. That is safe, because a lift only ends
 /// the exception: the answers under the suffix then follow the validation policy in force, which
 /// is never less strict than it was while the entry acted. An entry lifted on trust that changed
-/// just after the check answers as one lifted just before that change
-/// (`07-dnssec-validation/04-trust-anchors.md`).
+/// just after the check answers as one lifted just before that change.
 #[derive(Debug)]
 struct ProbeTrust {
     /// The route that the probe asks.
@@ -3615,8 +3582,7 @@ fn upstream_of_walk(path: &resolver::Path) -> Option<String> {
 
 /// The path of an answer that a chase across two routes joined: the steps of the first route,
 /// then those of the second, in one path that `MAX_STEPS` bounds. So the row shows the route that
-/// sent the alias and the route that answered its end. The maintainer chose this on 2026-11-01
-/// (`10-web-console/06-query-log.md`, "A chase across two routes").
+/// sent the alias and the route that answered its end. The maintainer chose this on 2026-11-01.
 fn joined_path(
     first: Option<&resolver::Path>,
     then: Option<&resolver::Path>,
@@ -3659,7 +3625,7 @@ fn start_of(
 ///
 /// Every other entry that covers the suffix counts, at any depth, and every stub that is on with a
 /// rule that is not `validate`. A chain that runs through a name outside validation cannot be
-/// built (`07-dnssec-validation/01-chain-of-trust.md`). Review found the longest covering entry
+/// built. Review found the longest covering entry
 /// alone deciding: with `a.lan` insecure and `b.a.lan` validating, a forward for `c.b.a.lan`
 /// validated, although its chain runs through `a.lan`. Review found the stubs left out too.
 fn inside_insecure(settings: &Settings, suffix: &Name<'_>) -> bool {
@@ -3706,7 +3672,7 @@ pub struct Forwarding {
     /// The proxy routes of the revision (`tadoru_core::Routes`, not a route of DNS such as a
     /// `[[forward]]` or a stub). The binary builds `upstreams` with them, and the pipeline builds
     /// the upstreams of each `[[forward]]` with them, so each entry takes the route of its whole
-    /// entry (`11-console-parity/08-outbound-proxy.md`, task 12). Direct by default.
+    /// entry. Direct by default.
     pub routes: tadoru_core::Routes,
 }
 
@@ -3723,8 +3689,8 @@ impl Forwarding {
     }
 }
 
-/// How many upstreams of a route a forwarded question that a client waits for goes to at once
-/// (`11-console-parity/05-resolver-and-forwarders.md`, "Concurrent forwarding", ADR-341). An enum,
+/// How many upstreams of a route a forwarded question that a client waits for goes to at once.
+/// An enum,
 /// because the setting has two values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Concurrency {
@@ -3743,7 +3709,7 @@ pub enum Concurrency {
 ///
 /// The walk borrows the answer cache and this policy's generation. It reads a denial of a
 /// shortened name there before asking about it, and it writes the denials shortened queries meet,
-/// which carry no address and no alias (`05-recursive-resolver/03-qname-minimization.md`).
+/// which carry no address and no alias.
 fn build_ordinary(
     settings: &Settings,
     keep: Option<&Forwarder>,
@@ -3797,8 +3763,8 @@ fn build_forwarder(forwarding: &Forwarding, keep: Option<&Forwarder>) -> Option<
 ///
 /// Split out of [`build_forwarder`] so the per-suffix path needs no `Option`. A `[[forward]]`
 /// always names a destination, because `config` refuses one without. Its routed build can still
-/// give it no upstream, such as for an entry of the named form on a direct route
-/// (`11-console-parity/08-outbound-proxy.md`). Such a forward stays in place with an empty list and
+/// give it no upstream, such as for an entry of the named form on a direct route.
+/// Such a forward stays in place with an empty list and
 /// answers SERVFAIL for its names. It never falls through to the walk or to the ordinary list.
 fn forwarder_of(forwarding: &Forwarding, keep: Option<&Forwarder>) -> Forwarder {
     forwarder_on(forwarding, keep, "ordinary")
@@ -3835,8 +3801,7 @@ struct Forwarder {
     /// The `[[forward]]` suffix this client belongs to, or `None` for the ordinary upstream list.
     ///
     /// A log line names it, because a router that stops answering makes every name under its suffix
-    /// SERVFAIL, and a line without it sends an operator to the wrong upstream
-    /// (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+    /// SERVFAIL, and a line without it sends an operator to the wrong upstream.
     suffix: Option<Name<'static>>,
     /// The suffix this destination is allowed to answer private addresses for.
     ///
@@ -3874,14 +3839,13 @@ struct Forwarder {
     /// route. It moves where the chain store of the route is new, and the part of the cache and the
     /// spans of the route carry it ([`Forwarder::partition`], [`Forwarder::via`]). So an answer or a
     /// span that the old store proved, one that lands after the reload included, is never read
-    /// under the new store. Review found such a proof read
-    /// (`09-authoritative-zones/07-zone-types.md`).
+    /// under the new store. Review found such a proof read.
     epoch: u64,
     /// Whether a question that a client waits for races two upstreams of this route.
     concurrency: Concurrency,
 }
 
-/// What one probe of a negative trust anchor found (`07-dnssec-validation/04-trust-anchors.md`).
+/// What one probe of a negative trust anchor found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Probed {
     /// Every reply is Secure or Insecure. The chain works again, so the entry can end.
@@ -3934,8 +3898,7 @@ impl Probed {
     }
 }
 
-/// What one fetch of the root's DNSKEY set for the anchor task found
-/// (`07-dnssec-validation/04-trust-anchors.md`).
+/// What one fetch of the root's DNSKEY set for the anchor task found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RootKeys {
     /// The set, with the signatures over it, as the route of the root gave it. Nobody judged it:
@@ -3948,7 +3911,7 @@ pub enum RootKeys {
     Skipped,
 }
 
-/// How many resolutions may run where background work starts one: half the cap (ADR-039). A
+/// How many resolutions may run where background work starts one: half the cap. A
 /// server with a cap of one has none, so a query that a client waits on always finds its place.
 fn background_places(settings: &Settings) -> usize {
     settings.max_resolutions / 2
@@ -3980,13 +3943,12 @@ fn aname_owners_of(zones: &zone::Zones) -> Vec<(zone::ZoneId, zone::AnameOwner)>
         .collect()
 }
 
-/// The sets that the revision of `after` drops at its hand-over, after the revision of `before`
-/// (`09-authoritative-zones/03-aname.md`).
+/// The sets that the revision of `after` drops at its hand-over, after the revision of `before`.
 ///
 /// Every set goes where a rebinding setting changed and the check of `after` is on: the check
 /// turned on, another `rebind_allow`, `rebind_inside` or `rebind_nat64`, or another
 /// `rebind_protection` in the `[[forward]]` map or of a stub that is on, a suffix or a stub that
-/// comes or goes included (`09-authoritative-zones/07-zone-types.md`). A change
+/// comes or goes included. A change
 /// that only widens the check drops them too, because such an edit is rare and one lookup per
 /// owner is cheap. A set does not record the route of its lookup, so a change of one route drops
 /// them all. With the check off, it refuses nothing. Another destination of a forward keeps the
@@ -4076,7 +4038,7 @@ fn dropped_after(before: &Settings, after: &Settings) -> flattened::Dropped {
 }
 
 /// The rule of an ANAME that a lookup of the flattening task broke, as
-/// [`DnsService::flatten_lookup_of`] reads its chain (`09-authoritative-zones/03-aname.md`).
+/// [`DnsService::flatten_lookup_of`] reads its chain.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Forbidden {
     /// The running revision holds no zone of the owner.
@@ -4120,7 +4082,7 @@ impl std::fmt::Display for RecursionList {
     }
 }
 
-/// What one lookup of the flattening task found (`09-authoritative-zones/03-aname.md`).
+/// What one lookup of the flattening task found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Lookup {
     /// The answer of the zones or of the resolver: its code, and its answer and authority
@@ -4140,7 +4102,7 @@ pub enum Lookup {
 
 /// How long past the deadline of a chase the cut from outside waits for a walk of a chain question,
 /// so the walk ends at its own deadline with its steps, rather than a tie of the two timers
-/// dropping them (`10-web-console/06-query-log.md`, "The path of an answer").
+/// dropping them.
 const CUT_GRACE: Duration = Duration::from_millis(50);
 
 impl Default for DnsService {
@@ -4225,13 +4187,13 @@ impl DnsService {
 
     /// The servers that lost a large datagram, which the clients of every policy of this service
     /// share. The refresh of a learned stub, whose client the binary builds, reads and writes them
-    /// too (`11-console-parity/06-transport-settings.md`, task 9f).
+    /// too.
     pub fn payload_marks(&self) -> Arc<resolver::PayloadMarks> {
         Arc::clone(&self.payload_marks)
     }
 
     /// This service, with the stub zones that learn their servers reading them from `learned`,
-    /// which the refresh task of the binary writes (`09-authoritative-zones/07-zone-types.md`).
+    /// which the refresh task of the binary writes.
     #[must_use]
     pub fn with_learned_stubs(mut self, learned: Arc<LearnedStubs>) -> Self {
         let settings = self.settings();
@@ -4243,7 +4205,7 @@ impl DnsService {
     /// the rest of the policy that runs, as [`DnsService::reload_zones`] keeps it. One pointer
     /// swap. A stub whose servers stay the same keeps its store of cuts and its trust epoch, and
     /// one whose servers changed gets a new store at the next epoch, so no answer of the old
-    /// servers is read (`09-authoritative-zones/07-zone-types.md`). The caller keeps it in series
+    /// servers is read. The caller keeps it in series
     /// with `reload` and `reload_zones`, as those two are.
     pub fn reload_learned_stubs(&self) {
         let running = self.policy.load();
@@ -4306,7 +4268,7 @@ impl DnsService {
         let in_force = stubs_in_force_of(&policy);
         // The lists of differences of the very set that goes in force. Every path that puts a set
         // in force comes here, a reload and the publish of an update alike, and the binary runs
-        // them in series, so the gauges follow the order of the publishes (`03-ixfr.md`).
+        // them in series, so the gauges follow the order of the publishes.
         note_differences(&policy.settings.zones);
         self.policy.store(Arc::new(policy));
         self.in_force.store(Arc::new(in_force));
@@ -4322,13 +4284,13 @@ impl DnsService {
     /// The stub routes of the policy in force, as the query path built them: which stubs are
     /// routed, and what each learned stub starts at, with the revision they come from. For the
     /// zone routes of the API, which read it and never write it; the binary hands it over behind a
-    /// read-only handle (`09-authoritative-zones/07-zone-types.md`).
+    /// read-only handle.
     pub fn stubs_in_force(&self) -> Arc<ArcSwap<zone::StubsInForce>> {
         Arc::clone(&self.in_force)
     }
 
     /// This service, sending each update that the policy lets in to `channel`, whose other end
-    /// applies it (`09-authoritative-zones/05-dynamic-updates.md`).
+    /// applies it.
     #[must_use]
     pub fn with_updates(
         mut self,
@@ -4374,8 +4336,7 @@ impl DnsService {
         Some(limited_response(query, ctx, out))
     }
 
-    /// Admit one TCP connection from `client`, or refuse it, before anything on it is read
-    /// (`05-recursive-resolver/07-rate-limiting.md`).
+    /// Admit one TCP connection from `client`, or refuse it, before anything on it is read.
     ///
     /// A client can spend this server's TCP slots rather than its queries: connections that send
     /// nothing pass every query limit. So each address and each prefix has a cap on connections
@@ -4400,7 +4361,7 @@ impl DnsService {
     /// Whether [`DnsService::admit_connection`] admits `client` now, without taking a permit or
     /// counting anything. A QUIC listener reads this before the handshake, while nothing proves
     /// the client's address. So a forged source address cannot spend the cap of the address it
-    /// names (`08-encrypted-transports/03-doq.md`).
+    /// names.
     pub fn admits_connection(&self, client: std::net::IpAddr) -> bool {
         let policy = self.policy.load();
         self.rates
@@ -4408,7 +4369,7 @@ impl DnsService {
     }
 
     /// Whether `peer` must start what it sends with a PROXY protocol header, by the policy that
-    /// runs now (`08-encrypted-transports/07-proxy-protocol.md`).
+    /// runs now.
     ///
     /// The configuration and the address that the kernel reports decide, and the octets on the
     /// wire never do. A peer of a dual-stack socket arrives as `::ffff:192.0.2.1`, and the list
@@ -4427,15 +4388,14 @@ impl DnsService {
     /// two checks that [`DnsService::handle`] makes first, under one load of the policy: the claims
     /// that the transport acted on, and the gate of the connection ([`admit_under`]). `None` where
     /// `handle` would answer [`Response::Close`], and then a claim that the policy no longer trusts
-    /// has closed the gate. Nothing is parsed and nothing is counted
-    /// (`11-console-parity/07-web-service.md`, "The help page of DoH").
+    /// has closed the gate. Nothing is parsed and nothing is counted.
     pub fn admit_request(&self, ctx: &QueryContext) -> Option<tokio::time::Instant> {
         admit_under(ctx, &self.policy.load().settings)
     }
 
     /// Admit one connection that the load balancer at `peer` relays for `client`, from one load of
     /// the policy: `None` where `peer` is no longer in `proxy_protocol_from`, or `client` is at its
-    /// connection cap (`08-encrypted-transports/07-proxy-protocol.md`).
+    /// connection cap.
     ///
     /// One load, so a revision that removes the load balancer cannot land between the check and the
     /// charge. A charge counts against the client's minute even after its permit drops, and a
@@ -4517,7 +4477,7 @@ impl DnsService {
     /// What this service keys cache entries under right now.
     ///
     /// It moves when a setting that decides what an answer **is** changes, which
-    /// today is the upstream list (`07-hot-reload.md`). Whoever reads the cache
+    /// today is the upstream list. Whoever reads the cache
     /// from outside the query path needs it, or they look under a key nothing is
     /// stored at.
     pub fn cache_generation(&self) -> Generation {
@@ -4525,7 +4485,7 @@ impl DnsService {
     }
 
     /// Ask each validating route whether its answers carry the DNSSEC signatures, and record what
-    /// came back (`07-dnssec-validation/01-chain-of-trust.md`).
+    /// came back.
     ///
     /// One question per route, `. DNSKEY` with DO and CD set, at a start and at each reload. A reply
     /// that holds the keys and no RRSIG over them is a route that strips them, which breaks every
@@ -4611,7 +4571,7 @@ impl DnsService {
 
     /// Probe the names under the negative trust anchor at `suffix`. The probe resolves the SOA
     /// record at the suffix and validates each reply, with every negative trust anchor ignored. The
-    /// NTA task asks this before it lifts an entry (`07-dnssec-validation/04-trust-anchors.md`).
+    /// NTA task asks this before it lifts an entry.
     ///
     /// The probe takes the route a query for the suffix takes. A forward with `dnssec = "insecure"`
     /// validates with the validator of the ordinary route. Otherwise the probe of an entry below it
@@ -4628,7 +4588,7 @@ impl DnsService {
     /// flushing until the last removal ends (`resolver::Chain::flush_all`). So neither the probe
     /// nor any chase after it uses a chain reply from before it. And no chase stores a link that
     /// rests on what it read of a chain store before the drop, a reply, a link or a state it kept,
-    /// because each carries the epoch of its store (11.05 task 4g). That holds in every chain store
+    /// because each carries the epoch of its store. That holds in every chain store
     /// of the policy, for names outside the suffix too. A link that rests on evidence read after
     /// the drop is stored. The count of flushes of the whole server does not move, so the holds of
     /// chases stand, and the answer cache and the walk keep the writes of the resolutions in
@@ -4688,7 +4648,7 @@ impl DnsService {
     }
 
     /// Ask for `qtype` of `target`, the target of an ANAME, as the server itself, for the
-    /// flattening task (`09-authoritative-zones/03-aname.md`).
+    /// flattening task.
     ///
     /// The question takes the path of a client's question that has recursion: the zones first,
     /// then the cache and the resolver, so a target in a local zone answers from that zone. It is
@@ -4720,7 +4680,7 @@ impl DnsService {
     /// How long a lookup of [`DnsService::flatten_lookup`] can take before it answers SERVFAIL by
     /// a deadline: the smaller of the deadline of a query and that of a resolution, in the settings
     /// in force. The DNS client cuts its lookup before it, so a lookup that no upstream answered in
-    /// time reads as a timeout (`11-console-parity/03-dns-client.md`, task 15b, review CN-A-002).
+    /// time reads as a timeout.
     pub fn lookup_deadline(&self) -> Duration {
         let policy = self.policy.load();
         policy
@@ -4863,7 +4823,7 @@ impl DnsService {
     ///
     /// The fetch reads no cache and writes none, because the tracker judges the set against its
     /// own keys, and a set from the cache is one the tracker saw before. It is background work, so
-    /// it takes a place only where fewer than half are in use (ADR-039).
+    /// it takes a place only where fewer than half are in use.
     pub async fn root_keys(&self) -> RootKeys {
         let policy = self.policy.load_full();
         let Some(_running) = self.capacity.start(background_places(&policy.settings)) else {
@@ -4916,8 +4876,8 @@ impl DnsService {
     /// stored under the running one unreachable.
     ///
     /// The caller is the binary, which holds state of its own that lives as long as the answers of
-    /// one generation: the links the chain of trust proved
-    /// (`07-dnssec-validation/01-chain-of-trust.md`). Asked before [`DnsService::reload`], because
+    /// one generation: the links the chain of trust proved.
+    /// Asked before [`DnsService::reload`], because
     /// it answers about the settings that are about to be put in force.
     ///
     /// It reads the settings alone. Where the route above a validating forward changed, which only
@@ -4930,7 +4890,7 @@ impl DnsService {
     }
 
     /// The bytes of a snapshot of the answer cache, under the configuration identity of the policy
-    /// running now (`06-advanced-cache/03-persistent-cache.md`).
+    /// running now.
     ///
     /// One load of the policy gives the generation and the identity, so the two cannot disagree.
     ///
@@ -4942,7 +4902,7 @@ impl DnsService {
     /// `None` also where a flush or a change of the trust anchors ran during the copy, or where a
     /// change of the anchors runs as it starts. Such a copy can hold what the flush removed, or
     /// answers the old anchors proved under the new anchors. The next snapshot runs at its usual
-    /// time (`07-dnssec-validation/04-trust-anchors.md`).
+    /// time.
     pub fn cache_snapshot(&self) -> Option<Vec<u8>> {
         let mut names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
         let policy = self.policy.load();
@@ -4982,7 +4942,7 @@ impl DnsService {
 
     /// Remove what `flush` asks for from every store: the answer cache and its spans, the tailored
     /// answers, the zone cuts of the walk in force and of the walk of each stub, and the links of
-    /// the chains of trust (`06-advanced-cache/04-cache-api.md`).
+    /// the chains of trust.
     ///
     /// One load of the policy, because only the policy knows which delegation store is current: the
     /// binary replaces it where its budget or its hints change. The forwarding mode has no walk from
@@ -4991,7 +4951,7 @@ impl DnsService {
     pub fn flush(&self, flush: &cached::Flush) -> cached::Flushed {
         // Before anything goes, so a write the resolutions in flight still make lands before the
         // removal and goes with it. The flush runs until this drops, below, and a resolution that
-        // starts in between stores nothing (11.05 task 4h).
+        // starts in between stores nothing.
         let running = self.flushes.begin();
         let policy = self.policy.load();
         #[cfg(test)]
@@ -5007,7 +4967,7 @@ impl DnsService {
                 .map(|store| store.flush(flush))
                 .sum(),
             // Every store: the ordinary route's, and the one each `[[forward]]` proves its own
-            // links in (`07-dnssec-validation/01-chain-of-trust.md`).
+            // links in.
             links: resolver::Chain::flush_all(policy.chain_stores(), flush),
         };
         let reach = match flush {
@@ -5035,8 +4995,7 @@ impl DnsService {
         flushed
     }
 
-    /// What the three stores hold at `name`, and one page of the labels below it
-    /// (`06-advanced-cache/04-cache-api.md`).
+    /// What the three stores hold at `name`, and one page of the labels below it.
     ///
     /// One load of the policy gives the generation, the walk and both privacy switches, the same
     /// reading a query row takes. With `store_names` off no label below is listed, because a browse
@@ -5051,8 +5010,7 @@ impl DnsService {
     /// question, which at the apex of a stub is the route above it. The cut comes from the store of
     /// the walk of the route of the name. The names below and the totals read the shared part and
     /// the part of each stub and of each forward at its trust epoch, and the cuts of
-    /// every walk, each owner and each cut name counted once
-    /// (`09-authoritative-zones/07-zone-types.md`).
+    /// every walk, each owner and each cut name counted once.
     /// With `store_names` off, the apex of the stub and the servers of the cut are left out too,
     /// because they are names the caller did not send.
     pub fn survey(&self, name: &Name<'_>, page: &cached::Page, now: Instant) -> cached::Survey {
@@ -5186,25 +5144,24 @@ impl DnsService {
     }
 
     /// File a snapshot's names into the answer cache, where it was written under the configuration
-    /// running now (`06-advanced-cache/03-persistent-cache.md`).
+    /// running now.
     ///
     /// One load of the policy gives the identity and the generation. The file's identity is compared
     /// byte for byte, and not as a hash, because two configurations that collide would share their
-    /// answers (ADR-040). In the recursive mode every denial of a whole name is dropped, because the
+    /// answers. In the recursive mode every denial of a whole name is dropped, because the
     /// store of zone cuts starts empty, and a restored NXDOMAIN would then reach below a cut the
     /// walk no longer knows.
     ///
     /// The file's trust anchors are compared with the running ones in the same way. A file written
     /// before a revocation holds answers the revoked key proved, and the running anchors no longer
-    /// trust that key (`07-dnssec-validation/04-trust-anchors.md`). A change of the anchors that
+    /// trust that key. A change of the anchors that
     /// runs refuses the file as well, because the anchors it ends with are not known yet. A change
     /// that begins after the comparison flushes what the restore filed, and the flush stops the
     /// restore. With validation off, both sides are empty, and the identity already refuses a file
     /// of the other setting.
     ///
     /// The restore stops before the next name where `going` answers false, or where a flush ran
-    /// since it began. A name a flush removed then never comes back from the file
-    /// (`06-advanced-cache/04-cache-api.md`).
+    /// since it began. A name a flush removed then never comes back from the file.
     ///
     /// The bytes of the file go once they are decoded, before the restore fills the cache.
     pub fn restore_cache(
@@ -5278,7 +5235,7 @@ impl DnsService {
     /// Answer these zones from this server, and forward the rest.
     ///
     /// The zones arrive compiled, because the config manager reads the two files of a zone while
-    /// it checks a generation (`04-blocking-and-first-deploy/10-local-zone-lite.md`). A caller
+    /// it checks a generation. A caller
     /// with no zone leaves this alone: an empty set covers no name, so a name that reaches the
     /// lookup goes down the path for a name this server does not hold. With no forwarder that is
     /// NXDOMAIN. With one it is a forwarded query, or REFUSED for a client that cleared RD. The
@@ -5328,7 +5285,7 @@ impl DnsService {
             .unwrap_or_else(PoisonError::into_inner)
             .replaced(&running, &settings, &names_epoch, Instant::now());
         // A map of sets of its own, as it has a policy of its own: a set read under the zones of
-        // the clone is no answer under these (`09-authoritative-zones/03-aname.md`).
+        // the clone is no answer under these.
         self.flattened = Arc::new(flattened::Flattened::at(running.revision));
         let build = |apart: bool| {
             let cache_generation = match apart {
@@ -5376,7 +5333,7 @@ impl DnsService {
         };
         self.in_force = Arc::new(ArcSwap::from_pointee(stubs_in_force_of(&policy)));
         // A table of its own, as the policy is: the window and the grouping of these settings, and
-        // no count of the service this was cloned from (review RW-P-004). The holds of the
+        // no count of the service this was cloned from. The holds of the
         // suppression are its own for the same reason: they carry the grouping.
         self.rates = Arc::new(rate::RateTable::with_shape(
             policy.settings.rate_window,
@@ -5410,7 +5367,7 @@ impl DnsService {
     /// Put a generation's settings in force, without a restart.
     ///
     /// One pointer swap, so a query in flight finishes under the settings it
-    /// started with and the next one uses these (`07-hot-reload.md`).
+    /// started with and the next one uses these.
     ///
     /// The latency history is carried over when the upstream list and the alpha
     /// are unchanged. Those two are what the history is measured against: a
@@ -5462,8 +5419,7 @@ impl DnsService {
                 (&self.cache, cache_generation),
                 &self.flushes,
             );
-            // The same rule per suffix, matched by suffix rather than by place in the file
-            // (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+            // The same rule per suffix, matched by suffix rather than by place in the file.
             let by_suffix = build_suffix_forwarders(&settings, Some(&running), &epochs);
             let stubs = build_stub_routes(
                 &settings,
@@ -5504,13 +5460,13 @@ impl DnsService {
         // The flattened sets take the revision before any query reads it, so no query under the
         // new policy meets a set that its rebinding check forbids, that answers for other targets,
         // or whose chain the new policy refuses, and no lookup under the old one writes a set after
-        // this (`09-authoritative-zones/03-aname.md`).
+        // this.
         self.flattened.hand_over(revision, &dropped, |owner, set| {
             policy.keeps_set(owner, set)
         });
         // The window, the grouping and its regroup, the grouping of the suppression and the policy
         // go in force under one write guard of the table, in that order, so a query that loads
-        // this policy reads this window and this grouping (reviews RW-P-001 and RP-P-003).
+        // this policy reads this window and this grouping.
         self.rates
             .set_shape_and(window, grouping, &limits, &self.suppressed, || {
                 self.put_in_force(policy)
@@ -5532,11 +5488,10 @@ impl DnsService {
 
     /// Put a new set of zones and a designation in force, and keep the rest of the policy that
     /// runs: the revision, the forwarders, the questions in flight, the cache generation and the
-    /// token of its names. The flattened sets keep their revision, so none is dropped
-    /// (`09-authoritative-zones/05-dynamic-updates.md`).
+    /// token of its names. The flattened sets keep their revision, so none is dropped.
     ///
     /// For the publish of a dynamic update, which changes the records of a zone and makes no
-    /// revision (ADR-075). An answer from a zone of this server never enters the cache, which takes
+    /// revision. An answer from a zone of this server never enters the cache, which takes
     /// what a resolution brings back alone. The decisions that the check of rebinding made from the
     /// zones are read again as each answer from outside leaves ([`DnsService::guarded`]), so an
     /// answer from the cache or from a question in flight meets the zones in force, and nothing is
@@ -5669,8 +5624,8 @@ impl DnsService {
     /// Write a row for every answered query into this log.
     ///
     /// A sender and nothing else: `record` never waits and never touches the
-    /// database on this thread, so the query path pays a channel send
-    /// (`11-query-log.md`). Without one, the server answers and records nothing,
+    /// database on this thread, so the query path pays a channel send.
+    /// Without one, the server answers and records nothing,
     /// which is what a broken telemetry database leaves it doing.
     #[must_use]
     pub fn with_query_log(mut self, log: state::QueryLog) -> Self {
@@ -5684,10 +5639,9 @@ impl DnsService {
     /// writes nothing and returns [`Response::Drop`].
     ///
     /// A zone transfer is never answered here: every transfer through this entry point is
-    /// refused, whatever its transport (`12-zone-replication/02-axfr.md`). A stream transport
+    /// refused, whatever its transport. A stream transport
     /// calls [`DnsService::handle_stream`]. An IXFR over UDP, behind the gate
-    /// [`Settings::ixfr`], gets the SOA of its zone here, which is one answer and no transfer
-    /// (`12-zone-replication/03-ixfr.md`).
+    /// [`Settings::ixfr`], gets the SOA of its zone here, which is one answer and no transfer.
     pub async fn handle(&self, query: &[u8], ctx: QueryContext, out: &mut Vec<u8>) -> Response {
         match self.answer(query, ctx, out, Entry::Single).await {
             Streamed::Once(response) => response,
@@ -5702,7 +5656,7 @@ impl DnsService {
     }
 
     /// Answer one query of a stream transport: one message, as [`DnsService::handle`] answers it,
-    /// or a zone transfer, whose messages the transport writes in order (ADR-193). A query that is
+    /// or a zone transfer, whose messages the transport writes in order. A query that is
     /// no transfer gets exactly the answer of `handle`.
     pub async fn handle_stream(
         &self,
@@ -5727,19 +5681,18 @@ impl DnsService {
         // client its budget exactly as a flood of queries does. The address comes from the
         // socket, so nothing has to be read first. A client outside the access list is not
         // counted: it gets REFUSED, which is a decision about each name rather than about the
-        // client (`05-recursive-resolver/07-rate-limiting.md`).
+        // client.
         //
         // The policy is read here, once, for the whole of this query. A second read could land on
         // the other side of a generation change, and the answer would then be built from two
-        // configurations (`07-hot-reload.md`). The rate check reading one and the rest another was
+        // configurations. The rate check reading one and the rest another was
         // that bug. Found by review.
         let policy = self.policy.load_full();
 
         // The size of an answer over UDP, and the size that its OPT record offers: the setting of
         // the policy that answers, under the cap of the listener, once and before anything reads
         // the field. So the answer, the refusal of a rate limit, an UPDATE and a zone transfer all
-        // get it, and a revision applies it to the next query with no new socket
-        // (`11-console-parity/06-transport-settings.md`).
+        // get it, and a revision applies it to the next query with no new socket.
         ctx.max_udp_payload = ctx.max_udp_payload.min(policy.settings.edns_answer_payload);
 
         // The claims and the gate, under the policy captured above ([`admit_under`]). The
@@ -5763,8 +5716,7 @@ impl DnsService {
             return Streamed::Once(response);
         }
 
-        // An update goes its own way before the parse, which refuses the records of a deletion
-        // (`09-authoritative-zones/05-dynamic-updates.md`).
+        // An update goes its own way before the parse, which refuses the records of a deletion.
         if update::is_update(query) {
             let sender = ctx.client_ip();
             let zones = &policy.settings.zones;
@@ -5827,7 +5779,7 @@ impl DnsService {
             };
             let rcode = update::write(query, read.as_ref(), verdict, &ctx, out);
             // A row for each update, an update that did not read included, as the query log
-            // keeps one for each question (`09-authoritative-zones/05-dynamic-updates.md`).
+            // keeps one for each question.
             if let Some(log) = &self.queries {
                 log.record(update::row(read.as_ref(), out, &ctx, &policy.settings));
             }
@@ -5876,12 +5828,12 @@ impl DnsService {
         // policy above. Both blocking tests read them, and a read each would let a refresh land
         // between the two: the old content blocks only the target, the new content blocks only
         // the question, and the query in the middle is answered by neither. An `Arc` rather than
-        // a guard, because the second test runs after an await (`08-cname-cloaking.md`). Found by
+        // a guard, because the second test runs after an await. Found by
         // review.
         let held = self.sources.load_full();
 
         // Whether this server does work on this client's behalf, read once for the whole query
-        // from the same snapshot as everything else (`11-first-deploy-safety.md`). It decides two
+        // from the same snapshot as everything else. It decides two
         // things: whether a query that needs the cache or an upstream is answered at all, and
         // whether the answer says recursion is available.
         let recursion = policy
@@ -5891,15 +5843,15 @@ impl DnsService {
 
         // Who asked, once for the whole query. Both the policy below and the row further down
         // need it, and it used to be resolved inside the row: a group decides what a query is
-        // answered, so the lookup belongs ahead of the decision rather than inside the log
-        // (`06-client-groups.md`). The id never leaves this query, because a later revision
+        // answered, so the lookup belongs ahead of the decision rather than inside the log.
+        // The id never leaves this query, because a later revision
         // numbers the table again.
         //
         // A client subnet option from a trusted sender names the client behind that sender, so it
-        // picks the client here, before the group (`05-recursive-resolver/08-ecs.md`).
+        // picks the client here, before the group.
         //
         // The client a trusted proxy named is the sender of the option as well, because the proxy
-        // forwards that client's request (`08-encrypted-transports/02-doh.md`).
+        // forwards that client's request.
         let subnet = inbound_subnet(&request, ctx.client_ip(), &policy.settings.subnets);
         let mut delegated = tadoru_core::Delegated::default();
         if let Some(address) = ctx.claimed_address() {
@@ -5935,7 +5887,7 @@ impl DnsService {
             held: &held,
         };
         // A zone transfer is decided apart from every question about a name, in the place of the
-        // checks of `decide` that it shares (`12-zone-replication/02-axfr.md`).
+        // checks of `decide` that it shares.
         let transferring = transfer::asks_transfer(&request);
         let decided = match transferring {
             true => match self.decide_transfer(&request, &ctx, &policy, entry) {
@@ -5977,8 +5929,7 @@ impl DnsService {
                 // The second blocking test, on the names inside the answer rather than the name
                 // in the question. It runs here, in the arm that resolved an answer, so it only
                 // ever reads an answer the first test let through, and only where the policy ran
-                // at all: a bypassed client and a group that tests nothing are past both tests
-                // (`08-cname-cloaking.md`).
+                // at all: a bypassed client and a group that tests nothing are past both tests.
                 // `recursion` is the other half of the condition. A client this server does
                 // not resolve for is answered from a local zone without the question going
                 // through the lists, and the row still reads `applied` because no rule was
@@ -5986,8 +5937,7 @@ impl DnsService {
                 // and with the switch off as well. Found by review.
                 // The answer the cache holds for a client with CD set, in place of the SERVFAIL
                 // everybody else reads. Before the test below, so the names inside it are tested
-                // as the names of any other answer are
-                // (`07-dnssec-validation/01-chain-of-trust.md`).
+                // as the names of any other answer are.
                 let answer = with_held(answer, Asked::of(&request));
                 let answer = match applied {
                     state::telemetry::Policy::Applied if recursion => {
@@ -6018,7 +5968,7 @@ impl DnsService {
         let path = answer.path.clone();
 
         // One line and one count per answer judged, before the writer takes what this client may
-        // not read (`07-dnssec-validation/01-chain-of-trust.md`).
+        // not read.
         // The state of an answer somebody else gave. `Unchecked` where no route validated it,
         // which is a server with the switch off. An answer this server wrote itself was judged by
         // nobody, so it has no state at all.
@@ -6097,7 +6047,7 @@ impl DnsService {
             // We offer recursion when a forwarder is configured and this client is one we
             // resolve for. Saying so is what tells a client it can ask us for names we do not
             // own, so a client outside the list reads a clear bit rather than an offer this
-            // server refuses a moment later (`11-first-deploy-safety.md`).
+            // server refuses a moment later.
             // An answer to a transfer is never recursive, so RA is 0 there whoever asks
             // (RFC 5936 section 2.2.1).
             .with_recursion_available(policy.offers_recursion() && recursion && !transferring);
@@ -6242,8 +6192,8 @@ impl DnsService {
     ///
     /// The order is the recursion access list, then the blocking test, then this server's own
     /// zones, then the cache and the forwarder. A blocked name is blocked whoever holds it, and a
-    /// name a zone holds is answered from that zone rather than asked for outside
-    /// (`04-blocking-and-first-deploy/10-local-zone-lite.md`). A client outside the access list
+    /// name a zone holds is answered from that zone rather than asked for outside.
+    /// A client outside the access list
     /// reaches the zone lookup alone, with no blocking test between.
     fn decide<'a>(
         &self,
@@ -6290,8 +6240,8 @@ impl DnsService {
 
         // A transfer never reaches here: `answer` sends every AXFR and IXFR question that passed
         // the checks above to `DnsService::decide_transfer`, ahead of the recursion list, the
-        // blocking test and the zones, because a transfer is not a question about a name
-        // (`12-zone-replication/02-axfr.md`). The refusal stays, so a path that skips that branch
+        // blocking test and the zones, because a transfer is not a question about a name.
+        // The refusal stays, so a path that skips that branch
         // fails closed.
         if matches!(question.qtype, RecordType::AXFR | RecordType::IXFR) {
             return (
@@ -6300,8 +6250,8 @@ impl DnsService {
             );
         }
 
-        // The recursion access list, ahead of everything that answers a name
-        // (`11-first-deploy-safety.md`). A client this server does not resolve for gets one
+        // The recursion access list, ahead of everything that answers a name.
+        // A client this server does not resolve for gets one
         // answer, REFUSED, for every name no local zone covers. A local zone is the exception,
         // because this server holds that data and refusing it protects nothing, unless the
         // `query_from` of the zone leaves the client out (`answer_in_zone`).
@@ -6331,8 +6281,8 @@ impl DnsService {
         //
         // A suffix forward is on the asking side of this gate, not the zone side. A forward for a
         // reverse name beats the zone this build serves, so the query leaves the machine, and
-        // asking a router on a stranger's behalf is work done for them
-        // (`12-reverse-forwarding.md`). `Policy::route` is the one place that order is written.
+        // asking a router on a stranger's behalf is work done for them.
+        // `Policy::route` is the one place that order is written.
         if !recursion {
             if policy.route(question, dnssec_ok(request)).asks_elsewhere() {
                 counter!(
@@ -6341,8 +6291,7 @@ impl DnsService {
                 )
                 .increment(1);
                 // Code 18 names the reason: this server recurses, and not for this client. The fix
-                // is `allow_recursion`, on the operator's side
-                // (`07-dnssec-validation/06-extended-dns-errors.md`).
+                // is `allow_recursion`, on the operator's side.
                 //
                 // Over UDP the refusal goes without it. A stranger is not rate limited, and the
                 // source of a datagram can be forged, so a refusal larger than its query makes this
@@ -6368,8 +6317,8 @@ impl DnsService {
         // Every name under `resolver.arpa` takes one branch, and it always answers: the encrypted
         // endpoints of this node, or the NODATA of the built-in zone. It sits after the recursion
         // gate above and the rate limits of `handle`, and before the setting `enabled`, the switch,
-        // the bypass subnets and the lists below, so no blocklist entry changes the answer
-        // (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`). A client outside
+        // the bypass subnets and the lists below, so no blocklist entry changes the answer.
+        // A client outside
         // the recursion list never reaches here: the gate above sends it to the zone.
         if zone::under_resolver_arpa(&question.name) {
             // The row says what the blocking test of the TargetName met, as for any other
@@ -6404,10 +6353,10 @@ impl DnsService {
         }
 
         // The blocking test, after the checks above and before the cache below. Two things
-        // follow from that place (`01-blocklist-engine.md`). A blocked name never reaches an
+        // follow from that place. A blocked name never reaches an
         // upstream, which is the privacy half of blocking: with the test after the cache, the
         // first query for every blocked name still tells a stranger's resolver what somebody's
-        // television asks for. And the cache stays policy-neutral (ADR-004), because a
+        // television asks for. And the cache stays policy-neutral, because a
         // blocking decision is neither stored nor part of a key.
         //
         // A dynamic update or a two-question message never reaches here, because the checks
@@ -6433,7 +6382,7 @@ impl DnsService {
     /// `recursion` is whether this client is one this server resolves for. It reaches the zone
     /// path below, for the chase that leaves a zone. The other path does not need it: `decide`
     /// already refused a client outside the list for every name no zone covers, which is every
-    /// name that goes there (`11-first-deploy-safety.md`).
+    /// name that goes there.
     async fn resolve_or_answer_locally<'a>(
         &self,
         request: &Message<'a>,
@@ -6469,7 +6418,7 @@ impl DnsService {
     }
 
     /// The answer of the walk of `stub`, or SERVFAIL with code 22 where the stub has no servers to
-    /// start at (`09-authoritative-zones/07-zone-types.md`).
+    /// start at.
     async fn ask_stub<'a>(
         &self,
         request: &Message<'a>,
@@ -6481,8 +6430,8 @@ impl DnsService {
             return Answer::code(Rcode::SERVFAIL).with_extended(InfoCode::NO_REACHABLE_AUTHORITY);
         };
         // A stub that validates holds the failure of its chase across routes, as the chase that
-        // `ask_elsewhere` starts does (ADR-179 point 4). The count of flushes is read before the
-        // walk. A stub that validates nothing answers as before (ADR-042).
+        // `ask_elsewhere` starts does. The count of flushes is read before the
+        // walk. A stub that validates nothing answers as before.
         let seen = self.flushes.seen();
         let question = Question::clone(&request.questions[0]).into_owned();
         let holds = forwarder.validator.is_some();
@@ -6574,7 +6523,7 @@ impl DnsService {
                 // The verdict of each route so far, so the part of this route counts.
                 let aliased = match prefix {
                     // The path of each route so far, so a chain across three routes shows all of
-                    // them (`10-web-console/06-query-log.md`, "A chase across two routes").
+                    // them.
                     Some(prefix) => Answer {
                         upstream: joined_upstream(&prefix, &segment),
                         verdict: joined_verdict(prefix.verdict.clone(), segment.verdict.clone()),
@@ -6670,7 +6619,7 @@ impl DnsService {
         // bounded anyway, because a query path with an unbounded walk in it is one bad
         // validation away from a hang.
         for _ in 0..=zone::MAX_CHAIN {
-            // `query_from` (`09-authoritative-zones/08-zone-defaults.md`): a zone an operator wrote
+            // `query_from`: a zone an operator wrote
             // answers only the clients of its networks. The zones this build serves itself answer
             // everybody, and the lookups of the server itself have no client. Each zone of a chase
             // is checked. Ahead of the stopped zone below, so a refusal says nothing about the state
@@ -6733,8 +6682,8 @@ impl DnsService {
                 }
             }
             // A zone that the start stopped answers nothing: its files can lack an update that was
-            // answered, or hold a record that an update took away
-            // (`09-authoritative-zones/05-dynamic-updates.md`). An alias into it ends the same way.
+            // answered, or hold a record that an update took away.
+            // An alias into it ends the same way.
             // The aliases that led here are true, as the arm of an ANAME owner keeps them.
             if holder.stopped().is_some() {
                 return match answer.is_empty() {
@@ -6752,8 +6701,8 @@ impl DnsService {
                     return Answer::authoritative(answer).with_addresses_in(holder);
                 }
                 // Records the zone made for the name that was asked for rather than records a
-                // file holds, which is how `db.localhost` answers loopback
-                // (`11-first-deploy-safety.md`). The same answer either way: the zone owns the
+                // file holds, which is how `db.localhost` answers loopback.
+                // The same answer either way: the zone owns the
                 // name and this server holds it.
                 zone::Found::Made(records) => {
                     answer.extend(records);
@@ -6771,8 +6720,8 @@ impl DnsService {
                 }
                 // An A, AAAA or ANY question at an ANAME owner, answered from the set of the
                 // owner: its addresses, owned by the name that was looked up, with the other
-                // records of the name for ANY, and the lifetime that the set gives at this moment
-                // (`09-authoritative-zones/03-aname.md`). A family with no address is NODATA with
+                // records of the name for ANY, and the lifetime that the set gives at this moment.
+                // A family with no address is NODATA with
                 // the SOA. An owner with no set within its stale limit answers SERVFAIL with
                 // Extended DNS Error 14, Not Ready. NODATA there would stay in the cache of a
                 // resolver after the set arrives.
@@ -6844,7 +6793,7 @@ impl DnsService {
                 }
                 // A wildcard's CNAME, its owner already the name that was asked for. The chase
                 // from here is the same as an ordinary alias, on an owned record instead of a
-                // borrowed one (`10-local-zone-lite.md`).
+                // borrowed one.
                 zone::Found::MadeAlias(alias) => {
                     let RData::Cname(target) = &alias.rdata else {
                         return Answer::code(Rcode::SERVFAIL);
@@ -6875,7 +6824,7 @@ impl DnsService {
                         ..Answer::authoritative(answer)
                     };
                 }
-                // A cut (ADR-067). A client that asks for recursion and gets it is given an answer,
+                // A cut. A client that asks for recursion and gets it is given an answer,
                 // a name error or a temporary error, never a referral (RFC 1034 section 4.3.1). It
                 // gets recursion where it is on the list and this server resolves anything, which
                 // is what the RA bit says. Its query takes the route of a name no zone holds: a
@@ -6923,7 +6872,7 @@ impl DnsService {
             };
             // The same four classes the question's own name went through. A target a forward
             // covers leaves this walk even where a zone this build serves holds it, because a
-            // forward beats that zone (`12-reverse-forwarding.md`). Review of the first draft
+            // forward beats that zone. Review of the first draft
             // found `Zones::covering` here, which sent such a target into the empty served zone
             // instead of to the destination the operator named. The chase asks about the target
             // with the question's own type and bits.
@@ -7009,10 +6958,10 @@ impl DnsService {
         let authoritative = aliased.authoritative;
         // The destination the target's own suffix names, and the ordinary list otherwise. The chase
         // is an ordinary query rather than a path beside one, so an alias into a forwarded suffix
-        // goes where that suffix says (`12-reverse-forwarding.md`). The route is the one the caller
+        // goes where that suffix says. The route is the one the caller
         // read, so a DS query with DO for `home.arpa` goes to the ordinary list here too, and not
         // to a forward for that suffix. Found by review. A target below a cut of a local zone reads
-        // as that zone, and takes the route of a name no zone holds instead (ADR-067).
+        // as that zone, and takes the route of a name no zone holds instead.
         let chased = Question {
             name: target.clone(),
             qtype: question.qtype,
@@ -7020,7 +6969,7 @@ impl DnsService {
         };
         let route = match policy.route(&chased, dnssec_ok(request)) {
             // A target below a cut of a local zone takes the route of a name no zone holds: a
-            // stub or a `[[forward]]` that covers it, and the ordinary list otherwise (ADR-067).
+            // stub or a `[[forward]]` that covers it, and the ordinary list otherwise.
             Route::Zone(_) => policy.elsewhere(&target),
             route => route,
         };
@@ -7068,7 +7017,7 @@ impl DnsService {
             return Answer::code(Rcode::FORMERR);
         };
         // The bits that go out are this server's where the route validates, so this path shares
-        // the flight and the cache with every other (`07-dnssec-validation/01-chain-of-trust.md`).
+        // the flight and the cache with every other.
         if forwarder.validator.is_some() {
             outside.dnssec_ok = true;
             outside.checking_disabled = true;
@@ -7082,13 +7031,13 @@ impl DnsService {
         }
 
         // The lists, before the query leaves. A blocked name never reaches an upstream, which is
-        // the privacy half of blocking (`01-blocklist-engine.md`), and this path went out first
+        // the privacy half of blocking, and this path went out first
         // and blocked the answer on the way back: the target of a local alias told a stranger's
         // resolver what somebody's television asks for. Review found it.
         //
         // This is the answer-side test moved in front of the query it is about, so it asks the
         // group the same question that test asks: a group with `cname_blocking` off does not
-        // block a name for being an alias target, here either (`08-cname-cloaking.md`). A
+        // block a name for being an alias target, here either. A
         // bypassed client reads as "not blocked" inside `blocked`, so it chases as before. The
         // setting and the switch are not read inside `blocked`, so this test reads them below.
         //
@@ -7149,8 +7098,8 @@ impl DnsService {
             ..outside
         };
         // A chase that `ask_elsewhere` started spends from the one budget of the question, and waits
-        // for its target until the one deadline at most, a flight that it joins included
-        // (ADR-179). A deadline spent here is this server's, so nothing holds it. Every other chase
+        // for its target until the one deadline at most, a flight that it joins included.
+        // A deadline spent here is this server's, so nothing holds it. Every other chase
         // resolves its target as before.
         let resolved = self.resolve(
             &forwarder,
@@ -7191,8 +7140,8 @@ impl DnsService {
 
     /// Follow the alias at the end of `aliased` to `target`, on the route of the target: the zone of
     /// this server that holds it, or the chase of [`DnsService::chase_outside`] for any other
-    /// route. The chase out of a stub takes it, whose walk stops at an alias that leaves the stub
-    /// (`09-authoritative-zones/07-zone-types.md`). The AA bit of `aliased` stays on the answer.
+    /// route. The chase out of a stub takes it, whose walk stops at an alias that leaves the stub.
+    /// The AA bit of `aliased` stays on the answer.
     ///
     /// Boxed, because a chase can lead to another stub whose walk stops at an alias again. `state`
     /// holds the names and the steps of the whole chase, so a loop or a chain longer than
@@ -7338,7 +7287,7 @@ impl DnsService {
     ///
     /// The recursion access list is not tested here. `decide` refused every client outside it
     /// before this ran, for any name no local zone covers, which is every name that reaches this
-    /// function (`11-first-deploy-safety.md`). A cached answer is guarded as much as a fetched
+    /// function. A cached answer is guarded as much as a fetched
     /// one: it is the same work with the cost already paid, and handing it to a stranger answers a
     /// question they had no right to ask. Both come through here, so one gate above covers both.
     async fn ask_elsewhere<'a>(
@@ -7350,9 +7299,9 @@ impl DnsService {
     ) -> Answer<'a> {
         // The forwarder of this name's suffix, where it has one, and the ordinary list otherwise.
         // A suffix that names a destination is never NXDOMAIN for want of somewhere to ask, even on
-        // a server with an empty `forwarders` (`12-reverse-forwarding.md`).
+        // a server with an empty `forwarders`.
         // Code 20 says what that NXDOMAIN means: this server holds no zone for the name, and has
-        // nobody to ask (`07-dnssec-validation/06-extended-dns-errors.md`).
+        // nobody to ask.
         let Some(forwarder) = suffix.or_else(|| policy.forwarder.clone()) else {
             return Answer::code(Rcode::NXDOMAIN).with_extended(InfoCode::NOT_AUTHORITATIVE);
         };
@@ -7363,7 +7312,7 @@ impl DnsService {
         };
         // Where the route validates, the bits that go out are its own, and they are both set.
         // The client's travel to the writer as `Asked`. So four clients with four combinations of
-        // DO and CD share one query and one answer (`07-dnssec-validation/01-chain-of-trust.md`).
+        // DO and CD share one query and one answer.
         // A route that does not validate sends the client's bits, as a server with validation off
         // does. The switch of the whole server first set them there too, and CD then turned off
         // the checks of an upstream while this server made none. Found by review.
@@ -7382,7 +7331,7 @@ impl DnsService {
         // a zone or the cache. No zone holds this name, so the cache answers or nobody does.
         // Forwarding or walking anyway recurses for a client that asked this server not to. The
         // first version refused before it read the cache, so a client on the list never got the
-        // answer this server already held (`05-recursive-resolver/06-recursion-acl.md`). The
+        // answer this server already held. The
         // cache is read under the same rules as `resolve` reads it.
         if !request.flags.recursion_desired() {
             return match bypassed(&forward, &forwarder) {
@@ -7407,7 +7356,7 @@ impl DnsService {
             });
         }
 
-        // A chase of this question that failed a moment ago holds it (ADR-179 point 4).
+        // A chase of this question that failed a moment ago holds it.
         let seen = self.flushes.seen();
         let chases = forwarder.walk.is_none() && forwarder.validator.is_some();
         // The option that a walk from the root sends for this client, which keys a hold.
@@ -7417,7 +7366,7 @@ impl DnsService {
             return held;
         }
         // Where this route can start a chase across routes, the question has one deadline and one
-        // budget for all of it (ADR-179 point 5). The first half spends from the budget and is not
+        // budget for all of it. The first half spends from the budget and is not
         // bound by the deadline: it resolves as any question does.
         let spend = chases.then(|| {
             Arc::new(Spend::until(
@@ -7443,11 +7392,11 @@ impl DnsService {
         );
         // An answer that holds an alias and not its target, whose chain reaches a name of another
         // route, goes on there: `Forwarder::forward` judged it as its aliases, kept them alone and
-        // marked where the chain left, and only where the route validates (ADR-179). The chase
+        // marked where the chain left, and only where the route validates. The chase
         // follows that mark rather than the rule read again, so a waiter under other zones cannot
         // send the half as an answer. The walk of a stub follows its own rule in `ask_stub`, and
         // a walk from the root follows its aliases itself. A route that validates nothing marks
-        // nothing, and answers as before (ADR-042). Review found the rule read twice.
+        // nothing, and answers as before. Review found the rule read twice.
         if answer.exit.is_none() || answer.failed {
             return Answer {
                 exit: None,
@@ -7509,7 +7458,7 @@ impl DnsService {
     }
 
     /// Hold `question` off for `failure_ttl` where its chase across routes failed: a target that
-    /// failed, Bogus or not answered, a loop, or a chain past the bound (ADR-179 point 4). The hold
+    /// failed, Bogus or not answered, a loop, or a chain past the bound. The hold
     /// is in the part of `forwarder`, the route that gave the alias. A Bogus one holds the joined
     /// chain, which a client with CD reads.
     ///
@@ -7586,8 +7535,7 @@ impl DnsService {
 
     /// Whether blocking is off for a query: the setting `enabled` of this revision is false, or
     /// the switch says off. The four paths of a query call this, with the blocking settings of
-    /// the policy that the query reads, so no path reads one state alone
-    /// (`11-console-parity/02-allow-and-block-lists.md`).
+    /// the policy that the query reads, so no path reads one state alone.
     ///
     /// The switch is read whatever the setting says, so a timed disable that ended is written
     /// back to `On`, with its line, at the first query after its deadline, as it is with the
@@ -7606,7 +7554,7 @@ impl DnsService {
 
     /// Whether the switch is off right now.
     ///
-    /// Nothing owns a timer (`04-blocking-responses.md`): a timed disable expires by being
+    /// Nothing owns a timer: a timed disable expires by being
     /// read, and this is the read. Past its deadline, the first call to notice writes it back
     /// to `On` and logs the line that says the switch is back on. Every later call finds `On`
     /// already there and says nothing, because the swap failed on a pointer that had moved.
@@ -7642,7 +7590,7 @@ impl DnsService {
     /// What the blocklists say about this question, where they say anything.
     ///
     /// `None` for a client in `bypass`, answered as though no rule matched, the smallest form
-    /// of the client model `05-client-identity.md` builds (`04-blocking-responses.md`). Checked
+    /// of the client model `05-client-identity.md` builds. Checked
     /// before either set is read, and before the fast path for a file that names neither: a
     /// bypassed client reads `bypassed` in the query log whether or not anything else is
     /// configured.
@@ -7651,15 +7599,14 @@ impl DnsService {
     /// client the policy never ran for, or simply one no rule matched.
     ///
     /// One read of the compiled sets and one key, whatever the answer. The key is built once
-    /// and passed to every set, so a server with five sources reverses the name once
-    /// (`01-blocklist-engine.md`).
+    /// and passed to every set, so a server with five sources reverses the name once.
     ///
     /// Steps 2 to 5 of the order `06-client-groups.md` sets. Step 1 is the setting `enabled` and
     /// the switch, which `decide` reads before this through `blocking_off`: an operator who
     /// turned blocking off means off for everybody, group by group included.
     ///
     /// The pattern rules are the last step of each half, after the sorted sets, because a binary
-    /// search over a buffer is cheaper than a pattern match (`07-regex-rules.md`). They run here
+    /// search over a buffer is cheaper than a pattern match. They run here
     /// rather than inside `blocklist::decide`, which that function's comment expected. `decide`
     /// takes a key and knows nothing of the text a pattern reads or of the query type, and the
     /// answer is the same either way: an allow beats a block wherever the two are found, so
@@ -7677,7 +7624,7 @@ impl DnsService {
         let blocking = &policy.settings.blocking;
         // Bypass first, whatever else the file names: a client in it reads `bypassed` even
         // where no source or entry is configured either, and the list stays short enough
-        // (`04-blocking-responses.md`) that scanning it costs nothing worth saving for that
+        // that scanning it costs nothing worth saving for that
         // case. Found by review, which is why the order is written down.
         if blocking.bypass.iter().any(|net| net.contains(client)) {
             return (None, state::telemetry::Policy::Bypassed);
@@ -7690,7 +7637,7 @@ impl DnsService {
         }
         // Then the two built-in answers, ahead of the lists and the entries. An allow entry must
         // not answer the canary normally, because such an entry is a rule about advertising and
-        // this answer is about which resolver a browser uses (`09-bypass-prevention.md`). They
+        // this answer is about which resolver a browser uses. They
         // sit after the three checks above rather than before, because each of those three is the
         // operator saying "stop filtering", and a server that filters nothing has no business
         // telling Firefox that it does. Codex review found the first draft, which ran them ahead
@@ -7723,8 +7670,7 @@ impl DnsService {
     /// The answer at `_dns.resolver.arpa` that names the encrypted endpoints of this node, or
     /// `None` where the built-in zone answers NODATA instead.
     ///
-    /// Four conditions, beside the recursion gate that the caller already passed
-    /// (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`):
+    /// Four conditions, beside the recursion gate that the caller already passed:
     ///
     /// 1. The question is `_dns.resolver.arpa` of type SVCB, in class IN, which the caller holds.
     /// 2. The settings hold a designation with a set for the address the query arrived on.
@@ -7816,8 +7762,7 @@ impl DnsService {
     ///
     /// A query for `metrics.example.com` can come back as an alias chain that ends at a tracker on
     /// a list, and the name the client asked for is on no list at all. So the chain is walked and
-    /// every target goes through the same decision the question went through
-    /// (`08-cname-cloaking.md`).
+    /// every target goes through the same decision the question went through.
     ///
     /// It runs where the first test found nothing, on the answer the cache or the resolver
     /// produced, and before that answer is written to the client. The caller holds it to that:
@@ -7826,7 +7771,7 @@ impl DnsService {
     ///
     /// The decision is not cached and the answer is. So a cached cloaked answer is tested again on
     /// every request, which buys one cache for every group and a policy change that takes effect
-    /// on the next query rather than at the next expiry (ADR-004).
+    /// on the next query rather than at the next expiry.
     ///
     /// An answer with no CNAME leaves here having allocated nothing. That is nearly every answer.
     fn cloaked<'a>(
@@ -7876,8 +7821,7 @@ impl DnsService {
         for target in &chain.targets {
             // An allow rule exempts the name it is about and nothing else, so a target it
             // exempts is a target this walks past rather than a chain it clears. A publisher who
-            // owns one allowed name would otherwise carry any tracker behind it
-            // (`08-cname-cloaking.md`).
+            // owns one allowed name would otherwise carry any tracker behind it.
             let Some(hit) = judged(target, question.qtype, group, blocking, held).blocked() else {
                 continue;
             };
@@ -7896,7 +7840,7 @@ impl DnsService {
         // The walk stopped before the end of the chain, and nothing was blocked in the part it
         // covered. The answer is refused rather than sent: a target the walk never reached is a
         // target no rule was read against, and sending the answer would make a chain this cannot
-        // read the way to reach a blocked tracker through this server (`08-cname-cloaking.md`).
+        // read the way to reach a blocked tracker through this server.
         //
         // The name goes into the line only where the query log would hold it anyway. A line in
         // the journal is a name written down, which is the one thing `store_names = false` asks
@@ -7941,8 +7885,7 @@ impl DnsService {
     /// The blocked answer a hit produces, with the counter a person watches.
     ///
     /// Both tests of a request end here. Everything after a decision is the same work whichever
-    /// name matched: the counter, the log strings, the report and the answer to send
-    /// (`08-cname-cloaking.md`).
+    /// name matched: the counter, the log strings, the report and the answer to send.
     fn blocked_answer<'a>(
         &self,
         question: &Question<'a>,
@@ -7964,7 +7907,7 @@ impl DnsService {
             // The group's answer, which a pattern rule with a `mode` of its own overrides
             // inside. `ttl` and `report` stay global on purpose: a lifetime per group is a
             // setting with no question behind it, and the report is about what this server
-            // tells a device (`06-client-groups.md`).
+            // tells a device.
             group.blocked,
             policy.settings.blocking.ttl,
             Report {
@@ -7983,7 +7926,7 @@ impl DnsService {
     ///
     /// It takes no [`Hit`], because there is none. No list holds the name, no operator wrote the
     /// rule, and the mode of the group says nothing about it. So the three things a hit answers are
-    /// all absent here, and the log row says so (`09-bypass-prevention.md`).
+    /// all absent here, and the log row says so.
     fn built_in_answer<'a>(
         &self,
         kind: BuiltIn,
@@ -8051,13 +7994,13 @@ impl DnsService {
             return answer;
         }
         // The plain cache, counted here rather than inside the read, so a stale answer counts once,
-        // in its own counter, and not as a hit or a miss as well (`06-advanced-cache/01-serve-stale.md`).
+        // in its own counter, and not as a hit or a miss as well.
         let mut stale = None;
         if !bypass {
             match self.look(request, policy, forwarder, prefetch) {
                 Some(found) if found.negative() != Some("failed") => {
                     // This read claimed the one prefetch of a due link's life, so the question is
-                    // refreshed behind the answer (`06-advanced-cache/02-prefetch.md`).
+                    // refreshed behind the answer.
                     if found.claimed
                         && let Some(client) = client
                     {
@@ -8148,7 +8091,7 @@ impl DnsService {
             .resolve_new(forwarder, request, policy, origin, asker, bypass, spend)
             .await;
         // A later half that ran out of its own question's budget holds no prefix off: the failure
-        // is that question's, not this client's (ADR-179 point 6).
+        // is that question's, not this client's.
         if let Some(client) = suppressible
             && answer.costly.is_some()
             && !answer.spent
@@ -8246,7 +8189,7 @@ impl DnsService {
     }
 
     /// Refresh `request` behind the answer a hit found due, paid for by `client`, and wait for
-    /// nothing (`06-advanced-cache/02-prefetch.md`).
+    /// nothing.
     ///
     /// The client's own request, which is the query its miss sends, so it discloses nothing the
     /// miss does not, and a miss of the same request joins it in the single flight. A refusal is
@@ -8296,7 +8239,7 @@ impl DnsService {
     /// past its limit is still answered from the cache.
     ///
     /// `spend` is the budget of a chase across routes that this refresh is a half of, which it
-    /// spends from as `resolve_new` does (ADR-179).
+    /// spends from as `resolve_new` does.
     #[allow(clippy::too_many_arguments)]
     async fn race(
         &self,
@@ -8383,8 +8326,8 @@ impl DnsService {
         }
     }
 
-    /// Count a miss auto prefetch would have prevented, where prefetch is on
-    /// (`06-advanced-cache/02-prefetch.md`). The cache still holds the expired entry of such a
+    /// Count a miss auto prefetch would have prevented, where prefetch is on.
+    /// The cache still holds the expired entry of such a
     /// miss, because expiry is lazy and serve-stale keeps it for the stale window.
     fn note_late(&self, request: &Request<'_>, policy: &Policy, forwarder: &Forwarder) {
         let Some(rule) = policy.settings.prefetch else {
@@ -8404,7 +8347,7 @@ impl DnsService {
     }
 
     /// The stale answer for `request` from the plain cache, where serve-stale is on and the cache
-    /// holds one (`06-advanced-cache/01-serve-stale.md`).
+    /// holds one.
     ///
     /// The plain cache alone. The network-aware store of `05-recursive-resolver/08-ecs.md` keeps no
     /// stale window, so a stale answer covers every client and goes out with SCOPE 0. An answer
@@ -8427,15 +8370,14 @@ impl DnsService {
         )
         .filter(|found| found.freshness == cache::Freshness::Stale)
         // An entry the clock gate made has no stale window. A window of three days makes a short
-        // deviation a long one (`07-dnssec-validation/05-clock-sanity-gate.md`).
+        // deviation a long one.
         .filter(|found| {
             found.validation
                 != tadoru_core::Validation::Indeterminate(tadoru_core::Undecided::Clock)
         })
     }
 
-    /// A resolution of one question, started or joined, with nobody obliged to wait for it
-    /// (`06-advanced-cache/01-serve-stale.md`).
+    /// A resolution of one question, started or joined, with nobody obliged to wait for it.
     ///
     /// The one place a resolution starts. A query waits on what this answers with no bound, a stale
     /// query waits on it for `stale_max_wait_ms`, and a prefetch does not wait at all. So the three
@@ -8443,10 +8385,10 @@ impl DnsService {
     /// cache.
     ///
     /// The permits are taken under the lock the single flight holds, so a cache hit and a waiter
-    /// cost nothing against them, and a leader refused a permit opens no slot for others to wait on
-    /// (`05-recursive-resolver/07-rate-limiting.md`). The server's own cap is asked first, so a
+    /// cost nothing against them, and a leader refused a permit opens no slot for others to wait on.
+    /// The server's own cap is asked first, so a
     /// client the cap refuses spends none of its own budget. Both permits come back together to the
-    /// leader, and neither leaves a slot open where the other refused (`09-outbound-network.md`).
+    /// leader, and neither leaves a slot open where the other refused.
     fn refresh(
         &self,
         forwarder: &Arc<Forwarder>,
@@ -8469,7 +8411,7 @@ impl DnsService {
                 Ok((running, permit))
             }
             // Half the cap and half the client's budget, so a refresh nobody waits on never
-            // refuses a query somebody waits on (ADR-039).
+            // refuses a query somebody waits on.
             Trigger::Prefetch { client } => {
                 let running = self
                     .capacity
@@ -8481,8 +8423,7 @@ impl DnsService {
                     .ok_or(Refusal::Spent)?;
                 Ok((running, permit))
             }
-            // Half the cap, as for a prefetch, and no client's budget, because no client asked
-            // (ADR-039).
+            // Half the cap, as for a prefetch, and no client's budget, because no client asked.
             Trigger::Background => {
                 let running = self
                     .capacity
@@ -8540,8 +8481,7 @@ impl DnsService {
                     // cache is written before it. A query from that prefix arriving between the
                     // two otherwise walked again. Found by review. Each waiter holds its own
                     // prefix when its answer comes back.
-                    // A spent later half holds no prefix off: its failure is its question's alone
-                    // (ADR-179 point 6).
+                    // A spent later half holds no prefix off: its failure is its question's alone.
                     if let Some(client) = suppressible
                         && fetched.costly.is_some()
                         && !fetched.spent
@@ -8602,8 +8542,7 @@ impl DnsService {
             authorities: found.authorities,
             source: Source::Cache,
             scope: found.scope,
-            // The state it was stored with. No set of it is judged again
-            // (`07-dnssec-validation/01-chain-of-trust.md`).
+            // The state it was stored with. No set of it is judged again.
             verdict: (found.validation != tadoru_core::Validation::Unchecked).then(|| {
                 resolver::Verdict {
                     validation: found.validation,
@@ -8629,8 +8568,7 @@ impl DnsService {
         // reading a hit ratio means "how many queries did this save", not "how
         // many map lookups succeeded". An answer the spans made is neither. The
         // hit ratio stays the ratio of answers the answer cache held, and a
-        // counter of its own counts the spans
-        // (`07-dnssec-validation/03-denial-of-existence.md`).
+        // counter of its own counts the spans.
         match self.look(request, policy, forwarder, None) {
             Some(found) => Some(read_answer(found)),
             None => {
@@ -8652,7 +8590,7 @@ impl DnsService {
         let found = self.read(request, policy, forwarder, prefetch);
         // An entry the clock gate made is a miss once the gate trusts the clock, so the first query
         // after a time client sets it validates again, and no client waits out the 30 seconds with a
-        // SERVFAIL (`07-dnssec-validation/05-clock-sanity-gate.md`).
+        // SERVFAIL.
         found.filter(|found| self.decided(found.validation, policy))
     }
 
@@ -8686,8 +8624,7 @@ impl DnsService {
         // it, so the forwarding mode reads the name alone.
         //
         // Where this route validates, `aggressive_nsec` is on and the clock gate trusts the wall
-        // clock, the spans of proven denials answer a miss in either mode
-        // (`07-dnssec-validation/03-denial-of-existence.md`).
+        // clock, the spans of proven denials answer a miss in either mode.
         // A span lives up to three hours. A clock set back past the floor in that time is `Wrong`,
         // and `Wall::checked_seconds` gives it no seconds, so it reads none of the spans.
         let now = Instant::now();
@@ -8738,7 +8675,7 @@ impl DnsService {
     /// never stored and the next query asks again, and ahead of the `bypass` return, so a query
     /// with CD or DO set does not walk past the rule. This is the one place an upstream answer
     /// enters the server, so one test here covers the leader, every waiter behind it and the
-    /// cache (`04-blocking-and-first-deploy/11-first-deploy-safety.md`). The alias check reads the
+    /// cache. The alias check reads the
     /// zones, which can change while the cache holds the answer, so it runs again as each answer
     /// leaves (`DnsService::guarded`).
     async fn fetch(
@@ -8750,14 +8687,14 @@ impl DnsService {
         trigger: Trigger,
         spend: Option<&Spend>,
     ) -> Answer<'static> {
-        // Read before the resolution starts, so a flush while it runs drops what it stores below
-        // (`06-advanced-cache/04-cache-api.md`). The walk reads the same count at its own start.
+        // Read before the resolution starts, so a flush while it runs drops what it stores below.
+        // The walk reads the same count at its own start.
         let seen = self.flushes.seen();
-        // The path of the answer, where the query log will store it (`10-web-console/06-query-log.md`).
+        // The path of the answer, where the query log will store it.
         let traced = self.queries.is_some() && policy.settings.store_names;
         // A question that a client waits for races two upstreams of a forwarded route where the
         // route asks for it. A prefetch and the work of the server run one at a time, so the extra
-        // queries go only to a question that somebody waits for (decision 305).
+        // queries go only to a question that somebody waits for.
         let racing = forwarder.concurrency == Concurrency::Two
             && forwarder.walk.is_none()
             && trigger.waited_on();
@@ -8768,7 +8705,7 @@ impl DnsService {
             }
             false => {
                 // A prefetch and the work of the server walk as with `recursion_parallel` 1 too, with
-                // no group, their chases included (decision 305, ADR-341 point 4).
+                // no group, their chases included.
                 let answer = forwarder
                     .forward_for(
                         request,
@@ -8847,7 +8784,7 @@ impl DnsService {
         let unflushed = || !self.flushes.since(seen);
         // The part of the cache of the route that answered: the route of a stub or a forward keeps
         // its answers apart, so a lookup of another route never reads them, and a new trust epoch
-        // of the route leaves them unread (`09-authoritative-zones/07-zone-types.md`).
+        // of the route leaves them unread.
         // The spans of a proof are kept apart by `Forwarder::via` instead, which names the route
         // and its epoch, `Via::Stub` and `Via::Forward`.
         let partition = forwarder.partition(policy.cache_generation);
@@ -8923,10 +8860,10 @@ impl DnsService {
         } else {
             answer.scope = 0;
             // Each set with its own state. A Bogus one is not stored here: its failure entry is
-            // `Cache::fail_bogus` (`07-dnssec-validation/01-chain-of-trust.md`).
+            // `Cache::fail_bogus`.
             // A Secure set that a wildcard made is also stored at its source of synthesis, with
             // the same signatures. The spans then prove the next name under that wildcard, and
-            // the set there answers it (`07-dnssec-validation/03-denial-of-existence.md`). A
+            // the set there answers it. A
             // tailored answer is not stored there, because its network is not every network.
             for set in answer
                 .cacheable
@@ -8949,8 +8886,8 @@ impl DnsService {
         }
         // A denial with no SOA is a bare denial (`resolver::cacheable`). It goes in through its own
         // call, which reads the limit that the operator set under the lock of its shard, so a
-        // revision that lowers it holds a resolution that runs across it
-        // (`11-console-parity/05-resolver-and-forwarders.md`, "A bare denial"). A Bogus one has no
+        // revision that lowers it holds a resolution that runs across it.
+        // A Bogus one has no
         // `kept`, and its failure entry below is all that is written.
         if let Some(denial) = &answer.denial
             && unflushed()
@@ -8989,17 +8926,17 @@ impl DnsService {
         // which phase 05 does not cache, because the entry sends no client SERVFAIL, it sends them
         // the stale answer. A failure of the machine is left to the prefix, because the entry is
         // shared, and one client that spent the socket budget would otherwise stop every refresh
-        // it touched, for everybody (ADR-038).
+        // it touched, for everybody.
         //
-        // A failed prefetch writes the stale rule above and nothing else
-        // (`06-advanced-cache/02-prefetch.md`). A plain entry still inside its time to live keeps
+        // A failed prefetch writes the stale rule above and nothing else.
+        // A plain entry still inside its time to live keeps
         // answering, and one that went stale during the refresh gets the recheck entry. A tailored
         // entry has no stale window, and a failure in the plain cache would answer every client for
         // a failure one network met, so it writes nothing in either store.
         let prefetching = matches!(trigger, Trigger::Prefetch { .. });
         // A Bogus answer is held whole as the failure of its question, for a client with CD set.
         // The lifetime is a failure's, or `stale_reset_ttl` where stale data stands behind it, and
-        // a prefetch writes no failure, as for any other (`07-dnssec-validation/01-chain-of-trust.md`).
+        // a prefetch writes no failure, as for any other.
         let bogus = matches!(answer.validation(), tadoru_core::Validation::Bogus(_));
         if let tadoru_core::Validation::Bogus(fault) = answer.validation()
             && !tailored_answer
@@ -9070,7 +9007,7 @@ impl DnsService {
     /// protection says `Ordinary` or `Allowed`; the first that passes wins, and `Race::settle`
     /// drops the rest. A candidate after another, whose share was reduced before its judgement,
     /// fails alone where it runs out (`alone`, decision 346, review RACE-15). Where none passes,
-    /// [`fallback`] picks the reply (decision 451). The loop ends where the race can give no more
+    /// [`fallback`] picks the reply. The loop ends where the race can give no more
     /// candidates, no judgement runs and none waits (review RACE-14).
     ///
     /// `dns_forward_races_total` counts the question where two of its exchanges went out at once:
@@ -9276,8 +9213,7 @@ impl DnsService {
     /// What to do with an upstream answer that points at an address inside the network.
     ///
     /// [`Rebound::Ordinary`] for every answer on an ordinary server. The chain walk runs only where
-    /// the check can act: the setting off returns before the walk rather than after it
-    /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    /// the check can act: the setting off returns before the walk rather than after it.
     ///
     /// The refusal carries no records and is remembered nowhere, so the next query reaches a
     /// corrected upstream. The cost of the rule is one forwarded query per client that asks.
@@ -9324,7 +9260,7 @@ impl DnsService {
         // and an entry says so with `rebind_protection = false`. `Policy::exempts` is the rule: a
         // record passes where the forward covering its own name is the one that answered. So one
         // answer cannot carry a private address for a name nobody forwarded, and a nested forward
-        // keeps its own names (`12-reverse-forwarding.md`).
+        // keeps its own names.
         // An alias into this network, checked before an address. The address check reads the rdata of
         // each record for one that points inside, and the rdata of a CNAME holds a name. So
         // `evil.example CNAME nas.home.arpa` carries no address and passes it, the client asks for
@@ -9400,15 +9336,14 @@ impl Forwarder {
     /// epoch of the route, and the shared part for the ordinary route. A private answer under a
     /// stub and a public one for the same name are two entries, and neither route reads the other.
     /// The answers of a validating forward rest on the DS set of the route above it, so a new chain
-    /// store moves its epoch, and the rest of the cache stays
-    /// (`09-authoritative-zones/07-zone-types.md`).
+    /// store moves its epoch, and the rest of the cache stays.
     ///
     /// A forward that does not validate has its part too, at epoch 0. A router answers for its
     /// suffix, and its answer can hold an alias to a public name and an address there, or a denial
     /// of it. In the shared part that answer answered every client of the ordinary route, and the
     /// ordinary route's view of a name under the suffix answered the forward. Where the ordinary
     /// route validates, it served the router's set as it was, unchecked. The stub arm stays first,
-    /// because the walk of a stub has a suffix of its own (`12-reverse-forwarding.md`). Found by
+    /// because the walk of a stub has a suffix of its own. Found by
     /// review.
     fn partition(&self, generation: Generation) -> tadoru_core::Partition {
         match (&self.walk, &self.suffix) {
@@ -9434,10 +9369,10 @@ impl Forwarder {
     }
 
     /// The route of the names this destination answers, which keeps the spans of one route from
-    /// answering a name of another (`07-dnssec-validation/03-denial-of-existence.md`).
+    /// answering a name of another.
     /// `Policy::route` picks the destination, so its suffix is the route: the apex of the walk of a
     /// stub, or the suffix of a `[[forward]]`. A stub and a forward at one name are two routes,
-    /// so neither reads the spans of the other (`09-authoritative-zones/07-zone-types.md`).
+    /// so neither reads the spans of the other.
     fn via(&self) -> Via {
         match (&self.walk, &self.suffix) {
             (Some(RouteWalk::Stub(walk)), _) => Via::Stub(walk.start().apex().clone(), self.epoch),
@@ -9455,10 +9390,10 @@ impl Forwarder {
     /// records, and the authority section a negative answer needs.
     ///
     /// Where this route validates, the reply is judged by the chain of trust before `cacheable`
-    /// reads it (`07-dnssec-validation/01-chain-of-trust.md`). `policy` routes the chain questions.
+    /// reads it. `policy` routes the chain questions.
     ///
     /// `spend` is the deadline and the budget of the client question this resolution answers a
-    /// part of, where it can cross routes (ADR-179). Its chase spends from that budget. A later half
+    /// part of, where it can cross routes. Its chase spends from that budget. A later half
     /// ends at that deadline at the latest, as an upper bound of the resolution's own clock.
     ///
     /// `traced` says whether the query log will store the path of this answer: the log is on and
@@ -9469,7 +9404,7 @@ impl Forwarder {
     /// it: the walk of this route, the lookups inside it, and the chain questions of the chase of
     /// its reply on any route. Each walks as with `recursion_parallel` 1, whatever the setting
     /// says, so it sends no group, and it keeps the hedge and the race of two families of a walk
-    /// at 1 (ADR-341 point 4).
+    /// at 1.
     async fn forward_for(
         &self,
         request: &Request<'_>,
@@ -9512,7 +9447,7 @@ impl Forwarder {
             return Answer { upstream, ..answer }.with_path(path);
         }
         // The path of this query: each attempt, and each chain question of the chase, whatever the
-        // answer is, a failure included (`10-web-console/06-query-log.md`, "The path of an answer").
+        // answer is, a failure included.
         let mut path = path();
         let answer = self
             .forward_traced(request, policy, seen, spend, waited, &mut path)
@@ -9576,7 +9511,7 @@ impl Forwarder {
         spend: Option<&Spend>,
         path: &mut resolver::Path,
     ) -> (Judging, Result<resolver::Race<'a>, resolver::UpstreamError>) {
-        // Only a question that a client waits on races (decision 305).
+        // Only a question that a client waits on races.
         let judging = self.judging(spend, true);
         let race = self
             .resolution
@@ -9609,8 +9544,8 @@ impl Forwarder {
         let own = tokio::time::Instant::now() + self.resolution.deadline();
         let deadline = until.map_or(own, |until| until.min(own));
         // One offer for the resolution and the chase of its reply, so a question whose datagram of
-        // more than 1232 bytes was lost asks each chain question at 1232 too (task 9d). Where the
-        // question crosses routes, every half shares the offer of its spend (task 9g).
+        // more than 1232 bytes was lost asks each chain question at 1232 too. Where the
+        // question crosses routes, every half shares the offer of its spend.
         let offer = offer_of(spend, waited);
         Judging {
             own,
@@ -9622,7 +9557,7 @@ impl Forwarder {
     }
 
     /// Judge `reply`, which arrived at `arrived`, as the answer of `request`: the exit of an alias
-    /// chain that leaves the route (ADR-179), the chase of validation where this route validates,
+    /// chain that leaves the route, the chase of validation where this route validates,
     /// what the cache can keep, and the ageing of the records by the time since `arrived`. A reply
     /// that waited while another was judged is aged for that wait too (review RACE-04).
     ///
@@ -9646,8 +9581,8 @@ impl Forwarder {
         // A chain that leaves this route with nothing at its end, or with a denial of the
         // ordinary route there, is judged as the aliases before the name of the other route,
         // and nothing of it is kept, the denial included: the pipeline asks that name on its
-        // own route (ADR-179). Only where this route validates, so a server
-        // with validation off answers as before (ADR-042).
+        // own route. Only where this route validates, so a server
+        // with validation off answers as before.
         let exit = self
             .validator
             .as_ref()
@@ -9758,7 +9693,7 @@ impl Forwarder {
             cacheable: kept.sets,
             denial: kept.denial,
             // A Bogus answer is a failed resolution to the failure cache and to
-            // serve-stale (`07-dnssec-validation/01-chain-of-trust.md`).
+            // serve-stale.
             failed: failed || bogus(verdict.as_ref()),
             records: aged(records, spent),
             authorities: aged(authorities, spent),
@@ -9791,7 +9726,7 @@ impl Forwarder {
     fn unanswered(&self, error: resolver::UpstreamError, judging: &Judging) -> Answer<'static> {
         // The suffix, where this client belongs to one. A router that went quiet makes
         // every name under its suffix fail, and a line naming no suffix reads as the
-        // ordinary upstream list going down (`12-reverse-forwarding.md`).
+        // ordinary upstream list going down.
         match &self.suffix {
             Some(suffix) => tracing::debug!(%error, %suffix, "forwarding failed"),
             None => tracing::debug!(%error, "forwarding failed"),
@@ -9806,8 +9741,7 @@ impl Forwarder {
         // else: the rest is the cached failure, keyed by the destination as RFC 9520
         // section 3.2 allows, and an entry for the question would outlive a probe that
         // answers. No prefix is held off, because no client caused it. Stale data behind
-        // the question still answers, as for any refresh that failed
-        // (`02-forwarder-and-cache/05-latency-based-selection.md`).
+        // the question still answers, as for any refresh that failed.
         if matches!(error, resolver::UpstreamError::Resting) {
             return Answer {
                 resting: true,
@@ -9820,7 +9754,7 @@ impl Forwarder {
         // SERVFAIL for a failure one client's flood caused, so they are costly instead,
         // which holds off that client's prefix alone. Found by review.
         // So is the deadline of the question of a later half, where it came first: the
-        // name did not fail, this question ran out (ADR-179).
+        // name did not fail, this question ran out.
         let cut = judging
             .until
             .is_some_and(|until| until < judging.own && tokio::time::Instant::now() >= until);
@@ -9846,7 +9780,7 @@ impl Forwarder {
 
 /// The offer of a question: that of `spend` where the question crosses routes, so each half
 /// shares its state of the size, else a fresh one. Where `waited` is false, nobody waits on the
-/// question, and the offer says so to each walk of it (ADR-341 point 4).
+/// question, and the offer says so to each walk of it.
 fn offer_of(spend: Option<&Spend>, waited: bool) -> resolver::Offer {
     let offer = spend.map_or_else(resolver::Offer::default, |spend| spend.offer().clone());
     match waited {
@@ -9962,7 +9896,7 @@ impl Failure {
 /// The rank, the best first:
 ///
 /// 1. a candidate that ran out of a share an earlier one reduced: `spent()`, SERVFAIL with no
-///    failure entry (decision 346);
+///    failure entry;
 /// 2. a Bogus candidate, so a client with CD gets its data and its failure entry is written;
 /// 3. a candidate whose chase gave no verdict;
 /// 4. a candidate that rebinding protection refused, with the refusal of today;
@@ -10080,7 +10014,7 @@ impl Forwarder {
         #[cfg(test)]
         let _ended = tests::Ended;
         // The flights this chase led and answered, which stay open until it ends, so a chase that
-        // joins late reads the reply rather than ask it again (11.05 task 4d). It drops on every
+        // joins late reads the reply rather than ask it again. It drops on every
         // way out of this chase, a cancel and an unwind included, and each drop forgets its
         // question. Declared after `_ended`, so the flights are gone before a test hears that the
         // chase ended.
@@ -10142,7 +10076,7 @@ impl Forwarder {
         // Whether the chain question that this chase heard last, and asked itself, got no reply
         // because it ran out of time on its own attempt or deadline, while the chase still had
         // time. Where the chase then ends unresolvable on that question, it says that nothing
-        // answered in time (task 15d, reviews CR-Y-001 and CT-A-001). Each question this chase
+        // answered in time. Each question this chase
         // takes up sets it again, so an earlier timeout says nothing of a later end.
         let mut unheard_in_time = false;
         loop {
@@ -10174,7 +10108,7 @@ impl Forwarder {
             unheard_in_time = false;
             // A zone this server holds answers no chain question. It is unsigned until phase 13,
             // and it takes the place of a signed parent, so the zone the question is about reads
-            // Insecure rather than unresolvable (`09-authoritative-zones/01-zone-lookup.md`). A
+            // Insecure rather than unresolvable. A
             // route with nobody to ask leaves the chain unbuilt.
             let route = match policy.chain_route(&question) {
                 ChainRoute::Ask(route) => route,
@@ -10362,11 +10296,11 @@ impl Forwarder {
     ///
     /// Apart from [`Self::ask_chain`] because the counter belongs to the chain of trust. The probe of
     /// the routes asks the same way and is not a chain question, and counting it would make every
-    /// reload look like validation work (`07-dnssec-validation/01-chain-of-trust.md`).
+    /// reload look like validation work.
     ///
     /// Both callers are work of the server, the probe of a negative trust anchor and the fetch of
     /// the root keys, so a walk that the question takes walks as with `recursion_parallel` 1, with
-    /// no group (ADR-341 point 4).
+    /// no group.
     async fn ask_with_dnssec(&self, question: &Question<'static>) -> Option<Message<'static>> {
         let deadline = tokio::time::Instant::now() + self.resolution.deadline();
         let offer = resolver::Offer::default().unwaited();
@@ -10380,12 +10314,12 @@ impl Forwarder {
     /// answered in time, and [`Unjudged::Unknown`] for every other failure. Nothing answered in
     /// time where the last attempt of the upstreams timed out or their deadline was spent, or
     /// where the walk ran out of its deadline, also while it primed ([`walk_timed_out`]), as the
-    /// answer of a forward and of a walk read it (task 15d, review CR-Y-001). A reply with a
+    /// answer of a forward and of a walk read it. A reply with a
     /// failure code is no timeout, and neither is a walk whose servers each timed out.
     ///
     /// It ends at `until` at the latest. The upstreams take it as the bound of their resolution, so
     /// an attempt that it cuts ends with its error and its sample, as a later half of a chase across
-    /// routes ends (ADR-179), and records its step in `path`. The walk takes it as its deadline, and
+    /// routes ends, and records its step in `path`. The walk takes it as its deadline, and
     /// records its steps in `path` too. Each datagram offers what `offer`, the state of the client
     /// question of the chase, says.
     async fn ask_unjudged(
@@ -10542,8 +10476,7 @@ impl Forwarder {
                     Some(seen),
                     deadline,
                     None,
-                    // The probe is work of the server, so its chain questions send no group
-                    // (ADR-341 point 4).
+                    // The probe is work of the server, so its chain questions send no group.
                     &resolver::Offer::default().unwaited(),
                     &mut resolver::Path::off(),
                 )
@@ -10569,7 +10502,7 @@ impl Forwarder {
     /// `05-recursive-resolver/01-iterative-resolution.md`).
     ///
     /// `spend` and `until` are those of [`Forwarder::forward_for`]: the walk ends at `until` at the
-    /// latest, and the chase of a stub's reply spends from `spend` (ADR-179).
+    /// latest, and the chase of a stub's reply spends from `spend`.
     ///
     /// Each exchange of the walk, and each chain question of the chase of a stub's reply, is
     /// recorded in `path`.
@@ -10589,12 +10522,12 @@ impl Forwarder {
         let deadline = until.map_or(own, |until| until.min(own));
         // Whether this later half got less than a whole budget, which only then fails alone.
         let inherited = until.is_some() && spend.is_some_and(Spend::reduced);
-        // One offer for the walk and the chase of its reply (task 9d), the offer of the question
-        // where it crosses routes (task 9g), which says whether a client waits on it (task 10).
+        // One offer for the walk and the chase of its reply, the offer of the question
+        // where it crosses routes, which says whether a client waits on it.
         let offer = offer_of(spend, waited);
         let walked = match (walk, spend) {
             // The walk from the root judges its answer itself, so it takes the share of the
-            // question for its own chases and gives back the rest (ADR-179). Review found it
+            // question for its own chases and gives back the rest. Review found it
             // starting each later half on a fresh budget.
             (RouteWalk::Root(walk), Some(spend)) => {
                 let (walked, left) = walk
@@ -10611,7 +10544,7 @@ impl Forwarder {
             }
         };
         // A later half whose walk ran out of what an earlier half left of the budget of its
-        // question fails for that question alone (ADR-179 point 6). A whole budget run out is a
+        // question fails for that question alone. A whole budget run out is a
         // failure of the name.
         let ran_out = match &walked {
             Ok(walked) => walked.verdict.as_ref().is_some_and(on_budget),
@@ -10645,7 +10578,7 @@ impl Forwarder {
                 // is another route's to answer or deny. Review found it read as a denial.
                 //
                 // What the cache keeps is read first, from the walk, which knows whether its server
-                // sent a denial bare. The reply cannot say it (review BT-P-001).
+                // sent a denial bare. The reply cannot say it.
                 let kept = walked.cacheable(&request.question);
                 let verdict = match (walk, &self.validator) {
                     (RouteWalk::Stub(_), Some(validator))
@@ -10736,8 +10669,7 @@ impl Forwarder {
             }
             // The servers of a learned stub past their expire can be gone, so its walk asks none
             // of them, a walk under way when the expire passed included. SERVFAIL with code 22, and
-            // no failure for the failure cache, so the answer of the next refresh is not held off
-            // (`09-authoritative-zones/07-zone-types.md`).
+            // no failure for the failure cache, so the answer of the next refresh is not held off.
             Err(resolver::IterationError::StubExpired { .. }) => Unjudged::StubExpired.answer(),
             Err(error) => {
                 tracing::debug!(%error, "recursion failed");
@@ -10768,7 +10700,7 @@ impl Forwarder {
     }
 }
 
-/// Which kind of costly failure an answer is (`06-advanced-cache/01-serve-stale.md`).
+/// Which kind of costly failure an answer is.
 ///
 /// Both are held off the client's prefix for a second, and neither is cached for everybody. They
 /// differ where stale data stands behind the question: a failure of the question may then write the
@@ -10783,7 +10715,7 @@ enum Cost {
     Machine,
 }
 
-/// What a restore of the answer cache did (`06-advanced-cache/03-persistent-cache.md`).
+/// What a restore of the answer cache did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CacheRestore {
     pub restored: cache::Restored,
@@ -10816,11 +10748,10 @@ enum Refusal {
     Capacity,
     /// The client is past one of its own limits.
     Limited(rate::Over),
-    /// Too many distinct questions are in flight, which is the bound of the single flight
-    /// (`02-forwarder-and-cache/04-request-coalescing.md`).
+    /// Too many distinct questions are in flight, which is the bound of the single flight.
     Full,
     /// The payer of a prefetch spent the first half of its resolution budget, which is all a
-    /// prefetch may spend (ADR-039). Counted as a skipped prefetch and nowhere else.
+    /// prefetch may spend. Counted as a skipped prefetch and nowhere else.
     Spent,
 }
 
@@ -10835,7 +10766,7 @@ enum Refresh {
     Refused(Refusal),
 }
 
-/// Why a resolution was wanted, and who pays for it (`06-advanced-cache/01-serve-stale.md`).
+/// Why a resolution was wanted, and who pays for it.
 ///
 /// The client lives inside the variants that have one. A resolution no client asked for then has
 /// no client to invent, which is the auto prefetch of `02-prefetch.md`.
@@ -10845,16 +10776,15 @@ enum Trigger {
     Query { client: std::net::IpAddr },
     /// A client asked, found stale data, and waits `stale_max_wait_ms` at most.
     Stale { client: std::net::IpAddr },
-    /// A client's hit found the entry due, and the client pays. Nobody waits
-    /// (`06-advanced-cache/02-prefetch.md`).
+    /// A client's hit found the entry due, and the client pays. Nobody waits.
     Prefetch { client: std::net::IpAddr },
     /// The server asked for itself, for the flattening task of an ANAME. No client pays, and the
-    /// task waits (`09-authoritative-zones/03-aname.md`).
+    /// task waits.
     Background,
 }
 
 /// Who a query comes from: a client at its address, or the server itself, for the flattening task
-/// of an ANAME (`09-authoritative-zones/03-aname.md`). The server has no address, so nothing that
+/// of an ANAME. The server has no address, so nothing that
 /// reads the address of a client can read one for it.
 ///
 /// A client carries the transport its query came over too, because a refusal in a zone carries
@@ -10890,7 +10820,7 @@ impl Trigger {
     }
 
     /// Whether a client waits on this resolution. A costly failure of one that nobody waits on
-    /// holds no prefix, because no client asked (`06-advanced-cache/02-prefetch.md`).
+    /// holds no prefix, because no client asked.
     fn waited_on(self) -> bool {
         match self {
             Self::Query { .. } | Self::Stale { .. } => true,
@@ -10912,7 +10842,7 @@ impl Trigger {
 
 /// A read of the cache as an answer. One that the spans made is not a hit of the answer cache, so
 /// it moves no hit counter. It counts in `dns_cache_synthesized_total` instead, and the query log
-/// names it apart (`07-dnssec-validation/03-denial-of-existence.md`).
+/// names it apart.
 fn read_answer(found: resolver::CachedAnswer) -> Answer<'static> {
     if found.synthesized {
         // The spans make a denial or a wildcard answer. A denial at the end of an alias chain
@@ -10945,7 +10875,7 @@ fn counted_hit(found: resolver::CachedAnswer) -> resolver::CachedAnswer {
 /// Where this server validates, nothing does. Every entry was fetched with DO, so a DO query reads
 /// the same entries and the writer adds the signatures. A CD query reads them too: a Secure or
 /// Insecure entry is what the upstream returned, and a Bogus one is the failure entry that holds
-/// the data (`07-dnssec-validation/01-chain-of-trust.md`).
+/// the data.
 ///
 /// Where the route does not validate, the two bits of phase 02 still bypass it. A query with
 /// checking disabled asks the upstream for data it would otherwise refuse, and storing that would
@@ -10980,8 +10910,7 @@ fn bogus(verdict: Option<&resolver::Verdict>) -> bool {
 }
 
 /// The client's own DNSSEC bits, read from its query. The bits of an outgoing query are this
-/// server's where it validates, so these travel to the writer on their own
-/// (`07-dnssec-validation/01-chain-of-trust.md`).
+/// server's where it validates, so these travel to the writer on their own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Asked {
     /// DO: the client wants the DNSSEC records (RFC 3225).
@@ -11022,7 +10951,7 @@ fn with_held(mut answer: Answer<'_>, asked: Asked) -> Answer<'_> {
 }
 
 /// What the clock gate does to an answer it could not judge: the data for a grace name, and
-/// SERVFAIL for any other (`07-dnssec-validation/05-clock-sanity-gate.md`).
+/// SERVFAIL for any other.
 ///
 /// A client with CD set asked for the data, so it gets it whatever the clock says. `Indeterminate`
 /// for another reason, such as a trust point that was deleted, is not this file's: it stays the
@@ -11090,8 +11019,7 @@ fn written<'a>(
     policy: &Policy,
 ) -> (Answer<'a>, bool) {
     let qtype = question.map(|question| question.qtype);
-    // The clock gate first: a name it cannot judge is the data or a SERVFAIL, by the name asked
-    // (`07-dnssec-validation/05-clock-sanity-gate.md`).
+    // The clock gate first: a name it cannot judge is the data or a SERVFAIL, by the name asked.
     graced(
         &mut answer,
         question.map(|question| &question.name),
@@ -11228,12 +11156,11 @@ fn clock_alone(verdict: &resolver::Verdict) -> bool {
             .all(|reason| reason == tadoru_core::Undecided::Clock)
 }
 
-/// The Extended DNS Error that says why the state of `answer` is not Secure, as this client gets it
-/// (`07-dnssec-validation/06-extended-dns-errors.md`).
+/// The Extended DNS Error that says why the state of `answer` is not Secure, as this client gets it.
 ///
 /// It is decided here rather than where the state was judged, because two facts of this client
 /// decide it. The CD bit is one: the clock gate does not act for a client with CD set, so that
-/// client gets no code for the clock (`05-clock-sanity-gate.md`). The other is the response code
+/// client gets no code for the clock. The other is the response code
 /// the gate left. An answer shared by the single flight gets it once for each waiter. An answer
 /// this server wrote itself was judged by nobody, so it gets none.
 fn validation_code(
@@ -11267,7 +11194,7 @@ fn validation_code(
 }
 
 /// One code 33 for each negative trust anchor that took a link of `answer` out of validation, in
-/// the order of the alias chain (`07-dnssec-validation/06-extended-dns-errors.md`).
+/// the order of the alias chain.
 ///
 /// A resolution names the entries itself: the verdict holds each entry the resolution applied, as
 /// it stood then, so an entry that ended while the resolution ran is still named. A cached answer
@@ -11381,8 +11308,7 @@ fn codes_received(extended: &[ExtendedError<'_>], opt: bool, kept: dns_proto::Ke
     }
 }
 
-/// The codes of one answer in the order the wire carries them, each code once
-/// (`07-dnssec-validation/06-extended-dns-errors.md`).
+/// The codes of one answer in the order the wire carries them, each code once.
 ///
 /// The validation code goes first, then 3 or 19, then each 33 in the order of the alias chain,
 /// and 4, 15, 18 or 20 last. The sort is stable, so the codes 33 keep the order they came in. A
@@ -11422,7 +11348,7 @@ fn in_wire_order(extended: &mut Vec<ExtendedError<'static>>) {
 
 /// The answer where the chain of trust cannot be built: a chain question got no answer, or the
 /// chase spent its budget. SERVFAIL, costly for the question and not cached, because nothing was
-/// proved broken (`07-dnssec-validation/01-chain-of-trust.md`).
+/// proved broken.
 /// `records` with `seconds` taken off each time to live, and none below zero.
 fn aged(mut records: Vec<Record<'static>>, seconds: u32) -> Vec<Record<'static>> {
     if seconds > 0 {
@@ -11441,13 +11367,13 @@ enum Unjudged {
     /// with nobody to ask, or a chain that could not be built.
     Unknown,
     /// Nothing answered the chain questions of the chase in time: its deadline passed before it
-    /// reached a verdict (task 15c, review CR-X-001), or a chain question that it asked ran out of
+    /// reached a verdict, or a chain question that it asked ran out of
     /// time on its own attempt or deadline, and the chase gave no verdict without that reply (task
     /// 15d, review CR-Y-001). Its answer says so in `timed_out`, so the lookup of the server reads
-    /// it as a timeout (`11-console-parity/03-dns-client.md`).
+    /// it as a timeout.
     Late,
     /// The route of a chain question is the walk of a learned stub past its expire, whose servers
-    /// can be gone (`09-authoritative-zones/07-zone-types.md`).
+    /// can be gone.
     StubExpired,
 }
 
@@ -11470,7 +11396,7 @@ impl Unjudged {
 }
 
 /// Whether a walk failed because it ran out of its deadline: in the walk, or while it primed the
-/// root (review CT-A-003). A walk whose servers each timed out ends with another error, such as
+/// root. A walk whose servers each timed out ends with another error, such as
 /// an unresolvable zone, and reads as no timeout, in its own answer as in a chain question.
 fn walk_timed_out(error: &resolver::IterationError) -> bool {
     matches!(
@@ -11482,7 +11408,7 @@ fn walk_timed_out(error: &resolver::IterationError) -> bool {
 
 /// A chase that gave no verdict, read against its `deadline`: where the deadline has passed, the
 /// chain question that went unanswered went so for want of time, so the chase is
-/// [`Unjudged::Late`] (task 15c, review CR-X-001). A chain question that the deadline cuts ends as
+/// [`Unjudged::Late`]. A chain question that the deadline cuts ends as
 /// one with no reply, and the chase can then end on the step after it, before its own read of the
 /// clock.
 fn late_at(
@@ -11502,7 +11428,7 @@ fn unvalidated() -> Answer<'static> {
 }
 
 /// The failure of a later half of a chase across routes that ran out of what was left of its
-/// question: its deadline, its chain questions or its crypto budget (ADR-179 point 6). The name did
+/// question: its deadline, its chain questions or its crypto budget. The name did
 /// not fail, so nothing remembers it, and a client that waited on it asks again.
 fn spent() -> Answer<'static> {
     Answer {
@@ -11513,7 +11439,7 @@ fn spent() -> Answer<'static> {
 }
 
 /// [`spent`], where `late` says that what ran out was the deadline, so the answer says that nothing
-/// answered in time (task 15c, review CR-X-001). A budget that ran out is no timeout.
+/// answered in time. A budget that ran out is no timeout.
 fn spent_late(late: bool) -> Answer<'static> {
     Answer {
         timed_out: late,
@@ -11529,8 +11455,7 @@ fn spent_late(late: bool) -> Answer<'static> {
 /// answer time to live on every stale link, which the cache gave it.
 ///
 /// A stale answer carries code 3, and a stale NXDOMAIN code 19 alone, because section 4.20 of RFC
-/// 8914 defines 19 for that answer and 3 beside it says nothing more
-/// (`07-dnssec-validation/06-extended-dns-errors.md`).
+/// 8914 defines 19 for that answer and 3 beside it says nothing more.
 ///
 /// It does not read `CachedAnswer::synthesized`. `read_answer` is its one reader. A stale read
 /// passes no spans to the cache, so a stale answer is never synthesized.
@@ -11562,7 +11487,7 @@ fn from_cache(found: resolver::CachedAnswer, source: Source) -> Answer<'static> 
         cacheable: Vec::new(),
         denial: None,
         // A failure entry is a failed resolution, read again. The chase across routes holds its
-        // own question off where the target's entry says so (ADR-179).
+        // own question off where the target's entry says so.
         failed,
         authoritative: false,
         soa_line: None,
@@ -11604,8 +11529,7 @@ fn refreshes(answer: &Answer<'_>) -> bool {
 
 /// What a query waiting with no bound is told, from what its resolution sent.
 /// The answer of a flight, read as a client's where a client asked. The coalescing counters count
-/// the reads of clients alone, so the server's own lookup moves neither
-/// (`02-forwarder-and-cache/04-request-coalescing.md`).
+/// the reads of clients alone, so the server's own lookup moves neither.
 async fn heard(
     answer: &mut resolver::Waiting<Arc<Answer<'static>>>,
     origin: Origin,
@@ -11664,7 +11588,7 @@ enum Subnet {
     /// The query carried none, or one this server refused as FORMERR.
     Absent,
     /// The query carried none, and `ecs_network` names a network of the family of the client,
-    /// which stands in for its address in each query of the walk (ADR-341 point 6). The option is
+    /// which stands in for its address in each query of the walk. The option is
     /// built once, here, so the query, the lookup, the store, the flight, the refresh and the hold
     /// of a failure all read one network. The client gets no option back: none in, none out.
     Declared(ClientSubnet),
@@ -11725,7 +11649,7 @@ impl Deciding<'_> {
 /// the query instead, with SCOPE 0. A stub that adds the option by default is common, and its user
 /// asked for nothing unusual. Refusing that query breaks a name this server answers well, and the
 /// client has no way to learn that dropping one option fixes it. SCOPE 0 is true: this server used
-/// no part of the address, so the answer is good for every client (`05-recursive-resolver/08-ecs.md`).
+/// no part of the address, so the answer is good for every client.
 fn inbound_subnet(
     request: &Message<'_>,
     sender: std::net::IpAddr,
@@ -11777,7 +11701,7 @@ fn declared(client: std::net::IpAddr, policy: &tadoru_core::SubnetPolicy) -> Sub
 /// internet, which an authoritative server is told to ignore (sections 10 and 11.3). Otherwise the
 /// address, truncated to the shorter of the configured bits and the client's own SOURCE. A network
 /// that `ecs_network` declares goes in place of the address of a client that sent no option, which
-/// departs from section 10 (ADR-341 point 6).
+/// departs from section 10.
 fn outbound_subnet(
     subnet: Subnet,
     client: Option<std::net::IpAddr>,
@@ -11820,7 +11744,7 @@ fn note_limited(over: rate::Over) {
 }
 
 /// Write `response` to `query` within `budget`, padded where the query arrived over an encrypted
-/// transport and carried an OPT record (`08-encrypted-transports/05-padding.md`). A padded answer
+/// transport and carried an OPT record. A padded answer
 /// moves [`telemetry::PADDED`].
 fn write_answer(
     response: &Message<'_>,
@@ -11868,7 +11792,7 @@ fn padding_for(query: &Message<'_>, transport: Transport) -> Option<Padding> {
 /// Over an encrypted transport the REFUSED carries the question and an OPT record, so it is padded
 /// as any answer is (RFC 7830 section 4). `Message::refusal_to` reads the bytes with a bound on the
 /// work, so a refused client gets no parse. A query outside that bound, and every query over plain
-/// TCP, get a bare header (`08-encrypted-transports/05-padding.md`).
+/// TCP, get a bare header.
 fn limited_response(query: &[u8], ctx: &QueryContext, out: &mut Vec<u8>) -> Response {
     out.clear();
     if ctx.transport.is_datagram() {
@@ -11925,8 +11849,7 @@ fn dnssec_ok(request: &Message<'_>) -> bool {
 struct Outcome {
     source: Source,
     /// The DNSSEC state of the answer, where a route judged it. `None` for an answer this server
-    /// wrote itself, and for a server with validation off
-    /// (`07-dnssec-validation/01-chain-of-trust.md`).
+    /// wrote itself, and for a server with validation off.
     validation: Option<tadoru_core::Validation>,
     /// Which upstream answered, when one did.
     upstream: Option<String>,
@@ -11944,7 +11867,7 @@ struct Outcome {
 /// Who asked, and the policy that client runs under.
 ///
 /// One value rather than two arguments, because they are resolved together and read together:
-/// the group comes from the client (`06-client-groups.md`). `Copy`, because it is an index and
+/// the group comes from the client. `Copy`, because it is an index and
 /// a borrow.
 #[derive(Debug, Clone, Copy)]
 struct Asker<'a> {
@@ -11965,13 +11888,12 @@ struct Deciding<'a> {
     asker: Asker<'a>,
     /// Who asked: a client at the address the query came from, which the bypass list reads, or the
     /// server itself for the flattening task. The lookup of that task never reads a flattened
-    /// set, so an ANAME owner on its chain fails it (`09-authoritative-zones/03-aname.md`).
+    /// set, so an ANAME owner on its chain fails it.
     origin: Origin,
-    /// The query's client subnet option, and whether it was honoured
-    /// (`05-recursive-resolver/08-ecs.md`).
+    /// The query's client subnet option, and whether it was honoured.
     subnet: Subnet,
     /// The compiled sets this query is answered against, held for the whole query so a refresh
-    /// cannot change them halfway (`02-atomic-list-compilation.md`).
+    /// cannot change them halfway.
     held: &'a blocklist::Sources,
 }
 
@@ -12004,7 +11926,7 @@ fn edns_refusal<'a>(request: &Message<'_>) -> Option<Answer<'a>> {
 ///
 /// The redaction happens here, where the row is made, and not on the way out:
 /// what is not written cannot leak, through a backup or through an endpoint
-/// somebody adds in two years (`12-privacy-levels.md`).
+/// somebody adds in two years.
 fn row_for(
     request: &Message<'_>,
     response: &Message<'_>,
@@ -12035,7 +11957,7 @@ fn row_for(
         client: settings.store_clients.then(|| ctx.client_ip()),
         // The peer, where a header named the client, so a row behind a load balancer still says
         // which relay carried it. It follows the same switch, because the address of a relay
-        // can name one machine as well (`08-encrypted-transports/07-proxy-protocol.md`). A peer
+        // can name one machine as well. A peer
         // on `doh.sock` has no address, and `client` holds a placeholder for it, so its row has
         // no relay. Found by review.
         via: ctx
@@ -12043,9 +11965,9 @@ fn row_for(
             .filter(|_| settings.store_clients)
             .filter(|_| !matches!(ctx.relays, Relays::UnixSocket { .. }))
             .map(|_| ctx.client.ip()),
-        // Who asked, by the name the operator wrote (`05-client-identity.md`). The id was
+        // Who asked, by the name the operator wrote. The id was
         // resolved in `handle`, before the decision, because the group it names decides
-        // what the query is answered (`06-client-groups.md`). The row keeps the name and
+        // what the query is answered. The row keeps the name and
         // never the id, because a later revision numbers the table again.
         //
         // The name and not `Option`: the table answers for every query, and a query
@@ -12060,7 +11982,7 @@ fn row_for(
         }),
         // The group that client runs under, for every query and not only a blocked one, so the
         // log answers which policy applied. It follows `store_clients` like `block_group`
-        // below: a group of one machine is that machine's name (`06-client-groups.md`).
+        // below: a group of one machine is that machine's name.
         client_group: settings
             .store_clients
             .then(|| asker.group.name.as_str().to_owned()),
@@ -12071,7 +11993,7 @@ fn row_for(
         answers: u32::try_from(response.answers.len()).unwrap_or(u32::MAX),
         elapsed_us: u64::try_from(waited.as_micros()).unwrap_or(u64::MAX),
         // The servers of a `[[forward]]` name the suffix that the name is under, so the upstream
-        // follows `store_names` as the name does (`10-web-console/06-query-log.md`, "Privacy").
+        // follows `store_names` as the name does.
         upstream: upstream.filter(|_| settings.store_names),
         // The steps name the zones that a walk crossed, and the servers of a `[[forward]]` name a
         // suffix, so the path follows `store_names` too. A forward with names off builds none, and
@@ -12082,20 +12004,18 @@ fn row_for(
         policy,
         // Which list and which rule, for the operator asking why a name was blocked. The rule
         // is a name, so it follows `store_names`: a server told not to store the name asked
-        // for must not store the name that matched it either (`12-privacy-levels.md`).
+        // for must not store the name that matched it either.
         // Which kind of rule it was, beside the list. Under neither switch: it names a kind of
         // rule, and neither the machine that asked nor the name it asked for. With
-        // `store_names` off, `block_rule` is empty and this still says what matched
-        // (`12-privacy-levels.md`).
+        // `store_names` off, `block_rule` is empty and this still says what matched.
         block_origin: blocked.as_ref().map(|blocked| blocked.origin),
         block_list: blocked.as_ref().and_then(|blocked| blocked.list.clone()),
         block_rule: blocked.as_ref().and_then(|blocked| blocked.rule.clone()),
         // Which name in the answer matched, and the chain it sits in. Both are names, so both
-        // are cleared with the rule above, and both are empty for a block on the name asked for
-        // (`08-cname-cloaking.md`).
+        // are cleared with the rule above, and both are empty for a block on the name asked for.
         block_name: blocked.as_ref().and_then(|blocked| blocked.name.clone()),
         chain: blocked.as_ref().and_then(|blocked| blocked.chain.clone()),
-        // Whose policy blocked it (`06-client-groups.md`). It follows `store_clients` rather
+        // Whose policy blocked it. It follows `store_clients` rather
         // than `store_names`: a group of one machine is that machine's name, which is the
         // reason `05-client-identity.md` gives for the address and the client name.
         block_group: blocked
@@ -12103,16 +12023,16 @@ fn row_for(
             .filter(|_| settings.store_clients)
             .map(|_| asker.group.name.as_str().to_owned()),
         // The state the chain of trust judged, in one word. Empty for an answer this server wrote
-        // itself and for a server with validation off (`07-dnssec-validation/01-chain-of-trust.md`).
+        // itself and for a server with validation off.
         dnssec: validation.map(|state| state.word().to_owned()),
         // The numbers under neither switch: a code is neither the machine nor the name. The
         // text is not kept, because it holds the list, the rule or the note that the columns
-        // above hold under the switches (`07-dnssec-validation/06-extended-dns-errors.md`).
+        // above hold under the switches.
         extended_errors: Some(extended_errors),
         // The transport that the query came over, under `store_clients` as `via` is: on a network
         // with one client of DNS over HTTPS, `https` names that machine. And the AA bit of the
         // response that the client got, a failure that replaced the answer included, under
-        // neither switch (`10-web-console/07-hourly-stats.md`).
+        // neither switch.
         transport: settings.store_clients.then_some(ctx.transport),
         authoritative: Some(response.flags.authoritative()),
         ..state::QueryRow::new(
@@ -12146,13 +12066,13 @@ fn unix_millis() -> i64 {
 struct Answer<'a> {
     rcode: Rcode,
     records: Vec<Record<'a>>,
-    /// Where this came from, for the query log (`11-query-log.md`). One value and
+    /// Where this came from, for the query log. One value and
     /// not a set of flags: a query has exactly one outcome.
     source: Source,
     /// Which upstream answered, when one did.
     upstream: Option<String>,
-    /// The exchanges of the resolution that made this answer, for the query log
-    /// (`10-web-console/06-query-log.md`, "The path of an answer"). Behind an `Arc`, so each waiter
+    /// The exchanges of the resolution that made this answer, for the query log.
+    /// Behind an `Arc`, so each waiter
     /// of a coalesced answer shares it for a count. `None` where no resolution sent anything: an
     /// answer from the cache, from this server, or of a route at rest.
     path: Option<Arc<resolver::Path>>,
@@ -12180,8 +12100,8 @@ struct Answer<'a> {
     /// truncating writer sets TC rather than leave one out. Zero for every other answer.
     required: usize,
     /// Whether the answer sets TC whatever fits, so a client over UDP asks again over TCP. An IXFR
-    /// over UDP into the whole-zone time of its apex is the one answer that sets it
-    /// (`12-zone-replication/03-ixfr.md`). False for every other answer.
+    /// over UDP into the whole-zone time of its apex is the one answer that sets it.
+    /// False for every other answer.
     truncated: bool,
     authoritative: bool,
     /// The debug line of an answer of one SOA to an IXFR, which goes out once the written answer
@@ -12191,32 +12111,30 @@ struct Answer<'a> {
     blocked: Option<Blocked>,
     /// Whether a rate limit refused the resolution this answer needed. Such a query is dropped
     /// over UDP and refused with the connection closed over a stream, as a query over the query
-    /// limit is (`05-recursive-resolver/07-rate-limiting.md`).
+    /// limit is.
     limited: bool,
     /// Whether the server's own lookup found no place in the background budget, or a full table of
     /// questions in flight, so it asked nothing. The flattening task tries such a lookup again a
-    /// moment later, rather than count it as a failure of the target
-    /// (`09-authoritative-zones/03-aname.md`).
+    /// moment later, rather than count it as a failure of the target.
     skipped: bool,
     /// Whether the names of this answer's alias chain went through the second blocking test
     /// already, which makes this answer that test's own. The chase out of a local zone sets it on
     /// the block it builds, and `cloaked` leaves such an answer alone, so one alias to a blocked
     /// target is blocked and counted once. A mark rather than the source of the answer: a source
-    /// says where an answer came from, and not which test has read its chain
-    /// (`04-blocking-and-first-deploy/08-cname-cloaking.md`).
+    /// says where an answer came from, and not which test has read its chain.
     chain_judged: bool,
     /// Whether the resolution failed at a cost, and of which kind: it spent its budget, reached
     /// its deadline, or found this server at capacity. Such a failure is not cached, so the same
-    /// client asking again walks again, and the one-second suppression is what stops that
-    /// (`05-recursive-resolver/07-rate-limiting.md`). The kind decides whether serve-stale may
-    /// share it (`06-advanced-cache/01-serve-stale.md`).
+    /// client asking again walks again, and the one-second suppression is what stops that.
+    /// The kind decides whether serve-stale may
+    /// share it.
     costly: Option<Cost>,
     /// The SCOPE this answer covers, which the answer to a client carries in its client subnet
     /// option: the length of the network a tailored answer is stored under, and 0 for an answer
-    /// that covers every client (`05-recursive-resolver/08-ecs.md`).
+    /// that covers every client.
     scope: u8,
-    /// The DNSSEC state of each set of the answer, where a route validated it
-    /// (`07-dnssec-validation/01-chain-of-trust.md`). `None` for everything else.
+    /// The DNSSEC state of each set of the answer, where a route validated it.
+    /// `None` for everything else.
     verdict: Option<resolver::Verdict>,
     /// The answer that failed validation, which the cache holds as the failure of this question.
     /// A client with CD set reads it, and every other client gets the SERVFAIL this answer is
@@ -12227,17 +12145,17 @@ struct Answer<'a> {
     /// The walk gives the time its earliest reply arrived, because its answer joins several.
     /// `None` where the store takes the time it runs. Found by review.
     arrived: Option<Instant>,
-    /// The Extended DNS Errors this answer carries (`07-dnssec-validation/06-extended-dns-errors.md`).
+    /// The Extended DNS Errors this answer carries.
     /// Empty for nearly every answer, so it costs no allocation there. Each code is pushed where
     /// the fact that causes it is known, and `handle` writes the list into the OPT record.
     extended: Vec<ExtendedError<'static>>,
     /// The name of another route where the chain of this answer left the route that gave it, with
     /// nothing at its end. The answer then holds the aliases before that name alone, and the chase
-    /// asks the name on its own route (ADR-179). `None` for every other answer, and for one that
+    /// asks the name on its own route. `None` for every other answer, and for one that
     /// the chase has followed.
     exit: Option<Name<'static>>,
     /// Whether this failure is a later half of a chase across routes that ran out of what was left
-    /// of the deadline or the budget of its question (ADR-179 point 6). It is that question's alone:
+    /// of the deadline or the budget of its question. It is that question's alone:
     /// no failure entry, no hold and no hold-off of the prefix, and a client that waited on it asks
     /// again on its own.
     spent: bool,
@@ -12250,7 +12168,7 @@ struct Answer<'a> {
     /// forward timed out, its deadline or that of its question was spent, or a walk ran out of its
     /// deadline. A shared resolution sends a clone of its answer to each waiter, so a waiter keeps
     /// it. The lookup of the server reads it, so the DNS client tells a timeout from a name that
-    /// gives no address (`11-console-parity/03-dns-client.md`, task 15c). False for every other
+    /// gives no address. False for every other
     /// answer, a failure read back from the failure cache included.
     timed_out: bool,
 }
@@ -12258,12 +12176,11 @@ struct Answer<'a> {
 /// What a blocked answer tells the query log.
 ///
 /// The kind of rule, the list and the rule, and nothing about the group. Whoever asks gets the
-/// answer, so a group name in it tells a device in the house which policy the house put it under
-/// (`04-blocking-responses.md`).
+/// answer, so a group name in it tells a device in the house which policy the house put it under.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Blocked {
-    /// Which kind of rule matched, which is the `block_origin` column
-    /// (`06-client-groups.md`). Not an `Option` here: every rule that answers came from
+    /// Which kind of rule matched, which is the `block_origin` column.
+    /// Not an `Option` here: every rule that answers came from
     /// somewhere, and the column is empty only for a query nothing blocked.
     origin: state::telemetry::Origin,
     /// The source that holds the rule, or `None` for the operator's own entry.
@@ -12275,7 +12192,7 @@ struct Blocked {
     /// The name in the answer's alias chain that matched, which is the `block_name` column.
     ///
     /// `None` for a block on the name asked for, which is how a row says which of the two tests
-    /// fired. It is a name, so it follows `store_names` (`08-cname-cloaking.md`).
+    /// fired. It is a name, so it follows `store_names`.
     name: Option<String>,
     /// The whole chain as JSON, the question's name first, which is the `chain` column.
     ///
@@ -12288,7 +12205,7 @@ struct Blocked {
 /// Two seconds, which is what a common blocker uses and for the same reason: an operator adds an allow
 /// entry, and a client holding a five minute answer keeps failing for five minutes. The cost is
 /// one query per client per two seconds for a name that stays blocked, and a blocked answer is
-/// built from memory (`04-blocking-responses.md`).
+/// built from memory.
 fn blocked_record<'a>(question: &Question<'a>, rdata: RData<'a>, ttl: Ttl) -> Record<'a> {
     Record {
         name: question.name.clone(),
@@ -12306,7 +12223,7 @@ fn blocked_record<'a>(question: &Question<'a>, rdata: RData<'a>, ttl: Ttl) -> Re
 /// (`blocklist::telemetry`).
 ///
 /// The group label follows `store_clients`, the same as the log column: a counter per group is
-/// behavior per machine where a group holds one machine (`12-privacy-levels.md`). Found by review,
+/// behavior per machine where a group holds one machine. Found by review,
 /// twice. The second time was Codex, on the copy of this that `built_in_answer` held, which a
 /// later privacy change could have missed.
 fn count_blocked(source: &str, group: &Group, policy: &Policy) {
@@ -12325,7 +12242,7 @@ fn count_blocked(source: &str, group: &Group, policy: &Policy) {
 ///
 /// Two enums for one idea, because the crates cannot share one. `blocklist` borrows a
 /// `SourceId` in its variant and depends on nothing, and `state` holds what the column stores
-/// and cannot name a `blocklist` type (`00-project/01-architecture.md`). So the translation
+/// and cannot name a `blocklist` type. So the translation
 /// lives here, where both are in view.
 const fn origin_of(origin: blocklist::Origin<'_>) -> state::telemetry::Origin {
     match origin {
@@ -12339,7 +12256,7 @@ const fn origin_of(origin: blocklist::Origin<'_>) -> state::telemetry::Origin {
 ///
 /// The name-by-name half of the order `06-client-groups.md` fixes, which the two tests of one
 /// request share: the question, before the lookup, and every target of the answer's alias chain
-/// afterward (`08-cname-cloaking.md`). One function for both, because a rule about a name means
+/// afterward. One function for both, because a rule about a name means
 /// the same thing wherever the name came from.
 ///
 /// The guards that answer without testing anything are not here. The switch, the bypass list and
@@ -12352,8 +12269,7 @@ const fn origin_of(origin: blocklist::Origin<'_>) -> state::telemetry::Origin {
 /// for a caller that wants to show it.
 ///
 /// One read of the compiled sets and one key, whatever the answer. The key is built once and
-/// passed to every set, so a server with five sources reverses the name once
-/// (`01-blocklist-engine.md`).
+/// passed to every set, so a server with five sources reverses the name once.
 fn judged<'h>(
     name: &Name<'_>,
     qtype: RecordType,
@@ -12368,7 +12284,7 @@ fn judged<'h>(
     };
     // The sets this group asked for, in the order it named them, looked up by the key that
     // carries the fingerprint. A set compiled under other settings answers to another key, so
-    // this finds nothing rather than the wrong thing (`02-atomic-list-compilation.md`).
+    // this finds nothing rather than the wrong thing.
     //
     // An iterator rather than a collected `Vec`: this runs on every query, and the allocation
     // bought nothing. Found by review.
@@ -12378,10 +12294,10 @@ fn judged<'h>(
         .filter_map(|key| held.get(key))
         .map(std::sync::Arc::as_ref);
     // The group's own entries, then the baseline entries, then the group's sources. The narrow
-    // tier first is what lets a group allow a name the baseline blocks (`06-client-groups.md`).
+    // tier first is what lets a group allow a name the baseline blocks.
     //
     // Each tier says what a hit from it is called, because a `Rules` is four sets with no name of
-    // its own. That word is the `block_origin` column (`06-client-groups.md`).
+    // its own. That word is the `block_origin` column.
     let by_name = blocklist::decide(
         &[
             (blocklist::Origin::Group, &group.entries),
@@ -12392,7 +12308,7 @@ fn judged<'h>(
     );
     // An allow rule of a name answers, and no pattern runs. A block rule of a name is held
     // rather than answered, because the allow half is not finished: an allow pattern is the last
-    // chance to cancel it (`07-regex-rules.md`).
+    // chance to cancel it.
     let found = match by_name {
         blocklist::Decision::Allowed(matched) => return Judged::Allowed(Hit::Name(matched)),
         blocklist::Decision::Blocked(matched) => Some(Hit::Name(matched)),
@@ -12406,7 +12322,7 @@ fn judged<'h>(
     let reads_text = !group.patterns.allow().is_empty()
         || (found.is_none() && !group.patterns.block().is_empty());
     // One search, which both halves read. The revision compiles every pattern into one program,
-    // so a second search for the second half would be the same work twice (ADR-034). The answer
+    // so a second search for the second half would be the same work twice. The answer
     // carries the group it came from, so neither half reads it against the rules of another group.
     let searched = reads_text.then(|| group.patterns.search(&key.escaped_text()));
     // The end of the allow half: after the group's entries, the baseline entries and the global
@@ -12438,18 +12354,17 @@ fn judged<'h>(
 /// - Entries that are all allow rules. An allow rule answers only where a block rule found the
 ///   name first, so a tier of them alone blocks nothing.
 /// - A source the group names that the map does not hold. A list that never fetched, or one whose
-///   compiled set answers to another key, is a source no query can read
-///   (`02-atomic-list-compilation.md`).
+///   compiled set answers to another key, is a source no query can read.
 /// - A source whose compiled set holds allow rules only, which a list of exceptions is.
 /// - Block patterns that are all about another query type. A rule with a `qtype` is about that type
-///   and no other (`07-regex-rules.md`).
+///   and no other.
 ///
 /// The allow patterns are not in the list, for the reason the allow entries are counted out of it:
 /// a group whose only rules are allow rules answers what an allow rule answers, so matching them
 /// costs a pattern run per query and changes no answer.
 ///
 /// Both tests of a request read this. The second one has to: a group that blocks nothing must
-/// refuse nothing either, whatever shape an answer arrives in (`08-cname-cloaking.md`). Review
+/// refuse nothing either, whatever shape an answer arrives in. Review
 /// found the second case, after the first was written as a fast path here.
 /// The answer without the extra additional records whose owner a rule of `group` blocks for their
 /// type. The address of a blocked host would otherwise reach the client beside an answer that
@@ -12496,7 +12411,7 @@ fn tests_nothing(
 ///
 /// Two answers that keep a client asking this server rather than somebody else's. Neither is a
 /// list entry: they are not a list an operator curates, and a list entry for them is one an update
-/// removes (`09-bypass-prevention.md`).
+/// removes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BuiltIn {
     /// Mozilla's canary domain, answered NXDOMAIN so Firefox keeps the resolver it was given.
@@ -12527,7 +12442,7 @@ impl BuiltIn {
     }
 
     /// The extra text of the Extended DNS Error on this answer, where `block_report` is on. It
-    /// names the origin with the words the query log uses (`06-extended-dns-errors.md`).
+    /// names the origin with the words the query log uses.
     const fn report(self) -> &'static str {
         match self {
             Self::Canary => "blocked by tadoru: canary",
@@ -12539,8 +12454,7 @@ impl BuiltIn {
 /// Which built-in answer covers this name, if any.
 ///
 /// The group carries both settings, resolved, so this reads no other file. A group with `canary`
-/// off reads the canary as an ordinary name, which is the only way to turn either answer off
-/// (`09-bypass-prevention.md`).
+/// off reads the canary as an ordinary name, which is the only way to turn either answer off.
 ///
 /// The names are compiled in as wire bytes and parsed where they are compared, which allocates
 /// nothing: `Name::parse` borrows the slice it reads, and `Name` compares case-insensitively. The
@@ -12566,7 +12480,7 @@ fn built_in(name: &Name<'_>, group: &Group) -> Option<BuiltIn> {
 }
 
 /// The text of code 0 on a SERVFAIL where every server's answer had an alias chain that cannot be
-/// walked (`04-blocking-and-first-deploy/08-cname-cloaking.md`).
+/// walked.
 const UNWALKABLE_TEXT: &str = "an upstream answer whose alias chain cannot be read";
 
 /// The most hops of an alias chain this server tests.
@@ -12575,7 +12489,7 @@ const UNWALKABLE_TEXT: &str = "an upstream answer whose alias chain cannot be re
 /// it is not walked further, and [`DnsService::cloaked`] refuses the answer rather than sending
 /// it. The first draft of the design said the resolver's bound covered this, and review was right
 /// that it does not: a forwarded answer arrives whole from somebody else, so a walk over an answer
-/// needs a number of its own (`08-cname-cloaking.md`).
+/// needs a number of its own.
 const MAX_CHAIN: usize = 16;
 
 /// The alias chain inside an answer, from the question's name forward.
@@ -12584,7 +12498,7 @@ const MAX_CHAIN: usize = 16;
 /// answer. A target is owned, because a DNAME leads to a name that no record of the answer holds.
 ///
 /// The question's own name is not a target. The first test read it before the lookup, and reading
-/// it twice is work with no answer in it (`08-cname-cloaking.md`).
+/// it twice is work with no answer in it.
 #[derive(Debug, Default)]
 struct Chain {
     /// The targets, in the order the chain reaches them.
@@ -12597,7 +12511,7 @@ struct Chain {
 ///
 /// One value rather than a flag for each reason: the two reasons that are not `Ended` each refuse
 /// the answer, and they refuse it with a different line in the log. An enum keeps a third reason
-/// from arriving as a third flag that the caller can forget (ADR-011).
+/// from arriving as a third flag that the caller can forget.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum Cut {
     /// The chain ran out, or it returned to a name the walk had been to. Every target was read.
@@ -12618,7 +12532,7 @@ enum Cut {
 /// point a public name at `nas.home.arpa` and carry no address at all, and the client asks for that
 /// target next. This server answers it from a zone, with no check over the answer, and the client's
 /// origin is still the public name. That is a rebinding attack with the address arriving one query
-/// later (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+/// later.
 ///
 /// Two record types rewrite a name. A CNAME names one name, so what it leads to is looked up. A DNAME
 /// rewrites a whole subtree (RFC 6672), so the name a client ends up asking for is not in the answer
@@ -12634,7 +12548,7 @@ enum Cut {
 /// A rewrite the exemption covers is skipped, which is [`Policy::exempts`] and the same rule the
 /// address check reads. A `[[forward]]` to a router exists to answer the names of its own suffix, and
 /// a rewrite between two of them is that router's business. One owned by a name that forward does not
-/// answer for is not, and it is read (`12-reverse-forwarding.md`).
+/// answer for is not, and it is read.
 ///
 /// Every record of the answer, rather than the chain the question walked. A chain walk that stopped
 /// early leaves a record no rule was read against, and the rewrite can be exactly that record.
@@ -13079,8 +12993,7 @@ fn without_unread_bindings(mut answer: Answer<'_>) -> Answer<'_> {
 ///
 /// Three outcomes rather than an `Option`, because an answer the allow list covers is neither
 /// refused nor ordinary. It goes to the client that asked and it stays out of the cache, and an
-/// `Option` would have the caller read the allow list a second time to tell those two apart
-/// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+/// `Option` would have the caller read the allow list a second time to tell those two apart.
 #[derive(Debug)]
 enum Rebound {
     /// Nothing the question reaches points inside, or the check is off. The answer is cached as any
@@ -13114,13 +13027,13 @@ impl RebindRefusal {
     /// is a refusal they turn off. A chain that ends inside the network is refused over its last
     /// hop, and the question alone does not say which name carried the address. Both are names, so
     /// `store_names = false` takes them out and leaves the address or the target, which is not
-    /// somebody's browsing (`12-privacy-levels.md`). `cloaked` writes its own refusal the same way.
+    /// somebody's browsing. `cloaked` writes its own refusal the same way.
     /// Found by review.
     ///
     /// `store_names` is on only where it was on as the resolution started and is on as the line is
     /// written ([`DnsService::names_at`]). So a reload that turns names off during a resolution
     /// keeps them out of its line, and one that turns them on names no question asked while they
-    /// were off (`11-console-parity/03-dns-client.md`, task 15a, reviews CN-P-002 and CN-A-001).
+    /// were off.
     fn log(&self, store_names: bool, question: &Question<'_>) {
         match self {
             Self::Alias { owner, target } => refused_alias(store_names, question, owner, target),
@@ -13152,8 +13065,7 @@ impl RebindRefusal {
 /// Whether the lines of the resolver for a question that goes outside may name it: where
 /// `store_names` is on, and never for a lookup of the server itself (`flatten_lookup`). The
 /// resolver reads the value once, as the resolution starts, so a reload during a lookup of the DNS
-/// client cannot reach its lines. A lookup of the server names no question there at all
-/// (`11-console-parity/03-dns-client.md`, task 15a, review CN-X-001).
+/// client cannot reach its lines. A lookup of the server names no question there at all.
 fn names_outside(policy: &Policy, deciding: &Deciding<'_>) -> bool {
     policy.settings.store_names && deciding.origin != Origin::Server
 }
@@ -13172,7 +13084,7 @@ fn refused_alias(store_names: bool, question: &Question<'_>, owner: &Name<'_>, t
         // The target stays, and the question goes. The question is the name somebody browsed to,
         // which is what the setting keeps out of a log. The target is a name in the operator's own
         // network, chosen by whoever wrote the hostile answer rather than by a client, so it reveals
-        // no browsing and it is the one field an operator needs to act (`12-privacy-levels.md`).
+        // no browsing and it is the one field an operator needs to act.
         // Review found the first version logging neither.
         false => tracing::warn!(%target, "{reason}"),
     }
@@ -13235,7 +13147,7 @@ fn held_to_stops(
 /// Two shapes keep the answer section as it arrived. A chain that did not end cleanly is one: two
 /// aliases at one name and a chain past the bound both leave a set of names that stops early, and a
 /// scrub against it takes the answer's last record out. That is a broken answer rather than a
-/// refused one. Such an answer is refused where the blocking policy runs (`08-cname-cloaking.md`),
+/// refused one. Such an answer is refused where the blocking policy runs,
 /// and the task list of that file carries making the refusal reach every path. Review found the
 /// truncated chain, and was right again that leaving the answer alone is a bypass until that task
 /// lands.
@@ -13255,7 +13167,7 @@ fn without_volunteered<'a>(request: &Request<'_>, mut answer: Answer<'a>) -> Ans
     // for an upstream.
     // The DNSSEC records stay here, whoever asked. The writer takes them out for a client that
     // set no DO (RFC 4035 section 3.2.1), so each client of one coalesced answer gets what its own
-    // bit asks for (`07-dnssec-validation/01-chain-of-trust.md`).
+    // bit asks for.
     let question = request.question.clone().into_owned();
     if question.qclass == Class::ANY {
         return answer;
@@ -13435,7 +13347,7 @@ fn type_covered(rdata: &RData<'_>) -> Option<RecordType> {
 /// Owners rather than the order of the answer section. A section holds the records a resolver
 /// collected, and their order is not the chain's order. A forwarded answer can hold a record about
 /// a name the chain never reaches, and testing that name blocks an answer for a reason nobody can
-/// see in it. Review asked for this correction (`08-cname-cloaking.md`).
+/// see in it. Review asked for this correction.
 ///
 /// The link rule is the resolver's, so a DNAME means one thing here and there (RFC 6672). A DNAME
 /// above the name is a link whether the answer sent the CNAME it implies or not, so the name it
@@ -13462,7 +13374,7 @@ fn chain_of(question: &Question<'_>, records: &[Record<'_>]) -> Chain {
 ///
 /// JSON because the column holds a list, and a list in a column is a list whole or it is nothing.
 /// Built only where a block happened: serializing a chain for every answer is work for a column
-/// nobody reads (`08-cname-cloaking.md`).
+/// nobody reads.
 ///
 /// `None` where the answer held no alias, and where the names do not serialize, which nothing in a
 /// `Vec<String>` does.
@@ -13492,7 +13404,7 @@ fn chain_json(question: &Question<'_>, chain: &Chain) -> Option<String> {
 ///
 /// `blocklist::Matched` cannot carry a pattern. Its rule is an encoded name, and its `Origin`
 /// names the three tiers of sorted sets, while a pattern belongs to the revision rather than to a
-/// tier (`07-regex-rules.md`).
+/// tier.
 #[derive(Debug, Clone, Copy)]
 enum Hit<'a> {
     /// A name rule, from a source, the baseline entries or the group's entries.
@@ -13507,8 +13419,7 @@ enum Hit<'a> {
 enum Judged<'a> {
     /// A block rule answered, and no allow rule cancelled it.
     Blocked(Hit<'a>),
-    /// An allow rule answered, so the query is answered normally. The search reads the rule
-    /// (`10-web-console/05-blocking-and-clients.md`).
+    /// An allow rule answered, so the query is answered normally. The search reads the rule.
     Allowed(Hit<'a>),
     /// No rule is about this name.
     Unlisted,
@@ -13536,8 +13447,7 @@ impl Hit<'_> {
     /// The source that holds the rule, which is the `block_list` column.
     ///
     /// `None` for a rule of the operator's own, of either kind. A pattern belongs to a revision
-    /// rather than to a published list, so nothing goes in the column
-    /// (`07-regex-rules.md`).
+    /// rather than to a published list, so nothing goes in the column.
     fn list(&self) -> Option<&str> {
         match self {
             Self::Name(matched) => matched.origin.list().map(blocklist::SourceId::as_str),
@@ -13549,7 +13459,7 @@ impl Hit<'_> {
     ///
     /// It is the `block_rule` column, and `store_names` clears it for both kinds. A pattern is
     /// often a name with a character escaped, so a server told not to store a name must not store
-    /// the pattern either (`07-regex-rules.md`).
+    /// the pattern either.
     fn rule(&self) -> String {
         match self {
             Self::Name(matched) => matched.rule(),
@@ -13573,7 +13483,7 @@ impl Hit<'_> {
     /// What a blocked answer is for this rule, given the group's answer.
     ///
     /// A pattern rule can carry a `mode` of its own, and it wins where it is written. A name rule
-    /// cannot, so the group's answer is what it gets (`07-regex-rules.md`).
+    /// cannot, so the group's answer is what it gets.
     fn answer(&self, group: tadoru_core::Blocked) -> tadoru_core::Blocked {
         match self {
             Self::Name(_) => group,
@@ -13587,8 +13497,7 @@ impl Hit<'_> {
 /// Two crates own the two numbers, and `state` cannot read `blocklist`, so this is the check in
 /// the crate that reads both. It fails the build rather than a test, because a pattern the column
 /// cuts is a row that names a rule nobody wrote. Cutting at the row limit made two patterns with
-/// the same first 512 bytes one row that names neither, which review found
-/// (`04-blocking-and-first-deploy/07-regex-rules.md`).
+/// the same first 512 bytes one row that names neither, which review found.
 const _: () = assert!(blocklist::pattern::MAX_PATTERN_BYTES <= state::telemetry::MAX_RULE_TEXT);
 
 /// The string a TXT question about a blocked name answers with.
@@ -13597,8 +13506,7 @@ const _: () = assert!(blocklist::pattern::MAX_PATTERN_BYTES <= state::telemetry:
 /// most and a rule is a name, so an ordinary answer fits with room. A rule too long for it is
 /// cut, and the string ends `...`, so nobody reads a cut rule as the whole one. A pattern is up
 /// to 1024 bytes, so a long one is cut the same way. The report is never split into a second
-/// string, because a client reading the first string alone reads half a sentence
-/// (`04-blocking-responses.md`).
+/// string, because a client reading the first string alone reads half a sentence.
 fn report_of(hit: &Hit<'_>) -> String {
     const MAX_OCTETS: usize = 255;
     let mut text = format!(
@@ -13623,7 +13531,7 @@ fn report_of(hit: &Hit<'_>) -> String {
 /// question reads the report and whether the Extended DNS Error carries it as its text. The OPT
 /// record of the query decides whether a code goes out at all, because the code travels in the OPT
 /// record of the response and a query with none gets none. The code and its text are built only
-/// where one goes out, because a blocked answer comes from memory (`06-extended-dns-errors.md`).
+/// where one goes out, because a blocked answer comes from memory.
 #[derive(Debug, Clone, Copy)]
 struct Report {
     /// `block_report` is on.
@@ -13635,7 +13543,7 @@ struct Report {
 /// The TXT record a blocked name answers with, where the report is on, and the report it holds.
 ///
 /// The report comes back as well, because the Extended DNS Error of the answer carries the same
-/// sentence, and building it once is the cheaper way (`06-extended-dns-errors.md`).
+/// sentence, and building it once is the cheaper way.
 ///
 /// `report_of` keeps the text to 255 octets, so its length fits the one length octet and the record
 /// is always made. A record that could not be made is left out rather than ending the query.
@@ -13726,8 +13634,7 @@ impl<'a> Answer<'a> {
     }
 
     /// The set as the cache stores it: with the proof the chase judged, where a wildcard made it,
-    /// so a later hit gives a client with DO the proof as well
-    /// (`07-dnssec-validation/01-chain-of-trust.md`).
+    /// so a later hit gives a client with DO the proof as well.
     fn proved(&self, set: &RecordSet) -> RecordSet {
         let judged = self.verdict.as_ref().and_then(|verdict| {
             verdict.sets.iter().find(|judged| {
@@ -13777,7 +13684,7 @@ impl<'a> Answer<'a> {
         }
     }
 
-    /// The refusal of `query_from` (`09-authoritative-zones/08-zone-defaults.md`), over
+    /// The refusal of `query_from`, over
     /// `transport`: REFUSED with AA clear, the shape of the refusal of recursion, and Extended DNS
     /// Error 18 over a connection alone. So over UDP a stranger cannot tell a name of a narrowed
     /// zone from a name outside every zone. `aliases` are the aliases of a chase that led here
@@ -13805,7 +13712,7 @@ impl<'a> Answer<'a> {
     /// The SERVFAIL of a resolution where no server gave an answer whose alias chain can be walked,
     /// and one sent such an answer. Code 0 (Other Error), with a fixed text, because no code of the
     /// registry names it (RFC 8914 section 4.1). A failure read back from the failure cache carries
-    /// no code, as a cached failure never does (`07-dnssec-validation/06-extended-dns-errors.md`).
+    /// no code, as a cached failure never does.
     fn unwalkable() -> Self {
         Self {
             failed: true,
@@ -13846,7 +13753,7 @@ impl<'a> Answer<'a> {
     /// The answer for a name a rule blocks.
     ///
     /// The null address by default, which is `0.0.0.0` for A and `::` for AAAA, and an empty
-    /// answer for every other type (`04-blocking-responses.md`). It is what common blockers
+    /// answer for every other type. It is what common blockers
     /// answer, and it is the shape that keeps a client talking to this server: NXDOMAIN reads
     /// as a broken resolver to a browser with an encrypted resolver of its own, which then goes
     /// looking for another. The other three modes are that feature's own work.
@@ -13858,7 +13765,7 @@ impl<'a> Answer<'a> {
     /// server holds no zone for the name and setting it claims otherwise. No SOA goes in the
     /// authority section, because a SOA is what lets a client cache a negative answer, and a
     /// cached block is what makes unblocking slow. Nothing is cacheable here, so the cache
-    /// stays policy-neutral (ADR-004).
+    /// stays policy-neutral.
     fn blocked(
         question: &Question<'a>,
         hit: &Hit<'_>,
@@ -13875,13 +13782,12 @@ impl<'a> Answer<'a> {
             list: hit.list().map(str::to_string),
             rule: name.then(|| hit.rule()),
             // Empty for a block on the name asked for. The second test fills both, because it
-            // is the test that has a chain to report (`08-cname-cloaking.md`).
+            // is the test that has a chain to report.
             name: None,
             chain: None,
         });
         // The rule's own answer where it has one, which is a pattern rule with a `mode`. Resolved
-        // here rather than by the caller, so no caller can forget the override
-        // (`07-regex-rules.md`).
+        // here rather than by the caller, so no caller can forget the override.
         let answer = hit.answer(group_answer);
         // No transfer arrives here. The policy step refuses one above the blocking test, for every
         // name, so nothing about the lists decides it. A branch here used to answer the refusal and
@@ -13889,8 +13795,7 @@ impl<'a> Answer<'a> {
         // Found by review.
 
         // A TXT question about a blocked name explains itself, whatever the mode says for every
-        // other type. This runs ahead of the mode below, so `nxdomain` does not hide the report
-        // (`04-blocking-responses.md`).
+        // other type. This runs ahead of the mode below, so `nxdomain` does not hide the report.
         if report.on && question.qtype == RecordType::TXT {
             let (record, text) = report_record(question, hit, ttl);
             let answer = Self {
@@ -13903,7 +13808,7 @@ impl<'a> Answer<'a> {
         }
         // NXDOMAIN says the name does not exist, for every type. It blocks harder and breaks harder:
         // a resolver may take it as "and nothing under it exists either" (RFC 8020), so one blocked
-        // name can take a name under it that nobody blocked (`04-blocking-responses.md`).
+        // name can take a name under it that nobody blocked.
         if matches!(answer, tadoru_core::Blocked::NxDomain) {
             let answer = Self {
                 source: Source::Blocked,
@@ -14177,14 +14082,14 @@ fn not_a_query(datagram: &[u8]) -> bool {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    /// A denial with no SOA, kept for the time an operator sets (11.05 task 13).
+    /// A denial with no SOA, kept for the time an operator sets.
     mod bare_denial;
-    /// The network of `ecs_network` (11.05 task 18). The routes of the walk need debug assertions.
+    /// The network of `ecs_network`. The routes of the walk need debug assertions.
     #[cfg(debug_assertions)]
     mod declared_network;
     mod fallback;
     mod memory;
-    /// The walk of work that nobody waits on (task 10). The routes of the walk need debug
+    /// The walk of work that nobody waits on. The routes of the walk need debug
     /// assertions.
     #[cfg(debug_assertions)]
     mod walk_groups;
@@ -14281,8 +14186,7 @@ mod tests {
 
     /// A recursion access list that holds every client, of either family.
     ///
-    /// Not a value an operator writes. It is what a test that is not about the list needs
-    /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    /// Not a value an operator writes. It is what a test that is not about the list needs.
     ///
     /// A range that stops reading panics rather than being dropped. `filter_map` here would
     /// silently narrow the list, and every test that expects an answer would then fail with a
@@ -14322,7 +14226,7 @@ mod tests {
     /// A table of one client, holding one exact address.
     ///
     /// Built here rather than read from a file, because `pipeline` cannot name `config`
-    /// and the table is what this crate reads (`05-client-identity.md`).
+    /// and the table is what this crate reads.
     fn named(name: &str, address: &str) -> tadoru_core::Clients {
         let mut clients = tadoru_core::Clients::default();
         let id = clients
@@ -14379,7 +14283,7 @@ mod tests {
     ///
     /// RFC 8375 section 4 item B: that question must get the real answer, with the records that
     /// prove no DS record exists. The proof lives in the `arpa` zone, so the served zone cannot
-    /// write it (`11-first-deploy-safety.md`). Every other question for the name stays here, which
+    /// write it. Every other question for the name stays here, which
     /// the second half asserts.
     #[tokio::test]
     async fn a_ds_query_for_home_arpa_with_dnssec_ok_goes_upstream() {
@@ -14816,8 +14720,7 @@ mod tests {
 
     /// An answer over DoT, DoH or DoQ to a query with an OPT record goes out padded to a block of
     /// 468, with the padding option last. Plain UDP and TCP never pad, even for a query that
-    /// carried a padding option. A query with no OPT record gets no padding on any transport
-    /// (`08-encrypted-transports/05-padding.md`).
+    /// carried a padding option. A query with no OPT record gets no padding on any transport.
     #[tokio::test]
     async fn an_encrypted_transport_pads_the_answer_and_a_plain_one_does_not() {
         let name = b"\x07example\x04test\x00";
@@ -15918,7 +15821,7 @@ mod tests {
     }
 
     /// A reload judges the chain of each flattened set again under the policy that comes, and drops
-    /// a set that it refuses before a query reads the new policy (`03-aname.md`): `allow_recursion`
+    /// a set that it refuses before a query reads the new policy: `allow_recursion`
     /// narrowed, an encrypted listener that comes, `encrypted_allow_recursion` narrowed while one
     /// answers, a forward or a stub that comes, a `query_from` of `[zones]` or of the zone widened,
     /// and a cut that makes a forward answer a name of the chain, the forward unchanged. A reload
@@ -18676,7 +18579,7 @@ mod tests {
 
     /// A client that asks for recursion and gets it is never given a referral (RFC 1034 section
     /// 4.3.1). Its query below a cut takes the route of a name no zone holds, and the answer is
-    /// not authoritative. The same query with RD clear gets the referral (ADR-067).
+    /// not authoritative. The same query with RD clear gets the referral.
     #[tokio::test]
     async fn a_recursive_query_below_a_cut_gets_the_answer() {
         let (upstream, asked) =
@@ -18884,8 +18787,8 @@ mod tests {
 
     /// A local alias whose target the lists block sends no query at all.
     ///
-    /// The privacy half of blocking is that a blocked name never reaches an upstream
-    /// (`01-blocklist-engine.md`). This path chased first and blocked the answer on the way
+    /// The privacy half of blocking is that a blocked name never reaches an upstream.
+    /// This path chased first and blocked the answer on the way
     /// back, so the target of a local alias told a stranger's resolver what somebody's
     /// television asks for. Found by review.
     #[tokio::test]
@@ -19528,7 +19431,7 @@ mod tests {
     ///
     /// Every rule is a subtree rule, which is what a line of a published list compiles to.
     /// One function for a source, for the baseline entries and for a group's own, because all
-    /// three are a `Rules` (`06-client-groups.md`).
+    /// three are a `Rules`.
     fn rules_of(block: &[&str], allow: &[&str]) -> (blocklist::Rules, blocklist::Counts) {
         let mut compiler = blocklist::Compiler::new(blocklist::Reading::default());
         for name in block {
@@ -19596,8 +19499,8 @@ mod tests {
     }
 
     /// A group whose source holds allow rules alone takes the fast path, because the fast path
-    /// counts block rules and not the rules of the action of a source
-    /// (`11-console-parity/02-allow-and-block-lists.md`). The control: one block rule in the same
+    /// counts block rules and not the rules of the action of a source.
+    /// The control: one block rule in the same
     /// source makes the group test. Break: count every rule of a set in `tests_nothing`.
     #[test]
     fn a_group_whose_sources_block_nothing_tests_nothing() {
@@ -19679,7 +19582,7 @@ mod tests {
                     Vec::new(),
                 )),
                 // The same zone every other test answers from, so a test can put a name this
-                // server holds against a rule that blocks it (`10-local-zone-lite.md`).
+                // server holds against a rule that blocks it.
                 zones: zoned(),
                 ..settings()
             },
@@ -19700,7 +19603,7 @@ mod tests {
     /// after its group, so a row says which group answered twice over.
     ///
     /// The closure takes the source key, because a group names its sources by key and only the
-    /// caller knows which group wants that source (`06-client-groups.md`).
+    /// caller knows which group wants that source.
     fn grouped(
         source: &[&str],
         baseline_block: &[&str],
@@ -19781,8 +19684,7 @@ mod tests {
     /// The pattern rules of one group, compiled from rules this test wrote.
     ///
     /// Both halves from one list, the way `config::patterns` builds them: one program out of every
-    /// rule, and each half then takes the rules that carry the action it is for
-    /// (`07-regex-rules.md`).
+    /// rule, and each half then takes the rules that carry the action it is for.
     fn patterns_of(
         rules: &[blocklist::RegexRule],
         name: &tadoru_core::GroupName,
@@ -19843,8 +19745,8 @@ mod tests {
     /// What a service is running, for a test that reloads with one field changed.
     ///
     /// The whole value rather than the blocking half of it. Which names are tested lives in
-    /// two fields now, the baseline entries and the group's own
-    /// (`06-client-groups.md`), and a test that carried one of them across a reload lost the
+    /// two fields now, the baseline entries and the group's own,
+    /// and a test that carried one of them across a reload lost the
     /// other one quietly.
     fn settings_of(service: &DnsService) -> Settings {
         service.policy.load().settings.clone()
@@ -20271,8 +20173,8 @@ mod tests {
 
     /// The canary answers NXDOMAIN for every type, with nothing in it and no SOA.
     ///
-    /// No SOA, so no resolver in between holds the refusal after the operator turns `canary` off
-    /// (`09-bypass-prevention.md`). The lists hold an unrelated name, so the answer comes from the
+    /// No SOA, so no resolver in between holds the refusal after the operator turns `canary` off.
+    /// The lists hold an unrelated name, so the answer comes from the
     /// built-in table rather than from anything compiled.
     #[tokio::test]
     async fn the_canary_answers_nxdomain_for_every_type() {
@@ -20352,7 +20254,7 @@ mod tests {
     ///
     /// The hole review found in the first draft. An allow entry is a rule about advertising, and
     /// this answer is about which resolver a browser uses, so a broad entry written for one must
-    /// not decide the other (`09-bypass-prevention.md`).
+    /// not decide the other.
     #[tokio::test]
     async fn an_allow_entry_does_not_reach_past_the_canary() {
         let service =
@@ -20383,8 +20285,7 @@ mod tests {
     /// switch, a bypassed client, and a group with `blocking = false`. A server that filters
     /// nothing must not tell Firefox that it filters, and an operator running `tadoru blocking
     /// disable` to find out whether this server is the cause has to get a straight answer. Codex
-    /// review found the first draft, which answered the canary through all three
-    /// (`09-bypass-prevention.md`).
+    /// review found the first draft, which answered the canary through all three.
     #[tokio::test]
     async fn what_stops_filtering_stops_the_canary() {
         let query = query_for(CANARY, RecordType::A);
@@ -20533,10 +20434,10 @@ mod tests {
     }
 
     /// The names this server deliberately leaves alone, which is a test that nobody added a rule
-    /// for them later (`09-bypass-prevention.md`).
+    /// for them later.
     ///
-    /// `_esni` goes upstream like any other name. `resolver.arpa` is a local zone of its own
-    /// (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`), so a name under it
+    /// `_esni` goes upstream like any other name. `resolver.arpa` is a local zone of its own,
+    /// so a name under it
     /// answers NODATA with the SOA of the zone, and no rule of the built-in table blocks it.
     #[tokio::test]
     async fn the_names_this_server_leaves_alone() {
@@ -20974,8 +20875,8 @@ mod tests {
     }
 
     /// `service`, reloaded with the setting `enabled` of `blocking.toml` as given and every other
-    /// setting as it runs. A policy built by hand, as the binary builds one from the snapshot
-    /// (`11-console-parity/02-allow-and-block-lists.md`). The switch is left as it is.
+    /// setting as it runs. A policy built by hand, as the binary builds one from the snapshot.
+    /// The switch is left as it is.
     fn set_enabled(service: &DnsService, enabled: bool) {
         let running = settings_of(service);
         let revision = service.policy.load().revision + 1;
@@ -21057,7 +20958,7 @@ mod tests {
 
     /// The setting off reaches the test of the names in an answer: an alias chain from upstream
     /// that ends at a listed name answers as the upstream wrote it. With the setting on, the
-    /// client gets the blocked answer (`08-cname-cloaking.md`).
+    /// client gets the blocked answer.
     ///
     /// Breaks it: give `decide` the switch alone, so the row reads `applied` and the answer is
     /// tested.
@@ -21260,7 +21161,7 @@ mod tests {
     /// A timed disable that ends while the setting is false leaves blocking off in force: the
     /// query that ends it is not blocked, nor is the next one. Its line names the switch and says
     /// that the setting keeps blocking off. With the setting true, the line says the switch alone
-    /// and the next query is blocked (decision 400).
+    /// and the next query is blocked.
     ///
     /// Breaks it: write the line of the setting true for both, or read the switch alone for the
     /// next query.
@@ -21441,7 +21342,7 @@ mod tests {
         );
     }
 
-    /// The discovery reads the deny entries of `http_trust` as the listeners do (ADR-342). A
+    /// The discovery reads the deny entries of `http_trust` as the listeners do. A
     /// client that the list allows is a proxy, and gets no DoH record. A client that a deny entry
     /// takes out of the range is a client to the DoH listener, and gets both records, as a client
     /// outside the list does.
@@ -21984,7 +21885,7 @@ mod tests {
 
     /// Two groups answer one name in two ways, in the same second, out of one revision.
     ///
-    /// This is the exit criterion of phase 04 (`06-client-groups.md`): the group of the client
+    /// This is the exit criterion of phase 04: the group of the client
     /// that asked decides, and nothing else changed between the two queries.
     #[tokio::test]
     async fn two_groups_answer_one_name_differently() {
@@ -22129,8 +22030,7 @@ mod tests {
     }
 
     /// A blocked row names the group that blocked, and names nothing once the operator turns
-    /// client storage off. A group of one machine is that machine's name
-    /// (`12-privacy-levels.md`).
+    /// client storage off. A group of one machine is that machine's name.
     #[tokio::test]
     async fn a_blocked_row_names_the_group_until_clients_go_off() {
         let dir = tempfile::tempdir().unwrap();
@@ -22255,8 +22155,7 @@ mod tests {
         );
         assert_eq!(rows[0].block_group.as_deref(), Some("kids"));
 
-        // Names off takes the pattern out and leaves the origin, the same as a name rule
-        // (`12-privacy-levels.md`).
+        // Names off takes the pattern out and leaves the origin, the same as a name rule.
         service.reload(
             2,
             Settings {
@@ -22284,7 +22183,7 @@ mod tests {
     }
 
     /// An allow pattern cancels a block a list already found, because it is the last step of the
-    /// allow half rather than of the block half (`07-regex-rules.md`).
+    /// allow half rather than of the block half.
     #[tokio::test]
     async fn an_allow_pattern_cancels_a_block_from_a_list() {
         let kids = group("kids");
@@ -22518,8 +22417,7 @@ mod tests {
     /// cancels one a list holds.
     ///
     /// The baseline tier is the operator's own entries, and it is read before every source. An
-    /// allow pattern is still the last step of the allow half, so it beats this too
-    /// (`07-regex-rules.md`).
+    /// allow pattern is still the last step of the allow half, so it beats this too.
     #[tokio::test]
     async fn an_allow_pattern_cancels_a_baseline_block() {
         let kids = group("kids");
@@ -22549,7 +22447,7 @@ mod tests {
     ///
     /// The block patterns are the end of the block half, so they run only where nothing else
     /// blocked. A row that named the pattern would send an operator to `blocking.toml` for a
-    /// block a list did (`07-regex-rules.md`).
+    /// block a list did.
     #[tokio::test]
     async fn a_name_rule_that_blocked_keeps_its_rule_over_a_pattern() {
         let dir = tempfile::tempdir().unwrap();
@@ -22595,8 +22493,7 @@ mod tests {
     ///
     /// The scope is what the difference is about. A global exception is an allow rule of the
     /// whole allow half, so it answers before any pattern runs. An exception scoped to its own
-    /// source cancels a block of that source and says nothing about the operator's patterns
-    /// (`06-client-groups.md`, `07-regex-rules.md`).
+    /// source cancels a block of that source and says nothing about the operator's patterns.
     #[tokio::test]
     async fn a_global_exception_stops_a_block_pattern_and_a_scoped_one_does_not() {
         let kids = group("kids");
@@ -22821,7 +22718,7 @@ mod tests {
     /// after it reads the revision that is running.
     ///
     /// The sets travel inside the group, so moving one is moving a field of a group. A test for
-    /// it is a test that nothing outside the group list caches them (`07-regex-rules.md`).
+    /// it is a test that nothing outside the group list caches them.
     #[tokio::test]
     async fn a_reload_adds_moves_and_removes_a_pattern() {
         let kids = group("kids");
@@ -23110,8 +23007,8 @@ mod tests {
         );
     }
 
-    /// The cache learns nothing from a blocked answer, which is what keeps it policy-neutral
-    /// (ADR-004). Asking as a blocked server and then as one with no lists must give the real
+    /// The cache learns nothing from a blocked answer, which is what keeps it policy-neutral.
+    /// Asking as a blocked server and then as one with no lists must give the real
     /// answer rather than the block again.
     #[tokio::test]
     async fn the_cache_does_not_learn_a_block() {
@@ -23351,7 +23248,7 @@ mod tests {
     /// resolution ran out of its deadline, where the deadline of the query cut it first, and where
     /// its one attempt timed out before either. A SERVFAIL and an NXDOMAIN that an upstream sent
     /// say no such thing, and nor does the failure that the failure cache gives back after a
-    /// timeout (11.03 task 15c, reviews CN-Y-001 and CR-A-006). Breaks: leave `timed_out` false in
+    /// timeout. Breaks: leave `timed_out` false in
     /// the failure of a forward, take `TimedOut` out of its `matches!`, or leave it false in the
     /// cut of `lookup_as_server`.
     #[tokio::test]
@@ -23472,7 +23369,7 @@ mod tests {
     ///
     /// One source holding `block` and `allow`, named by the default group, so every client is
     /// under it. A test that wants a setting changed reloads with one field of
-    /// [`settings_of`] replaced (`08-cname-cloaking.md`).
+    /// [`settings_of`] replaced.
     fn cloaking(block: &[&str], allow: &[&str], upstream: Upstream) -> DnsService {
         let held = Arc::new(ArcSwap::new(cloaking_sources(block, allow)));
         let service = service().with_sources(held);
@@ -23488,7 +23385,7 @@ mod tests {
                     Vec::new(),
                 )),
                 // The same zone every other test answers from, so a test can put a name this
-                // server holds against a rule that blocks it (`10-local-zone-lite.md`).
+                // server holds against a rule that blocks it.
                 zones: zoned(),
                 ..settings()
             },
@@ -23756,7 +23653,7 @@ mod tests {
         assert_eq!(message.answers[0].rdata, RData::A([203, 0, 113, 5].into()));
     }
 
-    /// The cache holds the real answer, not the decision (ADR-004). A group with no source
+    /// The cache holds the real answer, not the decision. A group with no source
     /// reads the chain the upstream sent, and the upstream is asked once.
     #[tokio::test]
     async fn the_cache_holds_the_real_answer_behind_a_block() {
@@ -23899,7 +23796,7 @@ mod tests {
     /// A question for every type is tested through the chain, on the walk the resolver reads. The
     /// walk stops `ChainEnd` at an ordinary CNAME for such a question, which is where its answer
     /// is, and this walks on, because a forwarder can answer it with the chain walked and the
-    /// address in it (`08-cname-cloaking.md`).
+    /// address in it.
     #[tokio::test]
     async fn an_any_question_is_tested_through_the_chain() {
         let dir = tempfile::tempdir().unwrap();
@@ -24109,7 +24006,7 @@ mod tests {
 
     /// A chain past the bound is refused where the group blocks nothing too. No rule is read
     /// against it, but the scrub and the cache cannot read it either, so the forwarder takes it
-    /// from no upstream (`08-cname-cloaking.md`). A chain of sixteen links reaches the client. The
+    /// from no upstream. A chain of sixteen links reaches the client. The
     /// first version sent the long chain to a group with no rule, and that was the open task of
     /// the cloaking file.
     #[tokio::test]
@@ -24172,7 +24069,7 @@ mod tests {
     ///
     /// `state` cannot read `dns_proto`, so the crate that reads both holds the two numbers
     /// together, the same as the pattern bound does above. A cut name is a row that names another
-    /// name, and a cut inside an escape names a third one (`08-cname-cloaking.md`). Found by
+    /// name, and a cut inside an escape names a third one. Found by
     /// review, which found the bound held against a name five characters short of the longest.
     #[test]
     fn the_longest_name_fits_the_column_that_holds_one() {
@@ -24202,8 +24099,8 @@ mod tests {
     /// A rule that cannot block blocks nothing. Each shape here holds rules, and none of them can
     /// block this query, so a cloaked chain no rule would test is sent as it arrived. The first
     /// version held this with an answer of two aliases of one name, which the second test refused;
-    /// the forwarder now takes such an answer from no upstream, whatever the group
-    /// (`08-cname-cloaking.md`), so a chain to a target only a group that can block blocks holds it
+    /// the forwarder now takes such an answer from no upstream, whatever the group,
+    /// so a chain to a target only a group that can block blocks holds it
     /// instead.
     ///
     /// Review found the first version of the test, which read whether a container was empty.
@@ -24305,8 +24202,8 @@ mod tests {
 
     /// Two groups over one cached answer. The group with the second test on gets the block, and
     /// the group with it off gets what the upstream sent, out of the same cache entry. The cache
-    /// holds the answer rather than the decision (ADR-004), so the setting is free to be per
-    /// group (`08-cname-cloaking.md`).
+    /// holds the answer rather than the decision, so the setting is free to be per
+    /// group.
     #[tokio::test]
     async fn one_cached_answer_serves_a_group_with_the_test_off_and_one_with_it_on() {
         let (upstream, asked) = answering_upstream(cloaked_chain()).await;
@@ -24363,7 +24260,7 @@ mod tests {
 
     /// A query tests the lists the server held when it arrived. A refresh that commits while the
     /// query waits on an upstream does not change its answer, because the query reads the sources
-    /// once (`02-atomic-list-compilation.md`). Found by review.
+    /// once. Found by review.
     #[tokio::test]
     async fn a_list_that_commits_while_a_query_waits_is_not_read_by_it() {
         let (upstream, asked) =
@@ -24843,7 +24740,7 @@ mod tests {
     }
 
     /// With `store_names` off, a forwarded query whose reply came back in another case writes the
-    /// warning and no name (`03-config-store-and-api/12-privacy-levels.md`). Break: pass `true`
+    /// warning and no name. Break: pass `true`
     /// to `Request::from_query` in `ask_elsewhere`.
     #[tokio::test]
     async fn a_reply_in_another_case_names_no_question_when_the_policy_stores_no_names() {
@@ -25307,7 +25204,7 @@ mod tests {
 
     /// A lookup of the server whose forward answers at once, while every chain question of the
     /// chase of its reply stays silent, answers SERVFAIL with `timed_out` once the chase runs out of
-    /// the resolution deadline (11.03 task 15c, review CR-X-001). The control, a reply that the
+    /// the resolution deadline. The control, a reply that the
     /// chase finds Bogus at once, says nothing of time. Break: answer the deadline of the chase
     /// with `Unjudged::Unknown`.
     #[tokio::test]
@@ -25415,13 +25312,13 @@ mod tests {
         /// timeout. Over UDP the client drops such a datagram and waits on, as it drops a spoofed
         /// one, so the attempt would time out. This upstream serves TCP, where the bytes end the
         /// attempt. They start with the ID of the query, which the pooled connection matches a
-        /// reply by, so the reply reaches the query that it answers (review CT-A-006).
+        /// reply by, so the reply reaches the query that it answers.
         Garbage,
     }
 
     impl Unheld {
         /// The time of one attempt: short where the attempt is to time out, and long where it is
-        /// not, so a control that answers at once cannot pass by a timeout (review CT-A-005).
+        /// not, so a control that answers at once cannot pass by a timeout.
         fn attempt(self) -> Duration {
             match self {
                 Self::Silent => Duration::from_millis(200),
@@ -25783,7 +25680,7 @@ mod tests {
         tally.of(telemetry::FORWARD_RACES, Some(("outcome", outcome)))
     }
 
-    /// A race takes the first usable reply (task 7c, ADR-341): a fast SERVFAIL and a slow answer
+    /// A race takes the first usable reply: a fast SERVFAIL and a slow answer
     /// give the slow answer. The SERVFAIL is no candidate, because the schedule keeps a failure
     /// code back, so the slow answer is the first candidate, and the race counts `first`. A fast
     /// answer and a slow one give the fast one, and the slow server was asked too, `first` again.
@@ -25934,7 +25831,7 @@ mod tests {
         assert_eq!(races(&tally, "none"), 1);
     }
 
-    /// Background work runs one at a time, whatever the route asks (decision 305): a prefetch of a
+    /// Background work runs one at a time, whatever the route asks: a prefetch of a
     /// route with `Two` asks one upstream, and a question that a client waits for asks both.
     /// Break: race every trigger.
     #[tokio::test]
@@ -27841,7 +27738,7 @@ mod tests {
     }
 
     /// A flush begins before its first removal: there, a count read before the flush no longer
-    /// holds, and nor does one read then (11.05 task 4h, review FC-A-002). Break: begin the flush
+    /// holds, and nor does one read then. Break: begin the flush
     /// after the removal of the cache, and both still hold at the hook.
     #[tokio::test]
     async fn a_flush_begins_before_its_first_removal() {
@@ -27863,7 +27760,7 @@ mod tests {
     }
 
     /// A count of the server's flushes read while a flush runs, after it passed the chain stores
-    /// and before its end, does not hold (11.05 task 4h). A link written from it into the chain
+    /// and before its end, does not hold. A link written from it into the chain
     /// store that the flush passed is refused there, as a resolution that starts during the flush
     /// and reads the cuts of the walk before their removal writes it, and the store holds no link
     /// after the flush. A count read after the flush stores. Breaks: a count read under a mark
@@ -27915,7 +27812,7 @@ mod tests {
         assert!(validator.chain.get(&zone, Instant::now()).is_some());
     }
 
-    /// A flush between two chases of one question (11.05 task 4c, CR-P-001). Chase A starts and
+    /// A flush between two chases of one question. Chase A starts and
     /// asks `example. DS`, whose reply names keys that `example` does not have. While A waits, the
     /// operator flushes, and the upstream comes to give the right DS set. Chase B starts after the
     /// flush and waits on A's flight. A's reply is from a leader of before the flush, so B does not
@@ -28228,7 +28125,7 @@ mod tests {
         }
     }
 
-    /// The case of the DS set that 4b cannot close (11.05 task 4d, CR-P-004). Chase B is held
+    /// The case of the DS set that 4b cannot close. Chase B is held
     /// before its join of `example. DS`. Chase A leads it, answers, keeps it open, and waits until
     /// B joined. The link of `example` is not stored yet, because A stores it only after the
     /// DNSKEY set, so the second read of 4b finds nothing. B joins as a waiter, reads the open
@@ -28263,7 +28160,7 @@ mod tests {
         assert_eq!(world.kept.used(), 0, "every charge went back");
     }
 
-    /// A flush while a flight is open (11.05 task 4d, CR-P-001). Chase A leads `example. DS`,
+    /// A flush while a flight is open. Chase A leads `example. DS`,
     /// whose reply names other keys, keeps the flight open, and is held before its next join. The
     /// operator flushes, and the upstream comes to give the right set. Chase B starts after the
     /// flush, waits on A's open flight, does not use its reply, asks alone, and reads Secure. The
@@ -28345,7 +28242,7 @@ mod tests {
     }
 
     /// A chase that unwinds with a flight open, as a panic in its blocking step does when the
-    /// step comes back to the task (11.05 task 4d, CR-P-005). The question is free again and every
+    /// step comes back to the task. The question is free again and every
     /// byte goes back.
     #[tokio::test]
     async fn a_chase_that_unwinds_lets_its_flights_go() {
@@ -28379,8 +28276,8 @@ mod tests {
         .await
     }
 
-    /// A chase that reaches its deadline with a flight open while a blocking step of it still runs
-    /// (11.05 task 4d, CR-P-005 and CR-C-005). After the DS question, every later step of the chase
+    /// A chase that reaches its deadline with a flight open while a blocking step of it still runs.
+    /// After the DS question, every later step of the chase
     /// is held on its blocking thread. The chase ends at its deadline, and while the step is still
     /// held, the question is free again and every byte is back: the job holds the chase, not its
     /// flights. Break: keep the open flights in the job's chase, and the DS flight is still open.
@@ -28462,7 +28359,7 @@ mod tests {
         assert_eq!(world.kept.used(), 0);
     }
 
-    /// A reply that no other chase may use is not kept open (11.05 task 4d, CR-A-002). The DS set
+    /// A reply that no other chase may use is not kept open. The DS set
     /// of `example` has a TTL of 0. Right after its leader hands it on, with its chase held there,
     /// the question is free again and no byte is kept. Break: keep a flight open for any charged
     /// reply, and the question waits behind a reply nobody can use.
@@ -28559,7 +28456,7 @@ mod tests {
         assert_eq!(world.kept.used(), 0, "the shared budget is whole again");
     }
 
-    /// The race found at the landing of 11.05 task 4 (decision 377). Chase B's step read the store
+    /// The race found at the landing of 11.05 task 4. Chase B's step read the store
     /// before chase A stored the root keys, and B joins the flight of `. DNSKEY` only after A's
     /// whole chase ended. Every flight of A is gone then, so B leads again. It reads the store
     /// first, finds the link, and asks nothing. The upstream hears each chain question once, and
@@ -29468,8 +29365,8 @@ mod tests {
         );
     }
 
-    /// A validating `[[forward]]` whose destination is encrypted, answered through `DnsService`
-    /// (`07-dnssec-validation/01-chain-of-trust.md`). The cases of the client over every
+    /// A validating `[[forward]]` whose destination is encrypted, answered through `DnsService`.
+    /// The cases of the client over every
     /// protocol are in `resolver` (`dnssec_transports`). These hold the pipeline to the same
     /// verdict over DoT, DoH on HTTP/2 and HTTP/3, and DoQ: the AD bit of a Secure answer, and
     /// SERVFAIL for a Bogus one.
@@ -29480,7 +29377,7 @@ mod tests {
         use resolver::testing::{Peer, Signed};
 
         /// The four encrypted transports of a `[[forward]]`, which the test server of `resolver`
-        /// speaks, with the path of its URL for DoH on HTTP/2 and on HTTP/3 (review H3-P-003).
+        /// speaks, with the path of its URL for DoH on HTTP/2 and on HTTP/3.
         fn every_encryption() -> [tadoru_core::Encryption; 4] {
             [
                 tadoru_core::Encryption::Tls,
@@ -29924,7 +29821,7 @@ mod tests {
     /// A reload that turns `aggressive_nsec` off empties the span store and keeps the cache
     /// generation, because no answer in the cache depends on it. The denial it holds still
     /// answers its own name. A second name in the gap then goes upstream, and its proof fills no
-    /// span (`07-dnssec-validation/03-denial-of-existence.md`).
+    /// span.
     #[tokio::test]
     async fn aggressive_nsec_off_asks_upstream_and_keeps_the_cache() {
         let (local, asked, anchor) = signed_denying().await;
@@ -30542,7 +30439,7 @@ mod tests {
     }
 
     /// A clock this server does not trust answers a grace name with the data, and any other name
-    /// with SERVFAIL (`07-dnssec-validation/05-clock-sanity-gate.md`). A client with CD set asked
+    /// with SERVFAIL. A client with CD set asked
     /// for the data, so it gets it either way.
     #[tokio::test]
     async fn the_clock_gate_answers_a_grace_name_and_refuses_the_rest() {
@@ -30935,7 +30832,7 @@ mod tests {
 
     /// A `[[forward]]` to an encrypted destination asks it over its protocol: one upstream per
     /// address, each with the name that the certificate is checked against and the port of the
-    /// entry (`08-encrypted-transports/04-encrypted-forwarders.md`). The handshake and the check of
+    /// entry. The handshake and the check of
     /// the certificate are those of `forwarders`, which `resolver` tests against DoT servers.
     #[test]
     fn a_forward_to_an_encrypted_destination_asks_it_over_its_protocol() {
@@ -31004,8 +30901,7 @@ mod tests {
         service.built_with(settings)
     }
 
-    /// The part of the cache of each route
-    /// (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+    /// The part of the cache of each route.
     mod route_parts {
         use super::*;
 
@@ -31121,8 +31017,7 @@ mod tests {
         async fn a_routers_answer_never_answers_the_ordinary_route() {
             let (settings, public_log, router_log) = behind_a_router().await;
             let service = DnsService::new().built_with(settings);
-            // Without DO: a route that does not validate stores nothing for a query with DO or CD
-            // (`07-dnssec-validation/01-chain-of-trust.md`).
+            // Without DO: a route that does not validate stores nothing for a query with DO or CD.
             let inside = query_for(&wire_of("x.home.lan"), RecordType::A);
             let public = query_with_dnssec_ok(&wire_of("www.example"), RecordType::A);
             let routed = answer_from(&service, &inside).await;
@@ -31768,7 +31663,7 @@ mod tests {
     }
 
     /// A `[[forward]]` at a cut sends a recursive query for a name below the cut to its own
-    /// destination rather than to the ordinary list (ADR-067), for the question name and for the
+    /// destination rather than to the ordinary list, for the question name and for the
     /// target of a local alias.
     #[tokio::test]
     async fn a_forward_at_a_cut_answers_below_it() {
@@ -32027,8 +31922,7 @@ mod tests {
     /// The exemption is a subtree and not an answer. A `[[forward]]` with `rebind_protection = false`
     /// exists so a router can answer the names it handed out, and an alias between two of those is
     /// that router's business. An alias from a public name into the same suffix is the rebinding
-    /// attack with the router doing the last step, so it is read
-    /// (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+    /// attack with the router doing the last step, so it is read.
     #[tokio::test]
     async fn a_routers_own_alias_is_served_and_one_from_outside_into_it_is_not() {
         // The router answers an alias to another of its own names, for a query inside its suffix.
@@ -32102,7 +31996,7 @@ mod tests {
     ///
     /// This is the case the feature exists for: the router answers `192.168.1.42` for a name it
     /// handed out, and an answer pointing at a private address is what the check refuses. Three
-    /// assertions, because the exemption has three edges (`12-reverse-forwarding.md`).
+    /// assertions, because the exemption has three edges.
     ///
     /// The answer is cached, which the request count proves rather than assumes. Review found the
     /// first version of this test passing with the caching removed.
@@ -32250,7 +32144,7 @@ mod tests {
     ///
     /// Section 6.2 allows it: "unless configured otherwise by an administrator". An operator running
     /// a lab under `.test` on a second server had no route to it, because this build answers the
-    /// name whatever `local_zones` says (`11-first-deploy-safety.md`). A forward is that route, and
+    /// name whatever `local_zones` says. A forward is that route, and
     /// this is the test that shows the built-in zone losing to it.
     #[tokio::test]
     async fn a_forward_for_the_test_name_beats_the_zone_this_build_serves() {
@@ -32436,7 +32330,7 @@ mod tests {
     /// The name is the reverse of a private address, which a zone this build serves covers. Under
     /// the rule feature 11 wrote, a name a zone covers passes the gate. A forward takes the query
     /// off this machine, so the gate has to close: asking a router for a stranger is work done for
-    /// them (`12-reverse-forwarding.md`).
+    /// them.
     #[tokio::test]
     async fn a_client_outside_the_list_is_refused_for_a_forwarded_name() {
         let (router, _keep) = fake_router([198, 51, 100, 42]).await;
@@ -32548,7 +32442,7 @@ mod tests {
     ///
     /// Two suffixes, and the `Arc` behind each one's health is a different allocation. A shared
     /// value would average the two, and a router that is slow would make a public upstream look
-    /// slow (`12-reverse-forwarding.md`).
+    /// slow.
     #[tokio::test]
     async fn each_forward_keeps_its_own_health() {
         let (first, _keep) = fake_router([198, 51, 100, 42]).await;
@@ -32762,7 +32656,7 @@ mod tests {
     }
 
     /// None of the serve-stale settings moves the cache generation, because none of them changes
-    /// what a stored answer is (`06-advanced-cache/01-serve-stale.md`).
+    /// what a stored answer is.
     #[tokio::test]
     async fn the_stale_settings_do_not_move_the_cache_generation() {
         let service = DnsService::new().built_with(zoned_settings());
@@ -34457,7 +34351,7 @@ mod tests {
 
     /// With names off, the name is nowhere in the row, and the row is still there
     /// with its counts. The address is still there, because the two switches are
-    /// separate decisions (`12-privacy-levels.md`).
+    /// separate decisions.
     #[tokio::test]
     async fn with_names_off_the_client_is_still_there() {
         let dir = tempfile::tempdir().unwrap();
@@ -34510,7 +34404,7 @@ mod tests {
     /// The one thing this switch must not leave behind.
     ///
     /// An address gone and `kids-tablet` still in the row says which machine asked, which
-    /// is the fact the operator turned off (`12-privacy-levels.md`).
+    /// is the fact the operator turned off.
     #[tokio::test]
     async fn with_clients_off_the_client_name_goes_too() {
         let dir = tempfile::tempdir().unwrap();
@@ -34616,7 +34510,7 @@ mod tests {
     }
 
     /// The row keeps the transport that the query came over, and the AA bit of the response that
-    /// the client got (`10-web-console/07-hourly-stats.md`). A zone of this server sets it. A
+    /// the client got. A zone of this server sets it. A
     /// REFUSED that this server writes does not, and neither does a forwarded answer whose
     /// upstream set it, because this server repeats somebody else's answer. An alias in a zone to
     /// a name outside it keeps the bit of the zone and is `forwarded`, so the hourly counts tell
@@ -34664,7 +34558,7 @@ mod tests {
         );
         // An alias in the zone to a name outside it: the zone begins the answer, so it has the
         // AA bit, and the upstream finishes it, so its source is `forwarded`. The hourly counts
-        // read the source for this (`07-hourly-stats.md`), and the row keeps the bit as it went.
+        // read the source for this, and the row keeps the bit as it went.
         out.clear();
         let chased = query_for(b"\x04away\x07example\x04test\x00", RecordType::A);
         service
@@ -34731,8 +34625,7 @@ mod tests {
         assert!(rows[0].elapsed_us >= 1_000_000, "{}", rows[0].elapsed_us);
     }
 
-    /// With both off, nothing of either is anywhere in the row
-    /// (`12-privacy-levels.md`).
+    /// With both off, nothing of either is anywhere in the row.
     #[tokio::test]
     async fn what_is_not_stored_is_not_in_the_row() {
         let dir = tempfile::tempdir().unwrap();
@@ -34772,7 +34665,7 @@ mod tests {
     /// A query log that may write everything, the way a running server's first
     /// commit leaves it. The store opens knowing nothing about the privacy switches,
     /// so a test that does not say what it allows records rows with the sensitive
-    /// columns empty (`12-privacy-levels.md`).
+    /// columns empty.
     pub(crate) fn query_log(state_root: &std::path::Path) -> state::telemetry::Telemetry {
         let retention = state::telemetry::Retention::default();
         let telemetry = state::TelemetryStore::open(state_root, retention).expect("a query log");
@@ -34976,7 +34869,7 @@ mod tests {
     /// Three tiers answer here and each one names itself. A source reports `source` with its
     /// id, a top-level entry of `blocking.toml` reports `baseline` with no id, and the group's
     /// own entry reports `group`. A source id is any name an operator picks, so the word is its
-    /// own column rather than a value in `block_list` (`06-client-groups.md`).
+    /// own column rather than a value in `block_list`.
     #[tokio::test]
     async fn a_blocked_row_names_the_kind_of_rule_that_matched() {
         let dir = tempfile::tempdir().unwrap();
@@ -35045,8 +34938,7 @@ mod tests {
     /// A blocked row keeps `block_origin` with both privacy switches off.
     ///
     /// The column names a kind of rule, and neither the machine that asked nor the name it
-    /// asked for. So neither switch covers it, the same as `policy` and `block_list`
-    /// (`12-privacy-levels.md`).
+    /// asked for. So neither switch covers it, the same as `policy` and `block_list`.
     #[tokio::test]
     async fn the_origin_survives_both_privacy_switches() {
         let dir = tempfile::tempdir().unwrap();
@@ -35093,8 +34985,7 @@ mod tests {
     ///
     /// The list is [`tadoru_core::Recursion::default`], which is what a first start runs with:
     /// loopback and the private ranges. So `10.0.0.5` is a client of the house and
-    /// `198.51.100.7` is a stranger on the internet
-    /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    /// `198.51.100.7` is a stranger on the internet.
     fn housebound(upstreams: Vec<Upstream>) -> DnsService {
         let service = service().with_upstreams(upstreams);
         let settings = Settings {
@@ -35399,7 +35290,7 @@ mod tests {
     }
 
     /// A padded answer moves `dns_padded_responses_total{transport="tls"}`, and a plain answer
-    /// over TCP does not (`08-encrypted-transports/05-padding.md`).
+    /// over TCP does not.
     #[test]
     fn a_padded_answer_moves_the_counter() {
         let tls = CountOf::labelled(telemetry::PADDED, "transport", "tls");
@@ -35548,7 +35439,7 @@ mod tests {
     /// A service forwarding to `upstream`, with the rebinding check set as asked.
     ///
     /// The zones of every other test come with it, so a test can put a name this server holds
-    /// against the rule (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    /// against the rule.
     fn housed(check: tadoru_core::Rebinding, upstream: Upstream) -> DnsService {
         let service = service();
         service.reload(
@@ -35576,7 +35467,7 @@ mod tests {
     /// An upstream that answers `rcode` and carries `records` in the answer section anyway.
     ///
     /// A failure with records in it is what a broken or a hostile upstream sends. The rebinding
-    /// check leaves it to the failure path (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    /// check leaves it to the failure path.
     async fn failing_upstream(
         rcode: Rcode,
         records: Vec<Record<'static>>,
@@ -35676,7 +35567,7 @@ mod tests {
     }
 
     /// A refusal line names its question only where names were on as the resolution started and
-    /// are on as the line is written (11.03 task 15a, reviews CN-P-002 and CN-A-001). On, then off:
+    /// are on as the line is written. On, then off:
     /// no name. Off, then on: no name, because the question was asked while names were off. On
     /// throughout, the control: the name. Each line holds the address. A client query here, so
     /// this holds for every caller, the lookup of the DNS client included. Break: read the start
@@ -35852,7 +35743,7 @@ mod tests {
 
     /// An ANY answer keeps every record it holds, because they are at the queried name.
     ///
-    /// Nothing of an ANY answer is cached (`02-l1-cache.md`), so the scrub cannot take its shape
+    /// Nothing of an ANY answer is cached, so the scrub cannot take its shape
     /// from what the cache kept. It takes it from the names the chain reached, and the queried
     /// name is the first of those.
     #[tokio::test]
@@ -36400,8 +36291,7 @@ mod tests {
     /// global addresses, so the built-in ranges cannot name them, and both halves of the rule have
     /// to read the setting. The address half refuses an answer that carries such an address. The
     /// alias half refuses an alias into a zone that answers with one. A setting that reached one
-    /// half and missed the other is the drift `Rebinding::points_inside` exists to stop
-    /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    /// half and missed the other is the drift `Rebinding::points_inside` exists to stop.
     ///
     /// One prefix for both halves, and it is the size a provider delegates. The zone here answers
     /// inside that prefix, so the same `/56` decides both cases, and each case is asked again on a
@@ -36481,7 +36371,7 @@ mod tests {
     /// `64:ff9b::203.0.113.5` carries a global one the translator reaches for a client with no IPv4
     /// address of its own. A rule
     /// that called the whole prefix inside would refuse the second one, which is most of the reason
-    /// a network runs NAT64 at all (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    /// a network runs NAT64 at all.
     #[tokio::test]
     async fn a_nat64_answer_is_refused_by_the_address_it_carries() {
         let translated = || {
@@ -36540,7 +36430,7 @@ mod tests {
     /// keeps answering past a setting that now refuses it. `cache_generation_after` moves the
     /// generation for the same reason it moves it when the check goes from off to on. Review found
     /// the first version keeping the cache, and an answer that outlived the fix by its whole time to
-    /// live (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    /// live.
     #[tokio::test]
     async fn a_prefix_that_arrives_leaves_the_cache_behind() {
         let (upstream, asked) = answering_upstream(vec![address6_of(
@@ -37414,7 +37304,7 @@ mod tests {
     /// Two aliases of one name leave the walk with no chain to follow, so the address can sit on a
     /// name no walk reached. The check of rebinding refused such an answer for itself, and the
     /// cloaking test only where a rule tests the question. The forwarder now takes such an answer
-    /// from no upstream, so both checks read it nowhere (`08-cname-cloaking.md`). Review found the
+    /// from no upstream, so both checks read it nowhere. Review found the
     /// first hole, and then the second.
     #[tokio::test]
     async fn a_chain_this_server_cannot_walk_is_refused() {
@@ -37711,9 +37601,9 @@ mod tests {
         panic!("the query log never held {want} rows");
     }
 
-    /// The inbound direction of EDNS Client Subnet (`05-recursive-resolver/08-ecs.md`).
-    /// A query that a trusted proxy forwards, with the client it names
-    /// (`08-encrypted-transports/02-doh.md`). Each test sends one query with a claim and one
+    /// The inbound direction of EDNS Client Subnet.
+    /// A query that a trusted proxy forwards, with the client it names.
+    /// Each test sends one query with a claim and one
     /// without, so the reader is held to the claimed address rather than to the proxy's.
     mod behind_a_proxy {
         use super::*;
@@ -37930,8 +37820,7 @@ mod tests {
         }
     }
 
-    /// `handle` checks the claims a transport acted on against the policy that admits the query
-    /// (`08-encrypted-transports/07-proxy-protocol.md`).
+    /// `handle` checks the claims a transport acted on against the policy that admits the query.
     mod relays {
         use super::*;
 
@@ -38025,7 +37914,7 @@ mod tests {
         }
 
         /// A deny entry of `http_trust` takes a sender out of a wider entry, at the check of
-        /// each claim (ADR-342). Its header is not believed, and a request that the transport
+        /// each claim. Its header is not believed, and a request that the transport
         /// answered as its own passes. A claim of the IPv4-mapped form meets the deny entry of
         /// its IPv4 address. A deny entry of a neighbour leaves the sender trusted.
         #[test]
@@ -38213,7 +38102,7 @@ mod tests {
     }
 
     /// A query that a load balancer relays over plain TCP, with the client that its PROXY header
-    /// named (`08-encrypted-transports/07-proxy-protocol.md`). The header fills the same field as
+    /// named. The header fills the same field as
     /// the HTTP header of `behind_a_proxy`, so these tests hold the rules that module leaves out:
     /// the plain access list, the resolution limit, `rate_bypass` and the client group. Each one
     /// fails where the rule reads the load balancer.
@@ -38812,7 +38701,7 @@ mod tests {
 
         /// The cap of the listener wins where it is smaller than the setting: under a cap of 1232,
         /// a setting of 1400 and an offer of 4096 give an answer cut at 1232, whose OPT record
-        /// offers 1232, never more than the listener reads (review EP-A-003).
+        /// offers 1232, never more than the listener reads.
         #[tokio::test]
         async fn a_smaller_cap_of_the_listener_wins() {
             let query = query_with_edns(&name("mid"), RecordType::A, CAP);
@@ -38824,7 +38713,7 @@ mod tests {
 
         /// Under the cap of 4096, a setting of 1400 and an offer of 1232 give an answer cut at
         /// the offer of 1232, and its OPT record offers the setting, 1400: the size of this
-        /// server, not of the client (review EP-A-003).
+        /// server, not of the client.
         #[tokio::test]
         async fn a_smaller_offer_cuts_and_the_answer_still_offers_the_setting() {
             let query = query_with_edns(&name("mid"), RecordType::A, 1232);
@@ -38940,7 +38829,7 @@ mod tests {
         }
     }
 
-    /// The query limit (`05-recursive-resolver/07-rate-limiting.md`).
+    /// The query limit.
     mod rating {
         use super::*;
 
@@ -39027,7 +38916,7 @@ mod tests {
         /// count over UDP and TCP sees what it saw before the setting: a drop over UDP, the bare
         /// REFUSED over TCP, one warning line for the window with `limit="queries"`,
         /// `scope="address"`, its address and `length=32`, and one step of
-        /// `dns_rate_limited_total` with the same labels per refusal (review UR-P-004). Breaks: a
+        /// `dns_rate_limited_total` with the same labels per refusal. Breaks: a
         /// label or a warning bit of its own for the bar of UDP.
         #[test]
         fn with_the_bar_of_udp_absent_a_refusal_reads_as_before() {
@@ -39093,7 +38982,7 @@ mod tests {
         /// Over DoT a query past the limit gets a REFUSED with its question and an OPT record,
         /// padded to 468, where the query carried an OPT record. Over plain TCP the same query gets
         /// the bare header. A query that does not parse, and a query of 8160 questions, get the bare
-        /// header over DoT too (`08-encrypted-transports/05-padding.md`).
+        /// header over DoT too.
         #[tokio::test]
         async fn a_query_past_the_limit_gets_a_padded_refused_over_dot() {
             let query = query_with_edns(b"\x03nas\x07example\x04test\x00", RecordType::A, 1232);
@@ -39257,8 +39146,7 @@ mod tests {
         }
 
         /// A resolution that the resolution budget refused gets a padded REFUSED over DoT, with the
-        /// question, where the query carried an OPT record. Over plain TCP it gets the bare header
-        /// (`08-encrypted-transports/05-padding.md`).
+        /// question, where the query carried an OPT record. Over plain TCP it gets the bare header.
         #[tokio::test]
         async fn a_refused_resolution_gets_a_padded_refused_over_dot() {
             let edns = |text: &str| {
@@ -39433,7 +39321,7 @@ mod tests {
     }
 
     /// Answers whose alias chain cannot be walked, on every route that takes an answer from
-    /// outside (`08-cname-cloaking.md`). Each route answers SERVFAIL with code 0 where no server
+    /// outside. Each route answers SERVFAIL with code 0 where no server
     /// gave a clean answer, keeps the failure in the failure cache, and answers the readable twin.
     // Its walk test routes the queries of a walk to a server on loopback, through a hook that a
     // build without debug assertions does not hold.
@@ -39978,7 +39866,7 @@ mod tests {
 
         /// A lookup of the server in the recursive mode, whose walk meets a root that primes and
         /// then stays silent, answers SERVFAIL with `timed_out` once the walk runs out of its
-        /// deadline (11.03 task 15c, review CR-A-006). Break: leave `timed_out` false for
+        /// deadline. Break: leave `timed_out` false for
         /// `IterationError::DeadlineSpent` in the failure of a walk.
         #[tokio::test]
         async fn a_walk_that_runs_out_of_time_says_so() {
@@ -40074,7 +39962,7 @@ mod tests {
         /// A chain question that the walk asks for a chase, cut by the deadline of the chase,
         /// keeps the step of its attempt: the walk takes that deadline as its own and ends with
         /// a timeout, inside the grace of the cut from outside. The answer is no reply because
-        /// nothing answered in time, `Unjudged::Late` (task 15d), at the deadline and not later.
+        /// nothing answered in time, `Unjudged::Late`, at the deadline and not later.
         /// Break: make the grace zero and the deadline of the walk its own, and the cut from
         /// outside drops the walk with its steps.
         #[tokio::test]
@@ -40105,8 +39993,8 @@ mod tests {
 
         /// A chain question that the walk asks for a chase before any root is primed, whose one
         /// hint stays silent, ends at the deadline of the walk, 300 ms, long before `until`, while
-        /// the walk primes. That is no reply because nothing answered in time, `Unjudged::Late`
-        /// (11.03 task 15d, review CT-A-003), and a lookup of the server over the same walk says
+        /// the walk primes. That is no reply because nothing answered in time, `Unjudged::Late`,
+        /// and a lookup of the server over the same walk says
         /// `timed_out`. Break: read `IterationError::DeadlineSpent` alone as a timeout of a walk
         /// in `walk_timed_out`.
         #[tokio::test]
@@ -40465,8 +40353,7 @@ mod tests {
 
         /// A client outside `allow_recursion` and inside `encrypted_allow_recursion` is refused
         /// over TCP and resolved over TLS. The list follows the transport the query arrived on,
-        /// and the plain list stays closed when the encrypted one opens
-        /// (`08-encrypted-transports/01-dot.md`).
+        /// and the plain list stays closed when the encrypted one opens.
         #[tokio::test]
         async fn the_encrypted_list_decides_a_query_over_tls() {
             let (root, _) = fake_root().await;
@@ -40645,7 +40532,7 @@ mod tests {
         }
 
         /// A query that a load balancer at `203.0.113.1` relays over TCP, with `claimed` as the
-        /// client its PROXY header named (`08-encrypted-transports/07-proxy-protocol.md`).
+        /// client its PROXY header named.
         async fn answer_behind(
             service: &DnsService,
             query: &[u8],
@@ -41051,7 +40938,7 @@ mod tests {
         }
 
         /// The client subnet a forwarded query carries comes from the client a trusted proxy
-        /// named, not from the proxy (`08-encrypted-transports/02-doh.md`). Two claimed clients in
+        /// named, not from the proxy. Two claimed clients in
         /// two networks get two tailored answers. Were the claim ignored, the proxy's documentation
         /// address would send no subnet, and the second query would read the plain cache.
         #[tokio::test]
@@ -41576,7 +41463,7 @@ mod tests {
         }
     }
 
-    /// Serve-stale, end to end through `resolve` (`06-advanced-cache/01-serve-stale.md`).
+    /// Serve-stale, end to end through `resolve`.
     mod stale {
         use super::*;
         use std::sync::atomic::{AtomicBool, AtomicU8};
@@ -41736,7 +41623,7 @@ mod tests {
 
         /// A flush while a stale name is refreshed drops the refresh's write. The reply is held
         /// until the flush is done, so the write comes after it, and the client meanwhile gets the
-        /// stale answer, which shows the refresh was a stale one (`06-advanced-cache/04-cache-api.md`).
+        /// stale answer, which shows the refresh was a stale one.
         #[tokio::test]
         async fn a_flush_during_a_refresh_drops_its_write() {
             let (upstream, holding, release, asked) = held_back([192, 0, 2, 7]).await;
@@ -42151,7 +42038,7 @@ mod tests {
         }
     }
 
-    /// Hit prefetch, end to end through `resolve` (`06-advanced-cache/02-prefetch.md`).
+    /// Hit prefetch, end to end through `resolve`.
     mod prefetching {
         use super::*;
 
@@ -42367,8 +42254,7 @@ mod tests {
         }
     }
 
-    /// The cache snapshot through the pipeline: the identity and the restore
-    /// (`06-advanced-cache/03-persistent-cache.md`).
+    /// The cache snapshot through the pipeline: the identity and the restore.
     mod snapshots {
         use super::*;
 
@@ -42498,7 +42384,7 @@ mod tests {
 
         /// A snapshot load drops every name at or below a `[[negative_trust_anchor]]` of the file,
         /// an ended entry too, and keeps the names beside it. The list stays out of the identity,
-        /// so the file loads (`07-dnssec-validation/04-trust-anchors.md`).
+        /// so the file loads.
         #[tokio::test]
         async fn a_snapshot_load_drops_the_tree_of_each_negative_anchor() {
             let filled = DnsService::new();
@@ -42652,7 +42538,7 @@ mod tests {
         /// `dnssec_sha1` decides the answers of a zone signed with SHA-1: Secure under one word,
         /// Insecure under the other. So a change of the word moves the generation both ways, and a
         /// snapshot written under one word does not load under the other. A new validator with the
-        /// same word moves no generation (ADR-047). A validating forward keeps its store of links
+        /// same word moves no generation. A validating forward keeps its store of links
         /// under the same word and the same store of the ordinary route, and starts a new one under
         /// the other word, because a link proved under
         /// `validate` is not a link under `insecure`. Found by review.
@@ -42727,8 +42613,7 @@ mod tests {
 
         /// A snapshot written under KSK-2017 alone does not load under both keys, and it loads
         /// under KSK-2017 alone. A snapshot that starts inside a change of the anchors writes
-        /// nothing, and a restore inside one files nothing
-        /// (`07-dnssec-validation/04-trust-anchors.md`).
+        /// nothing, and a restore inside one files nothing.
         #[tokio::test]
         async fn a_snapshot_refuses_other_anchors() {
             let before_2024 = std::time::UNIX_EPOCH + Duration::from_secs(1_721_260_800 - 1);
@@ -43203,8 +43088,7 @@ mod tests {
         }
     }
 
-    /// The flush and the browse of the three stores, through `DnsService`
-    /// (`06-advanced-cache/04-cache-api.md`).
+    /// The flush and the browse of the three stores, through `DnsService`.
     pub(crate) mod browsing {
         use super::*;
         use tadoru_core::cached::{Flush, Label, Page};
@@ -43640,7 +43524,7 @@ mod tests {
         }
     }
 
-    /// The Extended DNS Errors `handle` writes (`07-dnssec-validation/06-extended-dns-errors.md`).
+    /// The Extended DNS Errors `handle` writes.
     mod extended_errors {
         use super::*;
 
@@ -44096,8 +43980,8 @@ mod tests {
             assert!(codes(&reply).is_empty(), "a Secure answer carried a code");
         }
 
-        /// A denial carries the code of its proof, fresh and again from the cache
-        /// (`07-dnssec-validation/03-denial-of-existence.md`). An NSEC3 chain past the iteration
+        /// A denial carries the code of its proof, fresh and again from the cache.
+        /// An NSEC3 chain past the iteration
         /// limit is Insecure with code 27: the NXDOMAIN goes out, and AD stays clear for a client
         /// that set DO. A denial with no proof at all is SERVFAIL with code 12. A proven denial
         /// carries none, and nor does an answer from its range.
@@ -44173,7 +44057,7 @@ mod tests {
 
         /// The validator reads the list the NTA task publishes, with no reload. Under an active
         /// entry, a broken answer is data. After the entry ends and its tree is flushed, the same
-        /// name is SERVFAIL again (`07-dnssec-validation/04-trust-anchors.md`).
+        /// name is SERVFAIL again.
         #[tokio::test]
         async fn a_published_negative_anchor_acts_without_a_reload() {
             let wire = b"\x03www\x07example\x00";
@@ -44950,8 +44834,7 @@ mod tests {
         }
     }
 
-    /// `query_from` of `[zones]`: who gets answers from a zone an operator wrote
-    /// (`09-authoritative-zones/08-zone-defaults.md`).
+    /// `query_from` of `[zones]`: who gets answers from a zone an operator wrote.
     mod query_from {
         use super::extended_errors::codes;
         use super::*;
@@ -45361,8 +45244,8 @@ mod tests {
             }
         }
 
-        /// The lookup behind a forward reads each recursion list with its deny entries applied
-        /// (ADR-342 point 6), as the check of the set does. A denied subnet inside the
+        /// The lookup behind a forward reads each recursion list with its deny entries applied,
+        /// as the check of the set does. A denied subnet inside the
         /// `query_from` of the owner is a hole, so the lookup is refused. An allow inside that
         /// deny gives part of it back: refused where a hole is left in the owner's networks, and
         /// passed where the allow fills them. The encrypted list reads its deny entries too. A
@@ -45466,7 +45349,7 @@ mod tests {
         }
 
         /// A target below a cut keeps the rule of the zone that holds the cut, whose `query_from`
-        /// refuses an outsider there too (`08-zone-defaults.md`): an open owner whose target lies
+        /// refuses an outsider there too: an open owner whose target lies
         /// below a cut of a narrower zone is refused for that zone, before the forward below the
         /// cut is read.
         #[tokio::test]
@@ -46015,7 +45898,7 @@ mod tests {
         }
     }
 
-    /// The probe of a negative trust anchor (`07-dnssec-validation/04-trust-anchors.md`).
+    /// The probe of a negative trust anchor.
     mod probe {
         use super::*;
 
@@ -46271,7 +46154,7 @@ mod tests {
         }
     }
 
-    /// The route of a stub zone (`09-authoritative-zones/07-zone-types.md`).
+    /// The route of a stub zone.
     // Its tests route the queries of a walk to servers on loopback, through a hook that a build
     // without debug assertions does not hold.
     #[cfg(debug_assertions)]
@@ -46512,7 +46395,7 @@ mod tests {
 
         /// The lookup for an ANAME whose target goes to a stub zone passes only where the
         /// `query_from` of the owner's zone lies inside `allow_recursion`, as behind a
-        /// `[[forward]]` (`09-authoritative-zones/03-aname.md`).
+        /// `[[forward]]`.
         #[tokio::test]
         async fn a_lookup_behind_a_stub_needs_the_owner_inside_recursion() {
             let (server, _) = dc1().await;
@@ -46657,7 +46540,7 @@ mod tests {
         }
 
         /// A stub at a cut of a zone of the operator keeps the referral of the cut for a client
-        /// with RD clear, and a recursive client gets the walk of the stub (ADR-067).
+        /// with RD clear, and a recursive client gets the walk of the stub.
         #[tokio::test]
         async fn a_stub_at_a_cut_keeps_the_referral() {
             let (server, asked) = dc1().await;
@@ -47198,8 +47081,7 @@ mod tests {
         }
 
         /// A stub that learns its servers walks from the servers of its last refresh. Before the
-        /// first one it has nobody to ask, and answers SERVFAIL with code 22
-        /// (`09-authoritative-zones/07-zone-types.md`).
+        /// first one it has nobody to ask, and answers SERVFAIL with code 22.
         #[tokio::test]
         async fn a_learned_stub_walks_from_its_learned_servers() {
             let (server, asked) = dc1().await;
@@ -47340,7 +47222,7 @@ mod tests {
         /// A refresh that learns the same servers keeps the store and the trust epoch of the stub,
         /// and one that learns other servers gives a new store at the next epoch, with no
         /// validation and with the generation of the cache where it was: the servers are no part
-        /// of the revision (`09-authoritative-zones/07-zone-types.md`).
+        /// of the revision.
         #[tokio::test]
         async fn a_learned_stub_moves_its_epoch_with_its_servers() {
             let (server, _) = dc1().await;
@@ -47585,13 +47467,13 @@ mod tests {
             assert_eq!(asked.load(Ordering::SeqCst), 0);
         }
 
-        /// The DNSSEC of the route of a stub (`09-authoritative-zones/07-zone-types.md`).
+        /// The DNSSEC of the route of a stub.
         mod dnssec {
             use super::*;
             use resolver::testing::Signed;
 
-            /// A `[[forward]]` through the outbound proxy, with the fixtures of this module
-            /// (`11-console-parity/08-outbound-proxy.md`, task 12b), in
+            /// A `[[forward]]` through the outbound proxy, with the fixtures of this module,
+            /// in
             /// `src/tests/stub_route/dnssec/proxied.rs`.
             mod proxied;
 
@@ -47624,7 +47506,7 @@ mod tests {
                 >,
                 /// Whether it sits behind a path that drops each datagram over 1232 bytes, with 100
                 /// records of padding in each reply so every reply passes it, and serves TCP on
-                /// the same port (task 9d of `11-console-parity/06-transport-settings.md`). A reply
+                /// the same port. A reply
                 /// larger than the offer of its datagram goes back cut, with TC set.
                 lossy: Arc<std::sync::atomic::AtomicBool>,
                 /// The size each query offered, and whether it came over TCP, in order.
@@ -48671,7 +48553,7 @@ mod tests {
 
             /// A stub that is `insecure` checks no chain, and sends the DO and CD bits of the client
             /// as they are, as an `insecure` forward does: a client with DO gets the signatures, a
-            /// signature that does not hold passes, and nothing carries AD (ADR-051). Review found
+            /// signature that does not hold passes, and nothing carries AD. Review found
             /// the bits cleared.
             #[tokio::test]
             async fn an_insecure_stub_checks_no_chain() {
@@ -49268,7 +49150,7 @@ mod tests {
             /// A Secure denial under a stub keeps the spans of its proof on the route of the stub,
             /// `Via::Stub`, and a second name in the gap is answered from them, with no question to
             /// the stub. The spans answer nothing on another route, a forward at the same apex
-            /// included (`09-authoritative-zones/07-zone-types.md`).
+            /// included.
             #[tokio::test]
             async fn a_denial_under_a_stub_keeps_its_spans_on_the_route_of_the_stub() {
                 let (corp, _, dc, settings) = one_stub(Vec::new()).await;
@@ -49747,7 +49629,7 @@ mod tests {
             /// A snapshot holds what a validating forward answered, in the part of the forward at
             /// its trust epoch, and a new service under the same routes files it there and answers
             /// from it. After the epoch of the forward moves, the next snapshot holds nothing of the
-            /// epoch before (`06-advanced-cache/03-persistent-cache.md`).
+            /// epoch before.
             #[tokio::test]
             async fn a_snapshot_keeps_the_answers_of_a_validating_forward() {
                 let (_, dc, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
@@ -49833,7 +49715,7 @@ mod tests {
             /// epoch that moves: its answers are in the part of its suffix, a snapshot names that
             /// part, and a zone put over its suffix leaves them, so the next question is answered
             /// from the cache. The first version kept them in the shared part, where the ordinary
-            /// route read them (ADR-178).
+            /// route read them.
             #[tokio::test]
             async fn a_forward_that_does_not_validate_keeps_its_answers_in_its_part() {
                 let (_, dc, service) =
@@ -50676,7 +50558,7 @@ mod tests {
             /// A forward and a stub below a cut of a zone of this server, on a server with no
             /// ordinary upstream: the route of the child of the cut has nobody to ask, so the
             /// unsigned zone that holds the cut is the boundary, and the answers read Insecure
-            /// rather than SERVFAIL (`07-zone-types.md`). Review found them SERVFAIL (FE2-002).
+            /// rather than SERVFAIL. Review found them SERVFAIL (FE2-002).
             #[tokio::test]
             async fn a_route_below_a_cut_with_nobody_above_reads_insecure() {
                 for forward in [true, false] {
@@ -51870,8 +51752,7 @@ mod tests {
                 assert!(two.heard("office", RecordType::SOA) >= 1, "the new servers");
             }
 
-            /// An alias that comes alone into another route, under validation
-            /// (`07-dnssec-validation/01-chain-of-trust.md`, ADR-179).
+            /// An alias that comes alone into another route, under validation.
             mod alone {
                 use super::*;
 
@@ -52019,7 +51900,7 @@ mod tests {
                 }
 
                 /// An alias that leaves the ordinary route after a lost datagram asks the route of
-                /// its target at 1232 (task 9g). The first datagram to `public`, at 4096, is lost,
+                /// its target at 1232. The first datagram to `public`, at 4096, is lost,
                 /// and the second, at 1232, comes back cut and is read over TCP. The alias leaves
                 /// for the `[[forward]]` of `corp.test`, and every datagram to `dc`, the target and
                 /// the keys of its chase, offers 1232, because the halves of the question share
@@ -52159,7 +52040,7 @@ mod tests {
                 }
 
                 /// With validation off the same answer is what it was: the alias alone, and the
-                /// forward is not asked (ADR-042).
+                /// forward is not asked.
                 #[tokio::test]
                 async fn with_validation_off_an_alias_alone_is_not_chased() {
                     let (root, public, dc) = alias_alone();
@@ -52964,7 +52845,7 @@ mod tests {
                 /// crossings fit in it, and answer the address with AD. Eight crossings need more
                 /// than 24 chain questions, which a budget for each crossing would give: the chase
                 /// stops inside the one budget with SERVFAIL, and holds nothing, because the
-                /// failure is this server's (ADR-179).
+                /// failure is this server's.
                 #[tokio::test]
                 async fn eight_crossings_stay_inside_one_budget() {
                     let (public, dc, service) = crossings(2).await;
@@ -54231,7 +54112,7 @@ mod tests {
         /// An alias from outside into an unprotected stub leads into this network, so the check of
         /// rebinding refuses it: a CNAME, an HTTPS record and an alias to the owner of an ANAME
         /// whose target is under the stub. A protected stub is read as the outside, and the alias
-        /// passes. The testing item of 07 (`09-authoritative-zones/07-zone-types.md`).
+        /// passes. The testing item of 07.
         #[tokio::test]
         async fn an_outside_alias_into_an_unprotected_stub_is_refused() {
             let https = |query: &Message<'_>, reply: &mut Message<'static>| {
@@ -54526,7 +54407,7 @@ mod tests {
         }
         /// By default, the check of rebinding reads an alias from a stub into a zone of this server
         /// as an alias from outside, and the answer is SERVFAIL. The `rebind_protection` of a stub
-        /// is to change this on purpose (`09-authoritative-zones/07-zone-types.md`).
+        /// is to change this on purpose.
         #[tokio::test]
         async fn an_alias_from_a_stub_into_a_zone_is_refused_by_default() {
             let (server, _) = aliasing("ns.example.test").await;
@@ -55090,7 +54971,7 @@ mod tests {
 
         /// The answer of a stub is kept in the part of the cache of its stub, and the next question
         /// of the route reads it there, so the servers of the stub hear one question. The shared
-        /// part holds nothing at the name (`09-authoritative-zones/07-zone-types.md`).
+        /// part holds nothing at the name.
         #[tokio::test]
         async fn a_stub_answer_is_kept_in_the_part_of_its_stub() {
             let (server, asked) = dc1().await;
@@ -55806,8 +55687,7 @@ mod tests {
         }
     }
 
-    /// The blocking search, which asks the functions of the query path
-    /// (`10-web-console/05-blocking-and-clients.md`).
+    /// The blocking search, which asks the functions of the query path.
     mod searching {
         use super::*;
 

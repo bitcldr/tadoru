@@ -1,4 +1,4 @@
-//! The lock that keeps `tadoru accounts` out of a restore (ADR-176).
+//! The lock that keeps `tadoru accounts` out of a restore.
 //!
 //! A restore replaces `auth.sqlite`: it removes the write-ahead log and the shared-memory file of
 //! the database there, and renames the restored file over it. An account command that runs then
@@ -21,8 +21,6 @@
 //! Each is an advisory `flock` on a file in the state root, `auth.gate` and `auth.lock`, with the
 //! rules of [`crate::flock`]. Whoever takes them first makes them, with mode 0644 whatever the
 //! umask: an account command can run on a state root where no server ever started.
-//!
-//! See `docs/03-config-store-and-api/14-backup-restore.md`.
 
 use std::os::fd::{AsFd as _, OwnedFd};
 use std::path::Path;

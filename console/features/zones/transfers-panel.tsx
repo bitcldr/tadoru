@@ -41,10 +41,10 @@ import { withoutFinalDot } from "@/lib/record-line"
 // The panel "Transfers and NOTIFY" of a primary zone: who can transfer the
 // zone, the servers that it notifies, and the two serials that the serial
 // witness keeps for its apex. The limits of the drawer come from the OpenAPI
-// document, so there is no panel while it cannot be read (ADR-007). An
+// document, so there is no panel while it cannot be read. An
 // `operator` or an `admin` gets "Edit", which opens the drawer of
 // transfers-form.tsx. A writer of a frozen zone gets the line
-// "Thaw the zone first." in its place, and a viewer gets neither (ADR-007).
+// "Thaw the zone first." in its place, and a viewer gets neither.
 // `tag` is the tag of the read of the zone, for the save. The design is in
 // docs/06-serve/04-zone-replication.md.
 export function TransfersPanel({ zone, tag }: { zone: ZoneRow; tag: string | undefined }) {

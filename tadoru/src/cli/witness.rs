@@ -4,12 +4,12 @@
 //! Each command holds the lock of the state root, so it refuses while a server runs, and each
 //! refuses while the mark of a restore that did not finish stands: its ledger can be the archive's,
 //! and an audit row that a command wrote there would settle `unknown` at the next run of the
-//! restore (ADR-317 point 4). The words of every line come from `config`, which its tests hold.
+//! restore. The words of every line come from `config`, which its tests hold.
 
 use super::{Roots, ZONE_JOURNAL_WAY_OUT, ZoneWitnessCommand, open, restore_finished, zone_id};
 
 /// The actor of an audited command of the command line: the real uid of the process, as the
-/// kernel gives it, and no name that the environment of the shell can set (ADR-312 point 5).
+/// kernel gives it, and no name that the environment of the shell can set.
 pub(super) fn actor() -> String {
     format!("uid:{}", rustix::process::getuid().as_raw())
 }
@@ -20,7 +20,7 @@ fn now() -> i64 {
 }
 
 /// Run one command of `tadoru zone witness`, and print its lines. `accept` gives an error where
-/// it left a zone out, so the command exits 1 (ADR-312 Decision 3).
+/// it left a zone out, so the command exits 1.
 pub(super) fn run(roots: &Roots, command: ZoneWitnessCommand) -> Result<(), String> {
     if let ZoneWitnessCommand::List = command {
         super::print_lines(&list(roots)?);

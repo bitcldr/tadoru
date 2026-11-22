@@ -23,7 +23,7 @@ type NewAccountProps = {
 // What the form opens with, so a close asks only after a change.
 const OPENED = { name: "", display: "", role: "viewer", password: "", again: "" }
 
-// "New account" in the form drawer (ADR-049): the name, the shown name, the
+// "New account" in the form drawer: the name, the shown name, the
 // role and the password twice. The console checks the password first. Then
 // it makes the account, and sets its password with a second request.
 export function NewAccountDialog({ open, onOpenChange }: NewAccountProps) {

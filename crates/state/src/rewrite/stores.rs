@@ -1,4 +1,4 @@
-//! The stores that the rewrite rewrites, in its order, and what it knows of each (ADR-330).
+//! The stores that the rewrite rewrites, in its order, and what it knows of each.
 
 use std::path::Path;
 
@@ -167,7 +167,7 @@ pub fn sweep(root: &Root, store: Store) -> Result<Vec<Swept>, StoreError> {
 ///
 /// The query log is swept only where `telemetry.place` names the state root, or is missing. Where
 /// it names the runtime root, the files of the query log in the state root are an old copy, which
-/// the server never deletes or changes (ADR-363, review PC-X-008). Where it does not read, the
+/// the server never deletes or changes. Where it does not read, the
 /// place is not known, and nothing of the query log is touched.
 ///
 /// The sweep of `auth.sqlite` runs under the gate and the lock of the accounts, exclusive, where
@@ -197,8 +197,7 @@ pub fn sweep_all(state_root: &Path) -> Result<Vec<Swept>, StoreError> {
 /// sorted, with no write and no lock. Empty where the state root is not there. The start asks it
 /// where it takes the state root as the place of the query log while `telemetry.place` names the
 /// runtime root or does not read, the case that [`sweep_all`] leaves alone: an aside there was
-/// never sorted out, and ADR-330 point 6 keeps a store with an unresolved publication closed
-/// (task 18b, review PB-Q-007).
+/// never sorted out, and ADR-330 point 6 keeps a store with an unresolved publication closed.
 pub fn asides(state_root: &Path, store: Store) -> Result<Vec<String>, StoreError> {
     let Some(root) = Root::open(state_root)? else {
         return Ok(Vec::new());

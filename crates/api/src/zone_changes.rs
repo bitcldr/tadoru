@@ -1,11 +1,11 @@
-//! The routes that change the zones of an operator (`09-authoritative-zones/07-zone-types.md`):
+//! The routes that change the zones of an operator:
 //! the creation of a primary zone from the defaults or of a stub zone, a change of its
 //! `zone.toml`, and the deletion of a zone or of a stub zone.
 //!
-//! Each one is a command of the configuration, through the write path of every other file
-//! (`03-config-store-and-api/04-command-write-path.md`): `If-Match` as the revision,
+//! Each one is a command of the configuration, through the write path of every other file:
+//! `If-Match` as the revision,
 //! `Idempotency-Key` as the identity, and one revision for the whole change. The applier decides
-//! under its lock whether the zone is frozen, and a frozen zone is a `409` (`06-freeze-thaw.md`).
+//! under its lock whether the zone is frozen, and a frozen zone is a `409`.
 //!
 //! A request with a key is first looked up in the ledger, and a repeat of a command that the
 //! ledger holds gets its first answer, whatever the zones are now. Only then does the route check
@@ -78,7 +78,7 @@ pub struct NewZone {
     pub serial: Option<SerialScheme>,
 }
 
-/// How the server moves the serial of a zone (`09-authoritative-zones/08-zone-defaults.md`).
+/// How the server moves the serial of a zone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SerialScheme {
@@ -170,7 +170,7 @@ pub async fn create(
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     // The identity and the payload are made of the body, so each task that holds them keeps its
-    // charge until it ends, also past the answer (review IR-K-001).
+    // charge until it ends, also past the answer.
     let charge = charge.map(|axum::Extension(charge)| charge);
     let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
         Ok(caller) => caller,
@@ -351,7 +351,7 @@ fn new_zone(
             let defaults = snapshot.server.zone_defaults();
             let ttl = defaults.default_ttl();
             // The NS set at `ns_ttl` where `[zones]` names one, and else at `$TTL`, as before the
-            // key (ADR-334 point 12). The addresses keep `default_ttl`.
+            // key. The addresses keep `default_ttl`.
             let ns = defaults
                 .ns_ttl()
                 .map_or_else(String::new, |ttl| format!(" {ttl}"));
@@ -778,7 +778,7 @@ pub async fn patch(
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     // The payload is made of the body, so each task that holds it keeps its charge until it ends,
-    // also past the answer (review IR-K-001).
+    // also past the answer.
     let charge = charge.map(|axum::Extension(charge)| charge);
     let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
         Ok(caller) => caller,
@@ -815,7 +815,7 @@ pub async fn patch(
         let base = view.snapshot.revision;
         // A zone of an operator or a stub zone. The kind is the applier's to judge, on the files
         // that land under its lock, and the base sends the change back here where another writer
-        // moved the revision (review ZRP-P-001).
+        // moved the revision.
         let refusal = match keep_name_and_kind(&id, &payload) {
             Err(problem) => Some(problem),
             Ok(()) if !operator_zone(&view.snapshot, &id) && !stub_zone(&view.snapshot, &id) => {
@@ -1847,7 +1847,7 @@ mod tests {
 
     /// A `PATCH` that turns `record_expiry` on over a mark that has passed is a 422 of its own type,
     /// `/problems/expiry-past-on`, which names the key, so the console tells it from the other
-    /// refusals of the key (decision 388). The read stays `false`. The control: the refusal of the
+    /// refusals of the key. The read stays `false`. The control: the refusal of the
     /// key on a stub keeps `invalid-configuration`. Break: give every refusal of the configuration
     /// the type `invalid-configuration` in `Problem::invalid`.
     #[tokio::test]
@@ -2242,7 +2242,7 @@ mod tests {
     }
 
     /// The kernel's word on the socket proves an operator for a stub of each kind too, and the
-    /// ledger records the uid of the peer as the actor (ADR-152). On a TCP door, the same request
+    /// ledger records the uid of the peer as the actor. On a TCP door, the same request
     /// with no credential is a 401 and writes nothing: an account alone proves a caller there.
     #[tokio::test]
     async fn the_socket_proves_an_operator_for_a_stub_and_a_tcp_door_does_not() {
@@ -3059,7 +3059,7 @@ mod tests {
     const GOLDEN: &str = "api:e70c088e16c7f5f9ef31c24f";
 
     /// The kernel's word on the socket proves an operator on the three write routes: each writes
-    /// with no credential, and the audit records the actor as the uid of the peer (ADR-087). The
+    /// with no credential, and the audit records the actor as the uid of the peer. The
     /// reads are in `zones.rs`.
     #[tokio::test]
     async fn the_socket_proves_an_operator_on_the_zone_writes() {
@@ -3260,8 +3260,8 @@ mod tests {
     /// for the `records.zone` of the primary and fail. Review found the stub deleted or changed by
     /// a check made before it. A change lands on the stub as the applier judges its files: `enabled`
     /// turns the stub off and brings no `records.zone` back, and `default_ttl`, a key of a primary,
-    /// is a 422 (review ZRP-P-001). These check the kind of the files that land; the try again
-    /// itself is held by `a_change_tries_again_where_the_revision_moved` (STB-P-001).
+    /// is a 422. These check the kind of the files that land; the try again
+    /// itself is held by `a_change_tries_again_where_the_revision_moved`.
     #[cfg(debug_assertions)]
     #[tokio::test]
     async fn a_change_that_lands_after_the_check_is_checked_again() {
@@ -3361,7 +3361,7 @@ mod tests {
     /// A change whose first read of the view is a revision behind the one that runs tries again:
     /// the applier refuses the base that moved, and the route reads the view again before it
     /// submits, so `patch` reads the view twice. Where the zone is gone after the read, the try
-    /// again is the plain 404 of no zone, and nothing is written (STB-P-001). Break: the change
+    /// again is the plain 404 of no zone, and nothing is written. Break: the change
     /// submitted with no base, which lands on its first read. Control: a change on a view that
     /// runs reads it once.
     #[cfg(debug_assertions)]

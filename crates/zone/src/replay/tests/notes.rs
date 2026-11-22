@@ -529,7 +529,7 @@ fn the_comment_of_the_soa_follows_each_move_of_the_serial() {
 
 /// A fold copies the notes of the zone that it starts from once, into the zone that it builds,
 /// and each note of the run once: here 50 comments of the files and 10 notes of the frames, with
-/// no copy of the notes of the files for the run itself (review NR-A-001). The zone that it gives
+/// no copy of the notes of the files for the run itself. The zone that it gives
 /// is the zone of the replay one by one. Break: start the map of the run from a copy of the notes
 /// of the zone, and the fold copies 110.
 #[test]
@@ -569,7 +569,7 @@ fn a_fold_copies_the_notes_once() {
 /// Drawn notes on the records that `zone` holds, served or off: up to three, each a comment, an
 /// expiry time, both, or a clear. An NS record of the apex takes no expiry time, so a drawn frame
 /// never breaks the rule of the NS of the apex with no expiry time, which `notes/tests/apex_ns.rs`
-/// holds (ADR-334 point 5).
+/// holds.
 fn drawn_notes(draw: &mut Draw, zone: &Zone) -> Vec<Noted> {
     let mut held: Vec<Record<'static>> = zone
         .holds()

@@ -1,4 +1,4 @@
-// The fold of the sidebar to a rail of icons (decision 319, ADR-068): the pure
+// The fold of the sidebar to a rail of icons: the pure
 // parts. The words of the button of the top bar, the shortcut of the search
 // box that Ctrl+B must not match, and the read of the cookie of the primitive.
 // The rendered tests of the fold are in tests/components/shell/sidebar.test.tsx.
@@ -11,7 +11,7 @@ import { SIDEBAR_COOKIE_NAME, sidebarOpenFromCookie } from "../../lib/sidebar-st
 import { english } from "../helpers.ts"
 
 // Rows of the table "Words on the screen" of the design page "The Shell" of the console: a key of
-// common.json and its English text. The tests read no page of the design (decision 918), so the
+// common.json and its English text. The tests read no page of the design, so the
 // rows are copied here. A change of the table changes the design page, this copy and common.json
 // together.
 const SHELL_WORDS: readonly (readonly [string, string])[] = [["shell.toggleSidebar", "Sidebar"]]

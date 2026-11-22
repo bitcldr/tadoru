@@ -343,7 +343,7 @@ fn a_copy_of_a_state_root_never_reports_the_store_in_memory_of_its_original() {
         "{line}"
     );
     // The writer looks at an old copy once a minute. For a little more than that, the health of
-    // the copy never names one (review SB-X-102).
+    // the copy never names one.
     let began = Instant::now();
     while began.elapsed() < state::telemetry::OLD_COPY_EVERY + Duration::from_secs(10) {
         let telemetry = copy.wait_until_ready();

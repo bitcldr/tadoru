@@ -1,6 +1,6 @@
 // The match of the search box: which places a query finds, in what order,
 // and in which group. The design is in docs/01-foundation/09-search.md,
-// under "The match" (ADR-064, ADR-077).
+// under "The match".
 
 import { type Prepared, prepare, single } from "fuzzysort"
 

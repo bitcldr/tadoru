@@ -1,4 +1,4 @@
-// The reads of the server log, on the cache of queries (ADR-073). Each page is a query under
+// The reads of the server log, on the cache of queries. Each page is a query under
 // ["logs", { ...filters, before }]. The poll reads the newest page again through its query, or
 // counts the new lines and merges the count into it. Tests give their own fetch as the last
 // parameter.

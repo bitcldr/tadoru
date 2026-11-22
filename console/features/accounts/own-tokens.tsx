@@ -13,7 +13,7 @@ import { ownTokens, tokenRows } from "@/features/accounts/view"
 // "Revoke". The tab names the panel, so the part has no heading of its own.
 // The server gives an admin the tokens of every account, so the list keeps
 // only those of the user. The page reads the tokens on open and after each
-// change, and does not poll (ADR-009).
+// change, and does not poll.
 export function OwnTokens({ id }: { id: string }) {
   const { t } = useTranslation()
   const { data: list, error, isFetching: reading, refetch } = useQuery(tokensQuery())

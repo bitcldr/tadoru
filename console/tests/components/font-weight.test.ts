@@ -1,5 +1,5 @@
-// The console draws two weights: 600 for a heading and 400 for the rest
-// (03-design-system.md, "Type"). The maintainer chose on 2026-11-04 that the
+// The console draws two weights: 600 for a heading and 400 for the rest.
+// The maintainer chose on 2026-11-04 that the
 // code of the console never gives text the weight 500, and that the parts of
 // components/ui keep the weight that shadcn ships. These tests read the
 // source, because the tests run no browser.

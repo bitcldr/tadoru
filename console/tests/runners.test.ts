@@ -1,4 +1,4 @@
-// The two runners of the tests (ADR-088). The test runner of Node takes each file that ends in
+// The two runners of the tests. The test runner of Node takes each file that ends in
 // .test.ts, and Vitest each file that ends in .test.tsx. pnpm test:run runs both, so the five
 // checks count both.
 import assert from "node:assert/strict"

@@ -1,14 +1,14 @@
 //! `auth.sqlite`: the accounts, and what proves one.
 //!
 //! The whole account lives here: the name, the role, the password verifier, the
-//! tokens and the sessions (ADR-021). Those parts have one lifecycle, so a create,
+//! tokens and the sessions. Those parts have one lifecycle, so a create,
 //! a rename, a delete, a backup and a restore treat them together. An earlier
 //! design kept the name and the role in `users.toml` and the rest here, and that
 //! split one object across two consistency boundaries: nothing could change both
 //! in one transaction, a rename disconnected a credential, and a restore of one
 //! half moved authority between installations.
 //!
-//! Secrets are still never configuration (ADR-012). What changed is which side the
+//! Secrets are still never configuration. What changed is which side the
 //! identity is on, not whether a verifier may sit in a file somebody edits.
 //!
 //! One writer. `synchronous=FULL`, because a lost write here is an account change
@@ -17,8 +17,6 @@
 //! This file is the schema and the reading and writing of it.
 //! `10-auth-tokens.md` owns what the values mean: how a password becomes a
 //! verifier, how a setup token is minted and spent, and what a session is worth.
-//!
-//! See `docs/03-config-store-and-api/08-state-stores.md`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -32,8 +30,8 @@ use crate::open::{Durability, Freed, Migration, open_as};
 /// The file name inside the state root.
 pub const FILE: &str = "auth.sqlite";
 
-// There is no `totp_seed` column here. Phase 16 builds two-factor login
-// (`16-authn-authz/00-phase.md`), and a column nothing reads or writes is a shape that
+// There is no `totp_seed` column here. Phase 16 builds two-factor login,
+// and a column nothing reads or writes is a shape that
 // phase has to guess right without a single caller to check it against. It arrives with
 // the code that uses it. Found by review.
 
@@ -91,7 +89,7 @@ pub const MAX_TEXT: usize = 1024;
 ///
 /// A state root written by one of those builds records version 3, and this build
 /// refuses to open it, naming both versions. Deleting `auth.sqlite` is the way on:
-/// a start with no account writes a setup token (ADR-008).
+/// a start with no account writes a setup token.
 pub(crate) const MIGRATIONS: &[Migration] = &[Migration {
     version: 1,
     statements: "
@@ -249,7 +247,7 @@ pub(crate) const MIGRATIONS: &[Migration] = &[Migration {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenKind {
     /// The one-time token a first boot writes, which can only be used to create
-    /// the first real credential (ADR-008).
+    /// the first real credential.
     Setup,
     /// A token that stands in for a user, for a script or a client.
     Api,
@@ -325,8 +323,8 @@ impl Session {
 
 /// One account, whole.
 ///
-/// The identity and what proves it in one row, because they have one lifecycle
-/// (ADR-021). `verifier` is `None` for an account that exists and cannot log in,
+/// The identity and what proves it in one row, because they have one lifecycle.
+/// `verifier` is `None` for an account that exists and cannot log in,
 /// which is what an administrator adding somebody leaves behind until that person
 /// sets a password.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -464,7 +462,7 @@ pub enum Replaced {
 /// Something that was done to an account.
 ///
 /// The audit of the accounts, which used to come free from the generation history
-/// when a role was configuration (ADR-021).
+/// when a role was configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountChange {
     pub at: i64,
@@ -499,12 +497,12 @@ impl AccountChange {
 /// the pages as they are. `tadoru rewrite`, with the server stopped, copies the file with `VACUUM
 /// INTO`, which keeps every `rowid` in the bundled SQLite, and it compares each row of the copy
 /// with its `rowid` to the source before the copy takes the name of the store, so a SQLite that
-/// numbers the rows again makes it refuse (ADR-330). A change that runs a full `VACUUM` in place
+/// numbers the rows again makes it refuse. A change that runs a full `VACUUM` in place
 /// here first gives `account_changes` an `INTEGER PRIMARY KEY` of its own. No code deletes a row of the history, so while the store runs
 /// a `seq` never moves and is never handed out twice. A restore of an older backup puts the whole
 /// file back: the history is then the archive's, later changes take the numbers after it, and a
 /// reader starts again at the first page. A `seq` is a cursor of one server, as each node writes
-/// its own `auth.sqlite` (ADR-023).
+/// its own `auth.sqlite`.
 #[derive(Debug)]
 pub struct AuthStore {
     connection: Mutex<Connection>,
@@ -518,11 +516,11 @@ pub struct AuthStore {
 /// The names of the metrics of this store.
 pub mod names {
     /// 1 while the write-ahead log of `auth.sqlite` holds frames that the last cut of this
-    /// process could not take, and 0 after a cut (ADR-328 point 3).
+    /// process could not take, and 0 after a cut.
     pub const LOG_CUT_PENDING: &str = "dns_auth_log_cut_pending";
 }
 
-/// What a cut of the write-ahead log of `auth.sqlite` did (ADR-328).
+/// What a cut of the write-ahead log of `auth.sqlite` did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogCut {
     /// Nothing was owed and the log was empty, so nothing ran.
@@ -565,9 +563,9 @@ impl AuthStore {
     pub fn open(state_root: &Path) -> Result<Self, StoreError> {
         let path = state_root.join(FILE);
         // ON: the cells that a delete drops and the pages that it frees hold zeros, so no
-        // verifier of a removed account or an old password stays in them (ADR-328).
+        // verifier of a removed account or an old password stays in them.
         let connection = open_as(&path, Durability::Flush, Freed::Zeroed, MIGRATIONS)?;
-        // A log that a long reader let grow goes back to this at its next reset (ADR-328 point 9).
+        // A log that a long reader let grow goes back to this at its next reset.
         let limit: i64 = connection
             .query_row(
                 &format!("PRAGMA journal_size_limit = {LOG_LIMIT}"),
@@ -625,7 +623,7 @@ impl AuthStore {
     }
 
     /// Cut the write-ahead log where a cut is owed or the log holds frames, whoever wrote them: the
-    /// retry of the server, at its start and every minute (ADR-328 point 2). It never waits for a
+    /// retry of the server, at its start and every minute. It never waits for a
     /// reader.
     pub fn cut_log(&self) -> LogCut {
         let connection = self.locked();
@@ -637,7 +635,7 @@ impl AuthStore {
     }
 
     /// Set the gauge [`names::LOG_CUT_PENDING`] to what the last cut of this store left: for a
-    /// recorder of metrics installed after that cut (AZ-A-008).
+    /// recorder of metrics installed after that cut.
     pub fn publish_log_cut(&self) {
         // The lock of the state is held through the set of the gauge, as a cut holds it, so a cut
         // between the read and the set cannot be written over (AZ-R2-001).
@@ -664,7 +662,7 @@ impl AuthStore {
     }
 
     /// Cut the write-ahead log on `connection`, the connection of this store under its lock, after
-    /// a commit that deleted a row or replaced a verifier (ADR-328 point 1). The commit stands
+    /// a commit that deleted a row or replaced a verifier. The commit stands
     /// whatever the cut does: a cut that does not end marks the cut pending, and logs it once.
     fn cut(&self, connection: &Connection) -> LogCut {
         #[cfg(test)]
@@ -948,8 +946,7 @@ impl AuthStore {
         };
 
         // Demoting the last administrator who can log in leaves a server nobody can
-        // administer, and the way back is a setup token rather than a file to edit
-        // (ADR-021).
+        // administer, and the way back is a setup token rather than a file to edit.
         if let Some(role) = asked.role
             && account.role.may_manage_accounts()
             && account.can_log_in()
@@ -1226,10 +1223,10 @@ impl AuthStore {
     ///
     /// One transaction is now the whole of it. The earlier design wrote the
     /// identity through the configuration write path and the verifier here, in two
-    /// durability domains, so this could only ever be half the act (ADR-021).
+    /// durability domains, so this could only ever be half the act.
     ///
     /// The kind and the expiry are checked here as well, so a caller cannot spend
-    /// an API token as though it were the setup token (ADR-008).
+    /// an API token as though it were the setup token.
     ///
     /// `id` names the token. **The caller has already checked what was presented
     /// against the token's verifier**: that check needs the hashing algorithm,
@@ -1266,12 +1263,12 @@ impl AuthStore {
             .map_err(|error| StoreError::failed("redeeming a setup token", &error))?;
 
         // Nobody who can administer may log in yet, checked **inside** the
-        // transaction. A token is only written when nobody can (ADR-008), and one
+        // transaction. A token is only written when nobody can, and one
         // that was written before somebody appeared must not still work. Here rather
         // than in the caller because here it cannot race: two requests holding one
         // token are serialised by this transaction, and the second one reads the
         // first one's account. The API used to hold a lock of its own for that, and
-        // it does not need one now (ADR-021).
+        // it does not need one now.
         //
         // The question is whether one can log in, and this asked whether a row
         // existed. A damaged verifier is a row that exists and answers nothing, so
@@ -1408,7 +1405,7 @@ impl AuthStore {
         transaction
             .commit()
             .map_err(|error| StoreError::failed("redeeming a setup token", &error))?;
-        // A mend replaces a verifier and ends the sessions of the account (ADR-328 point 1).
+        // A mend replaces a verifier and ends the sessions of the account.
         self.cut(&connection);
         Ok(Some(set_up))
     }
@@ -1449,7 +1446,7 @@ impl AuthStore {
 
     /// Whether anybody who can change who exists can log in.
     ///
-    /// The question the setup token flow asks (ADR-008). `redeem_setup_token` asks
+    /// The question the setup token flow asks. `redeem_setup_token` asks
     /// it again inside its own transaction, so the two share one implementation:
     /// two copies of this question drifted apart once, and the start then wrote a
     /// token that the redemption refused.
@@ -1459,7 +1456,7 @@ impl AuthStore {
 
     /// End every session in this database, and say how many went.
     ///
-    /// What a restore does. A session is node-local (ADR-023): a cookie one server
+    /// What a restore does. A session is node-local: a cookie one server
     /// issued to one browser, which the machine restoring an archive never issued. The
     /// accounts stay, because carrying them is what the archive is for. Found by review.
     pub fn forget_every_session(&self) -> Result<usize, StoreError> {
@@ -1880,12 +1877,12 @@ pub mod testing {
 }
 
 /// A build without debug assertions holds no module above. A twin of its name makes such a build fail to
-/// compile where the gate is lost (`04-command-write-path.md`).
+/// compile where the gate is lost.
 #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
 mod testing {}
 
 /// Fold the write-ahead log of `path` into its file and empty it, on `connection`, with no wait: a
-/// reader or another writer makes it answer at once (ADR-328 point 2). Where its busy timeout
+/// reader or another writer makes it answer at once. Where its busy timeout
 /// does not come back, the next write of this connection fails at once on a lock rather than
 /// waits, and says so.
 fn checkpoint(connection: &Connection, path: &Path) -> LogCut {
@@ -2051,7 +2048,7 @@ pub(crate) mod tests {
     ///
     /// A made-up string will not do any more: `can_log_in` asks whether a password can be
     /// checked against the stored value, so a verifier nothing can parse is an account
-    /// nobody can log into (`10-auth-tokens.md`). Hashing costs about a tenth of a second,
+    /// nobody can log into. Hashing costs about a tenth of a second,
     /// so it happens once here rather than per test.
     pub(crate) fn verifier() -> &'static str {
         static REAL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
@@ -2226,7 +2223,7 @@ pub(crate) mod tests {
 
     /// A rename keeps the tokens and the sessions, because they hang off the
     /// identifier. With the name as the key this is what disconnected a credential
-    /// from the person who had it (ADR-021).
+    /// from the person who had it.
     #[test]
     fn a_rename_keeps_what_proves_the_account() {
         let (_dir, store) = store();
@@ -2515,7 +2512,7 @@ pub(crate) mod tests {
     /// A token cannot be redeemed once somebody who can administer can log in.
     ///
     /// Checked inside the transaction, so two requests holding one token cannot both
-    /// pass it. A token is only written when nobody can administer (ADR-008), and one
+    /// pass it. A token is only written when nobody can administer, and one
     /// that was written before somebody appeared must not still work.
     #[test]
     fn redeeming_is_refused_once_an_administrator_can_log_in() {
@@ -2842,7 +2839,7 @@ pub(crate) mod tests {
     }
 
     /// Spending the token and making the first account are one act, and it is one
-    /// transaction because they are one row's worth of work now (ADR-021).
+    /// transaction because they are one row's worth of work now.
     #[test]
     fn a_setup_token_is_redeemed_once_and_makes_the_first_account() {
         let (_dir, store) = store();
@@ -2881,7 +2878,7 @@ pub(crate) mod tests {
     }
 
     /// An expired setup token, and an API token presented as one, are both
-    /// refused. A caller cannot spend the wrong kind (ADR-008).
+    /// refused. A caller cannot spend the wrong kind.
     #[test]
     fn only_an_unexpired_setup_token_is_redeemable() {
         let (_dir, store) = store();
@@ -3091,8 +3088,8 @@ pub(crate) mod tests {
     }
 
     /// A restore ends every session in the database it restored. A session is one
-    /// node's, and the machine restoring an archive never issued the ones in it
-    /// (ADR-023). The accounts stay, because carrying them is what the archive is for.
+    /// node's, and the machine restoring an archive never issued the ones in it.
+    /// The accounts stay, because carrying them is what the archive is for.
     /// Found by review.
     #[test]
     fn a_restore_ends_the_sessions_it_carried() {

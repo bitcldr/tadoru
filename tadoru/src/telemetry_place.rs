@@ -6,12 +6,11 @@
 /// the counts are judged as the first commit sets them.
 ///
 /// The id of the directory in memory, and the effective place, come from `telemetry.place`, which
-/// the writer reads and writes on its own thread (task 16).
+/// the writer reads and writes on its own thread.
 ///
 /// A refusal stops the start before the query log opens: the start takes the state root again as
 /// its place where `telemetry.place` names the runtime root or does not read, and the state root
-/// holds a file that a rewrite of the query log held aside, which the sweep of the start left alone
-/// (task 18b, review PB-Q-007).
+/// holds a file that a rewrite of the query log held aside, which the sweep of the start left alone.
 pub(crate) fn asked(
     roots: &config::Roots,
     node: &config::Node,
@@ -29,7 +28,7 @@ pub(crate) fn asked(
     Ok(asked)
 }
 
-/// The place that `asked` names, as the process keeps it for the wait of a restart (task 19d): the
+/// The place that `asked` names, as the process keeps it for the wait of a restart: the
 /// storage, and in memory the room.
 pub(crate) fn served(asked: &state::telemetry::Asked) -> tadoru_core::TelemetryServed {
     match asked.storage {

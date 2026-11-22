@@ -45,7 +45,7 @@ export function Filters({ filters, pollPlace }: FiltersProps) {
 }
 
 // The choices of a policy and a group, which have no column. Each one is the
-// choice box of the console (ADR-076), with "Any" first, and applies at once.
+// choice box of the console, with "Any" first, and applies at once.
 // The groups come from GET /api/clients, under the key that the devices page
 // reads too, in the mono face.
 function ChoiceFilters({ filters }: { filters: LogFilters }) {

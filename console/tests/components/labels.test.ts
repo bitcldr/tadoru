@@ -1,6 +1,6 @@
 // Every value on a page has a label or a heading that says what it is, and
 // every heading has the weight 600 (03-design-system.md, "Type" and "Words").
-// The first test holds the rule of the weight over every file (ADR-090), and
+// The first test holds the rule of the weight over every file, and
 // stays. The others read the source of one page each, and go in tasks 5f, 5g
 // and 5h of docs/07-parity/07-audit-fixes.md.
 import assert from "node:assert/strict"

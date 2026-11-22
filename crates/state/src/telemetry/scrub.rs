@@ -1,4 +1,4 @@
-//! What a redaction of the query log does to the bytes of the file, past the values (ADR-324).
+//! What a redaction of the query log does to the bytes of the file, past the values.
 //!
 //! The values go in the redaction's own transaction. [`Redacting`] runs it with
 //! `secure_delete = ON`, so the cells that it drops and the pages that it frees are zeroed in that
@@ -10,7 +10,7 @@
 //! gives back the free pages in chunks and folds and cuts the write-ahead log, on the writer,
 //! between the batches of rows. It is owed after every redaction and at every start, which covers a
 //! crash between the commit and the end of the scrub. The unused space inside pages still in use is
-//! out of its reach (ADR-324 point 6).
+//! out of its reach.
 //!
 //! No page moves unless a checkpoint without a wait has just cut the log, here, in the prune, in
 //! the give-back and before the `VACUUM` of a file without auto-vacuum ([`room::held_now`]): a
@@ -61,7 +61,7 @@ pub(super) const RETRY_AFTER: Duration = Duration::from_millis(300);
 pub(super) enum Ended {
     /// The file has no free page, and the write-ahead log is cut: no free page and no older copy in
     /// the log keeps what the log cleared or deleted. The unused space inside pages still in use
-    /// can keep copies (ADR-324 point 6).
+    /// can keep copies.
     Complete,
     /// The file has no auto-vacuum, so its free pages cannot be given back and keep what earlier
     /// deletions left. The write-ahead log is cut. Only a rewrite of the file clears the rest.
@@ -92,7 +92,7 @@ pub(super) enum Stepped {
     Ended(Ended),
 }
 
-/// The scrub that the writer owes, in memory (ADR-324 point 3).
+/// The scrub that the writer owes, in memory.
 #[derive(Debug)]
 pub(super) struct Scrub {
     owed: bool,
@@ -235,7 +235,7 @@ impl Scrub {
             return Ok(Stepped::Ended(Ended::Complete));
         }
         fail_a_chunk::run()?;
-        // In memory each chunk is admitted against a fresh measure (review SR-K-003). The cut above
+        // In memory each chunk is admitted against a fresh measure. The cut above
         // folded the log in.
         if super::admit::steps::in_memory()
             && !super::admit::steps::may_move_pages(connection, path)

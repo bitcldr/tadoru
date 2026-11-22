@@ -50,7 +50,7 @@ export function resultOf(row: Query): RowResult {
 export const RESULT_WORDS = ["answered", "cached", "local", "blocked", "failed", "stale", "update"] as const
 
 // The key of the plain description of a result, such as "From the cache,
-// ..." for Cached (decision 241). The path panel shows it beside the result,
+// ..." for Cached. The path panel shows it beside the result,
 // and the list of the head Result shows it under each word that it offers.
 export function resultInfoKey(result: RowResult): string {
   return result.key.replace(/^queries\.result\./, "queries.resultInfo.")

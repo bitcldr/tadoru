@@ -1,5 +1,5 @@
 //! Fuzz the reader of the journal of a zone: any bytes in, a reading or a refusal out, and never a
-//! panic (`docs/09-authoritative-zones/05-dynamic-updates.md`).
+//! panic.
 //!
 //! A journal is a file on a disk that can tear an append or flip a bit, and the start reads it
 //! before it serves. So the reader holds the rule of `dns-proto` for bytes off a socket: no input
@@ -33,7 +33,7 @@
 //!   count that is not 0, then each record, a comment as a length of four octets and its octets,
 //!   and an expiry time. A comment is text, with no blank at either end and no line feed, and a
 //!   time is 0 or within the range of a mark. So a frame with notes has one form, and a frame with
-//!   none has no section (ADR-334 point 4).
+//!   none has no section.
 //! - The order of the marks reads as `Outline::state` says, and as a second reading of the marks
 //!   gives, the kind and the fields of a refusal included: a freeze stands until the thaw that
 //!   follows it at once from its serial, and a thaw that is the first transaction is in order only
@@ -43,13 +43,13 @@
 //!   passes its check, says a size a transaction has, and asks for more octets than the file
 //!   holds, is `Short`. A length that fails its check, a size no transaction has, and a checksum
 //!   that fails are damage of those kinds, and the rest of the damage is in the fields or the
-//!   sequence. A length past the largest frame of the writer (ADR-168) is no damage: the reader
+//!   sequence. A length past the largest frame of the writer is no damage: the reader
 //!   takes any length.
 //! - Where the fields or the sequence decide, the kind of damage is the one that a second reading
 //!   of the form gives (`form`), and each frame that read reads there too: a field that does not
 //!   read, then a sequence that does not follow, then a record that does not write again to the
 //!   octets it was read from, a mark with a record, or a freeze that moves its serial. Each record
-//!   is read from a slice that starts at it (ADR-171).
+//!   is read from a slice that starts at it.
 //! - `Frames`, the reader of one frame at a time, reads what the reading read, over a source of
 //!   reads of any size, with interrupted reads, from any whole frame, with a ceiling or a failure
 //!   of its source at any offset (`check_frames`). The other bits of the first octet and the last
@@ -329,8 +329,7 @@ fn built(rest: &[u8]) -> (Header, Vec<Transaction>) {
         let serial_after = u32::from(next());
         let time = u64::from(next()) << 24;
         let command = [next(); 16];
-        // The notes come last, so an input of the build before keeps its shape up to them
-        // (review JN-A-006).
+        // The notes come last, so an input of the build before keeps its shape up to them.
         let noted: Vec<Noted> = (0..next() % 3).map(|_| note(&mut next)).collect();
         // A mark holds no record and no note, and a freeze records one serial.
         let (removed, added, noted) = if kind.is_mark() {

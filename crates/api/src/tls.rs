@@ -1,14 +1,14 @@
-//! The TLS of the doors (`10-web-console/01-console-listener.md`, "TLS on the doors").
+//! The TLS of the doors.
 //!
 //! The two TCP doors share one configuration, which the certificate of the node fills: TLS 1.3
-//! alone with the `ring` provider (ADR-001, ADR-100), ALPN `h2` then `http/1.1`, tickets of their
+//! alone with the `ring` provider, ALPN `h2` then `http/1.1`, tickets of their
 //! own and no cache of sessions, no early data and no client certificate. A door reads the configuration
 //! after the ClientHello arrives, so every handshake that starts after a change of certificate
 //! meets the new one.
 //!
 //! This is the handshake of `server::tls` without the table of TLS-ALPN-01 challenges. `api` does
 //! not depend on `server`, because `server` depends on `pipeline` and the API must never hold the
-//! query path (`01-architecture.md`). The doors answer no challenge: a ClientHello that offers
+//! query path. The doors answer no challenge: a ClientHello that offers
 //! `acme-tls/1` fails the handshake.
 
 use std::sync::Arc;
@@ -37,7 +37,7 @@ pub type Live = Arc<ArcSwapOption<ServerConfig>>;
 
 /// The TLS configuration of the doors for `certified`.
 ///
-/// TLS 1.3 alone (ADR-100). rustls ages no TLS 1.2 session and no TLS 1.2 ticket: its ticket key
+/// TLS 1.3 alone. rustls ages no TLS 1.2 session and no TLS 1.2 ticket: its ticket key
 /// turns only when a ticket is used, and a renewed ticket keeps the master secret, so a TLS 1.2
 /// client could resume a session of any age, against RFC 9325 section 3.4. A TLS 1.3 ticket carries
 /// its age, and a resumed connection derives new secrets. Found by review, twice.
@@ -75,12 +75,12 @@ pub enum QuicConfigError {
 }
 
 /// The TLS configuration of the UDP doors of `console_listen` for `certified`, in the form quinn
-/// takes (`11-console-parity/07-web-service.md`, "HTTP/3 for the console", ADR-345 point 3).
+/// takes.
 ///
 /// TLS 1.3 alone, which QUIC always is, ALPN `h3` alone, and no client certificate. Its ticketer
 /// is its own, made with each build, and every UDP door of the build shares it. So a ticket of
 /// DoQ, of DoH3 or of a TCP door opens nothing here, and a new certificate voids every ticket of
-/// the old one (decision 348). No store of sessions and no early data: rustls takes 0-RTT only
+/// the old one. No store of sessions and no early data: rustls takes 0-RTT only
 /// for a session that it stored, and only with `max_early_data_size` above 0, so both hold it off.
 /// A request in 0-RTT data could run twice (RFC 9001 section 4.6).
 pub fn quic_config(
@@ -360,7 +360,7 @@ mod tests {
         );
     }
 
-    /// A client that speaks TLS 1.2 alone fails the handshake (ADR-100).
+    /// A client that speaks TLS 1.2 alone fails the handshake.
     #[tokio::test]
     async fn a_client_of_tls12_alone_fails_the_handshake() {
         let (certified, root) = certificate();
@@ -397,8 +397,7 @@ mod tests {
 
     /// The configuration of the UDP doors keeps both protections of 0-RTT: no early data, and no
     /// store of sessions, for which alone rustls takes early data. TLS 1.3 alone and `h3` alone.
-    /// Break: `max_early_data_size = u32::MAX`, or a store that caches, each fails this alone
-    /// (review HD-P-006).
+    /// Break: `max_early_data_size = u32::MAX`, or a store that caches, each fails this alone.
     #[test]
     fn a_udp_door_takes_no_early_data_and_keeps_no_sessions() {
         let (certified, _) = certificate();

@@ -129,7 +129,7 @@ pub(super) enum Reading {
     /// The chain, and why the file of its current journal does not read as the start reads it:
     /// it is lost, damaged, of another zone, or it does not hold the marks of the revision. `base`
     /// is the base of its header, where the header reads and names the current journal of the
-    /// chain, which the rule of a base past a pending place reads first (ADR-170 point 2).
+    /// chain, which the rule of a base past a pending place reads first.
     Unread {
         chain: Chain,
         why: String,

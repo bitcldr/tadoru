@@ -99,11 +99,11 @@ type RecordDialogProps = {
 }
 
 // "Add record" and "Edit": one column of fields, in the form drawer beside
-// the table (ADR-049). "Add to changes" puts the record in the draft of the
+// the table. "Add to changes" puts the record in the draft of the
 // page. Edit fixes the name and the type, because a new name or type is a
 // removal and an add. The form lives inside the drawer, so closing it drops
 // what the user typed. With a change, the first Cancel asks for a second
-// click (ADR-049).
+// click.
 export function RecordDialog({ mode, ...rest }: RecordDialogProps) {
   const { t } = useTranslation()
   // The last mode stays while the drawer slides out (nextShown).
@@ -146,7 +146,7 @@ function halfTyped(notes: NoteFields): NoteFields {
 }
 
 // "Edit comment" of a row that is off: the record as text that the user
-// cannot change, and its notes alone (ADR-074 point 6). "Add to changes" puts
+// cannot change, and its notes alone. "Add to changes" puts
 // the change of its notes in the draft.
 function CommentForm({
   mode,
@@ -239,8 +239,8 @@ function DialogForm({
   // What the form opened with, so a close asks only after a change.
   const [opened] = useState(() => ({ fields, entry, notes }))
   const [errors, setErrors] = useState<RecordFieldErrors>({})
-  // "Replace the records of this name and type", in "Add record" alone
-  // (ADR-074 point 1). Where the draft replaces the set already, a line
+  // "Replace the records of this name and type", in "Add record" alone.
+  // Where the draft replaces the set already, a line
   // takes the place of the box.
   const [replace, setReplace] = useState(false)
   const replaced = !editing && fields.name.trim() !== "" && replaces(fields.name, fields.type)

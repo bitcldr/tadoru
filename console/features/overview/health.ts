@@ -1,4 +1,4 @@
-// The problems of the status icon of the overview (ADR-014, ADR-056). Each part of
+// The problems of the status icon of the overview. Each part of
 // GET /api/health that can fail gives a problem with a key of common.json,
 // its values and a link. The component calls `t`, so this file gives no
 // words. The rules are in docs/02-monitor/02-overview.md.
@@ -17,8 +17,8 @@ export type HealthLevel = "failing" | "degraded" | "normal"
 // `detail` holds words of the server, such as why a certificate failed. The
 // popup shows them as they come, under the words of the console. `help` is
 // the line of help where it depends on more than the key, such as the state
-// of a zone (decision 241). `setting` is the key of ?setting= of the link,
-// so the settings page opens at that setting (ADR-064).
+// of a zone. `setting` is the key of ?setting= of the link,
+// so the settings page opens at that setting.
 export type HealthProblem = Phrase & {
   level: Exclude<HealthLevel, "normal">
   detail?: string
@@ -149,7 +149,7 @@ export type HealthRead = { health: Health; readAt: number; info?: Info | null }
 // browser at the render. The later of the clock and the read is the time of
 // the problems, because the clock does not tick while no timed off runs.
 // `current` is the Switch of the provider, or null before its first read.
-// So a change of the switch in the top bar shows at once (ADR-020).
+// So a change of the switch in the top bar shows at once.
 // With no Switch, the end of a timed off in `blocking_disabled` counts from
 // the time of the read, so the problem goes at its end.
 export function lineProblems(read: HealthRead, clock: number, current: Switch | null): HealthProblem[] {
@@ -175,7 +175,7 @@ function knownSwitch(read: HealthRead, current: Switch | null): Switch | null {
 
 // The second line of a problem, in the muted color under it: what the problem
 // means for the devices of the network and what to do, with an example where
-// it helps (decision 241). Each problem has one, by its key, with its values,
+// it helps. Each problem has one, by its key, with its values,
 // or the `help` of the problem where it has its own.
 export function problemHelp(problem: HealthProblem): Phrase {
   return (
@@ -238,7 +238,7 @@ function certificateProblem(certificate: Certificate, now: number): HealthProble
 
 // A secret of the node that does not read. The server still runs, so it is
 // degraded. The link opens its row on the This node page, where an admin
-// writes it again (docs/07-parity/01-new-settings.md, "The secret"). The
+// writes it again. The
 // server sends the name and the reason, never the value.
 function secretProblem(secret: Secret): HealthProblem {
   const known = Object.hasOwn(SECRET_HELP, secret.reason)

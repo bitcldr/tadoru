@@ -24,7 +24,7 @@ export function blockedRows(names: readonly BlockedRank[]): BlockedRow[] {
 }
 
 // The query log of one device, over the range of the overview. The query
-// log reads `?range=` and `?device=` (docs/02-monitor/03-query-log.md), and
+// log reads `?range=` and `?device=`, and
 // the colons of an IPv6 address are encoded.
 export function deviceHref(address: string, range: OverviewRange) {
   return logHref({ range, device: address })

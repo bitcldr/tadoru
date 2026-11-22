@@ -1,4 +1,4 @@
-// The reads of the server log on the cache of queries (ADR-073).
+// The reads of the server log on the cache of queries.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 

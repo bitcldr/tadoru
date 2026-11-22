@@ -1,4 +1,4 @@
-//! Tests of the route that merges a zone file, `POST /api/zones/{id}/records/import` (task 24b):
+//! Tests of the route that merges a zone file, `POST /api/zones/{id}/records/import`:
 //! on the router of the handler alone for its answers, and through the guard of the real router
 //! for its callers and its bound.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]

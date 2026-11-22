@@ -1,4 +1,4 @@
-// The runner of the tests of components and hooks (ADR-088). It merges vite.config.ts, so a test
+// The runner of the tests of components and hooks. It merges vite.config.ts, so a test
 // resolves @/, JSX and the JSON imports as the build does. The test runner of Node keeps the
 // tests that end in .test.ts, and this runner takes only the tests that end in .test.tsx.
 import { defineConfig, mergeConfig } from "vitest/config"

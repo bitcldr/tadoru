@@ -1588,8 +1588,8 @@ fn a_drain_during_a_half_close_keeps_the_half_close_bound() {
     );
 }
 
-/// The three places of a drain take the write wait of their connection, not the default
-/// (review TW-A-004): the bound of a gate is the latest admitted deadline plus that wait, a
+/// The three places of a drain take the write wait of their connection, not the default:
+/// the bound of a gate is the latest admitted deadline plus that wait, a
 /// half-close drains for its allowance plus that wait, and a terminator with no slot gives up at
 /// that wait. Three seconds here, where the default is 10.
 #[tokio::test(start_paused = true)]

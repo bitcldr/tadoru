@@ -267,7 +267,7 @@ fn a_set_of_the_same_list_keeps_the_text() {
     assert!(other.contains("notify = [\"192.0.2.54\"]"), "{other}");
 }
 
-/// The warnings of a revision (`04-notify.md`, "The warnings of a revision").
+/// The warnings of a revision.
 mod warnings {
     use std::path::PathBuf;
 

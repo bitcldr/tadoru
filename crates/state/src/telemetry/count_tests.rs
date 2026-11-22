@@ -1,5 +1,5 @@
 //! The one count of the live hours that the reads share: its reuse, its turn, and the epoch that
-//! a redaction moves (`10-web-console/07-hourly-stats.md`, "The work of a live read is bounded").
+//! a redaction moves.
 //! The harness of `live_tests.rs`: no writer thread, folds on a connection of the test.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]

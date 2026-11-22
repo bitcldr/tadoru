@@ -38,7 +38,7 @@ import {
 import { cn } from "@/lib/utils"
 
 // The first control of the form that takes the focus as the drawer opens: an
-// input, a text area or the button of a choice box (ADR-076). An input out of
+// input, a text area or the button of a choice box. An input out of
 // the tab order, such as the hidden input of a zone file, is left out. A form
 // with no such field gives the focus to its first control.
 const FIRST_FIELD =
@@ -95,7 +95,7 @@ type FormDrawerProps = {
   children: ReactNode
 }
 
-// A form that adds or edits one item (ADR-049). On a screen of 768 px and
+// A form that adds or edits one item. On a screen of 768 px and
 // wider, it slides in from the right, beside the table. On a phone, it rises
 // from the bottom, with a handle, and it stays above the keyboard of the
 // phone. The title and the footer stay, and only the body scrolls, so the

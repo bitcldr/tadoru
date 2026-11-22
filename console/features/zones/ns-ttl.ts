@@ -43,7 +43,7 @@ export function nsTtlInput(set: number | null): string {
 }
 
 // The range of the value. zone.toml takes the limits of [zones], so they
-// are those of `zones.ns_ttl` in ServerPatch (ADR-031). A limit that the
+// are those of `zones.ns_ttl` in ServerPatch. A limit that the
 // schema does not give is left to the server.
 export type NsTtlLimits = { least?: number; most?: number }
 
@@ -100,7 +100,7 @@ export function nsTtlEdited(read: NsTtlRow, input: string): boolean {
 }
 
 // The line of the review: the old value of the read and the new value of
-// the body. After a 409 the old value is that of the other change (ADR-051).
+// the body. After a 409 the old value is that of the other change.
 // After an unknown outcome, the body that went can hold the value of the new
 // read, and the review then gives no line, as that of the transfers does.
 // The save still sends the body again.
@@ -113,7 +113,7 @@ export function nsTtlReview(read: NsTtlRow, body: NsTtlBody): NsTtlChange | null
 
 // The text over a new read, such as the read after a 409. A field that the
 // user did not change takes the new value, so a save never sends back an
-// old value over the change of another user (ADR-051).
+// old value over the change of another user.
 export function nsTtlRebase(opened: NsTtlRow, read: NsTtlRow, input: string): string {
   return nsTtlEdited(opened, input) ? input : nsTtlInput(read.set)
 }

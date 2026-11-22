@@ -18,7 +18,7 @@ const STORE_FILES: [&str; 4] = [
     "telemetry.sqlite-journal",
 ];
 
-/// The mode of the directory of a store in memory (`05-storage-layout.md`).
+/// The mode of the directory of a store in memory.
 const DIRECTORY_MODE: u32 = 0o700;
 
 /// The magic numbers of `statfs`, as `linux/magic.h` gives them.
@@ -440,7 +440,7 @@ fn device_of(stat: &rustix::fs::Stat) -> u64 {
 
 /// What a test gives in place of the file system: the kind, the figures of `fstatvfs`, and a step
 /// right after the make (`mount/fake.rs`). The file system is a dependency of its own, as the clock
-/// is (`06-rust-style.md`).
+/// is.
 #[cfg(test)]
 #[path = "fake.rs"]
 pub(crate) mod fake;

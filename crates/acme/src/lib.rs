@@ -4,8 +4,7 @@
 //! The protocol part has no IO. It builds the signed requests, writes the certificate signing
 //! request and the challenge certificate, and reads the answers of the authority. The IO part sends
 //! the requests, answers the challenges, and writes `pki/acme/`. Nothing on the query path depends
-//! on this crate, and it does not depend on `server`. The binary wires the two together
-//! (`08-encrypted-transports/06-acme.md`).
+//! on this crate, and it does not depend on `server`. The binary wires the two together.
 
 pub mod client;
 pub mod der;

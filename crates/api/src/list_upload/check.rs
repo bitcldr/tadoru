@@ -33,7 +33,7 @@ use crate::problem::Problem;
 pub enum Continuity {
     /// Compare it with the set that the pass compares it with. That is the set of `held` under the
     /// key of the new revision: the id of the source and its `inputs()` after the change of its
-    /// action (review AB-A-005). Where `held` has none, it is the set on disk under `state_root`,
+    /// action. Where `held` has none, it is the set on disk under `state_root`,
     /// where that set was compiled under the same inputs. The check keeps that one set and drops
     /// `held` before it waits, so a pass that replaces other sets meanwhile frees theirs.
     Against {
@@ -221,7 +221,7 @@ fn answered(
             "the server is stopping, and the check of the list did not finish",
         )),
         // The task id and the word alone: the payload of a panic can carry any text, a secret
-        // included, and the detail of a `500` reaches the log (decision 469).
+        // included, and the detail of a `500` reaches the log.
         Err(error) => Err(internal(format!(
             "this build could not read the list: task {} panicked",
             error.id()
@@ -295,7 +295,7 @@ fn judged(
         return None;
     }
     // A file past the bytes of its source is refused before the read, with no checksum, as the
-    // pass refuses a list file (review LA-C-002).
+    // pass refuses a list file.
     let size = u64::try_from(body.len()).unwrap_or(u64::MAX);
     if size > limits.bytes {
         return Some(Ok(Verdict::Unfit(Refused {

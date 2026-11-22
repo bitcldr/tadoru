@@ -1,4 +1,4 @@
-//! The decision on a zone transfer, and its stream (`docs/12-zone-replication/02-axfr.md`).
+//! The decision on a zone transfer, and its stream.
 //!
 //! The denial comes first in every group: each refusal has the same client allowed beside it as
 //! its control, and each control reads its stream back through `Reader` to the records of the
@@ -464,7 +464,7 @@ fn hosted(apex: &str, query_from: &[&str]) -> zone::Zone {
     zone_of(apex, &text, Some(query_from), None)
 }
 
-/// (ADR-303) A hosted zone below the zone keeps its secrets, at a cut of the zone, below a cut and
+/// A hosted zone below the zone keeps its secrets, at a cut of the zone, below a cut and
 /// with no cut: a client allowed by `example.test` and outside the `query_from` of the zone below
 /// gets REFUSED with the text of the descendant. Inside that list, it gets the zone. A descendant
 /// turned off refuses nothing, and a stopped one still refuses.
@@ -1270,7 +1270,7 @@ mod limits {
         assert!(busy(&from(&service, "192.0.2.1").await));
     }
 
-    /// (ADR-306) A full table of counts refuses an allowed client that it has no count for, after the
+    /// A full table of counts refuses an allowed client that it has no count for, after the
     /// checks of the client. The table drops a count that holds no place, whose minute is over and
     /// whose hour holds no octets, and keeps one with octets in its hour. It keeps the prefix of
     /// that one too, which holds no octets, so the client it counts keeps both halves of its count

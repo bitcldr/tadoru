@@ -139,8 +139,7 @@ impl RefreshField {
 
 /// Why the text of a `stub.zone` is not loaded.
 ///
-/// A detail enum beside the crate error, [`crate::ZoneError`], as [`crate::ReplayError`] is
-/// (`06-rust-style.md`).
+/// A detail enum beside the crate error, [`crate::ZoneError`], as [`crate::ReplayError`] is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LearnedStubError {
     /// The first line is not the line of a refresh. A file without it is not loaded.
@@ -312,7 +311,7 @@ impl LearnedStub {
     /// the apex and the addresses of each server, every name whole, which [`Self::read`] reads back
     /// equal. The lifetimes are 0, because a stub keeps none. A stub read from a text that ends in a
     /// backslash that escapes nothing, or with a backslash right before a CRLF line end, is the
-    /// exception (ADR-173, ADR-174): this text holds no such backslash, and writes a CR in a name as
+    /// exception: this text holds no such backslash, and writes a CR in a name as
     /// `\013`. So it reads back with the same servers, timers and primaries, and without the
     /// warning of the backslash.
     pub fn to_text(&self) -> String {
@@ -507,7 +506,7 @@ mod tests {
     }
 
     /// A `stub.zone` with a backslash right before a CRLF line end reads as before, with the CR in
-    /// the name of a server, and the warning names `stub.zone` (ADR-174). Its own text writes the CR
+    /// the name of a server, and the warning names `stub.zone`. Its own text writes the CR
     /// as `\013`, so it reads back with the same servers and no warning.
     #[test]
     fn a_learned_stub_with_a_backslash_before_a_crlf_line_end_warns_of_its_file() {

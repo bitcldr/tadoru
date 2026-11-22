@@ -56,7 +56,7 @@ pub(crate) fn tcp_query_to(address: SocketAddr) -> ClientQuery {
 
 /// A fake TCP server on `listener`: it takes one connection, reads one framed query, and runs what
 /// `script` makes of the query. Unless the script closes the stream, it then reads until the
-/// attempt closes or resets its end, and says so on the receiver, so a test sees the close (review DT-P-003).
+/// attempt closes or resets its end, and says so on the receiver, so a test sees the close.
 pub(crate) fn serve_tcp(
     listener: TcpListener,
     script: impl FnOnce(&[u8]) -> Vec<Step> + Send + 'static,
@@ -331,7 +331,7 @@ fn a_reply_on_the_stream_that_breaks_a_rule_is_malformed() {
 }
 
 /// A stream that ends before a whole reply is `malformed` with the octets that came: before the
-/// length field, inside it, before the message, and inside the message (review DT-P-001).
+/// length field, inside it, before the message, and inside the message.
 #[test]
 fn a_stream_that_ends_early_is_malformed_with_what_came() {
     watchdog(20, false, || async {
@@ -352,7 +352,7 @@ fn a_stream_that_ends_early_is_malformed_with_what_came() {
 }
 
 /// A reset after a part of the reply ends the stream as a close does: `malformed`, with the octets
-/// that came (review DT-A-006).
+/// that came.
 #[test]
 fn a_reset_after_a_part_of_the_reply_is_a_close() {
     watchdog(10, false, || async {
@@ -482,7 +482,7 @@ fn a_silent_tcp_server_times_out_at_the_deadline() {
 }
 
 /// A part of a reply and then nothing ends at the deadline as a partial timeout, with the octets that
-/// came (review DT-A-009).
+/// came.
 #[test]
 fn a_part_of_a_reply_and_then_nothing_is_a_partial_timeout() {
     watchdog(10, true, || async {
@@ -509,7 +509,7 @@ fn a_part_of_a_reply_and_then_nothing_is_a_partial_timeout() {
 }
 
 /// A connect that the deadline cuts is the timeout of the attempt, not "no time left": the accept
-/// queue of the listener is full, so the connect waits (review DT-A-001, decision 515).
+/// queue of the listener is full, so the connect waits.
 #[test]
 fn a_connect_that_the_deadline_cuts_is_a_timeout() {
     watchdog(10, false, || async {
@@ -632,7 +632,7 @@ fn the_gate_refuses_before_the_budget_and_any_connection() {
 }
 
 /// The attempt holds its place while it reads a message that comes in part, and a cancel then
-/// closes its stream, which the peer sees, and gives the place back (review DT-P-003).
+/// closes its stream, which the peer sees, and gives the place back.
 #[test]
 fn a_cancel_inside_the_message_closes_the_stream() {
     watchdog(10, false, || async {
@@ -663,7 +663,7 @@ fn a_cancel_inside_the_message_closes_the_stream() {
     });
 }
 
-/// A full budget gives `local`, and no connection opens (review DT-A-004).
+/// A full budget gives `local`, and no connection opens.
 #[test]
 fn a_full_budget_opens_no_tcp_connection() {
     watchdog(10, false, || async {
@@ -688,7 +688,7 @@ fn a_full_budget_opens_no_tcp_connection() {
     });
 }
 
-/// Every port excluded is a failed bind, as over UDP, and no connection opens (review DT-A-007).
+/// Every port excluded is a failed bind, as over UDP, and no connection opens.
 #[test]
 fn every_port_excluded_opens_no_tcp_connection() {
     watchdog(10, false, || async {

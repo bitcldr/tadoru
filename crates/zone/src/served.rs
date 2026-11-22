@@ -58,7 +58,7 @@ $TTL 3600
 /// A NODATA under the name lives as long as the SOA minimum says (RFC 2308 section 5). A client
 /// that asks while no endpoint is named, such as before the first ACME certificate, then sees the
 /// endpoints within five minutes of their arrival, as a revision that removes one reaches it
-/// within five minutes (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
+/// within five minutes.
 const DISCOVERY: &str = "\
 $TTL 300
 @ IN SOA @ nobody.invalid. 1 300 300 300 300

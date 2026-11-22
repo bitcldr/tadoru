@@ -1,4 +1,4 @@
-//! Tests of `tadoru secret set` from a pipe (11.07 task 10b): the write and the start that reads
+//! Tests of `tadoru secret set` from a pipe: the write and the start that reads
 //! it, the reader of the value with its rule of the final line break and its bound, and no byte of
 //! a value in any text.
 
@@ -198,7 +198,7 @@ fn the_reader_removes_one_final_line_break_and_refuses_the_rest() {
             format!("{long}x\n").into_bytes(),
             Err(Unread::Bad(BadValue::TooLong)),
         ),
-        // At the bound: one line break goes, and what is left holds one (review SS-A-002).
+        // At the bound: one line break goes, and what is left holds one.
         (
             format!("{}\n\n", "x".repeat(1023)).into_bytes(),
             Err(Unread::Bad(BadValue::LineBreak)),
@@ -409,7 +409,7 @@ fn no_text_of_a_write_holds_its_value() {
 
 /// A descriptor of the lock file of the checked root that this process held before the lock, and a
 /// server that holds that root, are no proof: with the link of the state root moved to another root
-/// after the check, the write is refused and neither root changes (review SS-X-001). Break: the
+/// after the check, the write is refused and neither root changes. Break: the
 /// proof by any descriptor of the lock file.
 #[test]
 fn a_descriptor_of_the_lock_file_held_before_is_no_proof_for_a_write() {

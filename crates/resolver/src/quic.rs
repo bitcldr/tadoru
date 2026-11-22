@@ -41,8 +41,7 @@ use crate::connections::{Outbound, Pool};
 /// certificate, or a signature of the handshake that does not check or does not fit the key. A
 /// signature of the handshake with a scheme that the client does not take sends 47, which stays a
 /// failure of the handshake. It sends 51 too for a server Finished that does not check, which is no
-/// refusal of the certificate but reads as one here, because the alert is all that quinn reports
-/// (11.05 task 22).
+/// refusal of the certificate but reads as one here, because the alert is all that quinn reports.
 const CERTIFICATE_ALERTS: [u8; 7] = [42, 43, 44, 45, 46, 48, 51];
 
 /// The endpoint of each address family, made by the first connection of the family. A clone
@@ -420,7 +419,7 @@ mod tests {
 
     /// A root that has the name of the issuer of the server's certificate, and another key, so it
     /// did not sign that certificate. rustls refuses it with `BadSignature` and alert 51, and the
-    /// connect fails as a certificate, not as a handshake (11.05 task 22). Control: the root that
+    /// connect fails as a certificate, not as a handshake. Control: the root that
     /// did sign it connects, so the chain of the test is sound. Break: leave 51 out of
     /// `CERTIFICATE_ALERTS`, and the refusal reads `handshake`.
     #[tokio::test]

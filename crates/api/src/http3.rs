@@ -3,7 +3,7 @@
 //!
 //! `h3` runs on the glue of `http3-quic`, which bounds what it holds. Each request stream becomes an
 //! `http::Request` whose body streams from the stream, with [`DoorPeer`] in it as a TCP door puts
-//! it, and no peer credential (ADR-088 point 6). So the layers of the router run as over TCP: the
+//! it, and no peer credential. So the layers of the router run as over TCP: the
 //! remote layer reads `api_trust` and the header of a proxy, and then come the role, the forgery
 //! token, the limits of a login and of a body, and the policy of the console files.
 //!
@@ -21,8 +21,8 @@
 //! review HD-P-001). It drains at the stop of its door, when it held no request for
 //! [`Waits::idle`], and when its peer leaves `api_trust`. At the stop of its door, its drain ends
 //! by the deadline of the stop, which the door shares with every connection, so the door aborts
-//! no connection that kept its bounds (review HD-Y-104). This holds too for a connection in its
-//! setup, or one that already drains for another reason (review DB-X-103).
+//! no connection that kept its bounds. This holds too for a connection in its
+//! setup, or one that already drains for another reason.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -58,7 +58,7 @@ const CONNECTION_FIELDS: [&str; 5] = [
 ];
 
 /// The bound of the write of a GOAWAY: a peer that gives the control stream no credit does not
-/// hold the drain (review HD-P-002).
+/// hold the drain.
 const GOAWAY_WAIT: Duration = Duration::from_secs(1);
 
 /// The least time that a drain gives its last frames to go out before the close.
@@ -68,14 +68,14 @@ const GOAWAY_FLUSH: Duration = Duration::from_millis(50);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Waits {
     /// The setup of HTTP/3: the control and QPACK streams of the server, opened and written. A
-    /// peer that gives them no credit keeps the connection in no other state (review H3-P-004).
+    /// peer that gives them no credit keeps the connection in no other state.
     pub(crate) setup: Duration,
     /// The head of a request, from its accept.
     pub(crate) head: Duration,
     /// Each act of an answer.
     pub(crate) write: Duration,
     /// How long the connection lives with no request in flight. The idle timer of QUIC counts
-    /// packets, so a peer that sends PINGs alone would keep its place for ever (review HD-P-003).
+    /// packets, so a peer that sends PINGs alone would keep its place for ever.
     pub(crate) idle: Duration,
     /// How long a drain waits for the requests that the connection took, before it closes.
     pub(crate) drain: Duration,
@@ -104,13 +104,13 @@ pub(crate) type Held = std::sync::Arc<dyn std::any::Any + Send + Sync>;
 pub(crate) struct Shared {
     /// What each request holds until its task drops: the places of its connection at a UDP door,
     /// so they come back only once no request keeps a stream of the connection. A request task
-    /// that a dropped `JoinSet` aborts drops later than its connection (review DB-X-101).
+    /// that a dropped `JoinSet` aborts drops later than its connection.
     pub(crate) kept: Held,
     /// The requests of HTTP/3 that run at once on every UDP door. A request past them resets with
     /// `H3_REQUEST_REJECTED` before the router sees it.
     pub(crate) requests: std::sync::Arc<tokio::sync::Semaphore>,
     /// The requests of each peer on every UDP door, so one peer cannot take every place of
-    /// [`Shared::requests`] (review HD-A-102). A peer that opened exempt has no cap of its own.
+    /// [`Shared::requests`]. A peer that opened exempt has no cap of its own.
     pub(crate) peer_requests: crate::tcp::Peers,
     /// The test of trust, where the peer was exempt from the cap of a peer when the connection
     /// opened. A request of a peer that is exempt no longer is refused, and the connection drains,
@@ -162,7 +162,7 @@ fn quic_code(code: Code) -> quinn::VarInt {
 
 /// Serve the requests of one connection of HTTP/3 of `door` with `app`, until it closes.
 /// `max_streams` is the limit of request streams of the connection: twice as many heads that drop
-/// before they resolve close it, because `h3` keeps the ID of each (ADR-367 point 5).
+/// before they resolve close it, because `h3` keeps the ID of each.
 pub(crate) async fn serve(
     connection: quinn::Connection,
     app: axum::Router,
@@ -172,7 +172,7 @@ pub(crate) async fn serve(
     shared: Shared,
 ) {
     // A peer in the mapped form is a forged IPv6 source, closed before any request reads it, as a
-    // TCP door closes it (`04-blocking-and-first-deploy/05-client-identity.md`).
+    // TCP door closes it.
     let Some(peer) = tadoru_core::PeerAddress::new(connection.remote_address()) else {
         crate::telemetry::forged(door);
         tracing::debug!(
@@ -213,7 +213,7 @@ pub(crate) async fn serve(
         Some(Err(_)) => return,
         None => {
             // A stop that the door published counts, even where the timer of the setup won the
-            // race with the watch (review DB-Y-102). The door's deadline first: no load of ours.
+            // race with the watch. The door's deadline first: no load of ours.
             stop.look();
             let code = match stop.by.is_some_and(|by| by < setup_by) {
                 true => Code::H3_NO_ERROR,
@@ -240,8 +240,7 @@ pub(crate) async fn serve(
             biased;
             // `wait_for` sees a stop that came before the loop too.
             _ = stop.stopped() => break Drain::Closing,
-            // A request that ended is reaped at once, so a panic is logged when it happens
-            // (review HD-P-002).
+            // A request that ended is reaped at once, so a panic is logged when it happens.
             Some(ended) = requests.join_next(), if !requests.is_empty() => {
                 reaped(ended);
                 if requests.is_empty() {
@@ -258,7 +257,7 @@ pub(crate) async fn serve(
             Ok(Some(resolver)) => resolver,
             // A GOAWAY of the client, and every request that it sent before is done. Each request
             // holds its stream until the client has its whole answer, or `waits.write`, so the
-            // close discards no answer that is still on its way (review H3-X-203).
+            // close discards no answer that is still on its way.
             Ok(None) => {
                 connection.close(quic_code(Code::H3_NO_ERROR), b"");
                 return;
@@ -296,10 +295,10 @@ pub(crate) async fn serve(
     };
     // No `accept` from here on, so no request past the GOAWAY reaches the router. `h3` gives the
     // ID of the last request that it gave out plus the count here, or 0 where it gave out none, so
-    // the boundary is the first request not taken (review HD-P-001).
+    // the boundary is the first request not taken.
     let past = usize::from(drain != Drain::Untrusted);
     // Each wait of the drain ends by the deadline of the door too, also where the door stops while
-    // the connection already drains for another reason (review DB-X-103).
+    // the connection already drains for another reason.
     let goaway_by = Instant::now() + GOAWAY_WAIT;
     if stop
         .within(goaway_by, Duration::ZERO, h3.shutdown(past))
@@ -309,8 +308,8 @@ pub(crate) async fn serve(
         tracing::debug!(%peer, "the GOAWAY of a connection of HTTP/3 passed its bound");
     }
     // Every request below the boundary may count on its answer, so the drain waits for each, up
-    // to its bound. It does not wait for `accept` to end, which a quiet client never makes it do
-    // (review HD-P-002). At the stop of the door it leaves the last frames time to go out before
+    // to its bound. It does not wait for `accept` to end, which a quiet client never makes it do.
+    // At the stop of the door it leaves the last frames time to go out before
     // the deadline.
     let bound = Instant::now() + waits.drain;
     while !requests.is_empty() {
@@ -343,7 +342,7 @@ struct Stop {
     closing: tokio::sync::watch::Receiver<Option<Instant>>,
     by: Option<Instant>,
     /// The drain of the connection, which a door that dropped its sender leaves it with no
-    /// deadline of its own (review DB-P-012).
+    /// deadline of its own.
     drain: Duration,
 }
 
@@ -364,7 +363,7 @@ impl Stop {
     }
 
     /// Take a stop that the door published already, with no wait, so a deadline is read before a
-    /// bound is made from it (review DB-Y-102).
+    /// bound is made from it.
     fn look(&mut self) {
         if self.by.is_some() {
             return;
@@ -457,8 +456,8 @@ async fn request(
         return;
     };
     let (mut send, mut recv) = stream.split();
-    // The place comes after the take, so a refused request counts as no abandoned head
-    // (ADR-367 point 5). It lives as long as this task, so it comes back however the task ends.
+    // The place comes after the take, so a refused request counts as no abandoned head.
+    // It lives as long as this task, so it comes back however the task ends.
     let Some(_places) = places.take(peer) else {
         tracing::debug!(%peer, "a request of HTTP/3 found every place taken");
         crate::telemetry::quic_refused("requests");
@@ -495,7 +494,7 @@ async fn request(
         recv.stop_sending(Code::H3_NO_ERROR);
     }
     // The stream stays until the client has the whole answer, which its stop says, so a GOAWAY of
-    // the client lets the connection close only then (review H3-X-203).
+    // the client lets the connection close only then.
     if stopped.is_some() {
         let _ = tokio::time::timeout(write, stop_of(&mut stopped)).await;
     }
@@ -512,7 +511,7 @@ fn end(send: &mut Answering, fate: &body::Fate, code: Code) {
 
 /// The declared length of a request, or `None` for a malformed head: a `Content-Length` that is
 /// not one field of 1 to 19 digits, or a field of a connection (RFC 9114 sections 4.1.2 and 4.2).
-/// So `guard::body` reads the same length that the body is held to (review H3-P-005). The glue
+/// So `guard::body` reads the same length that the body is held to. The glue
 /// reads the pseudo-header fields, which `h3` folds before this sees them
 /// (`http3_quic::Progress::malformed_head`).
 fn read_head(headers: &axum::http::HeaderMap) -> Option<Option<u64>> {
@@ -590,7 +589,7 @@ async fn route(
 }
 
 /// Send `answer`, or say the code that the stream resets with: a delivery of the watch past its
-/// deadline, whose bytes and what they hold go back at once (review H3-P-007), a body that fails
+/// deadline, whose bytes and what they hold go back at once, a body that fails
 /// or that the client resets, a stop, or an act past `wait`.
 async fn deliver(
     send: &mut Answering,
@@ -604,8 +603,7 @@ async fn deliver(
     tokio::pin!(writing);
     loop {
         // The fate of the body comes before the write, so a 400 that the guard made of a body that
-        // failed in the same poll never goes out: the first poll reads it before the head
-        // (review H3-P-005).
+        // failed in the same poll never goes out: the first poll reads it before the head.
         let seen = tokio::select! {
             biased;
             () = watch.expired() => {

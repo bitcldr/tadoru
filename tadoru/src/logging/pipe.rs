@@ -1,6 +1,6 @@
 //! The way from a log line to standard output: a bounded queue in memory, the pipe, which the
 //! thread `log` distributes to a queue of each sink, and the thread `log-out`, which writes its
-//! queue to standard output (ADR-326, ADR-339).
+//! queue to standard output.
 //!
 //! Each thread that logs formats its line and puts the bytes in the pipe. It never waits: where
 //! the pipe is full, the new line is dropped whole and counted. The thread `log` takes each item of
@@ -35,7 +35,7 @@
 //! A stop drains the queues through a barrier, which passes each queue after the items before it
 //! and which each sink answers once it wrote them. Each queue keeps a few slots for barriers beside
 //! its lines, so a queue full of lines still takes one. The stop waits for the answers until one
-//! deadline, and never joins a thread (ADR-339 point 3).
+//! deadline, and never joins a thread.
 
 use std::cell::RefCell;
 use std::io::{self, Write};
@@ -84,7 +84,7 @@ const CONTROL: usize = 4;
 pub(crate) const DRAIN: Duration = Duration::from_secs(2);
 
 /// How long a line waits in the backlog of the ring at most, on a quiet log, before the thread
-/// `log` tries the ring again (review LG-A-007).
+/// `log` tries the ring again.
 const RETRY: Duration = Duration::from_millis(100);
 
 /// How long a second signal gives the queue before the process ends.
@@ -119,13 +119,13 @@ pub(crate) enum Loss {
     /// lost for the ring alone. Standard output still gets it, so no warning there names it.
     RingBusy,
     /// The log file took no line: a stop of its cap, of the floor of free room or of unknown
-    /// sizes, or a line larger than the room above the floor (task 10, decision 540). The file
+    /// sizes, or a line larger than the room above the floor. The file
     /// alone loses it.
     FileFull,
-    /// A write to the log file failed, or the file of the day was refused (decision 546).
+    /// A write to the log file failed, or the file of the day was refused.
     FileWriteFailed,
     /// The queue of `log-file` had no room, its lines or its bytes, so the line is lost for the
-    /// file alone (decisions 531 and 546).
+    /// file alone.
     FileQueueFull,
 }
 
@@ -185,7 +185,7 @@ pub(crate) enum Drained {
 /// record of the `log` crate is its own, which the form hands over through [`with_event`].
 const TARGET: usize = 128;
 
-/// One item of the pipe, of one of three kinds (ADR-339 point 1).
+/// One item of the pipe, of one of three kinds.
 enum Piece {
     /// A line of the log, with the metadata of its event.
     Event(Event),
@@ -213,8 +213,7 @@ enum SinkItem {
 /// of it with no answer, so the drain hears that each holder is gone and does not wait for it.
 pub(super) struct Barrier {
     /// Held for its drop alone, which gives the slot back once each copy dropped. Declared before
-    /// `answer`, so the slot is back before the drain sees the end of the channel of answers
-    /// (review LS-A-002).
+    /// `answer`, so the slot is back before the drain sees the end of the channel of answers.
     _slot: Arc<Slot>,
     answer: mpsc::Sender<bool>,
 }
@@ -226,7 +225,7 @@ impl Barrier {
     }
 
     /// A copy for one more sink. The drain waits for the answer of each copy, and the slot goes
-    /// back when the last copy drops (task 11).
+    /// back when the last copy drops.
     fn copy(&self) -> Self {
         Self {
             _slot: Arc::clone(&self._slot),
@@ -261,7 +260,7 @@ impl Drop for Slot {
     }
 }
 
-/// What the latest revision wants of the log file (task 11). A later revision takes the place of
+/// What the latest revision wants of the log file. A later revision takes the place of
 /// an earlier one, and the distributor applies the newest that it reads (review LF11-P-003).
 pub(super) struct Wanted {
     pub(super) revision: u64,
@@ -342,7 +341,7 @@ enum FileSide {
         from: Option<logs::Seq>,
         before: logs::Seq,
         /// The seq of each live line that an earlier pending time already handed to the worker,
-        /// from a Pending that an Off cut short (decision 550). The replay leaves each of them
+        /// from a Pending that an Off cut short. The replay leaves each of them
         /// out, so none is written twice (review LF11-C-001).
         sent: Sent,
         /// The lines and barriers of this pending time, with the ring seq of each line where it
@@ -809,7 +808,7 @@ pub(super) enum Side {
 /// One line counted in the bound of the lines of a queue. The count goes back once, when this
 /// drops: at the receipt of the line, after a failed send, or where the channel throws its items
 /// away because the thread that read it ended in a panic. So a queue whose reader is gone holds no
-/// count, and a later line is lost as `writer_gone` (review LS-C-001).
+/// count, and a later line is lost as `writer_gone`.
 pub(super) struct Permit {
     side: Side,
     shared: Arc<Shared>,
@@ -1018,8 +1017,8 @@ impl Shared {
     fn lose(&self, loss: Loss) {
         self.total[loss.index()].fetch_add(1, Ordering::Relaxed);
         // No thread is left to write the warning of a gone writer, and a line lost for the ring
-        // reached standard output, where the warning goes (decision 459). A line lost for the file
-        // reached standard output too, and the file has warnings of its own (task 11).
+        // reached standard output, where the warning goes. A line lost for the file
+        // reached standard output too, and the file has warnings of its own.
         if !matches!(
             loss,
             Loss::WriterGone
@@ -1246,7 +1245,7 @@ thread_local! {
 
     /// Whether the ring takes the event being formatted on this thread, as the layer of the forms
     /// decided (task 8s, kind K7). `None` outside that layer: the ring then refuses the event, and
-    /// a test of the pipe alone writes into it (review LS4-A-003).
+    /// a test of the pipe alone writes into it.
     static RING_TAKES: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 
     /// On the thread `log-out`, while it writes the warning of a loss: the bytes of that warning.
@@ -1257,8 +1256,7 @@ thread_local! {
 /// Run `format` with `target` as the target of the event that it writes, and `ring` as whether the
 /// ring takes it, and put back after the marks that were there, whether or not a writer asked for
 /// them, and on a panic too. An event logged while the fields of another are formatted, such as
-/// in a `Debug` of a field, sets its own marks and leaves those of the outer event as they were
-/// (review LS4-A-003).
+/// in a `Debug` of a field, sets its own marks and leaves those of the outer event as they were.
 pub(super) fn with_event<T>(target: Option<String>, ring: bool, format: impl FnOnce() -> T) -> T {
     let _outer = Marks::set(target, ring);
     format()
@@ -1453,7 +1451,7 @@ impl Pipe {
     }
 
     /// Wait until each sink wrote every line queued before this call, and the warning of a loss,
-    /// or until `bound` passes (ADR-339 point 3). A barrier goes through the pipe and each queue
+    /// or until `bound` passes. A barrier goes through the pipe and each queue
     /// after the items before it, in a slot that the queue keeps for it, so a full queue still
     /// takes it. One absolute deadline covers the wait for a slot, for room in the pipe and for
     /// each answer. A second drain, such as that of a second signal, has a deadline of its own. It
@@ -1804,7 +1802,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// The epoch of this run of the ring: a random number of the system. Where the system gives none,
 /// the nanoseconds of the clock mixed with the process id. Two runs with the same process id at
 /// the same nanosecond, such as a restored snapshot of a machine, then share the epoch, and a
-/// cursor of the old run reads as one of this run (review LR-P-011).
+/// cursor of the old run reads as one of this run.
 fn epoch() -> logs::Epoch {
     use ring::rand::SecureRandom as _;
     let mut octets = [0_u8; 8];
@@ -1819,7 +1817,7 @@ fn epoch() -> logs::Epoch {
 }
 
 /// When the thread `log` last tried the ring. While the backlog of the ring holds lines, the next
-/// try comes one interval after this at most, whatever items come in between (review LR-P-002).
+/// try comes one interval after this at most, whatever items come in between.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Retry {
     pub(super) last: Instant,
@@ -1836,7 +1834,7 @@ impl Retry {
 
 /// The writer of the ring, as the thread `log` holds it. Its drop closes the writer, and counts
 /// each line of the backlog that never reached the ring as `writer_gone`, as the ring counts it
-/// in its `lost` (review LR-P-004).
+/// in its `lost`.
 struct RingSink {
     writer: Option<logs::Writer>,
     shared: Arc<Shared>,

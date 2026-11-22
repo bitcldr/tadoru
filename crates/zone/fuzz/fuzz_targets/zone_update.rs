@@ -25,15 +25,14 @@
 //!   with its serial moved by the scheme where the update changed the zone, or kept where not.
 //! - The zone after holds the rules of a zone: the limit of records, and the checks of the targets.
 //! - The export of the zone after reads back into the same records, the same ANAME sets and the
-//!   same records turned off, where it fits the text one zone reads
-//!   (`09-authoritative-zones/05-dynamic-updates.md`).
+//!   same records turned off, where it fits the text one zone reads.
 //! - The same update of the same zone gives the same zone and the same change.
 //! - Strict mode (`Zone::update_strict`) gives the same zone and the same change, or the same
 //!   refusal. Where it differs, it refuses with `UpdateError::Ignored` an update that the mode of
 //!   RFC 2136 applies, or refuses only after the changes. The mode of the RFC never refuses that
 //!   way.
 //! - An add of a record that the zone holds turned off changes nothing, and the records turned off
-//!   stay as they were (ADR-069).
+//!   stay as they were.
 //! - The update explains the change, by a second reading of RFC 2136 that shares no code with
 //!   `Zone::update`. Each added record comes from an add, or is a record the zone held. Each set
 //!   holds the lifetime of its last add. Each removed record is at an owner and a type that the
@@ -61,7 +60,7 @@
 //!   running or a held reading, and a running reading moves every timed record of a group that an
 //!   add triggers, where the newest of them is out of the interval. The group is the A, AAAA, PTR
 //!   and DHCID records of a name, or a record alone, and a refresh moves only the records that a
-//!   rule of the sender covers, by a reading of the policy of the target's own (ADR-167), under a
+//!   rule of the sender covers, by a reading of the policy of the target's own, under a
 //!   policy of every type and under [`WHOLE`], which leaves DHCID and PTR out below the apex, over
 //!   TCP and over UDP, and for a sender that no rule names: every
 //!   moved time is held to it on its own too. Its frame, written and read through the bytes of a
@@ -71,7 +70,7 @@
 //!   is let in, each record that the change removes or adds is one that a rule covers: a type of
 //!   [`BELOW`] below the apex, or a type at the apex except the NS set. No record of the update
 //!   names the SOA or the NS set at the apex, so the SOA changes by the move of its serial alone.
-//! - The NS record of the apex with no expiry time (ADR-334 point 5). Where the text holds a line
+//! - The NS record of the apex with no expiry time. Where the text holds a line
 //!   that starts `;record_expiry`, the zone is read with `record_expiry`, so its `;expires=` marks
 //!   are expiry times. The reading of the target ignores the deletion of the last NS of the apex
 //!   with no expiry time as `LastApexNsWithoutExpiry`, in the order of the section, and the zone
@@ -134,7 +133,7 @@ const WHOLE: [Written; 2] = [
 ];
 
 /// Every type at every name of the zone, for the aging branch, where [`WHOLE`] leaves the DHCID
-/// and the PTR records out below the apex. The branch runs under both (ADR-167).
+/// and the PTR records out below the apex. The branch runs under both.
 const EVERY: [Written; 2] = [
     Written {
         from: "192.0.2.1",
@@ -328,7 +327,7 @@ fn content(zone: &Zone) -> (Vec<String>, Vec<String>) {
             )
         })
         .collect();
-    // The records turned off are part of what the export must carry back (ADR-069).
+    // The records turned off are part of what the export must carry back.
     records.extend(zone.turned_off().iter().map(|record| {
         let mut wire = Vec::new();
         record.rdata.write(&mut wire);
@@ -413,7 +412,7 @@ fn off_identities(zone: &Zone) -> HashSet<Identified> {
 }
 
 /// Whether `change` adds a record that the zone holds turned off, which changes nothing: only
-/// turning it on brings it back (`09-authoritative-zones/07-zone-types.md`, ADR-069).
+/// turning it on brings it back.
 fn turned_off(off: &HashSet<Identified>, change: &UpdateRecord<'_>) -> bool {
     matches!(change, UpdateRecord::Add(record)
         if off.contains(&(key(&record.name), record.record_type(), canonical(&record.rdata))))
@@ -438,7 +437,7 @@ fn first_ignored(
         .collect();
     let off = off_identities(zone);
     // The canonical data of each NS of the apex with an expiry time, which follows its identity
-    // through the update (ADR-334 point 5).
+    // through the update.
     let timed: HashSet<Vec<u8>> = zone
         .holds()
         .filter(|record| {
@@ -1151,7 +1150,7 @@ struct Sending {
 
 /// Whether the written rules of `sending`, over its transport, cover the set of `name` and `rtype`,
 /// read from the text of the policy alone, as [`expected`] reads an add: the rule of a refresh of
-/// aging (ADR-167).
+/// aging.
 fn covers_set(
     written: &[Written],
     sending: &Sending,
@@ -1210,8 +1209,7 @@ fn aging_group(record: &Keyed) -> AgingGroup {
 /// whose record the zone after serves, triggers its group. The snapshot of a group is its timed
 /// records of the zone before that the zone after still serves. Where it is empty or its newest
 /// time plus the no-refresh interval is at or before the reading, each record of the snapshot that
-/// a written rule of the sender covers over its transport takes the reading, and no other
-/// (ADR-167).
+/// a written rule of the sender covers over its transport takes the reading, and no other.
 fn expected_times(
     before: &Zone,
     after: &Zone,
@@ -1279,7 +1277,7 @@ fn expected_times(
                     .checked_add(choice.no_refresh)
                     .is_some_and(|due| now >= due),
             };
-            // Each record of the snapshot that a rule of the sender covers, and no other (ADR-167).
+            // Each record of the snapshot that a rule of the sender covers, and no other.
             if open {
                 for (record, _) in snapshot {
                     let covered = names.get(record).is_some_and(|name| {
@@ -1390,7 +1388,7 @@ fn aging_explained(
     let wanted = expected_times(zone, &applied.zone, update, &off, choice, written, sending);
     assert_eq!(found, wanted, "the times after the aged update");
     // The authorization of a refresh, on its own: each record of the zone before whose time moved
-    // is one that a rule of the sender covers (ADR-167). Review found a seed that moved a DHCID
+    // is one that a rule of the sender covers. Review found a seed that moved a DHCID
     // that the policy does not let the sender change (A3R-002).
     for (record, time) in zone.times() {
         let moved = found
@@ -1635,7 +1633,7 @@ fuzz_target!(|data: &[u8]| {
             && after.expiry_of(record).is_none()),
         "the update left no NS of the apex without an expiry time"
     );
-    // Every time of the zone after is the time of a record that it serves (ADR-156).
+    // Every time of the zone after is the time of a record that it serves.
     assert!(
         after.times_are_held(),
         "a time of a record that the zone lacks"
@@ -1656,7 +1654,7 @@ fuzz_target!(|data: &[u8]| {
         policy_explained(&update, &apex, change);
     }
     replay_explained(&zone, after, change);
-    // The bound of the text after is the bound before, carried by the change (ADR-094).
+    // The bound of the text after is the bound before, carried by the change.
     assert_eq!(
         change.text_bound_after(&zone, zone.text_bound()),
         Some(after.text_bound()),

@@ -48,7 +48,7 @@ function Expiry({ at, past = false, struck = false }: { at: number | null; past?
     return <span className={struck ? "text-muted-foreground line-through" : ""}>{t("zones.notes.noExpiry")}</span>
   }
   // A struck time is a plain span: a line through a wrapper does not reach the
-  // button of a tip, and a time that leaves needs no tip (review RN6-A-003).
+  // button of a tip, and a time that leaves needs no tip.
   if (struck) {
     return (
       <span className="text-muted-foreground font-mono tabular-nums line-through">{formatHourOfDate(at * 1000)}</span>

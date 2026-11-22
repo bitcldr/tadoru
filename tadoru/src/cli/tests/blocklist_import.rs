@@ -1,9 +1,9 @@
-//! Tests of `tadoru blocklist import` against a running server (11.02 task 27): the request of a
+//! Tests of `tadoru blocklist import` against a running server: the request of a
 //! run, its tries with one key, the words of each answer, and the choice between the socket and the
 //! path with no server.
 //!
 //! The fake server here keeps the bytes of each request as they came, so a body that a sender
-//! changed shows (review IC-P-005). Each read has a deadline, and the server ends when the test
+//! changed shows. Each read has a deadline, and the server ends when the test
 //! drops it.
 
 use super::*;
@@ -419,7 +419,7 @@ fn the_command_to_run_again_names_every_root() {
 }
 
 /// Relative roots are printed absolute, against the directory of the run, so the command to run
-/// again reaches this installation from any directory (review IC-K-001). Break: print the roots as
+/// again reaches this installation from any directory. Break: print the roots as
 /// resolved, and the words hold `one/config`.
 #[test]
 fn the_roots_to_run_again_are_absolute() {
@@ -567,8 +567,8 @@ fn the_first_refusal_after_a_lost_answer_is_named() {
 }
 
 /// A refusal after a try whose answer was lost says nothing of that try, so the words keep that it
-/// can have landed: a 401, a 429 with its wait, a 500 that is kept, and a key that has not settled
-/// (review IC-P-001). Break: drop the flag of a lost answer from the words, and each fails.
+/// can have landed: a 401, a 429 with its wait, a 500 that is kept, and a key that has not settled.
+/// Break: drop the flag of a lost answer from the words, and each fails.
 #[test]
 fn a_refusal_after_a_lost_answer_keeps_the_doubt() {
     let cases = [
@@ -634,7 +634,7 @@ fn a_refusal_on_the_first_try_is_a_refusal_alone() {
 }
 
 /// The command that an answer names stays in the last words, also where a later try lost its
-/// answer (review IC-P-004). Break: keep the words of the last try alone, and the id is gone.
+/// answer. Break: keep the words of the last try alone, and the id is gone.
 #[test]
 fn the_command_that_an_answer_named_is_kept() {
     let dir = tempfile::tempdir().unwrap();
@@ -896,7 +896,7 @@ fn a_socket_this_user_cannot_reach_refuses() {
 }
 
 /// A probe whose connect never ends refuses at its deadline, under a paused clock, and the import
-/// takes no lock and writes nothing (review IC-A-003). Break: read the probe's failure as no
+/// takes no lock and writes nothing. Break: read the probe's failure as no
 /// server, and the import lands with no server.
 #[test]
 fn a_probe_that_never_ends_refuses_and_writes_nothing() {

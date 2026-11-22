@@ -1,5 +1,5 @@
 //! The properties of [`read`] on any input. The unit tests, the replay of the regressions and the
-//! fuzz target `proxy_head` hold the same ones, from this file (review OH-A-005).
+//! fuzz target `proxy_head` hold the same ones, from this file.
 //!
 //! It compiles under `cfg(test)` and under `cfg(fuzzing)`, which cargo-fuzz sets, and the replay
 //! of `tests/regressions.rs` includes it by its path. It names its items through `super`, so each

@@ -3,12 +3,12 @@
 //!
 //! A sweep removes the records of one zone whose expiry time is at or before the limit of the
 //! zone clock, as one transaction of its journal. It runs under one hold of the lock of the
-//! applier, as every writer of a journal: the owed result first (ADR-095 Decision 6), the state of
+//! applier, as every writer of a journal: the owed result first, the state of
 //! the zone, the repair of a missing journal, the limit, the change, the serial witness, the room,
 //! the checks across files and the list of differences. Only then does it write: the row of the
 //! ledger, the first journal of a zone with none, the row of the witness, the append and the
 //! publish (`write.rs`). So a sweep that removes nothing, or that a check refuses, writes no row
-//! and no frame (ADR-156 point 13).
+//! and no frame.
 //!
 //! The limit is read under the lock of the clock, and that lock is held through the publish, so no
 //! hold and no stop of the clock lands between the limit and the commit of the sweep (review
@@ -81,7 +81,7 @@ pub enum ClockBlock {
     Gone(ClockGone),
 }
 
-/// A state of a zone that the sweep passes over (ADR-156 point 14).
+/// A state of a zone that the sweep passes over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PassedOver {
     /// No zone of the operator has the id, or nothing is published.
@@ -140,11 +140,11 @@ pub enum SweepRecorded {
     /// Its row, `failed`, with the reason.
     Failed,
     /// Its row at `received`, or a row whose settle did not say that it took. The zone waits for
-    /// the next start, which decides the row by the journal (review SW-P-003).
+    /// the next start, which decides the row by the journal.
     Received,
 }
 
-/// How the row of a sweep that is served finished (review SW-P-003).
+/// How the row of a sweep that is served finished.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SweepFinished {
     /// `activated`, with its place.

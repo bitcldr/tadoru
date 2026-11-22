@@ -1,5 +1,4 @@
-//! The task that hands the asks of the routes of the secrets of the node to the secret task
-//! (`11-console-parity/07-web-service.md`, task 8d, ADR-343 point 6).
+//! The task that hands the asks of the routes of the secrets of the node to the secret task.
 //!
 //! The API holds one end of a channel, `api::node_secrets::SecretControl`, and this task the other,
 //! as for the cache routes. A list is answered at once from the book, never behind a change. A
@@ -8,8 +7,7 @@
 //! also where the client went away, and no second change starts before the first is logged.
 //!
 //! The stop closes the intake, answers each ask that waits, a list from the book and a change with
-//! `Stopping`, and joins each change that it took, so none ends unlogged at the stop of the runtime
-//! (review SR-P-002).
+//! `Stopping`, and joins each change that it took, so none ends unlogged at the stop of the runtime.
 
 use std::time::UNIX_EPOCH;
 
@@ -161,7 +159,7 @@ async fn change(secrets: Secrets, ask: ChangeAsk) {
     logged(secret, &actor, kind, &answer);
     // The permit goes before the answer, so a caller who asks again the moment it is answered is
     // not refused as though this change still ran. The charge of the body of a write goes with it,
-    // once the value is gone (task 26e).
+    // once the value is gone.
     drop((permit, keep));
     // An error is a caller that stopped waiting. The line above already says what happened.
     let _ = reply.send(answer);
@@ -204,8 +202,7 @@ fn logged(secret: NodeSecret, actor: &str, kind: Kind, answer: &ChangeAnswer) {
             %secret, caller = %actor, change, reload = reload.word(), result = "uncertain",
             "a change of a secret of the node is in place, and a crash can still lose it"
         ),
-        // Unknown: the change may be in place. Every other failure left the value of before
-        // (review SR-A-002).
+        // Unknown: the change may be in place. Every other failure left the value of before.
         Err(failed @ ChangeFailed::Unknown) => tracing::warn!(
             %secret, caller = %actor, change, result = failed_word(*failed),
             "a change of a secret of the node is not certain"

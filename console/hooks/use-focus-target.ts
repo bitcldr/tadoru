@@ -31,7 +31,7 @@ export type FocusTarget = {
   focusLater: (aim: Aim) => void
 }
 
-// The focus of the rows of a list page (UI-9). Each row gives its element
+// The focus of the rows of a list page. Each row gives its element
 // through `rowRef`, so the page finds a row by its key in a map and never by
 // a selector of the whole document. A target of `focusLater` moves the focus
 // in a layout effect after the render of the page that draws its row, with

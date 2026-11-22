@@ -40,7 +40,7 @@ type ReviewProps = {
   // opens, says so, and cannot save.
   tagged: boolean
   saving: boolean
-  // The dry run of the review (ADR-036), or null where the form cannot save.
+  // The dry run of the review, or null where the form cannot save.
   check: Check | null
   // Sends the dry run as the review opens.
   onOpen: () => void
@@ -61,13 +61,13 @@ const TONES: Record<CheckTone, { icon: RemixiconComponentType; color: string }> 
   ochre: { icon: RiTimeFill, color: "text-ochre" },
 }
 
-// "Review and save" and its review in the form drawer (ADR-049): one row for
+// "Review and save" and its review in the form drawer: one row for
 // each change, with the label of the setting, the old value and the new
 // value. A setting that applies only after a restart says so in its row, and
 // the line of restartPhrase is above the list. As it opens, the review sends
 // the dry run of the server, and shows its answer above the list: a refused
 // setting shows the words of the server under its row. The answer never locks
-// "Save changes", which sends one PATCH (ADR-016, ADR-036). The review opens
+// "Save changes", which sends one PATCH. The review opens
 // from the save bar, not from a form, so "Back" closes the drawer and the
 // draft stays on the page. While the save runs, the review says "Saving",
 // nothing closes the drawer, and "Back" is off.

@@ -41,7 +41,7 @@ const LENGTH_FIELD: usize = 2;
 ///    [`Timeout::Partial`] with the octets that came (review DH10-003).
 ///
 /// A step that the deadline cuts is the timeout of the attempt, and where a part of the reply came,
-/// [`Timeout::Partial`] with its octets (decision 515, review DT-A-009). A reset after a part of the
+/// [`Timeout::Partial`] with its octets. A reset after a part of the
 /// reply is a close. The attempt reads one message and nothing after it, and never waits for the end
 /// of the stream. It does not connect again after a close, though RFC 7766 section 6.2.4 asks a
 /// client to send a query again that a closed connection did not answer: the person sees what the
@@ -103,7 +103,7 @@ async fn exchange(
 }
 
 /// The query of `sent` with its length field in front, as one buffer, which the callers make before
-/// they connect (review DD-A-008). A checked query is far below the bound of the field.
+/// they connect. A checked query is far below the bound of the field.
 pub(super) fn frame(sent: &Sent) -> Result<Vec<u8>, AttemptOutcome> {
     let Ok(length) = u16::try_from(sent.octets().len()) else {
         let len = sent.octets().len();
@@ -123,7 +123,7 @@ pub(super) fn frame(sent: &Sent) -> Result<Vec<u8>, AttemptOutcome> {
 /// ([`verdict`]).
 ///
 /// The flush matters over TLS, where a write can take the query and keep its records in the TLS
-/// state until a flush sends them (review DD-P-001). Over TCP it costs nothing. An error of the
+/// state until a flush sends them. Over TCP it costs nothing. An error of the
 /// write or of a read reads as [`stream_failed`] says.
 pub(super) async fn exchange_on<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
@@ -206,10 +206,10 @@ async fn fill<S: AsyncRead + Unpin>(
 /// The outcome of an error of a stream after `got` octets of the reply came.
 ///
 /// - An error of TLS, such as an alert that the server sent after the handshake because it asks for
-///   a certificate of the client, is `tls` with the reason of rustls (review DD-A-002).
+///   a certificate of the client, is `tls` with the reason of rustls.
 /// - A stream that the peer ended is a close, `malformed` with the octets that came: the end of a
 ///   TLS stream with no close_notify, which rustls gives as `UnexpectedEof` (review DD-001), a
-///   broken pipe or an aborted connection, and a reset after a part of the reply (review DT-A-006).
+///   broken pipe or an aborted connection, and a reset after a part of the reply.
 /// - The rest reads as for any socket ([`socket_failed`]), so a reset before any octet of the reply
 ///   is `unreachable`.
 fn stream_failed(error: &std::io::Error, got: usize, heard: &Heard) -> AttemptOutcome {

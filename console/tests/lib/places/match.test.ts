@@ -147,7 +147,7 @@ test("the help counts only at the start of its words", () => {
   assert.deepEqual(ids(searchPlaces(places, "swers")), [])
 })
 
-// The fuzzy match of fuzzysort (ADR-077): the letters of a word in their
+// The fuzzy match of fuzzysort: the letters of a word in their
 // order, such as "sl" for "Server log", where no rule of the words matches.
 test("sl finds Server log, after the label that starts with sl", () => {
   const groups = searchPlaces(PLACES, "sl")

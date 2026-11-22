@@ -1,6 +1,6 @@
-//! Zone transfers through the built binary (`12-zone-replication/02-axfr.md`). The binary opens
+//! Zone transfers through the built binary. The binary opens
 //! the serial witness before it serves, so its listener of plain TCP streams a transfer that the
-//! rules allow, and refuses every other (ADR-190, ADR-191). Each transfer here is read back through
+//! rules allow, and refuses every other. Each transfer here is read back through
 //! `dns_proto::transfer::Reader`, the check of a secondary. One test asks `dig` too: it skips where
 //! `dig` is not on the path, and fails there where `TADORU_REQUIRE_DIG` is set, as CI sets it.
 //!
@@ -297,7 +297,7 @@ fn dig_transfers_a_zone_to_an_allowed_address_and_not_to_another() {
     assert!(printed.contains("Transfer failed"), "{printed}");
 }
 
-/// The transfer half of the test of a restore (ADR-095 Decision 12). A zone backed up at 100
+/// The transfer half of the test of a restore. A zone backed up at 100
 /// serves 105 after a hand edit, and transfers at 105, the control. A restore of the archive puts
 /// back the records of 100, and the zone transfers at the serial that its SOA answers, 106, past
 /// the one that it served, so a secondary at 105 takes it. Break: no witness at the start, and the

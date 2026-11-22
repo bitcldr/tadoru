@@ -4,7 +4,7 @@ import { NavLink } from "@/components/nav/link"
 import { buttonVariants } from "@/components/ui/button"
 
 // The page for an address that the console does not have. The router draws it in place of its
-// default page, with Tailwind classes and no inline style (ADR-017, ADR-045).
+// default page, with Tailwind classes and no inline style.
 export function NotFoundPage() {
   const { t } = useTranslation()
   return (

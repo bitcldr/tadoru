@@ -15,11 +15,11 @@ use super::Retention;
 const MIB: u64 = 1024 * 1024;
 
 /// The octets of the share of the counts that one MiB of [`Room`] gives: three quarters of the MiB
-/// for the data, and a quarter of that for the counts (ADR-320 point 3, ADR-340 point 3). Exact,
+/// for the data, and a quarter of that for the counts. Exact,
 /// because a MiB divides by 16.
 const COUNTS_SHARE_PER_MIB: u64 = MIB / 4 * 3 / 4;
 
-/// Where `node.toml` asks the store to run: the value of `telemetry_storage` (ADR-340 point 1).
+/// Where `node.toml` asks the store to run: the value of `telemetry_storage`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Storage {
     /// `telemetry.sqlite` in the state root, as before ADR-340.
@@ -50,7 +50,7 @@ impl Storage {
 }
 
 /// The room of the mount that a store in memory may take: `telemetry_memory_mib`, its file, its
-/// `-wal`, its `-shm` and its free pages (ADR-340 point 3).
+/// `-wal`, its `-shm` and its free pages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Room(u32);
 
@@ -81,7 +81,7 @@ impl Room {
     }
 
     /// Three quarters of the room: what the data that the prune keeps may take. The quarter left
-    /// is for the `-wal`, the `-shm` and the free pages (ADR-340 point 3).
+    /// is for the `-wal`, the `-shm` and the free pages.
     pub const fn data_bytes(self) -> u64 {
         self.bytes() / 4 * 3
     }
@@ -128,7 +128,7 @@ impl Root {
 }
 
 /// The random number of 128 bits that names the directory of the store in the runtime root, so two
-/// state roots on one runtime root never share or delete one store (ADR-340 point 5).
+/// state roots on one runtime root never share or delete one store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StoreId([u8; 16]);
 
@@ -138,7 +138,7 @@ impl StoreId {
         Self(bytes)
     }
 
-    /// A new id, drawn at random, for a state root that has none yet (task 16).
+    /// A new id, drawn at random, for a state root that has none yet.
     pub fn random() -> Self {
         Self(rand::random())
     }
@@ -198,7 +198,7 @@ impl FromStr for StoreId {
 }
 
 /// Where the store runs: its root and the id of its directory, the place that `telemetry.place`
-/// records (ADR-340 point 2). The identity of the directory and a pending cleanup are the file's,
+/// records. The identity of the directory and a pending cleanup are the file's,
 /// beside this.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Place {
@@ -230,7 +230,7 @@ impl Place {
 }
 
 /// Where the store that reached `Ready` runs at this start: the health gives it as the effective
-/// place (task 19b of `11-console-parity/04-logs-and-stats.md`, review QP-P-005). It is set in the
+/// place. It is set in the
 /// same step as `Ready`, so a store that never got there has none, and it stays after the store
 /// turns off at a prune. A store in memory keeps its room, which only a restart changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -270,8 +270,8 @@ impl Retention {
     /// The retention of a store at `storage`, with `room` for a store in memory.
     ///
     /// On the disk it is `self`. In memory, `max_bytes` is the smaller of itself and three quarters
-    /// of the room, and the counts of [`Self::stats_max_age`] must fit a quarter of that bound
-    /// (ADR-320 point 3, ADR-340 point 3), or the answer is why they do not. `config` refuses a
+    /// of the room, and the counts of [`Self::stats_max_age`] must fit a quarter of that bound,
+    /// or the answer is why they do not. `config` refuses a
     /// `retention_mib` too small for the counts, so only the room refuses here in practice.
     pub fn at(self, storage: Storage, room: Room) -> Result<Self, Unfit> {
         if storage == Storage::Disk {

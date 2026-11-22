@@ -2,8 +2,7 @@
 //!
 //! A message of failure holds a status, a count or a kind of failure. It never holds a byte of
 //! the body, the text of a header of the feed, or a byte of the credential of the proxy. The one
-//! number that comes from a header is the wait of a failure of `limit`, in seconds
-//! (`09-update-check.md`, "The reasons").
+//! number that comes from a header is the wait of a failure of `limit`, in seconds.
 
 use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

@@ -1,5 +1,4 @@
-//! The UDP doors of `console_listen`, over HTTP/3, where `console_http3` is on
-//! (`11-console-parity/07-web-service.md`, "HTTP/3 for the console", task 20, ADR-345).
+//! The UDP doors of `console_listen`, over HTTP/3, where `console_http3` is on.
 //!
 //! The preflight binds the UDP socket of each address beside its TCP door, and the commit serves
 //! it with the certificate that serves now. A change of certificate installs on each door, as on
@@ -36,7 +35,7 @@ impl Listeners {
     ) -> Option<(JoinHandle<()>, tokio::sync::oneshot::Sender<()>)> {
         let mut slots = self.slots();
         // No door starts once the stop of the process began: `close_doors` closes the table under
-        // this lock, and the socket of the door drops here (review AS-Y-101).
+        // this lock, and the socket of the door drops here.
         if self.udp_places.alternatives().closed() {
             tracing::debug!(%address, "a door of the console over HTTP/3 did not start at the stop");
             return None;
@@ -56,7 +55,7 @@ impl Listeners {
             }
         };
         drop(entered);
-        // Named once its endpoint serves, before the copy that its accept loop holds (task 21).
+        // Named once its endpoint serves, before the copy that its accept loop holds.
         live.name(self.udp_places.alternatives(), address);
         let accepting = live.accepting();
         served.doors.insert(address, live);
@@ -115,7 +114,7 @@ impl Listeners {
     pub(crate) async fn close_doors(&self, bound: std::time::Duration) {
         // No TCP door names a door from here on, no later commit starts one, and no certificate
         // reaches one: each `Live` drops. Under the lock of the slots, which the start of a door
-        // takes too (reviews AS-A-102, AS-Y-101).
+        // takes too.
         {
             let mut slots = self.slots();
             self.udp_places.alternatives().close();
@@ -130,7 +129,7 @@ impl Listeners {
 /// The UDP ports that the DNS listeners of `node` hold, on any address: `listen`, `quic_listen` and
 /// `http3_listen`. The TCP doors of the console name no UDP door on such a port, because a browser
 /// tries the port at every address of its name, in either family, and a DNS listener there takes
-/// the handshake with the same certificate (decision 848).
+/// the handshake with the same certificate.
 pub(super) fn dns_udp_ports(node: &config::Node) -> impl Iterator<Item = u16> + '_ {
     node.listen()
         .iter()

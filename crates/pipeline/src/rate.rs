@@ -250,7 +250,7 @@ pub struct Over {
     pub first: bool,
 }
 
-/// Which bar of the one count of queries a query is held to (decision 313).
+/// Which bar of the one count of queries a query is held to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Bar {
     /// `rate_udp_queries_per_minute`, for plain DNS over UDP, whose source can be forged.
@@ -457,7 +457,7 @@ impl Spend {
     }
 
     /// Whether this key has spent less than half of its resolutions of the window and of its
-    /// resolutions in flight, which a prefetch needs (ADR-039). It reads a rolled copy, as
+    /// resolutions in flight, which a prefetch needs. It reads a rolled copy, as
     /// [`Spend::admits`] does, so a refusal changes nothing: no count, no warning bit, no `used`.
     /// A limit of 1 has a half of 0, so it admits no prefetch.
     fn under_half(&self, budget: Budget, now: Instant) -> bool {
@@ -514,7 +514,7 @@ impl Spend {
     /// window. One with a resolution running is held, or its guard gives back a slot nobody took.
     /// The count of queries is read against both of its bars, so the smallest bar that is on
     /// decides, whatever the transport of the charge that looks for room: a flood over TCP cannot
-    /// evict an entry that the bar of UDP holds (decision 313).
+    /// evict an entry that the bar of UDP holds.
     fn evictable(&self, budget: Budget, now: Instant) -> bool {
         // Twice the count against the limit, so an odd limit rounds half up rather than down.
         // With a limit of three, one query pinned an entry. Found by review.
@@ -661,15 +661,15 @@ impl Permit {
     }
 
     /// A connection permit no limit counts, for a sender the operator exempts from the
-    /// per-client cap: a reverse proxy in `http_trust` carries the connections of many clients
-    /// (`08-encrypted-transports/02-doh.md`). The cap of the listener still holds it.
+    /// per-client cap: a reverse proxy in `http_trust` carries the connections of many clients.
+    /// The cap of the listener still holds it.
     #[must_use]
     pub fn uncounted_connection() -> Self {
         Self::free(Cost::Connection)
     }
 
     /// A resolution permit no limit counts, for a resolution that no client asked for: the
-    /// lookups of the flattening task (`09-authoritative-zones/03-aname.md`). The cap on
+    /// lookups of the flattening task. The cap on
     /// resolutions still holds it.
     #[must_use]
     pub fn uncounted_resolution() -> Self {
@@ -781,8 +781,7 @@ impl RateTable {
     }
 
     /// Put `window` and `grouping` in force for every key at once, then `publish`, all under one
-    /// write guard, so no call of the table runs between them. In this order
-    /// (review RP-P-003):
+    /// write guard, so no call of the table runs between them. In this order:
     ///
     /// 1. The window. A key's window ends at its start plus this length: a longer one extends
     ///    each window that runs, with its counts, and a shorter one ends each window whose start
@@ -927,7 +926,7 @@ impl RateTable {
     /// neighbour, which is what two keys exist to prevent.
     ///
     /// Every query adds to one count, and is tested against the bar of its transport: the bar of
-    /// UDP for plain UDP, and the other bar for the rest (decision 313). A bar of zero is off for
+    /// UDP for plain UDP, and the other bar for the rest. A bar of zero is off for
     /// its transports, and its queries are still counted where the other bar is on. Only where
     /// both bars are off is nothing counted. A client `limits` exempts is never counted.
     pub fn charge_query(
@@ -963,14 +962,13 @@ impl RateTable {
         self.permit(client, limits, Cost::Resolution, now)
     }
 
-    /// Admit one prefetch paid for by `client`, or refuse it with nothing counted
-    /// (`06-advanced-cache/02-prefetch.md`, ADR-039).
+    /// Admit one prefetch paid for by `client`, or refuse it with nothing counted.
     ///
     /// A prefetch spends only the first half of the client's resolution budget. Each place that
     /// it charges is tested under half of the resolutions of the window and half of the
     /// resolutions in flight, before anything is charged: the address where its charge lands, and
     /// the prefix unless the address lands in the shared bucket, which stands for both. The two
-    /// shards stay locked from the test to the charge (review RW-P-003), so prefetches
+    /// shards stay locked from the test to the charge, so prefetches
     /// that run at once cannot pass the half together, and a refusal charges nothing, evicts
     /// nothing and sets no warning bit: the line of a real refusal later in the window still
     /// comes. Where both are under half, the charge is what `start_resolution` charges, and it
@@ -1004,10 +1002,9 @@ impl RateTable {
     /// they are one shard. Every other call of the table holds one shard at a time and waits for
     /// no other while it holds one, so this order cannot meet a reverse one. Under both locks, the
     /// test reads the address where its charge lands (see [`Keys::admits_half`]). Where that is
-    /// the shared bucket, the charge skips the prefix, so the test does too (review PL-C-001).
+    /// the shared bucket, the charge skips the prefix, so the test does too.
     /// Otherwise it reads the prefix, and only then does the charge run. So no other call sees a
-    /// count of this prefetch that a refusal takes back, and no real query is refused for it
-    /// (review PL-P-001).
+    /// count of this prefetch that a refusal takes back, and no real query is refused for it.
     fn charge_half(
         &self,
         client: IpAddr,
@@ -1068,7 +1065,7 @@ impl RateTable {
     /// Whether [`RateTable::open_connection`] admits `client` now, without taking a permit. The
     /// address and its prefix are read as a charge reads them, and nothing is counted. A QUIC
     /// listener asks this before it proves an address, so a forged source address spends nobody's
-    /// cap (`08-encrypted-transports/03-doq.md`).
+    /// cap.
     pub fn admits_connection(&self, client: IpAddr, limits: &RateLimits, now: Instant) -> bool {
         if limits.connections_open().is_none() || limits.bypasses(client) {
             return true;
@@ -1198,7 +1195,7 @@ impl RateTable {
     /// started: the count of the window, where that window still runs, and the count running. A
     /// refused attempt otherwise spent the address's budget for something that never ran. Found by
     /// review. Another call can roll the window between the charge and this refund, and the count
-    /// of the new window is then not this charge's (review RW-P-002). It runs inside the call, under
+    /// of the new window is then not this charge's. It runs inside the call, under
     /// its read of the shape, so no regroup comes between the charge and the refund.
     fn refund(&self, key: Key, landed: Landed, period: u32, cost: Cost) {
         self.lock(key).refund(key, landed, period, cost);
@@ -1319,7 +1316,7 @@ mod tripwire {
     /// Whether a permit of the table at `table` may take its shape lock to give back. Where this
     /// thread holds that lock, it panics. During the unwind of that panic, or of any other, it
     /// answers `false` rather than panic again, so a second permit that the unwind drops skips
-    /// its release in place of waiting for the lock that its own thread holds (review RP-C-002).
+    /// its release in place of waiting for the lock that its own thread holds.
     /// The first panic is the one that is reported. The counts of a skipped release stay, which
     /// is the cost of a fault that a debug build alone reaches.
     pub(super) fn may_release(table: usize) -> bool {
@@ -1417,7 +1414,7 @@ impl Keys {
     ///
     /// A new entry goes in only where the shard holds fewer than its bound after the one eviction
     /// of the charge. A regroup can leave a shard past its bound, and an eviction there makes no
-    /// room, so the shard shrinks back one eviction at a time and never grows (review RP-P-001).
+    /// room, so the shard shrinks back one eviction at a time and never grows.
     fn charge(
         &mut self,
         key: Key,
@@ -1488,7 +1485,7 @@ impl Keys {
 
     /// Where [`Keys::charge`] of a prefetch of `key` lands now, where less than half of the
     /// resolutions of the window and of those in flight are spent there, or `None` where they are
-    /// not. It charges nothing, evicts nothing and draws nothing (review PL-P-004), as
+    /// not. It charges nothing, evicts nothing and draws nothing, as
     /// [`Keys::admits`] does for a connection. It reads the place where the charge lands:
     ///
     /// - the entry of the key, against its own limits: `Tracked`;
@@ -1603,8 +1600,7 @@ fn mix(draw: u64) -> u64 {
     state
 }
 
-/// How many resolutions run at once across every client, and a cap on it
-/// (`05-recursive-resolver/09-outbound-network.md`).
+/// How many resolutions run at once across every client, and a cap on it.
 ///
 /// Outside the policy snapshot, because a reload replaces the snapshot, and a count inside it
 /// forgot every resolution in flight, so the cap was passed by as many as were running.
@@ -1668,7 +1664,7 @@ type HeldKey = (Prefix, Name<'static>, RecordType);
 /// catches the hundredth of those and not the second. This holds one such failure for one second,
 /// for the prefix that asked: the name is denied to nobody else. The scope is the prefix of the
 /// grouping in force rather than the address, so a client with a whole `/64` cannot walk the same
-/// failing name once per address (`05-recursive-resolver/07-rate-limiting.md`). With `"32/128"` the
+/// failing name once per address. With `"32/128"` the
 /// prefix is the address.
 ///
 /// The grouping sits under the one mutex of the holds, so a hold always reads the grouping in force,
@@ -2534,7 +2530,7 @@ mod tests {
 
     /// The calls after a change from one minute to five read five, so none of them clears the
     /// 1000 charges of the window that runs. A call of one minute at 70 seconds cleared them, and
-    /// gave a new allowance (review RW-P-001). Break: a roll that reads one minute.
+    /// gave a new allowance. Break: a roll that reads one minute.
     #[test]
     fn no_call_after_a_longer_window_clears_the_count_of_the_window() {
         let table = RateTable::default();
@@ -2567,7 +2563,7 @@ mod tests {
     }
 
     /// Each public call that charges holds its one read of the window through the whole charge,
-    /// so no change can come between two reads of it (review RW-P-006). Break: `start_resolution`
+    /// so no change can come between two reads of it. Break: `start_resolution`
     /// that copies the window out of the guard and drops it before `permit`.
     #[test]
     fn a_call_holds_its_window_to_its_end() {
@@ -2596,7 +2592,7 @@ mod tests {
     /// A change of the window touches no entry and takes no lock of a shard: it ends while a shard
     /// is held, and the entry keeps its counts, its start and its window. The change runs in a
     /// worker with a deadline, and the shard is let go before the join, so a broken change fails
-    /// the test rather than hangs it (review RW-P-007). Break: a `set_window` that locks each shard.
+    /// the test rather than hangs it. Break: a `set_window` that locks each shard.
     #[test]
     fn a_change_of_the_window_touches_no_entry() {
         let table = Arc::new(RateTable::default());
@@ -2615,8 +2611,7 @@ mod tests {
         };
         let waited = finished.recv_timeout(Duration::from_secs(5));
         drop(held);
-        // A worker whose end did not come is not joined, so the test fails and does not hang
-        // (review RP-C-003).
+        // A worker whose end did not come is not joined, so the test fails and does not hang.
         assert!(waited.is_ok(), "the change waited for a shard");
         worker.join().unwrap();
         let after = entry(&table, key);
@@ -2641,7 +2636,7 @@ mod tests {
 
     /// The shared bucket counts over the window, and so does the half check of a prefetch,
     /// for a tracked address and for the shared bucket. With five minutes and ten resolutions a
-    /// minute, half is 25 (ADR-039). Breaks: a shared bucket charged over one minute, and a half
+    /// minute, half is 25. Breaks: a shared bucket charged over one minute, and a half
     /// check of one minute.
     #[test]
     fn the_shared_bucket_and_the_half_budget_check_of_a_prefetch_read_the_same_window() {
@@ -2781,7 +2776,7 @@ mod tests {
     /// The two halves of a call, by hand: a resolution charged to an address in its window of five
     /// minutes, the window cut to one, and another call a minute later that rolls the entry and
     /// charges it. The prefix then refuses the first call, and its refund gives back its place in
-    /// flight and takes nothing from the new window (review RW-P-002). The control: a refund of a
+    /// flight and takes nothing from the new window. The control: a refund of a
     /// charge of the window that runs takes its count. Break: a refund that ignores the period.
     #[test]
     fn a_refund_after_a_roll_takes_nothing_from_the_new_window() {
@@ -2826,7 +2821,7 @@ mod tests {
 
     /// A service puts the window of each revision in force, and a reload of the default puts one
     /// minute back. A plain clone shares the table, as it shares the policy. A builder on a clone
-    /// makes a table of its own, so the window and the counts of the origin stay (review RW-P-004).
+    /// makes a table of its own, so the window and the counts of the origin stay.
     /// Breaks: drop the change of the window in `reload_as`, and keep the shared table in
     /// `built_as`.
     #[test]
@@ -2919,7 +2914,7 @@ mod tests {
     /// table keeps never passes the limit times the longest minutes of the calls since the table
     /// last started the window. The times land on both sides
     /// of the end of the window under the length before a change and the length after it, for
-    /// changes both ways (review RW-P-005). Breaks: `>` for `>=` in `refusing`, a roll of one
+    /// changes both ways. Breaks: `>` for `>=` in `refusing`, a roll of one
     /// minute, and a `Budget::of` that does not multiply.
     #[test]
     fn a_key_never_passes_its_limit_times_its_minutes() {
@@ -2986,7 +2981,7 @@ mod tests {
     /// A reload stores the window and the policy under one write guard. While a call of the table
     /// holds its read, the reload puts neither in force, and once the read ends both go in force.
     /// The reload runs in a worker with deadlines, and the read is let go before the join, so a
-    /// broken reload fails the test rather than hangs it (review RW-A-004). Break: put the policy
+    /// broken reload fails the test rather than hangs it. Break: put the policy
     /// in force before `set_window_and` in `reload_as`.
     #[test]
     fn a_reload_puts_its_window_and_its_policy_in_force_under_one_guard() {
@@ -3010,8 +3005,7 @@ mod tests {
         let revision = service.revision();
         drop(held);
         let ended = early.is_ok() || finished.recv_timeout(Duration::from_secs(5)).is_ok();
-        // A worker whose end did not come is not joined, so the test fails and does not hang
-        // (review RP-C-003).
+        // A worker whose end did not come is not joined, so the test fails and does not hang.
         assert!(ended, "the reload did not end after the call");
         worker.join().unwrap();
         assert!(
@@ -3025,7 +3019,7 @@ mod tests {
         assert_eq!((service.revision(), service.rates.window()), (1, five()));
     }
 
-    // The grouping of the clients (`06-transport-settings.md`, "The prefix", decision 315).
+    // The grouping of the clients.
 
     fn grouped(v4: u8, v6: u8) -> Grouping {
         Grouping::of_lengths(v4, v6)
@@ -3059,7 +3053,7 @@ mod tests {
 
     /// Lengths that are not whole octets mask both sides of their edge, in both families, and the
     /// length is kept. `prefix_of` keeps its `/24` and `/56`, and `of_lengths` holds each length
-    /// to its range. The expected prefixes are written by hand (review RP-P-006). Breaks: a mask of
+    /// to its range. The expected prefixes are written by hand. Breaks: a mask of
     /// `32 - length` ones from the right; `prefix_of` through a grouping other than the default.
     #[test]
     fn a_prefix_masks_lengths_that_are_not_whole_octets() {
@@ -3155,7 +3149,7 @@ mod tests {
 
     /// At `"32/128"` a hold is for its address alone, and at the default for its `/24`. A regroup
     /// clears the holds, and a costly failure that ends after it holds under the new grouping, as
-    /// old work does that finishes after a reload (review RP-P-003). A regroup to the grouping in
+    /// old work does that finishes after a reload. A regroup to the grouping in
     /// force keeps them. Break: `hold` keys by `prefix_of`.
     #[test]
     fn with_32_128_two_addresses_are_suppressed_apart() {
@@ -3298,7 +3292,7 @@ mod tests {
     /// A regroup to `"32/128"` on a full shard of resolutions running and a connection open keeps
     /// every live prefix, past the bound, and each permit gives back to it. Then the shard holds
     /// more than its bound, and a new address lands in the shared bucket rather than in a place
-    /// that an eviction made (review RP-P-001). Rounds of charges, drops and regroups hold the
+    /// that an eviction made. Rounds of charges, drops and regroups hold the
     /// addresses to the bound, with exact counts of now. Breaks: a bound on the live prefixes of a
     /// regroup; an entry made after an eviction that left the shard full.
     #[test]
@@ -3395,8 +3389,8 @@ mod tests {
     /// `10.2.0.0/24`, asked in that order, and a resolution of 192.0.2.1. With room for one prefix
     /// after the live one, the pinned one stays. With room for two, the latest used stays too.
     /// The same with a UDP bar of 10 and a bar of 1000, over UDP: the `/24` at 50 is past half of
-    /// the 80 of UDP and far under half of the 8000 of the others, so the bar of UDP alone pins it
-    /// (review UR-P-002). Breaks: an order by the time of use alone; a sort whose budget leaves
+    /// the 80 of UDP and far under half of the 8000 of the others, so the bar of UDP alone pins it.
+    /// Breaks: an order by the time of use alone; a sort whose budget leaves
     /// out the bar of UDP.
     #[test]
     fn a_full_regroup_keeps_the_pinned_prefixes_first() {
@@ -3466,8 +3460,8 @@ mod tests {
     /// at the start and holds a resolution. At six minutes the window becomes five minutes and
     /// the grouping a `/16`. The regroup rolls each address with five minutes: the window of the
     /// first runs on, and the second's ended, though its resolution still counts. The new `/16`
-    /// holds 3 queries, no resolution of its window and the one in flight, from six minutes on
-    /// (review RP-P-004). Break: a roll with one minute, or none.
+    /// holds 3 queries, no resolution of its window and the one in flight, from six minutes on.
+    /// Break: a roll with one minute, or none.
     #[test]
     fn a_regroup_rolls_with_the_new_window() {
         let table = Arc::new(RateTable::default());
@@ -3587,7 +3581,7 @@ mod tests {
     /// A drop paused at `stage`, under its read of the shape, and a regroup in another worker.
     /// The regroup cannot end until the drop goes on, and the counts end exact. Every wait has a
     /// deadline, the drop is let go before any assert, and a worker is joined only once its end
-    /// came, so a broken table fails the test and does not hang it (review RP-P-002).
+    /// came, so a broken table fails the test and does not hang it.
     fn a_regroup_waits_for_a_drop_paused_at(stage: Stage) {
         let table = Arc::new(RateTable::default());
         let now = Instant::now();
@@ -3611,7 +3605,7 @@ mod tests {
         });
         let reached = at_pause.recv_timeout(STEP);
         // The drop is paused here. Its read of the shape has to be held, whatever the scheduler
-        // does with the regroup below, so the write side is refused now (review RP-C-001). A
+        // does with the regroup below, so the write side is refused now. A
         // guard that the probe gets drops at once, at the end of this statement.
         let held = matches!(
             table.shape.try_write(),
@@ -3793,8 +3787,8 @@ mod tests {
 
     /// R2 with two permits: the first panics, and the unwind drops the second under the same write
     /// guard. The second skips its release rather than wait for the lock of its own thread, so the
-    /// worker ends, the panic of the first is the one that comes back, and the counts of both stay
-    /// (review RP-C-002). The case runs in a worker with a deadline. Break: a check that lets a
+    /// worker ends, the panic of the first is the one that comes back, and the counts of both stay.
+    /// The case runs in a worker with a deadline. Break: a check that lets a
     /// permit take the lock during any unwind, which then fails at the deadline.
     #[cfg(debug_assertions)]
     #[test]
@@ -3847,7 +3841,7 @@ mod tests {
     }
 
     /// The warning line of a refusal names its length: 24 for the `/24` of the default, and 32 for
-    /// an address (review RP-A-007). The capture keeps a second subscriber registered, so a thread
+    /// an address. The capture keeps a second subscriber registered, so a thread
     /// of another test that meets the line first cannot make its interest "never" for this
     /// capture. Break: take `length` out of the line in `note_limited`.
     #[test]
@@ -3917,7 +3911,7 @@ mod tests {
     }
 
     /// The publication of `set_shape_and` comes last: by then the new prefixes are built, and the
-    /// suppression reads the new grouping (review RP-P-003). The checks run inside the publication
+    /// suppression reads the new grouping. The checks run inside the publication
     /// and come back out, so no assert fails under the write guard. Break: the regroup of the
     /// suppression after `publish`.
     #[test]
@@ -4055,7 +4049,7 @@ mod tests {
                             }
                         }
                         // And each sum with a count of now has its entry: a live prefix is
-                        // never dropped (review RP-A-001).
+                        // never dropped.
                         for (prefix, sum) in &sums {
                             if *sum != (0, 0) {
                                 assert!(
@@ -4110,7 +4104,7 @@ mod tests {
                     );
                 }
                 // Each live permit has the entries that hold its count, so no count of now sits
-                // in a key that is gone (review RP-A-001).
+                // in a key that is gone.
                 for live in &held {
                     if live.tracked {
                         assert!(
@@ -4176,9 +4170,9 @@ mod tests {
 
     /// Run `call` in a worker, and answer its result where it ends within `bound`, or `None` where
     /// it does not. A worker is joined only once its end came, so a call that hangs fails the test
-    /// and does not hang it (review PL-P-003). A body that holds counted permits runs here whole,
+    /// and does not hang it. A body that holds counted permits runs here whole,
     /// with their drops, so the test thread holds no permit whose drop waits for a shard that a
-    /// stuck worker holds (review PL-C-002). It answers plain values.
+    /// stuck worker holds. It answers plain values.
     fn within_for<T: Send + 'static>(
         bound: Duration,
         call: impl FnOnce() -> T + Send + 'static,
@@ -4243,7 +4237,7 @@ mod tests {
     /// at [`Stage::Checked`] reads that the shards of its address and its prefix are locked, and
     /// starts `second` in another worker, which has to wait for those locks. So the second reads
     /// the charge of the first. The hook cannot read the counts there: its thread holds the locks.
-    /// Every wait has a deadline, and a worker is joined only once its end came (review PL-P-003).
+    /// Every wait has a deadline, and a worker is joined only once its end came.
     fn in_turn(
         table: &Arc<RateTable>,
         first: IpAddr,
@@ -4299,7 +4293,7 @@ mod tests {
     /// Two prefetches of one address at 24 of a half of 25, in turn: the first passes and the
     /// second is refused, and no warning bit is set, so a real refusal later in the window still
     /// writes its line. The body runs in a worker that holds every counted permit, so the test
-    /// thread holds none (review PL-C-002). Breaks: the check of each key under its own lock, let
+    /// thread holds none. Breaks: the check of each key under its own lock, let
     /// go before the charge (the hook reads the shards free); the test and the charge as two lock
     /// spans, as before (both pass, 26).
     #[test]
@@ -4471,7 +4465,7 @@ mod tests {
         );
     }
 
-    /// A prefetch never takes for a moment a resolution that a real one needs (review PL-P-001).
+    /// A prefetch never takes for a moment a resolution that a real one needs.
     /// The prefix is at its half of 8, and the limit of an address is 2. A new address and an
     /// address with an entry and nothing spent each ask a prefetch, which is refused before
     /// anything is charged: it never reaches the stage between its check and its charge. The new
@@ -4529,7 +4523,7 @@ mod tests {
     }
 
     /// An address that the full table sends to the shared bucket charges no prefix, so its
-    /// prefetch reads no prefix (review PL-C-001). The shard of the address is full of an entry
+    /// prefetch reads no prefix. The shard of the address is full of an entry
     /// that runs a resolution, the prefix is at 40 of 80 in another shard, and the bucket is at
     /// 0. The prefetch is admitted as `Shared` and `Skipped`, and the prefix keeps its count.
     /// Break: a check of the prefix wherever the address lands.
@@ -4629,7 +4623,7 @@ mod tests {
     /// A shard that a regroup left past its bound, with entries that eviction may take, and its
     /// shared bucket at its half: a prefetch of a new address is refused, and evicts nothing and
     /// draws nothing, because the one eviction of a charge would leave the shard full and the
-    /// charge would land in the bucket (review PL-P-004). Once the window of the bucket ends, the
+    /// charge would land in the bucket. Once the window of the bucket ends, the
     /// prefetch is admitted, and only then evicts. Break: an eviction before the check.
     #[test]
     fn a_prefetch_into_an_overfull_shard_evicts_only_once_admitted() {
@@ -4786,7 +4780,7 @@ mod tests {
     /// prefix at 40, its half, for every order of the workers: the count of the prefix only grows,
     /// a refusal by the prefix means it held 40, and ten addresses of 5 would make 50. A
     /// supplement to the tests in turn above, which are the breaks: the code of before passes it
-    /// where the workers do not meet. Every wait has a deadline (review PL-P-003).
+    /// where the workers do not meet. Every wait has a deadline.
     #[test]
     fn prefetches_at_once_never_pass_the_half_of_their_keys() {
         let table = Arc::new(RateTable::default());
@@ -5128,7 +5122,7 @@ mod tests {
     /// The shared bucket of a full shard carries both bars of one address on its one count: with a
     /// UDP bar of 1 and a bar of 5, a new client over UDP passes once, new clients over TCP pass
     /// until the count reaches 5, and then a new client is refused over either transport. The
-    /// shard is full of entries that the bar of UDP alone pins, and keeps them (review UR-A-002).
+    /// shard is full of entries that the bar of UDP alone pins, and keeps them.
     /// Break: the shared bucket held to the other bar for a query over UDP too.
     #[test]
     fn the_shared_bucket_holds_both_bars_of_one_address() {

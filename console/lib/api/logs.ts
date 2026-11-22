@@ -1,6 +1,6 @@
 // GET /api/logs: the recent lines of the server log, from the ring of the server, for an operator
 // or an administrator. The server filters the lines by level and by time, and walks them with the
-// cursors `before` and `after` (docs/07-parity/05-server-log.md). Tests give their own fetch as
+// cursors `before` and `after`. Tests give their own fetch as
 // the last parameter.
 import { call, type Result } from "./client.ts"
 import { logs } from "./gen/sdk.gen.ts"

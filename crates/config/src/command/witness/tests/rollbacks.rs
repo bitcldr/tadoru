@@ -1,4 +1,4 @@
-//! The rollback against the serial witness (task 10 of `01-serial-witness.md`, ADR-304).
+//! The rollback against the serial witness.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::generation::{manager_rows, records_at, replaced, running};
@@ -81,7 +81,7 @@ fn a_rollback_after_a_delete_moves_past_the_row() {
 }
 
 /// A rollback that puts back an apex that the zone no longer serves counts from the row of that
-/// apex (ADR-304). `lab-test` served `lab.test` at 40 and 41, then moved to `other.test` and served
+/// apex. `lab-test` served `lab.test` at 40 and 41, then moved to `other.test` and served
 /// 9000 there. The rollback to its revision at 40 serves `lab.test` at 42: the serials of
 /// `other.test` are of another apex. The control: a process that holds no witness keeps 40 and
 /// warns, as phase 09 did.
@@ -140,7 +140,7 @@ fn a_rollback_that_puts_back_an_apex_counts_from_its_row() {
 
 /// A rollback counts past every zone that serves its apex now, whatever its id (W10-001). Zone
 /// `a-test` served `example.test` at 40 and 41, and moved to `away.test`. Zone `example-test` then
-/// served `example.test` at 42 and took an update to 43, which the row holds as well (task 11). The
+/// served `example.test` at 42 and took an update to 43, which the row holds as well. The
 /// rollback to the revision where `a-test` served 41 removes
 /// `example-test`, and `a-test` serves 44: past the 43 that the apex served under another id. The
 /// control: with no update, the apex served 42, and `a-test` serves 43.
@@ -341,7 +341,7 @@ fn dry_stop(manager: &ConfigManager, to: u64, now: i64) -> Option<String> {
 }
 
 /// A rollback stops its zone where no serial is ahead of every serial that the apex served or
-/// holds now (ADR-194 Decision 7). `lab.test` served 1000, then `lab-test` was turned off at
+/// holds now. `lab.test` served 1000, then `lab-test` was turned off at
 /// 1000 + 2^31, which RFC 1982 does not order with the row. The rollback to the revision at 1000
 /// lands, its dry run and its publish stop the zone with the reason, which names the restart, and
 /// no row is written. The control: turned off at 990, behind the row, the rollback serves 1000,

@@ -1,10 +1,9 @@
-//! The connector: a stream to a destination, direct or through the proxy of a route
-//! (`11-console-parity/08-outbound-proxy.md`, "The connector").
+//! The connector: a stream to a destination, direct or through the proxy of a route.
 //!
 //! It opens no socket of its own and looks up no name. The caller's `open` makes the one socket,
 //! to the proxy or to a direct address. Every check that needs no network runs before `open`, so a
 //! refusal of the credential or of the destination opens no socket at all (review OB-001). The
-//! deadline holds before each step, during it and after it (review OC-P-005).
+//! deadline holds before each step, during it and after it.
 //!
 //! [`connect_gated`] takes a hook of the caller, which each step that sends something polls
 //! inside: the open of the socket on its first poll, and each write to the proxy on each of its

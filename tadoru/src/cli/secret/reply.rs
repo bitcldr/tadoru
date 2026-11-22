@@ -1,4 +1,4 @@
-//! The reader of an answer of the routes of the secrets, for `online` (review SK-Y-001).
+//! The reader of an answer of the routes of the secrets, for `online`.
 //!
 //! An answer can hold what a process on the socket was sent back, so no part of it may be copied
 //! where nothing wipes it. The body is in a wiped buffer, and this reads it in place:

@@ -1,4 +1,4 @@
-//! The stored result of each change of records through the API (ADR-095, Decision 6).
+//! The stored result of each change of records through the API.
 //!
 //! One row for each key of a caller: the command it names, what the request was, its result and
 //! the answer that the route sent. A repeat of the key gets that answer again. The meaning of the
@@ -66,7 +66,7 @@ pub use kinds::{
 /// The answer is the status and the body. Its `ETag` is the version as a strong tag, `"` and the
 /// 32 hex digits in lowercase and `"`, so the row keeps no tag of its own: a tag that names
 /// another version cannot be stored. No answer is a `429` or a `503`, because those say "send it
-/// again" and record no row (ADR-095 Decision 9).
+/// again" and record no row.
 ///
 /// The bounds are those of ADR-095, each counted in octets:
 /// - the precondition: the field lines of `If-Match` joined with `, `, 1 to 1,024 octets, the
@@ -174,7 +174,7 @@ pub(super) const MIGRATION_9: &str = "
 /// The state follows the result in one direction alone. SQLite cannot check at the commit, so a
 /// transaction that settles a row and commits without the state of its command leaves that command
 /// at `received`. `settle_record_change` writes both in one transaction, and the start finds such
-/// a command and moves it to the state that follows its result (task 2b3 of `07-zone-types.md`).
+/// a command and moves it to the state that follows its result.
 pub(super) const MIGRATION_10: &str = "
     CREATE TRIGGER record_change_starts_unsettled
       BEFORE INSERT ON record_changes
@@ -292,7 +292,7 @@ pub(super) const MIGRATION_10: &str = "
 ";
 
 /// Migration 11: what the quotas of record changes count, the era of a restore, and the indexes
-/// of the counts, of the prune of the window and of the bound of the audit (ADR-095 Decision 10).
+/// of the counts, of the prune of the window and of the bound of the audit.
 /// Every statement of it is here, so no later change of the stack edits a migration that a ledger
 /// may have recorded; the queries that read the indexes come with tasks 2c1b, 2c2 and 2c3.
 ///
@@ -365,7 +365,7 @@ pub(super) const MIGRATION_11: &str = "
     END;
 ";
 
-/// Migration 12: the audit of record changes, kept whole by the ledger (ADR-095 Decision 10).
+/// Migration 12: the audit of record changes, kept whole by the ledger.
 ///
 /// - A ledger that holds a command with the prefix `records:` that is not a command of a record
 ///   change, of origin `api` with no revision and no generation, stops the migration, which names
@@ -742,7 +742,7 @@ pub(super) mod tests {
     }
 
     /// Each of the 16 sets of the four counts, each count on its own, for each kind and each
-    /// result, beside the smallest row of that kind and result (review RC-P-002). An import that
+    /// result, beside the smallest row of that kind and result. An import that
     /// holds what it did keeps all four and no other set, and every other row keeps none.
     #[test]
     fn the_counts_come_all_four_or_none() {

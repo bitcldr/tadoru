@@ -43,11 +43,11 @@ type HealthStatusProps = {
   retry: Retry
 }
 
-// One icon beside the title of the overview says the health of the server
-// (ADR-056). Its popup says "All systems normal", or names each problem with
+// One icon beside the title of the overview says the health of the server.
+// Its popup says "All systems normal", or names each problem with
 // a link to the page that fixes it, and says since when the server runs. The
 // problem of blocking comes from the switch in the top bar, so a change shows
-// at once (ADR-020). While a timed off runs, the icon renders again each
+// at once. While a timed off runs, the icon renders again each
 // second, so the problem goes away at its end. Before the first read of the
 // switch, the timed off of the health answer stands in. The live region stays
 // in place, so a screen reader hears a first read that fails.

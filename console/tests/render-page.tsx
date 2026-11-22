@@ -1,5 +1,5 @@
-// Renders one page of the console as the dashboard does, for the rendered tests of a page
-// (ADR-088). The page sits in a router with an address in memory, inside the providers of the root
+// Renders one page of the console as the dashboard does, for the rendered tests of a page.
+// The page sits in a router with an address in memory, inside the providers of the root
 // route and the contexts of the dashboard frame: the leave guard, the blocking switch and the crumb.
 // The sidebar and the top bar stay out, so a test reads only the page. The server is a stub of
 // fetch that answers each Request by its method and its path.

@@ -5,11 +5,9 @@
 //! set or the new one, and a crash anywhere before the pointer moves leaves a
 //! directory that nothing names.
 //!
-//! That is also what lets the cache key carry a generation number (ADR-004): an
+//! That is also what lets the cache key carry a generation number: an
 //! entry made under an older configuration is stale by definition, so a lookup
 //! misses instead of the cache being walked for entries to throw away.
-//!
-//! See `docs/03-config-store-and-api/03-generations.md`.
 
 pub mod marks;
 
@@ -107,35 +105,34 @@ pub struct ConfigGeneration {
     /// Files the parent had and this one does not. An absent file is otherwise
     /// indistinguishable from one that failed to copy.
     pub deletions: Vec<PathBuf>,
-    /// Where the journal of each zone that has one stood when this generation was made
-    /// (`09-authoritative-zones/05-dynamic-updates.md`, ADR-070). A generation written before
+    /// Where the journal of each zone that has one stood when this generation was made.
+    /// A generation written before
     /// journals existed reads with none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub journals: Vec<ZoneMarks>,
     /// The ids of the zones whose journal this generation cannot mark, for example a zone that the
-    /// parent marked, after a rollback (ADR-074). A later generation does not mark them either,
+    /// parent marked, after a rollback. A later generation does not mark them either,
     /// until a checkpoint, a thaw, a lost, cut or remade journal, or a rollback or a restore that
-    /// records its own marks, binds the journal to the files again
-    /// (`09-authoritative-zones/05-dynamic-updates.md`).
+    /// records its own marks, binds the journal to the files again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unmarked: Vec<String>,
-    /// The thaw of each zone that this generation thaws (`09-authoritative-zones/06-freeze-thaw.md`).
+    /// The thaw of each zone that this generation thaws.
     /// Activating the generation commits the thaw, and the thaw transaction is appended after it,
     /// so a start that finds the journal without it appends it from this. A generation written
     /// before thaws existed reads with none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub thaws: Vec<ThawRecord>,
     /// Each serial that this generation moved past the serial witness in the text of a
-    /// `records.zone` (`12-zone-replication/01-serial-witness.md`, task 9c). A generation written
+    /// `records.zone`. A generation written
     /// before the witness reads with none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub moves: Vec<MoveRecord>,
     /// 16 random bytes of this record alone, which the entity tag of a read of the configuration
-    /// names (ADR-099). A restore rolls the count of revisions back, so a revision number can come
+    /// names. A restore rolls the count of revisions back, so a revision number can come
     /// again for other files, and its record then has another nonce. A record that an older build
     /// wrote has none, and the tag names it by the digest of its bytes instead
     /// ([`ConfigGeneration::identity`]). The version of the records of a zone names no nonce: it
-    /// names the files and the journal of the zone (ADR-095). A value that is not 16 bytes does
+    /// names the files and the journal of the zone. A value that is not 16 bytes does
     /// not read, so no record carries an empty or a short one.
     #[serde(
         default,
@@ -168,14 +165,14 @@ pub struct ThawRecord {
     /// thaw read it from the configuration root. `None` where the thaw moved no serial. The
     /// projection of this generation takes a `records.zone` in the root with this digest as the
     /// text of this server, and writes the bumped text over it with no copy, so neither a crash
-    /// before the projection nor the projection itself keeps the edit at its old serial
-    /// (`09-authoritative-zones/06-freeze-thaw.md`). It is no field of the journal transaction.
+    /// before the projection nor the projection itself keeps the edit at its old serial.
+    /// It is no field of the journal transaction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bumped_from: Option<[u8; 32]>,
 }
 
 /// A serial that a generation moved past the serial witness in the text of the `records.zone` of
-/// one zone (`12-zone-replication/01-serial-witness.md`). The projection of the generation takes a
+/// one zone. The projection of the generation takes a
 /// `records.zone` in the root with the digest `replaced` as the text of this server, and writes the
 /// moved text over it with no copy, as it does for the text that a bumped thaw replaced. So a crash
 /// before the projection does not leave the edit at its old serial to be read as a new edit.
@@ -440,8 +437,8 @@ impl Generations {
     ///
     /// Here rather than on the config manager, so a reader does not have to open
     /// the manager to read. Opening it creates directories and migrates a
-    /// database, which is more than `tadoru config show` should do
-    /// (`06-config-cli.md`). Found by review.
+    /// database, which is more than `tadoru config show` should do.
+    /// Found by review.
     pub fn files(&self, revision: u64) -> Result<FileSet, ConfigError> {
         crate::command::read_set(&self.directory(revision))
     }
@@ -562,7 +559,7 @@ impl Generations {
                 verify(&staging, &generation)?;
                 // The record itself, before the rename, so a record that the ledger cannot hold
                 // leaves no revision behind. The judgment of a command checked its bound already;
-                // this holds every other stage, a test's too (task 10e).
+                // this holds every other stage, a test's too.
                 admit_record(&self.root, generation.to_bytes()?.len())?;
                 Ok(generation)
             });
@@ -678,8 +675,8 @@ impl Generations {
     /// Write every file of the set under `staging`, and say what was written.
     ///
     /// A master file of a zone or a list file that `parent`, the directory of the generation this
-    /// one follows, holds with the same bytes is a hard link to that file rather than a copy
-    /// (`09-authoritative-zones/04-zone-files.md`). A file of a generation is never written after
+    /// one follows, holds with the same bytes is a hard link to that file rather than a copy.
+    /// A file of a generation is never written after
     /// its stage, so the link shares nothing that changes, and a change to `server.toml` no longer
     /// copies a zone or a list of 16 MiB. Every other file is a copy, as
     /// [`links_between_generations`] says why.
@@ -948,8 +945,8 @@ impl Generations {
     }
 
     /// Every revision on disk, smallest first, as [`Generations::revisions_strict`] gives them, or
-    /// the error where the store is not there as well. For the revisions that a rollback can reach
-    /// (`10-web-console/04-revision-history.md`): `prepare` makes the store when the owner opens it,
+    /// the error where the store is not there as well. For the revisions that a rollback can reach:
+    /// `prepare` makes the store when the owner opens it,
     /// so a store that is not there is a loss, and it must not read as "nothing kept". It reads
     /// outside the lock of the applier, so an entry that a prune deletes between the read of the
     /// directory and the read of its metadata is not kept, and not an error.
@@ -1162,8 +1159,8 @@ fn verify(directory: &Path, generation: &ConfigGeneration) -> Result<(), ConfigE
         ),
         other => other.into_config("generation"),
     };
-    // The entries under a name that the walk skips, which an older build recorded
-    // (`04-command-write-path.md`). The walk never reads them, so their directories are held, and
+    // The entries under a name that the walk skips, which an older build recorded.
+    // The walk never reads them, so their directories are held, and
     // their times taken, before the walk, and each is read from its held directory after it. The
     // times of those directories and of the root are looked at once all is read, so a file
     // renamed over another in them between the walk and these reads stops the check: the bytes
@@ -1282,7 +1279,7 @@ fn verify(directory: &Path, generation: &ConfigGeneration) -> Result<(), ConfigE
 /// files of zones are what made a stage costly: 200 zones and 16 MiB each, against a few
 /// configuration files of 4 MiB at most. A list file holds 16 MiB too, and changes far less often
 /// than the settings beside it, so ten kept generations hold one copy of a list that did not
-/// change (ADR-337). So both share, and each configuration file stays a copy of its own, which a
+/// change. So both share, and each configuration file stays a copy of its own, which a
 /// rollback can reach where one is damaged. A bound by size was the first version, and review
 /// found that nothing changes at any one size.
 fn links_between_generations(path: &Path) -> bool {
@@ -2139,7 +2136,7 @@ mod tests {
         set
     }
 
-    /// A list file is linked as a master file is (ADR-337): two generations that differ in
+    /// A list file is linked as a master file is: two generations that differ in
     /// `server.toml` share an unchanged list, one file under two names. A changed list is written
     /// new. A parent list damaged on the disk fails the link, and the list is a copy that verifies.
     #[cfg(unix)]

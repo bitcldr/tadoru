@@ -69,7 +69,7 @@ pub fn owner_of<'a>(blocking: &'a Blocking, id: &SourceId) -> Result<Owner<'a>, 
 
 impl Unowned {
     /// The `409` of this refusal of `act` on source `id`, with `file` the place of its list. The
-    /// words of the upload are as they were before the delete came (task 20).
+    /// words of the upload are as they were before the delete came.
     pub fn problem(&self, id: &SourceId, act: Act) -> Problem {
         let place = place_of(id);
         let problem = match self {

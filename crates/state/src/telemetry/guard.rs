@@ -11,7 +11,7 @@
 //!   `/proc/self/status`, and interrupts a statement of the store whose growth of that size passes a
 //!   quarter of the room. The measure is of the whole process: a growth elsewhere in the server,
 //!   such as a busy cache, can interrupt a read of telemetry. That fails safe, and only telemetry
-//!   pays (decision 665).
+//!   pays.
 //! - **At most [`READERS`] readers at once**: the routes, the fold and the recount. A reader past
 //!   them waits [`READ_WAIT`], then is refused.
 //!
@@ -59,7 +59,7 @@ impl Guard {
     }
 
     /// A watch for one connection, from the resident size now. Where it does not read, the first
-    /// check takes it (review SR-A-008).
+    /// check takes it.
     pub(crate) fn watch(self) -> Watch {
         Watch {
             limit: self.limit,
@@ -92,7 +92,7 @@ impl Watch {
 
     /// Whether the resident size grew past the limit since the baseline, or cannot be measured.
     /// A baseline that did not read is taken now. A size that does not read stops the statement,
-    /// with a warning: the guard fails safe, and only telemetry pays (review SR-A-008).
+    /// with a warning: the guard fails safe, and only telemetry pays.
     pub(crate) fn passed(&self) -> bool {
         let Some(now) = resident() else {
             tracing::warn!(target: TARGET,
@@ -212,7 +212,7 @@ pub(crate) mod writer {
         WATCH.with(|slot| *slot.borrow_mut() = Some(watch));
     }
 
-    /// Forget the watch of this thread's writer: its store turned off (task 19b).
+    /// Forget the watch of this thread's writer: its store turned off.
     pub(crate) fn let_go() {
         WATCH.with(|slot| *slot.borrow_mut() = None);
     }

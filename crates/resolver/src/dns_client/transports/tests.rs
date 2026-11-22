@@ -16,7 +16,7 @@ fn the_tls_clients_give_a_quic_client() {
 }
 
 /// A TLS client that quinn cannot take keeps the reason of quinn, so an attempt says it rather than
-/// that the machine has no trust store (review DQ9-A-007). Here the provider lacks the cipher suite
+/// that the machine has no trust store. Here the provider lacks the cipher suite
 /// of the Initial packets.
 #[test]
 fn a_tls_client_that_quinn_cannot_take_keeps_its_reason() {

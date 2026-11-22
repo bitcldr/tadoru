@@ -1,4 +1,4 @@
-//! A server named by its host name (task 15): the lookup, the rule on each address, the pin, the
+//! A server named by its host name: the lookup, the rule on each address, the pin, the
 //! time of the lookup, and the lines of the log. A fake lookup gives the answers where the test is
 //! about the task, and the real `DnsService` where it is about the lookup itself. Each wait has a
 //! bound: a paused clock, the cut of the lookup, or five seconds that fail rather than hang.
@@ -472,7 +472,7 @@ async fn refused_addresses_alone_send_no_query() {
 }
 
 /// 32 refused addresses before one that passes: the rule reads them all and pins the 33rd, and
-/// the answer shows 32 (review CN-P-003). 40 refused alone: `refused`, 32 shown, and the count of
+/// the answer shows 32. 40 refused alone: `refused`, 32 shown, and the count of
 /// the rest. Break: bound the addresses before the rule.
 #[tokio::test]
 async fn the_bound_of_what_is_shown_hides_no_allowed_address() {
@@ -705,7 +705,7 @@ async fn a_tcp_host_name_is_asked_over_tcp_alone() {
 /// `h3://` with a host name, against a resolver of HTTP/3 on loopback. The name of its certificate
 /// is pinned to `127.0.0.1` and answers with the status 200 over `h3`. Another host name on the
 /// same pinned address, with the same trusted roots, fails at TLS, because the certificate is
-/// checked against the host name (review CN-P-006). Break: map a named `h3` to `https`, or send no
+/// checked against the host name. Break: map a named `h3` to `https`, or send no
 /// server name.
 #[tokio::test]
 async fn an_h3_host_name_is_asked_over_http3_and_its_certificate_is_checked() {
@@ -778,7 +778,7 @@ async fn the_real_service_looks_the_name_up() {
 
 /// The rebinding check of the real lookup: an upstream answers the name with `10.0.0.1`. With the
 /// check on, the query is `unresolved` with the hint. With it off, the address comes back, the
-/// rule takes it as a private address, and it is pinned (review CN-P-004). Break: take the check
+/// rule takes it as a private address, and it is pinned. Break: take the check
 /// out of the lookup.
 #[tokio::test]
 async fn the_rebinding_check_holds_the_lookup() {
@@ -813,7 +813,7 @@ async fn the_rebinding_check_holds_the_lookup() {
     }
 }
 
-/// The cut of the route ends its wait, not the resolution (review CN-P-001). The upstream holds
+/// The cut of the route ends its wait, not the resolution. The upstream holds
 /// its answer of A. The route cuts its lookup at 100 ms and answers `timeout`, and its permit is
 /// free for the next query. A second subscriber of the same name, which waits as the route cut
 /// its wait, gets the address once the upstream answers, and the upstream saw one A query: the
@@ -858,7 +858,7 @@ async fn the_cut_leaves_the_resolution_to_its_other_subscribers() {
 /// The lines of a lookup through the real pipeline with `store_names` off: from the start, and
 /// turned off while the upstream holds its answer of a private address. No line holds the host
 /// name. An alias into a zone of this server is the exception: its line keeps the target, a name
-/// of the operator's network, and not the host name (review CN-P-002). Break: log the refusal by
+/// of the operator's network, and not the host name. Break: log the refusal by
 /// the setting of the start of the resolution.
 #[tokio::test]
 async fn no_line_of_a_lookup_holds_the_host_name_with_names_off() {
@@ -988,7 +988,7 @@ async fn the_line_of_a_refused_host_name_holds_its_addresses() {
 
 /// A lookup that panics fails its query alone: the line of the supervisor, and the next query
 /// runs. Two tasks each hold such a panic, the task of the network part and the task of the ask, so
-/// no single break of one of them fails this test, and it names none (review CN-A-005). It fails
+/// no single break of one of them fails this test, and it names none. It fails
 /// where neither holds the panic.
 #[tokio::test]
 async fn a_lookup_that_panics_fails_its_query_alone() {
@@ -1053,7 +1053,7 @@ fn forwarding_to(upstream: Upstream, deadline: Duration, case: bool) -> DnsServi
 
 /// An upstream that never answers: the route cuts its lookup before the deadline of the
 /// resolution, so the query is `timeout` and its problem names the cut, not the SERVFAIL that the
-/// deadline of the resolution would give, with the hint of the rebinding check (review CN-A-002).
+/// deadline of the resolution would give, with the hint of the rebinding check.
 /// The resolution deadline is 400 ms, under the 3,000 ms of the attempt. Break: cut the lookup at
 /// `timeout_ms` alone.
 #[tokio::test]
@@ -1139,7 +1139,7 @@ async fn a_joined_resolution_that_runs_out_of_time_is_a_timeout() {
 
 /// A reload shortened the deadline of a resolution after the route read it: the route reads
 /// 10 s, and the service has 400 ms. The lookup answers SERVFAIL by its own deadline before the cut
-/// of the route, and the query is `timeout`, not `unresolved` (task 15c). Break: read a lookup that
+/// of the route, and the query is `timeout`, not `unresolved`. Break: read a lookup that
 /// ran out of time as its SERVFAIL.
 #[tokio::test]
 async fn a_deadline_shortened_after_the_read_is_a_timeout() {
@@ -1240,7 +1240,7 @@ async fn chainless_upstream() -> (SocketAddr, Arc<AtomicUsize>, Arc<resolver::Va
 /// A validating service whose upstream answers A and AAAA of the host name at once, signed, and
 /// never answers a chain question. The chase of each reply runs out of the resolution deadline of
 /// 400 ms, which a reload set after the route read 10 s, and neither type answers NXDOMAIN. The
-/// query is `timeout`, with no hint of the rebinding check (task 15c, review CR-X-001). Break:
+/// query is `timeout`, with no hint of the rebinding check. Break:
 /// answer the deadline of a chase with `Unjudged::Unknown` in `pipeline`.
 #[tokio::test]
 async fn a_chase_that_runs_out_of_time_is_a_timeout() {
@@ -1327,7 +1327,7 @@ async fn a_chain_question_that_times_out_is_a_timeout() {
 }
 
 /// AAAA cut and A NXDOMAIN: the NXDOMAIN says that the name holds nothing, so the query is
-/// `unresolved`, not `timeout` (review CN-A-006). Break: let the cut win.
+/// `unresolved`, not `timeout`. Break: let the cut win.
 #[tokio::test(start_paused = true)]
 async fn an_nxdomain_comes_before_the_cut() {
     let (lookup, _) = scripted(|_, qtype, _| match qtype {
@@ -1360,7 +1360,7 @@ async fn an_nxdomain_comes_before_the_cut() {
 
 /// The warning of a reply in another case, for the lookup of the DNS client, after a reload that
 /// turns names off while the upstream holds its reply: the warning is written and holds no host
-/// name (review CN-X-001). The lookup of the server never names its question in a line of the
+/// name. The lookup of the server never names its question in a line of the
 /// resolver, so the reload cannot meet a name there. Break: let a lookup of the server name its
 /// question in the resolver (`names_outside` without the origin).
 #[tokio::test]

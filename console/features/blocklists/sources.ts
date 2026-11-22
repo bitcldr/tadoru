@@ -1,7 +1,7 @@
 // The members of one [[source]] of blocking.toml, the inputs of its dialog,
 // and the entry that the dialog gives back. A test holds the members to the
 // schema BlockingSource of tests/fixtures/openapi.json. The design is in
-// docs/03-filter/02-blocklists.md, under "Change the sources" (ADR-040), and
+// docs/03-filter/02-blocklists.md, under "Change the sources", and
 // the action of a source in docs/07-parity/03-blocklists.md, under "What the
 // list does".
 

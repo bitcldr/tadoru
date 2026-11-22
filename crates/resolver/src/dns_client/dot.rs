@@ -145,7 +145,7 @@ pub(super) fn server_name(name: &PeerName) -> Result<ServerName<'static>, String
     }
 }
 
-/// The outcome of a handshake that failed with `error` (reviews DD-A-003 and DD-P-006, decision 515).
+/// The outcome of a handshake that failed with `error`.
 /// An error of rustls, such as a certificate that does not pass, is `tls` with its reason. A peer
 /// that ends the stream in the handshake, by a close with no TLS octet, a reset, an abort or a
 /// broken pipe, is `tls` too, because TCP connected and TLS failed. Any other kind reads as for any

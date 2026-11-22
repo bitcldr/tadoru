@@ -1,5 +1,5 @@
 //! The body of a request of HTTP/3, which streams from its stream, and the fate of that body,
-//! which the task of the request reads while the router owns the body (review H3-P-005).
+//! which the task of the request reads while the router owns the body.
 
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -137,7 +137,7 @@ impl Fate {
     }
 
     /// Resolves with `H3_REQUEST_CANCELLED` once the client resets the receive half that the body
-    /// gave back, and never while the body is alive or after its data ended (review H3-X-201).
+    /// gave back, and never while the body is alive or after its data ended.
     ///
     /// It reads that half and drops what it reads, as h2 does with a body that its handler
     /// dropped, so the client can send to its end, and a reset shows at once. A reset with

@@ -7,8 +7,7 @@
 //! This module builds that configuration and installs a new one on a running endpoint. A change
 //! of certificate rebuilds it, as it rebuilds the configurations of DoT and DoH. It also runs the
 //! accept loop, whose places last until quinn drops each connection: an endpoint runs on the
-//! runtime of [`http3_quic::tracking`], which ties the places of a connection to its driver
-//! (`11-console-parity/07-web-service.md`, task 20b). See `docs/08-encrypted-transports/03-doq.md`.
+//! runtime of [`http3_quic::tracking`], which ties the places of a connection to its driver.
 
 use std::future::Future;
 use std::io;
@@ -31,7 +30,7 @@ use crate::telemetry::QUIC_CONNECTIONS_HELD;
 /// The protocol an endpoint serves.
 ///
 /// An enum rather than a trait, because the two differ in two values of one configuration and in
-/// the function that serves a connection (ADR-006).
+/// the function that serves a connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Protocol {
     /// DNS over QUIC, RFC 9250.
@@ -72,7 +71,7 @@ impl Protocol {
     /// does: an answer to a query with no OPT record cannot carry the padding option of EDNS, and
     /// RFC 9250 section 5.4 asks for every DoQ answer to be padded. HTTP/3 does not: RFC 8484 does
     /// not ask for padding of every answer, so DoH pads with the EDNS option alone, on both HTTP
-    /// versions (`08-encrypted-transports/05-padding.md`).
+    /// versions.
     pub fn pads_datagrams(self) -> bool {
         match self {
             Self::Doq => true,
@@ -81,7 +80,7 @@ impl Protocol {
     }
 
     /// The transport of a query on this protocol: DoQ is `quic`, and DoH on HTTP/3 is `h3`, apart
-    /// from `https` (decision 678).
+    /// from `https`.
     pub fn transport(self) -> pipeline::Transport {
         match self {
             Self::Doq => pipeline::Transport::Quic,
@@ -141,8 +140,7 @@ impl std::fmt::Display for ConfigError {
 impl std::error::Error for ConfigError {}
 
 /// The ticket keys of the QUIC endpoints of one certificate. DoQ and DoH3 share them, so one
-/// certificate holds two generations of keys in all, and a new certificate makes new ones
-/// (ADR-305).
+/// certificate holds two generations of keys in all, and a new certificate makes new ones.
 #[derive(Clone, Debug)]
 pub struct TicketKeys(Arc<crate::tickets::Tickets>);
 
@@ -178,8 +176,7 @@ impl Default for TicketKeys {
 ///   that `encrypted_allow_recursion` relies on the handshake to prevent.
 ///
 /// Tickets stay, so a resumed handshake still skips the certificate. It still proves the address.
-/// Each ticket key of `keys` opens tickets for 12 hours after it was made, by either clock
-/// (ADR-305).
+/// Each ticket key of `keys` opens tickets for 12 hours after it was made, by either clock.
 pub fn tls_config_with(
     certified: CertifiedKey,
     protocol: Protocol,
@@ -266,7 +263,7 @@ fn fixed(mut config: quinn::ServerConfig) -> quinn::ServerConfig {
 /// An endpoint on a socket that [`bind`] opened, IPv6 only where it is IPv6, so a peer of it in the
 /// IPv4-mapped form is forged. [`Bound::endpoint`] makes one, and [`accept`] takes nothing else,
 /// so an endpoint on a socket of both families, whose IPv4 clients arrive in that form, cannot
-/// reach the accept loop that refuses them (`04-blocking-and-first-deploy/05-client-identity.md`).
+/// reach the accept loop that refuses them.
 ///
 /// It never gives the `quinn::Endpoint` out. A caller with the endpoint could `rebind` it to a
 /// socket of both families, or `set_server_config` it to a configuration that allows migration,
@@ -429,7 +426,7 @@ impl Live {
 /// How many attempts weigh on the threshold of a Retry before an attempt from an address that
 /// nothing proved gets one: the handshakes in progress, and the attempts from such an address that
 /// took no seat of their client, until quinn drops them. So forged sources whose handshakes fail,
-/// or that are closed after one, hold at most this many places (review DB-P-001).
+/// or that are closed after one, hold at most this many places.
 const HANDSHAKES: usize = 64;
 
 /// How long a handshake can take, the deadline of the DoT handshake.
@@ -461,7 +458,7 @@ impl Limits {
 ///
 /// The bind runs in the preflight of a configuration change, outside the runtime. quinn needs the
 /// runtime to start an endpoint, so [`Bound::endpoint`] runs at the commit, as a TCP listener
-/// starts to accept there (`03-config-store-and-api/07-hot-reload.md`).
+/// starts to accept there.
 #[derive(Debug)]
 pub struct Bound {
     address: SocketAddr,
@@ -478,8 +475,7 @@ impl Bound {
         self.address
     }
 
-    /// The handle on the socket, which keeps the buffers of its bind as its defaults
-    /// (`11-console-parity/06-transport-settings.md`).
+    /// The handle on the socket, which keeps the buffers of its bind as its defaults.
     pub fn handle(&self) -> &crate::handle::Udp {
         &self.handle
     }
@@ -541,8 +537,7 @@ pub fn bind(address: SocketAddr) -> io::Result<Bound> {
 
 /// [`bind`] for `entry`, bound to its device where it names one, with the buffers of `buffers` set
 /// on the socket after its handle has read the defaults and before its bind. What each set gave
-/// stays in the [`Bound`] for the commit that serves it
-/// (`11-console-parity/06-transport-settings.md`).
+/// stays in the [`Bound`] for the commit that serves it.
 pub fn bind_with(
     entry: &tadoru_core::ListenEntry,
     buffers: crate::handle::Buffers,
@@ -566,9 +561,8 @@ pub fn bind_with(
 /// the attempts that weigh on the threshold of a Retry, and the latch that refuses every new
 /// attempt once quinn started a connection whose driver took no places. One value for the life of
 /// the process, so a listener that a reload retires still holds the places of its connections
-/// while a new one serves (decision 844). A place counts from the admission of an attempt until
-/// quinn dropped its connection and every task of the server that holds the connection ended
-/// (`08-encrypted-transports/03-doq.md`).
+/// while a new one serves. A place counts from the admission of an attempt until
+/// quinn dropped its connection and every task of the server that holds the connection ended.
 #[derive(Debug, Clone)]
 pub struct Places {
     /// The connections that hold a place, with the gauge of [`QUIC_CONNECTIONS_HELD`] set under
@@ -706,8 +700,7 @@ impl Places {
     }
 
     /// A build without debug assertions holds neither hook above. Twins of their names make such a
-    /// build fail to compile where the gate is lost
-    /// (`03-config-store-and-api/04-command-write-path.md`).
+    /// build fail to compile where the gate is lost.
     #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
     #[allow(dead_code)]
     fn with_budget() {}
@@ -762,7 +755,7 @@ impl Places {
     }
 
     /// Wait at the meeting of `point`, where a test set one. The lock of the meeting is let go
-    /// first, so each loop reaches the meeting (review DQ-X-102).
+    /// first, so each loop reaches the meeting.
     #[cfg(test)]
     fn met(&self, point: Point) {
         let meet = lock(&self.meet).clone();
@@ -860,7 +853,7 @@ pub struct Admission {
 impl Admission {
     /// `work`, which holds the places of this connection until it drops. A task of a stream or a
     /// request holds quinn streams, so the state of the connection, and the cancel of a `JoinSet`
-    /// only runs later, so each such task runs in this (review DB-X-101).
+    /// only runs later, so each such task runs in this.
     pub fn holding<F: Future>(&self, work: F) -> Holding<F> {
         Holding {
             work: Box::pin(work),
@@ -871,7 +864,7 @@ impl Admission {
 
 /// The serving of a connection, or a task of one of its streams or requests, and the places of the
 /// connection. The fields drop in their order: the work first, with every handle of the connection
-/// that it owns, then the places, so they come back only after it (reviews DB-Y-101, DQ-X-101).
+/// that it owns, then the places, so they come back only after it.
 pub struct Holding<F> {
     work: Pin<Box<F>>,
     _held: Held,
@@ -944,8 +937,7 @@ pub async fn accept<F, Fut>(
 /// Accept connection attempts until the endpoint closes, and serve each one with `serve`.
 ///
 /// A QUIC attempt arrives before anything proves its source address, unlike a TCP accept. So the
-/// checks run in this order, in the loop, each before any state is spent
-/// (`08-encrypted-transports/03-doq.md`):
+/// checks run in this order, in the loop, each before any state is spent:
 ///
 /// 0. A peer in the IPv4-mapped form is ignored and counted, before anything else reads it.
 /// 1. Once an accept started a connection whose driver took no places, every new attempt is
@@ -1019,8 +1011,7 @@ fn admit(
 ) -> Option<Admitted> {
     let transport = protocol.label();
     // A peer in the mapped form is a forged IPv6 source on this IPv6 only socket. It is ignored
-    // before anything counts it or answers it, so it costs no state and gets no Retry
-    // (`04-blocking-and-first-deploy/05-client-identity.md`).
+    // before anything counts it or answers it, so it costs no state and gets no Retry.
     let Some(client) = crate::peer_of(incoming.remote_address(), protocol.transport().label())
     else {
         incoming.ignore();
@@ -1173,7 +1164,7 @@ async fn connected<F, Fut>(
     };
     // The future of `serve` owns the connection, its streams and all that the handler keeps, and
     // a handler can give its admission back before them. So the places come back only after the
-    // whole future, at its end or at its cancel (review DQ-X-101).
+    // whole future, at its end or at its cancel.
     Holding {
         work: Box::pin(serve(connection, admission)),
         _held: held,

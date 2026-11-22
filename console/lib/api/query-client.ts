@@ -1,6 +1,6 @@
-// The cache of the answers of the server (ADR-046). app/main.tsx makes the one client, and the tests
+// The cache of the answers of the server. app/main.tsx makes the one client, and the tests
 // make their own. The cache lives in memory only: the console adds no persister, so no answer goes
-// to web storage (ADR-003).
+// to web storage.
 import { QueryClient } from "@tanstack/query-core"
 
 import type { Problem } from "./problem.ts"
@@ -16,7 +16,7 @@ declare module "@tanstack/query-core" {
 // The defaults of 07-server-state.md, "Queries".
 // - No retry of a read: a failed read shows its error and "Try again". No resend of a change: the
 //   resends of a save are the rules of ADR-023.
-// - No read on focus or on reconnect. A page reads on open, on "Read again" and on its poll (ADR-009).
+// - No read on focus or on reconnect. A page reads on open, on "Read again" and on its poll.
 // - networkMode "always": a read or a change while the browser says "offline" still goes out, and
 //   gives the network problem, so a save never waits.
 // - staleTime 0: a key that a change marks reads again at once.

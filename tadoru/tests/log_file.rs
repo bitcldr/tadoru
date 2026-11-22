@@ -1,4 +1,4 @@
-//! The log file through the built binary (`11-console-parity/04-logs-and-stats.md`, task 11): a
+//! The log file through the built binary: a
 //! start with `log_file_days = 1` writes the file of the day in `STATE_ROOT/logs/`, owner-only in
 //! an owner-only directory. It starts with the lines that the ring held since the start, and the
 //! line that says so, and the setup token of a first start is never in it.
@@ -159,7 +159,7 @@ fn name_of_day(at: std::time::SystemTime, ahead: i64) -> String {
 
 /// With `log_local_time = true` in a zone 24 hours east of UTC, the file of the day is named for
 /// the next day in UTC, and its lines carry the offset: the zone of the log reaches the thread
-/// `log-file` through the switch of the applier (review LT-A-004). Break: no `.in_zone(log.zone())`
+/// `log-file` through the switch of the applier. Break: no `.in_zone(log.zone())`
 /// at the switch in `main.rs`, and the file carries the day in UTC.
 #[test]
 fn a_local_zone_names_the_file_of_its_own_day() {

@@ -1,7 +1,7 @@
-//! Tests of the query of `tadoru dig` (11.03 task 17): each option reaches its field of the query,
+//! Tests of the query of `tadoru dig`: each option reaches its field of the query,
 //! the default server of `node.toml`, a lookup through the resolver that the test gives, a
 //! certificate for another name, each transport of a host name, and an answer over each of the six
-//! transports (task 19).
+//! transports.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -493,7 +493,7 @@ async fn an_h3_host_name_is_asked_over_http3() {
 /// `tadoru dig` asks a server of the test on 127.0.0.1 over UDP, TCP, DoT, DoH, DoQ and DoH on
 /// HTTP/3, each named by its scheme, and each answer holds the message and the time that it took.
 /// The text of the command names the transport of the server and of the attempt, with the time,
-/// and the exit code is 0 (11.03 task 19). Breaks: a transport that the command asks over another
+/// and the exit code is 0. Breaks: a transport that the command asks over another
 /// one, or an attempt whose time is not kept.
 #[tokio::test]
 async fn each_transport_answers_with_the_message_and_its_time() {
@@ -1044,7 +1044,7 @@ fn the_errors_of_the_trust_store_are_lines_of_standard_error() {
 
 /// A control or format character in a path of the store is escaped on standard error, so ESC, a
 /// line end or a turn of the direction of the text never reaches the terminal raw, and an ordinary
-/// path stays as it is (review TB-Z-001). Break: write the error raw.
+/// path stays as it is. Break: write the error raw.
 #[test]
 fn a_path_of_the_trust_store_is_escaped_on_standard_error() {
     use tadoru_core::Transport;
@@ -1075,7 +1075,7 @@ fn a_path_of_the_trust_store_is_escaped_on_standard_error() {
 }
 
 /// The whole command over TLS, with `SSL_CERT_FILE` naming a pipe that nobody writes, ends within
-/// its bound, and standard error names the pipe (reviews TB-A-001 and TB-A-008). A child process
+/// its bound, and standard error names the pipe. A child process
 /// runs the command, because the variable is read by the process. Break: open the store without
 /// `O_NONBLOCK` and without the look at the name, and the child waits at the bound; or drop the
 /// lines of the store, and the pipe is not named.
@@ -1150,7 +1150,7 @@ fn a_child_that_asks_over_tls() {
 
 /// The whole command over TLS, with `SSL_CERT_FILE` naming a private key whose begin line holds
 /// its body: standard error names the file and the kind of its fault, and holds neither the key
-/// nor the bytes of its line (review TB-Y-002). A child process runs the command, because the
+/// nor the bytes of its line. A child process runs the command, because the
 /// variable is read by the process. Break: let the error of the PEM parser into the words of the
 /// store.
 #[test]

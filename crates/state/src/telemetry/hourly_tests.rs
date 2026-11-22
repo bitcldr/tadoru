@@ -283,7 +283,7 @@ fn devices_follow_the_clients_switch() {
 /// of its room: a disk of one byte answers `PrivacyNotRead` too. It clears nothing and records
 /// nothing, and the rows of the last run that wait keep their clients. A redaction of `name` does
 /// not fold, so it clears then. After the first reload the redaction of `client` clears, and the
-/// hour keeps two devices, one over UDP and one over HTTPS (decision 237). Breaks: leave the check
+/// hour keeps two devices, one over UDP and one over HTTPS. Breaks: leave the check
 /// out of `do_work`, and the disk of one byte answers `NoRoomToRedact`. Leave out both checks, and
 /// the first redaction clears both rows. Refuse a redaction of `name` too, and the control fails.
 #[test]

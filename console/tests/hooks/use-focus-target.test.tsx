@@ -1,5 +1,5 @@
 // useFocusTarget of hooks/use-focus-target.ts: the rows give their elements through a ref, and a
-// target moves the focus in the render that draws its row, once the page is at its place (UI-9).
+// target moves the focus in the render that draws its row, once the page is at its place.
 import assert from "node:assert/strict"
 
 import { render, screen, waitFor } from "@testing-library/react"

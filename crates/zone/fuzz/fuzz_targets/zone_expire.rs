@@ -63,7 +63,7 @@ use zone::{
 /// The text of one input at most, well inside the limits of a zone.
 const MAX_TEXT: usize = 64 * 1024;
 
-/// The bounds of one sweep (ADR-156 point 8), written here apart from the crate.
+/// The bounds of one sweep, written here apart from the crate.
 const MOST_RECORDS: usize = 1_000;
 const MOST_OCTETS: usize = 1 << 20;
 

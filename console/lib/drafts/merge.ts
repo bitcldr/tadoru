@@ -30,7 +30,7 @@ export function mergeAfterConflict(
   // Where the other revision changed a setting, an edit of the layout alone
   // changed nothing of base, so it is no edit of the user, and theirs wins.
   // Where it did not, the edit stays, so a new empty row stays on the
-  // screen (decision 395). editDraft drops an edit that gives the value of
+  // screen. editDraft drops an edit that gives the value of
   // theirs, with the same rule as an edit of the user, and the second pass
   // drops a layout of rows that gives theirs.
   const changed = Object.keys(edits).filter((key) => !sameIn(key, base, theirs))

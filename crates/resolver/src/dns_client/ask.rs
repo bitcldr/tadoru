@@ -1,5 +1,4 @@
-//! The one entry of the DNS client: the query to any server, over the transport of its target
-//! (`11-console-parity/03-dns-client.md`, "The query", task 10b).
+//! The one entry of the DNS client: the query to any server, over the transport of its target.
 
 use tadoru_core::Encryption;
 use tokio::time::Instant;
@@ -15,14 +14,14 @@ use super::{ClientProtocol, ClientQuery, ClientReply, Gate, Lingering, Transport
 /// `deadline`.
 ///
 /// `deadline` is the absolute end of the network part of the query. Task 14 passes it: the deadline
-/// of the query less the second that it keeps for the conversion (review DT-A-008).
+/// of the query less the second that it keeps for the conversion.
 ///
 /// - A plain server goes to `ask_plain`: one attempt over UDP, with its retry over TCP after TC,
 ///   or one attempt over TCP.
 /// - A server over DoT, DoH on either version of HTTP, or DoQ gets one attempt, which ends at the
 ///   smaller of its `attempt_time` and `deadline`.
 ///
-/// `lingering` is the register of the sockets of the query (decision 518). The attempts over DoQ and
+/// `lingering` is the register of the sockets of the query. The attempts over DoQ and
 /// HTTP/3 add their socket to it, because that socket can stay open past the answer. The owner of the query keeps
 /// the permit of the route until [`Lingering::closed`] ends.
 pub async fn ask(

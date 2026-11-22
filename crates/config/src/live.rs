@@ -7,8 +7,6 @@
 //! whole is what makes it consistent, because there is no moment at which a
 //! query holds one snapshot for the forwarder list and another for the cache
 //! policy.
-//!
-//! See `docs/03-config-store-and-api/07-hot-reload.md`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -34,7 +32,7 @@ pub struct Snapshot {
     pub node: Node,
     pub server: Server,
     /// What this revision blocks: the sources it names, and the operator's own entries
-    /// compiled (`04-blocking-and-first-deploy/01-blocklist-engine.md`). The entries travel
+    /// compiled. The entries travel
     /// here rather than by a path of their own, so a request reads entries and settings from
     /// one revision.
     pub blocking: Blocking,
@@ -48,8 +46,8 @@ pub struct Snapshot {
     /// `GroupId`, and a snapshot without the group list holds a number that resolves to
     /// nothing. Found by review.
     pub clients: Checked,
-    /// The pattern rules of this revision, compiled: one program, and one pair of rule lists per group
-    /// (`04-blocking-and-first-deploy/07-regex-rules.md`). One entry per group of `clients`,
+    /// The pattern rules of this revision, compiled: one program, and one pair of rule lists per group.
+    /// One entry per group of `clients`,
     /// under the group's name, because a name cannot slip the way a position can.
     ///
     /// Compiled here rather than on the query path, because a compile can fail and a query
@@ -57,7 +55,7 @@ pub struct Snapshot {
     /// these, which is the same reason the rest of this struct is built there.
     pub patterns: BTreeMap<GroupName, blocklist::GroupPatterns>,
     /// The names this server answers for itself, compiled from the two files of each zone
-    /// under `zones/` (`04-blocking-and-first-deploy/10-local-zone-lite.md`).
+    /// under `zones/`.
     ///
     /// Compiled while the revision was validated, for the reason `patterns` is: reading a
     /// master file can fail and the commit path cannot. So a zone that reaches here already
@@ -68,7 +66,7 @@ pub struct Snapshot {
     /// not equal to the revision before it.
     pub zones: Arc<zone::Zones>,
     /// The stub zones of the revision, checked against its zones, and the rule of the route of
-    /// each, matched by apex (`09-authoritative-zones/07-zone-types.md`). Empty unless
+    /// each, matched by apex. Empty unless
     /// [`Snapshot::with_stubs`] gives them.
     pub stubs: Arc<zone::Stubs>,
     pub stub_rules: Vec<tadoru_core::StubRule>,
@@ -115,7 +113,7 @@ impl Snapshot {
 }
 
 /// A revision built from its files, before the rules of its zones ran: what a generation, the
-/// recovery and the start build first (`09-authoritative-zones/05-dynamic-updates.md`).
+/// recovery and the start build first.
 ///
 /// Its zones are at their files and unchecked ([`zone::UncheckedZones`]), so nothing serves
 /// them. [`Unserved::serve`] takes a checked set from the caller and gives the [`Snapshot`] to
@@ -162,13 +160,13 @@ impl Unserved {
 /// The signal carries the revision number and nothing else. A `watch` channel
 /// can skip intermediate values, which is exactly right for "there is something
 /// newer" and exactly wrong for anything ordered, so nothing ordered goes
-/// through it (`00-project/01-architecture.md`).
+/// through it.
 #[derive(Debug)]
 pub struct Live {
     current: ArcSwap<Snapshot>,
     changed: watch::Sender<u64>,
-    /// A count that every publish of the zones moves, a new revision and an update alike
-    /// (`12-zone-replication/04-notify.md`). The count says only "the zones changed", so a reader
+    /// A count that every publish of the zones moves, a new revision and an update alike.
+    /// The count says only "the zones changed", so a reader
     /// that skips values reads the zones that run and loses nothing.
     zones_changed: watch::Sender<u64>,
     /// Held while a revision takes effect, and by a second writer that publishes something keyed
@@ -177,8 +175,7 @@ pub struct Live {
     /// The configuration is not the only thing published: the compiled blocklists are a second map,
     /// with a second writer, and a pass over a source decides whether the current revision still
     /// names that source and then stores its set. A revision landing between the decision and the
-    /// store makes the set current under a revision that never asked for it
-    /// (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+    /// store makes the set current under a revision that never asked for it.
     ///
     /// Nothing on the query path takes it. A query reads pointers, and a report that waited for a
     /// writer would put the cost of publishing on the thing being published.
@@ -253,7 +250,7 @@ impl Live {
     /// `publish` a caller wraps. The query path starts using the new revision inside `activate`, so a
     /// lock that covered only the pointer swap left a gap where a second writer read the old revision
     /// while queries were already answered under the new one. It published content for an address
-    /// that revision had moved (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`). Found
+    /// that revision had moved. Found
     /// by review.
     ///
     /// So `activate` runs with the lock held, and it is the one thing here that is not a pointer
@@ -279,7 +276,7 @@ impl Live {
         self.moved_zones();
         // What the transfers of a new revision do not do, once the revision runs: after the
         // publication, so a line names a revision that serves, and outside the lock, so the walk of
-        // the records holds back no other writer (`12-zone-replication/02-axfr.md`). An update of
+        // the records holds back no other writer. An update of
         // the zones alone, `publish_zones`, logs nothing again.
         if new {
             crate::transfer::log_warnings(&published);
@@ -288,7 +285,7 @@ impl Live {
 
     /// Make the query path use these zones, then put them in force here, in the snapshot that runs.
     ///
-    /// For an RFC 2136 update, which changes the zones alone and makes no revision (ADR-075). The
+    /// For an RFC 2136 update, which changes the zones alone and makes no revision. The
     /// revision and every other part of the snapshot stay. `activate` runs first and inside the
     /// publishing lock, as in [`Live::publish_after`]. No signal goes out on [`Live::changed`],
     /// because the signal says a new revision runs, and its readers reload or restart work on it.
@@ -315,7 +312,7 @@ impl Live {
     /// new revision takes, and [`Live::publish_zones`], which an update takes. The value is a
     /// count with no other meaning. A reader reads the zones from [`Live::snapshot`] after each
     /// wake, so the values that a `watch` channel skips lose no change. The task of NOTIFY reads
-    /// the serial of each zone there (`12-zone-replication/04-notify.md`).
+    /// the serial of each zone there.
     pub fn zones_changed(&self) -> watch::Receiver<u64> {
         self.zones_changed.subscribe()
     }
@@ -331,8 +328,7 @@ impl Live {
     /// Run this work with the revision held still.
     ///
     /// For a writer of something keyed to a revision. It reads what is current, decides, and
-    /// publishes, and this is what stops a revision landing in the middle of those three steps
-    /// (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+    /// publishes, and this is what stops a revision landing in the middle of those three steps.
     ///
     /// A closure rather than a returned guard, so the lock cannot be held across an await: this is a
     /// blocking lock, and the work inside it is a pointer swap rather than anything that waits. A
@@ -494,8 +490,7 @@ mod tests {
     ///
     /// The compiled blocklists are that second thing: a pass reads which sources this revision
     /// names and then stores its set, and a revision landing between the two makes content current
-    /// under a revision that never asked for it
-    /// (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+    /// under a revision that never asked for it.
     #[test]
     fn a_revision_waits_for_a_writer_that_holds_the_current_one() {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -547,8 +542,8 @@ mod tests {
     ///
     /// The query path starts answering under the new revision inside that work, so a writer of
     /// something keyed to a revision must not be able to read the older one while it runs. A lock
-    /// that covered only the swap left exactly that gap
-    /// (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`). Found by review.
+    /// that covered only the swap left exactly that gap.
+    /// Found by review.
     #[test]
     fn a_writer_cannot_read_a_revision_while_another_is_taking_effect() {
         use std::sync::atomic::{AtomicBool, Ordering};

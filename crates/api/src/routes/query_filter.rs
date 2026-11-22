@@ -1,4 +1,4 @@
-//! The filters of `GET /api/queries` (`docs/10-web-console/06-query-log.md`, "The filters").
+//! The filters of `GET /api/queries`.
 //!
 //! Each parameter reads into the `Filter` of `state`, or answers a 400 that names what the
 //! parameter takes. No text of a request goes further than this: `state` binds each value.

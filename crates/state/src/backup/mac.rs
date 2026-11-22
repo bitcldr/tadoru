@@ -1,4 +1,4 @@
-//! The keys that a passphrase makes for an archive, and the MAC over its manifest (ADR-380).
+//! The keys that a passphrase makes for an archive, and the MAC over its manifest.
 //!
 //! With a passphrase, a backup runs Argon2id once and records its settings in the manifest.
 //! HKDF-SHA256 splits the output into the key that seals each secret and the key of an HMAC-SHA256
@@ -8,8 +8,6 @@
 //!
 //! An archive written before this has no `keys`: one key straight from Argon2id with the settings
 //! of [`Cost::BEFORE_KEYS`], and no MAC.
-//!
-//! See `docs/03-config-store-and-api/14-backup-restore.md`, "Encryption".
 
 use std::io::Read;
 use std::path::Path;
@@ -46,7 +44,7 @@ const SALT_BYTES: std::ops::RangeInclusive<usize> = 16..=128;
 
 /// The most bytes that the read of the head of an archive takes out of its decompressed stream:
 /// the manifest at its limit, and the headers and the MAC around it. A long-name or PAX header
-/// past it fails the read rather than filling memory (AM-P-001).
+/// past it fails the read rather than filling memory.
 pub const HEAD_LIMIT: u64 = MAX_MANIFEST_BYTES + 64 * 1024;
 
 /// A key of 32 bytes, wiped when it drops.
@@ -56,7 +54,7 @@ pub(super) type Key = Zeroizing<[u8; 32]>;
 const MAC_TEXT: usize = 64;
 
 /// How the key of an archive was made: the settings of Argon2id, and the names of the split and
-/// of the MAC (ADR-380). Absent in an archive written before them.
+/// of the MAC. Absent in an archive written before them.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Keys {
     pub kdf: String,
@@ -80,7 +78,7 @@ impl Keys {
     }
 
     /// Whether this build takes these settings. It runs nothing, so a refused setting costs no
-    /// derivation (AM-P-005).
+    /// derivation.
     ///
     /// # Errors
     ///
@@ -125,7 +123,7 @@ impl Keys {
     }
 }
 
-/// What a restore checked of an archive (ADR-380).
+/// What a restore checked of an archive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Checked {
     /// The MAC, with the passphrase.
@@ -154,7 +152,7 @@ pub(super) struct Cost {
 }
 
 impl Cost {
-    /// What a backup writes (decision 855).
+    /// What a backup writes.
     pub(super) const ARCHIVE: Cost = Cost {
         memory_kib: 65_536,
         passes: 3,
@@ -162,8 +160,7 @@ impl Cost {
     };
 
     /// The settings of an archive with no `keys`, frozen: `Params::DEFAULT` of the crate `argon2`
-    /// when every such archive was written, which a later version of the crate may change
-    /// (AM-P-004).
+    /// when every such archive was written, which a later version of the crate may change.
     pub(super) const BEFORE_KEYS: Cost = Cost {
         memory_kib: 19_456,
         passes: 2,
@@ -275,7 +272,7 @@ impl Sealing {
     }
 
     /// Check the MAC of `text`, in constant time. One refusal for a wrong passphrase and for a
-    /// changed archive, because nothing tells the two apart (AM-P-006).
+    /// changed archive, because nothing tells the two apart.
     pub(super) fn verify(&self, text: &[u8], mac: &[u8; 32]) -> Result<(), StoreError> {
         let Some(key) = self.mac.as_ref() else {
             return Err(refused(String::from("these keys make no MAC")));
@@ -343,7 +340,7 @@ pub struct Head {
 impl Head {
     /// Read the head of the decompressed stream of an archive, and nothing past it: the manifest,
     /// which comes first as a plain file, and the entry after it, which is the MAC where it is
-    /// `manifest.mac`. At most [`HEAD_LIMIT`] bytes, before `tar` reads a header (AM-P-001).
+    /// `manifest.mac`. At most [`HEAD_LIMIT`] bytes, before `tar` reads a header.
     ///
     /// # Errors
     ///

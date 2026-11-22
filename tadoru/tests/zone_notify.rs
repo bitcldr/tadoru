@@ -1,5 +1,5 @@
-//! NOTIFY through the built binary (`12-zone-replication/04-notify.md`). The binary starts the task
-//! of NOTIFY once its start can no longer fail and zone transfers are open (ADR-313 point 8). Each
+//! NOTIFY through the built binary. The binary starts the task
+//! of NOTIFY once its start can no longer fail and zone transfers are open. Each
 //! test here runs the binary against a fake secondary on `127.0.0.1`, which reads each request
 //! through `dns_proto::notify::Received`, the reader of a secondary, and answers NOERROR where the
 //! test asks it to.

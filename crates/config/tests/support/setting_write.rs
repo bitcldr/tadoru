@@ -15,7 +15,7 @@
 //!   each key written as sent, and a key sent and left out at the default of its rule. An
 //!   `Unset` leaves no entry. Every other value of the file is as it was. For an array inside a
 //!   table whose table means something with no entry, `[[transfer.allow]]` of `zone.toml`, an
-//!   empty list leaves the table and an `Unset` takes it out (ADR-310).
+//!   empty list leaves the table and an `Unset` takes it out.
 //! - A `node.toml` that it gives is read by `config::Node::validate`, which never panics. Where it
 //!   reads, the six DNS listen lists that the writer gives read back as the same entries, with
 //!   their devices. On a system that is not Linux, no entry names a device, which the read
@@ -214,7 +214,7 @@ pub fn check(input: &Input) -> Result<String, CommandError> {
         return Ok(after);
     };
     // An array whose table means something with no entry: a written empty list leaves that table,
-    // and an `Unset` leaves none (ADR-310).
+    // and an `Unset` leaves none.
     if array.emptied == config::rules::Emptied::KeepsTable {
         let holds = parent_of(&mut written.clone(), parents, false).is_some();
         match &sent {

@@ -4,8 +4,7 @@
 
 use state::telemetry::MAX_PATH_TEXT;
 
-/// The path of an answer as the query log stores it: `{"steps": [..], "left_out": n}`
-/// (`10-web-console/06-query-log.md`, "What the row records").
+/// The path of an answer as the query log stores it: `{"steps": [..], "left_out": n}`.
 ///
 /// The text fits [`MAX_PATH_TEXT`]. Steps are dropped from the end until the
 /// whole object fits, and counted in `left_out` with those that the path left out already. A step

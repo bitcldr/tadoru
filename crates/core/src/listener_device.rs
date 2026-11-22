@@ -1,6 +1,5 @@
 //! A served listener whose sockets do not all hold the device of the name of their entry, as the
-//! watch of the devices of the binary last read them, for the health answer
-//! (`11-console-parity/06-transport-settings.md`, task 18b).
+//! watch of the devices of the binary last read them, for the health answer.
 //!
 //! A socket keeps the index of the device of its bind, and the kernel never changes it. Each fact
 //! here is what one read of the kernel showed, not a history of the device: a device moved to

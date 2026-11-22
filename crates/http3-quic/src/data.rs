@@ -1,4 +1,4 @@
-//! The data of a request, to its true end (ADR-367 point 9, review H3-Q-004).
+//! The data of a request, to its true end.
 //!
 //! `h3` 0.0.8 gives `None` from `recv_data` for an empty DATA frame, for trailers and for the end
 //! of the stream alike. The reader of the glue counts each empty DATA frame before `h3` sees its

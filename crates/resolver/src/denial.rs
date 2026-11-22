@@ -6,8 +6,6 @@
 //! other. [`Plan::finish`] then gives the result. So a proof never rests on a set whose signature
 //! failed. A forged record can make the plan pick it, and then its signature fails. It can make the
 //! plan fail, and a forger who can do that can also drop the reply. It cannot make a proof pass.
-//!
-//! See `docs/07-dnssec-validation/03-denial-of-existence.md`.
 
 use core::cmp::Ordering;
 
@@ -483,7 +481,7 @@ pub fn denial_ttl(proof: &Proof, rfc_2308: Ttl, soa: &Verified) -> Ttl {
     (*ttl).min(rfc_2308).min(soa.ttl)
 }
 
-/// The outcome of a proof as the state of the denial it proves (`01-chain-of-trust.md`).
+/// The outcome of a proof as the state of the denial it proves.
 pub fn validation(outcome: &Result<Proof, Unproven>) -> Validation {
     match outcome {
         Ok(Proof::Proven { .. }) => Validation::Secure,

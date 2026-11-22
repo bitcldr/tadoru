@@ -366,7 +366,7 @@ fn a_damaged_place_deletes_nothing_and_the_log_runs_on_the_disk() {
 }
 
 /// The device and the inode of the state root, which a record of a store in memory holds, so it is
-/// bound to that state root (task 19a).
+/// bound to that state root.
 fn state_root_identity(state_root: &Path) -> (u64, u64) {
     let metadata = std::fs::metadata(state_root).expect("the state root");
     (metadata.dev(), metadata.ino())
@@ -420,7 +420,7 @@ fn old_bytes(old: &Path) -> Vec<(String, Vec<u8>)> {
     all
 }
 
-/// A change from memory to the disk (task 17, ADR-363): the start opens the store on the disk,
+/// A change from memory to the disk: the start opens the store on the disk,
 /// keeps the old copy byte for byte, warns with its absolute directory and its files, as plain
 /// values of the text log, and answers DNS. Once a person deletes the copy, the next start ends
 /// the record with no warning. Break: end the record of a copy that is there.
@@ -465,7 +465,7 @@ fn a_change_to_the_disk_reports_the_old_copy_and_keeps_it() {
     drop(server);
 }
 
-/// A real crash right after step 5 (task 17): the gate across processes holds the writer after the
+/// A real crash right after step 5: the gate across processes holds the writer after the
 /// record of the change, and the test kills the server. The record holds the pending record, the
 /// old copy is whole, and the next start reports it. Break: look before the record.
 #[cfg(debug_assertions)]
@@ -509,7 +509,7 @@ fn a_crash_after_the_record_of_a_change_reports_the_copy_at_the_next_start() {
 }
 
 /// A server started with relative roots reports the absolute directory of the old copy, so the
-/// path names it from any working directory (reviews PC-X-002 and PC-A-006). Break: report the
+/// path names it from any working directory. Break: report the
 /// path as the start was given it.
 #[test]
 fn a_relative_root_reports_an_absolute_directory() {
@@ -665,7 +665,7 @@ fn command(roots: &Roots, args: &[&str], variables: &[(&str, &str)]) -> std::pro
 /// Only a build with debug assertions has the gates. Break: write `telemetry.place` after the files, and
 /// the run after the abort at `telemetry.sqlite:after` meets the refusal of an old copy.
 // The gates that end the restore are built only with debug assertions and the feature
-// `test-support`, which the tests of this crate turn on (review PB-A-201).
+// `test-support`, which the tests of this crate turn on.
 #[cfg(debug_assertions)]
 #[test]
 fn a_restore_ended_at_each_step_of_the_query_log_finishes_at_the_next_run() {
@@ -731,7 +731,7 @@ fn a_restore_ended_at_each_step_of_the_query_log_finishes_at_the_next_run() {
             );
             assert!(state::backup::unfinished(&roots.state()), "{step}");
             // What the run left: the place written or not, and the store of the archive in
-            // place or not (review PB-A-209).
+            // place or not.
             let root_now = match state::telemetry::place_file::read(&roots.state()) {
                 state::telemetry::place_file::PlaceFile::Read(recorded) => recorded.place.root(),
                 other => panic!("{step}: {other:?}"),

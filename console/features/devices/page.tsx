@@ -112,14 +112,14 @@ const PANEL =
 
 // The devices page: the devices that clients.toml names, with the addresses
 // that pick each one and its group, and the policy of each group, in the tabs
-// "Devices" and "Groups" (decision 487). The design is in
-// docs/03-filter/03-devices.md (ADR-062). The tab, the search and the page of
+// "Devices" and "Groups". The design is in
+// docs/03-filter/03-devices.md. The tab, the search and the page of
 // the devices table are in the address. The page keeps the draft of the two
-// lists of the file, with one save and one review for both tabs (ADR-043). It
-// does not poll (ADR-009). It reads on open, on "Read again" and after each
+// lists of the file, with one save and one review for both tabs. It
+// does not poll. It reads on open, on "Read again" and after each
 // save. Only an operator and an admin see "Add a group", "Add a device", the
-// changes of the menu of a row and the save bar (ADR-007). Every role sees
-// "Search lists for this device" (decision 181).
+// changes of the menu of a row and the save bar. Every role sees
+// "Search lists for this device".
 export function Devices() {
   const { t, i18n } = useTranslation()
   const navigate = useNavigate()
@@ -190,7 +190,7 @@ export function Devices() {
   const { open, removing } = forms
   const shownDevice = forms.shownIn("client")
   const shownGroup = forms.shownIn("group")
-  // The group whose "Remove" waits for its devices to move (decision 155).
+  // The group whose "Remove" waits for its devices to move.
   const [inUse, setInUse] = useState<{ name: string; devices: string[] } | null>(null)
 
   // The row whose control takes the focus when the review closes: the menu
@@ -267,7 +267,7 @@ export function Devices() {
   }
   const { ask } = forms
 
-  // "Search lists for this device" writes nothing, so every role sees it (decision 181). A new or
+  // "Search lists for this device" writes nothing, so every role sees it. A new or
   // changed device gets it after the save, because the server does not know it before.
   const searchItem = (client: string): MenuItem => ({
     label: t("devices.searchLists"),

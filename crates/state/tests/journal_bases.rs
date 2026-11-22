@@ -1,6 +1,6 @@
 //! The bases of the journals, as config builds them from outside the crate: `JournalSpan` is
 //! exported with a checked constructor, so a span names its zone, its base and its cut point, and
-//! the admission of a record change reads the pinned commands by them (ADR-095 Decision 10). Lane
+//! the admission of a record change reads the pinned commands by them. Lane
 //! C found the type not exported, which left config with bases of no span.
 
 #![allow(clippy::unwrap_used)]

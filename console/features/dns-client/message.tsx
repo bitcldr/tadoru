@@ -10,8 +10,8 @@ import { AddToZone } from "@/features/dns-client/add-drawer"
 import { type EdnsFacts, ednsShown, headerFacts, sectionsOf } from "@/features/dns-client/reply"
 import { canAdd } from "@/features/dns-client/zone-pick"
 
-// The message of the reply under the path: the header, EDNS and the four sections
-// (docs/07-parity/04-tools.md, "The result"). The path stays the one bold element, so the message
+// The message of the reply under the path: the header, EDNS and the four sections.
+// The path stays the one bold element, so the message
 // is labeled facts and record lines, in the type of the body.
 export function AskedMessage({ reply, message }: { reply: DnsClientReply; message: DnsClientMessage }) {
   return (

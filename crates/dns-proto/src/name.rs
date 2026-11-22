@@ -354,8 +354,7 @@ impl<'a> Name<'a> {
     ///
     /// Case is as it arrived. Two names that differ only in case are the same name (RFC 1035 section
     /// 2.3.3), so a caller comparing these bytes lowercases them first. [`Name`]'s own `Hash` and
-    /// `PartialEq` do that already, and the zone index in `crates/zone` is the reader this exists for
-    /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    /// `PartialEq` do that already, and the zone index in `crates/zone` is the reader this exists for.
     pub fn wire(&self) -> &[u8] {
         &self.bytes
     }
@@ -599,7 +598,7 @@ mod tests {
 
     /// Folding the presentation form to ASCII lower case is folding the bytes of the name, for
     /// every byte: no escape holds a letter, so a byte outside A to Z, `\195` among them, keeps its
-    /// form. The query log folds the text it stores this way (`10-web-console/06-query-log.md`).
+    /// form. The query log folds the text it stores this way.
     /// Break: write an escape with a letter, such as `\x{byte:02X}`, in `fmt_label`.
     #[test]
     fn the_text_in_lower_case_is_the_name_in_lower_case() {

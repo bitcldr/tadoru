@@ -1,11 +1,11 @@
-//! The bytes that a redaction clears (ADR-324): its values, and the pages that it frees, zeroed in
+//! The bytes that a redaction clears: its values, and the pages that it frees, zeroed in
 //! its commit; and after the scrub, no free page and a cut write-ahead log. Each test reads the
 //! bytes of the files or of an online backup, rather than the rows alone, because a row that reads
 //! as cleared says nothing about the free pages of the file.
 //!
 //! What is claimed is that no free page and no frame of the log holds a cleared value. A page still
 //! in use can keep a copy in its unused space, where SQLite rebuilt the page or reused a free one,
-//! so a marker found there is allowed (ADR-324 point 6), and the tests say so where they meet one.
+//! so a marker found there is allowed, and the tests say so where they meet one.
 //!
 //! The markers are words that nothing else in the file holds, one for each column and row.
 
@@ -164,7 +164,7 @@ fn marker_pages(bytes: &[u8], page_size: u64) -> BTreeMap<String, Vec<u64>> {
     found
 }
 
-/// What a scrub that ended claims (ADR-324 point 4): the write-ahead log is cut, no page is free,
+/// What a scrub that ended claims: the write-ahead log is cut, no page is free,
 /// and each copy of a marker of `markers` that the file still holds sits in a page in use, whose
 /// unused space SQLite does not clear (point 6). Gives the number of those copies, which is allowed.
 fn assert_scrubbed(path: &Path, markers: &[String]) -> usize {
@@ -264,7 +264,7 @@ fn started(state_root: &Path) -> Telemetry {
     assert!(scrubbed.reached(OUTER), "the start's scrub never ended");
     drop(scrubbed);
     // The fold of the writer counts as the pass that is due, so no fold on a snapshot cuts the log
-    // of the test for five minutes (ADR-325).
+    // of the test for five minutes.
     telemetry.store.fold_now(&telemetry.log).unwrap();
     telemetry
 }
@@ -298,7 +298,7 @@ fn redact_aside(
 
 /// A redaction through the writer: at its commit, an online backup holds no row with a cleared
 /// value, and no free page that holds one, while the pages that it freed are still free in it. A
-/// marker in a page in use is allowed (ADR-324 point 6). After the scrub, the files hold what
+/// marker in a page in use is allowed. After the scrub, the files hold what
 /// `assert_scrubbed` claims. The markers of the other columns stay, so the reads look at the right
 /// bytes.
 fn a_redaction_leaves_no_byte(column: Column, cleared: &[&str], kept: &[&str]) {
@@ -958,8 +958,8 @@ fn fold_an_hour(connection: &Connection, hour: i64, names: usize) {
     while aggregate(connection, &everything()).unwrap().more {}
 }
 
-/// A scrub that gives back pages across a pointer-map page keeps the count of the pages of the lists
-/// (ADR-323): it moves pages and frees none of a tree, so a list written after it still counts what
+/// A scrub that gives back pages across a pointer-map page keeps the count of the pages of the lists:
+/// it moves pages and frees none of a tree, so a list written after it still counts what
 /// `dbstat` reads (plan pass, Codex on lane D). Break: a scrub that runs `VACUUM`, which packs the
 /// trees and leaves the count behind.
 #[test]
@@ -1585,7 +1585,7 @@ enum Variant {
 
 const MIB: u64 = 1024 * 1024;
 
-/// B1 of the plan pass (ADR-324): what a redaction and its scrub cost on a log of
+/// B1 of the plan pass: what a redaction and its scrub cost on a log of
 /// `TADORU_QUERIES_MIB` MiB (256 by default), in a directory under `TADORU_BENCH_DIR` (the temporary
 /// directory by default). Half the rows carry a path of 200 to 6000 bytes, as a log of a server that
 /// forwards or walks half its queries. Each way of redacting runs on its own copy of the file:

@@ -1,10 +1,9 @@
-//! The log of the server: how a line is written, and how a revision of `node.toml` changes it
-//! (`01-wire-format-and-transports/09-observability-skeleton.md`).
+//! The log of the server: how a line is written, and how a revision of `node.toml` changes it.
 //!
 //! The log starts from `node.toml` as the start finds it on disk, read before anything else
 //! logs, so the first line is already in the chosen form. The first revision then gives it
 //! `log_level` and `log_format` of the running configuration, and each later revision can change
-//! them with no restart (ADR-085). A variable that is set and reads wins over the file, because the
+//! them with no restart. A variable that is set and reads wins over the file, because the
 //! operator who sets one has decided for this run.
 
 use std::path::Path;
@@ -168,7 +167,7 @@ pub(crate) fn env_filter(value: Option<&str>) -> (Option<EnvFilter>, Option<Stri
 }
 
 /// The roots of the targets of the HTTP and QUIC libraries, which the log keeps at `info` where the
-/// level asks for more (ADR-348). A directive matches each target that starts with its name, so
+/// level asks for more. A directive matches each target that starts with its name, so
 /// `quinn` covers `quinn_proto` and `quinn_udp`, `hyper` covers `hyper_util`, and `tower` covers
 /// `tower_http`. At `debug` and `trace` these libraries write each frame and each packet, which
 /// hides the lines of the server. The input and output libraries `mio` and `notify` are outside
@@ -527,7 +526,7 @@ fn log_target(event: &tracing::Event<'_>) -> Option<String> {
 /// The handles that change the log after it starts.
 pub(crate) struct Log {
     filter: reload::Handle<EnvFilter, Registry>,
-    /// The cap of the HTTP and QUIC libraries, which reloads with the filter (ADR-348).
+    /// The cap of the HTTP and QUIC libraries, which reloads with the filter.
     cap: reload::Handle<Cap, Layered<reload::Layer<EnvFilter, Registry>, Registry>>,
     /// Whether the JSON form writes events, shared with the layer.
     json_on: Arc<AtomicBool>,
@@ -847,8 +846,8 @@ pub(crate) fn logged_as(format: LogFormat, run: impl FnOnce()) -> String {
 mod tests {
     use super::*;
 
-    /// A capture holds a line that another thread met first, and not the line of that thread
-    /// (task 31 of `11-console-parity/02-allow-and-block-lists.md`). The body runs in a child
+    /// A capture holds a line that another thread met first, and not the line of that thread.
+    /// The body runs in a child
     /// process of this binary with one test thread, so its capture is the first subscriber that
     /// the child registers, whatever other tests of this run hold. Break: empty
     /// `registered_beside`.
@@ -1271,7 +1270,7 @@ mod tests {
     }
 
     /// The cap holds in the log of `log_level` and of `TADORU_LOG` against a span directive, which
-    /// the filter checks before its targets, in both forms of a directive of a span (QL-C-003).
+    /// the filter checks before its targets, in both forms of a directive of a span.
     /// Only a name of the library lifts it. `warn` and `error` pass inside the span too.
     #[test]
     fn a_span_directive_cannot_lift_the_cap() {
@@ -1407,7 +1406,7 @@ mod tests {
     }
 
     /// What the filter reads from a value of the operator decides the cap, so a stray comma or a
-    /// space does not lift it (QL-C-001 and QL-C-002). A part that is empty is not a level, and a
+    /// space does not lift it. A part that is empty is not a level, and a
     /// target with a space in it names no library.
     #[test]
     fn a_value_with_stray_parts_keeps_the_cap() {
@@ -1460,7 +1459,7 @@ mod tests {
         );
     }
 
-    /// `TADORU_LOG` composes with the cap (ADR-348): the libraries stay at `info` under a level for
+    /// `TADORU_LOG` composes with the cap: the libraries stay at `info` under a level for
     /// every target, and a name of the operator brings the library back.
     #[test]
     fn tadoru_log_composes_with_the_cap() {
@@ -1528,7 +1527,7 @@ mod tests {
     }
 
     /// A revision that raises the level also lets the records of the `log` crate through, such as
-    /// those of `notify`, which the start at `info` dropped (review QL-A-008). The `reload` of the
+    /// those of `notify`, which the start at `info` dropped. The `reload` of the
     /// filter calls `log::set_max_level` itself, in `reload::Handle::modify` of tracing-subscriber
     /// 0.3.23, after it rebuilds the interest of the callsites, so `apply` needs no call of its
     /// own. It runs in a process of its own, because the bridge is global. The child prints a
@@ -1612,7 +1611,7 @@ mod tests {
         assert_eq!(env_filter(Some("debug")).1, None);
         assert_eq!(filter(Some("resolver=loud")), None);
         let warning = env_filter(Some("resolver=loud")).1.unwrap();
-        // The warning names the variable and its rule, and never the value (task 8s).
+        // The warning names the variable and its rule, and never the value.
         assert!(!warning.contains("resolver=loud"), "{warning}");
         assert!(warning.contains("TADORU_LOG"), "{warning}");
         assert!(warning.contains("log_level"), "{warning}");
@@ -1630,7 +1629,7 @@ mod tests {
         let (format, warning) = env_format(Some("yaml"));
         assert_eq!(format, None);
         let warning = warning.unwrap();
-        // The warning names the variable and its rule, and never the value (task 8s).
+        // The warning names the variable and its rule, and never the value.
         assert!(!warning.contains("yaml"), "{warning}");
         assert!(warning.contains("TADORU_LOG_FORMAT"), "{warning}");
         assert!(

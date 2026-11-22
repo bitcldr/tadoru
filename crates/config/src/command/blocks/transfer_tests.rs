@@ -1,5 +1,5 @@
 //! The arrays of tables inside a table: `[[zones.transfer.allow]]` of `server.toml` and
-//! `[[transfer.allow]]` of `zone.toml` (`12-zone-replication/02-axfr.md`, ADR-092, ADR-310).
+//! `[[transfer.allow]]` of `zone.toml`.
 
 use std::path::{Path, PathBuf};
 
@@ -199,8 +199,8 @@ fn rules_written_inline_are_not_replaced() {
 
 const NAME: &str = "name = \"home.arpa\"\n";
 
-/// Each state of `[transfer]` in `zone.toml` under a list of rules, an empty list and an `Unset`
-/// (ADR-310). Rules write blocks. An empty list closes the zone: it keeps a `[transfer]` table,
+/// Each state of `[transfer]` in `zone.toml` under a list of rules, an empty list and an `Unset`.
+/// Rules write blocks. An empty list closes the zone: it keeps a `[transfer]` table,
 /// and writes one where the file holds no header of it. An `Unset` takes the table out, so the
 /// zone takes the rules of `[zones]`.
 #[test]
@@ -366,7 +366,7 @@ fn an_unset_takes_the_header_out_of_a_crlf_file() {
 }
 
 /// In `server.toml`, an `Unset` takes the blocks out and leaves a header of `[zones.transfer]`,
-/// which holds no rule, the default (ADR-092 point 5).
+/// which holds no rule, the default.
 #[test]
 fn an_unset_of_the_rules_of_zones_keeps_a_header_of_its_table() {
     let text = "[zones]\ndefault_ttl = 600\n\n[zones.transfer]\n\n[[zones.transfer.allow]]\n\

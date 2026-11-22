@@ -12,9 +12,7 @@
 //!
 //! One of the limits of `07-regex-rules.md` lands here: the size of the revision's compiled
 //! program. Every pattern of the revision goes into one program, and the engine refuses to build
-//! past a size, so this is the only place that number can be held (ADR-034).
-//!
-//! See `docs/04-blocking-and-first-deploy/07-regex-rules.md`.
+//! past a size, so this is the only place that number can be held.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -34,7 +32,7 @@ use crate::error::ConfigError;
 ///
 /// The program comes first, out of every rule of the file, and the groups then read positions out
 /// of it. One program per revision rather than one per group and action: the engine bounds the
-/// program it builds, so a program per group left the revision unbounded (ADR-034). It also means
+/// program it builds, so a program per group left the revision unbounded. It also means
 /// a pattern of the file is compiled once, whatever the number of groups that take it.
 ///
 /// One entry per group, keyed by the group's name. The name rather than the group's position in
@@ -351,7 +349,7 @@ mod tests {
     /// A group holds as many inverted rules as it holds rules, with no limit of its own.
     ///
     /// An inverted rule reads one boolean of the search, the same as any other rule, so
-    /// there is nothing about it to bound separately (ADR-034). The earlier design matched each
+    /// there is nothing about it to bound separately. The earlier design matched each
     /// inverted rule with a program of its own and allowed eight per group.
     #[test]
     fn a_group_holds_as_many_inverted_rules_as_it_holds_rules() {
@@ -398,7 +396,7 @@ mod tests {
     ///
     /// Two hundred patterns is `blocklist::pattern::MAX_PATTERNS`, and four thousand `a`
     /// characters each takes the program past `blocklist::pattern::REVISION_BYTES`. A thousand fit,
-    /// the revision-wide limit is larger than the per-set limit it replaced (ADR-034).
+    /// the revision-wide limit is larger than the per-set limit it replaced.
     #[test]
     fn a_revision_whose_program_is_too_large_is_refused() {
         let mut text = String::new();

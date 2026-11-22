@@ -1,4 +1,4 @@
-//! The prune of the window of record changes (ADR-095, Decision 10).
+//! The prune of the window of record changes.
 
 use super::super::ControlStore;
 use super::kinds::RECORD_CHANGE_WINDOW;

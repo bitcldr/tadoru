@@ -2,7 +2,7 @@
 // by file, with the value that runs and the value that comes back. The
 // question of "Roll back to this" reads it as it opens. The rollback sends
 // the tag of the list in If-Match, and only where the preview has the same
-// tag, so the user rolls back from the list that they see (ADR-039). The design is in
+// tag, so the user rolls back from the list that they see. The design is in
 // docs/04-server/04-history.md. The component calls `t`, so this file gives
 // keys of common.json and no English. A file name, a setting name and a value
 // are data.
@@ -112,7 +112,7 @@ export function afterPage(
 // The tag that the rollback sends in If-Match: the tag of the list, where
 // the preview compared with the same running revision. A preview of another
 // running revision gives none, because the rollback would also undo changes
-// that the list does not show (ADR-026, ADR-029). Where the server shows no
+// that the list does not show. Where the server shows no
 // preview, the tag of the list goes, as before. While the preview reads, or
 // after it failed, there is none, and "Roll back" waits.
 export function previewTag(preview: Preview, listed: Listed | null): string | null {

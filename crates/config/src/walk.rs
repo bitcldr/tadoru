@@ -1,5 +1,4 @@
-//! Reads and writes below a root through held directories, with no link followed at any step
-//! (ADR-030).
+//! Reads and writes below a root through held directories, with no link followed at any step.
 //!
 //! A [`Directory`] is one directory held open. Every step below it opens relative to it with
 //! `O_NOFOLLOW`, so no path below the root is resolved twice, and a directory swapped for a link

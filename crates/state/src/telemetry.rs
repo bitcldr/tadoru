@@ -2,7 +2,7 @@
 //!
 //! The highest-volume writer in the server, holding the data that matters least.
 //! That pair decides everything here. It has its own database so a long dashboard
-//! read cannot stall a DHCP lease write (ADR-012). It uses `synchronous=NORMAL`,
+//! read cannot stall a DHCP lease write. It uses `synchronous=NORMAL`,
 //! because half a second of a query log is not worth what a flush per batch
 //! costs. And the queue in front of it drops rather than waits, because a query
 //! log that applies back pressure to the query path has turned a full disk into a
@@ -289,7 +289,7 @@ pub const BATCH_WAIT: Duration = Duration::from_millis(500);
 pub const PRUNE_EVERY: Duration = Duration::from_secs(60);
 
 /// How often the writer looks again at an old copy that a change of place left, so the report and
-/// the pending record end soon after a person deletes the copy (task 17).
+/// the pending record end soon after a person deletes the copy.
 pub const OLD_COPY_EVERY: Duration = Duration::from_secs(60);
 
 /// An old copy that is still there, or a pending record whose end did not write yet (step 7
@@ -312,7 +312,7 @@ pub struct Retention {
     pub max_age: Duration,
     /// The room of the data of the file: the rows, the gap records, the hourly counts and their
     /// lists. Free pages that SQLite reuses do not count. On the disk the write-ahead log does not
-    /// count either, and in memory it does (ADR-364).
+    /// count either, and in memory it does.
     pub max_bytes: u64,
     /// How long the hourly counts and their lists are kept. Their own age, because a bucket
     /// outlives the rows it came from, which is what makes a question about last year
@@ -325,12 +325,12 @@ const SHARE_OF: u64 = 4;
 
 impl Retention {
     /// About the most that the hourly counts of one day take: 24 buckets with their types and
-    /// codes, at about 2.5 KiB an hour (ADR-320).
+    /// codes, at about 2.5 KiB an hour.
     pub const COUNTS_PER_DAY: u64 = 60 * 1024;
 
     /// A quarter of [`Self::max_bytes`]: the most that the three lists of the hours take
     /// together, and the most that the hourly counts may take. So the rows keep at least half,
-    /// which is what an operator reads to find out why a name failed (ADR-320).
+    /// which is what an operator reads to find out why a name failed.
     pub const fn share(&self) -> u64 {
         self.max_bytes / SHARE_OF
     }
@@ -351,7 +351,7 @@ impl Retention {
     }
 
     /// Whether the counts fit their share. The configuration refuses bounds where they do not,
-    /// because the counts are pruned by age alone (ADR-320).
+    /// because the counts are pruned by age alone.
     pub const fn counts_fit(&self) -> bool {
         self.counts_bytes() <= self.share()
     }
@@ -386,7 +386,7 @@ pub struct Privacy {
 /// What one row may carry, from one read of the switches.
 ///
 /// Two fields rather than a call per column, because every column of one row must
-/// answer the same reading (`12-privacy-levels.md`).
+/// answer the same reading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Reading {
     /// Whether the question's name, and everything else that is a name, is written.
@@ -457,8 +457,7 @@ impl Privacy {
 
 /// The retention the writer is using, which a change can move.
 ///
-/// The writer reads it once a pass and a change writes it from another thread
-/// (`07-hot-reload.md`).
+/// The writer reads it once a pass and a change writes it from another thread.
 #[derive(Debug)]
 pub struct Limits {
     /// Every bound behind one lock, so a pruning pass gets a set that was
@@ -563,7 +562,7 @@ impl Default for Retention {
             max_age: Duration::from_secs(30 * 24 * 60 * 60),
             max_bytes: 512 * 1024 * 1024,
             // Five years. A bucket is about 2.5 KiB at most, so five years of them fit a quarter
-            // of the default size (ADR-320).
+            // of the default size.
             stats_max_age: Duration::from_secs(1826 * 24 * 60 * 60),
         }
     }
@@ -637,8 +636,7 @@ impl Source {
 /// Why `block_group`, `block_list` and `block_rule` are empty, when they are.
 ///
 /// A query nobody blocked and a query the policy never ran for both leave those three columns
-/// empty, and this is the column that tells them apart
-/// (`04-blocking-and-first-deploy/04-blocking-responses.md`).
+/// empty, and this is the column that tells them apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Policy {
     /// The policy ran. A query it blocked names the list and the rule, and one it did not is
@@ -649,8 +647,7 @@ pub enum Policy {
     Bypassed,
     /// The policy was off for every client, from the disable switch phase 04 finishes.
     Disabled,
-    /// The client's group carries `blocking = false`, so nothing was tested for it
-    /// (`04-blocking-and-first-deploy/06-client-groups.md`).
+    /// The client's group carries `blocking = false`, so nothing was tested for it.
     ///
     /// Its own value rather than `Bypassed`. Three settings turn the test off and an operator
     /// fixes each one in a different place, so a row that named only two of them sent somebody
@@ -690,8 +687,8 @@ impl Policy {
 
 /// Which kind of rule blocked the query.
 ///
-/// It is the `block_origin` column, beside `block_list`
-/// (`04-blocking-and-first-deploy/06-client-groups.md`). A source id alone cannot say it: a
+/// It is the `block_origin` column, beside `block_list`.
+/// A source id alone cannot say it: a
 /// source called `baseline` collides with the word below, and `block_list` already means "which
 /// list matched", so a group name in it makes one column mean two things.
 ///
@@ -708,14 +705,13 @@ pub enum Origin {
     /// A `[[regex]]` rule of `blocking.toml`.
     ///
     /// `block_list` is empty for one of these, because a pattern belongs to a revision rather
-    /// than to a published list. `block_rule` carries the pattern as it was written
-    /// (`04-blocking-and-first-deploy/07-regex-rules.md`).
+    /// than to a published list. `block_rule` carries the pattern as it was written.
     Regex,
     /// Mozilla's canary domain, answered by this server rather than by a rule.
     ///
     /// `block_list` and `block_rule` are both empty, because no list holds this name and no
     /// operator wrote it. So "why did Firefox stop using DNS over HTTPS" has an answer in the
-    /// log (`04-blocking-and-first-deploy/09-bypass-prevention.md`).
+    /// log.
     Canary,
     /// A start-up name of Apple Private Relay, refused because the operator asked for that.
     ///
@@ -771,8 +767,8 @@ pub struct QueryRow {
     /// gave it when the query came: `default` for a client with no group. The name and not the
     /// id, for the reason `client_name` gives, so a row keeps a group renamed or removed later.
     ///
-    /// `store_clients` covers it, because a group of one machine is that machine's name
-    /// (`04-blocking-and-first-deploy/06-client-groups.md`). `None` for a row written with the
+    /// `store_clients` covers it, because a group of one machine is that machine's name.
+    /// `None` for a row written with the
     /// switch off, and for a row from before migration 11.
     pub client_group: Option<String>,
     /// The peer that relayed the query, where a header named the client in `client`: a load
@@ -780,7 +776,7 @@ pub struct QueryRow {
     /// from its client.
     ///
     /// `store_clients` covers it as it covers `client`, because the address of a relay can name
-    /// one machine as well (`08-encrypted-transports/07-proxy-protocol.md`).
+    /// one machine as well.
     pub via: Option<IpAddr>,
     pub name: Option<String>,
     pub qtype: u16,
@@ -791,7 +787,7 @@ pub struct QueryRow {
     pub source: Source,
     /// Which upstream answered, when one did: the address of the server whose reply the answer
     /// came from. `store_names` covers it, because the servers of a `[[forward]]` name the suffix
-    /// that the name is under (`10-web-console/06-query-log.md`, "Privacy").
+    /// that the name is under.
     pub upstream: Option<String>,
     /// The validation state, from phase 07.
     pub dnssec: Option<String>,
@@ -802,7 +798,7 @@ pub struct QueryRow {
     /// Which kind of rule blocked it, beside the list that holds the rule.
     ///
     /// It names a kind of rule rather than a machine or a name, so neither privacy switch
-    /// covers it (`03-config-store-and-api/12-privacy-levels.md`).
+    /// covers it.
     pub block_origin: Option<Origin>,
     pub block_list: Option<String>,
     pub block_rule: Option<String>,
@@ -820,13 +816,13 @@ pub struct QueryRow {
     ///
     /// The numbers and not the text. The text holds a list name, a rule or a note, and the
     /// other columns hold those under the privacy switches. A number is neither a machine nor a
-    /// name, so neither switch covers it (`07-dnssec-validation/06-extended-dns-errors.md`).
+    /// name, so neither switch covers it.
     pub extended_errors: Option<Vec<u16>>,
     /// Whether the row records a question or a dynamic update. Under neither privacy switch: it
     /// names a kind of request, and neither a machine nor a name.
     pub kind: Kind,
     /// The path of the answer, as JSON: each exchange that forwarding or recursion had with a
-    /// server for this query (`10-web-console/06-query-log.md`, "The path of an answer"). `None`
+    /// server for this query. `None`
     /// where no resolution sent anything, and for a row from before migration 13.
     ///
     /// `store_names` covers it, because the steps name the zones that a walk crossed and the
@@ -837,7 +833,7 @@ pub struct QueryRow {
     /// a row written with `store_clients` off, and for a row from before migration 14.
     ///
     /// `store_clients` covers it, as it covers `via`: on a network with one client of DNS over
-    /// HTTPS, the transport names that machine (`10-web-console/07-hourly-stats.md`).
+    /// HTTPS, the transport names that machine.
     pub transport: Option<Transport>,
     /// Whether the response that the client got has the AA bit (RFC 1035 section 4.1.1). A zone of
     /// this server sets it, an answer that a zone began and an upstream finished included, such
@@ -1447,7 +1443,7 @@ pub struct TelemetryStore {
     /// (`telemetry::mount`).
     file: Arc<std::sync::OnceLock<mount::StoreFile>>,
     /// What the writer prunes to. Shared, so a configuration change moves it
-    /// without a restart (`07-hot-reload.md`).
+    /// without a restart.
     limits: Arc<Limits>,
     /// What the writer may write, shared for the same reason.
     privacy: Arc<Privacy>,
@@ -1481,8 +1477,7 @@ pub struct Reports {
 /// from `Ready` to `Failed` where the counts of a store in memory no longer fit its room (task 19b
 /// of `11-console-parity/04-logs-and-stats.md`). [`TelemetryStore::start`] begins at `Opening`, so
 /// a long migration runs beside the start of the server rather than in front of it.
-/// [`TelemetryStore::open`] begins at `Ready`, because it opens before it returns
-/// (`10-web-console/06-query-log.md`).
+/// [`TelemetryStore::open`] begins at `Ready`, because it opens before it returns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lifecycle {
     /// The writer is opening the database and running its migrations. Rows wait in the queue.
@@ -1499,7 +1494,7 @@ pub enum Lifecycle {
 ///
 /// It also holds whether a stop gave up on the open. The give-up and the move to `Ready` take
 /// the same lock, so one of them comes first: a stop that gave up finds no writer that writes,
-/// and a writer that reached `Ready` is joined (`10-web-console/06-query-log.md`).
+/// and a writer that reached `Ready` is joined.
 #[derive(Debug)]
 struct Stage {
     now: std::sync::Mutex<Lifecycle>,
@@ -1511,21 +1506,21 @@ struct Stage {
     /// Why the log is `Failed`, set once before it gets there. Empty for a stop.
     off: std::sync::OnceLock<Off>,
     /// Why a copy of the store may be at another place: as the file says at the start, then as the
-    /// start recorded it once the store opened (task 16b), then as each look found it (task 17).
+    /// start recorded it once the store opened, then as each look found it.
     old_copy: std::sync::Mutex<Option<OldCopy>>,
     /// The pending record of an old copy that is still there, or whose end is owed, which the
-    /// writer looks at again once a minute while it runs, the log on or off (task 17).
+    /// writer looks at again once a minute while it runs, the log on or off.
     watching: std::sync::Mutex<Option<Watching>>,
-    /// Why the writer of a store in memory writes no row now (task 16d).
+    /// Why the writer of a store in memory writes no row now.
     stall: std::sync::Mutex<Option<admit::Stall>>,
     /// When the lines of a stall that begins and of one that ends came last.
     told: std::sync::Mutex<(Option<Instant>, Option<Instant>)>,
     /// The lines of a stall that came, for the tests.
     #[cfg(test)]
     lines: AtomicU64,
-    /// Why a store in memory started empty at this start (task 16e).
+    /// Why a store in memory started empty at this start.
     emptied: std::sync::OnceLock<Emptied>,
-    /// Where the store runs, set in the same step as `Ready` and kept after it (task 19b).
+    /// Where the store runs, set in the same step as `Ready` and kept after it.
     effective: std::sync::OnceLock<Effective>,
     /// The lifecycle and every report as one value, published again under the lock of `now` at
     /// each change, which [`TelemetryStore::reports`] reads with no wait for that lock (task 19e,
@@ -1609,8 +1604,7 @@ impl Stage {
     }
 
     /// [`Self::reach`] of `Ready`, which keeps `effective` under the same lock, so the health
-    /// never reads a store as ready with no place, nor a place of a store that is not ready
-    /// (review QP-P-005).
+    /// never reads a store as ready with no place, nor a place of a store that is not ready.
     fn reach_ready(&self, effective: Effective) -> bool {
         let mut now = self.locked();
         if *now != Lifecycle::Opening {
@@ -1629,7 +1623,7 @@ impl Stage {
     }
 
     /// Keep why a store that is `Ready` turns off, and move it to `Failed`, the one move out of
-    /// `Ready` (task 19b, review QP-P-003). The reason is set before the move, under the lock, so
+    /// `Ready`. The reason is set before the move, under the lock, so
     /// whoever reads `Failed` reads its reason too. The report of a stall goes: a log that is off
     /// is not full. Answers whether the move happened.
     /// `path` names the store for the gate `move-off` of the tests.
@@ -1642,7 +1636,7 @@ impl Stage {
         *now = Lifecycle::Failed;
         gate::reach(gate::Point::MoveOff, path);
         // Under the same lock, and before the publication, so the reports never give a log that
-        // is off and full (reviews QP-A-103 and QP-Z-001).
+        // is off and full.
         *self
             .stall
             .lock()
@@ -1662,10 +1656,10 @@ impl Stage {
     /// line where that changes.
     ///
     /// Each of the two lines comes once a minute at most, so a store at the edge of its room does
-    /// not log at each pass (review SR-A-005).
+    /// not log at each pass.
     fn stall(&self, next: Option<admit::Stall>) {
         // The lock of `now` first, held through the publication, so the change and its value are
-        // one step (review QP-V-001).
+        // one step.
         let now = self.locked();
         let mut stall = self
             .stall
@@ -1757,7 +1751,7 @@ impl Stage {
 
     /// Look again at an old copy that is still there, or at a record whose end is owed, once
     /// [`OLD_COPY_EVERY`] passed since the last look, on the writer thread, which is the one writer
-    /// of `telemetry.place`. It runs while the log is off too (review PC-X-006).
+    /// of `telemetry.place`. It runs while the log is off too.
     fn look_again_at_old_copy(&self) {
         let due = {
             let watching = self
@@ -1888,7 +1882,7 @@ impl Stage {
 
     /// Run a step of a reset of a store in memory, unless a stop gave up on the open: then nothing
     /// more is removed or made. The check and the step hold the lock that the stop takes to give
-    /// up, as [`Stage::commit_unless_given_up`] does (review SR-P-004).
+    /// up, as [`Stage::commit_unless_given_up`] does.
     fn remove_unless_given_up(&self, step: reset::Step<'_>) -> Result<(), reset::Stopped> {
         let _held = self.locked();
         if self.cancelled.load(Ordering::Relaxed) {
@@ -1927,7 +1921,7 @@ const STALL_LINE_EVERY: Duration = Duration::from_secs(60);
 /// How long a stop waits for a database that still opens. Past it, the stop gives up: the step
 /// of the migration that runs then does not commit, a give-back of free pages after it ends at its
 /// next chunk, no row of this start is written, and the rows on the queue are counted as
-/// `log_off`. The next start runs the upgrade again (`10-web-console/06-query-log.md`).
+/// `log_off`. The next start runs the upgrade again.
 const OPENING_STOP_WAIT: Duration = Duration::from_secs(5);
 
 /// Whether the writer thread gets an open connection, or waits for its place and opens one
@@ -1961,8 +1955,7 @@ pub const MAX_ROW_TEXT: usize = 512;
 /// longer: a byte that is not printable writes as four characters, so one name reaches about a
 /// thousand. The first version cut every column at [`MAX_ROW_TEXT`], which cut such a name in
 /// half and could cut it inside an escape. Review found it, after the chain column was given a
-/// bound of its own and the fallback the feature promised turned out to be the cut column
-/// (`04-blocking-and-first-deploy/08-cname-cloaking.md`).
+/// bound of its own and the fallback the feature promised turned out to be the cut column.
 pub const MAX_NAME_TEXT: usize = 1024;
 
 /// The most the alias chain holds, which is longer because it is several names.
@@ -1972,7 +1965,7 @@ pub const MAX_CHAIN_TEXT: usize = 4096;
 /// with a server, a zone and a name.
 ///
 /// The writer of the path drops steps from its end until the text fits, and counts them in its
-/// `left_out` (`10-web-console/06-query-log.md`, "What the row records"). So a path past this
+/// `left_out`. So a path past this
 /// comes only from a bug, and [`QueryLog::record`] leaves it out whole.
 pub const MAX_PATH_TEXT: usize = 8192;
 
@@ -1982,7 +1975,7 @@ pub const MAX_PATH_TEXT: usize = 8192;
 /// and the manual promises the rule as it was written. Cutting it at the row limit made two
 /// patterns with the same first 512 bytes one row that names neither. Review found that, and
 /// `pipeline` holds the two numbers together in a test, because `state` knows nothing of
-/// patterns (`04-blocking-and-first-deploy/07-regex-rules.md`).
+/// patterns.
 pub const MAX_RULE_TEXT: usize = 1024;
 
 /// The most Extended DNS Error codes a row holds.
@@ -2092,7 +2085,7 @@ impl Column {
 /// One piece of work for the writer thread.
 ///
 /// A redaction goes through the same queue as a row, because the writer thread is
-/// the only thing that writes this database (`08-state-stores.md`). A second
+/// the only thing that writes this database. A second
 /// connection writing rows would be a second writer, whatever SQLite allows.
 #[derive(Debug)]
 #[expect(
@@ -2210,7 +2203,7 @@ impl QueryLog {
     /// goes through the writer's own queue, so there is still one thing writing
     /// this database. Turning a privacy setting off stops new rows carrying a
     /// value; this is what an operator asks for when they want the old ones gone
-    /// too (`12-privacy-levels.md`).
+    /// too.
     ///
     /// `who` goes into the record of the redaction, because clearing a column is a
     /// thing somebody did.
@@ -2253,7 +2246,7 @@ impl QueryLog {
 /// Why a row was lost, the label `reason` of [`names::DROPPED`].
 ///
 /// The cause decides what an operator does: a full queue is load, a failed write is the disk, and
-/// a writer that has ended is a log that records nothing more (`10-web-console/06-query-log.md`).
+/// a writer that has ended is a log that records nothing more.
 ///
 /// The counter is looked up at each drop rather than held. The server installs its recorder at
 /// the first commit, which can come before or after the query log opens, and a later revision can
@@ -2267,9 +2260,9 @@ enum Loss {
     LogOff,
     /// A batch did not commit.
     WriteFailed,
-    /// A store in memory had no room for the batch (task 16d).
+    /// A store in memory had no room for the batch.
     StoreFull,
-    /// A store in memory could not measure its room (task 16d).
+    /// A store in memory could not measure its room.
     StoreUnmeasured,
 }
 
@@ -2316,7 +2309,7 @@ struct Dropped {
     ever: AtomicU64,
     /// Every row that a full queue lost since the start, which only goes up: the line of a slow
     /// turn and of the open say how many rows waited past the queue. A batch that did not commit is
-    /// not one of them (review LS-A-003).
+    /// not one of them.
     queue_full: AtomicU64,
 }
 
@@ -2506,7 +2499,7 @@ impl TelemetryStore {
     ///
     /// The open runs here, before this returns, and its error is the error of the file. The
     /// command line and the tests use it. The server uses [`TelemetryStore::start`], so a long
-    /// upgrade does not hold DNS (`08-state-stores.md`): losing the log is not worth losing DNS.
+    /// upgrade does not hold DNS: losing the log is not worth losing DNS.
     pub fn open(state_root: &Path, retention: Retention) -> Result<Telemetry, StoreError> {
         let path = state_root.join(FILE);
         gate::reach(gate::Point::BeforeOpen, &path);
@@ -2540,8 +2533,7 @@ impl TelemetryStore {
     /// The log is [`Lifecycle::Opening`] until the open ends. Rows wait in the queue meanwhile,
     /// and a read answers [`StoreError::Starting`]. A database that does not open leaves the log
     /// [`Lifecycle::Failed`]: the writer logs why and counts each row as lost, and a read answers
-    /// [`StoreError::Off`]. The server answers DNS in every state
-    /// (`10-web-console/06-query-log.md`).
+    /// [`StoreError::Off`]. The server answers DNS in every state.
     pub fn start(state_root: &Path, retention: Retention) -> Telemetry {
         let mut telemetry = Self::start_unplaced(retention);
         telemetry.writer.place(Asked::disk(state_root, retention));
@@ -2672,12 +2664,12 @@ impl TelemetryStore {
 
     /// The lifecycle and every report of the store as one value, which the stage publishes again
     /// under its lock at each change, so the health never gives a log that is ready beside a
-    /// reason why it is off, nor a log that is off and full, nor one full and unmeasured at once
-    /// (task 19e, reviews QP-X-101, QP-A-103 and QP-Z-001). It never waits for the lock of the
+    /// reason why it is off, nor a log that is off and full, nor one full and unmeasured at once.
+    /// It never waits for the lock of the
     /// stage, which the commit of a migration holds, and gives the lifecycle as it is.
     pub fn reports(&self) -> Reports {
         // The `Arc` under the lock, and the copy of the value after it, so a reader never holds
-        // the lock while it copies (review QP-V-002).
+        // the lock while it copies.
         let value = Arc::clone(
             &self
                 .stage
@@ -2690,7 +2682,7 @@ impl TelemetryStore {
 
     /// Why the log is off, where it is `Failed` for a reason other than a stop: a place that did
     /// not settle, a directory that moved, an open that failed, a writer that did not start, or
-    /// counts that no longer fit the room of a store in memory at a pass (task 19b).
+    /// counts that no longer fit the room of a store in memory at a pass.
     pub fn off(&self) -> Option<Off> {
         self.stage.off.get().cloned()
     }
@@ -2725,21 +2717,21 @@ impl TelemetryStore {
     }
 
     /// Why a store in memory started empty at this start: a migration that did not fit its room,
-    /// or a reset that a stop left, which this start finished (task 16e). The health of task 19
+    /// or a reset that a stop left, which this start finished. The health of task 19
     /// gives it beside `ready`.
     pub fn emptied(&self) -> Option<Emptied> {
         self.stage.emptied.get().copied()
     }
 
-    /// Where the store runs: set with `Ready`, and kept after the store turns off at a prune
-    /// (task 19b). `None` for a store that never got to `Ready`.
+    /// Where the store runs: set with `Ready`, and kept after the store turns off at a prune.
+    /// `None` for a store that never got to `Ready`.
     pub fn effective(&self) -> Option<Effective> {
         self.stage.effective.get().cloned()
     }
 
     /// Why a copy of the store may be at another place than the one that runs: a
     /// `telemetry.place` that does not read, or a change whose old copy is still at its old place,
-    /// which the server never deletes (task 17). The store can run, or be off, beside it.
+    /// which the server never deletes. The store can run, or be off, beside it.
     pub fn old_copy(&self) -> Option<OldCopy> {
         self.stage
             .old_copy
@@ -2754,7 +2746,7 @@ impl TelemetryStore {
     /// The switches are here as well as in the pipeline on purpose. The pipeline
     /// leaves out what is turned off as it makes the row, and this is the last point
     /// before the disk, which is where a query that read the old settings and
-    /// finished after the change is caught (`12-privacy-levels.md`).
+    /// finished after the change is caught.
     pub fn reload(&self, retention: Retention, store_names: bool, store_clients: bool) {
         self.limits.set(retention);
         self.privacy.set(store_names, store_clients);
@@ -2768,8 +2760,8 @@ impl TelemetryStore {
     /// How many rows still carry a column's value.
     ///
     /// What the API says when a privacy setting is turned off: the change stops new
-    /// rows carrying it, and this is how many old ones still do
-    /// (`12-privacy-levels.md`). A count over an index, on the reader's connection.
+    /// rows carrying it, and this is how many old ones still do.
+    /// A count over an index, on the reader's connection.
     /// Every column the redaction clears counts, not the question name alone. A row can
     /// carry a rule and no name: an older build wrote one, or a redaction was interrupted.
     /// Counting `name` by itself reported zero for a database that still holds names, which
@@ -3008,7 +3000,7 @@ enum Pass {
     /// The writer goes on.
     On,
     /// The counts of a store in memory do not fit its room any more: the store turned off, and
-    /// the pass did nothing after the read of its bounds (task 19b).
+    /// the pass did nothing after the read of its bounds.
     Off,
 }
 
@@ -3016,11 +3008,11 @@ enum Pass {
 /// its bounds, the bound of the fold, the prune where it is due, the turn of the fold, the scrub, the
 /// checkpoint of a stall, the look at an old copy and the line of a slow turn. `write_rows` and the
 /// test helper `Turns` of `admit_tests.rs` both call it, so that helper cannot drift from the order
-/// of the writer (task 16f). `wrote` is the rows of the batch, for a test that asks for a prune.
+/// of the writer. `wrote` is the rows of the batch, for a test that asks for a prune.
 ///
 /// The bounds are read once, after the record of drops, and the prune of the pass takes the same
-/// read (review QP-P-002). Where the counts of a store in memory no longer fit its room, the store
-/// turns off there, and nothing else of the pass runs (review QP-P-003): a reload after the read
+/// read. Where the counts of a store in memory no longer fit its room, the store
+/// turns off there, and nothing else of the pass runs: a reload after the read
 /// does not undo it, and one before the read is judged.
 fn close_pass(
     sink: &Sink<'_>,
@@ -3060,7 +3052,7 @@ fn close_pass(
     timing.lap(upkeep::Part::Drops);
 
     // The bounds of the pass, read once, after the record of the drops of the pass, so a store
-    // that turns off here keeps the record of the rows that it lost (review QP-A-002).
+    // that turns off here keeps the record of the rows that it lost.
     let bounds = retention.judged_for_a_pass();
     if sink.memory.is_some() {
         gate::reach(gate::Point::AfterBounds, path);
@@ -3095,7 +3087,7 @@ fn close_pass(
     #[cfg(not(test))]
     let due = pruning.due();
     // In memory the prune is due at each pass where the data passes its bound, not once a
-    // minute: a minute of rows can fill a small room (review SR-A-001).
+    // minute: a minute of rows can fill a small room.
     let max_bytes = bounds.map_or_else(|| retention.get().max_bytes, |bounds| bounds.max_bytes);
     let due = due
         || (sink.memory.is_some()
@@ -3108,7 +3100,7 @@ fn close_pass(
     }
     timing.lap(upkeep::Part::Prune);
     // A test that asked for a prune hears of the pass that ran it. In memory a pass that had
-    // no room for it leaves the ask to the next (review SR-K-004).
+    // no room for it leaves the ask to the next.
     #[cfg(test)]
     if let Some(done) = asked {
         if pruned || sink.memory.is_none() {
@@ -3119,7 +3111,7 @@ fn close_pass(
     }
 
     // The folding: every five minutes, so a dashboard is at most that far behind. A thread
-    // of its own reads the pass on a snapshot, and the writer writes what it read (ADR-325).
+    // of its own reads the pass on a snapshot, and the writer writes what it read.
     if fold_turn == FoldTurnIn::Runs
         && folding.turn_if(
             connection,
@@ -3138,7 +3130,7 @@ fn close_pass(
     }
     timing.lap(upkeep::Part::Scrub);
     after_a_stall(sink, folding, path);
-    // An old copy that a change left, once a minute while it is there (task 17).
+    // An old copy that a change left, once a minute while it is there.
     sink.stage.look_again_at_old_copy();
     timing.lap(upkeep::Part::Other);
     slow.end(
@@ -3160,7 +3152,7 @@ enum Ended {
     /// A stop, or a queue that closed: everything owed is written.
     Stopped,
     /// The store turned off at a pass, and its connection is let go: the queue is counted from
-    /// here until the stop (task 19b).
+    /// here until the stop.
     Off,
 }
 
@@ -3170,7 +3162,7 @@ enum Ended {
 /// true by construction rather than by agreement. Where a pass turns the store off, the writer
 /// ends the pass there, stops the fold and drops what it read, leaves a scrub that is owed to the
 /// next start, lets go of its room, its held directory, the guard of its memory and its connection, and answers
-/// [`Ended::Off`], so its thread counts the queue (review QP-P-003). A reader that was given a connection before the move
+/// [`Ended::Off`], so its thread counts the queue. A reader that was given a connection before the move
 /// finishes on its snapshot. Each read after it answers `Off`.
 // One more than the lint allows: the live read needs the rows that the writer writes, and each
 // argument is a part of the store of its own.
@@ -3207,9 +3199,9 @@ fn write_rows(
     // once, so a server catching up on a month of rows does not take days to do it.
     let mut folding = folding::Folding::of(file.clone(), Arc::clone(retention));
     // Owed at the start, so a crash between a redaction and the end of its scrub, or a stop
-    // while a reader held the log, is scrubbed now (ADR-324).
+    // while a reader held the log, is scrubbed now.
     let mut scrub = scrub::Scrub::owed_at_start();
-    // A turn that takes more than a second past its wait for rows says what took the time (task 23).
+    // A turn that takes more than a second past its wait for rows says what took the time.
     let mut slow = upkeep::SlowTurns::default();
 
     loop {
@@ -3316,7 +3308,7 @@ fn let_go_of_the_room() {
 }
 
 /// Once the query log is open, say how many rows were lost while it opened, because its queue
-/// filled before the writer took any, and how long that took since the writer began (task 23). The
+/// filled before the writer took any, and how long that took since the writer began. The
 /// line `the query log is open` says the rest.
 fn said_ready(began: Instant, dropped: &Dropped, path: &Path) {
     let took_ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -3361,7 +3353,7 @@ fn place_in_thread(
         Ok(prepared) => prepared,
         Err(off) => {
             // In memory a file that does not read leaves the place of an older copy not known,
-            // as on the disk, where the store still runs (review QP-P-006).
+            // as on the disk, where the store still runs.
             if let Off::PlaceUnread { problem } = &off {
                 stage.keep_old_copy(Some(OldCopy::Unknown {
                     problem: problem.clone(),
@@ -3373,7 +3365,7 @@ fn place_in_thread(
     };
     stage.keep_old_copy(prepared.old_copy.clone());
     // The old copy that the file records is reported before the open too, so a start whose store
-    // does not open still says where it is (task 17).
+    // does not open still says where it is.
     if let Some(watch) = prepared.watch.clone() {
         stage.look_at_old_copy(watch);
     }
@@ -3391,9 +3383,9 @@ fn place_in_thread(
     let _ = file.set(placed.file.clone());
     // The place is recorded after the last check of the directory, and before the log is ready
     // (step 5). Then the start looks at the old copy that a change left, and reports it, or ends
-    // its record where it is gone (steps 6 to 8). Nothing at the old place is deleted (ADR-363).
+    // its record where it is gone (steps 6 to 8). Nothing at the old place is deleted.
     // A record of the place, the identity or the boot that is not durable keeps the log off, so
-    // `telemetry.place` always names the store that takes rows (task 18b).
+    // `telemetry.place` always names the store that takes rows.
     let record = || {
         if let Some(keeping) = &prepared.keeping {
             let recorded = placing::record(keeping, &placed);
@@ -3408,7 +3400,7 @@ fn place_in_thread(
                 (None, None) => stage.no_old_copy(),
                 // A record that failed and brings no watch of its own: the file is as it was
                 // found, so the report and the watch of its pending record, which the look before
-                // the open took, stay (review PB-Y-001).
+                // the open took, stay.
                 (None, Some(off)) => return Err(off),
             }
         }
@@ -3461,7 +3453,7 @@ fn open_in_thread(
         if let Some(found) = found {
             match found.removal {
                 // The store of before is whole: the open measures its migration again, and keeps
-                // the rows where it fits now (task 19c, review SR-A-019).
+                // the rows where it fits now.
                 reset::Removal::NotBegun => {
                     if let Err(problem) = reset::end(held) {
                         return turned_off(stage, marker_stays(held, &problem));
@@ -3507,7 +3499,7 @@ fn open_in_thread(
     };
     // In memory the writer's connection has its guard, from the open on: the migrations sort too.
     // It counts each step of a migration from the start of that step, not from the open, while
-    // the rest of the server comes up (review SR-A-009).
+    // the rest of the server comes up.
     let watch = file.guard().map(guard::Guard::watch);
     let prepare_step = |connection: &Connection, version: u32| {
         if let Some(watch) = &watch {
@@ -3552,7 +3544,7 @@ fn open_in_thread(
     };
     let mut opened = open();
     // In memory, a migration that does not fit the room drops the store, which starts empty at the
-    // new version (decision 8). The connection that the step refused is closed already.
+    // new version. The connection that the step refused is closed already.
     if let (Some(held), Err(StoreError::NoRoom { needed, free, .. })) = (file.held(), &opened)
         && !stage.cancelled.load(Ordering::Relaxed)
     {
@@ -3562,7 +3554,7 @@ fn open_in_thread(
             free: *free,
         };
         // The marker, each removal and the new file each run under the lock that a stop takes to
-        // give up, so none comes after a stop gave up (reviews SR-X-007 and SR-A-007).
+        // give up, so none comes after a stop gave up.
         gate::reach(gate::Point::BeforeMarker, path);
         let begun = stage.remove_unless_given_up(&|| {
             reset::begin(held, reason).map_err(|problem| reset::Stopped::Refused {
@@ -3583,11 +3575,11 @@ fn open_in_thread(
         opened = open();
     }
     // The give-back runs before the log is ready, so the routes answer `query-log-starting` for
-    // its time too (`10-web-console/06-query-log.md`, "After the copy"). It has the budget of a
+    // its time too. It has the budget of a
     // pass, because rows wait in the queue meanwhile, and the passes of the writer go on with the
-    // rest (ADR-364).
+    // rest.
     let opened = opened.inspect(|connection| {
-        // No busy wait either, as for the upkeep of a pass (review LS-A-010).
+        // No busy wait either, as for the upkeep of a pass.
         let _no_wait = upkeep::NoWait::on(connection);
         let pages = pragma_number(connection, "page_count");
         let gave = room::give_back_within(
@@ -3617,8 +3609,7 @@ fn open_in_thread(
             );
             stage.keep_emptied(reason);
             // A store that reaches `Ready` never has a marker: the next start would drop the rows
-            // that it took. So a marker that does not go turns telemetry off for this start
-            // (reviews SR-X-001 and SR-A-006).
+            // that it took. So a marker that does not go turns telemetry off for this start.
             if let Err(problem) = reset::end(held) {
                 drop(opened);
                 return turned_off(stage, marker_stays(held, &problem));
@@ -3651,7 +3642,7 @@ fn open_in_thread(
                 // another directory.
                 turned_off(stage, moved());
             } else if watch.as_ref().is_some_and(guard::Watch::fired) {
-                // The guard of the memory stopped a step of the upgrade (review SR-A-009).
+                // The guard of the memory stopped a step of the upgrade.
                 turned_off(
                     stage,
                     Off::Unopenable {
@@ -3681,7 +3672,7 @@ fn open_in_thread(
 }
 
 /// Make the empty file of the store under the lock that a stop takes to give up, so no file is
-/// made after a stop gave up on the open (review SR-X-007).
+/// made after a stop gave up on the open.
 fn make_unless_given_up(stage: &Stage, held: &mount::Held) -> Result<(), reset::Stopped> {
     gate::reach(gate::Point::AfterRemovals, &held.path().join(FILE));
     stage.remove_unless_given_up(&|| {
@@ -3713,7 +3704,7 @@ fn reset_stopped(stage: &Stage, held: &mount::Held, stopped: reset::Stopped) -> 
 }
 
 /// The settings of the writer's connection of a store in memory, right after the check that SQLite
-/// opened the held file, and before the migrations (task 16c):
+/// opened the held file, and before the migrations:
 ///
 /// - `temp_store = MEMORY`, so a sort writes no temporary file on a disk;
 /// - `journal_size_limit`, an eighth of the room, which cuts the write-ahead log to that after a
@@ -3795,7 +3786,7 @@ pub(crate) mod memory_settings {
 }
 
 /// Remove the files of the store in `held`, and write the marker again with `removed = true`, each
-/// step under the lock that a stop takes to give up (task 19c).
+/// step under the lock that a stop takes to give up.
 fn removed_and_marked(
     stage: &Stage,
     held: &mount::Held,
@@ -3811,7 +3802,7 @@ fn removed_and_marked(
 }
 
 /// Why the log is off where the marker of a reset could not be removed: a store that reaches
-/// `Ready` never has a marker, since the next start would read it (reviews SR-X-001 and SR-A-006).
+/// `Ready` never has a marker, since the next start would read it.
 fn marker_stays(held: &mount::Held, problem: &str) -> Off {
     Off::StoreFile {
         path: held.path().join(reset::MARKER),
@@ -3862,7 +3853,7 @@ fn count_while_off(
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
         }
-        // An old copy that the start reported before its open failed (review PC-X-006).
+        // An old copy that the start reported before its open failed.
         stage.look_again_at_old_copy();
         if stopping.load(Ordering::Relaxed) {
             // What is on the queue now, and no more, as `drain` does: a sender that keeps
@@ -4062,7 +4053,7 @@ impl Sink<'_> {
     }
 
     /// Whether a store in memory has room for the publication of `folds`, a fold of the writer:
-    /// its bound, with the rows that it deletes, as a write that grows (review SR-X-004). On the
+    /// its bound, with the rows that it deletes, as a write that grows. On the
     /// disk it has.
     fn fold_room(&self, connection: &Connection, folds: &[HourFold]) -> Result<(), StoreError> {
         if self.memory.is_none() {
@@ -4070,7 +4061,7 @@ impl Sink<'_> {
         }
         let bound = fold_bound(connection, folds)?;
         match self.admits(bound) {
-            // The aim of decision 690 stays until the publication commits (review SR-L-001).
+            // The aim of decision 690 stays until the publication commits.
             Ok(()) => Ok(()),
             Err(error) => {
                 if let Some(held) = self.memory {
@@ -4110,7 +4101,7 @@ fn after_a_stall(sink: &Sink<'_>, folding: &mut folding::Folding, path: &Path) {
     sink.end_pass();
     if sink.memory.is_some() && sink.stage.stalled() {
         // A checkpoint that fails, as on a full mount, leaves the log that the measure counts.
-        // The stall then says so, and the next pass tries again (review SR-K-003).
+        // The stall then says so, and the next pass tries again.
         if let room::Checkpointed::Failed { wal_bytes } =
             room::checkpoint_now(sink.connection, path)
         {
@@ -4257,7 +4248,7 @@ fn do_work_checked(
     // A redaction of `client` folds the rows that wait before it clears them, and the fold needs
     // the switches. Before the first reload it refuses, ahead of every write and of the measure
     // of its room, so it owes no scrub. The switches never go back to not known, so a redaction
-    // that passes here folds (decision 237). A redaction of `name` folds nothing.
+    // that passes here folds. A redaction of `name` folds nothing.
     if column == Column::Client && !privacy.known() {
         tracing::warn!(target: TARGET,
             column = column.label(),
@@ -4274,7 +4265,7 @@ fn do_work_checked(
     });
     scrub.owe();
     // Before the answer, whether the redaction committed or not, so no read that starts after the
-    // caller hears back reuses a count of the rows as they were (`07-hourly-stats.md`).
+    // caller hears back reuses a count of the rows as they were.
     live.void();
     match &answer {
         Ok(rows) => tracing::warn!(target: TARGET,
@@ -4324,7 +4315,7 @@ pub(crate) mod before_answer {
 }
 
 /// The steps of a redaction that a test watches or holds: the start of its `UPDATE`, and the
-/// moment between the measure of its room and the decision (ADR-333).
+/// moment between the measure of its room and the decision.
 #[cfg(test)]
 pub(crate) mod redaction_steps {
     use std::cell::RefCell;
@@ -4385,11 +4376,10 @@ fn redact_column(
     // Clearing the client clears the name of the client for the same reason. An address gone
     // and `kids-tablet` left behind still says which machine asked. The relay in `via` goes too,
     // because its address can name one machine as well. The group goes with them,
-    // because a group of one machine is that machine's name
-    // (`04-blocking-and-first-deploy/06-client-groups.md`). Found by review: the write path
+    // because a group of one machine is that machine's name.
+    // Found by review: the write path
     // held the group to `store_clients` and these two did not. The transport goes too, because
-    // on a network with one client of DNS over HTTPS it names that machine
-    // (`10-web-console/07-hourly-stats.md`).
+    // on a network with one client of DNS over HTTPS it names that machine.
     let cleared_columns = match column {
         Column::Name => {
             "name = NULL, block_rule = NULL, block_name = NULL, chain = NULL, upstream = NULL,
@@ -4405,13 +4395,13 @@ fn redact_column(
         column.carried()
     );
     // The write-ahead log is folded in before the transaction, so the room that the check reads
-    // does not count the log of earlier writes that a checkpoint can give back (ADR-333).
+    // does not count the log of earlier writes that a checkpoint can give back.
     room::checkpoint_now(connection, path);
     connection
         .execute_batch("BEGIN IMMEDIATE")
         .map_err(|error| StoreError::failed("starting a redaction", &error))?;
     // The room of the whole redaction, before its first write: the fold of `client` below writes
-    // too. A refusal writes nothing (ADR-333).
+    // too. A refusal writes nothing.
     let refused = room::redaction::room_of(connection, path, column, purge)
         .map(|room| room.refusal(path, column));
     match refused {
@@ -4488,7 +4478,7 @@ fn purge_lists(connection: &Connection, column: Column) -> Result<(), StoreError
 /// Keep the device and transport counts of each hour whose rows a redaction of `client` is about
 /// to clear, inside its transaction. The rows that wait are folded first, so the counts hold every
 /// row that the redaction clears. A fold after it adds them to what the rows carry then, and so
-/// never lowers them (`10-web-console/07-hourly-stats.md`). The maintainer chose to keep them,
+/// never lowers them. The maintainer chose to keep them,
 /// because they name no machine.
 fn keep_counts(connection: &Connection, privacy: &Privacy) -> Result<(), StoreError> {
     fold_pending(connection, privacy)?;
@@ -4548,7 +4538,7 @@ fn drain(
                 // somebody asking for a value to go does not mean "unless you are
                 // busy".
                 // The rows before it go through the checks of the sink, as in a pass, and a fold
-                // through the check of its room (review SR-X-002).
+                // through the check of its room.
                 Ok(work @ (Work::Redact { .. } | Work::Fold { .. })) => {
                     sink.write(&mut batch);
                     do_work_within(sink, work, scrub, folding, path);
@@ -4627,7 +4617,7 @@ fn write_batch(
                     .filter(|_| clients)
                     .map(|address| address.to_string()),
                 // In lower case, as migration 10 wrote the older rows, so a name compares with
-                // `=` on the index (`10-web-console/06-query-log.md`, "Names in lower case").
+                // `=` on the index.
                 row.name.as_deref().filter(|_| names).map(lower_case),
                 row.qtype,
                 row.rcode,
@@ -4637,13 +4627,12 @@ fn write_batch(
                 i64::try_from(row.elapsed_us).unwrap_or(i64::MAX),
                 row.source.label(),
                 // The upstream that answered names part of the name: a `[[forward]]` sends one
-                // suffix to its own servers. So it follows the same switch as `name`
-                // (`10-web-console/06-query-log.md`, "Privacy").
+                // suffix to its own servers. So it follows the same switch as `name`.
                 row.upstream.as_deref().filter(|_| names),
                 row.dnssec,
                 // The group follows the same switch as the address, because a group of one
-                // machine is that machine's name
-                // (`04-blocking-and-first-deploy/06-client-groups.md`). The request path
+                // machine is that machine's name.
+                // The request path
                 // leaves it out already, and this is the row that was in the queue when the
                 // operator turned the setting off. Found by review.
                 row.block_group.as_deref().filter(|_| clients),
@@ -4657,13 +4646,11 @@ fn write_batch(
                 row.policy.label(),
                 // Who asked, by name, so it follows the same switch as the address. A name
                 // is a client fact and not a question fact, which is why it is
-                // `Column::Client` rather than `Column::Name`
-                // (`04-blocking-and-first-deploy/05-client-identity.md`).
+                // `Column::Client` rather than `Column::Name`.
                 row.client_name.as_deref().filter(|_| clients),
                 // Under neither switch. It names a kind of rule, and neither the machine that
                 // asked nor the name it asked for. With `store_names` off, `block_rule` is
-                // empty and this still says what matched
-                // (`03-config-store-and-api/12-privacy-levels.md`).
+                // empty and this still says what matched.
                 row.block_origin.map(Origin::label),
                 // Under neither switch, like the origin. A code is a number, and neither the
                 // machine that asked nor the name it asked for.
@@ -4765,14 +4752,14 @@ fn prune(connection: &Connection, retention: Retention, path: &Path) -> prune::S
 
 /// [`prune`] beside the log that the snapshot of a fold holds, with no budget of time.
 ///
-/// On the disk the size is the pages in use alone, and the write-ahead log does not count
-/// (ADR-364). A delete never makes a log that a reader holds smaller: it writes a frame for each page
+/// On the disk the size is the pages in use alone, and the write-ahead log does not count.
+/// A delete never makes a log that a reader holds smaller: it writes a frame for each page
 /// that it touches. So a prune that counted the log removed rows for a size that removing rows could
 /// not fix, ran its whole loop pass after pass while the console read, and held every row in the
-/// queue meanwhile (task 23).
+/// queue meanwhile.
 ///
 /// In memory the log takes room in the mount, so it counts there. The growth of the log in the pass
-/// of a fold, up to its allowance, does not count against the size (ADR-325, decision 141). The
+/// of a fold, up to its allowance, does not count against the size. The
 /// deletes grow that log too, so the growth past the allowance counts only as far as this prune
 /// found it at its start, and never the log of its own deletes (review A-FS-002).
 #[cfg(test)]
@@ -4795,7 +4782,7 @@ fn prune_beside(
     )
 }
 
-/// [`prune_beside`] within the budget of the upkeep of a pass of the writer (ADR-364).
+/// [`prune_beside`] within the budget of the upkeep of a pass of the writer.
 ///
 /// The budget is read between the delete chunks, and the first chunk of the pass runs whatever it
 /// is, so a spent budget never stops the prune for good. The give-back of free pages reads it too,
@@ -4803,7 +4790,7 @@ fn prune_beside(
 /// prune pass ended with, where it ended over the size: the prune by size then runs past the budget
 /// until the data is back to that, or to the size, so the data never grows from one pass to the
 /// next while it is over. Where the deletes are slower than the inserts, the pass then takes the
-/// time that this needs, and rows can wait in the queue: the disk comes first (decision 734).
+/// time that this needs, and rows can wait in the queue: the disk comes first.
 fn prune_within(
     connection: &Connection,
     retention: Retention,
@@ -4832,17 +4819,17 @@ fn prune_within(
     // rows in it is a stall the queue pays for. What is left goes on the next
     // pass, one minute later. Found by review.
     // In memory each delete takes the rows whose bound fits the reserve (`telemetry::admit`), and
-    // runs as a step of its own, admitted with a measure before it, up to `PRUNE_ROWS` a pass
-    // (reviews SR-X-003, SR-A-001 and SR-A-003). On the disk too each delete takes `PRUNE_CHUNK`
-    // rows at most, so the budget of the upkeep is read between them (ADR-364): one delete of
+    // runs as a step of its own, admitted with a measure before it, up to `PRUNE_ROWS` a pass.
+    // On the disk too each delete takes `PRUNE_CHUNK`
+    // rows at most, so the budget of the upkeep is read between them: one delete of
     // `PRUNE_ROWS` held the writer for seconds on a slow disk.
     let budget = admit::writer::budget();
     let chunk = budget.rows.min(PRUNE_CHUNK);
     // Whether old rows or old gap records are left where the budget or the cap ended the prune by
-    // age, so the next pass follows at once rather than a minute later (review LS-A-001).
+    // age, so the next pass follows at once rather than a minute later.
     let mut age_left = false;
     // The gap records by age first, one chunk a pass, outside the budget: a small table, and a
-    // backlog of old rows by age must not take its turn pass after pass (review LS-X-002).
+    // backlog of old rows by age must not take its turn pass after pass.
     if admit::steps::may_run(connection, path) {
         match connection.execute(
             "DELETE FROM drops WHERE rowid IN
@@ -4908,7 +4895,7 @@ fn prune_within(
     loop {
         let now = counted(connection);
         // The catch-up passes the budget and the cap of `PRUNE_ROWS`: the data must not end the
-        // pass over what the last pass over its size ended with (ADR-364 point 4, review LS-X-001).
+        // pass over what the last pass over its size ended with.
         // A delete that fails, no row left, and in memory a reader that holds the log end it
         // first (`may_run`).
         let catching_up = catch_up_to.is_some_and(|to| now > to);
@@ -4981,7 +4968,7 @@ fn prune_within(
     //
     // A give-back that began goes on at the next pass within its budget, while a page is free, and
     // after a reader held the log or a checkpoint failed it waits a minute of its own, not every
-    // pass that the rows make due (reviews LS-P-005 and LS-P-006).
+    // pass that the rows make due.
     let mut vacuumed = false;
     let freed = upkeep.give_backs.freed();
     let may_give_back = upkeep.give_backs.may_try(upkeep::now(path));
@@ -5114,7 +5101,7 @@ fn checkpoint_without_waiting(connection: &Connection, path: &Path) {
 const PRUNE_ROWS: i64 = 20_000;
 
 /// How many rows one delete of the prune removes at most, by age or by size. The budget of the
-/// upkeep is read between two of them (ADR-364).
+/// upkeep is read between two of them.
 const PRUNE_CHUNK: i64 = 1000;
 
 /// How much disk this database takes, including its write-ahead log.
@@ -5150,7 +5137,7 @@ fn live_bytes(connection: &Connection, path: &Path) -> u64 {
 
 /// The data of the file: the pages in use, in the writer's own view, which holds the pages whose
 /// newest copy is only in the write-ahead log. The log itself does not count, nor the free pages
-/// that SQLite reuses. The prune by size on the disk measures this (ADR-364).
+/// that SQLite reuses. The prune by size on the disk measures this.
 fn data_bytes(connection: &Connection) -> u64 {
     let page_size = pragma_number(connection, "page_size").max(1);
     pragma_number(connection, "page_count")
@@ -5456,17 +5443,17 @@ pub mod names {
     pub const LOG_OFF: &str = "log_off";
     /// A batch did not commit.
     pub const WRITE_FAILED: &str = "write_failed";
-    /// A store in memory had no room for the batch, or SQLite found its mount full (task 16d).
+    /// A store in memory had no room for the batch, or SQLite found its mount full.
     pub const STORE_FULL: &str = "store_full";
-    /// A store in memory could not measure its room (task 16d).
+    /// A store in memory could not measure its room.
     pub const STORE_UNMEASURED: &str = "store_unmeasured";
     /// How much disk the query log takes.
     pub const BYTES: &str = "dns_querylog_bytes";
     /// The size of the write-ahead log of the query log, at the last prune pass. The prune by size
-    /// does not count it on the disk (ADR-364).
+    /// does not count it on the disk.
     pub const WAL_BYTES: &str = "dns_querylog_wal_bytes";
     /// 1 while the query log owes a scrub of its files after a redaction or a start, and 0 once it
-    /// ended (ADR-324).
+    /// ended.
     pub const SCRUB_PENDING: &str = "dns_querylog_scrub_pending";
     /// Each scrub that ended, by [`OUTCOME`].
     pub const SCRUBS: &str = "dns_querylog_scrubs_total";
@@ -7025,8 +7012,7 @@ mod tests {
     /// The client column is who asked, and the client's name is who asked as well.
     ///
     /// A count and a redaction that took the address alone left `kids-tablet` in the row,
-    /// which still says which machine it was
-    /// (`04-blocking-and-first-deploy/05-client-identity.md`).
+    /// which still says which machine it was.
     #[test]
     fn what_is_still_stored_counts_the_client_name_too() {
         let dir = tempfile::tempdir().unwrap();
@@ -7063,7 +7049,7 @@ mod tests {
 
     /// The relay in `via` follows `store_clients` on each path the address follows: the read of
     /// both SELECTs, the writer of a row queued before the switch went off, the count and the
-    /// redaction (`08-encrypted-transports/07-proxy-protocol.md`).
+    /// redaction.
     #[test]
     fn the_relay_follows_the_switch_that_the_client_follows() {
         let dir = tempfile::tempdir().unwrap();
@@ -7245,7 +7231,7 @@ mod tests {
             // Three more names by another road: a rule is a name, a pattern rule is a name in
             // an expression, and a chain is the names a CNAME walked. Review asked for the rule
             // here, because the request path can queue a row and the operator can then turn the
-            // setting off (`03-config-store-and-api/12-privacy-levels.md`).
+            // setting off.
             block_rule: Some(String::from(r"\.ads\.example\.com$")),
             block_name: Some(String::from("ads.example.com.")),
             chain: Some(String::from("a.example.test. b.example.test.")),
@@ -7279,8 +7265,7 @@ mod tests {
     /// place the address is governed: the writer, the count and the redaction.
     ///
     /// Found by review. The request path left the group out of a new row, and these three
-    /// paths stored it, counted nothing and cleared nothing
-    /// (`04-blocking-and-first-deploy/06-client-groups.md`).
+    /// paths stored it, counted nothing and cleared nothing.
     #[test]
     fn the_group_follows_the_switch_that_the_client_follows() {
         let dir = tempfile::tempdir().unwrap();
@@ -8186,7 +8171,7 @@ mod tests {
     }
 
     /// With a value not stored, no list is built for it, rather than one built from
-    /// the rows written before the setting changed (`12-privacy-levels.md`).
+    /// the rows written before the setting changed.
     #[test]
     fn a_list_is_not_built_for_what_is_not_stored() {
         let dir = tempfile::tempdir().unwrap();
@@ -8589,8 +8574,7 @@ pub const OTHER: &str = "other";
 pub const TOP_PER_HOUR: usize = 1000;
 
 /// How many record types an hour keeps, before the rest goes into one row under [`REMAINDER`].
-/// A client chooses the type, out of 65 536 numbers, so the list has a bound
-/// (`10-web-console/07-hourly-stats.md`, "Three new tables").
+/// A client chooses the type, out of 65 536 numbers, so the list has a bound.
 pub const TOP_TYPES_PER_HOUR: usize = 32;
 
 /// How many response codes an hour keeps, before the rest goes into one row under [`REMAINDER`].
@@ -8619,7 +8603,7 @@ pub(in crate::telemetry) const fn hour_of(at: i64) -> i64 {
 
 /// The end of the rows that the fold of `hour` reads, which the room of a redaction reads too. It
 /// saturates, so the last hour of `i64` ends at `i64::MAX` rather than past it: a row at that time,
-/// which only a clock past the range of `i64` writes, is in no bucket (review RG-P-008).
+/// which only a clock past the range of `i64` writes, is in no bucket.
 pub(in crate::telemetry) const fn hour_end(hour: i64) -> i64 {
     hour.saturating_add(HOUR_MS)
 }
@@ -8633,8 +8617,7 @@ const HOURS_PER_PASS: usize = 24;
 
 /// How many hours a read counts from the rows that the folding has not reached: the hour that
 /// holds now, and the hour before it in the minutes after it ended. An older hour past the
-/// watermark comes from its bucket, or is absent, until the folding reaches it
-/// (`10-web-console/07-hourly-stats.md`, "The current hour").
+/// watermark comes from its bucket, or is absent, until the folding reaches it.
 pub const LIVE_HOURS: usize = 2;
 
 impl Reader {
@@ -9041,7 +9024,7 @@ impl Reader {
     /// where its rows sum to `blocked` of its bucket, and none of them is `other`. The sum is part
     /// of the rule because an hour that an older build folded, an hour first folded with
     /// `store_names` off and an hour after a purge of `name` hold no list, and no `other` row
-    /// either (`10-web-console/07-hourly-stats.md`, "Top blocked names"). A live hour counted from
+    /// either. A live hour counted from
     /// the rows holds it where its list has no `other` row, or, with `store_names` off, where its
     /// folded list sums to the blocked questions of the rows, with no `other` row. A live hour that
     /// the read did not count, past [`LIVE_ROWS`] or after a wait of [`LIVE_WAIT`], does not: its
@@ -9484,7 +9467,7 @@ fn pending(connection: &Connection, most: usize) -> Result<(Vec<i64>, i64, bool)
 /// The last row that the folding reached, 0 before the first pass.
 fn watermark_of(connection: &Connection) -> Result<i64, StoreError> {
     // `folded_rowid` keeps the name it had before migration 10, and it names an `id` of
-    // `queries`: the identifier that no row gets twice (`10-web-console/06-query-log.md`).
+    // `queries`: the identifier that no row gets twice.
     connection
         .query_row(
             "SELECT folded_rowid FROM stats_watermark WHERE id = 1",
@@ -9865,8 +9848,8 @@ fn bands_of(
 /// snapshot, so they see the same rows.
 ///
 /// Empty where the switch for the column is off in `reading`: a list built from older rows
-/// after the setting was turned off would put back what the setting removed
-/// (`12-privacy-levels.md`). The remainder is there only where something is left out of the
+/// after the setting was turned off would put back what the setting removed.
+/// The remainder is there only where something is left out of the
 /// list, so the list sums to the bucket of the hour. Without it every percentage drawn from
 /// the list is wrong.
 pub(crate) fn top_of(
@@ -10316,7 +10299,7 @@ struct Names {
 /// watermark that the write moves to are of one state of the rows.
 ///
 /// The top lists, and only for what is stored. A list built from older rows after the setting was
-/// turned off would put back what the setting removed (`12-privacy-levels.md`), so a switch that
+/// turned off would put back what the setting removed, so a switch that
 /// is off reads no list, and the write leaves the list as it is.
 fn read_hour(connection: &Connection, hour: i64, reading: Reading) -> Result<HourFold, StoreError> {
     let bucket = bucket_of(connection, hour, reading)?;
@@ -10347,8 +10330,7 @@ fn read_hour(connection: &Connection, hour: i64, reading: Reading) -> Result<Hou
 }
 
 /// Write what the fold read of its hours, and move the watermark to `newest`, inside the
-/// transaction of the caller. Each write of a list counts the pages that it takes and gives back
-/// (ADR-323).
+/// transaction of the caller. Each write of a list counts the pages that it takes and gives back.
 fn write_folds(connection: &Connection, folds: &[HourFold], newest: i64) -> Result<(), StoreError> {
     #[cfg(test)]
     if fail_a_fold::take() {
@@ -10611,7 +10593,7 @@ fn prune_buckets(
     }
     // In memory, one hour a step, oldest first, each admitted with the bound of the rows of that
     // hour that it deletes, with a measure before it, and folded in after it: a lower
-    // `stats_retention_days` can let many hours go at once (review SR-X-003).
+    // `stats_retention_days` can let many hours go at once.
     let mut removed = 0;
     loop {
         let oldest: Option<i64> = connection
@@ -10645,7 +10627,7 @@ fn prune_buckets(
 
 /// Fold the log of a step into the file and give back its pages, so the next step is measured with
 /// the room that this one left. In memory the pages move only after a checkpoint that cut the log,
-/// and with a fresh measure that admits the chunk (review SR-K-003).
+/// and with a fresh measure that admits the chunk.
 fn step_back(connection: &Connection, path: &Path) {
     if admit::steps::in_memory() && admit::steps::may_move_pages(connection, path) {
         let _ = room::incremental_vacuum(connection, admit::writer::budget().pages);

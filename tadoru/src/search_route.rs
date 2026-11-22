@@ -1,5 +1,4 @@
-//! The task that answers the blocking search of the API
-//! (`10-web-console/05-blocking-and-clients.md`).
+//! The task that answers the blocking search of the API.
 //!
 //! The API holds one end of a channel and the query path is at the other, as for the cache routes.
 //! Each search runs on a blocking thread, so a search that panics is logged, frees its permit and

@@ -1,5 +1,4 @@
-//! Whether each list of the catalog still answers and still reads
-//! (`11-console-parity/02-allow-and-block-lists.md`, "The catalog", task 28).
+//! Whether each list of the catalog still answers and still reads.
 //!
 //! `config::catalog::BLOCKLISTS` is a table built into the server, and a test of `config` holds
 //! its rules without the network. This one reads each address with the fetcher of this crate, then

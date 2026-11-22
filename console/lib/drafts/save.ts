@@ -2,8 +2,8 @@
 // zone: one try, and two resends with the same key and body while the outcome
 // is not known. The server hashes the key with the body, so a resend never
 // applies the change twice. The design is in docs/04-server/01-forms.md, under
-// "When the server refuses" (ADR-023), and the rollback uses it too (ADR-026).
-// The zones pages send their changes with sendKeyed (06-serve/01-zones.md).
+// "When the server refuses", and the rollback uses it too.
+// The zones pages send their changes with sendKeyed.
 
 import type { Result } from "../api/client.ts"
 import { NETWORK_PROBLEM_TYPE, type Problem } from "../api/problem.ts"

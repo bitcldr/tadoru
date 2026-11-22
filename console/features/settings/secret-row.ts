@@ -1,6 +1,6 @@
 // What the row of a secret shows, by role and by the read of the secrets, as pure functions, so a
-// test holds each state (docs/07-parity/01-new-settings.md, "The secret"). The read takes an
-// operator or an admin, and the write and the clear an admin alone (ADR-007).
+// test holds each state. The read takes an
+// operator or an admin, and the write and the clear an admin alone.
 
 import type { Problem } from "../../lib/api/problem.ts"
 import type { NodeSecret, SecretName } from "../../lib/api/secrets.ts"

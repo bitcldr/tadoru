@@ -1,7 +1,7 @@
 // The rules of "Add a known list": the rows of the picker with their state,
 // the search, the pick, the facts of a row, and the two views of the drawer.
-// The design is in docs/07-parity/03-blocklists.md, under "Add a known list"
-// (ADR-070). catalog-drawer.tsx draws the picker.
+// The design is in docs/07-parity/03-blocklists.md, under "Add a known list".
+// catalog-drawer.tsx draws the picker.
 
 import type { KnownList } from "../../lib/api/blocklists.ts"
 import type { Translate } from "../../lib/feedback/problem-message.ts"

@@ -56,7 +56,7 @@ type AddZoneProps = {
 // "Add zone": the kind, the name, the id and, for a primary, the name server
 // and, where the server needs them, its addresses, or a zone file, and the
 // serial scheme. A stub takes its primaries or the servers that the user
-// lists. The form opens in the form drawer beside the list (ADR-049), and
+// lists. The form opens in the form drawer beside the list, and
 // lives inside it, so closing it drops what the user typed. With a change,
 // the first Cancel asks for a second click. While the add is in flight,
 // nothing closes the drawer. An unknown outcome keeps the drawer and the key.

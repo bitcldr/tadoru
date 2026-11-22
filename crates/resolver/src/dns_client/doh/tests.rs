@@ -1220,8 +1220,7 @@ fn an_address_must_be_in_the_certificate() {
 }
 
 /// The DNS client resumes no session that the forwarders hold: the client of DoH of the forwarders
-/// resumes at its second handshake, the control, and the DNS client then makes a full one
-/// (decision 516).
+/// resumes at its second handshake, the control, and the DNS client then makes a full one.
 #[test]
 fn the_dns_client_resumes_no_session_of_the_forwarders() {
     watchdog(10, false, || async {

@@ -28,7 +28,7 @@ import { marksRunning, type PendingRollBack } from "./view.ts"
 
 const number = (revision: Revision) => revision.revision
 
-// The pages of the list. A server that does not mark the running row gives no pages (ADR-034).
+// The pages of the list. A server that does not mark the running row gives no pages.
 export function revisionsQuery(send?: typeof fetch) {
   return {
     queryKey: keys.revisions,
@@ -84,7 +84,7 @@ export type RollBack = {
   settle: (outcome: Settled) => void
 }
 
-// The rollback, with the resends of a save (ADR-023), so it never throws. It keeps the session of
+// The rollback, with the resends of a save, so it never throws. It keeps the session of
 // its start (startChange). The page takes the outcome first, except where the page closed. Then a rollback that may have applied
 // marks every answer stale, and one that did not reads the list again. A page that closed gives
 // aborted, and changes nothing. The variables hold the step and the signal of the page, so the

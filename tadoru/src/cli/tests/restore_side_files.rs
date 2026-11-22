@@ -1,5 +1,5 @@
-//! A restore of an archive that holds a side file of a database that its manifest does not list
-//! (task 18a of `11-console-parity/04-logs-and-stats.md`, review PB-A-005): the restore refuses it,
+//! A restore of an archive that holds a side file of a database that its manifest does not list:
+//! the restore refuses it,
 //! writes no mark, and every file of the installation stays as it was.
 
 use super::*;

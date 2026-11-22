@@ -12,11 +12,10 @@ use zone::journal::Header;
 
 use super::chain::{Recorded, Standing, chain};
 
-/// More transactions than this after the base of a zone make it due for a checkpoint (ADR-070).
+/// More transactions than this after the base of a zone make it due for a checkpoint.
 pub const CHECKPOINT_TRANSACTIONS: u64 = 1_000;
 
-/// More bytes of transactions than this after the base of a zone make it due for a checkpoint
-/// (ADR-070).
+/// More bytes of transactions than this after the base of a zone make it due for a checkpoint.
 pub const CHECKPOINT_BYTES: u64 = 4 * 1024 * 1024;
 
 /// A due zone gives way to waiting updates for at most this many seconds.
@@ -30,7 +29,7 @@ pub const DUE_FRAMES: u64 = CHECKPOINT_TRANSACTIONS;
 /// holds.
 pub const DUE_OCTETS: u64 = CHECKPOINT_BYTES;
 
-/// How long a due zone gives way to waiting updates at most: the wait of a checkpoint (ADR-081).
+/// How long a due zone gives way to waiting updates at most: the wait of a checkpoint.
 pub const YIELD: Duration = Duration::from_secs(CHECKPOINT_WAIT_SECONDS);
 
 /// What a kept revision says of the zone, as its record reads.
@@ -193,7 +192,7 @@ pub fn plan(zone: &Zone<'_>, octets: impl Fn(u64) -> u64) -> Result<Plan, Unread
             continue;
         };
         // A kept revision that gives the zone no anchor needs no frame: a rollback to it lists
-        // the zone, which serves its files with no replay (ADR-079). One whose chain does not
+        // the zone, which serves its files with no replay. One whose chain does not
         // reach the journal of the file replays none of its frames.
         let Some(under) = chain(zone.name, *revision, standing, zone.ledger, Some(zone.file))
         else {
@@ -223,7 +222,7 @@ pub fn plan(zone: &Zone<'_>, octets: impl Fn(u64) -> u64) -> Result<Plan, Unread
 
 /// Whether a due zone gives way to waiting updates: where `busy` says that updates wait, for up
 /// to [`YIELD`] after it became due, and no longer once its dropped part passes twice the numbers
-/// of ADR-070, as a checkpoint gives way (ADR-081). With nothing waiting, it never gives way.
+/// of ADR-070, as a checkpoint gives way. With nothing waiting, it never gives way.
 pub fn gives_way(busy: bool, waited: Duration, frames: u64, octets: u64) -> bool {
     busy && waited < YIELD && frames <= 2 * DUE_FRAMES && octets <= 2 * DUE_OCTETS
 }

@@ -1,6 +1,5 @@
 //! The device of a listening socket: `SO_BINDTODEVICE` on Linux, the words of each refusal of
-//! the kernel, and the probes of a device that bind nothing that stays
-//! (`11-console-parity/06-transport-settings.md`, "A listener on a device", decision 316).
+//! the kernel, and the probes of a device that bind nothing that stays.
 //!
 //! A socket takes its device after it opens and before its bind, in [`crate::listening_socket`],
 //! so the kernel checks the address of the bind in the routing table of that device. That is the
@@ -11,7 +10,7 @@
 //!
 //! On Linux 5.7 and later a process with no capability can give a socket its device once, which
 //! is all that this server does. Linux 5.6 and older ask for `CAP_NET_RAW`, which the packaged
-//! unit never holds (ADR-035).
+//! unit never holds.
 
 use std::io;
 use std::net::SocketAddr;
@@ -67,15 +66,14 @@ pub(crate) fn of(socket: &socket2::Socket) -> io::Result<Option<String>> {
 }
 
 /// What the kernel shows now of the device that a socket holds, against the device that its entry
-/// names (`11-console-parity/06-transport-settings.md`, task 18).
+/// names.
 ///
 /// A socket keeps the index of the device of its bind, and the kernel never changes it. A device
 /// that is deleted and made again under its name has another index. Each state says what the
 /// kernel shows at the read, not what happened before it. A device moved to another network
 /// namespace reads as `Gone`. A device can also take the old index: a device moved in from another
 /// namespace keeps its index where no device here has it, and a person can give an old index by
-/// hand. Such a device reads as `Same` or `Renamed`, though it is not the device of the bind
-/// (review DG-A-101).
+/// hand. Such a device reads as `Same` or `Renamed`, though it is not the device of the bind.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Held {
     /// The index of the socket is the index of the device of that name.
@@ -220,7 +218,7 @@ fn device_refused(error: &io::Error, device: &Device, release: Option<String>) -
 
 /// The words of a refusal of the bind of `entry`, where they can say more than the error: a
 /// link-local or a loopback IPv6 address that the device does not hold, which the kernel looks for
-/// on the device itself (review LD-A-002), another address that the routing table of the device
+/// on the device itself, another address that the routing table of the device
 /// does not hold, or a link-local address with no device and no scope. Any other error is given
 /// back as it is.
 fn address_refused(error: io::Error, entry: &ListenEntry) -> io::Error {

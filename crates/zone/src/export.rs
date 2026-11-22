@@ -1,15 +1,15 @@
-//! A zone written back as a master file (`09-authoritative-zones/04-zone-files.md`).
+//! A zone written back as a master file.
 //!
 //! The text is the one BIND and Knot read: `$ORIGIN` the apex, `$TTL` the most common lifetime, the
 //! SOA in parentheses with one field to a line, the NS set of the apex, and then every name in the
 //! canonical order of RFC 4034 section 6.1 with its records grouped by type. The reader of this
 //! crate reads it back into the same zone. ANAME is the exception for other servers: it has no
-//! type number, and only this server reads its lines (ADR-068).
+//! type number, and only this server reads its lines.
 //!
 //! This writes a whole zone from its records. It keeps no layout of the file it was read from, and
-//! no comment but the comment of each record (ADR-334 point 1). A record turned off goes out as its
-//! `;off` line (ADR-069), which another server reads as a comment. A served record with a time ends
-//! its line with its `;refreshed=` mark (ADR-156 point 5), which another server reads as a comment
+//! no comment but the comment of each record. A record turned off goes out as its
+//! `;off` line, which another server reads as a comment. A served record with a time ends
+//! its line with its `;refreshed=` mark, which another server reads as a comment
 //! too. A record with an expiry time, served or off, has its `;expires=` mark after that (ADR-334
 //! point 1), and the comment of a record follows its marks.
 
@@ -45,13 +45,13 @@ impl Zone {
     ///
     /// A record with an expiry time, served or turned off, ends its line with
     /// ` ;expires=<time>`, after its `;refreshed=` mark where it has one ([`Zone::expiry_of`]).
-    /// Only a zone with `record_expiry` reads the mark back (ADR-334 point 2).
+    /// Only a zone with `record_expiry` reads the mark back.
     ///
     /// The comment of a record ends the line where the record ends: after its marks, or as
     /// `; <comment>` where the line has no mark, on an `;off` line too, and after the `)` of the
     /// SOA ([`Zone::comment_as_written`]). On a line with a mark, a comment with a word that starts
     /// `;refreshed=` would read as a second mark, so that word goes out as `; refreshed=`, which
-    /// reads back as text of the same comment of the record (decision 269). In a zone with
+    /// reads back as text of the same comment of the record. In a zone with
     /// `record_expiry`, so does a word that starts `;expires=`. A zone with no comment exports as
     /// before, octet for octet. A lifetime is
     /// written only where it differs from `$TTL`. A type outside the text list of the reader is
@@ -63,7 +63,7 @@ impl Zone {
 }
 
 impl Zone {
-    /// An upper bound of the octets of [`Zone::export`], which adds up record by record (ADR-094).
+    /// An upper bound of the octets of [`Zone::export`], which adds up record by record.
     ///
     /// The export itself does not add up: `$TTL` and the widths of its columns follow the whole
     /// zone. This bound takes each line at the widest that the export lays it out: the master line
@@ -71,8 +71,8 @@ impl Zone {
     /// `$ORIGIN` and `$TTL`, and each ANAME target. So the bound of a zone after a change is the
     /// bound before with the records of the change taken away and added
     /// ([`crate::Change::text_bound_after`]), and no update counts the records of its zone one by
-    /// one. A record turned off has no time (ADR-156 point 1), so its line has no mark. The
-    /// comment of each record counts its octets and 3 more (ADR-334 point 5).
+    /// one. A record turned off has no time, so its line has no mark. The
+    /// comment of each record counts its octets and 3 more.
     pub fn text_bound(&self) -> u64 {
         let served = self
             .holds()
@@ -99,9 +99,9 @@ impl Zone {
 
     /// The most octets that `record` takes in [`Zone::export`], served or turned off: its master
     /// line and [`LINE_SLACK`], a SOA with [`SOA_SLACK`] more for the lines of its numbers, and a
-    /// record with the time `time` with [`TIME_SLACK`] more for its mark (ADR-156 point 5). The
+    /// record with the time `time` with [`TIME_SLACK`] more for its mark. The
     /// comment of the record counts apart, in [`Zone::text_bound`] and
-    /// [`crate::Change::text_bound_after`] (ADR-334 point 5).
+    /// [`crate::Change::text_bound_after`].
     pub fn record_text_bound(record: &Record<'_>, time: Option<Refreshed>) -> u64 {
         let line = u64::try_from(Self::master_line(record).len()).unwrap_or(u64::MAX);
         let soa = match record.record_type() {
@@ -150,7 +150,7 @@ const LINE_SLACK: u64 = 64;
 /// five numbers. So the SOA takes 540 octets at most past its master line.
 const SOA_SLACK: u64 = 512;
 
-/// What the mark of a record with a time adds to its line (ADR-156 point 5): a blank, `;`, the
+/// What the mark of a record with a time adds to its line: a blank, `;`, the
 /// word `refreshed=` and a moment of 20 octets, `YYYY-MM-DDTHH:MM:SSZ`, at the end of a line with
 /// no comment. After the `;` of an existing comment it is the mark and one blank, 31 octets. Every
 /// time of a zone is in the range of a mark, so its year has four digits.
@@ -191,9 +191,9 @@ struct Line<'z> {
     /// The type word: the mnemonic of the type, `TYPE` and its number, or `ANAME`.
     rtype: String,
     data: Data<'z>,
-    /// The time of the record of the line, which its mark writes (ADR-156 point 5).
+    /// The time of the record of the line, which its mark writes.
     time: Option<Refreshed>,
-    /// The expiry time of the record of the line, which its `;expires=` mark writes (ADR-334).
+    /// The expiry time of the record of the line, which its `;expires=` mark writes.
     expiry: Option<Expiry>,
     /// The comment of the record of the line as it is written, which ends the line (ADR-334
     /// point 1, decision 269).
@@ -344,7 +344,7 @@ impl fmt::Display for Export<'_> {
 
         for (line, owner) in self.lines.iter().zip(&owners) {
             if line.off {
-                // The mark, then the record on this one line (ADR-069). The reader reads the rest
+                // The mark, then the record on this one line. The reader reads the rest
                 // of the line alone, so the data opens no parentheses here.
                 write!(out, ";off {owner} ")?;
                 let ttl = lifetime(line);
@@ -388,9 +388,9 @@ impl fmt::Display for Export<'_> {
 }
 
 /// The end of the line where a record ends: its `;refreshed=` mark where it has a time, after one
-/// blank, then its `;expires=` mark where it has an expiry time, after one blank (ADR-334), then
+/// blank, then its `;expires=` mark where it has an expiry time, after one blank, then
 /// its comment, then the line end. The data ends in a word, a quoted string, the hex of
-/// the generic form or the `)` of a SOA, so the mark starts a comment of its own (ADR-156 point 5).
+/// the generic form or the `)` of a SOA, so the mark starts a comment of its own.
 /// The comment follows the mark after one blank, or opens a comment of its own as `; <comment>`.
 /// After a mark, the comment is the one of [`Zone::comment_as_written`], whose words read as no
 /// second mark.
@@ -619,8 +619,8 @@ MiXeD    IN A     192.168.1.33
     }
 
     /// Each record turned off goes out as an `;off` line after the served records of its owner
-    /// and type, its data on the line, and the export reads back into the same records turned off
-    /// (ADR-069). `$TTL` counts the served records alone.
+    /// and type, its data on the line, and the export reads back into the same records turned off.
+    /// `$TTL` counts the served records alone.
     #[test]
     fn a_record_turned_off_goes_out_as_its_off_line() {
         let off = ";off @ 60 IN NS ns2\n\

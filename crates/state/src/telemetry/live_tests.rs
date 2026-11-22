@@ -1,5 +1,5 @@
-//! The hours that a read counts from the rows that the folding has not reached
-//! (`10-web-console/07-hourly-stats.md`, "The current hour"). No writer thread runs here: the
+//! The hours that a read counts from the rows that the folding has not reached.
+//! No writer thread runs here: the
 //! rows go in and the folds run on a connection of the test, so no pass of the writer folds an
 //! hour that a test means to read from its rows.
 

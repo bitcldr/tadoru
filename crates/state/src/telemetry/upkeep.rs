@@ -1,5 +1,5 @@
 //! The upkeep of a pass of the writer of the query log: its budget of time, and the clock that
-//! decides it (task 23 of `11-console-parity/04-logs-and-stats.md`, ADR-364).
+//! decides it.
 //!
 //! The writer takes no row off the queue while it prunes, so the prune and the give-back of free
 //! pages share a budget in each pass. The budget is read between operations, so one operation that
@@ -301,7 +301,7 @@ pub(super) const SLOW_TURN: Duration = Duration::from_secs(1);
 /// How often at most the log says that turns of the writer are slow.
 const SLOW_LINE_EVERY: Duration = Duration::from_secs(60);
 
-/// A part of a turn of the writer, which [`Timing`] times (task 23, review LS-P-003).
+/// A part of a turn of the writer, which [`Timing`] times.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Part {
     /// The wait for rows inside `recv_timeout`. The only part that does not count.
@@ -459,7 +459,7 @@ impl SlowTurns {
     /// At the end of a turn: where it took more than [`SLOW_TURN`] past its wait, count it and the
     /// rows that a full queue lost in it, and say them unless a line went within the minute. A line
     /// counts every slow turn since the last one and their losses, so a turn held back by the
-    /// minute loses none of them (review LS-A-003). `lost` is the rows that a full queue lost since
+    /// minute loses none of them. `lost` is the rows that a full queue lost since
     /// the start, now.
     pub(super) fn end(
         &mut self,

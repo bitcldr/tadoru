@@ -1,6 +1,5 @@
 //! The secrets of one node: the closed set of their names, the rule of a value, and the closed sets
-//! of words that say why a secret is unreadable, why a value is refused, and what its reload did
-//! (`11-console-parity/07-web-service.md`, "The secrets of a node", ADR-343).
+//! of words that say why a secret is unreadable, why a value is refused, and what its reload did.
 //!
 //! Every type here is a name or a word of a closed set. None of them holds a value or a byte of
 //! one, so each can go into an answer, a log line or the health as it is. The files, the task that
@@ -15,7 +14,7 @@ use crate::{PasswordMisfit, Secret};
 pub enum NodeSecret {
     /// The password of the PKCS #12 file that `tls_pkcs12_file` names.
     TlsPkcs12Password,
-    /// The password of the user of `outbound_proxy` (`08-outbound-proxy.md`, ADR-346 point 8).
+    /// The password of the user of `outbound_proxy`.
     OutboundProxyPassword,
 }
 

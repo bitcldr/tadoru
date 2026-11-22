@@ -1,4 +1,4 @@
-//! The read of a row of `record_changes` (ADR-095, Decision 6).
+//! The read of a row of `record_changes`.
 //!
 //! The ledger is the node's own file, but the read does not take its `CHECK`s on trust: it bounds
 //! each column before it reads it, takes the exact columns that the result needs and no other, and
@@ -50,7 +50,7 @@ impl ControlStore {
     /// The row of the key `key` as the ledger holds it, whatever its window and of any era the
     /// ledger has had, with every other rule of [`ControlStore::stored_record_change`]: for the
     /// try of a result that a change still owes, which compares the row and builds its answer from
-    /// it (task 7a of `09-authoritative-zones/07-zone-types.md`). A repeat of a request never reads
+    /// it. A repeat of a request never reads
     /// a row this way, because a row past its window or of an earlier era answers no repeat.
     /// `None` where no row has the key. A row that does not read is [`StoreError::Unreadable`].
     pub fn record_change_of(&self, key: &RecordKey) -> Result<Option<RecordChange>, StoreError> {

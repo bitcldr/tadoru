@@ -3,7 +3,7 @@
 // and /api/blocking/check run the checks of the save on the same body, and
 // change nothing (the dry run). The server builds /api/blocking/check later,
 // and until then it answers 404 (ADR-036.6, ADR-040). Each read gives the tag of its revision in its ETag,
-// and each change sends that tag back in If-Match as it came (ADR-029).
+// and each change sends that tag back in If-Match as it came.
 // Tests give their own fetch as the last parameter.
 import type { QueryFunctionContext } from "@tanstack/query-core"
 
@@ -47,7 +47,7 @@ export type SettingValue = boolean | number | string | readonly (number | string
 export type SettingsBody = Record<string, SettingValue>
 
 // The body of a change of blocking.toml: a setting, or a list of tables such
-// as the sources, which goes whole as a list of objects (ADR-033, ADR-040).
+// as the sources, which goes whole as a list of objects.
 export type BlockingBody = Record<string, SettingValue | readonly Readonly<Record<string, unknown>>[]>
 
 // Every change of a settings file sends the tag of the read and the key of
@@ -79,8 +79,8 @@ export function changeNodeSettings(body: SettingsBody, guard: Guard, send?: type
   return call(patchNode({ body: body as Gen.NodePatch, ...guarded(guard), fetch: send }))
 }
 
-// blocking.toml: the sources, the rules and the single settings of blocking
-// (ADR-040). A list of tables goes whole in the body (ADR-033).
+// blocking.toml: the sources, the rules and the single settings of blocking.
+// A list of tables goes whole in the body.
 export function readBlocking(signal?: AbortSignal, send?: typeof fetch): Promise<Result<Settings<BlockingSettings>>> {
   return withTag(call(getBlocking({ signal, fetch: send })))
 }

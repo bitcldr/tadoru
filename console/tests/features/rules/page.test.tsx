@@ -1,5 +1,5 @@
-// The rules page, features/rules/page.tsx, as the route /rules/ draws it (docs/03-filter/04-rules.md).
-// No part of the page asks the OpenAPI document whether its route is there (ADR-089). So "Export"
+// The rules page, features/rules/page.tsx, as the route /rules/ draws it.
+// No part of the page asks the OpenAPI document whether its route is there. So "Export"
 // and "Import from a file" show with the document of the fixture, while the document loads, and after
 // its read failed.
 import assert from "node:assert/strict"
@@ -21,7 +21,7 @@ import {
   serve,
 } from "../../render-page.tsx"
 
-// Each assert compares a text or a number, never an element (06-typescript-style.md, "Tests").
+// Each assert compares a text or a number, never an element.
 
 const words = (key: string) => String(english(key))
 

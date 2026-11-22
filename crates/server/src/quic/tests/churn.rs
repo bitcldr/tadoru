@@ -476,7 +476,7 @@ fn failed_unproven_handshakes_hold_the_threshold_of_a_retry() {
 /// Attempts from addresses that nothing proved, whose handshake succeeds and whose client then has
 /// no permit left, because a TCP connection took the last one meanwhile, close with the code of
 /// excessive load and weigh on the threshold of a Retry until quinn drops them: a third unproven
-/// attempt gets a Retry while both drain (review DQ-P-002). Break: the unit of the threshold that
+/// attempt gets a Retry while both drain. Break: the unit of the threshold that
 /// comes back at the end of the handshake: no Retry.
 #[test]
 fn an_attempt_refused_after_its_handshake_stays_in_the_threshold() {
@@ -688,8 +688,8 @@ fn an_untracked_accept_closes_the_doors_of_every_endpoint() {
 
 /// Each end of an attempt gives back each of its counts once, beside a control connection that
 /// stays, with counted seats: every attempt proves its address (a threshold of 0), so each takes
-/// the permit of its client before its handshake, out of a cap of two that the control holds one of
-/// (review DQ-X-104). The ends: an accept that quinn refuses, a handshake past its deadline, a loop
+/// the permit of its client before its handshake, out of a cap of two that the control holds one of.
+/// The ends: an accept that quinn refuses, a handshake past its deadline, a loop
 /// aborted while a handshake runs, and a task of a connection cancelled before its first poll.
 /// After each one the counts read the control's alone, and its client has its other seat back.
 /// Break: a failed accept that leaks its places (q9 of v1).
@@ -780,7 +780,7 @@ fn each_end_returns_each_count_once() {
 /// A handler that gives its admission back while it still holds the connection, as `doq::serve`
 /// and `http3::serve` do at their end, keeps the place: once quinn dropped the connection, the
 /// place is still held while the handler runs, and comes back at the cancel of its task, as at a
-/// retire (review DQ-X-101). Break: `serve` run with no outer `Holding`: the place comes back
+/// retire. Break: `serve` run with no outer `Holding`: the place comes back
 /// with the admission.
 #[test]
 fn a_handler_that_gives_back_its_admission_keeps_the_place() {
@@ -820,7 +820,7 @@ fn a_handler_that_gives_back_its_admission_keeps_the_place() {
 
 /// Two accepts that both found the latch clear, on two endpoints whose drivers take no places,
 /// close both connections and log one `ERROR` line between them, because the latch is set with one
-/// swap (reviews DQ-A-104, DQ-Y-101). It runs on a runtime of several threads, and both loops meet
+/// swap. It runs on a runtime of several threads, and both loops meet
 /// after their read of the latch and before their accept, so both reach the accept. Break: a store
 /// of the latch and a line from each loop.
 #[cfg(debug_assertions)]
@@ -985,8 +985,8 @@ fn doq_and_doh3_endpoints_share_one_budget() {
 
 /// Two loops that reach the threshold of a Retry together cannot both pass it: with a threshold
 /// of one, two unproven attempts on two endpoints meet before their take, and while the admitted
-/// one stalls in its handshake, one attempt alone holds the threshold and the other gets Retries
-/// (review DQ-P-003, DQ-X-102). The relays pass nothing to the clients, so neither handshake ends
+/// one stalls in its handshake, one attempt alone holds the threshold and the other gets Retries.
+/// The relays pass nothing to the clients, so neither handshake ends
 /// and no Retry is answered. It runs on a runtime of several threads, so each loop runs on its
 /// own. Break: a look at the threshold before the meeting and a take with no bound after it, as
 /// two counts that race: both are admitted.

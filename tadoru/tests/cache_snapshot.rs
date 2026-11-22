@@ -1,5 +1,5 @@
 //! The cache snapshot through the built binary: a stop writes it, and the next start answers from
-//! it (`06-advanced-cache/03-persistent-cache.md`).
+//! it.
 //!
 //! The upstream is a socket this test owns, so the test counts every question that reaches it. A
 //! second start that answers with no new question there answered from the file.
@@ -223,7 +223,7 @@ fn a_stop_writes_the_snapshot_and_the_next_start_answers_from_it() {
     std::fs::create_dir_all(&runtime).expect("the runtime root can be made");
     let listen = format!("127.0.0.1:{}", port());
     // No grace window, so the clock gate trusts the clock at once and the snapshot task loads and
-    // writes from the start (`07-dnssec-validation/05-clock-sanity-gate.md`).
+    // writes from the start.
     std::fs::write(
         config.join("node.toml"),
         format!("listen = [\"{listen}\"]\nmetrics_listen = \"\"\nclock_grace_minutes = 0\n"),
@@ -233,7 +233,7 @@ fn a_stop_writes_the_snapshot_and_the_next_start_answers_from_it() {
     std::fs::write(
         config.join("server.toml"),
         // Validation off: the upstream of this test answers with no signature, and this test is
-        // about the snapshot (`07-dnssec-validation/01-chain-of-trust.md`).
+        // about the snapshot.
         format!(
             "forwarders = [\"{}\"]\ndnssec_validation = false\n",
             upstream.address
@@ -340,7 +340,7 @@ fn the_cache_commands_reach_a_running_server_and_the_disk() {
     std::fs::create_dir_all(&runtime).expect("the runtime root can be made");
     let listen = format!("127.0.0.1:{}", port());
     // No grace window, so the clock gate trusts the clock at once and the snapshot task loads and
-    // writes from the start (`07-dnssec-validation/05-clock-sanity-gate.md`).
+    // writes from the start.
     std::fs::write(
         config.join("node.toml"),
         format!("listen = [\"{listen}\"]\nmetrics_listen = \"\"\nclock_grace_minutes = 0\n"),
@@ -350,7 +350,7 @@ fn the_cache_commands_reach_a_running_server_and_the_disk() {
     std::fs::write(
         config.join("server.toml"),
         // Validation off: the upstream of this test answers with no signature, and this test is
-        // about the snapshot (`07-dnssec-validation/01-chain-of-trust.md`).
+        // about the snapshot.
         format!(
             "forwarders = [\"{}\"]\ndnssec_validation = false\n",
             upstream.address

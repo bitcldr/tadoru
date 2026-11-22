@@ -1,6 +1,6 @@
 //! The UDP doors of `console_listen`, with real quinn and clients of our own: the transport and
 //! its bounds, 0-RTT, the tickets, the places of every door, the install of a certificate, the
-//! stop and the idle (task 20 of `11-console-parity/07-web-service.md`).
+//! stop and the idle.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -462,7 +462,7 @@ async fn shows(metrics: &metrics_exporter_prometheus::PrometheusHandle, needle: 
 }
 
 /// The transport holds the bounds of the feature file: the windows, a send window of 256 KiB
-/// rather than the 10 MB of quinn (review H3-A-202), no datagrams, and the buffers of attempts. An
+/// rather than the 10 MB of quinn, no datagrams, and the buffers of attempts. An
 /// install keeps migration off on a configuration that asked for it. Break: drop the call that
 /// sets each, or `fixed` in [`Live::install`].
 #[tokio::test]
@@ -521,7 +521,7 @@ async fn a_request_over_http3_is_answered() {
 /// the request waits for the handshake. The client counts the certificates that it checks, and a
 /// resumed handshake checks none, so the test knows that it resumed. The control has both
 /// protections off, a store of sessions and early data, and there 0-RTT is taken, so the refusal
-/// comes from the door (review HD-P-006). Break: both protections off in [`crate::tls::quic_tls`].
+/// comes from the door. Break: both protections off in [`crate::tls::quic_tls`].
 #[tokio::test]
 async fn a_resumed_client_sends_no_early_data() {
     let (certified, root) = certificate();
@@ -672,7 +672,7 @@ async fn the_budget_of_connections_holds_on_every_door() {
 
 /// A handshake takes a place of the budget before it runs, on every door, so the handshakes at
 /// once are bounded by the places and not by the threshold of a Retry, which a proven address
-/// skips (review HD-P-005). Two handshakes that stall in the verifier of their client fill two
+/// skips. Two handshakes that stall in the verifier of their client fill two
 /// places on two doors, and a third attempt is refused. Break: places per door, or a place taken
 /// after the handshake.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -893,7 +893,7 @@ async fn a_new_certificate_serves_the_next_handshake() {
 
 /// A stop takes no new handshake, gives a request in flight its whole answer, closes the
 /// connection with `H3_NO_ERROR`, and ends. Once the door and its `Live` are gone, the port is
-/// free (review HD-P-002). Break: a stop that keeps serving handshakes, or that drops the request.
+/// free. Break: a stop that keeps serving handshakes, or that drops the request.
 #[tokio::test]
 async fn a_stop_drains_and_frees_the_port() {
     let (certified, root) = certificate();
@@ -947,7 +947,7 @@ async fn a_stop_drains_and_frees_the_port() {
 
 /// A connection that sends PINGs alone closes at the idle of the application and gives back the
 /// seat of its peer: with a cap of one, the next connection of the same address is served.
-/// Break: no idle of the application, and the seat stays taken (review HD-P-003).
+/// Break: no idle of the application, and the seat stays taken.
 #[tokio::test]
 async fn an_idle_connection_gives_back_its_seat() {
     let (certified, root) = certificate();
@@ -1039,7 +1039,7 @@ async fn a_peer_in_the_mapped_form_is_ignored() {
 /// A proven address takes the seat of its peer before its handshake, so one client cannot fill the
 /// places of every door with handshakes: with a cap of one and a Retry for every attempt, a
 /// handshake that stalls holds the one seat, a second attempt of the same address is refused, and
-/// another address is served. Break: the seat taken after the handshake alone (review HD-A-101).
+/// another address is served. Break: the seat taken after the handshake alone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_held_handshake_holds_the_seat_of_its_peer() {
     let (certified, root) = certificate();
@@ -1086,7 +1086,7 @@ async fn a_held_handshake_holds_the_seat_of_its_peer() {
 /// The budget counts the connections that quinn still holds after their close: with a budget of
 /// one, a client that connects, asks and closes in a loop never finds quinn holding two
 /// connections, because the next attempt is refused until the last one drained. Break: a budget
-/// of the places alone, which come back when the task of a connection ends (review HD-X-102).
+/// of the places alone, which come back when the task of a connection ends.
 #[tokio::test]
 async fn a_closed_connection_counts_until_quinn_drops_it() {
     let (certified, root) = certificate();
@@ -1142,7 +1142,7 @@ async fn a_closed_connection_counts_until_quinn_drops_it() {
 /// The gauge of the handshakes ends at the count, also when handshakes start and end on many
 /// threads at once: it is set under the lock of the count. In each of many rounds, eight threads
 /// start and end one handshake together, and the gauge reads 0 once all of them ended. Break: a
-/// gauge set after the lock, which a later write of a stale count can win (review HD-A-103).
+/// gauge set after the lock, which a later write of a stale count can win.
 #[test]
 fn the_gauge_of_the_handshakes_follows_its_count() {
     const THREADS: usize = 8;
@@ -1190,8 +1190,7 @@ fn the_gauge_of_the_handshakes_follows_its_count() {
 
 /// The count of the threshold of a Retry is looked at and taken under one lock: in each of many
 /// rounds, eight threads reserve at once against a threshold of four, and exactly four succeed.
-/// Break: a look at the count and a take after it, apart, which lets more than four through
-/// (review DB-X-102).
+/// Break: a look at the count and a take after it, apart, which lets more than four through.
 #[test]
 fn the_threshold_is_reserved_under_its_lock() {
     const THREADS: usize = 8;
@@ -1239,7 +1238,7 @@ fn the_threshold_is_reserved_under_its_lock() {
 
 /// The close of the process reaches a door that stopped and still drains: a request held on it
 /// keeps its drain for 10 seconds, and [`Places::close`] ends its connection with `H3_NO_ERROR`
-/// at once. Break: a close of the doors that serve alone (review HD-X-103).
+/// at once. Break: a close of the doors that serve alone.
 #[tokio::test]
 async fn the_close_of_the_process_reaches_a_door_that_drains() {
     let (certified, root) = certificate();

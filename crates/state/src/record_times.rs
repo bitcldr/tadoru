@@ -113,7 +113,7 @@ pub struct TimesPoint {
     /// The records version of ADR-095 Decision 7.
     pub version: [u8; 16],
     pub revision: u64,
-    /// The identity of the record of the revision (ADR-099).
+    /// The identity of the record of the revision.
     pub record: [u8; 32],
     /// The digest of the files of the zone in the revision.
     pub files: [u8; 32],

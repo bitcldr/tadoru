@@ -564,7 +564,7 @@ fn a_poll_by_after_reads_the_new_lines_alone() {
     });
 
     // A poll at `warn` moves past the quieter lines: the line of a query after its cursor is not
-    // given, and `newer` passes it, with no reset (review LX-A-005).
+    // given, and `newer` passes it, with no reset.
     let (mut cursor, _) = roots.page(&session, "level=warn").newer();
     ask(&listen, 0x3003, "quieter-than-warn.test.");
     let quieter = roots

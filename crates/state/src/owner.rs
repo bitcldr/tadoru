@@ -17,8 +17,6 @@
 //!
 //! Its own database, not `control.sqlite`. A transaction held open on that one
 //! would block the writes it exists to order.
-//!
-//! See `docs/03-config-store-and-api/06-config-cli.md`.
 
 use std::path::{Path, PathBuf};
 
@@ -57,7 +55,7 @@ impl Owner {
 
     /// Take the state root as [`Owner::take`] does, where its lock file exists, and make no file:
     /// for a command line that reads under the lock and writes nothing, as `tadoru zone export`
-    /// with the server stopped (`09-authoritative-zones/04-zone-files.md`). Run as root, a lock
+    /// with the server stopped. Run as root, a lock
     /// file that the open made would be root's, and the user of the server could not take it
     /// again. Review found it. A missing lock file is refused: nothing took this state root yet.
     pub fn take_existing(state_root: &Path) -> Result<Self, StoreError> {

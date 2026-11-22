@@ -1,5 +1,5 @@
 // Holds the words of the cache page to the table "Words on the screen" of the design page "The
-// Cache", from its copy in tests/fixtures/words/cache.ts (decision 918). Each key of the table has
+// Cache", from its copy in tests/fixtures/words/cache.ts. Each key of the table has
 // its text in common.json, and each key that the helpers of features/cache/view.ts can give has a
 // text.
 import assert from "node:assert/strict"
@@ -95,7 +95,7 @@ test("the tip of DNSSEC has each state with its word and its meaning", () => {
 
 // The labels of a record line come from labeledParts of the core. The words
 // of the core are in the table of the design page "The Shell", because the
-// Cache and the Zones pages both use them. A copy of its rows of a record line (decision 918): a
+// Cache and the Zones pages both use them. A copy of its rows of a record line: a
 // change of the table changes the design page, this copy and common.json together.
 const SHELL_RECORD_WORDS: readonly (readonly [string, string])[] = [
   ["recordLine.owner", "Name"],

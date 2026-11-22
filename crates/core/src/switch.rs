@@ -1,14 +1,14 @@
 //! Whether the blocking test runs, and until when it does not.
 //!
 //! Runtime state rather than configuration: it lives in memory, and a restart brings blocking
-//! back whatever a timer said (`04-blocking-responses.md`).
+//! back whatever a timer said.
 
 use std::time::{Duration, Instant};
 
 /// Whether blocking is on, and until when it is not.
 ///
 /// Three states rather than a number with a special value, because "off until somebody says
-/// otherwise" has no number to be (ADR-011).
+/// otherwise" has no number to be.
 ///
 /// In `core` because both `pipeline`, which reads it on every query, and `api`, which reads and
 /// writes it over `/api/blocking/state`, need the same shape, and neither may depend on the

@@ -135,9 +135,9 @@ enum End {
 
 /// The lease is gone when the last descriptor of the socket closes: at a return of what the task
 /// serves, at a panic of it, and at an abort before its first poll. What the task serves owns its
-/// own descriptor, which closes first at a return and a panic, as the socket of a `Bound` does
-/// (review CT-C-001). The handle that the `Hold` of `Leased` keeps is the last. Each join has a
-/// deadline of five seconds (review CT-K-002). Break: drop the handles before the lease in
+/// own descriptor, which closes first at a return and a panic, as the socket of a `Bound` does.
+/// The handle that the `Hold` of `Leased` keeps is the last. Each join has a
+/// deadline of five seconds. Break: drop the handles before the lease in
 /// `release`.
 #[test]
 fn the_lease_goes_before_the_last_handle_closes() {
@@ -192,7 +192,7 @@ fn the_lease_goes_before_the_last_handle_closes() {
 
 /// A start that fails, as the start of a QUIC endpoint can: it takes the socket and drops it, and
 /// no task ever runs. The `Hold` that was made before the start is the last descriptor, and the
-/// lease is gone when it closes (review CT-K-001). Break: drop the handles before the lease in
+/// lease is gone when it closes. Break: drop the handles before the lease in
 /// `release` (the last descriptor closes while the lease is still in the list).
 #[test]
 fn a_failed_start_withdraws_the_lease_before_the_last_handle_closes() {
@@ -286,7 +286,7 @@ mod through_the_listeners {
     }
 
     /// Each kind of listener that serves DNS has the lease of its transports: plain has UDP and
-    /// TCP, then TLS, HTTPS, QUIC and HTTP/3, which leases `h3` (11.05 task 21). Plain HTTP has
+    /// TCP, then TLS, HTTPS, QUIC and HTTP/3, which leases `h3`. Plain HTTP has
     /// none. A revision that keeps the plain address alone leaves it alone in the list. Break: lease
     /// an HTTP/3 listener as `https`, or publish nothing after a removal.
     #[tokio::test]
@@ -407,7 +407,7 @@ mod through_the_listeners {
     /// that this commit keeps serving, whose task ended before the commit returns, is not brought
     /// back by it: the commit publishes nothing of its own. Break: lease in `bind_checked`, or
     /// publish the list from the running set at the end of `commit` (the ended listener comes
-    /// back) (review CT-A-003).
+    /// back).
     #[tokio::test]
     async fn no_lease_for_a_preflight_and_none_brought_back() {
         let listeners = new_listeners();

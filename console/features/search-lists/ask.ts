@@ -37,7 +37,7 @@ export function searchParams(search: Record<string, unknown>): SearchView {
 
 // What "Search" does with the address. Other fields go to their own address, so Back goes to
 // the search before. The fields of the address search again in place. That search drops the tab
-// of the address, so the new answer opens on the tab of its own rule (decision 214).
+// of the address, so the new answer opens on the tab of its own rule.
 export type SearchMove = { kind: "go" } | { kind: "again"; dropTab: boolean }
 
 export function searchMove(view: SearchView, next: SearchTarget): SearchMove {

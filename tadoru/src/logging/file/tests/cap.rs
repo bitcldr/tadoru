@@ -1,4 +1,4 @@
-//! The cap, the prune by days and the floor of free room (task 10). Each wait has a bound, and
+//! The cap, the prune by days and the floor of free room. Each wait has a bound, and
 //! each change of a clock, of the room or of the limits sits between two barriers.
 
 use super::*;
@@ -833,7 +833,7 @@ fn warnings_keep_the_latest_change() {
 
 /// Large and small lines in turn give no warnings that alternate: a line too large for the room
 /// above the floor is dropped and counted apart, with its own warning once an hour, and leaves the
-/// state of the stops as it is (decision 540). Breaks: a large line that stops the file; a warning
+/// state of the stops as it is. Breaks: a large line that stops the file; a warning
 /// of a large line at each one.
 #[test]
 fn large_and_small_lines_give_no_alternating_warnings() {
@@ -1067,7 +1067,7 @@ fn a_failed_rescan_keeps_the_details_of_the_deletion() {
 /// With the files on the day of a zone (`log_local_time`), the prune keeps the file of the day in
 /// UTC too, while that day still runs: files of an earlier run on day 100, the clock of the files
 /// at day 101 and UTC at day 100, with 1 day to keep. The file of day 100 stays through the next
-/// local day and goes once UTC has left it (review LT-A-003). Break: a prune that keeps the day of
+/// local day and goes once UTC has left it. Break: a prune that keeps the day of
 /// the clock alone.
 #[test]
 fn the_prune_keeps_the_file_of_the_utc_day() {

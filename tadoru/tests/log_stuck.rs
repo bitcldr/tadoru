@@ -1,5 +1,5 @@
-//! A reader of standard output that stops reading holds no thread of the server (ADR-326), and a
-//! reader of standard error that stops reading holds neither a panic nor the exit (ADR-327). Each
+//! A reader of standard output that stops reading holds no thread of the server, and a
+//! reader of standard error that stops reading holds neither a panic nor the exit. Each
 //! test here gives the built binary a pipe that the test filled before the start, so each write
 //! of the server to it waits, and the server still starts, answers, takes an update and stops.
 //! Linux alone: the size of a pipe comes from `F_GETPIPE_SZ`.
@@ -214,8 +214,7 @@ fn a_full_standard_output_holds_neither_the_start_nor_the_stop() {
             std::fs::metadata(&journal).is_ok_and(|file| file.len() > 0),
             "full {full}: the journal"
         );
-        // Before the signal, so no wait of the test between the two shortens what it measures
-        // (review LS-C-003).
+        // Before the signal, so no wait of the test between the two shortens what it measures.
         let sent = Instant::now();
         terminated(&server);
         let status = ended(&mut server, STOP);
@@ -310,7 +309,7 @@ fn a_paused_terminal_holds_neither_the_start_nor_its_token() {
 /// second case lacks the warning.
 ///
 /// The third case gives standard error a full pipe too: the second signal still ends the process
-/// with status 1 within 3 seconds, because nothing on that way writes standard error (ADR-327).
+/// with status 1 within 3 seconds, because nothing on that way writes standard error.
 ///
 /// The fourth case holds no step of the stop. Its second signal comes once the drain of the stop
 /// began, which the mark `TADORU_TEST_MARK_DRAIN` says, and which the full pipe keeps waiting. The
@@ -433,7 +432,7 @@ fn appeared(path: &Path) -> bool {
 }
 
 /// A second signal during the drain of the stop, whose own exit a test holds, so the stop ends
-/// first: the process still ends with status 1, the status of a forced stop (review LS-C-002). In
+/// first: the process still ends with status 1, the status of a forced stop. In
 /// the first case standard output stays full, so the drain of the stop ends at its deadline. In
 /// the second case the test reads standard output once the drain of the second signal ended, so
 /// `log-out` answers the barrier of the stop, and the stop ends before its deadline, with the

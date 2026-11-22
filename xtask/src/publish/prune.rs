@@ -66,7 +66,7 @@ impl Reader<'_, '_> {
     /// P5: the image package of the plan, under `users/` or `orgs/` as the owner of the
     /// repository is, and linked to no other repository. A package that another repository is
     /// linked to is not this repository's to prune. The answer to the `GITHUB_TOKEN` of a run
-    /// names no repository at all (task 23), and that token reads a private package only where the
+    /// names no repository at all, and that token reads a private package only where the
     /// maintainer gave this repository access, so a missing link counts as this repository.
     pub fn package(&mut self) -> Result<Package, Error> {
         #[derive(Deserialize)]
@@ -627,7 +627,7 @@ mod tests {
         );
         assert!(deletions(&hub).is_empty());
         // The controls: a link in another case is this repository, and so is an answer with no
-        // link at all, as GitHub gives it to the GITHUB_TOKEN of a run (task 23).
+        // link at all, as GitHub gives it to the GITHUB_TOKEN of a run.
         for hub in [
             Hub {
                 package_repository: Some("BitCldr/Tadoru"),

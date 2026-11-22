@@ -10,12 +10,12 @@
 //! against the descriptor before and after it, and the first open of the writer can create nothing
 //! in another directory ([`Held::make_file`], [`Held::holds_file`]).
 //!
-//! What the checks do not hold against (decision 624). The runtime root is trusted to the account
+//! What the checks do not hold against. The runtime root is trusted to the account
 //! of the server and to root, as the state root is. Between a check and the open of SQLite, either
 //! can swap the directory of the store or its file, and SQLite opens what it finds then: a hard
 //! link to another file, or a foreign store that a swap back hides from the second check of a
-//! reader (reviews SS-C-001 and SS-C-002). SQLite opens `-wal` and `-shm` by path at the first
-//! statement, after the checks, so the same accounts can put those elsewhere (review SS-A-003).
+//! reader. SQLite opens `-wal` and `-shm` by path at the first
+//! statement, after the checks, so the same accounts can put those elsewhere.
 //! The checks catch a mistake, such as a remount or a directory moved by hand. They are no wall
 //! against those two accounts, and no open of SQLite of its own is built for it.
 
@@ -53,7 +53,7 @@ pub struct Asked {
 }
 
 /// Where a start takes the id of the directory of a store in memory, and whether it keeps the
-/// place in `telemetry.place` (task 16).
+/// place in `telemetry.place`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IdFrom {
     /// The server: the id and the effective place come from `STATE_ROOT/telemetry.place`, which
@@ -99,7 +99,7 @@ pub enum Off {
     /// `telemetry.place` does not durably name the store that opened: its write or its sync
     /// failed where the place, the identity or the boot changes, or the sync after its read failed.
     /// The log is off at this start, so every store that took rows is at the place that the file
-    /// names or at its pending record (task 18b).
+    /// names or at its pending record.
     PlaceUnrecorded { problem: String },
     /// The counts of `stats_retention_days` do not fit the room.
     Unfit(Unfit),
@@ -132,7 +132,7 @@ pub enum Off {
     /// The store did not open, at a place that passed its checks.
     Unopenable { problem: String },
     /// The room of a store in memory could not be measured before a step of its migration, so the
-    /// step did not run, and every row stays (task 16e).
+    /// step did not run, and every row stays.
     Unmeasured { problem: String },
     /// The thread of the writer did not start.
     NoThread { problem: String },
@@ -226,8 +226,7 @@ pub(crate) struct Held {
     /// The canonical path of the directory, with no link in it, which SQLite opens under.
     path: PathBuf,
     identity: (u64, u64),
-    /// The device and the inode of the runtime root, from the descriptor that the checks held
-    /// (task 17d).
+    /// The device and the inode of the runtime root, from the descriptor that the checks held.
     runtime_root: (u64, u64),
     /// The room of the store, `telemetry_memory_mib`.
     room: Room,

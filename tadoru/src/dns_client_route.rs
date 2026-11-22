@@ -456,7 +456,7 @@ where
 /// Look the host name of `named` up, within the time of one attempt, before the deadline of the
 /// resolution and by the end of the network part, and pin the first address that the rule takes.
 /// The rule reads the listeners as they are after the lookup. Every address meets it, so a bound
-/// of what is shown never hides an address that passes (review CN-P-003).
+/// of what is shown never hides an address that passes.
 async fn resolve<L, LFut>(
     request: &DnsClientRequest,
     named: &NamedTarget,
@@ -483,7 +483,7 @@ where
         ));
     };
     // Before the deadline of the resolution, so a lookup that no upstream answered in time is
-    // the cut of the route, `timeout`, and not the SERVFAIL of that deadline (review CN-A-002).
+    // the cut of the route, `timeout`, and not the SERVFAIL of that deadline.
     let allowance = request
         .attempt_time
         .value()
@@ -853,7 +853,7 @@ fn names_now(live: &config::Live, names_at_start: bool) -> bool {
 
 /// The problem of an attempt as a line of the log holds it: text that this code wrote, with
 /// numbers and the words of its rules. A reason of a library and a text that a server sent never
-/// reach the log, because either can quote a name or anything else (review CT-P-001). The answer
+/// reach the log, because either can quote a name or anything else. The answer
 /// of the route keeps them whole. Each arm names its variant, so a new one does not compile until
 /// it is sorted.
 fn logged_problem(outcome: &AttemptOutcome) -> Cow<'static, str> {

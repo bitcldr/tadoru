@@ -5,7 +5,7 @@
 //! of a zone, in the order it is given, and touches no name of the zone. [`Reader`] reads them
 //! back, checks each one, and gives the records once the answer is whole. The order and the content
 //! of a transfer belong to `zone`, and the stream over TCP to `pipeline` and `server`. No IO here,
-//! as in the rest of the crate (`docs/12-zone-replication/02-axfr.md`).
+//! as in the rest of the crate.
 
 mod difference;
 #[cfg(any(test, fuzzing))]

@@ -1,5 +1,5 @@
 //! `tadoru config check` and `config apply` of a `server.toml` with a forwarder of the named form,
-//! with the server stopped (`11-console-parity/08-outbound-proxy.md`, task 15, review PW-V-004).
+//! with the server stopped.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

@@ -1,4 +1,4 @@
-//! The decryption of the safes and of the keys (task 12b), rule 8, and the budget across the keys
+//! The decryption of the safes and of the keys, rule 8, and the budget across the keys
 //! that only a decrypted safe shows. Every file that opens is held to `key.der` and `cert.der`,
 //! which OpenSSL wrote. The sealer below writes only the cases that no exporter writes, and a test
 //! built on it asserts a refusal, or a key that OpenSSL wrote.

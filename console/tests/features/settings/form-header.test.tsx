@@ -1,6 +1,6 @@
-// The header of a settings form, rendered (ADR-088): the title of the page, and the label "File"
+// The header of a settings form, rendered: the title of the page, and the label "File"
 // before the name of its file (the design page "The Shell", the labels of the values). Each assert
-// compares a text, never an element (06-typescript-style.md, "Tests").
+// compares a text, never an element.
 import assert from "node:assert/strict"
 
 import { screen } from "@testing-library/react"

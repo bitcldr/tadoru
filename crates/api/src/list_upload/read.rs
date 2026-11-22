@@ -3,12 +3,12 @@
 //! delete").
 //!
 //! The bytes are those of the generation, never converted, so a file that a person wrote by hand
-//! downloads as it is (review AB-P-017). A file can be 16 MiB, so the read of a file larger than
+//! downloads as it is. A file can be 16 MiB, so the read of a file larger than
 //! 1 MiB takes the one place of the large bodies first, and the body of the answer keeps it until it
 //! is sent, or until its delivery deadline, whichever comes first (decision 520, reviews LD-P-001,
-//! LD-A-001 to LD-A-003). The file and the tag of its revision are read by one task, by one deadline
-//! (review LD-P-007). No answer carries a path of the state root or of the config root, or the
-//! words of a `ConfigError`, which name them (review LD-P-004).
+//! LD-A-001 to LD-A-003). The file and the tag of its revision are read by one task, by one deadline.
+//! No answer carries a path of the state root or of the config root, or the
+//! words of a `ConfigError`, which name them.
 
 use std::sync::Arc;
 
@@ -27,7 +27,7 @@ use crate::routes::now_seconds;
 /// How long a read may take, the wait for the place of the large bodies included.
 pub const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// The size past which a list file takes the one place of the large bodies (decision 520). A file
+/// The size past which a list file takes the one place of the large bodies. A file
 /// of this size or less is in flight beside an upload.
 pub const LARGE: u64 = 1024 * 1024;
 
@@ -68,7 +68,7 @@ enum Found {
 }
 
 /// The body of `application/octet-stream` of the read is a string of bytes, `format: binary`, which
-/// the derive cannot say: it gives `Vec<u8>` as an array of integers (review LD-A-005).
+/// the derive cannot say: it gives `Vec<u8>` as an array of integers.
 pub struct ListFileIsBinary;
 
 impl utoipa::Modify for ListFileIsBinary {
@@ -267,8 +267,8 @@ pub(crate) async fn read_list_file(
 }
 
 /// The answer of the bytes of revision `revision`, with the tag of `identity`. A record that does
-/// not read where the revision still runs leaves the answer untagged, as every tagged read does
-/// (ADR-099). Where the revision stopped running, the tag cannot be checked, so it is a `409`.
+/// not read where the revision still runs leaves the answer untagged, as every tagged read does.
+/// Where the revision stopped running, the tag cannot be checked, so it is a `409`.
 fn answer(
     body: axum::body::Body,
     kind: &'static str,
@@ -300,7 +300,7 @@ fn answer(
     }
 }
 
-/// The body of `held`, which the watch of the connection holds until `at` (decision 520). A request
+/// The body of `held`, which the watch of the connection holds until `at`. A request
 /// with no watch, as from a router that a test calls, gets a watch of its own, which a task empties
 /// at `at`, so the bytes and the place go at the deadline there too.
 fn delivered(
@@ -351,7 +351,7 @@ async fn size_of(
     }
 }
 
-/// The `503` of a read that did not end within [`READ_TIMEOUT`] (review LD-A-004). Nothing was
+/// The `503` of a read that did not end within [`READ_TIMEOUT`]. Nothing was
 /// written, so the read can be sent again at once.
 fn out_of_time() -> Problem {
     Problem::new(
@@ -377,7 +377,7 @@ fn stale(revision: u64) -> Problem {
 }
 
 /// The `409` of a source with no list file: one that reads a URL. The words give the scheme and the
-/// host of the URL alone, never its path or its query, which can hold a token (decision 478).
+/// host of the URL alone, never its path or its query, which can hold a token.
 fn no_list_file(id: &SourceId, url: &str) -> Problem {
     let reads = super::owner::scheme_and_host(url);
     Problem::new(

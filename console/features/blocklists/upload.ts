@@ -2,7 +2,7 @@
 // checks of the name and of the file, the wait for the draft and the runs of
 // the page, the review, the place and the words of each refusal, and the
 // toast. The design is in docs/07-parity/03-blocklists.md, under "Upload a
-// list from this computer" and "The review of a write" (ADR-069). The
+// list from this computer" and "The review of a write". The
 // component calls `t`, so this file gives keys of common.json and no
 // English, apart from the words of the server.
 
@@ -78,7 +78,7 @@ export type UploadCheck =
 // The checks before any request, also again on a new read after a 409
 // stale-revision. The name follows the rules of a source id. A new list
 // cannot take a name that the read or the draft holds, whatever its place:
-// so "Add a list" never replaces a list (decision 367). The one exception is
+// so "Add a list" never replaces a list. The one exception is
 // a request that a pending key covers: that upload landed or not, and the
 // resend with the kept key gets its first answer. A new version takes the
 // name of its row, which the read must still hold as an uploaded list.

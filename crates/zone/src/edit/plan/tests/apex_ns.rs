@@ -132,7 +132,7 @@ fn a_new_ns_or_one_turned_on_without_a_time_keeps_the_rule() {
     assert_eq!(apex_ns.len(), 2, "{apex_ns:?}");
 }
 
-/// A turn on of `ns3` turned off with an expiry time keeps its time (decision 6), so the removal
+/// A turn on of `ns3` turned off with an expiry time keeps its time, so the removal
 /// of `ns2` beside it is refused. Break: count the records turned on as without a time.
 #[test]
 fn a_ns_turned_on_with_a_time_does_not_keep_the_rule() {
@@ -162,7 +162,7 @@ fn without_the_key_the_removal_applies() {
 
 /// The rule is the last rule of the planner, so it answers before a rule of the engine: a removal
 /// of `ns2` beside an add of a CNAME at `www`, which holds an address, is `apex-ns-expiry`, and the
-/// same request without the key is `cname-beside-data` (review NE-A-002). Break: judge the rule
+/// same request without the key is `cname-beside-data`. Break: judge the rule
 /// after the engine, on the zone after alone.
 #[test]
 fn the_rule_answers_before_the_rules_of_the_engine() {

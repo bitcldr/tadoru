@@ -37,7 +37,7 @@ pub(super) const MIGRATION_3: &str = "
     ) STRICT;
 ";
 
-/// The sixth migration of `serials.sqlite` (ADR-322): the old serials of each quarantine row.
+/// The sixth migration of `serials.sqlite`: the old serials of each quarantine row.
 pub(super) const MIGRATION_6: &str = "
     -- The arc of every serial that a secondary can still hold of the old histories of the apex,
     -- from `old_first` forward to `old_last` by RFC 1982 steps. The arc from 1 to 0 holds every
@@ -54,7 +54,7 @@ pub const UNKNOWN_EXPIRE: u32 = u32::MAX;
 
 /// How many apexes the quarantine holds. It is a limit of its own, apart from the one of the
 /// witness rows, so a reset of an apex with no zone frees a place of the witness at once. A
-/// command that needs a new quarantine row while the table is full is refused (ADR-177).
+/// command that needs a new quarantine row while the table is full is refused.
 pub const MAX_QUARANTINE_ROWS: usize = 100_000;
 
 /// The quarantine row of one apex: no IXFR answer sends differences of it before `until`.
@@ -71,7 +71,7 @@ pub struct QuarantineRow {
     /// A later command that leaves `until` as it was leaves the id too. After the merge of a
     /// restore, it is the id of the row whose `until` stayed, of this node or of the archive.
     pub command: [u8; 16],
-    /// Every serial that a secondary can still hold of the old histories of the apex (ADR-322).
+    /// Every serial that a secondary can still hold of the old histories of the apex.
     /// IXFR sends whole zones until the zone serves a serial ahead of it.
     pub old: OldSerials,
 }
@@ -168,7 +168,7 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<QuarantineRow, S
     Ok(built)
 }
 
-/// How a command writes the old serials of a quarantine row (ADR-322 point 2).
+/// How a command writes the old serials of a quarantine row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum OldWrite {
     /// The shortest arc that holds the arc that stands and this one: a reset.
@@ -185,7 +185,7 @@ pub(super) enum OldWrite {
 /// none holds one. A row that stands keeps the later `until` and the larger EXPIRE, and `command`
 /// takes its place only where it moves `until` ahead, so the id names the command of the
 /// deadline. The arc is taken with the one that stands, or put in its place, as `old_serials`
-/// says (ADR-322 point 2). The caller checked the apex, and pruned the passed rows. It gives the row before and after, by what each says, for the
+/// says. The caller checked the apex, and pruned the passed rows. It gives the row before and after, by what each says, for the
 /// intent of the command.
 ///
 /// # Errors
@@ -257,11 +257,11 @@ pub(super) fn write(
 }
 
 /// Take the quarantine rows `archived` of the copy of an archive into `transaction`, at `now`, by
-/// the union of their apexes (ADR-195). For an apex on both sides, the later `until`, the larger
-/// EXPIRE and the shortest arc that holds both arcs of old serials stay (ADR-322), with the id of
+/// the union of their apexes. For an apex on both sides, the later `until`, the larger
+/// EXPIRE and the shortest arc that holds both arcs of old serials stay, with the id of
 /// the command of the row whose `until` stays, the local one where the two are equal. A row that
-/// the prune deletes counts nowhere: the local ones go first, and one of the copy stays out
-/// (ADR-177, ADR-322). The caller merged the witness rows first, which the prune reads, and held
+/// the prune deletes counts nowhere: the local ones go first, and one of the copy stays out.
+/// The caller merged the witness rows first, which the prune reads, and held
 /// the rows of the copy to [`check_copy`].
 ///
 /// # Errors
@@ -391,7 +391,7 @@ fn has_witness_row(transaction: &Transaction<'_>, apex: &[u8]) -> Result<bool, S
 }
 
 /// Whether the prune deletes `row` at `now`: its `until` passed, and no witness row stands at its
-/// apex (ADR-322 point 5).
+/// apex.
 fn prunable(
     transaction: &Transaction<'_>,
     row: &QuarantineRow,
@@ -401,7 +401,7 @@ fn prunable(
 }
 
 /// Delete each quarantine row whose `until` is at or before `now` and whose apex has no witness row,
-/// and give how many went (ADR-322 point 5). No zone served at such an apex since the command,
+/// and give how many went. No zone served at such an apex since the command,
 /// because a serve makes a witness row, so each secondary failed every refresh for the largest
 /// EXPIRE, and dropped its copy. Any other row stays until a command replaces it, also once the zone
 /// serves past its old serials: a secondary that refreshed while the served serial was behind its
@@ -418,7 +418,7 @@ pub(super) fn prune(transaction: &Transaction<'_>, now: i64) -> Result<usize, St
 
 impl super::SerialWitness {
     /// Delete each quarantine row whose deadline passed at `now` and whose apex has no witness row,
-    /// and give how many went (ADR-322). The start runs it beside
+    /// and give how many went. The start runs it beside
     /// [`super::SerialWitness::prune_applied`], and each audited command and each restore run it
     /// first.
     pub fn prune_quarantine(&self, now: i64) -> Result<usize, StoreError> {

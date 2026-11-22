@@ -19,7 +19,7 @@ pub(super) const NO_FRAME: &str =
 /// another command. One sequence holds one frame, and a cut copies it as it is.
 pub(super) const OTHER_FRAME: &str = "another command's frame holds its place in the journal";
 /// The problem of a command that a start settles `failed` after its replay cut a torn frame at its
-/// place, right after the transaction before it (task 8b).
+/// place, right after the transaction before it.
 pub(super) const TORN_CUT: &str = "the start cut a torn frame at its place in the journal";
 /// The problem of a command that a start settles `unknown`: no reading reaches its frame again.
 pub(super) const DROPPED: &str =
@@ -34,7 +34,7 @@ pub(super) const NOT_KNOWN: &str = "Read the records before you send the change 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Decision {
     /// The running revision does not read the journal of the row, so it stays pending until a
-    /// later build (ADR-170 point 1).
+    /// later build.
     NotRead,
     /// The row stays pending, held until the next start, for this reason.
     Pending(String),
@@ -60,7 +60,7 @@ pub(super) enum Decision {
 /// a cut replaced the intended one: a read of the ledger, which can fail.
 ///
 /// The rules come in this order. A zone that the running revision does not read keeps the row
-/// pending (ADR-170 point 1). A cut below the place or a remake settles it `unknown`. A base of the
+/// pending. A cut below the place or a remake settles it `unknown`. A base of the
 /// current journal at or past the place stops the zone (point 2), before any other reason that the
 /// file does not read. Then the frame at the place decides. A row never settles `failed` or
 /// `unknown` where the ledger gives its place to its own command, or where the journal holds a

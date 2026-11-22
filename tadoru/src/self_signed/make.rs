@@ -6,7 +6,7 @@
 //! [`acme::der::FLOOR_MARK`]. Once the gate trusts the clock, the leaf with the mark is made again
 //! with the dates of the clock. A renewal comes 30 days before the end, and only where its new end
 //! is later than the old one: with a clock that the gate does not trust, the floor dates cannot
-//! move, so the leaf stays and the health says why (review SR-P-004).
+//! move, so the leaf stays and the health says why.
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -18,7 +18,7 @@ use super::names::Names;
 use crate::certificates;
 
 /// How long a certificate of the node is valid: 397 days, the most that a browser takes for one
-/// of a public authority (ADR-344 point 2).
+/// of a public authority.
 pub(crate) const VALIDITY: Duration = Duration::from_secs(397 * 24 * 60 * 60);
 
 /// How long before its end the server makes a new certificate.
@@ -64,7 +64,7 @@ pub(crate) struct Leaf {
 }
 
 impl Leaf {
-    /// Read the leaf `der` with `x509-parser` (ADR-061).
+    /// Read the leaf `der` with `x509-parser`.
     pub(crate) fn read(der: &[u8]) -> Result<Self, String> {
         let (_, parsed) =
             x509_parser::parse_x509_certificate(der).map_err(|error| error.to_string())?;
@@ -284,7 +284,7 @@ mod tests {
 
     /// Each reason at its boundary: `End` from 30 days before the end and not a second before it,
     /// `Clock` only with a leaf of the floor and dates that are not, `Names` and `First`, and
-    /// `Blocked` where the new end is not later (review SR-P-004). Break: `>` for `>=`, `Clock`
+    /// `Blocked` where the new end is not later. Break: `>` for `>=`, `Clock`
     /// with no check of the trust, or `End` with no check that the end moves.
     #[test]
     fn each_reason_at_its_boundary() {

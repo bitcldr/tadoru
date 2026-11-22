@@ -4,7 +4,7 @@ import { StaleProblem } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
 import type { Loaded } from "@/lib/older-pages"
 
-// The footer of a paged list (ADR-034): the problem of a failed older page,
+// The footer of a paged list: the problem of a failed older page,
 // the button that loads the page below, and the line at the end of the list.
 // When the button goes at the end of the list, the focus moves to that line,
 // so a keyboard user does not lose it.

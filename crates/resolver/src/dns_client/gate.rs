@@ -1,4 +1,4 @@
-//! The rule that each attempt of the DNS client meets before its socket opens (review DC-A-004).
+//! The rule that each attempt of the DNS client meets before its socket opens.
 
 use std::net::SocketAddr;
 use std::sync::Arc;

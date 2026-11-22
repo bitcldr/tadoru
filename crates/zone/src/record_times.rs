@@ -17,7 +17,7 @@ use crate::{RecordKey, Zone, key_of, record_key};
 
 /// The tag that the digest of an identity starts with. It names the version of the encoding, and
 /// the schema version of `record_times.sqlite` names the same version, so a new encoding is a new
-/// tag and a new schema (ADR-307 point 3).
+/// tag and a new schema.
 pub const RECORD_IDENTITY_TAG: &[u8] = b"tadoru/record-times/1";
 
 /// The digest of the identity of one record: `blake3` over [`RECORD_IDENTITY_TAG`], then the key
@@ -148,7 +148,7 @@ impl RecordTimesChange {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum RecordTimesError {
     /// A thaw or a base: the generation that it belongs to takes one diff of the zone before the
-    /// generation and after the frame (ADR-307 Decision 5).
+    /// generation and after the frame.
     #[error("a {0} frame changes the times as one diff with its generation")]
     NotAChange(Kind),
 }
@@ -159,7 +159,7 @@ impl Zone {
     /// that applied has rows.
     ///
     /// Each identity that the lists of the frame name is judged by its state in the zone before and
-    /// in the zone after, never by the store (ADR-307 Decision 5). The rules of the replay decide
+    /// in the zone after, never by the store. The rules of the replay decide
     /// that state, in the order of the lists: an add of a record held off changes nothing, and a
     /// removal and an add of one identity give the state of the add. So a refresh alone, or a pair
     /// with the same lifetime and off flag, gives no row; a new lifetime, a turn off and a turn on

@@ -129,8 +129,7 @@ impl Limits {
     /// asking those questions again would refuse what they answered. The two byte limits stay: they
     /// are what this machine can hold and read back, and no answer to a question about content
     /// changes that. The body is also held to the checksum the record named, so what gets published
-    /// is the body they looked at rather than whatever the publisher serves next
-    /// (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+    /// is the body they looked at rather than whatever the publisher serves next.
     #[must_use]
     pub fn accepted(self) -> Self {
         Self {
@@ -337,8 +336,7 @@ pub fn admissible(
 
     // The floor counts the unique rules of the action. For a block source that is its **block**
     // rules: a block source of nothing but allow rules blocks nothing, and counting every rule let
-    // one pass. Found by review. An allow source has no block rule, so it counts its allow rules
-    // (`11-console-parity/02-allow-and-block-lists.md`).
+    // one pass. Found by review. An allow source has no block rule, so it counts its allow rules.
     let rules = u32::try_from(compiled.rules.rules_of(action)).unwrap_or(u32::MAX);
     if rules < limits.rules {
         return Err(Refusal::TooFew {

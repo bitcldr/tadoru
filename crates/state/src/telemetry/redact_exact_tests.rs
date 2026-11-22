@@ -41,7 +41,7 @@ fn the_exact_figure_counts_the_trees_of_the_rows() {
 /// The figure of a redaction of `client` counts the fold of the waiting rows inside its
 /// transaction and the rows of `stats_kept`. Break: leave the fold out of the figure, and its term
 /// reads 0 with an hour waiting. That the fold counts before the switches are known is held by
-/// `the_switches_not_known_still_count_the_fold` (review RG-P-002).
+/// `the_switches_not_known_still_count_the_fold`.
 #[test]
 fn the_figure_of_clients_counts_the_fold() {
     let log = filled(100);

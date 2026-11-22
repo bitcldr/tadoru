@@ -1,6 +1,6 @@
 // The tabs of the devices page, "Devices" and "Groups", and the view that
-// the address holds: the tab, the search and the page of the devices table
-// (decision 487). The design is in docs/03-filter/03-devices.md. The
+// the address holds: the tab, the search and the page of the devices table.
+// The design is in docs/03-filter/03-devices.md. The
 // component calls `t`, so this file gives keys of common.json and no
 // English.
 import type { DevicePolicy } from "../../lib/api/devices.ts"

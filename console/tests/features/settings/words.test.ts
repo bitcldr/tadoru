@@ -1,8 +1,8 @@
 // Holds the words of the settings forms to the tables "Words on the screen" of the design pages
 // "The Settings Forms" (the frame of the form), "The DNS Page", "The This Node Page" and "The
 // Blocking Settings", and to the keys of the settings in the table of "Zone Transfers and NOTIFY"
-// (the transfers of the DNS page). The tests read copies of those tables in tests/fixtures/words/
-// (decision 918). Each field of server.toml and node.toml in lib/drafts/fields.ts has a label, a
+// (the transfers of the DNS page). The tests read copies of those tables in tests/fixtures/words/.
+// Each field of server.toml and node.toml in lib/drafts/fields.ts has a label, a
 // short text and a help in common.json. The tables do not hold them, so the test checks them by key.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
@@ -164,7 +164,7 @@ test("each member of an entry of a list of tables has a label and a help that ar
 })
 
 // The header names the page and its file, with "Read again", and no line of the running revision.
-// The maintainer asked for that line to go on 2026-11-06 (decision 225). The History page shows each
+// The maintainer asked for that line to go on 2026-11-06. The History page shows each
 // revision, so no query reads the newest revisions for a form.
 test("the header of a form shows no line of the running revision", () => {
   assert.equal(english("settings.header"), undefined)
@@ -440,7 +440,7 @@ test("the help of the update check names the proxy settings and what the server 
 })
 
 // 07.01 task 13a: since server 11.07 task 18, the server can make its own certificate, one source
-// of the certificate at a time. The console never shows its fingerprints (decision 362), so the
+// of the certificate at a time. The console never shows its fingerprints, so the
 // help sends the user to tadoru health on the machine. Since tasks 17 and 18, the server name is
 // also a name of that certificate, and an address of the console or the API counts for its check.
 test("the help of tls_self_signed names the other sources and tadoru health", () => {
@@ -539,7 +539,7 @@ test("the help of each log setting holds the facts of its row", () => {
 // counts and the 1826 days by default need 571 MiB, so the help of the room
 // and of "Keep the hourly counts for" each give both numbers and quote the
 // label of the other. The DNS page refuses no change of the days for the
-// memory of a node (11.04 task 19).
+// memory of a node.
 test("the help of the query log store and of the days of counts say how the two fit", () => {
   const node = (key: string) => String(english(`settingsFields.node.${key}.help`))
   const days = String(english("settingsFields.server.stats_retention_days.help"))
@@ -652,10 +652,10 @@ test("the words of a refused field above the review list hold its label and the 
   assert.equal(english("settings.check.named"), "{{label}}: {{detail}}")
 })
 
-// The setting Blocking of the Blocking page (07.01 task 0) takes its words from the table "The
+// The setting Blocking of the Blocking page takes its words from the table "The
 // setting Blocking and the top bar" of the design page "The Blocklists of Phase 07": the name of
 // the section, the label and the short text in one cell, and the help. A copy of its rows, with
-// the cells as the page has them (decision 918). A change of the table changes the design page,
+// the cells as the page has them. A change of the table changes the design page,
 // this copy and common.json together.
 const BLOCKING_SETTING_ROWS: readonly (readonly [string, string])[] = [
   ["settingsSections.blocking.enabled", "Blocking"],
@@ -741,7 +741,7 @@ test("the help of Forwarders and of Servers names tcp:// and h3://", () => {
 })
 
 // 07.01 task 12: a secret has a label, a short text and a help, as a field does, and the help of
-// the PKCS #12 file and of its password give the two ways to change both (decision 368).
+// the PKCS #12 file and of its password give the two ways to change both.
 test("each secret has the words of a field, and the PKCS #12 helps give the two ways to change both", () => {
   for (const secret of SECRETS) {
     for (const part of ["label", "short", "help"]) {
@@ -804,7 +804,7 @@ test("the help of each setting of the outbound proxy holds the facts of its row"
 // Decision 876: the screen uses the terms of the server, "config root" and
 // "state root", as the manual does. The help of "Fewest rules" names the
 // config root, and no text of common.json says "configuration folder" or
-// "state folder" (07.07 task 18a).
+// "state folder".
 test("the screen says config root and state root, never configuration folder or state folder", () => {
   assert.ok(String(english("settingsFields.blocking.min_rules.help")).includes("a file of the config root"))
   const texts: string[] = []

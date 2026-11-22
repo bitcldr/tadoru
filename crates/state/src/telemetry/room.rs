@@ -1,7 +1,7 @@
-//! What migration 10 of the query log checks before it copies `queries`
-//! (`10-web-console/06-query-log.md`, "The identifier of a row"), what migration 11 checks
+//! What migration 10 of the query log checks before it copies `queries`,
+//! what migration 11 checks
 //! before it folds the names that builds since migration 10 wrote in mixed case, and what
-//! migration 18 checks before it copies the types and the codes of the hours (ADR-329).
+//! migration 18 checks before it copies the types and the codes of the hours.
 //!
 //! The copy drops the old table, so an object that depends on it stops the step first. The copy
 //! needs about twice the table in free space, so too little stops it too. Either way the step does
@@ -37,8 +37,7 @@ pub(super) const FOLD: u32 = 11;
 /// The migration that builds `queries_by_duration`, the index of the sort by time taken.
 pub(super) const INDEX: u32 = 12;
 
-/// The migration that copies `stats_qtypes` and `stats_rcodes` into tables without a rowid
-/// (ADR-329, decision 168).
+/// The migration that copies `stats_qtypes` and `stats_rcodes` into tables without a rowid.
 pub(super) const TALLIES: u32 = 18;
 
 /// The trees of the two tables that migration 18 copies, as `dbstat` names them.
@@ -245,7 +244,7 @@ fn room(connection: &Connection, path: &Path) -> Result<(), StoreError> {
 ///
 /// In memory it is the smaller of the free room of the mount and the room less what the store
 /// takes now (`telemetry::admit`, task 16e), and a measure that fails refuses the step of `version`
-/// rather than letting it run unchecked on a shared `/run` (review SR-P-006).
+/// rather than letting it run unchecked on a shared `/run`.
 fn measured_free(
     connection: &Connection,
     path: &Path,
@@ -736,15 +735,15 @@ pub(super) enum GaveBack {
     Unfolded { stays_bytes: u64 },
     /// A stop came. This many bytes stay in the file.
     Stopped { stays_bytes: u64 },
-    /// The budget of the upkeep of the pass ended with free pages left, so the next pass goes on
-    /// (ADR-364). This many bytes stay in the file until then.
+    /// The budget of the upkeep of the pass ended with free pages left, so the next pass goes on.
+    /// This many bytes stay in the file until then.
     Paused { stays_bytes: u64 },
     /// A chunk failed. This many bytes stay in the file.
     Failed { stays_bytes: u64 },
 }
 
 /// Give the free pages of a file that is mostly free back to the file system, in chunks, and log
-/// how it ended (`10-web-console/06-query-log.md`, "After the copy").
+/// how it ended.
 ///
 /// The copy of migration 10 leaves the old pages free in the middle of the file. Without this the
 /// first prune would rewrite the file whole with `VACUUM`, which holds the writer and needs room
@@ -768,7 +767,7 @@ pub(super) fn give_back(
     )
 }
 
-/// How a give-back begins (ADR-364).
+/// How a give-back begins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Begin {
     /// A new give-back, which runs only where the file is mostly free.
@@ -831,7 +830,7 @@ fn chunks(
     begin: Begin,
 ) -> GaveBack {
     // The share of free pages starts a give-back. One that began goes on while any page is free,
-    // so it does not stop where its own chunks took the file under the share (review LS-P-006).
+    // so it does not stop where its own chunks took the file under the share.
     if begin == Begin::Start && !super::mostly_free(connection) {
         return GaveBack::NotNeeded;
     }
@@ -857,7 +856,7 @@ fn chunks(
     }
     let mut free = super::pragma_number(connection, "freelist_count");
     // The pages that the file gave back, counted by its page count, so pages that new rows took
-    // between two passes do not count as given back (review LS-A-009).
+    // between two passes do not count as given back.
     let freed_before = match begin {
         Begin::Start => 0,
         Begin::Continue { freed } => freed,
@@ -885,7 +884,7 @@ fn chunks(
             };
         }
         // In memory each chunk is admitted against a fresh measure, after a checkpoint that cut
-        // the log (review SR-K-003).
+        // the log.
         if super::admit::steps::in_memory()
             && !super::admit::steps::may_move_pages(connection, path)
         {

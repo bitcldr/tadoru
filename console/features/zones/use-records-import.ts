@@ -35,7 +35,7 @@ type Options = {
 // of the read of the records.
 export type ImportAsk = { text: string; replace: boolean; file: string; tag: string }
 
-// "Import records from a file" of the page of one zone (ADR-075). The page
+// "Import records from a file" of the page of one zone. The page
 // keeps the pending imports, one for each file and box, not the drawer, so a
 // close of the drawer after no answer keeps the key, the first tag and the
 // first serial of each (importSend). A pending import holds a digest of the

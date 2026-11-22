@@ -125,7 +125,7 @@ test("changesOf keeps the order of the table and marks the restart settings of t
   node = editDraft(node, "listen", "0.0.0.0:5353")
   node = editDraft(node, "udp_workers", "8")
   assert.deepEqual(changesOf(node, rulesOf(readFixture(), "node")).changes, [
-    // listen has x-restart since server 11.06 task 14 (07.01 task 9), and the
+    // listen has x-restart since server 11.06 task 14, and the
     // check of the server says whether this change waits.
     { key: "listen", old: ["0.0.0.0:53"], new: ["0.0.0.0:5353"], restart: true },
     { key: "udp_workers", old: 4, new: 8, restart: true },

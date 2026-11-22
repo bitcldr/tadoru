@@ -129,7 +129,7 @@ fn plain(count: usize) -> String {
 
 /// The largest file of plain records that passes the cap of the change, 9,998, with and without
 /// `replace`: with the two SOA records of the serial, 10,000 records. One more is
-/// `change-too-large`, by its records and not its octets (review ZI-P-001).
+/// `change-too-large`, by its records and not its octets.
 #[test]
 fn the_largest_file_of_plain_records_passes() {
     let before = zone(false);
@@ -152,7 +152,7 @@ fn the_largest_file_of_plain_records_passes() {
 }
 
 /// A large file that the zone holds already is unchanged, so the size of the input alone never
-/// makes `change-too-large` (review ZI-P-001).
+/// makes `change-too-large`.
 #[test]
 fn a_large_file_in_effect_is_unchanged() {
     let text = plain(9_999);
@@ -220,7 +220,7 @@ fn a_file_of_skipped_records_alone_is_unchanged() {
         );
     }
     // A record turned off in a set that the zone serves names no set for `replace`: the set
-    // stays. The control, the same record served, replaces the set (review ZI-A-006).
+    // stays. The control, the same record served, replaces the set.
     let before = zone(false);
     let off = ";off www 600 IN A 192.0.2.10\n";
     let (result, _) = merge(&before, off, true);
@@ -266,7 +266,7 @@ fn a_merge_without_replace_keeps_every_record_of_a_set() {
     assert_eq!(after.turned_off(), before.turned_off());
 }
 
-/// A `;refreshed=` mark on a record that the merge adds gives it no time (ADR-156 point 1).
+/// A `;refreshed=` mark on a record that the merge adds gives it no time.
 #[test]
 fn a_refreshed_mark_gives_no_time() {
     let text = "www2 300 IN A 192.0.2.3 ;refreshed=2001-01-01T00:00:00Z\n";
@@ -325,7 +325,7 @@ fn each_mix_of_notes_resolves_by_the_table() {
 
 /// The parse stops past 10,000 records, the skipped ones counted, at the line of the record that
 /// passes them: after a directive, a blank line, a record of three lines, a SOA and a record
-/// turned off (review ZI-P-005).
+/// turned off.
 #[test]
 fn the_parse_stops_past_ten_thousand_records_at_their_line() {
     let head = "$TTL 300\n\nm IN TXT ( \"a\"\n \"b\"\n )\n@ IN SOA ns admin 1 2 3 4 5\n\
@@ -371,7 +371,7 @@ fn each_refusal_of_the_parse_names_its_line() {
         refusal("www 300 IN A 192.0.2.1\nlb IN ANAME lb.example.net.\n"),
         ImportRefusal::Aname { line: 2 }
     );
-    // An ANAME turned off is a refusal of the reader, which comes first (review ZI-A-007).
+    // An ANAME turned off is a refusal of the reader, which comes first.
     assert!(matches!(
         refusal(";off lb 300 IN ANAME lb.example.net.\n"),
         ImportRefusal::Line {
@@ -483,7 +483,7 @@ fn the_refusals_of_the_zone_name_the_line_of_the_file() {
 /// In a zone without `record_expiry`, an expiry time of the file is `expiry-off` at its line,
 /// on a record that the zone serves and on a new one, with and without `replace`. A record turned
 /// off in the file is skipped with its mark, and a rule that the planner runs first wins. In a
-/// zone with `record_expiry` the same file merges (review ZI-P-002).
+/// zone with `record_expiry` the same file merges.
 #[test]
 fn an_expiry_time_in_a_zone_without_record_expiry_is_expiry_off() {
     let off = zone(false);
@@ -497,7 +497,7 @@ fn an_expiry_time_in_a_zone_without_record_expiry_is_expiry_off() {
                 ("expiry-off", Some(2)),
                 "{text}"
             );
-            // The control: the zone with `record_expiry` takes the time (review ZI-A-005).
+            // The control: the zone with `record_expiry` takes the time.
             let (after, _) = applied(&zone(true), text, replace);
             let owner = if text.contains("held") { "held" } else { "new" };
             let record = txt(owner, if owner == "held" { "h" } else { "n" });
@@ -561,7 +561,7 @@ fn the_same_file_again_is_unchanged() {
 
 /// A stress check in release, `cargo test --release -p zone -- --ignored stress`: 4,000 replaced
 /// sets of 24 records each, 92,000 records taken, which the cap refuses after the plan. The plan
-/// groups the records that each replace takes once (review ZI-P-003).
+/// groups the records that each replace takes once.
 #[test]
 #[ignore = "a stress check of the planner, run in release"]
 fn stress_many_replaced_sets() {
@@ -756,7 +756,7 @@ fn seeds_for_the_record_import_target() {
 /// A stress check in release, `cargo test --release -p zone -- --ignored stress`: 9,998 WKS
 /// records added to a set of 89,000 WKS records at one name, each of another address, so the
 /// zone stays under the 100,000 records of a zone. The plan
-/// reads what each add replaces from a map built once (review ZI-A-001).
+/// reads what each add replaces from a map built once.
 #[test]
 #[ignore = "a stress check of the planner, run in release"]
 fn stress_a_large_wks_set() {

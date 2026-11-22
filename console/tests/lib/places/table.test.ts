@@ -74,7 +74,7 @@ test("an operator and a viewer get no place of Accounts, and an admin gets it", 
   }
 })
 
-// A line of the server log can name an account (docs/07-parity/05-server-log.md).
+// A line of the server log can name an account.
 test("a viewer gets no place of the Server log, and an operator and an admin get it", () => {
   const logs = (role: "admin" | "operator" | "viewer") =>
     placesFor(role, t).filter((place) => place.page === SERVER_LOG_PATH)
@@ -135,7 +135,7 @@ test("a place takes its words from the keys of the page", () => {
   const place = placesFor("viewer", t).find((each) => each.id === "setting:server:zones.ns_ttl")
   assert.equal(place?.label, text("settingsFields.server.zones.ns_ttl.label"))
   // The box matches the short text under the label and the whole help of
-  // the popup (decision 318).
+  // the popup.
   assert.equal(
     place?.help,
     `${text("settingsFields.server.zones.ns_ttl.short")} ${text("settingsFields.server.zones.ns_ttl.help")}`,

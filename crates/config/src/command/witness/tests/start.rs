@@ -1,4 +1,4 @@
-//! The start in its final order (task 12b of `01-serial-witness.md`, "The start"): the witness,
+//! The start in its final order: the witness,
 //! the recovery, the adoption, the pass over the configuration root, the replay with the serve
 //! gate and its publish, then the moves of the serial witness, as `tadoru` runs them.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]

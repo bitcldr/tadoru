@@ -1,5 +1,5 @@
-//! Tests of the options of `tadoru zone change` that replace a set and set the notes of a record
-//! (11.01 task 26a, ADR-334 point 8): the items that they make, the refusals before any request,
+//! Tests of the options of `tadoru zone change` that replace a set and set the notes of a record:
+//! the items that they make, the refusals before any request,
 //! the forms of an expiry time, and the words of the answer.
 
 use crate::cli::zone_change as change;

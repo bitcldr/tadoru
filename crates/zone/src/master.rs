@@ -9,7 +9,7 @@
 //! message that says only "invalid" costs them a search.
 //!
 //! The words of the data after the type are read by `dns-proto` (`RData::from_text`), beside the
-//! wire codec of each type (`docs/00-project/02-decisions.md`, ADR-066). This file keeps the syntax
+//! wire codec of each type. This file keeps the syntax
 //! of the file itself: the words, the directives, the owner, the lifetime and the class.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,11 +27,11 @@ pub use line::{Line, LineError, read_line, read_owner};
 /// The record types a zone of this build reads in a text form.
 ///
 /// The ones a homelab writes by hand, and the two that a delegation and a mapping need: DS beside
-/// the NS set of a cut, and DNAME (`09-authoritative-zones/01-zone-lookup.md`). The record catalog
-/// adds the types of a real domain, such as MX, SRV and DHCID
-/// (`09-authoritative-zones/02-record-catalog.md`). Any other type that is not a signer type or a
+/// the NS set of a cut, and DNAME. The record catalog
+/// adds the types of a real domain, such as MX, SRV and DHCID.
+/// Any other type that is not a signer type or a
 /// meta type reads from the generic form of RFC 3597 alone, as its bytes or as the variant that
-/// `dns-proto` decodes (ADR-066), and its text form is refused with a message that names the
+/// `dns-proto` decodes, and its text form is refused with a message that names the
 /// generic form. TXT is in the list rather than beside it, so the reader and `manual/zones.md`
 /// read one list.
 pub(crate) const HELD: [RecordType; 22] = [
@@ -60,7 +60,7 @@ pub(crate) const HELD: [RecordType; 22] = [
 ];
 
 /// Whether records of `rtype` come from signing a zone, which a zone file never holds and an update
-/// never adds (ADR-066).
+/// never adds.
 pub fn made_by_a_signer(rtype: RecordType) -> bool {
     SIGNED.contains(&rtype)
 }
@@ -73,8 +73,8 @@ pub(crate) fn not_record_data(rtype: RecordType) -> bool {
 }
 
 /// The DNSSEC types that a signer makes from the records of a zone (RFC 4035 section 2). A zone
-/// file never holds them: a signed zone keeps them in a file it generates beside the source
-/// (ADR-066). DS stays in `HELD`, because it is the data of the parent at a cut.
+/// file never holds them: a signed zone keeps them in a file it generates beside the source.
+/// DS stays in `HELD`, because it is the data of the parent at a cut.
 pub(crate) const SIGNED: [RecordType; 5] = [
     RecordType::RRSIG,
     RecordType::NSEC,
@@ -108,8 +108,7 @@ const MAX_WORDS: usize = RData::MAX_LEN + 8;
 
 /// Why one line of a master file does not read.
 ///
-/// A detail enum, not the crate error, which is [`ZoneError`](crate::ZoneError)
-/// (`06-rust-style.md`).
+/// A detail enum, not the crate error, which is [`ZoneError`](crate::ZoneError).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Problem {
     /// A `(` with no `)`, or a `)` with no `(`.
@@ -154,7 +153,7 @@ pub enum Problem {
     /// A type with no text form in this build, written in a text form. It reads from the generic
     /// form alone.
     TypeNotHeld { rtype: RecordType },
-    /// A DNSSEC type that a signer makes, which a zone file never holds (ADR-066).
+    /// A DNSSEC type that a signer makes, which a zone file never holds.
     SignedType { rtype: RecordType },
     /// OPT, a type from 128 to 255, or the reserved 0 and 65535: a question type, the metadata of
     /// a message, or no type at all, which is no data of a record (RFC 6895 section 3.1).
@@ -219,17 +218,17 @@ pub enum Problem {
     /// A backslash before the end of a line. A word does not carry the line end, so escaping it
     /// would let one word run into the next line and leave the line count behind. Before a CRLF
     /// line end, the reader takes the backslash as the escape of the CR, as every build did, and
-    /// [`crate::Zone::check_new_text`] refuses a new text with it (ADR-174).
+    /// [`crate::Zone::check_new_text`] refuses a new text with it.
     EscapedLineEnd,
     /// A backslash at the very end of a file, with no line end after it, which escapes nothing.
     /// The reader of a zone never refuses with it: it reads such a file as every build did, with
     /// [`crate::ZoneWarning::DanglingEscape`]. [`crate::Zone::check_new_text`] refuses a new text
-    /// with it (ADR-173).
+    /// with it.
     DanglingEscape,
     /// An `;off` line that holds no record.
     OffEmpty,
     /// An `;off` line whose record starts with a blank and so names no owner. A record turned off
-    /// names its own owner (ADR-069).
+    /// names its own owner.
     OffWithoutOwner,
     /// An `;off` line that holds a directive. Only a record is turned off.
     OffDirective,
@@ -240,11 +239,11 @@ pub enum Problem {
     OffSoa,
     /// A line after a record turned off that starts with a blank. It takes the owner of the line
     /// above the `;off` line, as in a tool that reads the mark as a comment, and a person reads it
-    /// as a line of the record turned off (ADR-069).
+    /// as a line of the record turned off.
     OwnerAfterOff,
     /// A comment that opens with `;refreshed=` and holds no time after it of the one form
     /// `YYYY-MM-DDTHH:MM:SSZ`, from 1970-01-01T00:00:01Z to 9999-12-31T23:59:59Z. `text` is the
-    /// word after the `=` (ADR-156).
+    /// word after the `=`.
     RefreshedForm { text: String },
     /// A comment that opens with a `;refreshed=` mark and holds a second one, right after the time
     /// or at the start of a later word. A record has one time.
@@ -260,7 +259,7 @@ pub enum Problem {
     RefreshedAname,
     /// In a zone with `record_expiry`, a comment whose `;expires=` mark holds no time after it of
     /// the one form `YYYY-MM-DDTHH:MM:SSZ`, from 1970-01-01T00:00:01Z to 9999-12-31T23:59:59Z.
-    /// `text` is the word after the `=` (ADR-334 point 1).
+    /// `text` is the word after the `=`.
     ExpiresForm { text: String },
     /// In a zone with `record_expiry`, a comment with an `;expires=` mark that holds a second one,
     /// right after the time or at the start of a later word. A record has one expiry time.
@@ -518,7 +517,7 @@ impl core::fmt::Display for Problem {
     }
 }
 
-/// The refusal of the data of a record, which `dns-proto` reads (ADR-066). The data reader knows
+/// The refusal of the data of a record, which `dns-proto` reads. The data reader knows
 /// no line, so the variants keep the meaning and this file adds the line.
 impl From<TextError> for Problem {
     fn from(problem: TextError) -> Self {
@@ -573,12 +572,12 @@ struct Entry {
     /// stands at the start of its line and the first word can be no lifetime, class or type
     /// ([`names_an_owner`]).
     indented: bool,
-    /// Whether the entry is the record of an `;off` line (ADR-069).
+    /// Whether the entry is the record of an `;off` line.
     off: bool,
     words: Vec<Word>,
     /// The bytes of each word in its text, a quoted word with its quotes.
     places: Vec<Range<usize>>,
-    /// The comment on the line where the entry ends, with its `;refreshed=` mark (ADR-156).
+    /// The comment on the line where the entry ends, with its `;refreshed=` mark.
     comment: Option<Comment>,
     /// The byte after the last word, `(` or `)` of the line where the entry ends, where a mark of
     /// a line with no comment goes (rule 5 of [`document::Document::apply`]). An escaped blank, a
@@ -591,15 +590,15 @@ struct Entry {
 pub struct File {
     pub records: Vec<Record<'static>>,
     pub anames: Vec<crate::Aname>,
-    /// The records turned off, each written after the mark `;off ` (ADR-069).
+    /// The records turned off, each written after the mark `;off `.
     pub off: Vec<Record<'static>>,
     /// The time of each record of `records` that a `;refreshed=` mark gives one, by its place in
-    /// `records`, in the order of the text (ADR-156). A `Refreshed`, so a time that no mark holds
+    /// `records`, in the order of the text. A `Refreshed`, so a time that no mark holds
     /// never leaves the reader (review B1N-005).
     pub refreshed: Vec<(usize, crate::Refreshed)>,
     /// The comment of each record of `records` that has one, by its place in `records`, in the
     /// order of the text: the text after the marks of the comment on the line where the record
-    /// ends (ADR-334 point 1). A comment on a line of its own, inside parentheses, or on the line of
+    /// ends. A comment on a line of its own, inside parentheses, or on the line of
     /// a directive or an ANAME is no comment of a record.
     pub comments: Vec<(usize, crate::RecordComment)>,
     /// The comment of each record of `off`, by its place in `off`: the comment of its `;off` line,
@@ -620,11 +619,11 @@ pub struct File {
     /// Whether an `$INCLUDE` line read another file, so the records come from more than one file.
     pub split: bool,
     /// Each file that ends in a backslash that escapes nothing, by its name, with the line of that
-    /// backslash, once for each file, in the order that the reader met them (ADR-173). The reader
+    /// backslash, once for each file, in the order that the reader met them. The reader
     /// drops the backslash, as every build did.
     pub dangling: Vec<(String, usize)>,
     /// Each file with a backslash right before a CRLF line end, which escapes the CR, once for each
-    /// file, in the order that the reader met them (ADR-174). The word keeps the CR, as in every
+    /// file, in the order that the reader met them. The word keeps the CR, as in every
     /// build.
     pub crlf_escapes: Vec<CrlfEscapes>,
     /// The line where each record of `records` starts, by its place, where the read asked for the
@@ -634,7 +633,7 @@ pub struct File {
     pub first_aname: Option<usize>,
 }
 
-/// The lines of one master file that end in a backslash right before a CRLF line end (ADR-174).
+/// The lines of one master file that end in a backslash right before a CRLF line end.
 /// The backslash escapes the CR, so the word before it holds byte 13. The first line and a count,
 /// and no list, so a file of a million such lines costs the reader no more than one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -648,13 +647,13 @@ pub struct CrlfEscapes {
 }
 
 /// The master files of one zone, by file name. The reader starts from [`Files::START`], and an
-/// `$INCLUDE` line names another file of the map (`09-authoritative-zones/04-zone-files.md`).
+/// `$INCLUDE` line names another file of the map.
 /// `zone` opens no file: `config` reads the files of a zone directory, and hands them over here.
 #[derive(Debug, Clone)]
 pub struct Files<'a> {
     files: BTreeMap<&'a str, &'a str>,
     /// Whether the zone has `record_expiry`, so the reader reads the mark `;expires=`. In any other
-    /// zone the text is a comment (ADR-334 point 2).
+    /// zone the text is a comment.
     record_expiry: bool,
     /// The most records that the read takes, the records turned off and the ANAME lines counted:
     /// [`crate::MAX_RECORDS`] for a zone, and less for the merge of a file ([`Files::for_import`]).
@@ -693,7 +692,7 @@ impl<'a> Files<'a> {
     /// These files as the files of a zone with `record_expiry` set to `on`, which its `zone.toml`
     /// gives. With it on, the reader reads the mark `;expires=` and refuses each misplaced one.
     /// With it off, as [`Files::one`] starts, the text `;expires=` is a comment, as in every build
-    /// before (ADR-334 point 2).
+    /// before.
     #[must_use]
     pub fn with_record_expiry(self, on: bool) -> Self {
         Self {
@@ -759,7 +758,7 @@ pub fn read_files(files: &Files<'_>, apex: &Name<'_>) -> Result<File, InFile> {
 }
 
 /// [`read_files`], with the [`Document`] of [`Files::START`] beside the records: the span of each
-/// entry, whether it wrote its owner, and what it holds (`04-zone-files.md`).
+/// entry, whether it wrote its owner, and what it holds.
 pub(crate) fn read_document(
     files: &Files<'_>,
     apex: &Name<'_>,
@@ -769,8 +768,8 @@ pub(crate) fn read_document(
     Ok((file, document))
 }
 
-/// The line and the problem of the first backslash that a new text holds right before a line end
-/// (ADR-174), or at its very end where it escapes nothing (ADR-173), or `None`. A line end comes
+/// The line and the problem of the first backslash that a new text holds right before a line end,
+/// or at its very end where it escapes nothing, or `None`. A line end comes
 /// first, because each one comes before the last line. [`crate::Zone::check_new_text`] names the
 /// zone and the file of it, and the merge of a file names the line alone.
 pub(crate) fn new_text_refusal(text: &str) -> Option<(usize, Problem)> {
@@ -781,7 +780,7 @@ pub(crate) fn new_text_refusal(text: &str) -> Option<(usize, Problem)> {
 }
 
 /// The line of a backslash at the very end of `text` that escapes nothing, or `None` where the text
-/// does not end so (ADR-173). A lexical pass of its own, by the rules of [`bare`], so an error of
+/// does not end so. A lexical pass of its own, by the rules of [`bare`], so an error of
 /// the text before its end hides nothing: the check of a new text refuses the backslash though
 /// the records do not read, and the read refuses the rest where it reads the file.
 ///
@@ -814,7 +813,7 @@ pub(crate) fn dangling_line(text: &str) -> Option<usize> {
     lex_line(record, &mut open).then_some(line)
 }
 
-/// One backslash right before a line end, which escapes the CR of a CRLF line end (ADR-174) or the
+/// One backslash right before a line end, which escapes the CR of a CRLF line end or the
 /// LF of a line end alone: the line of it, and the byte of the backslash in the text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LineEndEscape {
@@ -823,7 +822,7 @@ pub(crate) struct LineEndEscape {
 }
 
 /// Each backslash of `text` right before a CRLF line end that escapes the CR, in the order of the
-/// text (ADR-174). A lexical pass of its own over every line, by the rules of [`bare`] and of
+/// text. A lexical pass of its own over every line, by the rules of [`bare`] and of
 /// [`dangling_line`], so an error of the text hides nothing.
 ///
 /// No escape, quoted string or comment runs past a line end, so each line starts outside all
@@ -1305,7 +1304,7 @@ impl<'a> Reader<'_, 'a, '_> {
             .split_first()
             .ok_or_else(|| refuse(Problem::NothingAfterTheOwner))?;
         plain(word, line)?;
-        // ANAME has no type number (ADR-068), so its word names it here rather than a type. Its
+        // ANAME has no type number, so its word names it here rather than a type. Its
         // data is one name, the target, and the generic form of RFC 3597 has no number to write.
         if word.text().eq_ignore_ascii_case("ANAME") {
             if entry.off {
@@ -1343,7 +1342,7 @@ impl<'a> Reader<'_, 'a, '_> {
             })
         })?;
         // OPT and the types 128 to 255 are no data of a record, and a signer makes the DNSSEC types
-        // of `SIGNED` (ADR-066). Neither is a type that this build lacks, so each refusal names its
+        // of `SIGNED`. Neither is a type that this build lacks, so each refusal names its
         // own reason. The type word decides, so `TYPE46 \# ...` is refused as RRSIG is.
         if not_record_data(rtype) {
             return Err(refuse(Problem::NotRecordData { rtype }));
@@ -1355,7 +1354,7 @@ impl<'a> Reader<'_, 'a, '_> {
             return Err(refuse(Problem::OffSoa));
         }
         // A type with no text form here reads from the generic form alone, as its bytes, or as
-        // its variant where `dns-proto` decodes the type (ADR-066). Its text form is refused, and
+        // its variant where `dns-proto` decodes the type. Its text form is refused, and
         // the message names the generic form.
         if !HELD.contains(&rtype) && !rest.first().is_some_and(generic) {
             return Err(refuse(Problem::TypeNotHeld { rtype }));
@@ -1415,7 +1414,7 @@ impl<'a> Reader<'_, 'a, '_> {
         if let Some(comment) = comment {
             self.file.comments.push((self.file.records.len(), comment));
         }
-        // The cut refused an `;expires=` mark on a directive, a SOA and an ANAME (ADR-334).
+        // The cut refused an `;expires=` mark on a directive, a SOA and an ANAME.
         if let Some(expiry) = expiry {
             self.file
                 .expiries
@@ -1456,7 +1455,7 @@ impl<'a> Reader<'_, 'a, '_> {
 }
 
 /// The comment of a record in the comment `comment` of the file text `text`: the text after its
-/// mark, or after its `;` where it has none, with the blanks at both ends removed (ADR-334 point 1).
+/// mark, or after its `;` where it has none, with the blanks at both ends removed.
 /// `None` where only blanks are left. The cut takes a comment only on the line where an entry ends
 /// and outside parentheses, so a comment on a line of its own or inside parentheses never comes
 /// here.
@@ -1469,11 +1468,10 @@ fn record_comment(text: &str, comment: &Comment) -> Option<crate::RecordComment>
     crate::RecordComment::read(text.get(after..comment.span.end)?)
 }
 
-/// The start of the `;refreshed=` mark of a time (ADR-156 point 5).
+/// The start of the `;refreshed=` mark of a time.
 pub(crate) const REFRESHED: &str = ";refreshed=";
 
-/// The start of the `;expires=` mark of an expiry time, which a zone with `record_expiry` reads
-/// (ADR-334 point 1).
+/// The start of the `;expires=` mark of an expiry time, which a zone with `record_expiry` reads.
 pub(crate) const EXPIRES: &str = ";expires=";
 
 /// Whether `byte` is a blank of a comment: a space, a tab or a CR. Blanks delimit the words of a
@@ -1485,7 +1483,7 @@ pub(crate) fn comment_blank(byte: &u8) -> bool {
 /// Whether a word of the comment text `text`, a word that blanks delimit, starts `;refreshed=`.
 /// After the time of a mark, such a word is a second mark, which the reader refuses. In a comment
 /// with no mark, it is comment, and a mark put in front of it would make it a second mark, so
-/// [`crate::document::Document::apply`] puts none there. One rule for both (ADR-156).
+/// [`crate::document::Document::apply`] puts none there. One rule for both.
 pub(crate) fn has_a_mark_word(text: &[u8]) -> bool {
     has_word(text, REFRESHED)
 }
@@ -1498,7 +1496,7 @@ pub(crate) fn has_word(text: &[u8], mark: &str) -> bool {
 
 /// The byte of the comment text `text` where its `;expires=` mark stands, or `None` where it holds
 /// none in its place: at the start, where `from` is 0, or right after the blanks at the byte
-/// `from` after the time of a `;refreshed=` mark (ADR-334 point 1).
+/// `from` after the time of a `;refreshed=` mark.
 fn expiry_at(text: &[u8], from: usize) -> Option<usize> {
     let rest = text.get(from..)?;
     let at = match from {
@@ -1511,7 +1509,7 @@ fn expiry_at(text: &[u8], from: usize) -> Option<usize> {
 }
 
 /// The `;expires=` mark of the comment `text` of the line where `entry` ends, which starts at byte
-/// `start` of its file, where `on` says that the zone has `record_expiry` (ADR-334 point 1). `from`
+/// `start` of its file, where `on` says that the zone has `record_expiry`. `from`
 /// is the byte of `text` after the `;refreshed=` mark and its time, where it opens with one, and 0
 /// where it does not. `None` where the comment holds no mark, and always where the key is off.
 ///
@@ -1721,17 +1719,17 @@ struct Cut<'a> {
     blank_before_paren: bool,
     /// Whether this cuts the record of an `;off` line, where no mark is read again.
     nested: bool,
-    /// Whether the zone has `record_expiry`, so a comment holds the mark `;expires=` (ADR-334).
+    /// Whether the zone has `record_expiry`, so a comment holds the mark `;expires=`.
     expiry: bool,
     /// The byte after the last word, `(` or `)` that the cut read, where the blanks before a
     /// comment on its line start.
     after_words: usize,
     /// The line of a backslash at the very end of the text that escapes nothing, which [`bare`]
     /// drops. The mark of the end of a text that the reader takes with a warning, and that a new
-    /// text is refused for (ADR-173).
+    /// text is refused for.
     dangling: Option<usize>,
-    /// The first line that ends in a backslash right before a CRLF line end, which escapes the CR
-    /// (ADR-174), and how many lines end so. A count and no list, so the cut stays bounded on any
+    /// The first line that ends in a backslash right before a CRLF line end, which escapes the CR,
+    /// and how many lines end so. A count and no list, so the cut stays bounded on any
     /// text.
     crlf_first: Option<usize>,
     crlf_count: usize,
@@ -1787,7 +1785,7 @@ impl<'a> Cut<'a> {
     }
 
     /// The record of the `;off` line at `self.pos`, where the mark stands at the start of the
-    /// comment of a line that holds nothing else before it (ADR-069). `None` where no mark is
+    /// comment of a line that holds nothing else before it. `None` where no mark is
     /// there, and the comment is a comment.
     fn off_entry(&mut self) -> Result<Option<(Entry, usize)>, Refused> {
         const MARK: &[u8] = b";off ";
@@ -1846,7 +1844,7 @@ impl<'a> Cut<'a> {
 
     /// Note the comment of the bytes `range`, from its `;` to the end of its line, on the entry
     /// that ends on that line: the entry is open, and no parenthesis is. Read the `;refreshed=`
-    /// mark that opens it (ADR-156), and in a zone with `record_expiry` the `;expires=` mark
+    /// mark that opens it, and in a zone with `record_expiry` the `;expires=` mark
     /// ([`expiry_mark`], ADR-334 point 1), which an `;off` line takes too.
     ///
     /// The mark is the exact text `;refreshed=` and a time of [`crate::civil::moment_of`], up to a
@@ -1902,7 +1900,7 @@ impl<'a> Cut<'a> {
             .map_or(after, |end| after.get(..end).unwrap_or_default());
         // A second mark stands right after the time, inside the word of the time, or at the start
         // of a later word that blanks delimit. The text inside a later word, such as a URL that
-        // holds it, is comment (ADR-156).
+        // holds it, is comment.
         let rest = after.get(word.len()..).unwrap_or_default();
         if word.windows(MARK.len()).any(|window| window == MARK) || has_a_mark_word(rest) {
             return Err(refuse(Problem::RefreshedTwice));
@@ -2091,7 +2089,7 @@ enum Indent {
     /// A blank only after a `(` that stands at the start of its line. BIND reads the first word
     /// as the owner there, so a first word that can be no lifetime, class or type is the owner.
     /// Before, such an entry was refused. Every other first word takes the owner above, as it
-    /// always did, so no file that read before reads in another way (`04-zone-files.md`).
+    /// always did, so no file that read before reads in another way.
     AfterParen,
 }
 
@@ -2258,10 +2256,10 @@ struct BareWord {
     /// The byte after the word.
     next: usize,
     /// Whether the text ends right after a backslash of the word that escapes nothing, which the
-    /// word leaves out, as every build did (ADR-173).
+    /// word leaves out, as every build did.
     dangling: bool,
     /// Whether the word ends in a backslash right before a CRLF line end, which escapes the CR. The
-    /// word keeps the CR, as every build did (ADR-174).
+    /// word keeps the CR, as every build did.
     escaped_crlf: bool,
 }
 
@@ -2292,8 +2290,8 @@ fn bare(raw: &[u8], mut pos: usize, line: usize) -> Result<BareWord, Refused> {
                     });
                 }
                 // A CR with an LF right after it is the CR of a CRLF line end, and the LF ends the
-                // word. The word keeps the CR, as every build read it, and the cut marks it
-                // (ADR-174). A CR before any other byte is a blank that the backslash escapes.
+                // word. The word keeps the CR, as every build read it, and the cut marks it.
+                // A CR before any other byte is a blank that the backslash escapes.
                 escaped_crlf = escaped == b'\r' && raw.get(pos + 1) == Some(&b'\n');
                 out.push(b'\\');
                 out.push(escaped);
@@ -2387,7 +2385,7 @@ mod tests {
     }
 
     /// A line whose comment starts with the exact mark `;off ` and holds nothing before it is a
-    /// record turned off (ADR-069), also with blanks before the mark. Every other comment is a
+    /// record turned off, also with blanks before the mark. Every other comment is a
     /// comment: after a record, with another case, without the space, or with a space inside.
     #[test]
     fn an_off_line_is_a_record_turned_off() {
@@ -2539,8 +2537,7 @@ mod tests {
     /// A comment that opens with `;refreshed=` and a time of the one form gives its record that
     /// time, wherever the line where the record ends holds it: after a blank or none, after a
     /// tab, before the rest of the comment, after a `)`, on an indented line, before CRLF and at
-    /// the end of a text with no line end. The records are those of the text without the mark
-    /// (ADR-156).
+    /// the end of a text with no line end. The records are those of the text without the mark.
     #[test]
     fn a_refreshed_mark_gives_its_record_a_time() {
         let mark = format!(";refreshed={MARKED}");
@@ -2733,7 +2730,7 @@ mod tests {
     /// own, on a line inside parentheses or on a directive is refused at the line of the mark, and
     /// so is a mark on an `;off` line, on a SOA in either form and on an ANAME. An ANAME has no
     /// record on the wire, and an ANAME line with a mark that read before as a comment is refused
-    /// now (ADR-156).
+    /// now.
     #[test]
     fn a_mark_where_no_record_ends_is_refused() {
         let mark = format!(";refreshed={MARKED}");
@@ -2900,8 +2897,8 @@ mod tests {
         assert_eq!(refusal(r#"@ IN ANAME "a b""#).line, 2);
     }
 
-    /// A type this build holds reads from the generic form of RFC 3597 as well, and is that type
-    /// (ADR-066). A type it does not hold is refused by its name in either form.
+    /// A type this build holds reads from the generic form of RFC 3597 as well, and is that type.
+    /// A type it does not hold is refused by its name in either form.
     #[test]
     fn a_held_type_reads_from_the_generic_form() {
         assert_eq!(
@@ -3554,7 +3551,7 @@ mod tests {
     }
 
     /// A type with no text form here reads from the generic form alone, and its text form is
-    /// refused with a message that names the generic form (ADR-066). An unknown type keeps its
+    /// refused with a message that names the generic form. An unknown type keeps its
     /// bytes as they came.
     #[test]
     fn a_type_with_no_text_form_reads_from_the_generic_form_alone() {
@@ -4029,7 +4026,7 @@ mod tests {
     }
 
     /// OPT and the types 128 to 255 are no data of a record, and a signer makes the five DNSSEC
-    /// types (ADR-066). Each refusal names its reason, by the name of the type and in the generic
+    /// types. Each refusal names its reason, by the name of the type and in the generic
     /// form. A type that a build can hold one day keeps its own message.
     #[test]
     fn a_signer_type_and_a_meta_type_are_refused_for_their_reason() {
@@ -4188,7 +4185,7 @@ mod tests {
     }
 
     /// A backslash at the very end of a file, with no line end after it, escapes nothing. The
-    /// reader drops it, as every build did, and notes the file and the line of it (ADR-173). Two
+    /// reader drops it, as every build did, and notes the file and the line of it. Two
     /// backslashes are one escaped backslash, and a backslash in a comment or in a quoted string is
     /// none, so none of them gives a mark. A backslash before a line end is refused as before.
     #[test]
@@ -4267,7 +4264,7 @@ mod tests {
     }
 
     /// A backslash right before a CRLF line end escapes the CR, and the word keeps it, as every
-    /// build read it (ADR-174). The cut marks the first such line of a file and counts them, on any
+    /// build read it. The cut marks the first such line of a file and counts them, on any
     /// line, inside parentheses and in the record of an `;off` line. A backslash before a CR with no
     /// LF right after it escapes a blank and gives no mark: mid-word, before a second CR and at the
     /// very end. An escaped backslash, a comment and a quoted string give none either.
@@ -4338,7 +4335,7 @@ mod tests {
     }
 
     /// An included file has its own mark, with its own line, and a file that two `$INCLUDE` lines
-    /// read has one (ADR-174).
+    /// read has one.
     #[test]
     fn a_backslash_before_a_crlf_line_end_of_an_include_is_marked_once() {
         let apex = name("home.arpa");
@@ -4430,7 +4427,7 @@ mod tests {
     }
 
     /// The scan of a text for a backslash right before a CRLF line end reads every line by the
-    /// rules of `bare` (ADR-174): an escaped backslash, a comment, a quoted string, a CR before
+    /// rules of `bare`: an escaped backslash, a comment, a quoted string, a CR before
     /// another CR or a byte, the last line, and a mark `;off ` inside parentheses or after a word
     /// give none. Where the cut reads a text to its end, the first line and the count of the scan
     /// are those of its mark. An error before such a line hides nothing: the cut refuses each text

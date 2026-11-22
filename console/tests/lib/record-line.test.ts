@@ -1,5 +1,5 @@
 // The parts of a record line, which the Zones and the Cache pages show with a
-// label on each part (03-design-system.md, "Words").
+// label on each part.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
@@ -90,8 +90,7 @@ test("splitRecord reads a line with no TTL, and keeps the whole name with no ape
   assert.equal(splitRecord("www.home.arpa. 300 IN A 192.168.1.10", null).owner, "www.home.arpa.")
 })
 
-// Each part of a record line takes its label, in the order of the line
-// (03-design-system.md, "Words").
+// Each part of a record line takes its label, in the order of the line.
 test("labeledParts gives the label and the value of each part in line order, with no empty part", () => {
   const full = splitRecord("www.home.arpa. 300 IN MX 10 mx.home.arpa.", "home.arpa.")
   assert.deepEqual(labeledParts(full), [

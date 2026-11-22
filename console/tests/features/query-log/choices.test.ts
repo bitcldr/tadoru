@@ -1,4 +1,4 @@
-// The choices of the filter bar of the query log (docs/02-monitor/03-query-log.md, "The choices").
+// The choices of the filter bar of the query log.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
@@ -54,11 +54,11 @@ test("each result and each policy of the choice has its words", () => {
 })
 
 // The list of a header filter has the meaning of each result, so the name of the column says
-// what each word means (decision 241), as the tip of the column did.
+// what each word means, as the tip of the column did.
 test("each result of the header filter has its meaning", () => {
   for (const result of LOG_RESULTS) assert.equal(typeof english(RESULT_INFO_KEYS[result]), "string", result)
   assert.equal(RESULT_INFO_KEYS.failed, "queries.resultInfo.failed")
-  // Local holds the dynamic updates too, so its words in the list say so (decision 625).
+  // Local holds the dynamic updates too, so its words in the list say so.
   assert.equal(RESULT_INFO_KEYS.local, "queries.resultLocalFilter")
   assert.match(String(english(RESULT_INFO_KEYS.local)), /The dynamic updates show here too\./)
 })
@@ -76,7 +76,7 @@ test("itemMatches finds an item by its words or its description", () => {
   assert.equal(itemMatches(any, "any"), true)
 })
 
-// A pick in a head gives the focus to the head of the new panel (HD-A-001), but only where the
+// A pick in a head gives the focus to the head of the new panel, but only where the
 // filters change, because the same filters mount no new panel to take it.
 test("movesFilters says whether a change of a head gives new filters", () => {
   const filters = parseFilters({ type: "AAAA" })

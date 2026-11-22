@@ -167,9 +167,9 @@ fn five_minutes_is_no_step() {
     }
 }
 
-/// A correction under the step moves the wall and not the clock, because the anchor stays
-/// (review ZC-P-001). Corrections that add up to more than 5 minutes hold the clock, in either
-/// direction (ADR-354, review ZC-A-001). Corrections that add up to 300 seconds or less never hold.
+/// A correction under the step moves the wall and not the clock, because the anchor stays.
+/// Corrections that add up to more than 5 minutes hold the clock, in either
+/// direction. Corrections that add up to 300 seconds or less never hold.
 #[test]
 fn corrections_that_add_up_hold_the_clock() {
     for forward in [true, false] {
@@ -235,7 +235,7 @@ fn corrections_that_add_up_hold_the_clock() {
 }
 
 /// A start 200 seconds behind a clean file begins at the file, and one correction of 200 seconds
-/// back then puts the clock 400 seconds ahead of the wall, which holds (review ZC-A-001).
+/// back then puts the clock 400 seconds ahead of the wall, which holds.
 #[test]
 fn a_start_behind_the_file_and_one_correction_hold() {
     let dir = tempfile::tempdir().unwrap();
@@ -753,7 +753,7 @@ fn a_pause_inside_a_sample_is_tried_again() {
 }
 
 /// The bracket is one second exactly: two boot reads one second apart make a coherent sample at
-/// the first try, and one nanosecond more makes it try again (review ZC-F-002).
+/// the first try, and one nanosecond more makes it try again.
 #[test]
 fn the_bracket_of_a_sample_is_one_second() {
     for (gap, reads_expected) in [(SECOND, 2u32), (SECOND + NANO, 4)] {
@@ -885,7 +885,7 @@ fn a_failed_write_holds_until_the_resume() {
 }
 
 /// The write of the running mark fails at each step: the start answers it, and holds until the
-/// resume, so this run sweeps nothing (ADR-156 point 10).
+/// resume, so this run sweeps nothing.
 #[test]
 fn a_failed_running_mark_runs_no_sweep() {
     for step in [
@@ -938,7 +938,7 @@ fn the_resume_is_refused_under_the_gate_wrong() {
 }
 
 /// A resume trusts the wall as it is, and the step test counts from it: a jump that no tick saw
-/// before the resume is no step at the next tick (review ZC-P-002).
+/// before the resume is no step at the next tick.
 #[test]
 fn a_resume_before_the_next_tick_resets_the_step_test() {
     let dir = tempfile::tempdir().unwrap();
@@ -1048,7 +1048,7 @@ fn a_missing_file_holds_where_a_zone_relies_on_the_clock() {
 /// A file that does not read holds until the resume under both values of `Reliance`, and its bytes
 /// stay through the ticks, the hourly write and the stop. A restart holds again. The resume moves
 /// it to `aging.clock.damaged` and writes a new file. The fixtures of a later version are not TOML
-/// and are over 64 KiB, so the version must be read first (review ZC2-P-003).
+/// and are over 64 KiB, so the version must be read first.
 #[test]
 fn a_file_that_does_not_read_holds_and_is_kept() {
     let later = "version = 2\n".to_owned();
@@ -1312,7 +1312,7 @@ fn a_resume_over_a_file_that_did_not_read_survives_each_crash() {
 
 /// The resume over a file that did not read finds the file gone, and goes on: nothing to move,
 /// then the sync and the new file. A directory in the place of the copy refuses the move, and the
-/// error names the copy (review ZC2-A-001). The file then stays, and the clock holds.
+/// error names the copy. The file then stays, and the clock holds.
 #[test]
 fn a_resume_finds_the_file_gone_or_the_copy_in_the_way() {
     let damaged = "version = 1\ntime = 2026-11";
@@ -1464,7 +1464,7 @@ fn a_crash_and_a_restart_before_the_real_deadline() {
     );
 }
 
-/// The write of the end of an outage fails (review ZC2-P-002). The run stays blocked in every case.
+/// The write of the end of an outage fails. The run stays blocked in every case.
 /// A failure before the rename keeps the frozen time, so a restart opens the old outage. A failed
 /// sync of the directory with a good repair keeps it too, because the repair writes the frozen
 /// time. A failed sync with a failed repair leaves the file of the end, so a restart opens a new
@@ -1502,7 +1502,7 @@ fn the_end_of_an_outage_is_on_the_disk_before_the_limit_moves() {
     }
 }
 
-/// The order of the limit: the gate, then the clock, then the outage (review ZC2-P-004).
+/// The order of the limit: the gate, then the clock, then the outage.
 #[test]
 fn the_limit_takes_the_gate_then_the_clock_then_the_outage() {
     let dir = tempfile::tempdir().unwrap();
@@ -1920,7 +1920,7 @@ fn the_clock_follows_its_rules_over_generated_runs() {
                     }
                     let on_disk = read(dir.path());
                     // A good stop wrote the image of the model, and the restart starts from that
-                    // image, so a stop that drops a hold fails here (review ZC-F-001). After a
+                    // image, so a stop that drops a hold fails here. After a
                     // failed stop the disk holds one of two files, and the restart reads it.
                     let on_disk = match (stopped, model.keeps_file, on_disk) {
                         // A file that did not read stays as it was.

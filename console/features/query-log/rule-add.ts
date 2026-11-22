@@ -40,7 +40,7 @@ const SPECS: readonly ListSpec[] = (["block", "allow"] as const).map((name) => (
 }))
 
 // The rule that a row offers to the role of the session, or none. Only a
-// role that may write gets one (ADR-007). A blocked row offers to allow the
+// role that may write gets one. A blocked row offers to allow the
 // name that matched. In an alias chain, the dialog takes the name that
 // matched, because allowing the name that was asked for does not clear a
 // block further along the chain. A built-in answer of the server, such as the
@@ -134,7 +134,7 @@ export function ruleNames(
 
 // The save of one name: the list of the read with the name at its end, the
 // tag of the read, and the key of the pending save where the body is the
-// same (ADR-023). Null where the read gave no tag.
+// same. Null where the read gave no tag.
 export function startRuleAdd(
   read: { settings: Readonly<Record<string, unknown>>; etag: string | undefined },
   list: RuleList,

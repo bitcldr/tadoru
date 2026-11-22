@@ -1,6 +1,6 @@
 //! The password of the proxy, `outbound_proxy_password`, through the real reader of the task: the
 //! check of the kind before a write, `next_request`, a clear, its own generation, the health, and
-//! no value in any answer (`11-console-parity/08-outbound-proxy.md`, task 13).
+//! no value in any answer.
 //!
 //! Each rig here runs with no script, so `Readers::Proxy` answers, not the hook of a test.
 
@@ -157,8 +157,7 @@ async fn the_reload_is_next_request_where_a_user_reads_the_password() {
 }
 
 /// Each committed write and clear moves the generation of its own name alone, in both
-/// directions. A write of `tls_pkcs12_password` does not reopen the tunnels of the proxy
-/// (decision 339).
+/// directions. A write of `tls_pkcs12_password` does not reopen the tunnels of the proxy.
 /// Break: keep one generation for the node.
 #[tokio::test]
 async fn each_name_moves_its_own_generation() {
@@ -283,7 +282,7 @@ async fn a_write_is_held_to_the_kind_of_the_revision_in_force() {
 
 /// The reload answer reads the revision in force after the commit, apart from the try: a revision
 /// that sets a user between the try and the write answers `next_request`, and one that takes the
-/// user away answers `none`, while the try kept the kind that it met (review PW-P-008). Break:
+/// user away answers `none`, while the try kept the kind that it met. Break:
 /// answer from the proxy that the try read.
 #[tokio::test]
 async fn the_reload_answer_reads_the_revision_after_the_try() {
@@ -371,14 +370,14 @@ async fn each_change_of_the_password_reaches_every_caller_before_it_answers() {
 
 /// A revision that sets a SOCKS5 proxy with a user between the try of a write, which an HTTP proxy
 /// passed, and its commit: the commit of the password warns that it cannot go with the user,
-/// with the reason and no byte of the value (review PW-A-103). Break: warn of a misfit at a commit
+/// with the reason and no byte of the value. Break: warn of a misfit at a commit
 /// of a revision alone.
 #[test]
 fn a_revision_between_the_try_and_the_commit_warns_of_the_misfit() {
     let long = "MARKER-m1sf".to_owned() + &"a".repeat(300);
     // Each step within a bound, and the runtime shut down within one too, also where a step did not
     // answer: a blocking thread that stalls is let go, and the test fails rather than holding the
-    // suite (reviews PW-Z-004 and PW-V-003). Nothing panics inside the runtime, so its teardown is
+    // suite. Nothing panics inside the runtime, so its teardown is
     // the bounded one.
     let bound = std::time::Duration::from_secs(10);
     let mut answered = None;

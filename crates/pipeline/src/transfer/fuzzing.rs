@@ -1,4 +1,4 @@
-//! The stream mode of the fuzz target `pipeline` (`12-zone-replication/02-axfr.md`): a query goes
+//! The stream mode of the fuzz target `pipeline`: a query goes
 //! through `DnsService::handle_stream`, the entry of a stream transport, and the answer is checked
 //! here, so `cargo test` runs the seeds through the same checks as the target.
 //!
@@ -9,7 +9,7 @@
 //! query from a stranger, 198.51.100.7, and an even one from 192.168.0.1, which the transfer rule
 //! of `home.arpa` names. Divided by 20, an odd byte opens the gate `Settings::ixfr` to
 //! `Incremental` over the zones of [`ixfr`], whose lists hold differences, and takes UDP too,
-//! through `DnsService::handle` (`12-zone-replication/03-ixfr.md`, task 18). That half builds with
+//! through `DnsService::handle`. That half builds with
 //! debug assertions alone, as the strict apply of `zone::testing` does, and every fuzz build has
 //! them. The checks with the gate shut:
 //!
@@ -359,8 +359,7 @@ fn answer_checked<'q, 'o>(
 
 /// The padding rules: only an answer over DoT, DoH or DoQ to a query with an OPT record carries
 /// padding, as one option, last, and to a block of 468 or the ceiling. Where it carries none, it had
-/// no room for the option, or it took an exit of step 5 of the padded writer
-/// (`08-encrypted-transports/05-padding.md`).
+/// no room for the option, or it took an exit of step 5 of the padded writer.
 pub fn padding_for_fuzzing(
     answer: &Message<'_>,
     request: &Message<'_>,
@@ -1012,7 +1011,7 @@ mod tests {
     /// Every byte below 250 picks the transport and the quotient that the saved inputs were written
     /// with, and every byte from 250 is DoH on HTTP/3 with the quotient from 0, so the seeds of
     /// `h3-update-*` reach the named sender, the stranger and the frozen zone. No saved input starts
-    /// with a byte from 250 (decision 679). Break: `byte % 6`, or HTTP/3 from 200.
+    /// with a byte from 250. Break: `byte % 6`, or HTTP/3 from 200.
     #[test]
     fn the_control_byte_keeps_the_meaning_of_saved_inputs() {
         let old = [

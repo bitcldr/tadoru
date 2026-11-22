@@ -1,6 +1,6 @@
 // A copy of the table "Words on the screen" of the section "DNS client" of the design page "The
 // Tools" of the console. The table of the section "Search lists" of the same page is not part of it.
-// The design leaves this repository (decision 918), so the tests read no page of it. A change of the
+// The design leaves this repository, so the tests read no page of it. A change of the
 // table changes the design page, this copy and common.json together. Each row is a key of
 // common.json and its English text.
 export const DNS_CLIENT_WORDS: readonly (readonly [string, string])[] = [

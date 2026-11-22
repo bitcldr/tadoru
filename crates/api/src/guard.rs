@@ -1,5 +1,4 @@
-//! The doors into the API, and what each route needs at every door
-//! (`10-web-console/01-console-listener.md`).
+//! The doors into the API, and what each route needs at every door.
 //!
 //! A door is one way into the API: the socket `api.sock`, an address of `api_listen`, or an
 //! address of `console_listen`. The door is a fact of the router, so no request reaches a handler
@@ -80,12 +79,11 @@ impl DoorPeer {
     }
 }
 
-/// The address that a request of a door counts under, made for each request
-/// (`10-web-console/01-console-listener.md`, "The address of a caller and `api_trust`").
+/// The address that a request of a door counts under, made for each request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Remote {
     /// The peer of the door: the client, or a proxy in front of it. Nothing reads it yet. The
-    /// audit rows of a login will carry it (`01-console-listener.md`, "The address of a caller").
+    /// audit rows of a login will carry it.
     pub peer: tadoru_core::PeerAddress,
     /// The client. The peer, or the address that a proxy of `api_trust` named in this request.
     pub client: std::net::IpAddr,
@@ -134,7 +132,7 @@ fn no_peer() -> Problem {
 
 /// Whether `peer` is a proxy of `api_trust` in `node`: whether the list allows it, where the entry
 /// with the longest prefix that holds it decides, so a deny entry takes a peer out of a wider
-/// entry (ADR-342). [`tadoru_core::AccessList::allows`] reads the peer in its canonical form, so
+/// entry. [`tadoru_core::AccessList::allows`] reads the peer in its canonical form, so
 /// `::ffff:<a denied proxy>` is denied too.
 ///
 /// The one reader of the trust: this layer calls it, and so does the test of an exempt peer that
@@ -153,7 +151,7 @@ pub fn trusts(node: &config::Node, peer: std::net::IpAddr) -> bool {
 /// `api_client_header`: the proxy appends the address that it saw, so that entry is its own, and
 /// the ones before it are the client's word. A proxy that names no single address answers 400
 /// `proxy-header`, so a proxy set up wrong shows at once rather than as one user. Any other peer
-/// is the client, and its header changes nothing (ADR-033). A request of a door with no
+/// is the client, and its header changes nothing. A request of a door with no
 /// [`DoorPeer`] fails closed with 500.
 pub async fn remote(
     axum::extract::State(state): axum::extract::State<crate::ApiState>,
@@ -209,7 +207,7 @@ pub async fn remote(
 }
 
 /// The client a proxy named: the last entry of the last field of `name`, one address alone, the
-/// rule of DoH (`08-encrypted-transports/02-doh.md`). An entry with a port, a name or brackets does
+/// rule of DoH. An entry with a port, a name or brackets does
 /// not count, and neither does the IPv4-compatible form `::192.0.2.1`, which no proxy writes.
 fn named_client(headers: &axum::http::HeaderMap, name: &str) -> Option<std::net::IpAddr> {
     let field = headers.get_all(name).iter().next_back()?;
@@ -268,11 +266,11 @@ const LISTS_BODY: usize = config::MAX_FILE_BYTES as usize;
 /// The most body of a small change, such as a login or a refresh.
 pub(crate) const SMALL_BODY: usize = 16 * 1024;
 
-/// The most body of the import of a zone: one master file (ADR-150).
+/// The most body of the import of a zone: one master file.
 const IMPORT_BODY: usize = crate::IMPORT_BODY;
 
 /// The most body of a change of records: 1 MiB, past which the route answers 413 before it reads a
-/// line (ADR-095 Decision 3).
+/// line.
 const RECORDS_BODY: usize = 1024 * 1024;
 
 const fn read(path: &'static str, needs: Needs, socket: bool) -> Route {
@@ -321,12 +319,12 @@ pub const ROUTES: &[Route] = &[
     // No socket, as the catalog of lists: `in_use` is for the console picker.
     read("/api/forwarders/catalog", Needs::Viewer, false),
     read("/api/blocking/sources", Needs::Viewer, true),
-    // No socket: no command of the command line reads a list file (ADR-093 point 2).
+    // No socket: no command of the command line reads a list file.
     read(crate::list_upload::route::PATH, Needs::Viewer, false),
     read("/api/blocking/state", Needs::Viewer, true),
-    // No socket: no command of the command line searches (ADR-093 point 2).
+    // No socket: no command of the command line searches.
     read("/api/blocking/search", Needs::Viewer, false),
-    // No socket: the offline `tadoru blocklist export` reads the config root (ADR-093 point 2).
+    // No socket: the offline `tadoru blocklist export` reads the config root.
     read(crate::list_import::export::PATH, Needs::Viewer, false),
     read("/api/cache", Needs::Viewer, true),
     read("/api/zones", Needs::Viewer, true),
@@ -340,7 +338,7 @@ pub const ROUTES: &[Route] = &[
     read("/api/stats/top-blocked", Needs::Viewer, false),
     read("/api/stats/latency", Needs::Viewer, false),
     // The recent lines of the log hold the names of accounts, the addresses of clients and the
-    // paths of files, so they need an operator, and the socket's word proves nobody (task 8b).
+    // paths of files, so they need an operator, and the socket's word proves nobody.
     read("/api/logs", Needs::Operator, false),
     read("/api/info", Needs::Viewer, false),
     read("/api/session", Needs::Own, false),
@@ -453,7 +451,7 @@ pub const ROUTES: &[Route] = &[
         true,
         SMALL_BODY,
     ),
-    // Not on the socket's word: no command of the command line asks for it (ADR-093).
+    // Not on the socket's word: no command of the command line asks for it.
     change(
         Method::POST,
         "/api/blocking/refresh",
@@ -468,7 +466,7 @@ pub const ROUTES: &[Route] = &[
         true,
         SMALL_BODY,
     ),
-    // No socket: no command of the command line uploads a list (ADR-337 point 8).
+    // No socket: no command of the command line uploads a list.
     change(
         Method::PUT,
         crate::list_upload::route::PATH,
@@ -476,7 +474,7 @@ pub const ROUTES: &[Route] = &[
         false,
         crate::list_upload::route::UPLOAD_BODY,
     ),
-    // The socket: `tadoru blocklist import` sends it (ADR-337 point 8). The bound of `blocking.toml`.
+    // The socket: `tadoru blocklist import` sends it. The bound of `blocking.toml`.
     change(
         Method::POST,
         crate::list_import::PATH,
@@ -484,7 +482,7 @@ pub const ROUTES: &[Route] = &[
         true,
         LISTS_BODY,
     ),
-    // No socket: no command of the command line deletes a list (ADR-093 point 2).
+    // No socket: no command of the command line deletes a list.
     change(
         Method::DELETE,
         crate::list_upload::route::PATH,
@@ -577,7 +575,7 @@ pub const ROUTES: &[Route] = &[
         SMALL_BODY,
     ),
     // No socket: no command of the command line asks a server, and the kernel's word proves no
-    // caller for a power of an operator (ADR-093 point 2, ADR-338 point 1).
+    // caller for a power of an operator.
     change(
         Method::POST,
         crate::dns_client::PATH,
@@ -585,7 +583,7 @@ pub const ROUTES: &[Route] = &[
         false,
         SMALL_BODY,
     ),
-    // The secrets of the node (ADR-343 point 8). The socket's word counts for all three (ADR-343
+    // The secrets of the node. The socket's word counts for all three (ADR-343
     // point 10): its two uids can write `secrets/node/` on the disk already. They are the only
     // rows of an admin that take it, and a test holds the table to that. A `DELETE` keeps a
     // limit, and the guard reads and drops what it sends.
@@ -677,7 +675,7 @@ pub fn row(method: &Method, template: &str) -> Option<&'static Route> {
 #[derive(Debug, Clone, Copy)]
 pub struct Arrived(pub tokio::time::Instant);
 
-/// The guard of the role (`10-web-console/01-console-listener.md`, "The guards of every door").
+/// The guard of the role.
 ///
 /// A `route_layer`, so it runs after a route matched and before the extractors of its handler,
 /// and it reads no body. It finds the row of the matched template and method. An open row passes.
@@ -692,7 +690,7 @@ pub async fn role(
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
     // The head of the request, before the proof of the caller, for a route whose one deadline
-    // counts from it (review UR-P-001).
+    // counts from it.
     request
         .extensions_mut()
         .insert(Arrived(tokio::time::Instant::now()));
@@ -701,7 +699,7 @@ pub async fn role(
     #[cfg(test)]
     crate::dns_client::route::hooks::proving(request.headers()).await;
     // One budget for the reads of the store of this request, the guard's and the handler's, so
-    // the body and the change keep their room in `REQUEST_TIMEOUT` (ADR-336 point 4).
+    // the body and the change keep their room in `REQUEST_TIMEOUT`.
     let budget = state.auth_reads.budget();
     crate::auth::with_budget(budget, async move {
         let admitted = match admit(&request) {
@@ -780,7 +778,7 @@ fn admit(request: &axum::extract::Request) -> Result<Admission, Problem> {
         && extensions.get::<crate::Local>().is_some()
         && !crate::auth::presented(headers)
     {
-        // The kernel's word stands for an operator (ADR-025), so it serves a row that needs a
+        // The kernel's word stands for an operator, so it serves a row that needs a
         // viewer or an operator. It serves a row of an admin only where ADR-343 point 10 grants
         // it: the two changes of a secret of the node, which a test holds the table to. Never a
         // row of one's own credentials, which has no account behind the word.
@@ -817,8 +815,7 @@ pub(crate) const BODY_WAIT: std::time::Duration = std::time::Duration::from_secs
 /// that its row lets take more than half of its budget, so two of them never fit at once.
 const LARGE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// The two budgets of request bodies in flight, in bytes
-/// (`10-web-console/01-console-listener.md`, "The guards of every door").
+/// The two budgets of request bodies in flight, in bytes.
 ///
 /// A request takes the bytes of each part of its body from one of them as the part arrives, and
 /// gives them back when the handler has its answer and the last task that holds the body, or a
@@ -909,10 +906,10 @@ impl Budgets {
 /// keeps one of its own until the handler has its answer. A small body holds its bytes too, so a
 /// handler that gives its text to a task that outlives the answer keeps them counted. Review found
 /// the bytes of a small body given back before the handler ran, so seven imports of 4 MiB each
-/// held their bodies while the budget called them free (review IR-C-001). A handler that gives the text of the body to a blocking task
+/// held their bodies while the budget called them free. A handler that gives the text of the body to a blocking task
 /// gives the task a clone as well, so the place and the bytes stay taken until the last task that
 /// holds the text ends, such as a change that the write path holds past its answer. Review found
-/// a change that had answered `still-writing` holding its 16 MiB outside every budget (ADR-150).
+/// a change that had answered `still-writing` holding its 16 MiB outside every budget.
 #[derive(Debug)]
 pub struct Charge {
     _place: Option<tokio::sync::OwnedSemaphorePermit>,
@@ -937,7 +934,7 @@ impl Charge {
     }
 }
 
-/// The limits of a body (`10-web-console/01-console-listener.md`, "The guards of every door").
+/// The limits of a body.
 ///
 /// A `route_layer` inside [`role`], so a protected request reaches it only with its role proved. A
 /// route that reads no body passes, and its body stays unread. A declared `Content-Length` past
@@ -971,7 +968,7 @@ pub async fn body(
     };
     // The upload of a list counts the 10 seconds of its body from the head, before the proof of the
     // caller, as its one deadline does (review UR-002). So does the DNS client, whose budget of 30
-    // seconds holds the body in its 10 (review CR-P-003). Every other route counts them from here.
+    // seconds holds the body in its 10. Every other route counts them from here.
     let from_head = match (matched.as_deref(), request.extensions().get::<Arrived>()) {
         (Some(crate::list_upload::route::PATH | crate::dns_client::PATH), Some(Arrived(head))) => {
             Some(*head)
@@ -981,7 +978,7 @@ pub async fn body(
     let deadline = from_head.unwrap_or_else(tokio::time::Instant::now) + BODY_WAIT;
     // A wait with a timer polls its work first, so a free place or a body already in hand passes a
     // deadline that ran out during the proof. A deadline from the head is held to the clock before
-    // the place and after the read (review UR-F-001).
+    // the place and after the read.
     let expired = || from_head.is_some() && tokio::time::Instant::now() >= deadline;
     if route.body == 0 {
         return next.run(request).await;
@@ -1263,7 +1260,7 @@ impl utoipa::Modify for TheGuardAnswers {
             if route.needs == Needs::Open {
                 continue;
             }
-            // The proof of the caller reads the store within the budget of the request (ADR-336).
+            // The proof of the caller reads the store within the budget of the request.
             add(&mut operation.responses, "503", ACCOUNTS_BUSY);
             let change = route.method != Method::GET;
             let unknown = if route.socket {
@@ -1408,7 +1405,7 @@ mod tests {
     }
 
     /// A deny entry inside the range of the proxies takes one peer out: its header is not
-    /// believed, in either form of its address, and a proxy beside it is still trusted (ADR-342).
+    /// believed, in either form of its address, and a proxy beside it is still trusted.
     /// An address that no entry holds stays outside, as before.
     #[test]
     fn a_denied_peer_is_no_proxy() {
@@ -1746,7 +1743,7 @@ mod tests {
     }
 
     /// The guard alone, before any handler: on the socket, the kernel's word with no credential lets
-    /// the three routes of a secret through (ADR-343 point 10), and nothing else of an admin. The
+    /// the three routes of a secret through, and nothing else of an admin. The
     /// same word on a TCP door, a bad token or a session cookie in a second `Cookie` header beside
     /// it, or the socket with no word, never reach the handler. Break: drop `Needs::Admin` from the
     /// match of `admit`, its check of the door, or its check of `presented`, one at a time.
@@ -1801,7 +1798,7 @@ mod tests {
     }
 
     /// The routes of ADR-093 that refuse the socket's word have the flag false: two of the blocking,
-    /// and the DNS client (ADR-338 point 1). Break: set `socket` to true on the row of one.
+    /// and the DNS client. Break: set `socket` to true on the row of one.
     #[test]
     fn the_adr_093_routes_refuse_the_socket() {
         for (method, path) in [

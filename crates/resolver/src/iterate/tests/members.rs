@@ -1142,7 +1142,7 @@ async fn a_hedge_that_the_deadline_cut_marks_no_silence() {
     }
 }
 
-// The group of the walk (task 9d): `recursion_parallel` with no setting yet, through
+// The group of the walk: `recursion_parallel` with no setting yet, through
 // `Iteration::with_parallel`.
 
 /// The A record each test server answers with, by its test address, so a test sees whose answer
@@ -1628,7 +1628,7 @@ async fn a_member_refused_again_is_marked_and_the_walk_goes_on() {
 
 /// A member that sent its datagram, got TC, and was refused the socket of its stream was asked,
 /// and is marked. With every other member at SERVFAIL, the walk ends with no socket, which is no
-/// failure of the network, and the zone is not marked failing (review 9D2-A-001). Break: book such
+/// failure of the network, and the zone is not marked failing. Break: book such
 /// a member as a heard loser with no mark (the zone ends as the network's failure).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stream_refused_after_tc_ends_the_zone_with_no_socket() {
@@ -1714,7 +1714,7 @@ async fn an_escalation_refused_its_socket_ends_the_zone_with_no_socket() {
 
 /// The third member, the first address of `ns3`, is refused its socket and asked again alone,
 /// and answers SERVFAIL. Its server replied, so where the loop meets `ns3` later, it goes on to the
-/// next server and does not ask the second address of `ns3` (review 9D2-A-004). Break: always go
+/// next server and does not ask the second address of `ns3`. Break: always go
 /// on to the next address after a member asked again alone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_member_asked_again_that_replied_ends_its_server() {
@@ -2415,7 +2415,7 @@ async fn a_drop_during_the_grace_ends_a_group() {
 }
 
 /// A member dropped at the read with nothing sent, of `Grace` or `Waited`, asked nothing, so no
-/// sample moves, and an address that is down stays down (review 9D2-A-007). Break: record the
+/// sample moves, and an address that is down stays down. Break: record the
 /// wait of such a member as a failure (its latency moves).
 #[test]
 fn a_member_dropped_with_nothing_sent_records_no_sample() {
@@ -2595,7 +2595,7 @@ async fn a_group_counts_no_hedge() {
 /// (landing b37: heard [1, 1, 1] at the end of the walk, [1, 2, 1] 50 ms later). The property
 /// holds for replies that come within the timeout of the client, 300 ms. A loaded machine can let
 /// one come later, and its timeout then changes the answer and what the walk asks next. The client
-/// offers 1232 bytes, so no lost large datagram is asked again (task 9c). A run whose first
+/// offers 1232 bytes, so no lost large datagram is asked again. A run whose first
 /// exchange with a server that is not silent took the whole timeout and ended in it is not judged.
 /// Each case is run at most three times in all.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2762,8 +2762,8 @@ async fn property_each_member_asks_once_and_the_budget_holds() {
     }
 }
 
-// A question that no client waits on: the walk sends no group, whatever `recursion_parallel` says
-// (task 10, ADR-341 point 4). The offer of the question says so, and every walk of the question
+// A question that no client waits on: the walk sends no group, whatever `recursion_parallel` says.
+// The offer of the question says so, and every walk of the question
 // reads it.
 
 /// A server that answers each A question with `address` for the name asked, so it serves the

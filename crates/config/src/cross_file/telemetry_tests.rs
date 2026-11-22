@@ -124,7 +124,7 @@ fn the_refusal_names_the_setting_that_the_change_moved() {
 
 /// A change of `server.toml` alone is taken for a node in memory that the days outgrow (review
 /// LG-A-017): its place is the one that runs. `Retention::at` gives that node the reason that the
-/// start will turn telemetry off with (task 15). The control: the same node with no revision
+/// start will turn telemetry off with. The control: the same node with no revision
 /// running is refused. Break: judge a place that did not change.
 #[test]
 fn a_change_of_server_toml_alone_is_taken_for_a_node_in_memory() {
@@ -147,7 +147,7 @@ fn a_change_of_server_toml_alone_is_taken_for_a_node_in_memory() {
 }
 
 /// A running place that is not known is not a place that changed, so nothing is refused for it,
-/// even a node in memory that does not fit (review SP-P-001). The control: the same node judged
+/// even a node in memory that does not fit. The control: the same node judged
 /// from the disk is refused. Break: read an unknown place as the disk.
 #[test]
 fn a_running_place_not_known_is_not_judged_as_a_change() {

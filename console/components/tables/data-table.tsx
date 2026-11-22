@@ -9,7 +9,7 @@ export type ColumnClass = { head?: string; cell?: string }
 
 // How a table shows on a phone. "stack": the header row goes, and the cells of each row stack in
 // the box of the row, as the class of the row and of each cell say. Each value that a phone shows
-// without its header then takes a PhoneLabel (06-typescript-style.md, "Components"). "keep": the
+// without its header then takes a PhoneLabel. "keep": the
 // header row and the columns stay, and a column that a phone hides says so in its class.
 export type PhoneLayout = "stack" | "keep"
 
@@ -26,7 +26,7 @@ const SIZE: Readonly<Record<TableSize, { headRow: string; head: string; cell: st
 
 // What a row holds besides its cells, where each row is a group of its own (a <tbody>).
 export type RowGroup = {
-  // The class of the group, such as the mark at the left edge of a changed row (ADR-040).
+  // The class of the group, such as the mark at the left edge of a changed row.
   className?: string
   ref?: RefCallback<HTMLElement>
   id?: string

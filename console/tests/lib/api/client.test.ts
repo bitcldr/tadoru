@@ -1,4 +1,4 @@
-// 07-server-state.md, "The client" (ADR-046). The interceptors and call of lib/api/client.ts, on
+// 07-server-state.md, "The client". The interceptors and call of lib/api/client.ts, on
 // the one client that the generator makes. This file loads the generated client, as the route
 // functions of lib/api/ do, so it can send calls that no moved route sends yet.
 import assert from "node:assert/strict"

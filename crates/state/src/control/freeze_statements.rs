@@ -1,8 +1,8 @@
-//! The statements of a freeze state, in `control.sqlite` (ADR-194 Decision 10, ADR-315).
+//! The statements of a freeze state, in `control.sqlite`.
 //!
 //! `tadoru zone journal settle-freeze` states, with the server stopped, that a zone whose freeze
 //! state is not certain is not frozen, or is frozen at a serial. Each statement is a row of
-//! `commands` of origin `api`, which the prune of the ledger keeps (ADR-157), and a row of
+//! `commands` of origin `api`, which the prune of the ledger keeps, and a row of
 //! `freeze_statements` with the same id, which says what it states and which journal it binds.
 //! The state of the row of `commands` is the settle of the statement: a start trusts a statement
 //! whose command is `activated` alone.
@@ -67,7 +67,7 @@ impl Stated {
 }
 
 /// What a statement was made over: a journal that the reading of the start read whole, or a
-/// journal that is gone (ADR-315). The walk of the ledger takes either, and the doubt of a gone
+/// journal that is gone. The walk of the ledger takes either, and the doubt of a gone
 /// journal takes a statement over a gone journal alone, so a statement over a journal that read
 /// never lifts the doubt that its journal went later, with a freeze in it that came after.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,7 +139,7 @@ impl ControlStore {
 
     /// Record a statement that writes no frame, `activated`, in one transaction: its command with
     /// its zone, the statement, and the highest sequence of its journal raised to its sequence, so
-    /// a journal that loses it reads as lost (ADR-079, ADR-315). No place is written: a freeze
+    /// a journal that loses it reads as lost. No place is written: a freeze
     /// that stands keeps the command that wrote it. A repeated id writes nothing and answers with
     /// its row.
     pub fn activate_freeze_statement(

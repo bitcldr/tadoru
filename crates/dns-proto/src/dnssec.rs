@@ -1,9 +1,9 @@
 //! The three record types of DNSSEC that the chain of trust reads: DNSKEY, RRSIG and DS
 //! ([RFC 4034](https://datatracker.ietf.org/doc/html/rfc4034) sections 2, 3 and 5), and the numbers
-//! inside them (`07-dnssec-validation/01-chain-of-trust.md`).
+//! inside them.
 //!
-//! Parsing and writing only. What a key proves and the checks are in the resolver
-//! (`07-dnssec-validation/02-signature-validation.md`). The canonical form is wire format, so it is
+//! Parsing and writing only. What a key proves and the checks are in the resolver.
+//! The canonical form is wire format, so it is
 //! in `canonical.rs` of this crate. Each field is private, and each record has one accessor per field.
 //!
 //! The parser reads the layout and nothing more. A key or a digest of no bytes, or a signature over
@@ -339,7 +339,7 @@ impl<'a> Rrsig<'a> {
     }
 
     /// The same signature with another Signer's Name, for a reader that puts a name back in the
-    /// case it asked with (`05-recursive-resolver/04-case-randomization.md`).
+    /// case it asked with.
     #[must_use]
     pub fn with_signer_name(self, signer_name: Name<'a>) -> Self {
         Self {

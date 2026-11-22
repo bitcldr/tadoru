@@ -177,7 +177,7 @@ async fn a_deadline_that_passed_answers_ledger_unread() {
 }
 
 /// A try of the key that lands after the look and before this submit comes back from the submit
-/// as a repeat, not as an answer of its own (review UP-P-001).
+/// as a repeat, not as an answer of its own.
 #[tokio::test]
 async fn a_repeat_that_lands_between_the_look_and_the_submit_is_a_repeat() {
     let (_dir, _state, manager, _token) = crate::testing::served();
@@ -207,7 +207,7 @@ async fn a_repeat_that_lands_between_the_look_and_the_submit_is_a_repeat() {
 }
 
 /// The same race, where this try refuses the upload: the record of the refusal finds the command
-/// of the key landed, and the answer is the repeat (review UP-P-001).
+/// of the key landed, and the answer is the repeat.
 #[tokio::test]
 async fn a_repeat_that_lands_between_the_look_and_the_refusal_is_a_repeat() {
     let (_dir, _state, manager, _token) = crate::testing::served();
@@ -236,7 +236,7 @@ async fn a_repeat_that_lands_between_the_look_and_the_refusal_is_a_repeat() {
 }
 
 /// A revision that moved after the route read `base` is the `409` of the upload, for the submit
-/// and for the record of a refusal, and never a read again (review UP-P-002). A repeat comes
+/// and for the record of a refusal, and never a read again. A repeat comes
 /// first: a key that landed answers its repeat against the old base.
 #[tokio::test]
 async fn a_moved_base_is_the_conflict_of_the_upload() {
@@ -291,7 +291,7 @@ async fn a_moved_base_is_the_conflict_of_the_upload() {
 }
 
 /// With no key, the batch that writes what runs is `Unchanged` from the applier, against the base
-/// that it checked, with no new revision (review UP-P-003). Another text is a revision.
+/// that it checked, with no new revision. Another text is a revision.
 #[tokio::test]
 async fn the_same_text_with_no_key_is_unchanged_under_the_lock() {
     let (_dir, _state, manager, _token) = crate::testing::served();
@@ -323,7 +323,7 @@ async fn the_same_text_with_no_key_is_unchanged_under_the_lock() {
 }
 
 /// The same text against a base whose file another command replaced after the snapshot is the
-/// `409` of a moved base, and not `Unchanged` (review UP-P-003).
+/// `409` of a moved base, and not `Unchanged`.
 #[tokio::test]
 async fn a_replacement_after_the_snapshot_is_a_conflict_and_not_unchanged() {
     let (_dir, _state, manager, _token) = crate::testing::served();
@@ -346,7 +346,7 @@ async fn a_replacement_after_the_snapshot_is_a_conflict_and_not_unchanged() {
 }
 
 /// A base generation whose list file is damaged on disk is never answered `Unchanged`: the applier
-/// holds the running generation to its record before it compares (review UP-P-003).
+/// holds the running generation to its record before it compares.
 #[tokio::test]
 async fn a_damaged_generation_is_never_unchanged() {
     let (_dir, _state, manager, _token) = crate::testing::served();
@@ -383,7 +383,7 @@ fn another_error_is_the_problem_of_the_write_path() {
 }
 
 /// A read of the ledger whose thread panicked answers with the task id and the word, never the
-/// payload of the panic (decision 469).
+/// payload of the panic.
 #[tokio::test]
 async fn a_panic_of_the_read_never_carries_its_payload() {
     let panicked = tokio::task::spawn_blocking(|| panic!("the token is secret-7f3a"))
@@ -446,7 +446,7 @@ async fn an_equal_request_that_landed_first_is_a_conflict_and_not_unchanged() {
 }
 
 /// A command of the key that has not settled, such as one that stopped between its stage and its
-/// flip, is no repeat for the look: the applier decides it under its lock (review UP-A-006).
+/// flip, is no repeat for the look: the applier decides it under its lock.
 // The crash hook of `config` exists only in a debug build with `test-support`.
 #[cfg(debug_assertions)]
 #[tokio::test]

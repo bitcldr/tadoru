@@ -1,4 +1,4 @@
-// The secret routes of the node (docs/07-parity/01-new-settings.md, "The secret"). Each route sends
+// The secret routes of the node. Each route sends
 // its method, its path and the forgery token, and a write sends the value in its body alone.
 import assert from "node:assert/strict"
 import { afterEach, test } from "node:test"

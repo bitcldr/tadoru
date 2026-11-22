@@ -1,4 +1,4 @@
-//! The task that answers the two cache routes of the API (`06-advanced-cache/04-cache-api.md`).
+//! The task that answers the two cache routes of the API.
 //!
 //! The API holds one end of a channel and the query path is at the other. Each request runs on a
 //! blocking thread, because a browse and a flush of everything take each shard's lock in turn. A

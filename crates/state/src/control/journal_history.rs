@@ -1,5 +1,5 @@
-//! The history of a journal that the ledger holds with no row of `journals` that names its zone
-//! (ADR-332). A stub zone takes no change while any trace of a journal of a primary stands under
+//! The history of a journal that the ledger holds with no row of `journals` that names its zone.
+//! A stub zone takes no change while any trace of a journal of a primary stands under
 //! its id, and this is the trace that the row of `journals` does not show.
 //!
 //! Supported writes leave such history. A restore can keep a journal and put back an older ledger,

@@ -1,5 +1,5 @@
-//! The rules of the table of public forwarders that a test can hold
-//! (`11-console-parity/05-resolver-and-forwarders.md`, "The rules that a test holds"). `faults` is
+//! The rules of the table of public forwarders that a test can hold.
+//! `faults` is
 //! the check, and each rule has a broken profile that it refuses.
 
 use std::net::{IpAddr, SocketAddr};
@@ -82,7 +82,7 @@ enum Fault {
 
 /// Where an entry sends its queries: two entries are the same where the reader gives them the
 /// same transport, name, port, path and set of addresses. The order of the addresses does not
-/// count (`05-resolver-and-forwarders.md`, "`in_use`").
+/// count.
 #[derive(Debug, PartialEq, Eq)]
 enum Destination {
     Socket(Transport, SocketAddr),
@@ -309,7 +309,7 @@ fn the_table_holds_every_rule() {
 }
 
 /// Each entry is written as the server shows it, with its port and its parentheses, so the console
-/// that adds a service already in use does not add it twice (decision 654). Break: write `9.9.9.9`
+/// that adds a service already in use does not add it twice. Break: write `9.9.9.9`
 /// for `9.9.9.9:53`.
 #[test]
 fn an_entry_is_written_as_the_server_shows_it() {

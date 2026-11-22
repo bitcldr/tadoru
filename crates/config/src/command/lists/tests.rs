@@ -21,7 +21,7 @@ use crate::command::updates::tests::{add, generation};
 use crate::command::{Command, CommandError, ConfigManager, Payload};
 use crate::live::Live;
 
-// The whole-zone time at run time (tasks 11a and 11b).
+// The whole-zone time at run time.
 mod whole_zone_time;
 
 /// The sender of every update, which the policy of each zone names.
@@ -41,7 +41,7 @@ pub(in crate::command) fn policy(apex: &str, extra: &str) -> String {
 
 /// The records of a zone at `apex` at serial `serial`: the SOA, the NS, `ns`, and the hosts `h00`
 /// to `h23` at `192.0.2.100` to `192.0.2.123`. A difference fits only where the records of the
-/// zone outweigh two SOA records and twice what it deletes (`03-ixfr.md`, "The bounds"), and a
+/// zone outweigh two SOA records and twice what it deletes, and a
 /// zone of three records holds none.
 pub(in crate::command) fn padded(apex: &str, serial: u32) -> String {
     let mut text = format!(
@@ -187,7 +187,7 @@ pub(in crate::command) fn applies(live: &Live, zone: &str, copy: &zone::Zone) {
 }
 
 /// What `run` logs at the level of debug and above, with no colours, so a test reads the reason
-/// of each list that starts empty (`03-ixfr.md`, "Log lines").
+/// of each list that starts empty.
 pub(in crate::command) fn logged_debug(run: impl FnOnce()) -> String {
     #[derive(Clone, Default)]
     struct Kept(Arc<std::sync::Mutex<Vec<u8>>>);
@@ -397,7 +397,7 @@ fn a_change_of_times_alone_keeps_the_list() {
 }
 
 /// A change of notes alone keeps the serial and the content that the digest covers, so its
-/// journal publish keeps the list itself, the same value (ADR-334 point 3). No writer of the
+/// journal publish keeps the list itself, the same value. No writer of the
 /// applier makes one yet, so the test gives the helper a frame of notes that
 /// `Transaction::change` writes from a change, as the record change will (task 14 of
 /// `11-console-parity/01-zone-editing.md`). The control: an update that adds a name adds one
@@ -701,8 +701,8 @@ fn the_line_of_an_empty_list_goes_out_once_its_publish_lands() {
 }
 
 /// A start publishes the list of each zone empty, at the SOA of the head that it replays, with
-/// the reason `start`, and the next update adds one difference: the lists are memory alone
-/// (ADR-195 Decision 4). The control: before the restart the list held a difference. Break: no
+/// the reason `start`, and the next update adds one difference: the lists are memory alone.
+/// The control: before the restart the list held a difference. Break: no
 /// list decided at the start leaves none, and the next update then starts the list empty.
 #[test]
 fn a_start_publishes_an_empty_list_and_the_next_update_adds_one() {
@@ -923,7 +923,7 @@ fn a_thaw_adds_the_difference_of_what_it_changed() {
 }
 
 /// A rollback is a generation: the records of the revision that it puts back serve at a serial
-/// past the one that served (ADR-304), and the difference from that one goes over every owner.
+/// past the one that served, and the difference from that one goes over every owner.
 /// The control: the list held the hand edit before. Break: no list decided for a generation
 /// leaves none.
 #[test]

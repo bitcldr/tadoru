@@ -1,5 +1,5 @@
-//! What a restore says of the query log of an archive from an older build, at versions 9 to 15
-//! (`10-web-console/06-query-log.md`). The check runs on the staged copy, as the restore runs it.
+//! What a restore says of the query log of an archive from an older build, at versions 9 to 15.
+//! The check runs on the staged copy, as the restore runs it.
 
 use state::telemetry::gate::{self, Reported, Room};
 

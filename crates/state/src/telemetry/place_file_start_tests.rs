@@ -115,7 +115,7 @@ pub(super) fn directory(roots: &Roots, id: StoreId) -> PathBuf {
 }
 
 /// A missing file at an upgrade: the store with its rows stays in the state root, and the file is
-/// written for it with a new id. A second start writes nothing and keeps the id (review LG-A-010).
+/// written for it with a new id. A second start writes nothing and keeps the id.
 /// Break: write the file at each start.
 #[test]
 fn a_missing_file_is_the_state_root_and_a_restart_keeps_it() {
@@ -181,7 +181,7 @@ fn a_damaged_file_on_the_disk_runs_the_state_root_and_deletes_nothing() {
 }
 
 /// A damaged file in memory: telemetry is off, nothing is made in the runtime root, and the file
-/// stays (decision 662). Break: draw a new id in its place.
+/// stays. Break: draw a new id in its place.
 #[test]
 fn a_damaged_file_in_memory_turns_telemetry_off_and_makes_nothing() {
     let roots = roots();
@@ -202,7 +202,7 @@ fn a_damaged_file_in_memory_turns_telemetry_off_and_makes_nothing() {
 
 /// The first start in memory writes the id first, then the runtime root with the cleanup of the
 /// state root. No store was ever in the state root, so the look finds no old copy and ends the
-/// record (task 17). A restart keeps the directory, its rows and the file. Break: keep the record
+/// record. A restart keeps the directory, its rows and the file. Break: keep the record
 /// of a copy that is not there.
 #[test]
 fn a_start_in_memory_records_its_place_and_a_restart_keeps_its_rows() {
@@ -235,9 +235,9 @@ fn a_start_in_memory_records_its_place_and_a_restart_keeps_its_rows() {
 }
 
 /// A reboot in memory: the runtime root is new, so the start makes the directory again with the
-/// same id, the store starts empty, and the file names the new identity. Nothing else changes
-/// (review LG-A-010). The boot changes too: a runtime root made again in the same boot is one that
-/// replaced the old one, which keeps the record of its store (task 17e). Break: draw a new id after
+/// same id, the store starts empty, and the file names the new identity. Nothing else changes.
+/// The boot changes too: a runtime root made again in the same boot is one that
+/// replaced the old one, which keeps the record of its store. Break: draw a new id after
 /// a reboot.
 #[test]
 fn after_a_reboot_the_store_in_memory_starts_empty_with_the_same_id() {
@@ -296,8 +296,8 @@ fn a_directory_of_this_id_with_another_identity_is_taken() {
 }
 
 /// A change each way records the old place with its identity, and deletes nothing: the old copy
-/// stays byte for byte, and the start reports it with its absolute directory and its files
-/// (decisions 702 and 707). Break: drop the cleanup at a change.
+/// stays byte for byte, and the start reports it with its absolute directory and its files.
+/// Break: drop the cleanup at a change.
 #[test]
 fn a_change_each_way_records_the_old_place_and_deletes_nothing() {
     let roots = roots();

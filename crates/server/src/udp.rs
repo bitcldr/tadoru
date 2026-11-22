@@ -3,8 +3,6 @@
 //! One datagram carries one query, and one datagram carries its answer. There is
 //! no connection and no state between packets, which is what makes UDP fast and
 //! what makes it the vector every later defense guards.
-//!
-//! See `docs/01-wire-format-and-transports/05-udp-transport.md`.
 
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -30,8 +28,7 @@ use tracing::{Instrument, debug, trace_span, warn};
 /// datagram is dropped instead.
 ///
 /// 4096 is above every payload size a real client advertises. The binary passes it to each
-/// listener as the cap of an answer, which `edns_answer_payload` lowers per query
-/// (`11-console-parity/06-transport-settings.md`).
+/// listener as the cap of an answer, which `edns_answer_payload` lowers per query.
 pub const MAX_DATAGRAM: u16 = 4096;
 
 /// [`MAX_DATAGRAM`] as a length of a buffer.
@@ -131,7 +128,7 @@ pub async fn serve(
 /// the machine rather than about the configuration: something else holds the
 /// port, or the address is not on this host. A generation that changes the
 /// listeners binds them **before** it is published, so the failure lands while
-/// nothing has changed yet (`07-hot-reload.md`).
+/// nothing has changed yet.
 #[derive(Debug)]
 pub struct Bound {
     address: SocketAddr,
@@ -152,13 +149,12 @@ impl Bound {
     ///
     /// Read back from the socket rather than kept from the request, so a
     /// configured port of zero reports the port the operating system chose. The
-    /// configuration refuses port zero (`02-config-files.md`); a test uses it.
+    /// configuration refuses port zero; a test uses it.
     pub fn address(&self) -> SocketAddr {
         self.address
     }
 
-    /// A handle on the socket of each worker, which keeps the buffers of its bind as its defaults
-    /// (`11-console-parity/06-transport-settings.md`).
+    /// A handle on the socket of each worker, which keeps the buffers of its bind as its defaults.
     pub fn handles(&self) -> &[crate::handle::Udp] {
         &self.handles
     }
@@ -183,7 +179,7 @@ pub fn bind_all(address: SocketAddr, workers: usize) -> io::Result<Bound> {
 /// [`bind_all`] for `entry`, bound to its device where it names one, with the buffers of `buffers`
 /// set on each socket after its handle has read the defaults and before its bind. What each set
 /// gave stays in the [`Bound`], and the commit that serves it writes the lines and the gauge, so a
-/// candidate that never serves says nothing (`11-console-parity/06-transport-settings.md`).
+/// candidate that never serves says nothing.
 pub fn bind_all_with(
     entry: &tadoru_core::ListenEntry,
     workers: usize,
@@ -203,11 +199,11 @@ pub fn bind_all_with(
     // rather than to the request, or a request for port zero would put each
     // worker on a port of its own. One of those workers would then answer at an
     // address `Bound::address` never named, and a worker reports its own address
-    // as the one a query arrived on (`05-client-identity.md`).
+    // as the one a query arrived on.
     let address = first.local_addr()?;
     // The other workers take the entry with that port, and keep its device. Not the address that
     // the socket gives back: the kernel names the device of a link-local address there as its
-    // scope, and a scope with a device is refused (review LD-P-002).
+    // scope, and a scope with a device is refused.
     let mut rest = entry.address();
     rest.set_port(address.port());
     let rest = tadoru_core::ListenEntry::new(rest, entry.device().cloned());
@@ -377,7 +373,7 @@ fn bind(
 /// query. The number in flight is bounded, and the bound is what keeps a flood
 /// from turning into memory.
 /// The DNS message of one datagram from `client`, and what its PROXY header said, or `None` where
-/// the datagram is dropped (`08-encrypted-transports/07-proxy-protocol.md`).
+/// the datagram is dropped.
 ///
 /// From a listed source the datagram must start with a header, which takes `Carrier::Datagram`:
 /// a version 1 header and a version 2 header for `STREAM` are refused. The answer goes back to the
@@ -476,13 +472,12 @@ async fn worker(
     // The same for every datagram this worker reads, because the socket is bound
     // to one address and a wildcard bind is refused. A wildcard socket would need
     // the destination address of each datagram from the kernel, which nothing here
-    // reads (`05-client-identity.md`).
+    // reads.
     let arrived_on = socket.local_addr()?;
     let counters = Counters::new(arrived_on, number);
     // One byte more than the limit, so a datagram that fills the buffer is
     // recognized as oversized rather than silently cut. A datagram from a load balancer carries a
-    // PROXY header in front of its DNS message, so the buffer has room for the largest header too
-    // (`08-encrypted-transports/07-proxy-protocol.md`).
+    // PROXY header in front of its DNS message, so the buffer has room for the largest header too.
     let mut query = vec![0u8; DATAGRAM + crate::proxy::LONGEST + 1];
     let socket = Arc::new(socket);
     let in_flight = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
@@ -504,7 +499,7 @@ async fn worker(
         };
 
         // `reply_to` is the address the kernel gave, which the answer goes back to on this socket,
-        // and nothing else reads it. Every rule reads `peer` (`05-client-identity.md`).
+        // and nothing else reads it. Every rule reads `peer`.
         let (len, reply_to) = match socket.recv_from(&mut query).await {
             Ok(received) => {
                 failures.cleared();
@@ -527,7 +522,7 @@ async fn worker(
             continue;
         };
         // A source in `proxy_protocol_from` puts a PROXY header in front of each datagram, and a
-        // source outside it never has one read (`08-encrypted-transports/07-proxy-protocol.md`).
+        // source outside it never has one read.
         let Some((dns, relayed)) = unwrap_relay(&query[..len], peer, &service) else {
             counters.proxy_header.increment(1);
             continue;
@@ -587,7 +582,7 @@ async fn worker(
                 // over its rate limit. A reply to a forged source address turns this server
                 // into an amplifier.
                 // A query the policy closes on gets the same silence: a datagram has no
-                // connection to close (`08-encrypted-transports/07-proxy-protocol.md`).
+                // connection to close.
                 if matches!(outcome, Response::Drop | Response::Close) {
                     debug!(client = %peer, "dropped a datagram");
                     silent.increment(1);
@@ -862,7 +857,7 @@ mod tests {
 
     /// A worker that panics ends its listener with an error that names its task by its id alone:
     /// the message of the panic, here a sentinel, is on standard error and not in the error that
-    /// the caller logs (task 8s, review LS3-A-005). Break: `{error}` of the `JoinError` in the
+    /// the caller logs. Break: `{error}` of the `JoinError` in the
     /// error.
     #[tokio::test]
     async fn a_worker_that_panics_ends_its_listener_by_its_task_alone() {
@@ -889,7 +884,7 @@ mod tests {
     use tokio::task::JoinHandle;
 
     /// One worker's socket cannot be bound twice, which is what makes a
-    /// preflight able to refuse a change (`07-hot-reload.md`).
+    /// preflight able to refuse a change.
     #[test]
     fn a_second_bind_of_one_workers_address_fails() {
         let held = bind_all("127.0.0.1:0".parse().unwrap(), 1).unwrap();
@@ -913,8 +908,8 @@ mod tests {
 
     /// Every worker of one listener answers at one address. A worker names its
     /// own socket as the address a query arrived on, so two workers on two ports
-    /// would answer the same configured listener under two names
-    /// (`05-client-identity.md`). A requested port of zero is what used to do
+    /// would answer the same configured listener under two names.
+    /// A requested port of zero is what used to do
     /// that, and only a test asks for one.
     #[test]
     fn every_worker_socket_of_one_listener_holds_its_address() {
@@ -927,8 +922,7 @@ mod tests {
 
     /// Each worker keeps a handle on its own socket, and the sockets keep the buffers of a plain
     /// bound socket: the handle sets nothing at the bind. A buffer set through one handle reaches
-    /// its worker's socket alone, and a reset gives back the size of the bind
-    /// (`11-console-parity/06-transport-settings.md`).
+    /// its worker's socket alone, and a reset gives back the size of the bind.
     #[test]
     fn each_worker_keeps_a_handle_on_its_own_socket() {
         use crate::handle::Direction;
@@ -973,8 +967,8 @@ mod tests {
     }
 
     /// The buffers of a bind reach each worker before its bind, and the bind keeps what each got
-    /// for the commit. The bind writes no gauge, so a candidate that never serves leaves no series
-    /// (review SO-C-002). Published from the first handle, the gauge gives the size asked, and the
+    /// for the commit. The bind writes no gauge, so a candidate that never serves leaves no series.
+    /// Published from the first handle, the gauge gives the size asked, and the
     /// default of the kernel for the buffer that the bind does not name.
     #[test]
     fn a_bind_sets_the_buffers_asked_on_each_worker() {
@@ -1276,7 +1270,7 @@ mod tests {
 
     /// A revision of `edns_answer_payload` reaches the next datagram on the socket that runs,
     /// under the cap of 4096 that the binary passes: the OPT record of the answer offers 1232 by
-    /// default, then the value of the revision (`11-console-parity/06-transport-settings.md`).
+    /// default, then the value of the revision.
     #[tokio::test]
     async fn a_revision_of_the_answer_size_reaches_the_running_socket() {
         let service = DnsService::new().with_zones(zones());
@@ -1461,7 +1455,7 @@ mod tests {
     }
 
     /// A load balancer on loopback in front of the UDP worker, with a PROXY header in front of each
-    /// datagram (`08-encrypted-transports/07-proxy-protocol.md`).
+    /// datagram.
     mod behind_a_load_balancer {
         use super::*;
         use crate::proxy::{Carrier, Header};

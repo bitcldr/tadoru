@@ -1,4 +1,4 @@
-//! The serial of each zone that a rollback puts back (`09-authoritative-zones/08-zone-defaults.md`).
+//! The serial of each zone that a rollback puts back.
 //!
 //! A rollback puts back the files of an older revision, and with them the serial of each zone in
 //! that revision. A secondary that took a later serial keeps the zone it has, because the serial it
@@ -8,8 +8,7 @@
 //! `records.zone` changes, as for `thaw --serial-bump`. Where that text cannot take the serial in
 //! place, the file is the export of the zone, with a warning: the canonical fallback of
 //! `05-dynamic-updates.md`. That is a text that an `$INCLUDE` line splits, and a text that ends in
-//! a backslash that escapes nothing, which the export writes without it, with the same records
-//! (ADR-173).
+//! a backslash that escapes nothing, which the export writes without it, with the same records.
 //!
 //! The served serials are those that a secondary can hold now: the serial of the zone in the live
 //! snapshot, whatever revision it serves, a stopped zone with the SOA of its files; the serial of
@@ -25,12 +24,12 @@
 //! its id, with a warning. The next start judges each zone against the witness.
 //!
 //! Where the process holds the witness, the rollback counts from the row of the apex that it puts
-//! back (ADR-194 Decision 7, ADR-304). The served serials are then those of that apex, whatever
+//! back. The served serials are then those of that apex, whatever
 //! the id of the zone that serves it now (W10-001), and the row is one of them. Where the row is
 //! ahead of each, or equal, it speaks for every serial that the apex served: the serial put back
 //! stays, and the serve gate of the generation moves it past the row, once. Where a served serial
 //! is ahead of the row, such as the SOA of the files of a zone that a stop holds, the rollback
-//! counts past them all. An update writes its serial into the row (task 11), so an update of a
+//! counts past them all. An update writes its serial into the row, so an update of a
 //! zone deleted since, of any id, counts through the row. The journal that such a zone kept names
 //! its id alone, not which zone of that id wrote it, so it does not count (R-W102-001).
 
@@ -635,7 +634,7 @@ fn unwritten_reason(
 /// [`step`] where the serial witness holds the row `row`, the last serial of the apex put back,
 /// beside the serials `served` that the apex serves now. Where the row is ahead of each, or equal,
 /// it speaks for every serial that the apex served: the serial put back stays, and the serve gate
-/// of the generation judges it against the row, and moves it once (ADR-304). Else the row is one
+/// of the generation judges it against the row, and moves it once. Else the row is one
 /// more served serial, and the step counts past them all.
 fn step_with_row(
     restored: u32,
@@ -673,8 +672,7 @@ fn next_inside(next: u32, last: u32, row: Option<(u32, u32)>) -> u32 {
 
 /// The serial scheme of `[zones]` in the `server.toml` of `files`, or `None` where it does not
 /// read. `root` is only what a refusal names. A generation of the history, with the routes of its
-/// forwarders left to the check of its set: no route changes a serial scheme
-/// (`11-console-parity/08-outbound-proxy.md`, task 15).
+/// forwarders left to the check of its set: no route changes a serial scheme.
 fn scheme_of(root: &Path, files: &FileSet) -> Option<zone::SerialScheme> {
     let (bytes, _) = files.get(Path::new(crate::server::FILE))?;
     let raw: crate::raw::Server = toml::from_str(std::str::from_utf8(bytes).ok()?).ok()?;
@@ -741,7 +739,7 @@ mod tests {
     }
 
     /// The serial scheme of a generation is read beside a named forwarder, whose route is the
-    /// set's to judge (`11-console-parity/08-outbound-proxy.md`, task 15). Break: read the
+    /// set's to judge. Break: read the
     /// `server.toml` with `Server::validate`, whose direct routes refuse the named entry.
     #[test]
     fn the_scheme_reads_beside_a_named_forwarder() {
@@ -957,7 +955,7 @@ mod tests {
     }
 
     /// A rollback to a `records.zone` that ends in a backslash that escapes nothing, which a first
-    /// boot adopted, is taken (ADR-173). Where its serial moves, the text cannot take the serial in
+    /// boot adopted, is taken. Where its serial moves, the text cannot take the serial in
     /// place, so the rollback writes the export of the zone: the backslash goes, the records stay,
     /// and the note of the rollback says why without naming `$INCLUDE` alone (BSP-006).
     #[test]
@@ -1007,7 +1005,7 @@ mod tests {
     }
 
     /// A rollback to a `records.zone` with a backslash right before a CRLF line end, which a first
-    /// boot adopted, is taken (ADR-174). Where its serial moves, the text takes the serial in place
+    /// boot adopted, is taken. Where its serial moves, the text takes the serial in place
     /// and the backslash is written as `\013`, so the comment, the layout and the records stay, with
     /// the CR in the word, and the zone warns no more. No note says that it was written whole
     /// (review ECP-001).
@@ -1397,7 +1395,7 @@ mod tests {
         }
     }
 
-    /// The step with the row of the serial witness, written by hand (ADR-304). A row ahead of
+    /// The step with the row of the serial witness, written by hand. A row ahead of
     /// every served serial, or equal, leaves the serial put back to the gate. A served serial ahead
     /// of the row is counted past, the row too. With no row, the step of phase 09. The fall back of
     /// a move to the serial after the last one where the scheme passes the bound from F.

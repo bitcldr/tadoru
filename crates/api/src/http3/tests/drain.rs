@@ -95,7 +95,7 @@ async fn panics() -> &'static str {
 /// connection did not take, past every request that it took, so a client sends again no request
 /// that ran. A request opened after it never reaches the router, and the held write answers once.
 /// Break: `h3.shutdown(0)`, whose GOAWAY names the last request taken, the held write here, which
-/// a client may then send again (review HD-P-001).
+/// a client may then send again.
 #[tokio::test]
 async fn the_goaway_of_a_stop_names_the_first_request_not_taken() {
     let probe = Probe::default();
@@ -164,8 +164,7 @@ async fn the_goaway_of_a_connection_that_took_nothing_names_stream_0() {
 
 /// A quiet client, which sends no GOAWAY and no request, does not hold the stop until the bound of
 /// the drain: the connection closes as soon as it has no request. Break: wait for `accept` to give
-/// `None`, which only a GOAWAY of the client makes it do, and the close comes at the bound
-/// (review HD-P-002).
+/// `None`, which only a GOAWAY of the client makes it do, and the close comes at the bound.
 #[tokio::test]
 async fn a_stop_does_not_wait_for_a_quiet_client() {
     let (shared, stop) = stoppable();
@@ -183,7 +182,7 @@ async fn a_stop_does_not_wait_for_a_quiet_client() {
 
 /// A request that the router never answers does not hold the drain past its bound: the connection
 /// closes at its 300 ms, with a tolerance for the GOAWAY to go out and for a loaded machine.
-/// Break: a drain of 5 seconds (review HD-X-105).
+/// Break: a drain of 5 seconds.
 #[tokio::test]
 async fn a_drain_ends_at_its_bound() {
     let probe = Probe::default();
@@ -217,8 +216,7 @@ async fn a_drain_ends_at_its_bound() {
 }
 
 /// A peer that sends PINGs alone keeps the idle timer of QUIC from firing, and the idle of the
-/// application closes it. Break: no idle of the application, and the connection stays open
-/// (review HD-P-003).
+/// application closes it. Break: no idle of the application, and the connection stays open.
 #[tokio::test]
 async fn pings_alone_do_not_keep_a_connection() {
     let waits = Waits {
@@ -266,8 +264,7 @@ async fn a_request_in_flight_holds_the_idle() {
 }
 
 /// A request that panics is reaped when it ends, so the idle starts again at once. Break: reap only
-/// at the next accept, and the set of requests never empties, so the idle never fires
-/// (review HD-P-002).
+/// at the next accept, and the set of requests never empties, so the idle never fires.
 #[tokio::test]
 async fn a_request_that_panics_is_reaped_at_once() {
     let waits = Waits {
@@ -421,8 +418,7 @@ async fn a_peer_that_left_api_trust_is_refused_and_drained() {
 /// One peer holds no more requests at once than its cap, on every connection, so it cannot take
 /// every place of the doors: with a cap of one, a request held on one connection leaves none for a
 /// second connection of the same address, which resets with `H3_REQUEST_REJECTED`. A peer that
-/// opened exempt has no cap of its own. Break: no cap of a peer, or a cap for an exempt peer
-/// (review HD-A-102).
+/// opened exempt has no cap of its own. Break: no cap of a peer, or a cap for an exempt peer.
 #[tokio::test]
 async fn one_peer_holds_no_more_requests_than_its_cap() {
     for exempt in [false, true] {
@@ -471,8 +467,7 @@ async fn one_peer_holds_no_more_requests_than_its_cap() {
 /// At the stop of its door, a drain ends by the deadline that the door shares, not by its own
 /// bound after the GOAWAY: with a drain of 10 seconds and a held request, a deadline 200 ms away
 /// closes the connection with `H3_NO_ERROR` within a second. A door that dropped its sender gives
-/// no deadline, and the drain keeps its own bound. Break: a drain that ignores the deadline
-/// (review HD-Y-104, DB-P-012).
+/// no deadline, and the drain keeps its own bound. Break: a drain that ignores the deadline.
 #[tokio::test]
 async fn a_closing_drain_ends_by_the_deadline_of_its_door() {
     let probe = Probe::default();
@@ -527,7 +522,7 @@ async fn a_drain_with_no_deadline_keeps_its_own_bound() {
 /// A door that stops while a connection already drains for another reason still ends it by the
 /// deadline of its stop: a peer that left `api_trust` holds a request, so its drain waits up to
 /// 10 seconds, and a stop 200 ms away closes it with `H3_NO_ERROR` within a second. Break: a
-/// drain that stops looking at the door once it began (review DB-X-103).
+/// drain that stops looking at the door once it began.
 #[tokio::test]
 async fn a_stop_during_another_drain_ends_it_by_its_deadline() {
     let probe = Probe::default();
@@ -570,7 +565,7 @@ async fn a_stop_during_another_drain_ends_it_by_its_deadline() {
 /// A door that stops while the setup of HTTP/3 waits ends the setup by the deadline of its stop,
 /// with `H3_NO_ERROR`, rather than at the 10 seconds of a setup with `H3_EXCESSIVE_LOAD`: the
 /// client gives the server no unidirectional stream, so the setup cannot end. Break: a setup that
-/// does not look at the door (review DB-X-103).
+/// does not look at the door.
 #[tokio::test]
 async fn a_stop_during_the_setup_ends_it_by_its_deadline() {
     let (shared, stop) = stoppable();
@@ -591,7 +586,7 @@ async fn a_stop_during_the_setup_ends_it_by_its_deadline() {
 /// `H3_NO_ERROR`, because the published deadline is read before the bound is made: with a setup of
 /// zero and a stop published in the past, ten connections in a row each close with `H3_NO_ERROR`.
 /// Break: no read of the published stop, and the timer of the setup can win the race with the
-/// watch, which closes with `H3_EXCESSIVE_LOAD` about half the time (review DB-Y-102).
+/// watch, which closes with `H3_EXCESSIVE_LOAD` about half the time.
 #[tokio::test]
 async fn a_setup_past_both_deadlines_blames_the_door() {
     let (shared, stop) = stoppable();

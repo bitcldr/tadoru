@@ -3,7 +3,7 @@
 //!
 //! The list lives here rather than in `config` for the reason the rules of a transfer do: `config`
 //! checks it as it reads a revision, and the task that sends NOTIFY reads it from the zones of the
-//! live set. Both reach `zone` (ADR-073).
+//! live set. Both reach `zone`.
 
 use std::net::{SocketAddr, SocketAddrV6};
 
@@ -13,7 +13,7 @@ use std::net::{SocketAddr, SocketAddrV6};
 /// the link that it is on. No entry notifies nobody, which is the default.
 ///
 /// The list holds addresses, and never names, so no record of a zone chooses where this server
-/// sends a datagram (ADR-313). `config` refuses an entry that is no target, such as a multicast
+/// sends a datagram. `config` refuses an entry that is no target, such as a multicast
 /// address, before it builds one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NotifyTargets {
@@ -21,7 +21,7 @@ pub struct NotifyTargets {
 }
 
 impl NotifyTargets {
-    /// The most targets that one list holds (ADR-313). More than any homelab has secondaries, and
+    /// The most targets that one list holds. More than any homelab has secondaries, and
     /// 200 zones of 16 make 3,200 rounds at most.
     pub const MAX_TARGETS: usize = 16;
 

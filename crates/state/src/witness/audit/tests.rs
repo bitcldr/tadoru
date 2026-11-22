@@ -316,7 +316,7 @@ fn an_audit_row_keeps_its_intent_whole_after_its_entry_goes() {
     ];
     let audit = step_1(&root, [1; 16], &writes);
     // Each row changed, so each has its quarantine row: the time of the command plus the EXPIRE
-    // of the row, or the stated one, and every serial, as `accept` writes (ADR-322).
+    // of the row, or the stated one, and every serial, as `accept` writes.
     let quarantine = Some(IntendedQuarantine {
         old: None,
         new: QuarantineContent {

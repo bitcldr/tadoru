@@ -1,6 +1,6 @@
 // ChoiceBox of components/forms/choice-box.tsx, rendered: the console picks from a closed list with
-// the shadcn Combobox, with its search box in the popup under a button that shows the choice
-// (ADR-076). The scan that no page draws a native select stays in choice-box.test.ts. Each assert
+// the shadcn Combobox, with its search box in the popup under a button that shows the choice.
+// The scan that no page draws a native select stays in choice-box.test.ts. Each assert
 // compares a text, a number or a boolean, never an element.
 import assert from "node:assert/strict"
 

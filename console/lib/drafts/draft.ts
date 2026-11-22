@@ -11,7 +11,7 @@ import { NO_RULES, type RuleBook } from "./rules.ts"
 import { type Input, inputOf, sameSetting, sameValue, valueOf } from "./values.ts"
 
 // The save whose outcome is not known yet. A save of the same body sends the
-// same key again, so the change never applies twice (ADR-016). The body of a
+// same key again, so the change never applies twice. The body of a
 // rollback is the revision that it rolls back to.
 export type Pending<Body = SettingsBody> = { key: string; body: Body }
 
@@ -20,7 +20,7 @@ export type Draft = {
   base: Readonly<Record<string, unknown>>
   // The ETag of that read, which If-Match sends back as it came, such as
   // "41.9f86d081884c7d659a2feaa0c55ad015" with its quotes. The tag is
-  // opaque: no code builds one (ADR-029). Undefined after a save until the
+  // opaque: no code builds one. Undefined after a save until the
   // read again answers, and for a read with no ETag. The form cannot save
   // without it.
   etag: string | undefined
@@ -31,10 +31,10 @@ export type Draft = {
   // value is here.
   edits: Readonly<Record<string, Input>>
   pending: Pending | null
-  // The key and the body of the last dry run of the review (ADR-036). The
+  // The key and the body of the last dry run of the review. The
   // check records nothing, so its key is free: a save of the same body takes
   // it, and the server answers the check as it answers that save. It never
-  // replaces pending, so the key of a save with no answer stays (ADR-023).
+  // replaces pending, so the key of a save with no answer stays.
   checked?: Pending | null
   // The settings that a rule of the form put back to null, such as an
   // address of blocking.toml under a mode that is not address. The rule
@@ -79,7 +79,7 @@ export function editDraft(draft: Draft, key: string, input: Input): Draft {
 // the screen while the user types. The count of the save bar leaves it out,
 // because it changes nothing. A save drops it for the keys that it sent, and
 // a merge for the keys that the newer revision changed, so `keys` names the
-// settings to look at, and every setting where it is absent (decision 395).
+// settings to look at, and every setting where it is absent.
 // An edit that does not parse, such as a typed !, stays. When no edit is
 // left, the pending save goes too.
 export function withoutLayoutEdits(draft: Draft, keys?: readonly string[]): Draft {

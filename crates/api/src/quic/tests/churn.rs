@@ -1,12 +1,12 @@
 //! The places of the UDP doors while connections close and open in a loop, and after a door
 //! stopped: each place, seat and count of an unproven attempt comes back only once quinn dropped
-//! the connection (task 20a, reviews HD-Y-101 to HD-Y-103, DB-P-001 to DB-P-006).
+//! the connection.
 //!
 //! On loopback a closed connection drains in a few milliseconds, so the tests reach the door
 //! through a [`Relay`] that delays each datagram. The drain is three probe timeouts of the round
 //! trip that quinn measures, so it lasts about a second or more. The tests count the drivers of
 //! quinn that hold places ([`Tracking::drivers`]), which end with the state of their connection,
-//! rather than the slab of the endpoint, which quinn empties a turn later (review DB-P-004).
+//! rather than the slab of the endpoint, which quinn empties a turn later.
 
 use super::*;
 
@@ -159,8 +159,7 @@ async fn connected_after_refusals(
 /// connections in quinn than the budget of both: eight clients on two doors with a budget of
 /// four connect, ask and close in a loop, and the drivers of both endpoints never pass four.
 /// The budget was full at some point and some attempt was refused, so the bound was pressed.
-/// Break: a place that comes back when the task of its connection ends: the drivers pass four
-/// (review HD-Y-101).
+/// Break: a place that comes back when the task of its connection ends: the drivers pass four.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_doors_admit_within_one_budget_while_predecessors_drain() {
     let (certified, root) = certificate();
@@ -169,7 +168,7 @@ async fn two_doors_admit_within_one_budget_while_predecessors_drain() {
         connections: 4,
         ..Limits::default()
     });
-    // One count of the drivers of both doors, read at one instant (review DB-X-104).
+    // One count of the drivers of both doors, read at one instant.
     let drivers = Arc::new(AtomicUsize::new(0));
     let first = door_counting(
         Probe::default().router(),
@@ -226,7 +225,7 @@ async fn two_doors_admit_within_one_budget_while_predecessors_drain() {
 /// timers; the door stops, its port binds again, and a second door on the same places refuses a
 /// client while the first endpoint still drives the closed handshake. It serves that client once
 /// the driver ended. Break: a place that comes back when the task ends, or when the door leaves
-/// the registry: the second door admits at once (review HD-Y-102).
+/// the registry: the second door admits at once.
 #[tokio::test]
 async fn a_stopped_door_keeps_its_places_until_quinn_drops_them() {
     let (certified, root) = certificate();
@@ -280,8 +279,7 @@ async fn a_stopped_door_keeps_its_places_until_quinn_drops_them() {
 /// A peer that connects and closes in a loop holds no more connections in quinn than its cap,
 /// because its seat stays taken until quinn dropped its last connection. With a cap of one, the
 /// drivers of its door never pass one, some attempt was refused, and another peer on `[::1]` is
-/// served during the churn. Break: a seat that comes back when the task ends: two drivers
-/// (review HD-Y-103).
+/// served during the churn. Break: a seat that comes back when the task ends: two drivers.
 #[tokio::test]
 async fn a_churning_peer_holds_no_more_than_its_cap() {
     let (certified, root) = certificate();
@@ -336,7 +334,7 @@ async fn a_churning_peer_holds_no_more_than_its_cap() {
 /// A proven handshake that fails keeps the seat of its peer until quinn drops it. With a cap of
 /// one and a Retry for every unproven address, a client that trusts another root fails its
 /// handshake; the next attempt of the same address is refused while the failed one drains, and
-/// served after. Break: a seat that comes back when the task ends (review HD-Y-103).
+/// served after. Break: a seat that comes back when the task ends.
 #[tokio::test]
 async fn a_proven_handshake_that_fails_keeps_its_seat_until_quinn_drops_it() {
     let (certified, root) = certificate();
@@ -410,7 +408,7 @@ async fn a_place_returns_once_quinn_dropped_the_connection() {
 /// Where an accept starts a connection whose driver took no places, as a quinn would that spawns
 /// it elsewhere, the door closes it, and refuses every later attempt before its accept, so no
 /// connection escapes the budget. Both count as `untracked`, and no place stays taken. Break: no
-/// latch, and the second attempt is served (review DB-P-006).
+/// latch, and the second attempt is served.
 #[cfg(debug_assertions)]
 #[tokio::test]
 async fn an_accept_that_quinn_does_not_track_refuses_every_attempt() {
@@ -486,7 +484,7 @@ async fn failed_unproven_handshakes_press_on_the_threshold() {
 /// their relays; a fourth gets a Retry, is proven and takes the seat; the three then end their
 /// handshakes and are closed. While quinn drives them, they still press on the threshold, so once
 /// the seat is free again the next attempt of the address gets a Retry first. Break: the count of
-/// an unproven attempt that ends with its handshake: no second Retry (review DB-P-001).
+/// an unproven attempt that ends with its handshake: no second Retry.
 #[tokio::test]
 async fn seatless_attempts_press_on_the_threshold_until_quinn_drops_them() {
     let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
@@ -548,7 +546,7 @@ async fn seatless_attempts_press_on_the_threshold_until_quinn_drops_them() {
 /// with a threshold of four, twenty-four attempts on two doors arrive together through relays
 /// that hold every datagram to their clients, so no Retry reaches a client and every attempt that
 /// a door admitted stays in its handshake. The drivers of both doors, in one count, end at four.
-/// Break: a look at the count and a later take, apart (review DB-X-102). The race is short, so
+/// Break: a look at the count and a later take, apart. The race is short, so
 /// the unit test `the_threshold_is_reserved_under_its_lock` holds the same rule for certain.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_doors_admit_no_more_unproven_attempts_than_the_threshold() {
@@ -602,7 +600,7 @@ async fn two_doors_admit_no_more_unproven_attempts_than_the_threshold() {
 /// it dropped: a request is held in its route, its client closes the connection, the drop of the
 /// route stalls, and quinn drops the connection meanwhile; the place stays taken until the drop of
 /// the request ends. Break: a request task that holds nothing of the connection: the place comes
-/// back while the request still holds its streams (review DB-X-101).
+/// back while the request still holds its streams.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_request_that_drops_late_keeps_the_place_of_its_connection() {
     /// A value that waits in its drop until the test lets it go.

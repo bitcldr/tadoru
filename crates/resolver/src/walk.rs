@@ -4,8 +4,6 @@
 //! more. RFC 9520 section 3 requires a bound on all of them together. So one [`Walk`] belongs to one
 //! question from a client, and every nested lookup borrows it rather than making its own. A chain of
 //! lookups then spends from one budget and cannot multiply the work.
-//!
-//! See `docs/05-recursive-resolver/01-iterative-resolution.md`.
 
 use std::net::SocketAddr;
 use std::time::Instant;
@@ -55,7 +53,7 @@ pub enum Bound {
     Aliases,
     Lookups,
     Refused,
-    /// The chain questions one chase may ask (`07-dnssec-validation/01-chain-of-trust.md`).
+    /// The chain questions one chase may ask.
     Chain,
 }
 
@@ -100,7 +98,7 @@ pub struct Walk {
     resolving: Vec<Name<'static>>,
     /// Whether this resolution sent a whole name after a shortened one failed. One at most, so a
     /// zone that denies every shortened name costs one whole name on the wire rather than one per
-    /// step (`03-qname-minimization.md`).
+    /// step.
     fell_back: bool,
     /// Which address was asked which question, which bounds what one server receives for one
     /// question (RFC 9520 section 3.1). Keyed by the question as well as the address, because a
@@ -115,15 +113,14 @@ pub struct Walk {
     allowances: Vec<(Sent, Allowance)>,
     /// The widest SCOPE a server returned to an EDNS Client Subnet option of this resolution, or
     /// `None` where no reply to one came back. The widest, so an answer built from several
-    /// replies is held to the most specific network any of them named
-    /// (`05-recursive-resolver/08-ecs.md`).
+    /// replies is held to the most specific network any of them named.
     subnet_scope: Option<u8>,
     /// When the earliest reply arrived whose records the answer holds, or `None` where none did.
     /// A time to live counts from the time a reply arrived (RFC 1035 section 3.2.1). The answer
     /// joins records from several replies, so the earliest one holds for all of them.
     arrived: Option<Instant>,
-    /// The count of flushes this resolution started under, where the walk is given the count
-    /// (`06-advanced-cache/04-cache-api.md`). A write the walk makes after the count moved is
+    /// The count of flushes this resolution started under, where the walk is given the count.
+    /// A write the walk makes after the count moved is
     /// dropped.
     seen: Option<tadoru_core::Seen>,
     /// The names that a reply of this resolution said are aliases, in a chain that the reader
@@ -131,8 +128,8 @@ pub struct Walk {
     /// is not used (RFC 2181 section 10.3). Each is a name that went out, so the bound on queries
     /// bounds the list.
     aliased: Vec<Name<'static>>,
-    /// The exchanges of this resolution and of its nested lookups, for the query log
-    /// (`10-web-console/06-query-log.md`, "The path of an answer"). [`Path::off`] for a walk whose
+    /// The exchanges of this resolution and of its nested lookups, for the query log.
+    /// [`Path::off`] for a walk whose
     /// caller writes no row.
     path: Path,
     /// Why the exchanges asked now are asked: the question, or a lookup or a chain question nested

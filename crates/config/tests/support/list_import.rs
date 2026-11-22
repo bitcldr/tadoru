@@ -9,7 +9,7 @@
 //! UTF-8 is no input, because a generation holds only checked TOML. The seeds come from
 //! `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p config seeds`.
 //!
-//! What the import must hold (`11-console-parity/02-allow-and-block-lists.md`, task 25):
+//! What the import must hold:
 //!
 //! - It never panics: the read of the file, the parse of `blocking.toml`, the compile of a pattern.
 //! - A refusal of one line names a line of the file, counted as the reader counts them: a line the
@@ -120,7 +120,7 @@ pub fn check(input: &Input<'_>) -> Verdict {
             // The read of the route keeps each name once and stops past the bound. Where it read the
             // whole file, it answers what the read of the command line answers, the text and the
             // counts too. Where it stopped at the bound, it refuses the file as too many, and the
-            // command line may refuse a later line instead (review IR-K-002).
+            // command line may refuse a later line instead.
             let route = match list_import::distinct_names_in(input.body) {
                 Err(refused) => Some(refusal(input.body, &refused, "holds no names")),
                 Ok(read) if read.names.len() > config::blocking::MAX_ENTRIES => {

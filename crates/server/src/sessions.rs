@@ -16,7 +16,7 @@
 //! resumed. An entry is resumed for [`LIFETIME`] after that time and never after it. So every
 //! client makes a full handshake at least once in 12 hours, however often it resumes in between.
 //! RFC 8446 section 4.6.1 asks for a limit on such a chain, and this is a limit in time rather
-//! than in a count of resumptions (ADR-305).
+//! than in a count of resumptions.
 //!
 //! The chain of a new ticket is known only once the handshake has finished, because rustls can
 //! take a ticket and then refuse it. So a [`Handshake`] stores its ticket in the earliest chain of
@@ -33,13 +33,11 @@
 //! prefix [`PER_PREFIX`], so one peer cannot fill the store. A session of an address or a prefix
 //! that holds its limit pushes out the new session of it that ends first, and where it holds
 //! resumed ones alone, its resumed one that ends first: the clients behind one address or one
-//! network compete among themselves, and no other one loses a session (ADR-305).
+//! network compete among themselves, and no other one loses a session.
 //!
 //! The store wipes a session when it drops it, and drops an old session at its next call rather
 //! than on a timer. No call returns an old session, so a quiet store only holds old secrets in
 //! memory until the next handshake. The copy that a read hands to rustls is not wiped.
-//!
-//! See `docs/08-encrypted-transports/01-dot.md`, "TLS settings".
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
@@ -56,7 +54,7 @@ use zeroize::Zeroizing;
 
 /// One moment on two clocks: the wall clock, which goes on while the machine sleeps, and the
 /// monotonic clock, which does not go back when somebody sets the wall clock. A chain ages by the
-/// later of the two, so it ends when either clock says 12 hours (ADR-305).
+/// later of the two, so it ends when either clock says 12 hours.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Moment {
     monotonic: Instant,
@@ -111,9 +109,8 @@ impl std::ops::Sub<Duration> for Moment {
 
 /// How long a chain of sessions can be resumed, counted from the full handshake that began it.
 ///
-/// The lifetime that the tickets of rustls advertised before (ADR-175). Every client makes one
-/// full handshake per 12 hours at least, and an idle phone pays one per 12 hours at most
-/// (ADR-305).
+/// The lifetime that the tickets of rustls advertised before. Every client makes one
+/// full handshake per 12 hours at least, and an idle phone pays one per 12 hours at most.
 pub(crate) const LIFETIME: Duration = Duration::from_secs(12 * 60 * 60);
 
 /// How many sessions one configuration keeps.
@@ -121,7 +118,7 @@ pub(crate) const LIFETIME: Duration = Duration::from_secs(12 * 60 * 60);
 /// A client that keeps resuming holds one entry, because a TLS 1.3 resumption takes one ticket and
 /// gets one, and a TLS 1.2 resumption stores nothing. Every full handshake stores one more. A full
 /// store holds about 6 MB at worst and about 3 MB for sessions of a usual size, measured with
-/// every index (`docs/99-reference/benchmarks.md`, ADR-305).
+/// every index.
 const CAPACITY: usize = 4096;
 
 /// How many resumed sessions a new one cannot push out from a store of `capacity`: three
@@ -129,7 +126,7 @@ const CAPACITY: usize = 4096;
 ///
 /// New sessions use every place these leave, so a store that starts empty holds 4096 new ones.
 /// While more are resumed, a new session pushes out the resumed one that ends first, so new
-/// sessions keep a quarter of the store (ADR-305).
+/// sessions keep a quarter of the store.
 const fn protected_of(capacity: usize) -> usize {
     capacity - capacity / 4
 }
@@ -149,7 +146,7 @@ const PER_PREFIX: usize = 8 * PER_ADDRESS;
 /// Both live in one map. A TLS 1.2 session ID travels in clear text in the ServerHello, so anyone
 /// who observes the ID can offer it as a TLS 1.3 identity. That takes the session out, and rustls
 /// refuses it for its cipher suite before any secret is used. The client of the session then pays
-/// one full handshake, and no secret leaks (ADR-175).
+/// one full handshake, and no secret leaks.
 ///
 /// A client chooses what it offers, and a TLS 1.3 client can offer many identities of up to
 /// 65535 octets in one hello. Any other length is no key of this store, so it is refused before
@@ -282,7 +279,7 @@ pub(crate) struct Sessions {
 }
 
 /// The store that serves each transport, by its number, so the gauges show that store alone: a
-/// store that a preflight built, or one that a reload replaced, sets nothing (ADR-305).
+/// store that a preflight built, or one that a reload replaced, sets nothing.
 ///
 /// A gauge is set with this lock held, by the store that serves, by a store that starts to serve,
 /// and by a clear. So a store that loses its place cannot set a gauge after the store that took it,

@@ -44,7 +44,7 @@ use crate::client::{MAX_DATAGRAM, bind_ephemeral};
 /// [`Local::Socket`]. After the send, an error of a read is an ICMP error that the network sent
 /// back, so every kind but a timeout is `unreachable`. A step that the deadline cuts, the bind, the
 /// connect, the send or a read, is the timeout of the attempt, and [`Timeout::NoTimeLeft`] is only
-/// for an attempt that the deadline stops before its first step (decision 515). The attempt keeps its place
+/// for an attempt that the deadline stops before its first step. The attempt keeps its place
 /// in the budget and its socket until it ends, and gives both back at each exit, a cancel included.
 /// The count of dropped datagrams goes with every outcome.
 ///

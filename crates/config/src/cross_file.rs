@@ -3,32 +3,29 @@
 //! One file at a time cannot catch everything. `blocking.toml` defines the sources and
 //! `clients.toml` names them, so a group naming a source that does not exist is a mistake
 //! neither file can see alone. Phase 03 left this for the phase where two files first
-//! refer to each other (`03-config-store-and-api/03-generations.md`).
+//! refer to each other.
 //!
 //! `server.toml` and the zone files are the second such pair. A `[[forward]]` and a zone that
-//! both answer one name are two answers for it, and neither file sees the other
-//! (`04-blocking-and-first-deploy/12-reverse-forwarding.md`). A `[[negative_trust_anchor]]` inside
-//! a zone is an entry that never acts, for the same reason
-//! (`07-dnssec-validation/04-trust-anchors.md`).
+//! both answer one name are two answers for it, and neither file sees the other.
+//! A `[[negative_trust_anchor]]` inside
+//! a zone is an entry that never acts, for the same reason.
 //!
 //! The checks of the groups ([`check_groups`]) run where a whole revision is checked. That is
 //! `command::validate`, which the write path, every start and the recovery go through. The
 //! recovery of a command whose revision already runs checks nothing. The checks
 //! of the zones ([`check_zones`]) run on the zones as they are served, with the journals replayed.
-//! That is in the check of an update, of a generation and of a staged one, and at the start
-//! (`09-authoritative-zones/05-dynamic-updates.md`). The files alone can lack a cut that an update
+//! That is in the check of an update, of a generation and of a staged one, and at the start.
+//! The files alone can lack a cut that an update
 //! added. `load` in this crate reads a config root as one set and runs both. So does `check_set`,
 //! which a restore runs on the staged copy before it replaces anything. Neither reads a journal.
 //!
 //! `node.toml` and `server.toml` are the third pair. The proxy settings of the node decide the
-//! route of each forwarder, and so whether an entry with no list of addresses is the named form
-//! (`11-console-parity/08-outbound-proxy.md`). That check makes the `Server` itself, so it runs
+//! route of each forwarder, and so whether an entry with no list of addresses is the named form.
+//! That check makes the `Server` itself, so it runs
 //! where the set is read: `routed`, from `command::validate`, `load` and `check_set`.
 //!
 //! A check here is only for a pair of files that can disagree. Two files that cannot are
 //! checked one at a time, in their own modules, and stay there.
-//!
-//! See `docs/04-blocking-and-first-deploy/06-client-groups.md`.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -141,15 +138,15 @@ pub fn check_groups(
 /// behind a forward reads. `None` leaves that rule out, for a generation of the history, which a
 /// rollback checks whole at its time, as the stubs of such a generation are left out
 /// (`crate::check_set_of_history`). The rule reads one node: in a cluster, each node judges a
-/// generation by its own `node.toml` (`09-authoritative-zones/03-aname.md`).
+/// generation by its own `node.toml`.
 ///
 /// A stopped zone takes part by its name alone. It answers SERVFAIL for every name in it. Its files
-/// can lack what its journal holds, so what it delegates and what its ANAMEs ask for are not known
-/// (`09-authoritative-zones/05-dynamic-updates.md`). So stopping a zone never adds a refusal.
+/// can lack what its journal holds, so what it delegates and what its ANAMEs ask for are not known.
+/// So stopping a zone never adds a refusal.
 ///
 /// The stub zones `stubs` are checked against the zones here too ([`zone::Stubs::check_against`]),
 /// on every set as it is served: an update that removes the cut above a stub is refused, and one
-/// that adds a cut lets a revision add a stub at it (`09-authoritative-zones/07-zone-types.md`).
+/// that adds a cut lets a revision add a stub at it.
 pub fn check_zones(
     root: &Path,
     node: Option<&Node>,
@@ -203,7 +200,7 @@ pub(crate) enum RunningPlace {
 /// `telemetry_memory_mib`, is judged: a store in memory must hold the counts of the
 /// `stats_retention_days` of `server`. A place that the change keeps passes, and so does a running
 /// place that is not known, because a place not known is not a place that changed. A node whose
-/// memory a later `server.toml` outgrew will run with telemetry off (task 15), with the reason
+/// memory a later `server.toml` outgrew will run with telemetry off, with the reason
 /// that [`state::telemetry::Unfit`] gives, and can still change its other settings.
 ///
 /// The check reads the place that the revision asks for, never the place where the store runs, so
@@ -250,8 +247,7 @@ pub(crate) fn telemetry_counts_fit(
     }
 }
 
-/// Check `server.toml` against the stub zones of the set
-/// (`09-authoritative-zones/07-zone-types.md`).
+/// Check `server.toml` against the stub zones of the set.
 ///
 /// Apart from [`check_zones`], because these checks read `server.toml` and the stubs alone, and
 /// no update changes either.
@@ -266,7 +262,7 @@ pub fn check_stubs(root: &Path, server: &Server, stubs: &zone::Stubs) -> Result<
 /// - it is inside the stub and `records.zone` gives it an address in a family that `server.toml`
 ///   uses, IPv4 alone where `ipv6` is off;
 /// - it is outside the stub, the server recurses or forwards to an upstream, and the route of its
-///   name gives an address, as the walk of the stub finds it (`07-zone-types.md`): a name under a
+///   name gives an address, as the walk of the stub finds it: a name under a
 ///   `[[forward]]` or another stub, or of the ordinary route, counts, and a name under a zone of
 ///   this server counts where the zone holds an address for it in a family in use, its glue at a
 ///   cut included.
@@ -341,8 +337,8 @@ fn reached(
     use dns_proto::RecordType;
     // The stub or the forward of the longest apex, as `Policy::elsewhere` picks it. A forward gives
     // the address. A stub gives it only where its own walk can start with no route of a private
-    // name, because the walk of a stub that a server of another stub is named under takes none
-    // (`07-zone-types.md`). Review found two stubs named under each other accepted.
+    // name, because the walk of a stub that a server of another stub is named under takes none.
+    // Review found two stubs named under each other accepted.
     let stub = stubs.covering(name);
     let forward = server
         .forwards()
@@ -455,7 +451,7 @@ fn asked_directly(
 
 /// A `[[forward]]` whose suffix is the apex of a stub zone that is on is refused: the two would
 /// both answer one name. A forward inside a stub, or a stub inside a forward, is not, because the
-/// longest apex wins (`04-blocking-and-first-deploy/12-reverse-forwarding.md`). A stub that is off
+/// longest apex wins. A stub that is off
 /// hides no name, so it does not count. The refusal names `server.toml`, as the refusal of a
 /// forward at a zone does, and the text names the stub.
 fn no_forward_at_the_apex_of_a_stub(
@@ -486,11 +482,10 @@ fn no_forward_at_the_apex_of_a_stub(
 /// A `[[forward]]` that points at one of this node's own listeners is refused.
 ///
 /// Not from [`check`], and that is the whole point of a separate function. `server.toml` is shared
-/// and every node runs the same copy, while `listen` is node-local
-/// (`00-project/05-storage-layout.md`). A generation cannot be refused for naming an address that is
+/// and every node runs the same copy, while `listen` is node-local.
+/// A generation cannot be refused for naming an address that is
 /// this node's own, because the next node's listeners are different. So this runs in the preflight
-/// that binds what a new generation needs, before the generation becomes current on this node
-/// (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+/// that binds what a new generation needs, before the generation becomes current on this node.
 ///
 /// The comparison is the whole endpoint, the address and the port. `127.0.0.1:5300` and
 /// `127.0.0.1:53` are two servers on one machine, and only one of them is this one.
@@ -604,7 +599,7 @@ pub fn no_forward_points_here(
 }
 
 /// The zones that take the record of each name of `acme_names`, where `acme_challenge` is
-/// `dns-01` (`09-authoritative-zones/09-acme-dns01.md`).
+/// `dns-01`.
 ///
 /// The record of a name stands at `_acme-challenge.` and the name, a wildcard without its `*.`. The
 /// zone of an operator that answers that owner on the query path takes it. Where the owner is a
@@ -640,7 +635,7 @@ pub fn acme_dns01(
 }
 
 /// The lifetime of the record of a dns-01 challenge, in seconds. A resolver of the authority holds a
-/// value no longer than this (ADR-082).
+/// value no longer than this.
 pub const DNS01_LIFETIME: u32 = 60;
 
 /// Whether [`dns01_place`] reads the rule of the name servers as well. The preflight asks it, and
@@ -653,8 +648,8 @@ pub enum Routes {
 
 /// Where the record of dns-01 for `name` goes: the zone that takes it, and its owner, the target
 /// of a CNAME at `_acme-challenge.<name>` where there is one. Or why it cannot go anywhere, in the
-/// words that follow the quoted name. The preflight and the add of a record call this one function
-/// (ADR-082). The TXT set at the owner keeps one lifetime, so a set of another lifetime than
+/// words that follow the quoted name. The preflight and the add of a record call this one function.
+/// The TXT set at the owner keeps one lifetime, so a set of another lifetime than
 /// [`DNS01_LIFETIME`] cannot take the record.
 pub fn dns01_place<'z>(
     server: &Server,
@@ -720,7 +715,7 @@ pub fn dns01_place<'z>(
 
 /// `zone` and `owner`, where the TXT set that `zone` holds at `owner` has the lifetime of the record
 /// of a challenge, or where it holds none. A set keeps one lifetime, so an add to a set of another
-/// would change every record of it (ADR-082). A wildcard does not count, because the record makes
+/// would change every record of it. A wildcard does not count, because the record makes
 /// the owner a name of its own.
 fn kept_lifetime<'z>(
     zone: &'z zone::Zone,
@@ -1005,7 +1000,7 @@ fn endpoint(address: std::net::SocketAddr) -> (std::net::IpAddr, u16, u32) {
 ///
 /// Two shapes of the same mistake. A forward for a zone's own name is two answers for one name.
 /// A forward for a name inside a zone is two answers too, because a zone holds every name below
-/// its own name (`10-local-zone-lite.md`). The exception is a name at or below a cut of the zone:
+/// its own name. The exception is a name at or below a cut of the zone:
 /// the zone delegates it, and the forward answers a client that has recursion (ADR-067,
 /// `09-authoritative-zones/01-zone-lookup.md`).
 ///
@@ -1117,8 +1112,7 @@ fn no_negative_anchor_lands_where_nothing_validates(
 /// The flattening task asks for a target the way a client with recursion asks. A target that the
 /// zones of this server answer needs nothing more. A target whose chain leaves them, at a name of no
 /// zone or at or below a cut, needs a route: a `[[forward]]` that covers that name, the forwarders,
-/// or recursion. With none of them, the owner answers SERVFAIL forever
-/// (`09-authoritative-zones/03-aname.md`).
+/// or recursion. With none of them, the owner answers SERVFAIL forever.
 ///
 /// A stopped zone flattens nothing, so its ANAMEs need no route. A chain that enters a stopped zone
 /// ends there ([`Zones::exit`]), as the query path answers it.
@@ -1184,8 +1178,7 @@ fn every_aname_target_has_a_route(
     Ok(())
 }
 
-/// An ANAME whose target sits in a zone narrower than the owner's zone is a refused revision
-/// (`09-authoritative-zones/03-aname.md`).
+/// An ANAME whose target sits in a zone narrower than the owner's zone is a refused revision.
 ///
 /// The flattening task asks for the target as the server itself, so `query_from` does not stop it,
 /// and the flattened set goes to every client that may ask the owner's zone. So every zone of an
@@ -1263,8 +1256,7 @@ fn no_aname_target_is_narrower_than_its_owner(
 }
 
 /// An ANAME whose target leaves the zones of this server by a `[[forward]]` or a stub, for an owner
-/// zone that answers clients who may not resolve through that route, is a refused revision
-/// (`09-authoritative-zones/03-aname.md`).
+/// zone that answers clients who may not resolve through that route, is a refused revision.
 ///
 /// A forward or a stub answers only the clients on a recursion list, and its answers can be
 /// private. The flattening task asks as the server, so the flattened set would hand those answers
@@ -1376,8 +1368,7 @@ fn no_private_aname_route_serves_a_wider_owner(
 /// than the operator wrote down.
 ///
 /// A disabled source is a different thing and is not refused. This build has no switch for
-/// disabling one, so there is nothing to allow for yet
-/// (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+/// disabling one, so there is nothing to allow for yet.
 fn every_source_a_group_names_exists(
     root: &Path,
     blocking: &Blocking,
@@ -1413,7 +1404,7 @@ fn every_source_a_group_names_exists(
 /// The other direction of the check above. A rule with a typo in `groups` belongs to no group,
 /// so it matches nothing, and the operator who wrote a block rule reads a server that does not
 /// block. Nothing else would ever say so, because a rule that applies nowhere is not an error
-/// the pipeline can report (`07-regex-rules.md`).
+/// the pipeline can report.
 ///
 /// The refusal names `blocking.toml`, because that is the file to edit. The rule has no id, so
 /// its position in the file names it, the same as every other refusal about a rule.
@@ -1677,7 +1668,7 @@ mod tests {
         }
         // Another transport's listener: TLS at the QUIC port, QUIC at the TLS port, HTTPS over
         // TCP at the UDP port of HTTP/3, HTTP/3 over UDP at the TCP port of HTTPS, and HTTP/3 at
-        // the port of DoQ, whose ALPN is `doq` (11.05 task 17).
+        // the port of DoQ, whose ALPN is `doq`.
         for entry in [
             "tls://dns.example.net:8853 (192.168.1.5)",
             "quic://dns.example.net:853 (192.168.1.5)",
@@ -1954,8 +1945,7 @@ mod tests {
         Zones::new(vec![one], zone::Served::Locally).expect("one zone and the built-in ones")
     }
 
-    /// A forward at or below a cut is accepted, and one at a name the zone holds is still refused
-    /// (ADR-067).
+    /// A forward at or below a cut is accepted, and one at a name the zone holds is still refused.
     ///
     /// The cut hands its names away, so the forward is the only answer a client with recursion
     /// gets there. `sub` is not below a cut, though a cut sits below it, so the zone answers it.
@@ -2010,7 +2000,7 @@ mod tests {
     ///
     /// The zones of this server are unsigned, so a chain question at or below the apex of the zone
     /// reads as Insecure. The forward at the cut then checks no signature there, and the entry
-    /// never acts (`09-authoritative-zones/01-zone-lookup.md`, "Signatures below a cut").
+    /// never acts.
     #[test]
     fn a_negative_anchor_below_a_cut_is_refused() {
         let server = server(
@@ -2353,7 +2343,7 @@ mod tests {
 
     /// An ANAME whose target goes to a `[[forward]]` or a stub is refused where the owner's zone
     /// answers clients that `allow_recursion` does not hold, or that `encrypted_allow_recursion`
-    /// does not hold while a listener reads it (`03-aname.md`). The name where the chain leaves the
+    /// does not hold while a listener reads it. The name where the chain leaves the
     /// zones decides: a target of no zone, a local alias that leads out, and a target at or below a
     /// cut, which takes the route past the cut. An owner zone inside the lists passes, and so does a
     /// target of the ordinary route.
@@ -2530,8 +2520,8 @@ mod tests {
         );
     }
 
-    /// The check of a private route reads each recursion list with its deny entries applied
-    /// (ADR-342 point 6). A denied subnet inside the `query_from` of the owner is a hole, so the
+    /// The check of a private route reads each recursion list with its deny entries applied.
+    /// A denied subnet inside the `query_from` of the owner is a hole, so the
     /// route is refused. An allow inside that deny gives part of it back: the route stays refused
     /// where a hole is left in the owner's networks, and passes where the allow fills the owner's
     /// networks whole. The encrypted list reads its deny entries too. A list with no `!` decides as
@@ -2950,7 +2940,7 @@ mod tests {
 
     /// A `[[forward]]` at the apex of a stub zone that is on is refused, naming the suffix and the
     /// stub. A forward inside the stub, a stub inside a forward, and a stub that is off are
-    /// accepted (`09-authoritative-zones/07-zone-types.md`).
+    /// accepted.
     #[test]
     fn a_forward_at_the_apex_of_a_stub_is_refused() {
         let stub = |apex: &str, enabled: bool| {

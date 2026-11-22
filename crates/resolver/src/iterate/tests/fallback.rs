@@ -1,6 +1,6 @@
 //! The walk after a lost datagram of more than 1232 bytes: each later datagram of the question
 //! offers 1232, and where the zone has no address left to reach that way, the address that lost
-//! it is asked once more (`11-console-parity/06-transport-settings.md`, tasks 9b and 9c). The
+//! it is asked once more. The
 //! servers of `example.com` sit behind a path that drops each datagram larger than 1232
 //! ([`crate::lossy`]), and the answer of 120 records is about 2000 bytes.
 
@@ -263,7 +263,7 @@ async fn a_hedge_asks_again_the_half_that_lost_its_datagram() {
 /// A zone of one silent address whose retry at 1232 waits its whole time, under a deadline of
 /// 900 ms: the first wait of 300 ms and the retry are both silence, so the zone is remembered as
 /// failing and the walk answers Unresolvable, with two queries. At 1232 the address is asked once,
-/// and the zone fails the same way (decision 421). Break: count the whole silent wait of the
+/// and the zone fails the same way. Break: count the whole silent wait of the
 /// retry as a reply, and the zone is not marked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_silent_zone_whose_retry_waits_its_whole_time_is_marked_failing() {

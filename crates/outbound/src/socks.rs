@@ -5,8 +5,7 @@
 //! No IO and no async code, the same rule as `dns-proto`. The client offers one method, writes the
 //! user and the password where the proxy chose that method, and sends `CONNECT`. [`Request::new`]
 //! checks every field before any byte exists to write. [`read`] reads one reply and never asks for
-//! a byte past it, so the first byte of the tunnel stays in the socket for the caller
-//! (`11-console-parity/08-outbound-proxy.md`, "The codec of SOCKS5").
+//! a byte past it, so the first byte of the tunnel stays in the socket for the caller.
 
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};

@@ -1,6 +1,6 @@
 //! Print the records that the reader of this build reads from one master file, one to a line, as
 //! `named-checkzone -D` prints them, or the refusal. `differential/layouts.sh` compares the two
-//! readings (`docs/09-authoritative-zones/04-zone-files.md`).
+//! readings.
 //!
 //! ```text
 //! cargo run -p zone --example master_dump -- home.arpa case.zone

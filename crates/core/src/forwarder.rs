@@ -1,12 +1,11 @@
 //! One destination of `forwarders` or of the `to` of a `[[forward]]`: a plain resolver, one asked
 //! over plain TCP alone, or one reached over TLS, HTTPS on HTTP/2 or HTTP/3, or QUIC.
 //!
-//! An `h3://` entry, DNS over HTTPS on HTTP/3, is read by every rule of an `https://` entry
-//! (`11-console-parity/05-resolver-and-forwarders.md`, tasks 16 and 17).
+//! An `h3://` entry, DNS over HTTPS on HTTP/3, is read by every rule of an `https://` entry.
 //!
 //! In `core` because `config` checks a written entry and `resolver::Upstream::routed` turns it
 //! into upstreams, and `config` may not depend on `resolver`. The split of [`crate::Recursion`] and
-//! [`crate::Forwards`] (`08-encrypted-transports/04-encrypted-forwarders.md`).
+//! [`crate::Forwards`].
 
 use std::net::{IpAddr, SocketAddr};
 
@@ -36,8 +35,7 @@ pub enum Forwarder {
     Plain(SocketAddr),
     /// Plain DNS over TCP alone, with no datagram first: `tcp://192.0.2.1` or
     /// `tcp://192.0.2.1:5353`, port 53 by default. It serves a network that blocks UDP to a
-    /// forwarder. Like a plain entry, it is clear text, and nothing proves who answers
-    /// (`11-console-parity/05-resolver-and-forwarders.md`, "`tcp://` forwarders").
+    /// forwarder. Like a plain entry, it is clear text, and nothing proves who answers.
     Tcp(SocketAddr),
     /// A resolver reached over an encrypted transport, by a name its certificate holds.
     Encrypted(EncryptedForwarder),
@@ -71,7 +69,7 @@ pub enum Encryption {
     /// DNS over QUIC, RFC 9250.
     Quic,
     /// DNS over HTTPS on HTTP/3, RFC 8484 and RFC 9114, at this URL path: an `h3://` entry, with
-    /// the URI of `https` (decision 297). It never falls back to HTTP/2.
+    /// the URI of `https`. It never falls back to HTTP/2.
     Http3 {
         /// The path of the URL, such as `/dns-query`.
         path: UrlPath,
@@ -105,7 +103,7 @@ impl Encryption {
     }
 
     /// The transport of an attempt: TLS, HTTPS, QUIC or HTTP/3. The map is total, so a new
-    /// encryption says its transport (review H3-K-001).
+    /// encryption says its transport.
     #[must_use]
     pub const fn transport(&self) -> Transport {
         match self {
@@ -128,8 +126,7 @@ impl Encryption {
     }
 
     /// The path of the URL of DoH, on HTTP/2 or HTTP/3, and `None` for TLS and QUIC. A `match`
-    /// with every arm, so a new transport says whether it has one: the checks of a path read it
-    /// (review H3-A-002).
+    /// with every arm, so a new transport says whether it has one: the checks of a path read it.
     #[must_use]
     pub fn path(&self) -> Option<&UrlPath> {
         match self {
@@ -145,7 +142,7 @@ impl Encryption {
 /// The field is private and [`UrlPath::parse`] is the one way to make one, so a path that breaks
 /// the rule cannot reach an [`EncryptedForwarder`]. Its `Debug` withholds the path, which can hold a
 /// token, so a forwarder or a target of the DNS client that reaches a log line through `Debug`
-/// does not show it (review CC-P-002).
+/// does not show it.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct UrlPath(String);
 
@@ -277,9 +274,9 @@ pub enum Addresses {
     /// The one to eight addresses that the entry writes in parentheses, each once, in its order.
     Listed(ListedAddresses),
     /// No address. The entry goes through a SOCKS5 proxy, which resolves its name, so this machine
-    /// looks nothing up (ADR-346). Its one destination is its name at its port, and it is one
+    /// looks nothing up. Its one destination is its name at its port, and it is one
     /// upstream. [`Forwarder::parse`] never makes it: the cross-file check of `config` does, for an
-    /// entry whose route is SOCKS5 (`11-console-parity/08-outbound-proxy.md`).
+    /// entry whose route is SOCKS5.
     ByProxy,
 }
 
@@ -307,7 +304,7 @@ impl Addresses {
 /// The one to eight addresses of an encrypted entry, each once, in the order the entry wrote them.
 ///
 /// The field is private and [`EncryptedForwarder::new`] is the one way to make one, so a value
-/// always holds that rule (ADR-011).
+/// always holds that rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListedAddresses(Vec<IpAddr>);
 
@@ -326,7 +323,7 @@ impl ListedAddresses {
 /// are the two ways to make one, so a value of this type always holds its invariants: one to eight
 /// addresses, each once, or a host name for [`Addresses::ByProxy`]; a port that is not zero, and no
 /// port 53 for TLS or QUIC. The name and the path hold their own rules, by [`PeerName::parse`] and
-/// [`UrlPath::parse`] (ADR-011).
+/// [`UrlPath::parse`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncryptedForwarder {
     protocol: Encryption,
@@ -362,7 +359,7 @@ pub enum ForwarderError {
     )]
     DnsPort(&'static str),
     /// An HTTPS path that does not start with `/`, or that holds a query, a fragment or a space.
-    /// The text names no part of the path, which can hold a token (task 8s, review LS1-A-003).
+    /// The text names no part of the path, which can hold a token.
     #[error("has a path that does not read, and a path starts with / and holds no ?, # or space")]
     BadPath(Withheld),
     /// A `tcp://` entry whose rest is not an IP address, with a port or without. The text names no
@@ -434,7 +431,7 @@ pub enum ForwarderError {
     )]
     QueryInPath,
     /// The port is not a number from 1 to 65535. The text names no part of the entry, which can
-    /// hold a user and a password before its host (review LS1-A-003).
+    /// hold a user and a password before its host.
     #[error("names a port that does not read, and a port is a number from 1 to 65535")]
     BadPort(Withheld),
     /// An entry with no addresses, through a SOCKS5 proxy, whose HTTPS path holds a `(`.
@@ -453,7 +450,7 @@ pub enum ForwarderError {
 
 /// The text of an entry that a [`ForwarderError`] refused, kept for a test to compare. Neither its
 /// `Display` nor its `Debug` shows it: an entry can hold a user, a password or a path token, and an
-/// error can reach a log line through either (task 8s of `11-console-parity/04-logs-and-stats.md`).
+/// error can reach a log line through either.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Withheld(String);
 
@@ -518,7 +515,7 @@ impl Forwarder {
     }
 
     /// Read an entry of the named form, `scheme://name[:port][/path]` with no list, as
-    /// [`Addresses::ByProxy`] (ADR-346 point 7). Only the check across the files calls it, once it
+    /// [`Addresses::ByProxy`]. Only the check across the files calls it, once it
     /// knows that the route of the entry is a SOCKS5 proxy, which resolves the name.
     ///
     /// Any text that [`Forwarder::parse`] does not refuse for [`ForwarderError::NoAddressList`]
@@ -805,7 +802,7 @@ impl EncryptedForwarder {
     ///
     /// The name is a host name, because a SOCKS5 proxy resolves it. An address where the name goes
     /// is written in the parentheses instead. Only a caller that knows the route of the entry is
-    /// SOCKS5 makes one: the cross-file check of `config` (ADR-346).
+    /// SOCKS5 makes one: the cross-file check of `config`.
     ///
     /// A path of HTTPS with a `(` is refused. The entry is written with no list, and the reader of
     /// an entry takes its last parenthesis for the list of addresses, so such a path would not read

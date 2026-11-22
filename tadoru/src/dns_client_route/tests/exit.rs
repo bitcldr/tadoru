@@ -1,4 +1,4 @@
-//! The exit criterion of the DNS client (11.03 task 19), through the socket of the API, the guard,
+//! The exit criterion of the DNS client, through the socket of the API, the guard,
 //! the handler, the channel, the real task of this module and the real network part: a server of
 //! the test on loopback answers over each of the six transports, and the `zone_line` of the records
 //! of an answer go into a zone through `POST /api/zones/{id}/records`. Every server is one that the

@@ -1,6 +1,4 @@
 //! The keys of one zone, and which algorithms this server supports.
-//!
-//! See `docs/07-dnssec-validation/02-signature-validation.md`.
 
 use std::collections::HashMap;
 
@@ -286,7 +284,7 @@ impl CandidateKeys {
     /// byte comparisons for a set of a handful of keys.
     ///
     /// It never answers `Unsupported`. An operator named these anchors, so a set they cannot prove
-    /// fails closed, whatever the reason (`04-trust-anchors.md`). An anchor of an algorithm this
+    /// fails closed, whatever the reason. An anchor of an algorithm this
     /// server does not support matches as `Unmatched::Algorithm` at the most.
     pub fn match_anchor(self, anchors: &[Dnskey<'_>]) -> DsMatch {
         let mut entry = Vec::new();

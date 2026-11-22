@@ -511,7 +511,7 @@ const EXAMPLE_HASH: &str = "3msev9usmd4br9s97v51r2tdvmr9iqo1";
 /// A forwarded NXDOMAIN of the name that spells the hash of the one NSEC3 of `example`, with that
 /// NSEC3 at the name, signed, a life of 30 seconds, and no SOA. The NSEC3 says nothing of a name
 /// that exists (RFC 5155 section 7.2.8), so the denial is bare: Secure, and kept for the life of
-/// its proof (review BT-C-001). Break: read the NSEC3 at the name as a record that says the name
+/// its proof. Break: read the NSEC3 at the name as a record that says the name
 /// exists (nothing is kept).
 #[tokio::test]
 async fn a_bare_denial_with_an_nsec3_at_its_name_is_kept() {
@@ -750,7 +750,7 @@ async fn a_refresh_across_a_revision_to_0_stores_nothing() {
         ask(&service, "www.example", RecordType::A).await;
         gone.store(true, Ordering::SeqCst);
         // The second half of a life of eight seconds, where a hit is due, with nearly four
-        // seconds left before the entry ends (review BT-A-006).
+        // seconds left before the entry ends.
         tokio::time::sleep(Duration::from_millis(4_200)).await;
         let hit = ask(&service, "www.example", RecordType::A).await;
         assert_eq!(

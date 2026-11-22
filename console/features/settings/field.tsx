@@ -44,7 +44,7 @@ type SettingProps = {
   // The shown input of "Resolution mode" in the draft, for the picker of Forwarders alone.
   resolution?: string
   // Only an operator and an admin get inputs. A viewer sees the value as
-  // text (ADR-007).
+  // text.
   writer: boolean
   onInput: (key: string, input: Input) => void
   onPick?: (key: string, pick: Choice) => void
@@ -52,9 +52,9 @@ type SettingProps = {
 
 // One setting of a form. It shows its label with the button of its help,
 // its input, its short text, the line of its limits and its error, in that
-// order (03-design-system.md). A setting that takes the value of another
+// order. A setting that takes the value of another
 // setting while it has none names that value under its limits. When the
-// form is 56rem wide or more, the row has two columns (ADR-025, ADR-067):
+// form is 56rem wide or more, the row has two columns:
 // the label, the short text, the limits and the error on the left, and the
 // input on the right. A grid puts each part in its column, so the order of
 // the page stays the same. The whole help opens from the button beside the

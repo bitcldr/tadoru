@@ -40,8 +40,8 @@ type RecordsReviewProps = {
   onSave: () => void
 }
 
-// The review of the records draft, in the form drawer beside the records
-// (ADR-049): each change in plain words, with the record in labeled parts.
+// The review of the records draft, in the form drawer beside the records:
+// each change in plain words, with the record in labeled parts.
 // "Save changes" sends them as one change of the zone. A refusal that names a
 // line shows the words of the server under that change, and any other one
 // shows them above the list. Either takes the focus. The review opens from

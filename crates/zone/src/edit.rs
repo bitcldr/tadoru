@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// One of the lists of a request, in the order of the fingerprint (ADR-095 Decision 4, ADR-334
-/// point 8) and of the outcomes that a row keeps (Decision 6).
+/// point 8) and of the outcomes that a row keeps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum EditList {
     Add,
@@ -43,7 +43,7 @@ impl EditList {
     ];
 
     /// The five lists of the fingerprint `v3`, which a request with no `replace` and no `notes`
-    /// keeps across the upgrade (ADR-334 point 8).
+    /// keeps across the upgrade.
     pub const V3: [Self; 5] = [
         Self::Add,
         Self::Remove,
@@ -100,7 +100,7 @@ impl EditLine {
 }
 
 /// One record of a line, without a class or a lifetime: a removal, a turn off or a turn on reads
-/// no lifetime (ADR-095 Decision 2). The class is IN, the class of every zone of this server.
+/// no lifetime. The class is IN, the class of every zone of this server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     owner: Name<'static>,
@@ -152,7 +152,7 @@ pub struct SetTtl {
 }
 
 /// A set that a replace names, by its owner and its type: its served records that no record line of
-/// the request names leave the zone (ADR-334 point 8).
+/// the request names leave the zone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Replace {
     pub owner: Name<'static>,
@@ -160,7 +160,7 @@ pub struct Replace {
 }
 
 /// What a note does to one field of the notes of its record: an absent field keeps it, `null`
-/// clears it, and a value sets it (ADR-334 point 8).
+/// clears it, and a value sets it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NoteField<T> {
     Keep,
@@ -202,7 +202,7 @@ pub struct Note {
 }
 
 /// The most octets of a comment that a note sets. A comment of a file can be longer, and a note that
-/// keeps it takes it whole (`11-console-parity/01-zone-editing.md`).
+/// keeps it takes it whole.
 const NOTE_COMMENT_OCTETS: usize = 1_024;
 
 /// The comment `text` of a note, or `None` where it has another form (`comment-form`): 1 to 1,024
@@ -226,7 +226,7 @@ fn note_comment(text: &str) -> Option<RecordComment> {
 
 /// The lifetime of a set that the zone does not serve and that no line gives one: rule 4 of the
 /// lifetimes of ADR-095 Decision 3. An NS set takes `ns`, and a set of any other type takes the
-/// default (ADR-334 point 9). `config` finds each value in `zone.toml`, else in `[zones]`.
+/// default. `config` finds each value in `zone.toml`, else in `[zones]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AddLifetimes {
     default: Ttl,
@@ -467,14 +467,14 @@ impl RequestError {
 }
 
 /// Why a record change does not apply to a zone, under the lock. A refusal is stored under the key
-/// of the request (ADR-095 Decision 5), and so is a change that does not replay. A zone that takes
+/// of the request, and so is a change that does not replay. A zone that takes
 /// no edit is a guard of config, which refuses such a zone first, and nothing stores it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum EditError {
     #[error("{0}")]
     Refused(EditRefusal),
     /// The change of the request does not replay onto the zone before it, which is a defect of
-    /// this build: a stored `500` (ADR-095 Decision 3).
+    /// this build: a stored `500`.
     #[error(
         "the change does not replay onto the zone at the {rtype} record of {name}, which is a \
          defect of this server"
@@ -515,18 +515,18 @@ pub enum EditRefusal {
     /// The apex serves no NS record in the zone that the change leaves.
     #[error("the apex keeps one NS record at least")]
     LastApexNs,
-    /// Every NS record that the apex serves in the zone that the change leaves has an expiry time
-    /// (ADR-334 point 5). `line` is the note of the lowest rank that gives an expiry time to an NS
+    /// Every NS record that the apex serves in the zone that the change leaves has an expiry time.
+    /// `line` is the note of the lowest rank that gives an expiry time to an NS
     /// record that had none and that the apex serves after the change, where one does, so a note
     /// that causes the refusal is named whatever the order sent. A note that keeps or moves a
-    /// time, and a change of the other lists, name none (review ZR-A-001).
+    /// time, and a change of the other lists, name none.
     #[error("the apex keeps one NS record with no expiry time")]
     ApexNsExpiry { line: Option<EditLine> },
-    /// A note that sets an expiry time in a zone without `record_expiry` (ADR-334 point 2).
+    /// A note that sets an expiry time in a zone without `record_expiry`.
     #[error("the zone has no record_expiry, so a record takes no expiry time")]
     ExpiryOff { line: EditLine },
     /// A note that sets another expiry time than its record has, at or before the time of the
-    /// change (decision 480).
+    /// change.
     #[error("the expiry time is not after the time of the change")]
     ExpiryTime { line: EditLine },
     /// A CNAME added or turned on at a name that holds other data.
@@ -540,7 +540,7 @@ pub enum EditRefusal {
     Broken(crate::ZoneError),
     /// A change past [`MAX_CHANGE_RECORDS`] records, or past [`MAX_CHANGE_OCTETS`] octets in
     /// the journal, where `octets` holds the octets of its frame. The text names the cap passed
-    /// and the two ways on (ADR-095 Decision 3).
+    /// and the two ways on.
     #[error("{}", too_large(*records, *octets))]
     ChangeTooLarge {
         records: usize,
@@ -568,16 +568,15 @@ fn too_large(records: usize, octets: Option<usize>) -> String {
 }
 
 /// The most records that the change of one record change holds, in its four lists of records and
-/// its notes together, the SOA records of its serial included (ADR-095 Decision 3). Each note
-/// counts as a record, because the frame writes its record again (ADR-334 point 8).
+/// its notes together, the SOA records of its serial included. Each note
+/// counts as a record, because the frame writes its record again.
 pub const MAX_CHANGE_RECORDS: usize = 10_000;
 
-/// The most octets of the frame of one record change in the journal, the cap of a body
-/// (ADR-095 Decision 3).
+/// The most octets of the frame of one record change in the journal, the cap of a body.
 pub const MAX_CHANGE_OCTETS: usize = 1 << 20;
 
 impl EditRefusal {
-    /// The rule token of the problem, which a stored answer keeps (ADR-095 Decision 2 and 3).
+    /// The rule token of the problem, which a stored answer keeps.
     pub fn rule(&self) -> &'static str {
         match self {
             Self::Kind => "kind",
@@ -653,11 +652,11 @@ pub enum NotEditable {
 /// A request holds 1 to [`MAX_UPDATE_RECORDS`] lines and items ([`Edit::new`]). The edit of a merge
 /// holds 0 to 30,000, an add, a replace item and a note for each record of the file
 /// ([`crate::RecordImport`]), and the cap of the change is the limit that holds it, in
-/// [`Zone::edit`](crate::Zone::edit) (review ZI-A-003). No identity is in two record lines or in
+/// [`Zone::edit`](crate::Zone::edit). No identity is in two record lines or in
 /// two notes, no set is in two set_ttl items or in two replace items, and no set gets two stated
 /// lifetimes. No line is a SOA, a type that a signer makes or a type that no zone holds, each
-/// record writes in wire form, no text holds a NUL, and no two adds or turns on replace each other
-/// (ADR-158). Each comment that a note sets has the form of `comment-form`, and each time that it
+/// record writes in wire form, no text holds a NUL, and no two adds or turns on replace each other.
+/// Each comment that a note sets has the form of `comment-form`, and each time that it
 /// sets is in the range of a mark, 1970-01-01T00:00:01Z to 9999-12-31T23:59:59Z.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Edit {
@@ -757,8 +756,7 @@ impl Edit {
     /// lowercase wire form and its type as a `u16` little-endian. A note is its record as a removal
     /// writes it, then an octet for its comment, 0 keeps, 1 clears and 2 sets, followed by `field`
     /// of the octets of the comment (its length as a `u64` little-endian, then the octets), then an
-    /// octet for its expiry time in the same way, followed by the time as a `u64` little-endian
-    /// (ADR-334 point 8).
+    /// octet for its expiry time in the same way, followed by the time as a `u64` little-endian.
     pub fn octets(&self, list: EditList) -> &[Vec<u8>] {
         &self.octets[list.at()]
     }
@@ -801,8 +799,8 @@ impl Edit {
     fn check_each(&self, ranked: &[EditLine]) -> Result<(), RequestError> {
         let first =
             |broken: &dyn Fn(EditLine) -> bool| ranked.iter().copied().find(|line| broken(*line));
-        // The rules of the type come from `addable`, which the line of a record for a zone shares
-        // (`11-console-parity/03-dns-client.md`). Each rule keeps its own pass, so the order of
+        // The rules of the type come from `addable`, which the line of a record for a zone shares.
+        // Each rule keeps its own pass, so the order of
         // the refusals stays: not data, no wire form, a NUL, a SOA, a type that a signer makes.
         let refusal = |line: EditLine| {
             self.lists
@@ -894,7 +892,7 @@ impl Edit {
                 return Err(RequestError::TwoLifetimes { line: *line });
             }
         }
-        // Two adds or turns on that replace each other (ADR-158): two CNAME or two DNAME at one
+        // Two adds or turns on that replace each other: two CNAME or two DNAME at one
         // name, and two WKS of one name, address and protocol.
         let mut replacing: HashSet<(Vec<u8>, Replaces)> = HashSet::new();
         for line in ranked

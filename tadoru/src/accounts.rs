@@ -1,17 +1,15 @@
 //! `tadoru accounts`, and the one-time move off `users.toml`.
 //!
-//! An account is one row in `auth.sqlite` (ADR-021), so changing one is a store
+//! An account is one row in `auth.sqlite`, so changing one is a store
 //! operation and not a configuration change. That is why this does not go through
 //! the config write path the way `tadoru config` does.
 //!
-//! These subcommands take no lock of the state root, so they run while the server runs
-//! (ADR-026). SQLite orders their statements against the server's own. Each one holds
+//! These subcommands take no lock of the state root, so they run while the server runs.
+//! SQLite orders their statements against the server's own. Each one holds
 //! `auth.lock` shared for the whole command, after it passes `auth.gate`, and refuses at once where
 //! a restore holds either or where a restore stopped half-way, because a restore can replace
-//! `auth.sqlite` (ADR-176).
+//! `auth.sqlite`.
 //! They are the way back in when nobody can log in, and the everyday way is the API.
-//!
-//! See `docs/03-config-store-and-api/10-auth-tokens.md`.
 
 use std::path::Path;
 
@@ -126,7 +124,7 @@ pub(crate) fn with_store(command: AccountCommand, roots: &Roots, now: i64) -> Re
     // log beside the restored one. So this refuses at once rather than waiting for a restore that
     // can take minutes, and refuses too where a restore waits for the commands that hold the lock
     // (its gate). A read refuses too: its open makes the files of the write-ahead log, and can
-    // migrate (ADR-176). Nothing in this function starts another process, which would keep the
+    // migrate. Nothing in this function starts another process, which would keep the
     // lock past this one ([`state::auth_lock`]).
     let _held = match state::auth_lock::AuthLock::share_now(&roots.state.path)
         .map_err(|error| error.to_string())?
@@ -145,7 +143,7 @@ pub(crate) fn with_store(command: AccountCommand, roots: &Roots, now: i64) -> Re
     //
     // The state root's lock exists because two processes writing configuration
     // generations would each stage directories and flip one pointer without seeing the
-    // other, and no database serializes that. An account is not configuration (ADR-021):
+    // other, and no database serializes that. An account is not configuration:
     // a change to one is a few statements in `auth.sqlite`, and SQLite is what orders
     // them. Every write here takes the write lock for its whole transaction, checks what
     // it needs inside that transaction, and waits its turn when the server is writing
@@ -157,7 +155,7 @@ pub(crate) fn with_store(command: AccountCommand, roots: &Roots, now: i64) -> Re
     // the maintainer.
     let store = AuthStore::open(&roots.state.path).map_err(|error| error.to_string())?;
     let outcome = job(&store);
-    // A cut of the log after this change that did not end, with its reason (ADR-328 point 3).
+    // A cut of the log after this change that did not end, with its reason.
     if let Some(line) = crate::auth_log::pending_line(&store) {
         eprintln!("tadoru accounts: {line}");
     }
@@ -281,7 +279,7 @@ fn add(
 
 /// Take the setup token away once somebody can administer this server.
 ///
-/// A start with no administrator writes a token, and redeeming it makes one (ADR-008).
+/// A start with no administrator writes a token, and redeeming it makes one.
 /// Making one here does the same job, so the token has nothing left to do, and a secret
 /// with nothing left to do is a secret to remove. The API's setup route already does this
 /// after it redeems one.
@@ -311,8 +309,7 @@ fn change_role(store: &AuthStore, name: &str, role: &str, now: i64) -> Result<()
 
     // One call, which checks inside its transaction that this is not the last
     // administrator who can log in. The server would otherwise have nobody who can
-    // change who exists, and the way back is a setup token rather than a file to edit
-    // (ADR-021).
+    // change who exists, and the way back is a setup token rather than a file to edit.
     let change = state::Change {
         role: Some(role),
         ..state::Change::default()
@@ -324,8 +321,8 @@ fn change_role(store: &AuthStore, name: &str, role: &str, now: i64) -> Result<()
         // The account the store changed, by the name it has now. A name is resolved
         // once, before the write, so a rename that landed in between means this reached
         // the account that had the name. Saying which account it was is what makes that
-        // visible instead of silent. The API acts by identifier for the same reason
-        // (ADR-021, ADR-026). Found by review.
+        // visible instead of silent. The API acts by identifier for the same reason.
+        // Found by review.
         state::Changed::Applied(account) => {
             if account.name == name {
                 println!("{name} has the {} role now", role.label());

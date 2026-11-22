@@ -1,7 +1,7 @@
-//! `PATCH /api/zones/{id}` of a stub zone (review ZRP-P-001, decision 130). The route takes a stub,
+//! `PATCH /api/zones/{id}` of a stub zone. The route takes a stub,
 //! and the applier judges the files that land: a key of a stub changes it, and a setting of a
-//! primary that the file would then hold is refused (ADR-310 point 4). A stub that holds any trace
-//! of a journal of a primary zone takes no change (decision 14). Each test reads the change back
+//! primary that the file would then hold is refused. A stub that holds any trace
+//! of a journal of a primary zone takes no change. Each test reads the change back
 //! from the file, the revision that runs and the rows of the audit, never from a read of the API.
 
 use axum::http::StatusCode;
@@ -72,9 +72,9 @@ fn revision_of(answer: &str) -> u64 {
 
 /// On each kind of stub, a list of rules and `[]` are refused with the message of a key of a
 /// primary zone, and nothing is written or run: `[]` writes `[transfer]`, which a stub does not
-/// hold (ADR-310 point 4). `null` of `transfer.allow` and of `default_ttl`, keys that the file does
+/// hold. `null` of `transfer.allow` and of `default_ttl`, keys that the file does
 /// not hold, changes nothing: with no key it spends no revision and records no row, and with a key
-/// it spends one, with the same bytes, and a repeat of the key answers the same (STB-P-003).
+/// it spends one, with the same bytes, and a repeat of the key answers the same.
 /// Breaks: the route's 404 for a stub kept; the pass of a stub in the check of a hand edit dropped,
 /// which refuses the keyed `null`. Control: an id that no zone holds is the plain 404.
 #[tokio::test]
@@ -287,9 +287,9 @@ async fn the_guards_of_the_route_hold_for_a_stub() {
 
 /// A change whose route read a stub, where another writer made the zone a primary before the
 /// submit, tries again and lands on the primary as the applier judges its files: the rules of
-/// transfers, which a stub refuses, are written (review ZRP-P-001, STB-P-001). The other writer
+/// transfers, which a stub refuses, are written. The other writer
 /// deletes the stub and makes the primary, in two commands, because a hand edit of a stub's files
-/// stays refused (decision 130).
+/// stays refused.
 #[cfg(debug_assertions)]
 #[tokio::test]
 async fn a_change_read_on_a_stub_that_became_a_primary_lands_on_the_primary() {
@@ -358,7 +358,7 @@ async fn a_change_read_on_a_stub_that_became_a_primary_lands_on_the_primary() {
 
 /// A `PATCH` of a stub over a journal of a primary zone, here one that ends in a freeze, as a
 /// rollback, a restore or files moved by hand leave one under its id, is a 422 with the words of a
-/// stub that holds a journal, and writes nothing (decision 14). A change equal to the file is
+/// stub that holds a journal, and writes nothing. A change equal to the file is
 /// refused the same way, with a key and without one (review R-SN-001). Its `DELETE` then lands.
 /// Breaks: the journal file left out of the traces; the answer of no change before the traces.
 /// Control: the stub with no journal takes the same body.

@@ -10,8 +10,6 @@
 //! in four places. It also gives every change one shape, which is what makes an
 //! audit log worth reading: "who changed the forwarders and when" has one answer
 //! because there is one way for it to have happened.
-//!
-//! See `docs/03-config-store-and-api/04-command-write-path.md`.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -39,7 +37,7 @@ pub struct Command {
     pub payload: Payload,
 }
 
-/// A revision and the record of that revision, as the entity tag of a read names them (ADR-099).
+/// A revision and the record of that revision, as the entity tag of a read names them.
 /// A restore can bring a revision number back for other files, and the record of that number then
 /// has another nonce, so the record tells the two apart where the number does not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -115,7 +113,7 @@ pub fn holds_record(row: &Recorded) -> bool {
 }
 
 /// What a submitter read before it wrote: the entity tags of its `If-Match` that name a revision
-/// and its record (ADR-099). The change applies where one of them is the tag of the running
+/// and its record. The change applies where one of them is the tag of the running
 /// revision, which the applier checks under its lock. With none, nothing matches, as for a tag of a
 /// revision alone, a weak tag or an empty list. `said` names what was sent, for the answer of a
 /// refusal.
@@ -142,7 +140,7 @@ pub enum Payload {
     ///
     /// This is what the API and the command line send for a single value, and it
     /// goes through `toml_edit`, so the comments and the layout somebody wrote
-    /// survive a program changing one number (`02-config-files.md`). Replacing
+    /// survive a program changing one number. Replacing
     /// the file with a serialized struct would lose them, and the comments are
     /// the reason to open the file at all.
     ///
@@ -179,7 +177,7 @@ pub enum Payload {
     /// created it and shared in the next one. Found by review.
     CreateFile { path: PathBuf, content: String },
     /// [`Payload::ReplaceFile`] with bytes that need not be text: the watcher's edit of a list file
-    /// that is not UTF-8, where a `path` source names it (decision 419). It replaces a file that the
+    /// that is not UTF-8, where a `path` source names it. It replaces a file that the
     /// set holds, and refuses a path that the set does not hold, whatever its name.
     ReplaceBytes { path: PathBuf, content: Vec<u8> },
     /// [`Payload::CreateFile`] with bytes that need not be text, for the same file added by hand.
@@ -193,14 +191,14 @@ pub enum Payload {
     /// Restore the content of an earlier revision, as a new revision.
     Rollback { to: u64 },
     /// Write the zone at `head` of its journal into its `records.zone`, and make `head` both the
-    /// base and the head of the zone (ADR-070). [`ConfigManager::checkpoint`] makes it, and the
+    /// base and the head of the zone. [`ConfigManager::checkpoint`] makes it, and the
     /// applier builds the file from the journal under its lock.
     Checkpoint {
         zone: zone::ZoneId,
         head: crate::generation::JournalMark,
     },
-    /// Thaw frozen zone `zone` with the files of its directory in the config root
-    /// (`09-authoritative-zones/06-freeze-thaw.md`): `files` changes them, each a `CreateFile`, a
+    /// Thaw frozen zone `zone` with the files of its directory in the config root:
+    /// `files` changes them, each a `CreateFile`, a
     /// `ReplaceFile` or a `DeleteFile` under `zones/<zone>/`, and the generation commits `thaw`, which
     /// the applier appends to the journal after the flip. [`ConfigManager::thaw`] makes it.
     Thaw {
@@ -218,10 +216,10 @@ pub enum Payload {
     ///
     /// It goes through the command path like everything else, so the audit log
     /// says where the configuration came from rather than it appearing from
-    /// nowhere (ADR-005).
+    /// nowhere.
     Adopt,
     /// Change the records of one zone with an RFC 2136 update. It appends one transaction to the
-    /// journal of the zone and makes no generation and no revision (ADR-070, ADR-075), so it goes
+    /// journal of the zone and makes no generation and no revision, so it goes
     /// through [`ConfigManager::submit_update`] and no other entry point.
     ZoneUpdate {
         zone: zone::ZoneId,
@@ -230,24 +228,24 @@ pub enum Payload {
         /// holds the update to the policy again, under its lock, with this sender.
         sender: std::net::IpAddr,
         /// The transport the update came over, which the policy reads too: UDP needs a rule that
-        /// takes it, and DNS over HTTPS is refused (ADR-071).
+        /// takes it, and DNS over HTTPS is refused.
         transport: tadoru_core::Transport,
     },
     /// Add or remove the record of an ACME DNS-01 challenge: a command of its own kind, which no
-    /// update policy reads, and which [`ConfigManager::submit_acme_record`] alone takes (ADR-082).
+    /// update policy reads, and which [`ConfigManager::submit_acme_record`] alone takes.
     /// It writes the journal of its zone, as an update does, and makes no revision.
     AcmeRecord(acme::AcmeRecord),
     /// Change the records of one zone through the API: the desired-state edit of ADR-095. It
     /// writes the journal of its zone, as an update does, makes no revision, and goes through
-    /// `submit_record_change` alone (Decision 1).
+    /// `submit_record_change` alone.
     RecordChange(record_change::RecordChange),
     /// Move the serial of zone `zone` past the serial that its apex served, as the serve gate
-    /// asks: the eighth writer of a journal (ADR-194). The target, the plan and the candidate are
+    /// asks: the eighth writer of a journal. The target, the plan and the candidate are
     /// decided under the lock of the applier, so a queued move never writes a stale plan. It goes
     /// through `submit_serial_move` alone, and makes no revision.
     SerialMove { zone: zone::ZoneId },
     /// Remove the records of zone `zone` whose expiry time is at or before `through`, `removed`
-    /// of them, as the expiry sweep decided under the lock of the applier (ADR-334 point 7). It
+    /// of them, as the expiry sweep decided under the lock of the applier. It
     /// goes through `submit_record_expiry` alone, and makes no revision.
     RecordExpiry {
         zone: zone::ZoneId,
@@ -276,7 +274,7 @@ pub enum CommandOutcome {
     Refused(CommandId, String, crate::error::Logged),
     /// Refused before, and the ledger answers with that refusal again rather than judge it: the
     /// newest attempt of the id was refused, and the caller asked for no new attempt or its bound
-    /// is reached (ADR-200).
+    /// is reached.
     RefusedBefore(CommandId, String),
 }
 
@@ -325,8 +323,7 @@ pub enum CommandError {
     /// The change touches a file of a frozen zone, or deletes the zone, or rolls back over it.
     /// The applier decides it under its lock (`command/hand_edit.rs`). A frozen zone takes its
     /// edits in the configuration root and its thaw imports them, so the change waits for the
-    /// thaw: a conflict with the state of the zone, not a configuration that does not validate
-    /// (`09-authoritative-zones/06-freeze-thaw.md`).
+    /// thaw: a conflict with the state of the zone, not a configuration that does not validate.
     #[error("{0}")]
     Frozen(ConfigError),
 
@@ -357,7 +354,7 @@ pub enum CommandError {
     Missing(ConfigError),
 
     /// Submitted against a revision that is no longer current, or against a record of its number
-    /// that does not run, as from before a restore (ADR-099). `submitted` names what was sent.
+    /// that does not run, as from before a restore. `submitted` names what was sent.
     ///
     /// Applying it would discard whatever the revisions in between did, without
     /// saying so. A submitter that meant to overwrite sends `None`.
@@ -396,7 +393,7 @@ pub enum CommandError {
 
     /// This identifier names a command that made no revision, a change of the records of a zone
     /// such as an RFC 2136 update, and this one is a change of the configuration. One identifier
-    /// names one command (ADR-075).
+    /// names one command.
     #[error(
         "command {id} names a change of the records of a zone, which makes no revision. Send \
          the change with an identifier of its own"
@@ -420,7 +417,7 @@ pub enum CommandError {
 
 impl CommandError {
     /// This error as a log line shows it: the summary of a refusal of a file, and the code's own
-    /// words for the rest, never a value that a file or a request held (task 8s).
+    /// words for the rest, never a value that a file or a request held.
     #[must_use]
     pub fn logged(&self) -> crate::error::Logged {
         match self {
@@ -597,7 +594,7 @@ pub struct ConfigManager {
     /// Where an activated generation is published, when the server is running.
     ///
     /// `None` for a command-line tool that only writes files: nothing is serving,
-    /// so there is nothing to publish to (`07-hot-reload.md`).
+    /// so there is nothing to publish to.
     live: Option<Arc<Live>>,
     /// What has to succeed before a generation becomes current.
     ///
@@ -611,7 +608,7 @@ pub struct ConfigManager {
     /// other way), so the binary hands the check in.
     preflight: Option<Preflight>,
     /// What a dry run checks of a generation beside the checks of its set: every refusal of the
-    /// preflight that binds nothing (`10-web-console/03-settings-forms.md`). The save never runs
+    /// preflight that binds nothing. The save never runs
     /// it, because the preflight runs each of those refusals itself.
     check: Option<Check>,
     /// Write a file under a name the walk skips, or a new name outside ASCII, as a build before
@@ -635,8 +632,7 @@ pub struct ConfigManager {
     /// The hook is given the snapshot as an argument and must not read `Live` to
     /// find it: the published pointer still holds the generation before this one
     /// until the hook returns. That order is deliberate, so that a revision a
-    /// reader can see is a revision the query path is already running
-    /// (`07-hot-reload.md`).
+    /// reader can see is a revision the query path is already running.
     commit: Option<Committed>,
     /// What makes the zones of an RFC 2136 update the ones being served, when the server is
     /// running. A second hook beside `commit`, because an update changes the zones alone: the
@@ -645,7 +641,7 @@ pub struct ConfigManager {
     /// of an ACME source.
     zones_commit: Option<ZonesCommitted>,
     /// What a freeze asks of the updates that the query path let in and the applier has not
-    /// answered, so it waits for them first (`06-freeze-thaw.md`). `None` for the command line
+    /// answered, so it waits for them first. `None` for the command line
     /// offline: no server, so no queue, and a freeze waits for nothing.
     updates_waiting: Option<UpdatesWaiting>,
     /// Where the journal of each zone stood after the last transaction this process appended,
@@ -656,7 +652,7 @@ pub struct ConfigManager {
     /// this process keeps stopped (`command/updates.rs`).
     stopped: Mutex<std::collections::HashMap<zone::ZoneId, Arc<str>>>,
     /// The zones of [`ConfigManager::stopped`] that this process stopped because their journal
-    /// differs from what it wrote, with the reason (ADR-172). Each generation that changes and
+    /// differs from what it wrote, with the reason. Each generation that changes and
     /// marks one is refused with that reason, and each goes with its stop.
     differing: Mutex<std::collections::HashMap<zone::ZoneId, Arc<str>>>,
     /// The zones that owe the result of a change of records, one each at most, which no writer of
@@ -672,7 +668,7 @@ pub struct ConfigManager {
     /// accepts it for an update, or when a generation deletes it (`command/updates.rs`).
     at_files: view::Counted<std::collections::HashMap<zone::ZoneId, Arc<str>>>,
     /// The freeze that stands of each zone, read from its journal at the start and kept for each
-    /// generation (`09-authoritative-zones/06-freeze-thaw.md`).
+    /// generation.
     frozen: Mutex<std::collections::HashMap<zone::ZoneId, zone::journal::Frozen>>,
     /// The state of each zone with the live snapshot, which the applier publishes as it lets its
     /// lock go, so a reader of the zones takes no lock (`command/view.rs`).
@@ -740,7 +736,7 @@ pub struct ConfigManager {
     /// Written under the lock of the applier. It holds one id for each refusal whose write of
     /// `failed` failed too, for the life of the process, and nothing prunes it: the ledger
     /// refuses the record of a change before it refuses that write, so it grows only on a ledger
-    /// that fails between two writes (`10-web-console/04-revision-history.md`).
+    /// that fails between two writes.
     unwritten_failures: Mutex<std::collections::BTreeSet<CommandId>>,
     /// The lists of `pending-lists.toml` whose command this process judged where the write that
     /// takes them out of the record failed, by path and digest (task 10d of
@@ -757,7 +753,7 @@ pub struct ConfigManager {
 
 /// Run before the zones of an RFC 2136 update are published, to make them the ones being served.
 ///
-/// An update changes the zones and nothing else, and it makes no revision (ADR-075). So this
+/// An update changes the zones and nothing else, and it makes no revision. So this
 /// reloads the zones alone. Called with the config manager's lock held, under the same two rules as
 /// [`Committed`].
 pub type ZonesCommitted = Box<dyn Fn(&Arc<zone::Zones>) + Send + Sync>;
@@ -851,7 +847,7 @@ impl ConfigManager {
     /// `roots`, with the ledger of the directory `ledger` in place of the one of the state root:
     /// for the dry run of a restore, which judges the frozen journals of the node as the run
     /// judges them, from the scratch copy of the ledger that it settled, and opens no database of
-    /// the node (`12-zone-replication/01-serial-witness.md`, task 17g). It is a reader by intent,
+    /// the node. It is a reader by intent,
     /// as `open_beside` is.
     pub fn open_beside_ledger_at(roots: &Roots, ledger: &Path) -> Result<Self, CommandError> {
         let generations = Generations::new(&roots.state.path);
@@ -953,14 +949,14 @@ impl ConfigManager {
     }
 
     /// A build without debug assertions holds no hook above. A twin of its name makes such a build
-    /// fail to compile where the gate is lost (`04-command-write-path.md`).
+    /// fail to compile where the gate is lost.
     #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
     #[allow(dead_code)]
     fn older_build_for_tests(&self) {}
 
     /// Read the place of the telemetry store that a `node.toml` asks for through `place`, in the
-    /// running revision and in the revision that a command makes, as the keys of task 19 will
-    /// (`11-console-parity/04-logs-and-stats.md`). `None` from it is a file whose place does not
+    /// running revision and in the revision that a command makes, as the keys of task 19 will.
+    /// `None` from it is a file whose place does not
     /// read. Only in the tests of this crate, so no build of the server holds it.
     #[cfg(test)]
     pub(crate) fn places_for_tests(&self, place: PlaceOfText) {
@@ -1005,8 +1001,8 @@ impl ConfigManager {
 
     /// What running one revision means, read from the generation itself.
     ///
-    /// The generation is the truth and the config root is a copy of it
-    /// (`03-generations.md`), so this is what a start publishes. Reading the
+    /// The generation is the truth and the config root is a copy of it,
+    /// so this is what a start publishes. Reading the
     /// config root instead would run the server on a copy that a half-finished
     /// projection or an unimported edit can differ from.
     ///
@@ -1105,7 +1101,7 @@ impl ConfigManager {
     ///
     /// The import of a zone reads it too: the files of the zone and the digest of its
     /// `records.zone`, from the record alone, so the prune of the generation of a revision that
-    /// stopped running does not fail the import (ADR-150).
+    /// stopped running does not fail the import.
     pub fn recorded_digests(
         &self,
         revision: u64,
@@ -1343,7 +1339,7 @@ impl ConfigManager {
     /// [`ConfigManager::submit_if_changed`]. A repeat of a change that landed gets its first
     /// answer. A repeat of a change that was refused is judged again as a new attempt,
     /// `<id>#<revision>`, because a refusal can come from the machine, the build or a stop of the
-    /// server rather than from the change (ADR-200). The lookup runs under the lock, so a repeat
+    /// server rather than from the change. The lookup runs under the lock, so a repeat
     /// that waited behind an attempt gets its answer where it landed, and is judged again where it
     /// was refused.
     pub fn submit_without_key(
@@ -1411,7 +1407,7 @@ impl ConfigManager {
         now: i64,
     ) -> Result<(), CommandError> {
         // A change of the records of a zone keeps its own row, which no refusal of this path
-        // writes (ADR-095 Decision 6).
+        // writes.
         if let Some(command) = keyed {
             refuse_no_revision(&command.payload, &self.roots)?;
         }
@@ -1462,7 +1458,7 @@ impl ConfigManager {
     ///
     /// A read, not the store. Handing out `&ControlStore` would hand out its
     /// write methods with it, and the single-writer rule would then rest on
-    /// everybody choosing not to call them (ADR-005). Found by review.
+    /// everybody choosing not to call them. Found by review.
     pub fn audit(&self, since: i64, limit: usize) -> Result<Vec<Recorded>, CommandError> {
         self.control.audit(since, limit).map_err(CommandError::from)
     }
@@ -1518,7 +1514,7 @@ impl ConfigManager {
     }
 
     /// [`ConfigManager::apply_all`], where `again` says what a command whose newest attempt was
-    /// refused gets: the reconcile at a start judges such an edit again (ADR-200). A refusal that
+    /// refused gets: the reconcile at a start judges such an edit again. A refusal that
     /// the ledger answers again is [`CommandOutcome::RefusedBefore`].
     pub fn apply_all_with<F, T>(
         &self,
@@ -1531,7 +1527,7 @@ impl ConfigManager {
         T: Default,
     {
         // The try of every owed result comes with the lock, before `decide` reads anything, and
-        // each command after the first tries again (task 7a4).
+        // each command after the first tries again.
         let mut tried = self.hold_applying_tried()?;
 
         let Some(revision) = self.generations.current().map_err(CommandError::Invalid)? else {
@@ -1544,7 +1540,7 @@ impl ConfigManager {
         // of it, which that command decides (task 10c of
         // `11-console-parity/02-allow-and-block-lists.md`).
         let files = PassFiles::of(&commands);
-        // The lists that the pass owes, which `decide` wrote before this (task 10d). Each leaves
+        // The lists that the pass owes, which `decide` wrote before this. Each leaves
         // the record once its command has an outcome, so a stop before that outcome leaves it
         // owed, and a list that has one is not judged again.
         let mut owed = self.owed_lists_of(&commands);
@@ -1680,7 +1676,7 @@ impl ConfigManager {
             );
         }
         // The lock was let go after the pass that refused the deletion, so the zone of a file can
-        // be frozen since. Its deletion then waits for the thaw (`06-freeze-thaw.md`).
+        // be frozen since. Its deletion then waits for the thaw.
         let digests: crate::generation::Digests = generation
             .manifest
             .iter()
@@ -1730,7 +1726,7 @@ impl ConfigManager {
     /// somewhere else. The caller owns the state root (`config::Owner`), as the start does, so
     /// no other process records a revision between the read of the next number and its record.
     ///
-    /// Each call judges the files again, and a refusal is never replayed (ADR-199). The command
+    /// Each call judges the files again, and a refusal is never replayed. The command
     /// is named by the revision it takes as well as by the files, and a refused or interrupted
     /// attempt spends its number, so the next start has a name of its own. A name of the files
     /// alone replayed a refusal that came from the build, the machine or a stop of the last start
@@ -1775,7 +1771,7 @@ impl ConfigManager {
     /// Whether the generations on the disk, with no pointer, are what a first start left part
     /// way: each directory of a revision has a row that never activated, and no revision of the
     /// ledger ever ran. A start then lets the recovery settle them rather than refuse a lost
-    /// pointer, and the recovery finishes a staged one or writes the rest off (ADR-199).
+    /// pointer, and the recovery finishes a staged one or writes the rest off.
     ///
     /// A row at `failed` counts as an attempt as well as one at `received` or `staged`. It is what
     /// the recovery leaves of a row at `received`, and what a refused attempt leaves, so a start
@@ -1842,7 +1838,7 @@ impl ConfigManager {
     /// Three callers do **not** want this, which is why it is asked for rather than
     /// applied to everything. A command carrying a key the caller chose promises exact
     /// replay, and a command that is never recorded cannot keep that promise. A rollback
-    /// promises a revision of its own, even one holding content that matches (ADR-019),
+    /// promises a revision of its own, even one holding content that matches,
     /// and it is the way out of a running generation this must not read. `Adopt` does
     /// work even when the content matches, because its work is to make the config root
     /// and the generation agree. All three were found by review or by a test.
@@ -1979,7 +1975,7 @@ impl ConfigManager {
     fn already_running(&self, command: &Command) -> Result<Option<Applied>, CommandError> {
         // A new text of a `.zone` file with a backslash right before a CRLF line end, or that ends
         // in a backslash that escapes nothing, is a change, whatever runs, so the ordinary path
-        // refuses it and records why (ADR-173 point 4, ADR-174 point 4). The same text again is no
+        // refuses it and records why. The same text again is no
         // answer of no change: the operator wrote it again.
         if escapes::refuse_escapes(&command.payload, &self.roots.config.path).is_err() {
             return Ok(None);
@@ -2044,7 +2040,7 @@ impl ConfigManager {
     /// written over a newer command. Found by review.
     ///
     /// `tried` is the try of every owed result for this generation, under the lock of this
-    /// manager, which it takes up, so the next generation tries again (task 7a4).
+    /// manager, which it takes up, so the next generation tries again.
     fn apply_locked(
         &self,
         tried: updates::Tried<'_>,
@@ -2095,14 +2091,13 @@ impl ConfigManager {
         // A thaw that the running generation commits and its journal does not hold holds every
         // generation back until a start appends it, from the record of that generation, whatever
         // process made the thaw (`command/thaw.rs`). The revision of a restore passes one whose
-        // zone has no journal here (ADR-321).
+        // zone has no journal here.
         self.no_waiting_thaw_for(&command.payload)?;
         #[cfg(test)]
         crash_point(CrashBefore::Record);
         // 1. Record it and allocate its revision, in one transaction. A
         //    repeated identifier stops here with the answer it got before, unless `again` asks
-        //    for a new attempt of a refused one, which goes on under the name of that attempt
-        //    (ADR-200).
+        //    for a new attempt of a refused one, which goes on under the name of that attempt.
         let summary = summarize(&command.payload);
         let revision =
             match self
@@ -2177,15 +2172,14 @@ impl ConfigManager {
                 replay,
                 gate,
             }) => {
-                // The view before this generation, for the versions that say which zones it kept
-                // (ADR-307 Decision 5). Built only where the times are written.
+                // The view before this generation, for the versions that say which zones it kept.
+                // Built only where the times are written.
                 let view_before = self.times_ready().then(|| self.built_view()).flatten();
                 // The waits and the stops of the serve gate, before the stops of the process are
                 // kept on the snapshot, which publishes them.
                 self.hold_generation_gate(gate);
                 // The thaw goes into the journal after the flip and before the publish. A zone
-                // whose thaw could not be appended is stopped, which `keep_stops` below publishes
-                // (`06-freeze-thaw.md`).
+                // whose thaw could not be appended is stopped, which `keep_stops` below publishes.
                 if let Payload::Thaw { zone, thaw, .. } = &command.payload {
                     self.finish_thaw(zone, thaw, &generation);
                 }
@@ -2209,8 +2203,7 @@ impl ConfigManager {
                 // lock over the pair. The query path starts answering under the
                 // new revision inside the commit, so a second writer reading
                 // `Live` between the commit and the swap read a revision that
-                // was already over
-                // (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+                // was already over.
                 // Found by review.
                 // The snapshot that this generation replaces, for the zones whose update policy
                 // it takes away.
@@ -2278,7 +2271,7 @@ impl ConfigManager {
 
                 // A command that is no part of a pass spends the lists that a pass owes, which the
                 // ledger says from its row. Where the record of them cannot be used, its projection
-                // leaves every file that can be such a list (task 10d).
+                // leaves every file that can be such a list.
                 let carried = match carried.files {
                     None if self.owed_lists_held(generation.revision) => Carried {
                         held: true,
@@ -2324,7 +2317,7 @@ impl ConfigManager {
     /// pointer where it was. Step 5 is the caller's, because a failure there is
     /// a different thing.
     ///
-    /// Three steps, in this order (`10-web-console/03-settings-forms.md`): the next set
+    /// Three steps, in this order: the next set
     /// ([`ConfigManager::next_set`]), its judgment ([`ConfigManager::judge`]), and then the
     /// preflight, the stage and the flip here. The first two write nothing. A dry run runs them, then
     /// [`ConfigManager::check_judged`] in place of the preflight.
@@ -2403,8 +2396,8 @@ impl ConfigManager {
         #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         crash_point(CrashBefore::Rows);
         // The rows of the serial witness, after the stage and before the flip: the row moves
-        // before the source, and a crash after the stage leaves a command that the start finishes
-        // (ADR-194). A failed write refuses the generation.
+        // before the source, and a crash after the stage leaves a command that the start finishes.
+        // A failed write refuses the generation.
         self.write_generation_rows(&gate)?;
         #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         crash_point(CrashBefore::Flip);
@@ -2454,8 +2447,8 @@ impl ConfigManager {
         }
     }
 
-    /// The words that the ledger keeps of a refusal, `error`, with no root of the server in them
-    /// (decisions 534 and 539, review LD-F-003). A route answers a keyed repeat with them, also after
+    /// The words that the ledger keeps of a refusal, `error`, with no root of the server in them.
+    /// A route answers a keyed repeat with them, also after
     /// the data directory moved to another place, and the history of the revisions shows them. So a
     /// file under the config root is named by its path inside it, and a refusal of the check of the
     /// binary ([`ConfigManager::hook_refusal`]), whose file is the config root itself, is named
@@ -2539,7 +2532,7 @@ impl ConfigManager {
                 )
             }
             // A change of a frozen zone meets the freeze first, even where its files do not build,
-            // such as a `Set` of a key that the file cannot hold (`06-freeze-thaw.md`). Review found
+            // such as a `Set` of a key that the file cannot hold. Review found
             // such a change answered as a configuration that does not validate.
             _ => match self.next_files(command, current, now) {
                 Ok((files, notes, stops, base_node)) => (files, None, notes, stops, base_node),
@@ -2551,7 +2544,7 @@ impl ConfigManager {
         };
         // What the older revision does not have, for a rollback. The manifest
         // needs it, because an absent file is otherwise indistinguishable from one
-        // that failed to copy (`03-generations.md`).
+        // that failed to copy.
         //
         // From the **record** of what is running, not from its directory. A rollback is
         // the way out of a generation whose directory is damaged, gone, or replaced by a
@@ -2664,21 +2657,20 @@ impl ConfigManager {
         // validated can therefore always be published, because the value was
         // already made here. Building it after activation instead left the
         // generation current with the previous snapshot serving, so the running
-        // revision and the reported one disagreed (`07-hot-reload.md`).
+        // revision and the reported one disagreed.
         // A command that changes a file of a frozen zone, and a rollback over one, are refused
-        // before the files are checked, so a broken edit of a frozen zone meets the freeze first
-        // (`09-authoritative-zones/06-freeze-thaw.md`).
+        // before the files are checked, so a broken edit of a frozen zone meets the freeze first.
         self.check_frozen(&command.payload, current, files)?;
         // A backslash right before a line end, a CRLF or an LF, or at the very end, of a new text
-        // of a `.zone` file (ADR-173, ADR-174). Before the reader, which takes a CRLF case of an
+        // of a `.zone` file. Before the reader, which takes a CRLF case of an
         // earlier line with a warning and refuses an LF case of a later one, so the first such line
         // is the one named (review RECC-001).
         escapes::refuse_escapes(&command.payload, &self.roots.config.path)?;
         // The count of a new set, before the checks that read it: lower than the count that a
-        // recorded set holds, which `validate` applies (task 10e).
+        // recorded set holds, which `validate` applies.
         self.admit_files(&command.payload, current, files)?;
         // An adoption over a generation that already runs takes that generation as it is: the
-        // record of a restore, which reads it as the generation that runs (decision 776). Every
+        // record of a restore, which reads it as the generation that runs. Every
         // other command, and the adoption of a first start, makes a new generation.
         let judged = match (&command.payload, current) {
             (Payload::Adopt, Some(_)) => crate::cross_file::Judged::Running,
@@ -2693,7 +2685,7 @@ impl ConfigManager {
         {
             checked.node = checked.node.with_telemetry(storage, room);
         }
-        // The refusals that read the clock (`07-dnssec-validation/04-trust-anchors.md`). `Adopt`
+        // The refusals that read the clock. `Adopt`
         // takes what a start or a restore finds, and a start that refused it takes DNS down. A
         // rollback is the way out of a bad revision. The NTA task publishes no entry while the
         // gate does not trust the clock. An entry this test took ends at most a week after its
@@ -2719,9 +2711,9 @@ impl ConfigManager {
             .map_err(CommandError::Invalid)?;
         }
         // The counts of `stats_retention_days` in the room of a store in memory, judged on the node
-        // where the command changes the place that `node.toml` asks for (ADR-340 point 3). Not for
+        // where the command changes the place that `node.toml` asks for. Not for
         // `Adopt` and a rollback, for the reasons of the anchors above: the start will judge the
-        // place of such a revision (task 15), and turn telemetry off where it does not fit. A
+        // place of such a revision, and turn telemetry off where it does not fit. A
         // rollback builds no set on the running one (`BaseNode::NotBuilt`), so `running_place`
         // passes it.
         if !matches!(command.payload, Payload::Adopt)
@@ -2744,7 +2736,7 @@ impl ConfigManager {
             .collect();
 
         // Where the journal of each zone stands, with the base of the parent generation where the
-        // journal is the same one (ADR-070).
+        // journal is the same one.
         // The marks of the parent, read through the guard that the record names its revision.
         let parent = match current {
             Some(current) => {
@@ -2760,19 +2752,19 @@ impl ConfigManager {
             }
             None => None,
         };
-        // A hand edit of a dynamic zone is refused (`09-authoritative-zones/06-freeze-thaw.md`).
+        // A hand edit of a dynamic zone is refused.
         self.check_hand_edit(&command.payload, parent.as_ref(), files)?;
-        // Such a backslash in a file that the command makes its zone read for the first time
-        // (ADR-173, ADR-174); the files that it writes met the check before the reader. A file that
+        // Such a backslash in a file that the command makes its zone read for the first time;
+        // the files that it writes met the check before the reader. A file that
         // runs keeps loading.
         self.check_newly_read(&command.payload, &checked, parent.as_ref())?;
         // The zones whose `record_expiry` the command turns on or off, judged at their heads once
-        // the journals replay below (ADR-334 point 2).
+        // the journals replay below.
         let expiry_turns = self.expiry_turns(&command.payload, &checked, parent.as_ref(), files)?;
         let zones_dir = self.roots.state.path.join(crate::zones::DIR);
         // A rollback and a restore put back the files of another generation, so neither lets a
         // journal with history be marked, the parent's lists still hold, and a zone whose journal
-        // is lost under the parent is listed too (ADR-079). A restore submits `Payload::Adopt`
+        // is lost under the parent is listed too. A restore submits `Payload::Adopt`
         // over the generation it put back. Review found both taking the marks of the files, and
         // then both dropping the parent's lists.
         let put_back = matches!(command.payload, Payload::Rollback { .. } | Payload::Adopt);
@@ -2803,7 +2795,7 @@ impl ConfigManager {
         let unchanged = |zone: &zone::ZoneId| unchanged_zones.get(zone).copied().unwrap_or(false);
         // A hand edit of a static zone whose records changed and whose serial is not ahead is
         // taken, as in phase 04, with a warning once the generation is active: a secondary keeps
-        // the old records (`09-authoritative-zones/06-freeze-thaw.md`).
+        // the old records.
         let unmoved = if is_hand_edit(&command.payload) {
             self.unmoved_serials(&checked, parent.as_ref(), &unchanged)
         } else {
@@ -2825,7 +2817,7 @@ impl ConfigManager {
                 .ok()
                 .flatten()
         };
-        // The chain of a zone under the parent, for `generation::marks::marks` (ADR-079): `None`
+        // The chain of a zone under the parent, for `generation::marks::marks`: `None`
         // where the zone has no anchor, and the reason where the ledger cannot answer.
         let parent_revision = parent.as_ref().map(|parent| parent.revision);
         let chain_of = |zone: &zone::ZoneId,
@@ -2874,7 +2866,7 @@ impl ConfigManager {
         let behind = |journal: [u8; 16], last: u64| self.knows_past(journal, last);
         let mut marks = crate::generation::marks::marks(&zones_dir, &zone_ids, lineage, &behind);
         // The file of a checkpoint holds the zone at its head, so the head is its base too, and
-        // the zone is no longer listed (ADR-070, ADR-074).
+        // the zone is no longer listed.
         if let Some((zone, head)) = checkpoint {
             marks.unmarked.retain(|listed| listed != zone.as_str());
             let checkpointed = crate::generation::ZoneMarks {
@@ -2892,7 +2884,7 @@ impl ConfigManager {
             }
         }
         // The thaw makes its own mark the base and the head of its zone, the zone is no longer
-        // listed, and the generation commits the thaw (`06-freeze-thaw.md`).
+        // listed, and the generation commits the thaw.
         if let Payload::Thaw { zone, thaw, .. } = &command.payload {
             self.check_thaw(zone, thaw, files, (current, &command.id))?;
             let journal = self.journal_outline(zone)?.header.id.octets();
@@ -2914,13 +2906,13 @@ impl ConfigManager {
         }
         // Each zone as its file with its journal replayed to the head that this generation
         // records, checked as a set, before anything is staged. A check of the files alone lets
-        // through a `[[forward]]` at a cut that an update already removed (ADR-070).
+        // through a `[[forward]]` at a cut that an update already removed.
         // The rules of a set run here alone, on the set that this generation serves: a rule that
         // the files break and a journal mends refuses nothing.
         let (mut snapshot, replay) =
             self.replay_for_generation(checked, &marks, &|zone| !unchanged(zone), run)?;
         // The verdict of the clock gate, for a turn on that judges a time against `now`, as the
-        // check of the negative trust anchors above reads it (decision 388).
+        // check of the negative trust anchors above reads it.
         let clock = self.clock.as_ref().map(|gate| {
             let wall = std::time::UNIX_EPOCH
                 .checked_add(std::time::Duration::from_secs(
@@ -2932,7 +2924,7 @@ impl ConfigManager {
         let expiring =
             self.judge_expiry_turns(expiry_turns, (&snapshot, &marks), revision, (now, clock))?;
         // The serve gate of the generation: each zone that it brings to serving with new content,
-        // judged against the row of its apex, before anything is staged (ADR-194).
+        // judged against the row of its apex, before anything is staged.
         let gate = self.judge_generation(
             &command.payload,
             (&mut snapshot, &replay),
@@ -2961,7 +2953,7 @@ impl ConfigManager {
             })
             .collect();
         // The record that the stage writes, at its bound, with the marks it records: a dry run
-        // refuses what the save refuses, before anything is written (task 10e).
+        // refuses what the save refuses, before anything is written.
         let bound = crate::generation::record_bound(
             revision,
             current,
@@ -2974,7 +2966,7 @@ impl ConfigManager {
             bound,
         )?;
         // The room of the set once each zone with updates is checkpointed, on the files and the
-        // zones that this generation serves (ADR-096).
+        // zones that this generation serves.
         let room = match run {
             Run::Save => room::Check::Write(&command.payload),
             Run::Dry => room::Check::Dry,
@@ -3146,7 +3138,7 @@ impl ConfigManager {
     }
 
     /// The refusal of a change written against `against` where revision `current` runs, or
-    /// `None` where one of its tags is the tag of `current` (ADR-099). Under the lock of the
+    /// `None` where one of its tags is the tag of `current`. Under the lock of the
     /// applier, so the record that is compared is the record that runs. A record that does not read
     /// is a failure of the store, not a stale tag: the tag cannot be checked.
     fn stale_against(
@@ -3203,8 +3195,7 @@ impl ConfigManager {
         if let Payload::Rollback { to } = command.payload {
             // The content of an older revision, as a **new** one. The history
             // stays append-only, so the audit log can say "revision 9 restored
-            // the content of revision 6" rather than a number going backwards
-            // (`03-generations.md`).
+            // the content of revision 6" rather than a number going backwards.
             //
             // Read from that generation's directory and checked against what the
             // command log recorded for it, so a directory somebody edited by hand
@@ -3232,14 +3223,14 @@ impl ConfigManager {
                 return Err(CommandError::Invalid(refused));
             }
             // The serial of each zone goes forward from the serials that it served, so a secondary
-            // takes the zone that the rollback puts back (`08-zone-defaults.md`).
+            // takes the zone that the rollback puts back.
             let (files, notes, stops) = self.rollback_serials(files, current, now);
             return Ok((files, notes, stops, BaseNode::NotBuilt));
         }
 
         // A name that the walk of the config root skips, before the base is read: the stage would
         // write it and the manifest record it, and the next command, which reads the set by the
-        // walk, would drop it (`04-command-write-path.md`).
+        // walk, would drop it.
         #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
         let older_build = self.older_build.load(std::sync::atomic::Ordering::SeqCst);
         #[cfg(not(all(debug_assertions, any(test, feature = "test-support"))))]
@@ -3278,7 +3269,7 @@ impl ConfigManager {
         };
         apply_payload(&command.payload, &mut files, &self.roots)?;
         // No new name that a volume can take for another, over the whole set that the stage would
-        // write (task 17a3 of `12-zone-replication/01-serial-witness.md`). After the record of the
+        // write. After the record of the
         // command and the read of its base, so a refusal is a failed row with its revision spent,
         // and before the stage, so no generation is written.
         if !older_build {
@@ -3322,7 +3313,7 @@ impl ConfigManager {
     /// The place of the telemetry store that the bytes of a `node.toml` ask for, where they read as
     /// the TOML of `node.toml`, and where `telemetry_storage` and `telemetry_memory_mib` validate.
     /// Another value of the file that does not validate leaves the place known, and one of the two
-    /// that does not makes it not known (review SP-A-004).
+    /// that does not makes it not known.
     fn place_asked_by(
         &self,
         text: &[u8],
@@ -3376,7 +3367,7 @@ impl ConfigManager {
     /// are left to the check of its set, which no anchor depends on, and it is judged as the
     /// history is, which passes a listed forwarder under `onion` that an older build took with no
     /// warning: this reads the anchors and serves nothing. So a named forwarder under a SOCKS5
-    /// proxy, and such an entry, keep the anchors of the generation (review PW-P-007).
+    /// proxy, and such an entry, keep the anchors of the generation.
     fn running_anchors(&self, current: Option<u64>) -> tadoru_core::NegativeAnchors {
         let Some(revision) = current else {
             return tadoru_core::NegativeAnchors::default();
@@ -3404,8 +3395,8 @@ impl ConfigManager {
     ///
     /// From the active generation when there is one, and from the config root
     /// on a first boot, which is what `prepare` has just written. The
-    /// generation is the truth and the config root is a projection of it
-    /// (`03-generations.md`), and on a first boot there is no generation yet,
+    /// generation is the truth and the config root is a projection of it,
+    /// and on a first boot there is no generation yet,
     /// so the projection is all there is.
     fn current_files(&self, current: Option<u64>) -> Result<FileSet, CommandError> {
         let directory = match current {
@@ -3424,14 +3415,13 @@ impl ConfigManager {
 const MAX_DEPTH: usize = 4;
 
 /// How many files a new configuration may hold: the set that a command is about to stage, and the
-/// set that a restore makes active (task 10e of `11-console-parity/02-allow-and-block-lists.md`).
+/// set that a restore makes active.
 /// The record of a generation names each file, and the ledger holds 1 MiB of it
 /// (`state::MAX_GENERATION_BYTES`). What is measured is this: 2,000 files whose paths are 71
 /// bytes or less with no character that TOML escapes, at most as many deletions, and 200 zones at
 /// their most marks, hold there. A longer path takes more of the record, a list file that a source
 /// names with a long `path` or a file of a zone with a long name too, and then the bound of the
-/// record decides ([`crate::generation::record_bound`]), so a set of fewer files can be refused
-/// (decision 680).
+/// record decides ([`crate::generation::record_bound`]), so a set of fewer files can be refused.
 ///
 /// A set that an older build recorded with more is read by [`MAX_FILES_READ`], and a command may
 /// keep its size or shrink it, and never grow it ([`ConfigManager::admit_files`], decisions 683
@@ -3446,7 +3436,7 @@ const MAX_FILES_READ: usize = 10_000;
 
 /// How large it may be in total: 256 MiB. A command and a start read a generation into memory
 /// whole, so this is a bound on memory. It holds one million records of about 50 octets each, with
-/// room for the rest of the configuration (`09-authoritative-zones/04-zone-files.md`), and sixteen
+/// room for the rest of the configuration, and sixteen
 /// master files of a zone or list files at their own bound. A pass of the watcher holds one file of
 /// the config root at a time and the digests of the running set, not two whole sets. The stage
 /// step links an unchanged master file or list file, so kept generations share a zone or a list
@@ -3498,8 +3488,8 @@ pub fn set_within_bounds<'a>(
             ));
         }
         // One file's own size, as well as the total. Phase 03 left this for the first file
-        // that can hold thousands of entries, which is `blocking.toml`
-        // (`03-config-store-and-api/02-config-files.md`). Without it one file could be the
+        // that can hold thousands of entries, which is `blocking.toml`.
+        // Without it one file could be the
         // whole of the total on its own, and every generation check would read it.
         let limit = max_bytes_of(path);
         if size > limit {
@@ -3538,7 +3528,7 @@ pub fn snapshot_in(
     revision: u64,
 ) -> Result<crate::Unserved, CommandError> {
     let files = read_set(directory).map_err(CommandError::Invalid)?;
-    // As the generation that runs, which the start after the restore reads it as (decision 776).
+    // As the generation that runs, which the start after the restore reads it as.
     validate(&files, roots, revision, crate::cross_file::Judged::Running)
 }
 
@@ -3547,16 +3537,16 @@ pub fn snapshot_in(
 /// the ledger of the archive records for it, where the archive carries a ledger whose record reads.
 ///
 /// The count: [`MAX_FILES`], or [`MAX_FILES_READ`] where `record` names each file of the set, as a
-/// start takes a set that an older build recorded (decision 696). The caller checks that the
+/// start takes a set that an older build recorded. The caller checks that the
 /// generation matches its record before anything is replaced.
 ///
 /// The record of the adoption that follows, at its bound. The adoption reads the marks of the
 /// journals only once the files are in place, so the bound counts each zone of the set at its
 /// most: the longest marks of a journal and one move of its serial by the gate. It also carries
 /// each move of `record` that no projection here has landed, so the bound counts every move of
-/// `record` too (review FL-X-001). An adoption commits no thaw and deletes nothing, and its
+/// `record` too. An adoption commits no thaw and deletes nothing, and its
 /// revision and its parent are counted at the longest number. So this can refuse a restore whose
-/// record fits, and it never admits one whose record does not (decision 682).
+/// record fits, and it never admits one whose record does not.
 ///
 /// # Errors
 ///
@@ -3660,7 +3650,7 @@ pub fn read_set(directory: &std::path::Path) -> Result<FileSet, ConfigError> {
 /// Walk a directory as [`read_set`] reads it, with its bounds and its refusals, and hand each file
 /// to `visit` as it is read: its path relative to the directory, its bytes and its scope. So a
 /// caller that needs a digest of each file, or the bytes of a few, holds one file at a time rather
-/// than the whole set (`09-authoritative-zones/04-zone-files.md`).
+/// than the whole set.
 ///
 /// A refusal can come after `visit` has seen files: a later file past a bound, or the bounds over
 /// the whole set at the end. So a visitor collects, and acts on what it collected only once this
@@ -3720,7 +3710,7 @@ type Visit<'v> = dyn FnMut(PathBuf, Vec<u8>, Scope) -> Result<(), ConfigError> +
 
 /// One directory of a walk, held open, and everything below it.
 ///
-/// Every step opens relative to the directory above it, with `O_NOFOLLOW` (ADR-030). A by-path
+/// Every step opens relative to the directory above it, with `O_NOFOLLOW`. A by-path
 /// walk resolved each path again at each step, so a directory swapped for a link between the look
 /// and the listing, or between the listing and the open of a file in it, was followed out of the
 /// root, and the walk read what the link led to. Review found the second window, and the plan pass
@@ -3760,7 +3750,7 @@ fn collect_into(
         }
 
         // The kind without following a link. What a link leads to is outside what this server
-        // manages, and a generation refuses one anyway (`03-generations.md`).
+        // manages, and a generation refuses one anyway.
         let len = match directory.kind(&name).map_err(refused)? {
             // Refused rather than skipped. Skipping it quietly dropped a file
             // out of the next generation, which is a change nobody asked for.
@@ -3877,7 +3867,7 @@ fn collect_into(
 ///
 /// `O_NOFOLLOW` refuses a link at the name itself, and not one at a directory above it. The walk of
 /// the config root holds each directory instead ([`collect_into`]). The readers that still come
-/// here by a path move onto that walk one by one (`05-file-watcher.md`).
+/// here by a path move onto that walk one by one.
 #[cfg(unix)]
 fn open_without_following(path: &std::path::Path) -> Result<std::fs::File, ConfigError> {
     use rustix::fs::{Mode, OFlags};
@@ -4003,13 +3993,12 @@ fn held_to_record(
 /// `<root>.old` among them.
 ///
 /// The root is read only where a token starts, so the scan stays linear in the length of the words,
-/// even for a long run of `/` (review LD-J-002).
+/// even for a long run of `/`.
 fn unrooted(words: &str, root: &std::path::Path, name: &str) -> String {
     unrooted_counting(words, root, name).0
 }
 
-/// [`unrooted`], and how many steps its scan took, so a test can hold the scan to linear growth
-/// (review LD-J-002).
+/// [`unrooted`], and how many steps its scan took, so a test can hold the scan to linear growth.
 fn unrooted_counting(words: &str, root: &std::path::Path, name: &str) -> (String, usize) {
     use std::path::Component;
     let work = std::cell::Cell::new(0_usize);
@@ -4081,7 +4070,7 @@ fn unrooted_counting(words: &str, root: &std::path::Path, name: &str) -> (String
     while at < words.len() {
         work.set(work.get() + 1);
         let rest = &words[at..];
-        // The start first: the root is read only where a token starts (review LD-J-002).
+        // The start first: the root is read only where a token starts.
         let starts = words[..at].chars().next_back().is_none_or(opens);
         if let Some(taken) = starts.then(|| root_of(rest)).flatten() {
             let after = &rest[taken..];
@@ -4119,8 +4108,8 @@ fn scope_of(relative: &std::path::Path) -> Scope {
 
 /// Whether a file that the set does not hold reads as the empty file for a [`Payload::Set`] and a
 /// [`Payload::ReplaceFile`], and is already at every default for a [`Payload::Unset`]:
-/// `blocking.toml` and `clients.toml`, whose absence means every default
-/// (`00-project/05-storage-layout.md`). Every other path that the set does not hold is refused, so
+/// `blocking.toml` and `clients.toml`, whose absence means every default.
+/// Every other path that the set does not hold is refused, so
 /// a zone file still needs [`Payload::CreateFile`] and a mistake in a path is still refused.
 ///
 /// The exact spelling, and not `Path` equality, which compares components: `blocking.toml/` equals
@@ -4163,7 +4152,7 @@ struct NextSet {
     /// What a rollback logs of the serials that it moved or kept, once its generation is active.
     serial_notes: Vec<rollback::SerialNote>,
     /// Each zone that a rollback stops, with the reason, because it cannot choose a serial past
-    /// what the apex served, or its text cannot take it (ADR-194 Decision 7). The serve gate of
+    /// what the apex served, or its text cannot take it. The serve gate of
     /// the generation holds it, where no stronger stop holds the zone.
     put_back_stops: Vec<(zone::ZoneId, String)>,
     /// The `node.toml` that the set was built on, for the place of the telemetry store.
@@ -4220,7 +4209,7 @@ struct Judged {
     /// Each zone that the generation turns `record_expiry` on for, with the records that then
     /// leave it at their expiry times, warned of once the generation is active.
     expiring: Vec<record_expiry::Expiring>,
-    /// What the serve gate of the generation judged (ADR-194).
+    /// What the serve gate of the generation judged.
     gate: witness::GenerationGate,
 }
 
@@ -4241,7 +4230,7 @@ struct Judged {
 ///
 /// `judged` is [`crate::cross_file::Judged::Running`] for the generation that runs, read again
 /// from its directory, and for the one that a restore makes active, and `New` for every generation
-/// that a change or a rollback makes (decisions 773 and 776).
+/// that a change or a rollback makes.
 fn validate(
     files: &FileSet,
     roots: &Roots,
@@ -4283,12 +4272,10 @@ fn validate(
     // and it has to start: no sources and no entries block nothing.
     let mut blocking = crate::Blocking::default();
     // The same for `clients.toml`, and also for a generation that never had one: naming no
-    // client means every query is the default client
-    // (`04-blocking-and-first-deploy/05-client-identity.md`).
+    // client means every query is the default client.
     let mut clients = crate::clients::Checked::default();
     // The files of each zone, gathered as the loop meets them and built after it. A zone is
-    // the pair, so neither half can be checked where it is found
-    // (`04-blocking-and-first-deploy/10-local-zone-lite.md`).
+    // the pair, so neither half can be checked where it is found.
     let mut zone_parts = std::collections::BTreeMap::new();
 
     for (path, (contents, _)) in files {
@@ -4355,7 +4342,7 @@ fn validate(
     };
     let node = node.ok_or_else(|| missing_file(crate::node::FILE))?;
     // The forwarders of `server.toml` on the routes of `node.toml`, the first check across the
-    // files, because the `Server` holds the routes of its forwarders (ADR-346 point 7).
+    // files, because the `Server` holds the routes of its forwarders.
     let server = crate::cross_file::routed(
         server.ok_or_else(|| missing_file(crate::server::FILE))?,
         node.routes(),
@@ -4373,13 +4360,12 @@ fn validate(
     // The stub zones against each other and against `server.toml` here, and against the zones
     // where the zones are checked, as they are served, with the journals replayed, as the
     // checks of a `[[forward]]` against them are. An update can add the cut that a stub needs, so
-    // the zones at their files refuse a checkpoint of the state that serves
-    // (`09-authoritative-zones/07-zone-types.md`).
+    // the zones at their files refuse a checkpoint of the state that serves.
     let stubs = zone::Stubs::without_zones(stubs)
         .map_err(|error| crate::zones::stub_set_refused(&roots.config.path, &error))?;
     crate::cross_file::check_stubs(&roots.config.path, &server, &stubs)?;
     // The digest of each list file, from the set itself, so a change of the file alone is a change
-    // of the snapshot (`11-console-parity/02-allow-and-block-lists.md`, "The digest").
+    // of the snapshot.
     blocking.record_list_digests(files, &roots.config.path.join(crate::blocking::FILE))?;
     let mut config = crate::Unserved {
         revision,
@@ -4395,20 +4381,19 @@ fn validate(
 
     // The files against each other, last, because each one has to be a file before it can
     // disagree with another. This is the check phase 03 left for the phase where two files
-    // first refer to each other (`03-config-store-and-api/03-generations.md`). It runs on the
+    // first refer to each other. It runs on the
     // set this command would produce, so a group naming a source that a second edit deleted
     // is refused before the flip rather than found at the next start.
     //
     // The groups alone. The checks of the zones run on the zones as they are served, with the
     // journals replayed. That is in the check of a generation, in the recovery and at the start.
-    // The files alone refuse a `[[forward]]` at a cut that an update added
-    // (`09-authoritative-zones/05-dynamic-updates.md`).
+    // The files alone refuse a `[[forward]]` at a cut that an update added.
     crate::cross_file::check_groups(&roots.config.path, &config.blocking, &config.clients)?;
 
     // The pattern rules, compiled, after the names in them are known to be real. This is the
     // last step of `validate` that can refuse a revision, and it is the only one that builds
     // something the query path reads: the commit path cannot fail, so a set that the engine calls
-    // too large must stop the revision here (`04-blocking-and-first-deploy/07-regex-rules.md`).
+    // too large must stop the revision here.
     // The rules of the records of the zones run after it, in the caller, on the set it serves. So
     // a revision that breaks both is refused for its patterns.
     config.patterns =
@@ -4585,7 +4570,7 @@ pub(crate) fn read_as_text(path: &Path) -> bool {
 
 /// Refuse bytes for a file that this server reads as text ([`read_as_text`]). Only a list file, or
 /// a note that nothing reads, takes bytes that need not be text, so the checks that read text, such
-/// as the escapes of a zone file, see every text that a command writes (decision 419).
+/// as the escapes of a zone file, see every text that a command writes.
 fn refuse_bytes_of_text(path: &Path, roots: &Roots) -> Result<(), CommandError> {
     match read_as_text(path) {
         true => Err(CommandError::Invalid(ConfigError::invalid(
@@ -4718,7 +4703,7 @@ fn apply_payload(
                 ),
             )));
         }
-        // The same for the record of a challenge, which `submit_acme_record` alone takes (ADR-082).
+        // The same for the record of a challenge, which `submit_acme_record` alone takes.
         Payload::AcmeRecord(record) => {
             return Err(CommandError::Invalid(ConfigError::invalid(
                 &roots.config.path,
@@ -4730,8 +4715,7 @@ fn apply_payload(
                 ),
             )));
         }
-        // And for a change of records through the API, which `submit_record_change` alone takes
-        // (ADR-095 Decision 1).
+        // And for a change of records through the API, which `submit_record_change` alone takes.
         Payload::RecordChange(change) => {
             return Err(CommandError::Invalid(ConfigError::invalid(
                 &roots.config.path,
@@ -4743,7 +4727,7 @@ fn apply_payload(
                 ),
             )));
         }
-        // And for a move of a serial, which the serve gate alone asks for (ADR-194).
+        // And for a move of a serial, which the serve gate alone asks for.
         Payload::SerialMove { zone } => {
             return Err(CommandError::Invalid(ConfigError::invalid(
                 &roots.config.path,
@@ -4754,7 +4738,7 @@ fn apply_payload(
                 ),
             )));
         }
-        // And for an expiry sweep, which the server alone decides (ADR-334 point 7).
+        // And for an expiry sweep, which the server alone decides.
         Payload::RecordExpiry { zone, .. } => {
             return Err(CommandError::Invalid(ConfigError::invalid(
                 &roots.config.path,
@@ -4919,14 +4903,14 @@ pub fn edit_text(file: &Path, text: &str, payload: &Payload) -> Result<String, C
             setting,
             value,
         } => match blocks::array_of(path, setting) {
-            // A list of tables replaces every block of an array of tables (ADR-092).
+            // A list of tables replaces every block of an array of tables.
             Some(array) => blocks::replace_blocks(file, text, array, Some(value)),
-            // A notify list that checks to the one of the file keeps the text (ADR-313).
+            // A notify list that checks to the one of the file keeps the text.
             None => set_in_text(file, text, setting, value)
                 .map(|changed| crate::notify::kept(file, path, setting, text, changed)),
         },
         Payload::Unset { path, setting } => {
-            // An array of tables goes whole: every block of it leaves the file (ADR-092).
+            // An array of tables goes whole: every block of it leaves the file.
             if let Some(array) = blocks::array_of(path, setting) {
                 return blocks::replace_blocks(file, text, array, None);
             }
@@ -5047,7 +5031,7 @@ fn set_in_text(
     // A setting with no default of its own, such as `forwarder_timeout_ms`, has no commented line,
     // and only prose documents it. Its line goes under the one paragraph that names it, as the line
     // of such a key of a table does. The document edit below wrote it above the banner of a file of
-    // comments (FT-A-002), and it stays the way where no one paragraph names the setting.
+    // comments, and it stays the way where no one paragraph names the setting.
     if path.len() == 1
         && document.get(setting).is_none()
         && let Some(placed) = under_prose(text, setting, value)
@@ -5474,8 +5458,7 @@ fn missing(roots: &Roots, path: &std::path::Path, verb: &str) -> CommandError {
 
 /// The files a payload removes, which the generation records.
 ///
-/// An absent file is otherwise indistinguishable from one that failed to copy
-/// (`03-generations.md`).
+/// An absent file is otherwise indistinguishable from one that failed to copy.
 fn deletions_in(payload: &Payload) -> Vec<PathBuf> {
     match payload {
         Payload::DeleteFile { path } => vec![path.clone()],
@@ -5914,7 +5897,7 @@ fn verify_against(
 /// colliding on one identifier for one change.
 ///
 /// A refusal of such a command can come from the machine rather than the change, so a submitter
-/// can ask for it to be judged again as an attempt of the same identifier (ADR-200).
+/// can ask for it to be judged again as an attempt of the same identifier.
 pub fn command_id(prefix: &str, payload: &Payload, revision: u64) -> CommandId {
     use sha2::Digest as _;
 
@@ -5927,8 +5910,8 @@ pub fn command_id(prefix: &str, payload: &Payload, revision: u64) -> CommandId {
 /// The identifier of a change without a key, written against `against`: the change and every tag
 /// it names, with the words of what was sent. A change against the tag of revision 12 with one
 /// record is another command than the same change against revision 12 with another record, so a
-/// refusal of a tag from before a restore does not answer the change against the tag of a new read
-/// (ADR-099). A bare retry with the same tags is still one command.
+/// refusal of a tag from before a restore does not answer the change against the tag of a new read.
+/// A bare retry with the same tags is still one command.
 pub fn command_id_against(prefix: &str, payload: &Payload, against: &Against) -> CommandId {
     use sha2::Digest as _;
 
@@ -5976,8 +5959,8 @@ fn named(prefix: &str, hasher: sha2::Sha256) -> CommandId {
 /// that reuses a key by mistake would be told its second change was applied when
 /// the first one was. The revision is deliberately **not** in here. A client
 /// retrying after a timeout does not know whether its first attempt moved the
-/// revision, and an identifier that changed with it would apply the change twice
-/// (`09-http-api.md`). Found by review.
+/// revision, and an identifier that changed with it would apply the change twice.
+/// Found by review.
 pub fn command_id_for_key(prefix: &str, key: &str, payload: &Payload) -> CommandId {
     use sha2::Digest as _;
 
@@ -6189,7 +6172,7 @@ fn hash_update(update: &dns_proto::Update<'_>, hasher: &mut sha2::Sha256) {
 /// Bytes and lengths, not `to_string_lossy` and a separator. Two config roots that differ only
 /// outside UTF-8, or whose names and contents happen to line up across the separator, would
 /// otherwise share a name. Found by review. The number is in it so that a refused attempt does not
-/// name the next one (ADR-199).
+/// name the next one.
 fn adopt_id(files: &FileSet, next: u64) -> Option<CommandId> {
     use sha2::Digest as _;
 
@@ -6351,7 +6334,7 @@ pub struct Recovered {
     /// after it and before the outcome leaves a change that was made.
     pub journaled: Vec<CommandId>,
     /// Commands without a revision left at `received` where the scan of a zone they name is
-    /// incomplete, for example because its journal is lost or does not read (ADR-079), or where the
+    /// incomplete, for example because its journal is lost or does not read, or where the
     /// ledger cannot give their zones. A command that names no zone waits for every zone. The zones
     /// not listed whole, or marks that are not known, keep every such command. They stay at
     /// `received`, because a discard would deny a change that can be on disk, and a later start
@@ -6360,14 +6343,13 @@ pub struct Recovered {
     /// (task 8a5e).
     pub waiting: Vec<CommandId>,
     /// Zones whose thaw the running generation commits and whose journal did not hold it, now
-    /// appended: the last run activated the generation of the thaw and stopped before its append
-    /// (`09-authoritative-zones/06-freeze-thaw.md`).
+    /// appended: the last run activated the generation of the thaw and stopped before its append.
     pub thawed: Vec<zone::ZoneId>,
     /// Commands at `received` that a row of a record change names, which the generic recovery
-    /// passes over and the recovery of the rows did not settle (ADR-095 Decision 6). Each stays
+    /// passes over and the recovery of the rows did not settle. Each stays
     /// at `received` after `recover`, its row as it is, and its zone owes its result. The replay
     /// of the same start can still settle one whose row waits for it: a whole frame of the change
-    /// or a torn frame at its place (task 8b). Where the ledger cannot say which commands rows
+    /// or a torn frame at its place. Where the ledger cannot say which commands rows
     /// name, none is here: every command at `received` with no revision goes to `waiting`
     /// instead, as [`Owed::Undecided`], and holds every zone until a start reads the ledger.
     pub owed_records: Vec<CommandId>,
@@ -6389,7 +6371,7 @@ pub struct Recovered {
 }
 
 /// A result of a change of records that the ledger does not hold yet, which holds its zone back
-/// from every writer of its journal (ADR-095 Decision 6).
+/// from every writer of its journal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::command) enum Owed {
     /// A pending row that a start left, or that another writer of the ledger started. A start
@@ -6429,7 +6411,7 @@ pub(in crate::command) enum Until {
     /// or a remake clears.
     NextStart,
     /// Only the recovery of a later build decides it, because the running revision does not read
-    /// its journal (ADR-170 point 1).
+    /// its journal.
     LaterBuild,
 }
 
@@ -6555,8 +6537,8 @@ impl ConfigManager {
     }
 
     /// [`ConfigManager::owed_refusal`] after the try of what zone `id` owes, at the wall clock of
-    /// the checkpoints, for a writer of its journal right after it takes the lock of the applier
-    /// (task 7a3). A zone that the try stopped goes on to the answer of the writer for a stopped
+    /// the checkpoints, for a writer of its journal right after it takes the lock of the applier.
+    /// A zone that the try stopped goes on to the answer of the writer for a stopped
     /// zone, which comes before it reads the zone, and is kept under its key as that answer is.
     pub(crate) fn tried_refusal(&self, id: &zone::ZoneId) -> Result<(), CommandError> {
         match self.tried_barrier(id, &|| self.wall_now()) {
@@ -6618,7 +6600,7 @@ impl ConfigManager {
     /// only where the ledger gives exactly that zone for the command and the journal of the row is
     /// of it. Anything else holds every zone: a zone that the ledger does not give, a list of none
     /// or of two, a name that is no zone id, a row that does not read, and a journal of another
-    /// zone or of none known (ADR-095 Decision 6). A wrong zone would let a writer change the
+    /// zone or of none known. A wrong zone would let a writer change the
     /// journal whose result is owed.
     fn owe_from_start(&self, command: &CommandId, owed: Owed, journal: Option<[u8; 16]>) {
         let zones = self.control.zones_of(command);
@@ -6721,7 +6703,7 @@ impl ConfigManager {
         let mut recovered = Recovered::default();
         let unfinished = self.control.unfinished()?;
         // The commands that a row of a record change names, by the rows themselves, so a row that
-        // does not read counts too (ADR-095 Decision 6). The generic recovery would move such a
+        // does not read counts too. The generic recovery would move such a
         // command without its result, which the triggers of the ledger refuse, and the start with
         // it. Where the read fails, every command at `received` with no revision is passed over,
         // and none of them is decided here.
@@ -6800,7 +6782,7 @@ impl ConfigManager {
                             now,
                         )?;
                         // The problem of the preflight can quote a value of a file, so the
-                        // line names the command, and the ledger keeps the problem (task 8s).
+                        // line names the command, and the ledger keeps the problem.
                         tracing::error!(
                             command = %command.id,
                             revision = command.revision,
@@ -6994,7 +6976,7 @@ impl ConfigManager {
                                  and no journal holds it, so it is discarded"
                             );
                         }
-                        // It wrote nothing, so the add of a challenge lets itself go (ADR-082).
+                        // It wrote nothing, so the add of a challenge lets itself go.
                         self.control.fail_unwritten(&command.id, reason, now)?;
                         tracing::warn!(
                             command = %command.id,
@@ -7051,7 +7033,7 @@ impl ConfigManager {
             self.prune(revision);
 
             // A thaw that the generation commits goes into the journal before anything reads the
-            // journal, the watcher pass and the replay included (`06-freeze-thaw.md`). The thaws
+            // journal, the watcher pass and the replay included. The thaws
             // went in before the scan and the rows of the changes of records, above. They are
             // tried again here all the same: a thaw in the journal is left alone, so a second try
             // changes nothing, and a read of the generation that failed before does not skip the
@@ -7123,7 +7105,7 @@ impl ConfigManager {
     /// The first version walked back to the newest intact ancestor and served that,
     /// which left the server running one revision while the pointer named another:
     /// two answers to "what is current", and a write path, a backup and an audit that
-    /// each had to pick one. One marker decides (ADR-022 rule 1), so a damaged marker
+    /// each had to pick one. One marker decides, so a damaged marker
     /// stops the server and the way out is a rollback or a restore. Found by review,
     /// which was right that the fallback cost more than the outage it prevented.
     ///
@@ -7203,7 +7185,7 @@ impl ConfigManager {
     ///
     /// The record of a revision does not change while the server runs. The ledger writes it once,
     /// when the command is staged, a rollback is a revision of its own, and a restore replaces the
-    /// ledger only with the server stopped, under the lock of the state root (ADR-099).
+    /// ledger only with the server stopped, under the lock of the state root.
     pub fn record_identity(&self, revision: u64) -> Result<Option<[u8; 32]>, CommandError> {
         match self.viewed_identity(revision) {
             Some(identity) => Ok(Some(identity)),
@@ -7249,7 +7231,7 @@ impl ConfigManager {
     /// read. Its change was refused, often after the check of it passed and a later step, such as
     /// the write of the pointer, failed. Or, rarely, recovery found that a later change overtook it,
     /// which can be a revision that ran once and whose `activated` was not written. The row cannot
-    /// tell the two apart, so the words claim neither (`10-web-console/04-revision-history.md`). It is the
+    /// tell the two apart, so the words claim neither. It is the
     /// rule 4 of `restorable` in `GET /api/revisions`, so the field and the rollback agree. So is a
     /// row that this process refused and could not write as `failed`, which still says `staged`
     /// ([`ConfigManager::row_failed`]). Any other row at `staged` or `received` is a change that a
@@ -7279,7 +7261,7 @@ impl ConfigManager {
     /// Whether the change of `row` failed: its row says `failed`, or this process refused it past
     /// its stage and the ledger did not take the write of `failed`, so its row still says
     /// `staged`. A rollback refuses such a row, and `restorable` and the difference of a rollback
-    /// read it the same way (`10-web-console/04-revision-history.md`). For a row of another
+    /// read it the same way. For a row of another
     /// process, such as one that a dead run left at `staged`, only the state decides.
     pub fn row_failed(&self, row: &Recorded) -> bool {
         row.state == CommandState::Failed
@@ -7291,8 +7273,8 @@ impl ConfigManager {
     }
 
     /// The refusal of a rollback to `to`, whose change failed ([`ConfigManager::row_failed`]). The
-    /// difference of a rollback answers it too, so the two give one answer
-    /// (`10-web-console/04-revision-history.md`). Its
+    /// difference of a rollback answers it too, so the two give one answer.
+    /// Its
     /// `file` is the directory of the revision relative to the state root, `generations/<to>`,
     /// so a reader of any role never learns where the state root is.
     pub fn failed_refusal(to: u64) -> ConfigError {
@@ -7408,7 +7390,7 @@ impl ConfigManager {
     /// what tells "not activated yet" from "activated and then overtaken".
     /// Found by review.
     ///
-    /// It activates with no try of what is owed (task 7a4), and that is safe: a start finishes
+    /// It activates with no try of what is owed, and that is safe: a start finishes
     /// its staged rows before this process makes any change of records, so it owes no result yet.
     fn finish(&self, command: &state::Recorded) -> Result<Finished, CommandError> {
         debug_assert!(
@@ -7519,7 +7501,7 @@ impl ConfigManager {
         let (snapshot, replay) =
             self.replay_for_generation(checked, &marks, &changed, Run::Save)?;
         // The room of the set, which a build before this check never counted for a staged
-        // revision. The recovery only warns, so a start never fails on it (ADR-096).
+        // revision. The recovery only warns, so a start never fails on it.
         let unchanged = |zone: &zone::ZoneId| !changed(zone);
         self.check_generation_room(
             room::Check::Recovery,
@@ -7775,7 +7757,7 @@ fn before_command(at: usize) {
 #[cfg(test)]
 thread_local! {
     /// A step of a test after the outcome of the command at each place of an `apply_all` on this
-    /// thread, before its lists leave the record of what the pass owes (task 10d).
+    /// thread, before its lists leave the record of what the pass owes.
     pub(crate) static AFTER_COMMAND: std::cell::RefCell<Option<Step>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -7815,7 +7797,7 @@ pub fn admit_any_count_for_tests(on: bool) {
 }
 
 /// A build without debug assertions holds no hook above. A twin of its name makes such a build
-/// fail to compile where the gate is lost (`04-command-write-path.md`).
+/// fail to compile where the gate is lost.
 #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
 #[allow(dead_code)]
 fn admit_any_count_for_tests() {}
@@ -7859,7 +7841,7 @@ pub fn crash_next_stage_for_tests(marked: bool) {
 }
 
 /// A build without debug assertions holds no hook above. A twin of its name makes such a build
-/// fail to compile where the gate is lost (`04-command-write-path.md`).
+/// fail to compile where the gate is lost.
 #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
 #[allow(dead_code)]
 fn crash_next_stage_for_tests() {}
@@ -8088,8 +8070,7 @@ mod tests {
     ///
     /// One batch, because the zone and the setting have to arrive together or the first half is
     /// refused on its own. Review found the cross-file check tested through `load` and `check_set`
-    /// alone: removing the call from this path left both of those green
-    /// (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+    /// alone: removing the call from this path left both of those green.
     #[test]
     fn a_forward_landing_in_a_zone_is_refused_by_the_write_path() {
         let (_dir, manager) = manager();
@@ -8134,7 +8115,7 @@ mod tests {
         assert_eq!(published.server.forwards().len(), 1);
 
         // A cut at `iot` hands the names below it to another server, so the forward that was
-        // refused above is applied (ADR-067).
+        // refused above is applied.
         manager
             .submit(
                 command(
@@ -8166,7 +8147,7 @@ mod tests {
     }
 
     /// The write path serves a stub that learns its servers, from `zone.toml` alone, with its
-    /// primaries. The refresh task learns the servers (`09-authoritative-zones/07-zone-types.md`).
+    /// primaries. The refresh task learns the servers.
     #[test]
     fn a_learned_stub_is_served_by_the_write_path() {
         let (_dir, manager) = manager();
@@ -8195,8 +8176,7 @@ mod tests {
     }
 
     /// The write path serves a static stub, and a restart reads it the same. It refuses a forward
-    /// and a zone at the name of the stub, which would be a second answer for its names
-    /// (`09-authoritative-zones/07-zone-types.md`).
+    /// and a zone at the name of the stub, which would be a second answer for its names.
     #[test]
     fn a_static_stub_is_served_by_the_write_path() {
         let (_dir, manager) = manager();
@@ -8274,7 +8254,7 @@ mod tests {
     ///
     /// This is what a listener that cannot bind does. Nothing is staged, the
     /// pointer does not move, no snapshot is published, and the reason is in the
-    /// audit log (`07-hot-reload.md`).
+    /// audit log.
     #[test]
     fn a_preflight_that_fails_refuses_the_command_before_anything_moves() {
         let (_dir, manager) = manager();
@@ -8310,7 +8290,7 @@ mod tests {
     }
 
     /// A root comes out of words only where it is a whole path: at their start or after a character
-    /// that is not of a path, and before a `/`, their end, or such a character (review LD-G-001).
+    /// that is not of a path, and before a `/`, their end, or such a character.
     #[test]
     fn a_root_comes_out_of_words_only_as_a_whole_path() {
         let root = "/srv/state";
@@ -8331,21 +8311,21 @@ mod tests {
             ),
             ("/x/srv/state/cert.pem", "/x/srv/state/cert.pem"),
             ("/srv/state/a and /srv/state", "a and the state root"),
-            // Siblings whose names hold characters that a file name can hold (review LD-H-002).
+            // Siblings whose names hold characters that a file name can hold.
             ("/srv/state+old/cert.pem", "/srv/state+old/cert.pem"),
             (
                 "/srv/state@backup and /srv/state.old",
                 "/srv/state@backup and /srv/state.old",
             ),
             ("(/srv/state:x)", "(/srv/state:x)"),
-            // The root with a `/` at its end, alone (review LD-H-003).
+            // The root with a `/` at its end, alone.
             ("names /srv/state/, which", "names the state root, which"),
             ("names /srv/state/.", "names the state root."),
-            // Doubled slashes in the words, and the rest kept as it is spelled (review LD-I-001).
+            // Doubled slashes in the words, and the rest kept as it is spelled.
             ("/srv//state/cert.pem", "cert.pem"),
             ("/srv/state//a//b.pem", "a//b.pem"),
             ("names //srv/state//, which", "names the state root, which"),
-            // A root that repeats inside a longer path (review LD-I-002).
+            // A root that repeats inside a longer path.
             (
                 "/x/srv/state/srv/state/cert.pem",
                 "/x/srv/state/srv/state/cert.pem",
@@ -8355,7 +8335,7 @@ mod tests {
                 "/srv/state+old/srv/state/cert.pem",
             ),
             // A `./` in the words is a step, as `Path::components` reads it, and a `..` or a name
-            // that starts with `.` is a component (review LD-J-001).
+            // that starts with `.` is a component.
             ("/srv/./state/cert.pem", "cert.pem"),
             ("/./srv/state/./a/./b.pem", "a/./b.pem"),
             ("/srv/state/.hidden", ".hidden"),
@@ -8370,7 +8350,7 @@ mod tests {
             );
         }
         // A root that is spelled with a `/` at its end, with one twice, or with a `.`, is the same
-        // root (reviews LD-H-003, LD-I-001 and LD-J-001).
+        // root.
         for spelled in [
             "/srv/state/",
             "/srv//state",
@@ -8424,7 +8404,7 @@ mod tests {
     }
 
     /// A root that the roots spell with doubled slashes comes out of the stored words of a
-    /// refusal that names a file under it with doubled slashes too (review LD-I-001). Break:
+    /// refusal that names a file under it with doubled slashes too. Break:
     /// compare the root as it is spelled.
     #[test]
     fn a_root_spelled_with_doubled_slashes_comes_out_of_the_stored_words() {
@@ -8469,7 +8449,7 @@ mod tests {
     }
 
     /// The scan of the words grows with their length and no faster, so a refusal that names a path
-    /// with a long run of `/` does not stall the submission that records it (review LD-J-002).
+    /// with a long run of `/` does not stall the submission that records it.
     /// Break: read the root at each byte before the start of a token is checked.
     #[test]
     fn the_scan_of_the_words_grows_linearly_with_a_run_of_slashes() {
@@ -8495,7 +8475,7 @@ mod tests {
     }
 
     /// A root that the roots spell with a `.` in it comes out of the stored words of a refusal that
-    /// names a file under it with the same `.` (review LD-J-001). Break: read a `./` of the words
+    /// names a file under it with the same `.`. Break: read a `./` of the words
     /// as a component.
     #[test]
     fn a_root_spelled_with_a_dot_comes_out_of_the_stored_words() {
@@ -8540,7 +8520,7 @@ mod tests {
     }
 
     /// A root that the roots spell with a `/` at its end comes out of the stored words of a
-    /// refusal of a file under it as well (review LD-H-003). Break: match the root as it is spelled.
+    /// refusal of a file under it as well. Break: match the root as it is spelled.
     #[test]
     fn a_root_spelled_with_a_slash_at_its_end_comes_out_of_the_stored_words() {
         let dir = tempfile::tempdir().unwrap();
@@ -8590,7 +8570,7 @@ mod tests {
     /// repeat after the data directory moved names no old path (decisions 534 and 539, review
     /// LD-F-003). A refusal of the check keeps its own words under the file `configuration`, so the
     /// history keeps the reason, and each root that those words name alone becomes its name, while
-    /// a sibling of a root stays (review LD-G-001). A refusal of a file names it inside the config
+    /// a sibling of a root stays. A refusal of a file names it inside the config
     /// root. Breaks: record `error.to_string()`; take out `<root>/` alone.
     #[test]
     fn the_stored_words_of_a_refusal_name_no_root_after_the_data_moves() {
@@ -8671,7 +8651,7 @@ mod tests {
             "{grouped}"
         );
         // Each root that the words name alone becomes its name, and the sibling of a root stays
-        // whole (review LD-G-001).
+        // whole.
         let kept = stored("rooted");
         assert_eq!(
             kept,
@@ -8779,7 +8759,7 @@ mod tests {
 
     /// The hook of `with_check` sees the snapshot that `judge` gives, and a save never calls it.
     /// The first two steps of a save write nothing: no row, no revision, no generation, and the
-    /// pointer stays (`10-web-console/03-settings-forms.md`). A refusal of the hook reads as a
+    /// pointer stays. A refusal of the hook reads as a
     /// refusal of the preflight.
     #[test]
     fn a_check_hook_sees_the_judged_set_and_a_save_never_calls_it() {
@@ -8949,7 +8929,7 @@ mod tests {
     /// `tadoru config show` reads `forwarder_timeout_ms` and `forwarder_retries` as the value a
     /// forwarder takes, in text and in JSON, through each step of their life: absent, after a
     /// change of the setting they fall back to, set, and taken out with the `null` of a PATCH.
-    /// Review found `show` calling them no such setting where the file names none (FT-C-001).
+    /// Review found `show` calling them no such setting where the file names none.
     /// Breaks: drop the case of each key in `setting_value_of`, and the first read is refused.
     #[test]
     fn show_reads_the_wait_and_the_retries_of_a_forwarder_through_their_life() {
@@ -9004,7 +8984,7 @@ mod tests {
 
     /// A PATCH of `resolution_deadline_ms` alone is refused where a `forwarder_timeout_ms` that the
     /// file holds would outlive it, and the refusal names `forwarder_timeout_ms`. The revision does
-    /// not move. Its control: the same change passes once the wait fits (FT-A-006).
+    /// not move. Its control: the same change passes once the wait fits.
     #[test]
     fn a_shorter_deadline_alone_is_refused_for_the_wait_of_a_forwarder() {
         let (_dir, manager) = manager();
@@ -9659,7 +9639,7 @@ mod tests {
         }
     }
 
-    /// The record is checked under the lock with the revision (ADR-099). The tag of the running
+    /// The record is checked under the lock with the revision. The tag of the running
     /// revision with another record is stale, as from before a restore, and so is a set of tags
     /// that names no record. Each refusal is recorded under its key, and a repeat of a key that
     /// applied gets its first answer, whatever it sends now (ET1-001).
@@ -9912,8 +9892,7 @@ mod tests {
     /// together or not at all.
     ///
     /// A zone is the one change that has to be a batch. Either file alone is refused,
-    /// because the records are read against the name the other one declares
-    /// (`04-blocking-and-first-deploy/10-local-zone-lite.md`).
+    /// because the records are read against the name the other one declares.
     #[test]
     fn a_batch_is_one_revision() {
         let (_dir, manager) = manager();
@@ -9973,7 +9952,7 @@ mod tests {
             ])
         };
         // A journal with the ledger's record of the revision it was made under, recorded before
-        // the file exists (ADR-076). The applier records the revision of the live snapshot. This
+        // the file exists. The applier records the revision of the live snapshot. This
         // fixture has no live snapshot, so the pointer's revision stands for it. Where the live
         // snapshot has kept up with the pointer, the two are the same.
         let write_journal = |manager: &ConfigManager, state: &Path| {
@@ -11025,8 +11004,7 @@ mod tests {
         assert!(error.to_string().contains("deep"), "{error}");
 
         // Larger than one file holds. `blocking.toml` is the file that can carry thousands
-        // of entries, so one file has its own bound as well as the set
-        // (`04-blocking-and-first-deploy/01-blocklist-engine.md`).
+        // of entries, so one file has its own bound as well as the set.
         let error = manager
             .submit(
                 command(
@@ -11136,7 +11114,7 @@ mod tests {
     }
 
     /// A list file of exactly 16 MiB under `blocklists/` commits through a command and reads back
-    /// from the config root, and one byte more is refused by the command (ADR-337). Then a change
+    /// from the config root, and one byte more is refused by the command. Then a change
     /// of `server.toml` makes a second generation beside the list, and an edit of the checkout in
     /// place leaves the list of each kept generation as it was: the stage links the list only
     /// between generations, and the projection writes the checkout as a copy.
@@ -11275,7 +11253,7 @@ mod tests {
     #[test]
     fn a_list_file_has_the_bound_of_its_place() {
         use crate::{MAX_FILE_BYTES, MAX_LIST_FILE_BYTES};
-        // The bound that `11-console-parity/02-allow-and-block-lists.md` names (decision 247).
+        // The bound that `11-console-parity/02-allow-and-block-lists.md` names.
         assert_eq!(MAX_LIST_FILE_BYTES, 16 * 1024 * 1024);
         let root = Path::new("/config");
         for list in ["blocklists/ours.txt", "blocklists/somebody/list.txt"] {
@@ -11831,7 +11809,7 @@ mod tests {
 
     /// A name the walk skips is no file of a revision to the reader of one file, as it is none to
     /// the reader of the whole set, even where such a file sits in the directory of the revision.
-    /// A command cannot write one any more (`04-command-write-path.md`), so the test puts it there.
+    /// A command cannot write one any more, so the test puts it there.
     #[test]
     fn a_file_of_a_revision_is_none_where_the_walk_skips_its_name() {
         let (_dir, manager) = manager();
@@ -12614,8 +12592,7 @@ mod tests {
 
     /// `kept` lists the generation directories on disk now, and a store that does not list is an
     /// error, never an empty list: an entry whose metadata does not read, and a store that is not
-    /// there. Control: `revisions_strict` takes the missing store as empty, for the journal prune
-    /// (`10-web-console/04-revision-history.md`).
+    /// there. Control: `revisions_strict` takes the missing store as empty, for the journal prune.
     #[test]
     fn kept_is_an_error_where_the_store_does_not_list() {
         let (_dir, manager) = manager();
@@ -12936,7 +12913,7 @@ mod tests {
     }
 
     /// An adoption that a fact outside the files refused, such as a build without the console, is
-    /// judged again by the next adopt, which the same files then pass (ADR-199). The name of the
+    /// judged again by the next adopt, which the same files then pass. The name of the
     /// files alone replayed the refusal for ever.
     #[test]
     fn a_refused_adoption_is_judged_again_at_the_next_adopt() {
@@ -13101,7 +13078,7 @@ mod tests {
     }
 
     /// A first start that stopped past the mark of its stage and before the flip is no lost
-    /// pointer: the recovery finishes it, and the next adopt finds it running (ADR-199).
+    /// pointer: the recovery finishes it, and the next adopt finds it running.
     #[test]
     fn a_first_start_that_stopped_before_its_flip_is_finished() {
         let (_dir, manager) = after_a_first_crash(CrashBefore::Flip);
@@ -13263,8 +13240,7 @@ mod tests {
     }
 
     /// A rollback is a new revision with an older one's content, so the history
-    /// stays append-only and the audit log can say what happened
-    /// (`03-generations.md`).
+    /// stays append-only and the audit log can say what happened.
     #[test]
     fn a_rollback_is_a_new_revision_with_the_old_content() {
         let (_dir, manager) = manager();
@@ -13372,7 +13348,7 @@ mod tests {
     /// The file is optional, so three shapes have to work: a generation without it, the
     /// generation that adds it, and the generation that takes it away again. A generation
     /// written before this build has no `clients.toml`, and it has to start with every query
-    /// as the default client (`04-blocking-and-first-deploy/05-client-identity.md`). Review
+    /// as the default client. Review
     /// asked for this case, because the unit tests read one file and never a revision.
     ///
     /// What it reads is each revision's own directory, through `files_of`, and not the set
@@ -13462,8 +13438,7 @@ mod tests {
     /// A group naming a source `blocking.toml` does not define is refused before the flip.
     ///
     /// This is the cross-file check, and the write path is where it earns its place: the
-    /// revision never becomes current, so the typo never reaches the query path
-    /// (`04-blocking-and-first-deploy/06-client-groups.md`).
+    /// revision never becomes current, so the typo never reaches the query path.
     #[test]
     fn a_group_naming_a_source_that_is_not_defined_is_refused() {
         let (_dir, manager) = manager();
@@ -13508,8 +13483,7 @@ mod tests {
     ///
     /// The two edits cross each other: after this command no group names the old id and no
     /// source carries it. Done as two commands, the one in the middle is a revision that
-    /// fails the check, which is why the manual gives the order to do it by hand
-    /// (`06-client-groups.md`).
+    /// fails the check, which is why the manual gives the order to do it by hand.
     #[test]
     fn renaming_a_source_in_one_batch_is_accepted() {
         let (_dir, manager) = manager();
@@ -14548,7 +14522,7 @@ mod tests {
     /// comes to life in place, and the key goes under the paragraph that names it, set apart by a
     /// blank line. The banner stays first, the file grows by those two lines alone, and it reads
     /// with the value. A key of the live table after it still lands. The change was refused before,
-    /// because no commented `# ns_ttl =` line stood under the header. Review found it (NT-A-001).
+    /// because no commented `# ns_ttl =` line stood under the header. Review found it.
     #[test]
     fn a_key_documented_in_prose_alone_is_written_under_its_paragraph() {
         let shipped = crate::ConfigFile::Server.default_text();
@@ -14603,8 +14577,7 @@ mod tests {
             assert_eq!(read(&later).zone_defaults().default_ttl(), 600, "{key}");
         }
         // One paragraph that names the key on two of its lines is one paragraph, and the key goes
-        // after it. A key with a sign of a key before it, as `old-ns_ttl = 60`, names another key
-        // (review NT-C-001).
+        // after it. A key with a sign of a key before it, as `old-ns_ttl = 60`, names another key.
         let twice = "#: banner\n\n# [zones]\n\n#: Use ns_ttl = 60 for a test,\n\
                      #: or ns_ttl = 86400 to keep.\n\n#: The next.\n\n# retry = 900\n";
         assert_eq!(
@@ -14631,7 +14604,7 @@ mod tests {
     /// `forwarder_retries`. A first change writes the key right under the paragraph that names it.
     /// The banner stays the first line, the file grows by that line alone, it reads with the value,
     /// and a later change of another setting keeps it. A `null` of it gives back the file as it shipped. The document edit wrote
-    /// the key above the banner (FT-A-002). Where no one paragraph names the setting, the document
+    /// the key above the banner. Where no one paragraph names the setting, the document
     /// edit still writes it, and the file reads.
     #[test]
     fn a_setting_documented_in_prose_alone_is_written_under_its_paragraph() {
@@ -15159,7 +15132,7 @@ pub struct Projected {
     pub damaged: Vec<(PathBuf, crate::error::Logged)>,
     /// Files of a frozen zone that differ from the generation, which wait for its thaw, whoever
     /// wrote them. Nothing was written, removed or kept for them, and the record of each is as it
-    /// was (`09-authoritative-zones/06-freeze-thaw.md`).
+    /// was.
     pub frozen: Vec<PathBuf>,
     /// Files that another command of the same pass of the watcher carries, which this projection
     /// left for that command, whatever they hold. Nothing was written, removed or kept for them,
@@ -15202,7 +15175,7 @@ impl PassFiles {
 /// Its own projection writes it where it applies, and a refusal keeps the text of the person, so a
 /// stop between two commands loses no file of the pass, and the next start takes each file that it
 /// still judges. A list of bytes whose source the pass took away is judged too, from the record of
-/// what the pass owes (task 10d). A command that is no part of a pass, of the API or the command
+/// what the pass owes. A command that is no part of a pass, of the API or the command
 /// line, carries [`Carried::NONE`].
 #[derive(Debug, Clone, Copy)]
 struct Carried<'p> {
@@ -15211,7 +15184,7 @@ struct Carried<'p> {
     /// Whether the record of the lists that a pass owes cannot be used, is of another history or
     /// cannot be read now, so the projection of a command that is no part of a pass leaves every
     /// file that this server does not read as text, where it differs: one of them can be a list
-    /// that it owes (task 10d).
+    /// that it owes.
     held: bool,
 }
 
@@ -15317,8 +15290,8 @@ impl ConfigManager {
     /// Write the running generation into the config root.
     ///
     /// The generation is what the server runs and the config root is a copy of
-    /// it, kept in step so a person has something to read and edit
-    /// (`03-generations.md`). This is the direction that keeps it in step.
+    /// it, kept in step so a person has something to read and edit.
+    /// This is the direction that keeps it in step.
     ///
     /// Only files whose content differs are written, which is what stops a
     /// projection from touching every file on every command, and what stops the
@@ -15392,7 +15365,7 @@ impl ConfigManager {
         // keeping a copy.
         let mut rebuilt = Projection::default();
         // The files of a frozen zone wait for its thaw, which reads them, whatever the generation
-        // holds and whoever wrote them (`09-authoritative-zones/06-freeze-thaw.md`).
+        // holds and whoever wrote them.
         let digests: crate::generation::Digests = generation
             .manifest
             .iter()
@@ -15650,8 +15623,8 @@ const COPIES: usize = 10_000;
 ///
 /// The state root survives a restart, an upgrade and a reboot, and no backup carries
 /// `overwritten` and no restore sweeps it, so a copy stays until somebody deletes it. Through held
-/// directories: the state root opens once and refuses a link at its own name, as every root does
-/// (ADR-030), and `overwritten` opens below it and refuses a link. The state root is flushed after
+/// directories: the state root opens once and refuses a link at its own name, as every root does,
+/// and `overwritten` opens below it and refuses a link. The state root is flushed after
 /// that, and a flush that fails is a refusal, so a directory just made, by this writer or another,
 /// is durable before the copy counts (R-RSC-001). The name is the path flattened, with `/` and `\`
 /// each as `_`, so `zones/home-arpa/records.zone` needs no tree of its own, with `.1` and up for a

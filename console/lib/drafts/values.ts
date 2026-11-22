@@ -112,7 +112,7 @@ export function canReset(field: Field, value: unknown): boolean {
 // The words of a set, each once: first the closed words of the schema that
 // it holds, in the order of the schema, then each word that the schema does
 // not list, in the order that it came. So two sets with the same words give
-// one list (docs/07-parity/01-new-settings.md, "The set").
+// one list.
 export function setWords(field: Pick<Field, "choices">, words: readonly string[]): string[] {
   const closed = field.choices ?? []
   const known = closed.filter((word) => words.includes(word))

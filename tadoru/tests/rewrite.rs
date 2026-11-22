@@ -34,7 +34,7 @@ fn rewrite(dir: &Path, args: &[&str]) -> Output {
 const LIMIT: Duration = Duration::from_secs(120);
 
 /// [`rewrite`] within [`LIMIT`]: past it the command is killed and reaped, and the test fails with
-/// what the command wrote (review SB-Y-001).
+/// what the command wrote.
 fn rewrite_within(dir: &Path, args: &[&str]) -> Output {
     let mut child = Command::new(BINARY)
         .arg("--data-dir")
@@ -297,8 +297,7 @@ fn a_refusal_lists_what_was_rewritten_and_what_was_not_reached() {
         said.contains("not reached: auth.sqlite, control.sqlite, telemetry.sqlite."),
         "{said}"
     );
-    // `serials.sqlite` is not there, and the run said so: it is not a store left to reach
-    // (RW-A-004).
+    // `serials.sqlite` is not there, and the run said so: it is not a store left to reach.
     assert!(text(&refused.stdout).contains("no serials.sqlite, nothing to rewrite"));
     assert_eq!(inodes(&state), before);
     std::fs::remove_file(state.join(state::record_times::NEW_FILE)).unwrap();

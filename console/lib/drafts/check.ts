@@ -1,4 +1,4 @@
-// The dry run of "Review and save" (ADR-036). As the review opens, the form
+// The dry run of "Review and save". As the review opens, the form
 // sends its body to POST /api/server/check or /api/node/check, with the
 // If-Match and the key that the save sends. A check records nothing, so the
 // server answers it as it answers the save of the same key. The answer never
@@ -30,7 +30,7 @@ import type { SettingsFile } from "./fields.ts"
 //   too-many-changes, a network problem or the deadline. The answer of the
 //   save is not known.
 // - stale: a 409 stale-revision. Another change came first, and the save
-//   reads the file again and keeps the edits on top (ADR-016).
+//   reads the file again and keeps the edits on top.
 // - failed: any other problem, such as a 500, a 429 or a 409 unfinished. The
 //   review shows the words of the server, and says nothing of its own.
 // A server with no dry run answers 404 or 405, and checkOutcome gives null:
@@ -213,7 +213,7 @@ export function afterCheck(run: CheckRun, token: number, file: SettingsFile, res
 // What a read does to the run: "again" runs the check again on the new
 // revision, while the review is open and the new draft can still save. Else
 // the run closes, so no read sends a check that nobody asked for: a read that
-// leaves no change, or no tag, closes it (ADR-036).
+// leaves no change, or no tag, closes it.
 export function afterReadRun(
   run: CheckRun,
   draft: Draft | null,

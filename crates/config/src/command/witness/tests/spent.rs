@@ -1,4 +1,4 @@
-//! The mark of a spent history across a restart (task 11g2 of `01-serial-witness.md`, ADR-308). A
+//! The mark of a spent history across a restart. A
 //! journal writer that finds no next serial inside the bound writes the mark before it publishes
 //! its stop, and each start stops the apex of a marked row, whichever zone serves it, until a reset
 //! with the server stopped.

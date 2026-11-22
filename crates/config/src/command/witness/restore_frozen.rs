@@ -113,7 +113,7 @@ impl FrozenPastRestore {
     /// say, keeps the words of [`std::fmt::Display`]. A stub, or no zone at the id, takes no
     /// command of a journal, so the words name a restore of another archive, or a primary made at
     /// the id first, with the server running, which takes the journal back. They promise no more
-    /// than that: the restore run again then names the way out of a primary (review SR-A-005).
+    /// than that: the restore run again then names the way out of a primary.
     pub fn line_for(&self, manager: Option<&ConfigManager>) -> String {
         let kind = manager.and_then(|manager| manager.running_kind(self.zone()));
         let (what, first) = match kind {
@@ -197,7 +197,7 @@ impl ConfigManager {
 /// out of reach of a thaw frame, or that does not say whether it ends in one. A row behind the head
 /// needs nothing of the thaw, since any serial ahead of the head is ahead of it (R-W9A-004). A
 /// journal of a zone id that `restored` does not hold is not checked: a later revision that makes
-/// the zone over it judges it (task 9g). A row past the bound counts as a row: the zone stops
+/// the zone over it judges it. A row past the bound counts as a row: the zone stops
 /// `witness-bound` after the restore, and its reset keeps that serial, which a thaw from the head
 /// must still pass (R-BAT1-002). Nothing where no witness stands after the restore.
 ///

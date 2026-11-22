@@ -239,7 +239,7 @@ fn the_original_keeps_its_store_after_its_copy_ran() {
 }
 
 /// A record in memory of version 1 or of version 2 holds no state root, so it is bound to none and
-/// gets a new id, and its directory stays byte for byte (review SB-P-001). In the sequence of that
+/// gets a new id, and its directory stays byte for byte. In the sequence of that
 /// review, a copy of such a file starts after its original upgraded: it takes neither the old
 /// directory nor the new one. Break: read a place in memory with no state root as bound, and the
 /// copy takes the store that the original took again.
@@ -282,8 +282,8 @@ fn a_record_in_memory_of_version_one_or_two_gets_a_new_id() {
 /// The record of the state root that a start writes for a store in memory of another state root
 /// fails before its rename, the hook armed twice, so a second write would fail too. In memory and
 /// on the disk the log is off, the file is as it was, and no directory of a new id is made: on the
-/// disk the file still names the runtime root, so the store of the state root is not the log
-/// (ADR-365 point 2, review SB-A-101). The next start writes the new id and runs. Break: run the
+/// disk the file still names the runtime root, so the store of the state root is not the log.
+/// The next start writes the new id and runs. Break: run the
 /// disk where the write failed, as for a missing file, and its log is ready.
 #[test]
 fn a_new_id_whose_write_fails_before_its_rename_keeps_the_log_off() {
@@ -387,7 +387,7 @@ fn a_record_of_the_state_root_of_another_identity_runs_on_the_disk_when_its_writ
 /// A state root whose device and inode do not read: the start cannot tell whether the file is its
 /// own, so it writes nothing. In memory the log is off with a reason that names the read and not a
 /// deletion of the file; on the disk the store runs in the state root, and the old copy is not
-/// known, with that reason (review SB-A-102). Break: read the failure as a file that does not read,
+/// known, with that reason. Break: read the failure as a file that does not read,
 /// and the reason asks a person to delete it.
 #[test]
 fn a_state_root_whose_identity_does_not_read_writes_nothing() {
@@ -459,7 +459,7 @@ fn a_link_to_the_state_root_and_a_rename_keep_the_store() {
 }
 
 /// A record of the state root with another identity, as after a reboot that gave the disk another
-/// device number (decision 701): a new id, and the store on the disk runs with its row. Break:
+/// device number: a new id, and the store on the disk runs with its row. Break:
 /// keep the log off for a record that is not bound.
 #[test]
 fn a_record_on_the_disk_of_another_identity_takes_a_new_id_and_runs() {
@@ -481,7 +481,7 @@ fn a_record_on_the_disk_of_another_identity_takes_a_new_id_and_runs() {
     assert_eq!(after.identity, identity(&a.state));
 }
 
-/// The cost that the maintainer accepts (review SB-P-003): a copy whose state root has the identity
+/// The cost that the maintainer accepts: a copy whose state root has the identity
 /// of its original, as the system can give the identity of a removed directory to a later one,
 /// takes the store in memory of the original, with its row. The test gives the copy that identity.
 /// The control: the same copy with its own identity gets a store of its own. Break: a change of

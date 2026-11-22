@@ -1,10 +1,10 @@
 //! The zone clock of a running server, which its tick and the resume route share, and the resume
-//! with the server stopped (task 18 of `11-console-parity/01-zone-editing.md`).
+//! with the server stopped.
 //!
 //! One lock holds the clock. Each call takes its sample and its verdict of the gate under that
 //! lock, so a call that waited never acts on a reading older than the one before it (review
 //! ZC3-P-002). The stop takes the clock out under the same lock, so no tick and no resume that
-//! waited writes after it (review ZC3-P-001).
+//! waited writes after it.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -29,10 +29,10 @@ pub struct SharedClock {
     sample: Sampler,
     judge: Judge,
     /// A count that goes up after each tick, each resume and the stop, for the scheduler of the
-    /// sweep (task 21).
+    /// sweep.
     changes: tokio::sync::watch::Sender<u64>,
     /// What the clock says after the last call that held its lock, which a reader takes with no
-    /// lock (task 22).
+    /// lock.
     snapshot: arc_swap::ArcSwap<ClockSnapshot>,
     /// A test waits here, right before the lock of a resume (review ZC3-002).
     #[cfg(test)]
@@ -85,7 +85,7 @@ impl SharedClock {
     }
 
     /// Whether a call holds the lock of the clock now, for a test whose sampler or gate checks
-    /// that it runs under the lock (review ZC3-F-001). A call of the same thread sees its own lock.
+    /// that it runs under the lock. A call of the same thread sees its own lock.
     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     // Only a test of the witness calls it, from outside this module.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -110,7 +110,7 @@ impl SharedClock {
         self.changes.subscribe()
     }
 
-    /// What the clock said after the last call that held its lock, with no lock (task 22): a
+    /// What the clock said after the last call that held its lock, with no lock: a
     /// health report never waits for a sweep that holds the clock.
     pub fn snapshot(&self) -> Arc<ClockSnapshot> {
         self.snapshot.load_full()
@@ -144,10 +144,10 @@ impl SharedClock {
 
     /// Run `f` with the limit of a sweep, sampled and judged under the lock of the clock, and with
     /// the lock held until `f` returns. So no tick, no resume and no stop lands between the limit
-    /// and what `f` writes with it (task 20, review SW-P-001). The caller holds the lock of the
+    /// and what `f` writes with it. The caller holds the lock of the
     /// applier: the locks go in that order, and nothing here takes a lock of `config`. A panic of
-    /// `f` lets the lock go before it goes on, so it leaves the clock whole rather than poisoned
-    /// (review SW-A-001): `f` changes nothing of the clock. The scheduler of the sweep reads the
+    /// `f` lets the lock go before it goes on, so it leaves the clock whole rather than poisoned:
+    /// `f` changes nothing of the clock. The scheduler of the sweep reads the
     /// limit with a closure that copies it, with no lock of the applier, for its wakes alone; the
     /// writer reads it again under both locks (task 21, review SC21-P-004).
     pub fn with_limit<T>(
@@ -158,7 +158,7 @@ impl SharedClock {
     }
 
     /// [`SharedClock::with_limit`], with the wall time of the host in the sample too, for the
-    /// times of the report of the scheduler where the clock blocks and gives no limit (task 22).
+    /// times of the report of the scheduler where the clock blocks and gives no limit.
     pub fn with_limit_and_wall<T>(
         &self,
         f: impl FnOnce(Result<Limit, Blocked>, SystemTime) -> T,
@@ -286,10 +286,10 @@ impl Drop for Poisoning<'_> {
 ///
 /// It starts the clock on the file, which writes the running mark, synced. A missing file starts
 /// as if a zone relied on the clock, so its file holds a hold of the resume until the end of the
-/// hold is written (review ZC3-A-001). Then it resumes, which moves a file that did not read aside
+/// hold is written. Then it resumes, which moves a file that did not read aside
 /// and writes the end of the hold with the mark still set. Then it stops, which clears the mark. So
 /// a crash before the end of the hold is renamed finds the hold at the next start, and a crash
-/// before the clear finds the mark (review ZC3-P-003). A failed clear of the mark after a good
+/// before the clear finds the mark. A failed clear of the mark after a good
 /// resume is [`ResumeRefused::Unfinished`], and [`Unwritten::clear_detail`] says what the next
 /// start does.
 pub fn resume_stopped(

@@ -254,7 +254,7 @@ fn an_audit_row_of_version_2_settles_by_its_own_fingerprint() {
 }
 
 /// The fingerprint of version 3 changes with the stated arc and with the arc of each side of the
-/// quarantine row (ADR-322 point 8). The control: version 2 changes with none of them. Break:
+/// quarantine row. The control: version 2 changes with none of them. Break:
 /// leave the arcs out of the hash, and the cases compare equal.
 #[test]
 fn the_fingerprint_of_version_3_covers_the_arcs_of_old_serials() {

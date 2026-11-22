@@ -13,8 +13,6 @@
 //!
 //! The file is optional. A state root written before this build has a generation without it,
 //! and that generation still starts: no sources and no entries block nothing.
-//!
-//! See `docs/04-blocking-and-first-deploy/01-blocklist-engine.md`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -34,8 +32,7 @@ pub const FILE: &str = "blocking.toml";
 /// How many sources one file may name.
 ///
 /// A homelab runs a dozen lists. Every source is a fetch on a timer and a set in memory, so
-/// the bound is what stops a file from asking this machine to hold more than it can
-/// (`02-atomic-list-compilation.md`).
+/// the bound is what stops a file from asking this machine to hold more than it can.
 pub const MAX_SOURCES: usize = 64;
 
 /// How long a source path may be, in bytes.
@@ -54,14 +51,14 @@ pub const MAX_PATH_PARTS: usize = 8;
 ///
 /// An import of a blocker allow list is what reaches this, and the refusal names the count
 /// and the limit. Phase 03 left the bound for the first file with thousands of entries in
-/// it, and this is that file (`03-config-store-and-api/02-config-files.md`).
+/// it, and this is that file.
 pub const MAX_ENTRIES: usize = 10_000;
 
 /// How many addresses and subnets `bypass` may hold.
 ///
 /// Every query checks the whole list, so it stays small on purpose: `bypass` is the smallest
 /// form of the client model, meant for one machine at a time, and an operator who wants more
-/// than a few wants `06-client-groups.md` instead (`04-blocking-responses.md`).
+/// than a few wants `06-client-groups.md` instead.
 pub const MAX_BYPASS: usize = 64;
 
 /// Where a source's body comes from.
@@ -79,8 +76,7 @@ pub enum Origin {
 /// One list to block from, checked.
 ///
 /// The fields are private and `validate` is the only way to make one, so a value of this
-/// type has an id that can name a file, an origin that is one of the two, and nothing else
-/// (`06-rust-style.md`).
+/// type has an id that can name a file, an origin that is one of the two, and nothing else.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
     id: SourceId,
@@ -110,7 +106,7 @@ impl Source {
 
     /// The path of the list file inside the config root, with each `./` step taken out, or `None`
     /// for a source with a `url`. `./blocklists/x.txt` and `blocklists/x.txt` give one path, the
-    /// one the set of a revision names the file by (`11-console-parity/02-allow-and-block-lists.md`).
+    /// one the set of a revision names the file by.
     pub fn list_path(&self) -> Option<PathBuf> {
         match &self.origin {
             Origin::Url(_) => None,
@@ -141,8 +137,7 @@ impl Source {
 
     /// What its rules do: block their names, or allow them, as the key `action` says.
     ///
-    /// Each count of the rules of a source counts the rules of this action
-    /// (`11-console-parity/02-allow-and-block-lists.md`).
+    /// Each count of the rules of a source counts the rules of this action.
     pub fn action(&self) -> Action {
         self.action
     }
@@ -162,7 +157,7 @@ impl Source {
     /// How long between reads of this one source, where it names a number of its own.
     ///
     /// An operator naming a number for one list wins over the file's own number and over the
-    /// expiry the publisher declares (`02-atomic-list-compilation.md`).
+    /// expiry the publisher declares.
     pub fn refresh(&self) -> Option<Duration> {
         self.refresh
     }
@@ -186,7 +181,7 @@ impl Source {
     /// The format, the `subtree` rule, the `exceptions` scope, the action of an allow source, and
     /// the version of the reader that made them. Where any of those changes, a set compiled under
     /// the old ones is a set nobody is running, and a request finds no set rather than the wrong
-    /// one (`02-atomic-list-compilation.md`).
+    /// one.
     ///
     /// What is **not** in it, and the reason for each. The URL: the compiled bytes do not
     /// depend on where the body came from, and a URL edit has to leave the old content serving
@@ -196,8 +191,8 @@ impl Source {
     /// the body is what the set is made of rather than a setting it was made under, and
     /// feature 02 records that number beside this one.
     pub fn inputs(&self) -> Checksum {
-        // blake3, which is what the artifact's own checksum uses
-        // (`02-atomic-list-compilation.md`). One hash in one feature rather than two.
+        // blake3, which is what the artifact's own checksum uses.
+        // One hash in one feature rather than two.
         let mut hasher = blake3::Hasher::new();
         // Each part with its length in front, so two settings cannot run together into one
         // string that another pair also spells.
@@ -213,8 +208,7 @@ impl Source {
             Exceptions::Source => b"exceptions-source",
             Exceptions::Global => b"exceptions-global",
         });
-        // The reader's own dialect, so a source read as Adblock is not the set read as names
-        // (`03-abp-syntax.md`).
+        // The reader's own dialect, so a source read as Adblock is not the set read as names.
         part(match self.reading().format {
             blocklist::Format::Auto => b"auto",
             blocklist::Format::Abp => b"abp",
@@ -224,8 +218,7 @@ impl Source {
         part(&blocklist::READER_VERSION.to_be_bytes());
         // The action, for an allow source alone. A block source hashes the parts of the build
         // before the key, so its stored set still loads after the upgrade and nothing is compiled
-        // again. A set compiled as block never serves as allow, or the other way
-        // (`11-console-parity/02-allow-and-block-lists.md`).
+        // again. A set compiled as block never serves as allow, or the other way.
         match self.action {
             Action::Block => {}
             Action::Allow => part(b"action-allow"),
@@ -317,7 +310,7 @@ pub const REFRESH_HOURS: u32 = 24;
 /// The shortest interval this server uses, whatever a publisher declares.
 ///
 /// A list declaring five minutes is read hourly instead. The publisher decides their cadence, and
-/// this machine decides what it can afford (`02-atomic-list-compilation.md`).
+/// this machine decides what it can afford.
 pub const MIN_REFRESH_MINUTES: u32 = 60;
 
 /// The most bytes a compiled set may be allowed to take, as the file's own unit.
@@ -330,8 +323,7 @@ const COMPILED_CEILING: u64 = blocklist::gate::Limits::COMPILED_BYTES_CEILING as
 ///
 /// Two, which is what a common blocker uses and for the same reason: an operator adds an allow entry, and a
 /// client holding a five minute answer keeps failing for five minutes. The cost is one query per
-/// client per two seconds for a name that stays blocked, and a blocked answer is built from memory
-/// (`04-blocking-responses.md`).
+/// client per two seconds for a name that stays blocked, and a blocked answer is built from memory.
 pub const ANSWER_TTL_SECONDS: u32 = 2;
 
 /// The longest a blocked answer may live, in seconds.
@@ -382,8 +374,7 @@ pub const ID_PATTERN: &str = "^[a-z0-9-]+$";
 ///
 /// Every field is optional because there are three answers to "what is the floor for this source":
 /// the source's own number, the file's number, and the default for the kind of source it is. A
-/// missing number here means "the next answer down" rather than a value
-/// (`02-atomic-list-compilation.md`).
+/// missing number here means "the next answer down" rather than a value.
 ///
 /// The defaults themselves live with the gates, in `blocklist::gate::Limits`, because the gates are
 /// what they are for. This type carries only what somebody wrote in a file.
@@ -408,8 +399,7 @@ impl Thresholds {
     /// source ignore the file's `min_rules`, because the floor is there for a published list
     /// answering with a maintenance page. Review pointed out that a number written at the top of a
     /// file and quietly ignored for one source is worse than a refusal an operator can read: the
-    /// refusal names the source and both numbers, and `min_rules` on that source is the answer to it
-    /// (`02-atomic-list-compilation.md`).
+    /// refusal names the source and both numbers, and `min_rules` on that source is the answer to it.
     fn over(self, file: Self, kind: blocklist::gate::Limits) -> blocklist::gate::Limits {
         blocklist::gate::Limits {
             bytes: self.bytes.or(file.bytes).unwrap_or(kind.bytes),
@@ -450,7 +440,7 @@ impl Blocking {
     ///
     /// A path that the set holds in another case alone, such as `blocklists/Home.txt` for the file
     /// `blocklists/home.txt`. A volume that ignores case reads that file, and the set has no digest
-    /// at the path, so the refusal names the spelling that the set holds (review LP-C-001).
+    /// at the path, so the refusal names the spelling that the set holds.
     pub(crate) fn record_list_digests(
         &mut self,
         files: &crate::generation::FileSet,
@@ -514,7 +504,7 @@ impl Blocking {
 
     /// The setting `enabled`: false turns blocking off for every client, as a revision, beside the
     /// switch in memory of `tadoru blocking disable`. Blocking is in force where this is true and
-    /// the switch is on (`11-console-parity/02-allow-and-block-lists.md`).
+    /// the switch is on.
     ///
     /// `true` where the file leaves the key out.
     pub const fn enabled(&self) -> bool {
@@ -529,8 +519,7 @@ impl Blocking {
     /// Whether the names inside an answer are tested as well as the name asked for.
     ///
     /// The answer for every group. A group of `clients.toml` that writes its own
-    /// `cname_blocking` gets another one, the same way `blocked` works
-    /// (`08-cname-cloaking.md`).
+    /// `cname_blocking` gets another one, the same way `blocked` works.
     pub fn cname_blocking(&self) -> bool {
         self.cname_blocking
     }
@@ -538,7 +527,7 @@ impl Blocking {
     /// Whether `use-application-dns.net` is answered NXDOMAIN.
     ///
     /// The answer for every group, the same as `cname_blocking`. A group of `clients.toml` that
-    /// writes its own `canary` gets another one (`09-bypass-prevention.md`).
+    /// writes its own `canary` gets another one.
     pub fn canary(&self) -> bool {
         self.canary
     }
@@ -546,8 +535,7 @@ impl Blocking {
     /// Whether the two Private Relay start-up names are answered NXDOMAIN.
     ///
     /// Off, until an operator writes `private_relay = "block"`. Private Relay is a feature people
-    /// pay for, and a server that quietly breaks it is a server somebody debugs for an afternoon
-    /// (`09-bypass-prevention.md`).
+    /// pay for, and a server that quietly breaks it is a server somebody debugs for an afternoon.
     pub fn private_relay_blocked(&self) -> bool {
         self.private_relay_blocked
     }
@@ -570,7 +558,7 @@ impl Blocking {
     ///
     /// The source's own number, then this file's, then the default for the kind of source. A
     /// published list and a file in the config root have different defaults for the floor on rules,
-    /// so the kind is what decides where nothing is written (`02-atomic-list-compilation.md`).
+    /// so the kind is what decides where nothing is written.
     pub fn limits_for(&self, source: &Source) -> blocklist::gate::Limits {
         let kind = match source.origin {
             Origin::Url(_) => blocklist::gate::Limits::published(),
@@ -602,8 +590,8 @@ impl Blocking {
     /// Not compiled here, because a set belongs to one group and one action, and this file does
     /// not know the groups. [`crate::patterns`] has both files in front of it, so it compiles
     /// these into the sets of each group of `clients.toml` while a revision is validated. Not at
-    /// commit time: building a set can fail, and the commit hook cannot refuse
-    /// (`07-regex-rules.md`). Every rule is checked here, so what a group compiles is a rule the
+    /// commit time: building a set can fail, and the commit hook cannot refuse.
+    /// Every rule is checked here, so what a group compiles is a rule the
     /// engine already accepted.
     ///
     /// `Arc` because a rule for every group is one rule in every group's sets, and a group holds
@@ -814,8 +802,7 @@ impl Blocking {
             .collect::<Result<Vec<_>, _>>()?;
 
         // The numbers the gates are held to, where this file names any. Each one is checked here so
-        // that a revision carrying a number no gate could use is refused rather than serving
-        // (`02-atomic-list-compilation.md`).
+        // that a revision carrying a number no gate could use is refused rather than serving.
         let thresholds = thresholds_of(
             raw.max_source_bytes,
             raw.max_invalid_percent,
@@ -897,7 +884,7 @@ impl Blocking {
 
         // The pattern rules, checked one at a time. Compiling them into sets needs the groups of
         // `clients.toml`, so that happens later, and what happens here is every check one rule can
-        // answer on its own (`07-regex-rules.md`).
+        // answer on its own.
         let written = raw.regex.unwrap_or_default();
         if written.len() > blocklist::pattern::MAX_PATTERNS {
             return Err(ConfigError::invalid(
@@ -940,7 +927,7 @@ impl Blocking {
 ///
 /// Two words rather than a boolean, because the file says what to do about a thing rather than
 /// whether a thing is on: `private_relay = true` reads as "Private Relay is on", which is the
-/// opposite of what it does (`09-bypass-prevention.md`).
+/// opposite of what it does.
 ///
 /// `pub(crate)` because a `[[group]]` carries the same key and has to answer the same way. That
 /// caller rewrites the setting path of the error to name the group, the same as `blocked_of`.
@@ -964,11 +951,11 @@ pub(crate) fn private_relay_of(
 ///
 /// The mode and the two addresses are three keys and one answer. An address written where the mode is
 /// not `address` is a refusal rather than a value nothing reads: an operator who wrote it meant it,
-/// and a setting the server ignores is a setting that lies (`04-blocking-responses.md`).
+/// and a setting the server ignores is a setting that lies.
 ///
 /// `pub(crate)` because a `[[group]]` in `clients.toml` carries the same three keys and has to
 /// answer the same way. That caller names the group by rewriting the setting path of the error,
-/// so these messages serve both files (`06-client-groups.md`).
+/// so these messages serve both files.
 pub(crate) fn blocked_of(
     mode: Option<&str>,
     v4: Option<&str>,
@@ -1127,7 +1114,7 @@ fn regex_of(raw: raw::Regex, at: usize, file: &Path) -> Result<RegexRule, Config
         ));
     }
     // The same three keys as the file itself and as a `[[group]]`, read by the same function, with
-    // the setting path rewritten so a refusal names the rule (`06-client-groups.md`).
+    // the setting path rewritten so a refusal names the rule.
     let mode = match (&raw.mode, &raw.block_v4, &raw.block_v6) {
         (None, None, None) => None,
         (None, _, _) => {
@@ -1307,7 +1294,7 @@ fn source_of(
 /// [`Source::list_path`] gives it: the text trimmed and each `.` step taken out, in its own case.
 /// The file is read as raw TOML and not checked, so a file that its check refuses still names its
 /// sources. A path with a step that is not a plain name or `.` names nothing, and a file that does
-/// not read names none (decision 423).
+/// not read names none.
 pub(crate) fn list_paths_in(bytes: &[u8]) -> std::collections::BTreeSet<PathBuf> {
     let raw: Option<raw::Blocking> = std::str::from_utf8(bytes)
         .ok()
@@ -1340,7 +1327,7 @@ fn plain_parts(path: &Path) -> PathBuf {
 /// The refusal of the source `id` of `file` whose `path`, `named`, the walk of the config root
 /// skips, or `None` where the walk reads it. A name that only a volume that ignores case takes for
 /// a skipped one, such as `HOME.TMP` or `BOOTSTRAP.toml`, is refused too: there it is the skipped
-/// file (review LP-C-001). The check is on a copy in lower case, and the path keeps its spelling.
+/// file. The check is on a copy in lower case, and the path keeps its spelling.
 fn skipped_path_refusal(file: &Path, id: &SourceId, named: &Path) -> Option<ConfigError> {
     let plain = plain_parts(named);
     let (skipped, alias) = match crate::watcher::skipped(&plain) {
@@ -1373,7 +1360,7 @@ fn skipped_path_refusal(file: &Path, id: &SourceId, named: &Path) -> Option<Conf
 
 /// The file of `files` whose name is `path` in another ASCII case, where `files` holds no file at
 /// `path` itself, or `None`. An exact name wins. A volume that ignores case reads that file at
-/// `path`, and the set has no digest there (review LP-C-001). Always `None` inside
+/// `path`, and the set has no digest there. Always `None` inside
 /// [`without_list_path_refusals`].
 fn case_alias_in<'f>(files: &'f crate::generation::FileSet, path: &Path) -> Option<&'f PathBuf> {
     if skipped_paths_taken() || files.contains_key(path) {
@@ -1478,8 +1465,7 @@ pub fn without_list_path_refusals<T>(run: impl FnOnce() -> T) -> T {
 /// operator reading all of them.
 ///
 /// Every bound has a low end as well as a high one. Zero bytes and zero rules are not settings an
-/// operator means: they are a source that can never pass, and a gate nothing passes blocks nothing
-/// (`02-atomic-list-compilation.md`).
+/// operator means: they are a source that can never pass, and a gate nothing passes blocks nothing.
 #[allow(clippy::too_many_arguments)]
 fn thresholds_of(
     bytes: Option<u64>,
@@ -1700,7 +1686,7 @@ fn url_of(url: &str, file: &Path, id: &SourceId) -> Result<String, ConfigError> 
 
     // The fetch itself is `02-atomic-list-compilation.md`, and the authority is the part a file
     // can be wrong about. A password in a URL is a secret in configuration, which replicates and
-    // goes into every backup, and secrets are never in configuration (ADR-012), so the userinfo
+    // goes into every backup, and secrets are never in configuration, so the userinfo
     // was refused above. A private list behind a credential waits for a setting that keeps it
     // somewhere else. Found by review.
 
@@ -1766,8 +1752,8 @@ fn bad_authority(file: &Path, id: &SourceId) -> ConfigError {
 
 /// One source path, checked against the config root.
 ///
-/// Phase 03 left this for the first setting that names a path, and this is that setting
-/// (`03-config-store-and-api/02-config-files.md`). Two checks, and they answer different
+/// Phase 03 left this for the first setting that names a path, and this is that setting.
+/// Two checks, and they answer different
 /// questions. The lexical one refuses a path that leaves the root, and it needs no
 /// filesystem. The other refuses a symbolic link along the path, which does need one: a link
 /// inside the root can point anywhere, so the shape of the path proves nothing by itself.
@@ -1775,7 +1761,7 @@ fn bad_authority(file: &Path, id: &SourceId) -> ConfigError {
 /// What this cannot answer, and the reader has to:
 ///
 /// - A link made after the revision commits. This runs when a generation is checked, and the
-///   body is read later on the timer (`02-atomic-list-compilation.md`). The reader opens the
+///   body is read later on the timer. The reader opens the
 ///   file and checks it again there, and this check is what stops a bad path from becoming a
 ///   revision in the first place.
 /// - A hard link inside the root to a file outside it. Nothing cheap tells one from an
@@ -1836,8 +1822,7 @@ fn path_of(
     // took each of them: a generation of the history keeps them, and a rollback to it refuses it.
     if held == crate::Held::Active && !skipped_paths_taken() {
         // The plain steps, as the set of a revision names the file. A path of `.` steps alone names
-        // the config root, and a path that the zones directory refuses is no file a revision holds
-        // (review LP-A-006).
+        // the config root, and a path that the zones directory refuses is no file a revision holds.
         let plain = plain_parts(&named);
         if plain.as_os_str().is_empty() {
             return refuse("names no file, only the config root");
@@ -1849,7 +1834,7 @@ fn path_of(
             ));
         }
         // A name that the walk of the config root skips, such as an editor's file. No revision can
-        // hold such a file, so the pass would find none to read (review AB-C-004, decision 258).
+        // hold such a file, so the pass would find none to read.
         if let Some(refused) = skipped_path_refusal(file, id, &named) {
             return Err(refused);
         }
@@ -1866,7 +1851,7 @@ fn path_of(
             }
             Ok(_) => {}
             // Not there yet is not a refusal. A source file that arrives later is a fetch
-            // that fails until it does (`02-atomic-list-compilation.md`), rather than a
+            // that fails until it does, rather than a
             // revision nobody can commit.
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             // Anything else is an answer this cannot read: a permission the server does not
@@ -2017,8 +2002,7 @@ impl From<&Blocking> for raw::Blocking {
                     Origin::Url(_) => None,
                 },
                 // `allow` alone. A block source writes no key, as before the key came, so a file
-                // that a route writes back stays one that an older build reads
-                // (`11-console-parity/02-allow-and-block-lists.md`, "A downgrade").
+                // that a route writes back stays one that an older build reads.
                 action: match source.action {
                     Action::Block => None,
                     Action::Allow => Some(String::from(Action::Allow.word())),
@@ -2060,7 +2044,7 @@ impl From<&Blocking> for raw::Blocking {
                 .collect()
         };
         Self {
-            // A bool, true or false, as `block_report` (decision 406). A read sent back writes
+            // A bool, true or false, as `block_report`. A read sent back writes
             // `enabled = true`, which an older build refuses: the downgrade of
             // `manual/configuration.md` takes the key out.
             enabled: Some(checked.enabled),
@@ -2515,7 +2499,7 @@ url = "https://lists.example.com/l.txt"
     ///
     /// The file writes a word and the code holds a bool. `private_relay = true` would read as
     /// "Private Relay is on", which is the opposite of what the setting does, so the word stays in
-    /// the file and the field says what it means (`09-bypass-prevention.md`).
+    /// the file and the field says what it means.
     #[test]
     fn private_relay_is_allowed_by_default() {
         assert!(!checked("").unwrap().private_relay_blocked());
@@ -3074,8 +3058,8 @@ name = "clicks.example.com"
             )
         );
         // The URL is not in it. A URL edit has to leave the old content serving while the new
-        // address is fetched, and a fingerprint that moved would empty the source at once
-        // (`02-atomic-list-compilation.md`). Review found this.
+        // address is fetched, and a fingerprint that moved would empty the source at once.
+        // Review found this.
         assert_eq!(
             plain,
             of("[[source]]\nid = \"one\"\nurl = \"https://example.com/b\"\n"),
@@ -3235,7 +3219,7 @@ name = "clicks.example.com"
     }
 
     /// A credential in a URL is a secret in configuration, and configuration replicates and
-    /// goes into every backup (ADR-012).
+    /// goes into every backup.
     #[test]
     fn a_url_with_a_credential_in_it_is_refused() {
         for url in [

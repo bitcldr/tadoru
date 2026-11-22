@@ -1,7 +1,7 @@
 // The rules of the devices page: the two lists of clients.toml in the draft,
 // the rows of the devices table and of the groups table, whether the draft
 // names any device, and the facts of the questions before a removal. The
-// design is in docs/03-filter/03-devices.md (ADR-062). The component calls
+// design is in docs/03-filter/03-devices.md. The component calls
 // `t`, so this file gives keys of common.json and no English.
 import { addressForm } from "../../lib/address-form.ts"
 import type { DevicePolicy } from "../../lib/api/devices.ts"
@@ -19,8 +19,8 @@ type Group = DevicePolicy["groups"][number]
 const nameOf = (entry: Entry) => textOf(entry.name)
 
 // The two lists of clients.toml. The order of each changes no answer, so the
-// console never reorders them (ADR-041). The name of a group never changes
-// (decision 156), so "Keep your list" can match a group by its name.
+// console never reorders them. The name of a group never changes,
+// so "Keep your list" can match a group by its name.
 export const DEVICE_LISTS: readonly ListSpec[] = [
   { name: "client", nameOf, moves: false },
   { name: "group", nameOf, moves: false, id: "name" },
@@ -245,7 +245,7 @@ export function isUnnamed(state: ListsState): boolean {
   return rowsOf(state, "client").length === 0
 }
 
-// What "Remove" of a group does (decision 155). A group that devices of the
+// What "Remove" of a group does. A group that devices of the
 // draft are in cannot go: the dialog names those devices, and the draft
 // stays as it is, because the server refuses a device whose group is gone.
 // Else the page asks first. Null for a key that the draft does not hold.
@@ -263,7 +263,7 @@ export function groupRemoval(state: ListsState, key: string): GroupRemoval | nul
 // group default of the file ("Use the built-in policy"), or a group that no
 // device of the draft is in. The page asks it at the click on "Remove" in
 // the question too, because a device can join the group while the question
-// shows (decision 155).
+// shows.
 export function removes(
   state: ListsState,
   removing: { list: "client" | "group"; key: string; builtIn?: true },
@@ -308,7 +308,7 @@ export function formStep(open: { list: string; key: string } | null, list: strin
 }
 
 // The names of the devices of the draft in the group, for the dialog of its
-// removal (decision 155). A removed device is not in the group.
+// removal. A removed device is not in the group.
 export function devicesOf(state: ListsState, group: string): string[] {
   return draftOf(state, "client")
     .list.filter((item) => groupOf(item.entry) === group)
@@ -349,7 +349,7 @@ export function takenNames(state: ListsState, list: "client" | "group", key: str
 // its list in the draft holds its name, because the server refuses two
 // entries of one name. A device also needs its group: default, or a group
 // of the draft, so a device never comes back into a group that the draft
-// removed (decision 155). The page shows "Undo" only then.
+// removed. The page shows "Undo" only then.
 export function undoAllowed(state: ListsState, list: "client" | "group", key: string): boolean {
   const row = rowsOf(state, list).find((each) => each.key === key)
   if (row?.mark !== "removed") return false

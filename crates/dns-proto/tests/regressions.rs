@@ -152,7 +152,7 @@ fn controls(bytes: &[u8]) -> (usize, Padding, &[u8]) {
 /// The exits of step 5 of the padded writer, from their regression inputs. Each message keeps its
 /// OPT record before two additional records, and the second names the first, which sits near offset
 /// 16383. Padding moves the first past that offset, so the second loses its pointer and the write
-/// grows by 7 octets more than the padding (`08-encrypted-transports/05-padding.md`).
+/// grows by 7 octets more than the padding.
 ///
 /// A correction then reaches the padded length, or asks for fewer than zero octets, or overflows
 /// the message limit, or swings between two lengths. Each unpadded exit writes the baseline, with
@@ -218,7 +218,7 @@ fn a_dname_pointer_that_is_not_one_name_refuses_the_message() {
 }
 
 /// Each shape the NSEC, NSEC3 and NSEC3PARAM reader refuses, from its regression input, fails with
-/// its own error and does not panic (`07-dnssec-validation/03-denial-of-existence.md`). A malformed
+/// its own error and does not panic. A malformed
 /// denial passed through as opaque bytes before these types were typed. Now it fails the record.
 #[test]
 fn each_refused_denial_shape_fails_to_parse() {

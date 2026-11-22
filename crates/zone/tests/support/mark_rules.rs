@@ -1,4 +1,4 @@
-//! The rule of a second mark (ADR-156) as the fuzz target `zone_read` and the replay of the
+//! The rule of a second mark as the fuzz target `zone_read` and the replay of the
 //! regressions in `tests/regressions.rs` hold it, so both check the same thing. Each includes this
 //! file by its path, and no crate exports it. It follows the reader in `src/master.rs` and shares
 //! no code with it.

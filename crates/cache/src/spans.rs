@@ -137,7 +137,7 @@ impl Chain {
 #[derive(Debug)]
 struct Zone {
     via: Via,
-    /// The generation the spans were proven under (ADR-004). A read under another one misses, and
+    /// The generation the spans were proven under. A read under another one misses, and
     /// a fill under a newer one replaces the zone.
     generation: Generation,
     /// The zone's SOA set with its signatures. A negative answer needs it (RFC 2308 section 6).
@@ -590,7 +590,7 @@ impl Spans {
         Some(read(ZoneSpans { zone, now, wall }))
     }
 
-    /// Remove the zones a flush reaches, and answer how many (`06-advanced-cache/04-cache-api.md`).
+    /// Remove the zones a flush reaches, and answer how many.
     ///
     /// A flush of one name drops each zone whose apex is at or above the name, because any span of
     /// that zone can deny it. A flush of a name and the names below also drops every zone below

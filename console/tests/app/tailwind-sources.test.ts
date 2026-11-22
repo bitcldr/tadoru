@@ -1,5 +1,5 @@
-// Tailwind reads the classes of the sources that app/globals.css names, and no other file
-// (06-single-page-app.md). The image of the server copies the entries of console/ that the root
+// Tailwind reads the classes of the sources that app/globals.css names, and no other file.
+// The image of the server copies the entries of console/ that the root
 // .dockerignore lets in. These tests hold the two lists together, so a build of the checkout and a
 // build of the image read the same code. `pnpm check:same-build`, run by hand, runs the two builds
 // and compares out/.

@@ -8,8 +8,6 @@
 //! know what a configuration file is: a command arrives as an identifier, an
 //! origin and a summary, and the crate that owns the file format keeps the
 //! meaning.
-//!
-//! See `docs/03-config-store-and-api/08-state-stores.md`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -79,7 +77,7 @@ pub const MAX_AUDIT_ROWS: usize = 10_000;
 
 /// Cut text to a length, on a character boundary.
 /// Refuse the id of a command of a record change to every writer but the start of a record change,
-/// which writes its own: the prefix `records:` is the audit of record changes (ADR-095 Decision 10),
+/// which writes its own: the prefix `records:` is the audit of record changes,
 /// and migration 12 holds it too.
 fn not_a_record_change(id: &CommandId) -> Result<(), StoreError> {
     match id.as_str().starts_with("records:") {
@@ -124,7 +122,7 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     },
     // The places of commands in the journals of zones: the random id of a journal and the
     // sequence number of a transaction, which the outcome of a command that writes a journal
-    // records with it (`docs/09-authoritative-zones/05-dynamic-updates.md`). A table of their own,
+    // records with it. A table of their own,
     // because one command can write to the journals of several zones. The highest sequence of
     // each journal is a table of its own too, because the rows of old commands go and that number
     // must not go with them: the places of a command go with it, and its highest stays. Both are
@@ -147,7 +145,7 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         ",
     },
     // A command that makes no revision: a change of the records of a zone, which writes its journal
-    // and makes no generation (ADR-070, ADR-075). SQLite cannot drop `NOT NULL` from a column, so
+    // and makes no generation. SQLite cannot drop `NOT NULL` from a column, so
     // the table is made again with `revision` that can be empty, and the rows move across. The
     // runner turns foreign keys off for it, so `journal_places` keeps its rows, and checks them
     // before the commit. `UNIQUE` still holds for every revision, and lets several rows be empty.
@@ -182,7 +180,7 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
               WHERE revision IS NOT NULL;
         ",
     },
-    // The revision that was served when the command applier made a journal (ADR-076). A
+    // The revision that was served when the command applier made a journal. A
     // generation first-marks a journal with history only where that revision is its parent's, so a
     // journal written before the parent, missing then and back since, is not marked onto the
     // parent's records. A table of its own, written before the file exists, because a place is
@@ -197,7 +195,7 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
             ) STRICT;
         ",
     },
-    // What the start needs to tell a lost journal from one that was never made (ADR-079).
+    // What the start needs to tell a lost journal from one that was never made.
     // `journals` holds for each journal id its zone, the base and checksum of its header, and
     // whether its file was put in place. `recorded` orders the rows by when the ledger recorded
     // them, which the anchor and the remake read. `AUTOINCREMENT` keeps a number from coming
@@ -261,7 +259,7 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
             ) STRICT;
         ",
     },
-    // The audit leaves out the RFC 2136 updates alone, which make no revision (ADR-075). A
+    // The audit leaves out the RFC 2136 updates alone, which make no revision. A
     // command of origin `dynamic-update` that makes a revision, such as the checkpoint of a zone,
     // is a change of the configuration, and the audit lists it.
     Migration {
@@ -272,7 +270,7 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
               WHERE revision IS NOT NULL OR origin <> 'dynamic-update';
         ",
     },
-    // The records of ACME challenges (ADR-082). One row for each command of the record of a
+    // The records of ACME challenges. One row for each command of the record of a
     // challenge, written in the transaction of the row of the command: whether it adds or removes,
     // the digest of the zone, the owner and the value, which an add and its removal share, and for
     // a removal the add it removes. `held` says that the record of an add can stand, so its row
@@ -311,7 +309,7 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     },
     // The record of each ACME command in words: the zone, the owner and the value, beside the
     // digest of them. The end of a restore gives a held add with no line of `challenges.toml` a
-    // line from these, and a digest alone cannot give the value back (ADR-082). Empty in a row
+    // line from these, and a digest alone cannot give the value back. Empty in a row
     // from before this migration.
     Migration {
         version: 8,
@@ -321,7 +319,7 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
             ALTER TABLE acme_records ADD COLUMN value TEXT;
         ",
     },
-    // The stored result of each change of records through the API (ADR-095, Decision 6), and
+    // The stored result of each change of records through the API, and
     // then its triggers. `record_changes` says what each column and trigger holds.
     Migration {
         version: 9,
@@ -331,39 +329,39 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: 10,
         statements: record_changes::MIGRATION_10,
     },
-    // What the quotas of record changes count, and the era of a restore (ADR-095 Decision 10).
+    // What the quotas of record changes count, and the era of a restore.
     Migration {
         version: 11,
         statements: record_changes::MIGRATION_11,
     },
-    // The audit of record changes, kept whole by the ledger (ADR-095 Decision 10).
+    // The audit of record changes, kept whole by the ledger.
     Migration {
         version: 12,
         statements: record_changes::MIGRATION_12,
     },
-    // The index of the prune of the ledger (ADR-157).
+    // The index of the prune of the ledger.
     Migration {
         version: 13,
         statements: ledger_prune::MIGRATION_13,
     },
-    // The stamp of the prune of the ledger (ADR-166).
+    // The stamp of the prune of the ledger.
     Migration {
         version: 14,
         statements: ledger_prune::MIGRATION_14,
     },
-    // The index of migration 13 goes, since the stamp took its place (ADR-166).
+    // The index of migration 13 goes, since the stamp took its place.
     Migration {
         version: 15,
         statements: ledger_prune::MIGRATION_15,
     },
     // What each command changed, by file and by setting, as TOML text that `config` writes and
-    // reads (`docs/10-web-console/04-revision-history.md`). `ADD COLUMN` touches no row, so it costs
+    // reads. `ADD COLUMN` touches no row, so it costs
     // the same for any size of history, and a row from before this migration holds none.
     Migration {
         version: 16,
         statements: "ALTER TABLE commands ADD COLUMN changes TEXT;",
     },
-    // The audit rows of the commands of the serial witness, and its mark (ADR-194).
+    // The audit rows of the commands of the serial witness, and its mark.
     Migration {
         version: 17,
         statements: witness_commands::MIGRATION_17,
@@ -374,7 +372,7 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         statements: ledger_prune::MIGRATION_18,
     },
     // Whether the writer of a cut or a remake read the journal that it replaced to its end, so the
-    // freeze state carried over (ADR-309). A first journal holds none, and so does a row from
+    // freeze state carried over. A first journal holds none, and so does a row from
     // before this migration, which the start reads as a replacement that did not read.
     Migration {
         version: 19,
@@ -384,7 +382,7 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         ",
     },
     // The intent of version 2 of an audited command of the serial witness: the stated EXPIRE and
-    // the quarantine row of each apex (ADR-195, task 13a). An older build refuses the file after
+    // the quarantine row of each apex. An older build refuses the file after
     // it, as after any migration.
     Migration {
         version: 20,
@@ -397,7 +395,7 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         statements: freeze_statements::MIGRATION_21,
     },
     // The intent of version 3 of an audited command of the serial witness: the arcs of old
-    // serials of each quarantine row and the stated arc (ADR-322, task 14b4). An older build
+    // serials of each quarantine row and the stated arc. An older build
     // refuses the file after it, as after any migration.
     Migration {
         version: 22,
@@ -409,7 +407,7 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: 23,
         statements: record_changes::MIGRATION_23,
     },
-    // The prune of the ledger takes the finished expiry sweeps too (ADR-334 point 7).
+    // The prune of the ledger takes the finished expiry sweeps too.
     Migration {
         version: 24,
         statements: ledger_prune::MIGRATION_24,
@@ -493,8 +491,8 @@ impl ControlStore {
     /// Open it under the state root, creating and migrating as needed.
     pub fn open(state_root: &Path) -> Result<Self, StoreError> {
         let path = state_root.join(FILE);
-        // FAST: the ledger holds no secret (ADR-012), so a delete zeroes its cells and adds no
-        // write. The pages that the prune frees keep their bytes (ADR-328 point 6).
+        // FAST: the ledger holds no secret, so a delete zeroes its cells and adds no
+        // write. The pages that the prune frees keep their bytes.
         let (connection, before) =
             open_versioned(&path, Durability::Flush, Freed::ZeroedInPlace, MIGRATIONS)?;
         // The rebuild of migration 23 leaves the space of the old table in the file and its log.
@@ -565,7 +563,7 @@ impl ControlStore {
 
     /// Open the record under the state root to read and nothing else, for a command line that
     /// holds the lock of the state root and reads the ledger as the start reads it: `tadoru zone
-    /// export` with the server stopped (`09-authoritative-zones/04-zone-files.md`).
+    /// export` with the server stopped.
     ///
     /// The lock holds every writer off, so the database is read as a file that nothing changes
     /// (`immutable=1`), which makes no `-wal` or `-shm` file. The connection is read-only and runs
@@ -651,7 +649,7 @@ impl ControlStore {
     }
 
     /// A build without debug assertions holds neither hook above. Twins of their names make such a
-    /// build fail to compile where the gate is lost (`04-command-write-path.md`).
+    /// build fail to compile where the gate is lost.
     #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
     #[allow(dead_code)]
     fn lock_for_tests(&self) {}
@@ -720,8 +718,8 @@ impl ControlStore {
         // SQLite refuses that at once when another connection committed since the read.
         // The wait a busy timeout buys does not apply to that refusal, so a backup
         // opening the databases beside this made a change fail with `database is locked`.
-        // Taking the write lock first is the same rule the account writes follow
-        // (ADR-026). Found by a test that ran a change and a backup together.
+        // Taking the write lock first is the same rule the account writes follow.
+        // Found by a test that ran a change and a backup together.
         let transaction = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
@@ -770,7 +768,7 @@ impl ControlStore {
 
     /// The newest attempt of `id`: the row of `id`, or of an attempt of it
     /// ([`CommandId::attempt`]), with the highest revision. `None` where the ledger holds neither.
-    /// A repeat answers with it (ADR-200).
+    /// A repeat answers with it.
     pub fn newest_attempt(&self, id: &CommandId) -> Result<Option<Recorded>, StoreError> {
         self.reading(|connection| newest_of(connection, id))
     }
@@ -809,8 +807,8 @@ impl ControlStore {
     }
 
     /// Record a command that makes no revision, at `received`: a change of the records of a zone,
-    /// such as an RFC 2136 update, which writes the journal of its zone and makes no generation
-    /// (ADR-070, ADR-075). So the revisions count changes of the configuration alone, and a DHCP
+    /// such as an RFC 2136 update, which writes the journal of its zone and makes no generation.
+    /// So the revisions count changes of the configuration alone, and a DHCP
     /// server that renews every few seconds does not move them.
     ///
     /// A repeated identifier writes nothing and answers with what happened the first time, as
@@ -818,7 +816,7 @@ impl ControlStore {
     /// change of the configuration, and the caller refuses it.
     ///
     /// `zones` are the zones whose journals the command writes. They land in the transaction of
-    /// the row (ADR-079). An empty list, or an empty name, is refused before anything is written.
+    /// the row. An empty list, or an empty name, is refused before anything is written.
     pub fn record_without_revision(
         &self,
         id: &CommandId,
@@ -848,7 +846,7 @@ impl ControlStore {
 
     /// Record the command of the record of an ACME challenge, as
     /// [`ControlStore::record_without_revision`] records a change of the zone of `record`, with its
-    /// entry and the record in words in the same transaction (ADR-082). The entry of an add is
+    /// entry and the record in words in the same transaction. The entry of an add is
     /// held. A repeated identifier writes nothing and answers with its row.
     pub fn record_acme(
         &self,
@@ -871,7 +869,7 @@ impl ControlStore {
     }
 
     /// Each add of an ACME record that is held, in the order of its row, whatever its state: a
-    /// record that can stand in its zone until a removal of it settles (ADR-082). An add at
+    /// record that can stand in its zone until a removal of it settles. An add at
     /// `received` can stand after the recovery of the next start. The record in words is `None`
     /// for a row from before migration 8.
     pub fn held_adds(&self) -> Result<Vec<HeldAdd>, StoreError> {
@@ -1052,7 +1050,7 @@ impl ControlStore {
 
     /// Fail the removal `id` with `problem`, as [`ControlStore::set_state`] does, and let its add
     /// go in the same transaction: a removal refused for good settles, and its record has no line
-    /// left to remove it (ADR-082). An add of another digest stays held. A command that is no
+    /// left to remove it. An add of another digest stays held. A command that is no
     /// removal fails alone.
     pub fn fail_releasing(
         &self,
@@ -1075,7 +1073,7 @@ impl ControlStore {
     /// Fail the command `id` with `problem`, as [`ControlStore::set_state`] does, where it is known
     /// to have written no transaction: refused before its append, or discarded by the recovery
     /// because no journal holds it. An add lets itself go in the same transaction, because its
-    /// record never stood (ADR-082). A command of another kind fails alone.
+    /// record never stood. A command of another kind fails alone.
     pub fn fail_unwritten(
         &self,
         id: &CommandId,
@@ -1106,7 +1104,7 @@ impl ControlStore {
         let changed = transaction
             .execute(
                 // The stamp of the prune goes with every write of a state, so a terminal state
-                // written again is stamped again after its commit (ADR-166 point 1).
+                // written again is stamped again after its commit.
                 "UPDATE commands SET state = ?2, problem = ?3, finished_at = ?4, \
                  kept_from = NULL WHERE id = ?1",
                 params![
@@ -1140,7 +1138,7 @@ impl ControlStore {
     /// Once, and only from `received`: a command whose record is written already is refused, and
     /// its record stays, and so is a command that is refused or finished. The entity tag of a read
     /// names the record of its revision, and a check of a tag rests on the record not changing while
-    /// the server runs (ADR-099). Review found the update unbounded (ET1-004), and then a refused
+    /// the server runs. Review found the update unbounded (ET1-004), and then a refused
     /// command that could still be staged (ETC2-004).
     pub fn stage(&self, id: &CommandId, generation: &[u8]) -> Result<(), StoreError> {
         if generation.len() > MAX_GENERATION_BYTES {
@@ -1240,7 +1238,7 @@ impl ControlStore {
         self.update(
             id,
             // The stamp of the prune goes with every write of a state, so a terminal state
-            // written again is stamped again after its commit (ADR-166 point 1).
+            // written again is stamped again after its commit.
             "UPDATE commands SET state = ?2, problem = ?3, finished_at = ?4, \
              kept_from = NULL WHERE id = ?1",
             params![id.as_str(), state.label(), problem, finished],
@@ -1270,7 +1268,7 @@ impl ControlStore {
 
     /// Finish a command that wrote to journals: its state, and the place of each of its
     /// transactions, in one transaction of the ledger. This is step 4 of an update, after the
-    /// journal is synced (`docs/09-authoritative-zones/05-dynamic-updates.md`). A crash leaves the
+    /// journal is synced. A crash leaves the
     /// state and the places it is given together or neither. A command that is finished already is
     /// an error, and so is a place that another command holds. The highest sequence of each journal
     /// moves up with it and never down.
@@ -1331,7 +1329,7 @@ impl ControlStore {
         transaction
             .execute(
                 // The stamp of the prune goes with every write of a state, so a terminal state
-                // written again is stamped again after its commit (ADR-166 point 1).
+                // written again is stamped again after its commit.
                 "UPDATE commands SET state = ?2, problem = ?3, finished_at = ?4, \
                  kept_from = NULL WHERE id = ?1",
                 params![id.as_str(), state.label(), problem, now],
@@ -1497,7 +1495,7 @@ impl ControlStore {
     }
 
     /// Record a journal of the command applier, not yet in place. The row holds its zone and the
-    /// base and checksum of its header. The first revision is the revision served (ADR-076). A
+    /// base and checksum of its header. The first revision is the revision served. A
     /// journal that this records has both rows, because they land in one transaction. An id that
     /// `journals` holds is refused, because an id names one journal. A revision of 0 or past
     /// `i64::MAX` is refused too.
@@ -1531,14 +1529,14 @@ impl ControlStore {
     }
 
     /// Record a journal that a cut or a remake makes, with its first revision and its link, in
-    /// one transaction (ADR-079). The journal is not in place yet. The link goes out of the
+    /// one transaction. The journal is not in place yet. The link goes out of the
     /// journal that `replacement` names and into `journal`.
     ///
     /// The ledger refuses a link out of a journal that already has one, and a link into a journal
     /// that it recorded before. It refuses a link between journals of two zones, and a link of a
     /// journal to itself or to the id of zeros. A remake keeps no frame, so a remake with a base or
     /// a checksum is refused. A cut keeps the header base of the file of the journal it replaces,
-    /// which is at or above the base that the ledger records for that journal (ADR-151). So a cut
+    /// which is at or above the base that the ledger records for that journal. So a cut
     /// below the recorded base, one at that base with another checksum, and a point below its base
     /// are refused. A cut above it is of a file that a prune raised, with a crash before the
     /// ledger took the new base, and it raises the row of the journal it replaces to its base in
@@ -1549,7 +1547,7 @@ impl ControlStore {
     /// where it differs, because only the writer can read the file. Where the journal replaced has
     /// no row, only the link names it.
     ///
-    /// `freeze_read` says what the writer read of the journal that it replaces (ADR-309). The row
+    /// `freeze_read` says what the writer read of the journal that it replaces. The row
     /// keeps it for good.
     #[allow(clippy::too_many_arguments)]
     pub fn record_replacement(
@@ -1573,7 +1571,7 @@ impl ControlStore {
     }
 
     /// Record a journal that a journal command makes, as [`ControlStore::record_replacement`]
-    /// does, with the audit row of `command` in the same transaction (ADR-079), so only the run
+    /// does, with the audit row of `command` in the same transaction, so only the run
     /// that records the journal writes it. The row is `activated`, so it waits for nothing, and it
     /// names `zone`, as the row of an update does. An identifier that the ledger holds already, and
     /// the origin of a dynamic update, which the audit leaves out and the prune of old rows takes,
@@ -1645,7 +1643,7 @@ impl ControlStore {
         // An update and an ACME record are commands of their own, whose ids are random and which
         // the prune of the ledger deletes by their origin (ADR-157 point 1, review L2R-002). A move
         // of the serial witness and an expiry sweep are writers of the server, and no command of an
-        // operator (ADR-194, ADR-334 point 7). The match names every origin, so a new one does not
+        // operator. The match names every origin, so a new one does not
         // compile until it is placed (L2F-001).
         match command.map(|command| command.origin) {
             Some(
@@ -1847,7 +1845,7 @@ impl ControlStore {
     }
 
     /// Record `base` and `base_checksum` as the header base of `journal`, which a prune raised in
-    /// its file (ADR-151). The file comes first, so the ledger records a base at or below the file
+    /// its file. The file comes first, so the ledger records a base at or below the file
     /// at every step.
     ///
     /// The ledger refuses a journal that it does not record, or does not record in place, a journal
@@ -1966,7 +1964,7 @@ impl ControlStore {
         raw.map(|raw| journal_row(&journal, raw)).transpose()
     }
 
-    /// The journals that the chain of `zone` reads, in the order of recording (ADR-079): each
+    /// The journals that the chain of `zone` reads, in the order of recording: each
     /// journal of the zone, each journal that names no zone, each journal that `named` holds, and
     /// each journal of another zone that a link joins to one of those. `named` holds the journals
     /// that the header of the file of the zone names: its own, and the one it replaces. Each comes
@@ -2118,7 +2116,7 @@ impl ControlStore {
     /// command that makes no revision, such as a change of the records of a zone, is not one.
     ///
     /// One row rather than a page of them, because `/health` asks this on every
-    /// check (`09-http-api.md`). Reading the audit page to find it would read two
+    /// check. Reading the audit page to find it would read two
     /// hundred rows to use one.
     pub fn last_failure(&self) -> Result<Option<Recorded>, StoreError> {
         let connection = self.lock();
@@ -2135,7 +2133,7 @@ impl ControlStore {
 
     /// The newest revision whose command activated, or `None` where no revision ever ran. A start
     /// with no pointer asks it: a ledger that ran a revision lost its pointer, and one that never
-    /// ran one holds only the attempts of a first start (ADR-199).
+    /// ran one holds only the attempts of a first start.
     pub fn last_activated(&self) -> Result<Option<u64>, StoreError> {
         let highest: Option<i64> = self
             .lock()
@@ -2161,7 +2159,7 @@ impl ControlStore {
     ///
     /// One page at a time: `before` keeps the rows with a smaller revision, and the next page
     /// takes the smallest revision of this one. A row that arrives between two reads is newer than
-    /// both pages, so it moves no row of a later page (`04-revision-history.md`).
+    /// both pages, so it moves no row of a later page.
     pub fn revisions(
         &self,
         before: Option<u64>,
@@ -2191,7 +2189,7 @@ impl ControlStore {
     /// The audit trail: every command but an RFC 2136 update, newest first, with its origin, its
     /// time, its outcome and its revision, where it made one. A DHCP server renews a name every few
     /// seconds, and those rows would push what an operator did off the page. A change of records
-    /// through the API stays, with no revision (ADR-075).
+    /// through the API stays, with no revision.
     pub fn audit(&self, since: i64, limit: usize) -> Result<Vec<Recorded>, StoreError> {
         let connection = self.lock();
         let mut statement = connection
@@ -2209,7 +2207,7 @@ impl ControlStore {
     }
 }
 
-/// What the ledger holds of one journal (ADR-079).
+/// What the ledger holds of one journal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JournalRow {
     /// `None` for a row from before migration 5. The header of the file gives the zone then.
@@ -2223,7 +2221,7 @@ pub struct JournalRow {
     /// The file was put in place once, and synced. It says nothing of whether the file is there
     /// now.
     pub in_place: bool,
-    /// What the writer of a cut or a remake read of the journal that it replaced (ADR-309), or
+    /// What the writer of a cut or a remake read of the journal that it replaced, or
     /// `None`: a first journal, or a row from before migration 19.
     pub freeze_read: Option<FreezeRead>,
 }
@@ -2381,7 +2379,7 @@ fn insert_first_revision(
     Ok(())
 }
 
-/// How a journal replaces another (ADR-079). A cut keeps the frames of `from` up to `at`, and its
+/// How a journal replaces another. A cut keeps the frames of `from` up to `at`, and its
 /// header base. A remake keeps no frame, and it can replace no journal at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Replacement {
@@ -2390,7 +2388,7 @@ pub enum Replacement {
 }
 
 /// What the writer of a cut or a remake read of the journal that it replaced, so the start can
-/// tell whether the freeze state of the zone carried over (ADR-309).
+/// tell whether the freeze state of the zone carried over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FreezeRead {
     /// It read that journal whole to its known end, that journal was itself certain, and the new
@@ -2500,7 +2498,7 @@ fn acme_entry_of(
     Ok(AcmeEntry { action, digest })
 }
 
-/// What a command of the record of an ACME challenge does, as the ledger keeps it (ADR-082).
+/// What a command of the record of an ACME challenge does, as the ledger keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AcmeAction {
     /// It adds the record.
@@ -2538,7 +2536,7 @@ pub struct AcmeTxt {
 }
 
 /// The audit row of a journal command, such as `tadoru zone journal remake`, which the ledger
-/// writes in the transaction that records its journal (ADR-079).
+/// writes in the transaction that records its journal.
 #[derive(Debug, Clone, Copy)]
 pub struct JournalCommand<'a> {
     /// The identifier of the command, new for each run.
@@ -2893,7 +2891,7 @@ pub mod testing {
 }
 
 /// A build without debug assertions holds no module above. A twin of its name makes such a build fail to
-/// compile where the gate is lost (`04-command-write-path.md`).
+/// compile where the gate is lost.
 #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
 mod testing {}
 
@@ -3369,7 +3367,7 @@ mod tests {
         CommandId::new(text).expect("a test identifier is not empty")
     }
 
-    /// The newest attempt of an identifier decides what a repeat gets (ADR-200). A refusal is
+    /// The newest attempt of an identifier decides what a repeat gets. A refusal is
     /// the answer unless the caller asks for a new attempt, a row that landed or that has not
     /// settled is always the answer, and a new attempt takes the revision in its name.
     #[test]
@@ -3553,7 +3551,7 @@ mod tests {
             store.record(&id("api:a#2"), &api(), "x", 100).is_err(),
             "the name of an attempt was recorded as chosen"
         );
-        // A `#` that no digits follow is no identifier at all (decision 490).
+        // A `#` that no digits follow is no identifier at all.
         for chosen in ["plain#", "#"] {
             assert!(CommandId::new(chosen).is_none(), "{chosen}");
         }
@@ -4809,7 +4807,7 @@ mod tests {
         rows
     }
 
-    /// Migration 19 gives each journal of an older ledger no reading of its freeze state (ADR-309):
+    /// Migration 19 gives each journal of an older ledger no reading of its freeze state:
     /// a first journal, a cut and a remake, written at migration 18 as an older build wrote them,
     /// each read `None` after the open, and their links stay. The control: a remake recorded after
     /// the open reads what its writer stated.
@@ -4953,8 +4951,8 @@ mod tests {
         (dir, store)
     }
 
-    /// A journal command records its audit row in the transaction of its journal and link
-    /// (ADR-079): `activated`, so it waits for nothing, finished when it ran, naming the zone, and
+    /// A journal command records its audit row in the transaction of its journal and link:
+    /// `activated`, so it waits for nothing, finished when it ran, naming the zone, and
     /// in the audit. A link that the ledger refuses writes no row and no journal. An identifier
     /// recorded already, and the origin of a dynamic update, are refused with nothing written.
     #[test]
@@ -5126,7 +5124,7 @@ mod tests {
     /// A prune raises the base of a journal in place, up alone: the ledger takes a higher base,
     /// and the same base with its checksum again as no change. It refuses a lower base, the same
     /// base with another checksum, a journal not in place and a journal it does not record, and
-    /// each refusal writes nothing (ADR-151).
+    /// each refusal writes nothing.
     #[test]
     fn a_pruned_base_moves_up_alone() {
         let (_dir, store) = store();
@@ -5168,8 +5166,7 @@ mod tests {
     /// A cut of a file whose base a prune raised, where a crash came before the ledger took it,
     /// keeps the base of the file. The ledger raises the row of the journal it replaces to that
     /// base in the same transaction. A cut below the base that the ledger records, and one above
-    /// the base of a journal that was never in place, are refused, with nothing written
-    /// (ADR-151).
+    /// the base of a journal that was never in place, are refused, with nothing written.
     #[test]
     fn a_cut_takes_the_base_of_a_pruned_file() {
         let (_dir, store) = store();
@@ -5417,7 +5414,7 @@ mod tests {
     /// goes from an older journal to a newer one of the same zone, at most one link leaves a
     /// journal, a remake keeps no point, and a refused step was a refusal of the ledger that
     /// changed nothing. A cut keeps at least the base of the journal it replaces. A prune raises
-    /// the base of any journal in place that nothing replaces, a remake too (ADR-151), so the walk
+    /// the base of any journal in place that nothing replaces, a remake too, so the walk
     /// holds no rule of the base of a remake.
     #[test]
     fn links_keep_their_rules_over_any_order_of_writes() {

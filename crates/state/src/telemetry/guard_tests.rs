@@ -115,7 +115,7 @@ fn a_store_in_memory_takes_four_readers_at_once() {
     assert!(began.elapsed() >= READ_WAIT);
 
     // A reader that waits gets the place that one gives back at once, not at the end of its wait:
-    // with no wake-up it would wait the whole of `READ_WAIT` (review SR-A-011).
+    // with no wake-up it would wait the whole of `READ_WAIT`.
     let store = telemetry.store.clone();
     let waiting = std::thread::spawn(move || {
         let reader = store.reader().map(|_| ());
@@ -185,7 +185,7 @@ fn a_sort_past_its_guard_is_stopped_and_the_store_goes_on() {
     let (telemetry, _fake) = started(&roots, Storage::Memory);
     let reader = telemetry.store.reader().unwrap();
     // The peak, not the size after the sort: SQLite frees its sorter when the statement ends.
-    // Writing 5 to clear_refs sets the peak to the size now (review SR-A-010).
+    // Writing 5 to clear_refs sets the peak to the size now.
     std::fs::write("/proc/self/clear_refs", b"5").unwrap();
     let before = resident();
     let sorted = reader.connection.query_row(
@@ -229,7 +229,7 @@ fn status_kib(field: &str) -> u64 {
 }
 
 /// A baseline that does not read is taken at the first check, and a size that does not read stops
-/// the statement (review SR-A-008). Break: take 0 as the baseline, and the first check stops a
+/// the statement. Break: take 0 as the baseline, and the first check stops a
 /// statement that grew nothing.
 #[test]
 fn a_guard_whose_measure_fails_measures_again_or_stops_the_statement() {

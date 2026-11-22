@@ -57,7 +57,7 @@ export type SettingsForm = {
   refusal: Refusal | null
   // The last save gave no outcome, and its key waits on the draft.
   unknown: boolean
-  // The dry run of the review (ADR-036), or null before the review opens,
+  // The dry run of the review, or null before the review opens,
   // and after an edit, a read or a save.
   check: Check | null
   // Sends the dry run, as "Review and save" opens.
@@ -77,8 +77,8 @@ const NO_CHANGES: Changes = { changes: [], errors: {} }
 // state, because the cache drops the query when its page goes (gcTime 0).
 // The form tells useUnsaved the count, so the shell asks before it leaves a
 // page with changes. A scope keeps the fields of its keys alone, for a page
-// that shows a part of a file, such as the sources of blocking.toml
-// (ADR-040). With no scope, the form shows the whole file.
+// that shows a part of a file, such as the sources of blocking.toml.
+// With no scope, the form shows the whole file.
 export function useSettingsForm(file: SettingsFile, scope?: readonly string[]): SettingsForm {
   const { t } = useTranslation()
   const [form, dispatch] = useReducer(nextForm, NO_FORM)
@@ -105,9 +105,9 @@ export function useSettingsForm(file: SettingsFile, scope?: readonly string[]): 
   const life = useUnmountSignal()
   const { mutateAsync: sendCheck } = useMutation(checkChange(file))
 
-  // The dry run of the review (ADR-036), as it opens and after a read while
+  // The dry run of the review, as it opens and after a read while
   // it is open. checkStart takes the key of the draft, as the save does, and
-  // keeps it in checked, never in pending (ADR-023). The deadline of one try
+  // keeps it in checked, never in pending. The deadline of one try
   // of a save, or a network problem, gives unsettled.
   const runCheck = useCallback(async (): Promise<void> => {
     const now = latest.current
@@ -182,7 +182,7 @@ export function useSettingsForm(file: SettingsFile, scope?: readonly string[]): 
   const saver = useMutation(saveChange(file))
   const { mutateAsync: sendSave } = saver
 
-  // The save of the form (ADR-023). The key stays on the draft until the
+  // The save of the form. The key stays on the draft until the
   // outcome is known or the body changes: a save after no answer sends the
   // same key, so the change never applies twice. The mutation puts the
   // outcome into the form before it marks the file stale, so the read again

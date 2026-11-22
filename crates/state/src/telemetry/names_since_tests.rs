@@ -1,5 +1,5 @@
 //! How far back the names of the top lists reach: `names_since` of `top` and `top-blocked` in each
-//! state of the lists (`10-web-console/07-hourly-stats.md`, "How far back the names reach"). The
+//! state of the lists. The
 //! harness of `live_tests.rs`, with no writer thread.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]

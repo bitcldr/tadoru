@@ -494,7 +494,7 @@ fn the_walk_ends_at_a_journal_that_a_statement_binds() {
 
 /// The reason of each doubt names the command with its flags: `--not-frozen` for each, and
 /// `--frozen-at <serial>` for a journal that does not read and for a replaced one, not for a gone
-/// journal, which no freeze can be stated for (ADR-315). Break: the reasons of task 12.
+/// journal, which no freeze can be stated for. Break: the reasons of task 12.
 #[test]
 fn the_reason_of_each_doubt_names_the_command_with_its_flags() {
     let id = super::waits::example();

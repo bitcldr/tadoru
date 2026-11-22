@@ -16,7 +16,7 @@ struct Reader {
 }
 
 /// Wait, within [`DEADLINE`], until `count` readers wait inside `Gate::enter`, so a test frees
-/// the gate only once they wait there (review PS-A-009).
+/// the gate only once they wait there.
 fn until_waiting(gate: &Gate, count: usize) {
     let began = Instant::now();
     while gate.waiting() < count {

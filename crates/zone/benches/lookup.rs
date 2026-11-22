@@ -1,8 +1,8 @@
 //! The lookup inside one zone, with cuts and a DNAME and without them.
 //!
 //! `Zone::look_up` walks the suffixes of the question from the apex down where the zone holds a cut
-//! or a DNAME, and skips the walk where it holds neither
-//! (`docs/09-authoritative-zones/01-zone-lookup.md`). This benchmark holds both halves of that rule.
+//! or a DNAME, and skips the walk where it holds neither.
+//! This benchmark holds both halves of that rule.
 //! A zone with neither must cost what it did before cuts existed. The walk in a zone with them is
 //! the price of a delegation, and this is where that price is measured.
 //!

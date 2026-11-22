@@ -6,8 +6,7 @@
 //! FIN. The answer is the whole stream: one length-prefixed message and then FIN, with nothing
 //! after it. Anything else is a protocol error, which closes the connection with
 //! `DOQ_PROTOCOL_ERROR` (RFC 9250 section 4.3.3). A query that stops waiting cancels its stream
-//! with `DOQ_REQUEST_CANCELLED` (section 4.3.1)
-//! (`08-encrypted-transports/04-encrypted-forwarders.md`).
+//! with `DOQ_REQUEST_CANCELLED` (section 4.3.1).
 //!
 //! This module works on the bytes of a message. The caller writes the query and reads the answer,
 //! with the same checks that a TCP answer passes.

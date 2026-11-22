@@ -1,5 +1,5 @@
 //! The reader of the body of `PUT /api/node/secrets/{name}`: one JSON object with one member,
-//! `value`, whose value is a string (ADR-343 point 9, review SR-P-001).
+//! `value`, whose value is a string.
 //!
 //! A visitor of a map alone reads it, so a body that is not an object, such as `["value"]`, never
 //! reaches a visitor of a sequence. The value goes into a [`Secret`] at the first copy that this

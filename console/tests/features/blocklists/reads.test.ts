@@ -304,7 +304,7 @@ for (const [what, answer, saved] of [
 }
 
 // After an unknown outcome and a newer read, the resend of the same request sends the key and the
-// tag of its first try, so it never writes over a list that another session uploaded (UP-A-001).
+// tag of its first try, so it never writes over a list that another session uploaded.
 test("the resend after an unknown outcome sends the first If-Match and the first key", async () => {
   const sent: { tag: string | null; key: string | null }[] = []
   const answers = [
@@ -336,7 +336,7 @@ test("the resend after an unknown outcome sends the first If-Match and the first
 })
 
 // A 500 of the upload can name a command whose write did not end, so the page takes it as an
-// unknown outcome and keeps the key (decision 510).
+// unknown outcome and keeps the key.
 test("a 500 of the upload is an unknown outcome", async () => {
   const internal = () => problem(500, { type: "/problems/internal", title: "The upload did not finish", status: 500 })
   const { urls, send } = server(internal)

@@ -1,4 +1,4 @@
-//! The routes that read the zones of an operator (`09-authoritative-zones/07-zone-types.md`): the
+//! The routes that read the zones of an operator: the
 //! list, one zone, the records of a zone in pages, and its export. Each reads the revision that the
 //! server runs, with the zones that its updates published since, and writes nothing. The list and
 //! one zone hold the stub zones too, and one stub zone gives where its servers come from and where
@@ -173,7 +173,7 @@ pub struct TransferRuleRow {
     pub from: Vec<String>,
 }
 
-/// One ANAME owner of a zone, and where its set stands (`09-authoritative-zones/03-aname.md`).
+/// One ANAME owner of a zone, and where its set stands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct AnameRow {
     /// The owner, with its final dot. A wildcard owner is written as one.
@@ -219,7 +219,7 @@ pub enum ZoneKind {
     /// The records are in `records.zone` of this server.
     Primary,
     /// A stub zone: no answer of its own, only the servers that the walk starts at for the names
-    /// under it (ADR-072). It takes no update and no change of records, so its `state` is
+    /// under it. It takes no update and no change of records, so its `state` is
     /// `static`.
     Stub,
 }
@@ -809,7 +809,7 @@ pub struct RecordLine {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false, example = 1_793_534_400)]
     pub modified_at: Option<u64>,
-    /// The time of the `;refreshed=` mark of a record that ages (ADR-156), in seconds since 1970.
+    /// The time of the `;refreshed=` mark of a record that ages, in seconds since 1970.
     /// Absent on a record that does not age, and on a record that is turned off. A refresh moves
     /// it and leaves `modified_at`. The mark is part of the files of the zone, so a refresh moves
     /// the version and the entity tag, and one version gives one `refreshed_at`.
@@ -917,7 +917,7 @@ pub async fn records(
     let lines = lines_of(zone);
     let next = (from.saturating_add(limit) < lines.len()).then(|| from + limit);
     // The times of the changes come from the view of the version, so a page never takes a time
-    // from other records. They are outside the version and the entity tag (ADR-307 Decision 12),
+    // from other records. They are outside the version and the entity tag,
     // unlike the notes and the refresh marks, which the zone of the version holds.
     let times = view.times_of(&id);
     let records: Vec<RecordLine> = lines
@@ -1069,7 +1069,7 @@ enum LineOf<'z> {
 
 impl Line<'_> {
     /// The line with the time of its record in `times`, where `times` holds a row of the record
-    /// with its lifetime and its off flag (ADR-307 Decision 10), and the notes of its record in
+    /// with its lifetime and its off flag, and the notes of its record in
     /// the zone: its comment, and its expiry time where the zone has `record_expiry`. A page reads
     /// the notes of its own lines alone.
     fn timed(
@@ -1502,7 +1502,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-        // The tag names the revision and its record (ADR-099).
+        // The tag names the revision and its record.
         let tag = response.headers()[header::ETAG]
             .to_str()
             .unwrap()
@@ -1825,7 +1825,7 @@ pub(crate) mod tests {
 
     /// The list holds each zone of an operator by id, with its kind, its state, its freeze, its
     /// serving state and its counts. It carries no entity tag, because its states move with no new
-    /// revision (ADR-099).
+    /// revision.
     #[tokio::test]
     async fn the_zones_are_listed_with_their_state() {
         let (_dir, router) = four_zones();
@@ -2304,7 +2304,7 @@ pub(crate) mod tests {
     }
 
     /// The kernel's word on the socket proves a reader of the four read routes, with no
-    /// credential, and `HEAD` of a read follows its `GET` (ADR-087). A caller off the socket with
+    /// credential, and `HEAD` of a read follows its `GET`. A caller off the socket with
     /// no credential stays a 401, as the test above says.
     #[tokio::test]
     async fn a_caller_on_the_socket_reads_the_zones() {
@@ -2843,7 +2843,7 @@ pub(crate) mod tests {
     }
 
     /// A zone without `record_expiry` can hold an expiry time all the same: the replay of a
-    /// journal frame keeps the time of its note whatever the key (RE-A-007). The page then gives
+    /// journal frame keeps the time of its note whatever the key. The page then gives
     /// the comment of the record and no `expires_at` (review RR15-A-003). Break: the expiry time
     /// read with no check of the key.
     #[test]

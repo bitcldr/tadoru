@@ -213,7 +213,7 @@ async fn a_mark_lowers_only_a_datagram_and_never_raises_a_setting() {
 /// A reply of about 2000 bytes on the wire is more than one packet of 1500 bytes carries, so it
 /// proves that the path carries fragments, and the server loses its mark, though its OPT record
 /// offers 1232 and the query offered 1232. A reply of about 1300 bytes fits one packet, and one of
-/// about 200 bytes proves nothing either: both marks stay (decision 436). Breaks: judge by the size
+/// about 200 bytes proves nothing either: both marks stay. Breaks: judge by the size
 /// the OPT record of the reply offers, and the large reply forgets nothing; compare the length
 /// with 1232, and the reply of 1300 bytes forgets its mark.
 #[tokio::test(flavor = "multi_thread")]

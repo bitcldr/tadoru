@@ -1,5 +1,4 @@
-//! The DNS client: one question that a person asks of one server that they name
-//! (`11-console-parity/03-dns-client.md`, ADR-338).
+//! The DNS client: one question that a person asks of one server that they name.
 //!
 //! This holds the query and its server ([`ClientQuery`]), the rule that each attempt meets before
 //! its socket opens ([`Gate`]), the rules of a reply on its octets ([`Sent::judge`]), and what the
@@ -185,8 +184,7 @@ pub struct ClientQuery {
     pub attempt_time: tadoru_core::AttemptTime,
 }
 
-/// How a query is padded, so its length says less about the name that it asks
-/// (`11-console-parity/03-dns-client.md`, decision 494).
+/// How a query is padded, so its length says less about the name that it asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueryPadding {
     /// No padding: plain UDP and TCP, and DoT or DoH where the query has no OPT record to hold it.

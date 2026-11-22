@@ -1,13 +1,13 @@
 //! DNS wire format: parse and build DNS messages.
 //!
-//! Rules for this crate (docs/00-project/01-architecture.md):
+//! Rules for this crate:
 //! - No IO, no async, no tokio. Bytes in, structures out, and back.
 //! - Zero-copy where possible: parsed types borrow the packet buffer.
 //! - Never panics on network input; every entry point is fuzzed.
 //! - Unknown record types round-trip losslessly (RFC 3597).
 //!
 //! Beside the wire format it holds [`IpNet`], an address or a range of them, which `zone` needs and
-//! `zone` reaches nothing but this crate (ADR-073).
+//! `zone` reaches nothing but this crate.
 //!
 //! Implementation follows docs/01-wire-format-and-transports/ in file order.
 

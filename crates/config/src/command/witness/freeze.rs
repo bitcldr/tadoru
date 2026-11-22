@@ -9,7 +9,7 @@
 //! journal again. Where the process holds the witness, every publish stops a zone in doubt with
 //! [`STOP_FREEZE_UNCERTAIN`] until the process ends, by its id, so no serve gate judges it and no
 //! `SerialMove` writes into a zone that an operator froze. `tadoru zone journal settle-freeze` is
-//! the way out: a statement of the operator that binds a journal of the zone (ADR-315). A start
+//! the way out: a statement of the operator that binds a journal of the zone. A start
 //! trusts the reading of a journal that an activated statement binds, and a cut or a remake
 //! carries the statement where it records `read`, since the statement makes the journal that it
 //! replaced certain.
@@ -49,7 +49,7 @@ pub(in crate::command) enum ReplacedBy {
     Unknown(String),
 }
 
-/// What the start found of the freeze state of the zones (ADR-309).
+/// What the start found of the freeze state of the zones.
 #[derive(Debug, Default)]
 pub(in crate::command) struct FreezeDoubts {
     /// Each zone that the start, or a generation of this process, read, in doubt or not.
@@ -82,7 +82,7 @@ impl FreezeDoubt {
     }
 
     /// The reason of the stop of zone `id`, with its way out: `tadoru zone journal settle-freeze`
-    /// with its flags. A gone journal takes `--not-frozen` alone (ADR-315).
+    /// with its flags. A gone journal takes `--not-frozen` alone.
     pub(in crate::command) fn reason(&self, id: &zone::ZoneId) -> String {
         let command = format!("tadoru zone journal settle-freeze {id}");
         let both = format!(
@@ -127,7 +127,7 @@ impl FreezeDoubt {
 }
 
 impl ConfigManager {
-    /// Keep `doubts`, what the reading of each zone of `read` found (ADR-309), for the whole
+    /// Keep `doubts`, what the reading of each zone of `read` found, for the whole
     /// process: the start gives every zone that it read, and a generation each zone that it brings
     /// to serve under an id that this process did not read. A doubt that the process holds stays,
     /// so a zone deleted and made again under its id stays in doubt. Each new doubt logs its line:
@@ -170,8 +170,8 @@ impl ConfigManager {
         }
     }
 
-    /// The doubt that the ledger gives the journal `current` of zone `id`, which reads it whole
-    /// (ADR-309): back from `current` over each cut, to the journal that began its numbering, a
+    /// The doubt that the ledger gives the journal `current` of zone `id`, which reads it whole:
+    /// back from `current` over each cut, to the journal that began its numbering, a
     /// first journal or a remake. A cut or a remake whose writer did not record `read` or `held`
     /// is a doubt, and so is one of an older build, which recorded nothing, a journal that the
     /// ledger does not hold, a row that names another zone, and a read of the ledger that fails.
@@ -228,7 +228,7 @@ impl ConfigManager {
                 Some(_) | None => {}
             }
             // A statement of the operator that binds this journal makes its reading certain, and
-            // the walk reached it over writers that read what they replaced (ADR-315).
+            // the walk reached it over writers that read what they replaced.
             if let Some(statement) = self.statement_binding(id, Some(journal), false) {
                 return Ok(Some(statement));
             }
@@ -260,8 +260,8 @@ impl ConfigManager {
     }
 
     /// The doubt of the freeze state of zone `id` that a reading `reader` gives: a journal that is
-    /// `gone`, or the walk back from `journal`, the journal that it read whole (ADR-309 point 4),
-    /// each with the statements of the operator (ADR-315). Every reader takes it: the start, a
+    /// `gone`, or the walk back from `journal`, the journal that it read whole,
+    /// each with the statements of the operator. Every reader takes it: the start, a
     /// generation of an id that the process did not read, and a command with the server stopped.
     /// Where a statement settles a doubt, the start logs it.
     pub(in crate::command) fn doubt_of_reading(
@@ -318,8 +318,8 @@ impl ConfigManager {
         doubt
     }
 
-    /// The activated statement of zone `id` that binds `journal`, where the ledger holds one
-    /// (ADR-315). With `gone`, only a statement made over a gone journal counts: a statement over
+    /// The activated statement of zone `id` that binds `journal`, where the ledger holds one.
+    /// With `gone`, only a statement made over a gone journal counts: a statement over
     /// a journal that read says nothing of the frames that the journal took after it and then
     /// lost with its file. A ledger that cannot be read gives none, so the doubt stands.
     pub(in crate::command) fn statement_binding(
@@ -341,7 +341,7 @@ impl ConfigManager {
     }
 
     /// The journal that a statement of a gone journal of zone `id` binds: the journal of the zone
-    /// that the ledger records last, or `None` where it records none (ADR-315). Any journal that a
+    /// that the ledger records last, or `None` where it records none. Any journal that a
     /// writer records for the zone after the statement is another, so the statement then binds
     /// nothing. A ledger that cannot be read gives the id of zeros, which no statement binds.
     pub(in crate::command) fn gone_journal(&self, id: &zone::ZoneId) -> Option<[u8; 16]> {
@@ -367,7 +367,7 @@ impl ConfigManager {
 
     /// Whether this process read the freeze state of zone `id`, at its start or in a generation,
     /// and found no doubt: the command applier then makes a missing journal of the zone again as
-    /// `held` (ADR-309 point 3).
+    /// `held`.
     pub(in crate::command) fn freeze_state_held(&self, id: &zone::ZoneId) -> bool {
         let held = self
             .freeze_doubts
@@ -379,7 +379,7 @@ impl ConfigManager {
     /// The freeze state of journal `from` of zone `id`, where `bytes` hold it whole to its known
     /// end: a header of this zone and of that journal, no damage and no short frame, its marks in
     /// the order that a writer makes, and no sequence past its end that the ledger or a head of
-    /// this process knows (ADR-309 point 2). `None` where any of that fails, or the ledger cannot
+    /// this process knows. `None` where any of that fails, or the ledger cannot
     /// say.
     pub(in crate::command) fn whole_state(
         &self,
@@ -425,7 +425,7 @@ impl ConfigManager {
 
     /// The reason of the doubt of the freeze state of zone `id`, whose journal is not there, before
     /// the first replay of this process, as the replay of the start would find it, where the
-    /// process holds the serial witness (task 12h). The pass of the start adopts the edits that
+    /// process holds the serial witness. The pass of the start adopts the edits that
     /// wait before the replay reads the journals, so it asks here for each zone whose files changed.
     /// The journal is gone where the running revision marks or lists the zone, or the ledger records
     /// one in place, as the replay reads it, unless a statement made over a gone journal binds it.
@@ -481,7 +481,7 @@ impl ConfigManager {
     }
 }
 
-/// What a cut or a remake records of the journal that it replaces (ADR-309 point 2): `read` where
+/// What a cut or a remake records of the journal that it replaces: `read` where
 /// it read that journal `whole`, that journal was itself `certain`, and the new journal `kept` its
 /// freeze state, and else `unread`.
 pub(in crate::command) fn read_of(whole: bool, certain: bool, kept: bool) -> state::FreezeRead {

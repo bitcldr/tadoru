@@ -26,7 +26,7 @@ type DonutProps<Key extends string> = {
   title: string
   panel: Panel<DonutData<Key>>
   // The words, the meaning and the color of each part, by its key: the parts by source of "How
-  // answered" (ADR-059), and the categories of ADR-058 for the record types, the response codes
+  // answered", and the categories of ADR-058 for the record types, the response codes
   // and the transports.
   looks: Readonly<Record<Key, PartLook>>
   // The key of the line of the queries that no part counts, `missing` of the donut, under the
@@ -55,9 +55,9 @@ type Active = { key: string; on: "ring" | "legend" } | null
 // A donut of parts, with the queries in the hole. The legend
 // gives the words, the number and the percent of each part, so a color is
 // never alone. Each row is a button that opens a popover with the meaning of
-// its part and more facts (decision 216), so a keyboard or a screen reader
+// its part and more facts, so a keyboard or a screen reader
 // misses nothing that the tip of the ring shows. Recharts writes style attributes, which the
-// content security policy refuses in the HTML (ADR-017). So the ring draws
+// content security policy refuses in the HTML. So the ring draws
 // only in the browser, after its data arrives.
 export function Donut<Key extends string>({ title, panel, looks, missingKey, note, link, retry }: DonutProps<Key>) {
   const { t } = useTranslation()
@@ -245,7 +245,7 @@ type PartInfoProps = {
 // close the popover, and the focus goes back to the row. The popover gives the
 // words, the number and the percent with their labels, the meaning, its facts,
 // and then what the part holds, so a fact defines a term, such as the time to
-// live, before a row uses it (decision 241). It is never wider than the screen, so it fits at
+// live, before a row uses it. It is never wider than the screen, so it fits at
 // 360 px.
 function PartInfo({ detail, rows, lit, open, onOpenChange }: PartInfoProps) {
   const { t, i18n } = useTranslation()

@@ -11,13 +11,13 @@
 //! - The text is up to four files. Each of the first three NUL bytes ends one, and the last file
 //!   holds the rest of the text, any NUL in it included. The first file is `records.zone`, and the
 //!   rest are the files of [`INCLUDED`], which an `$INCLUDE` line of the text can name. A text with
-//!   no NUL is one file, as every input was before the reader took includes
-//!   (`09-authoritative-zones/04-zone-files.md`). A refusal and a warning about a file that no
+//!   no NUL is one file, as every input was before the reader took includes.
+//!   A refusal and a warning about a file that no
 //!   include reads each name a file that the input gave.
 //! - A zone that read holds no more records than the limit, and holds a SOA at its apex.
 //! - The records of a transfer of a zone that read keep the rules of
 //!   `tests/support/transfer_rules.rs`: the SOA at both ends and nowhere else, each record of
-//!   [`Zone::holds`] once, and the transferable part of the digest (`12-zone-replication/02-axfr.md`).
+//!   [`Zone::holds`] once, and the transferable part of the digest.
 //! - Every record the zone holds comes back from its owner and its type, record by record. The
 //!   expectation comes from [`Zone::holds`], which is the records themselves, rather than from a
 //!   second lookup. Review found the earlier oracle read out of `look_up`: a reader that answered
@@ -28,18 +28,18 @@
 //! - A name no line wrote is `Missing` rather than `NoData`, and so is a name from another zone.
 //! - The zone covers its own apex, which is what makes `Zones::covering` able to find it.
 //! - A name at or below a cut answers the referral, for every type it is asked for here. The
-//!   names below a cut belong to the zone below (`09-authoritative-zones/01-zone-lookup.md`).
+//!   names below a cut belong to the zone below.
 //! - The text of `records.zone` read as a `stub.zone` gives a learned stub or a refusal, never a
 //!   panic. A learned stub holds the rules of a stub, its timers within their bounds, a text that
-//!   reads back equal, and a state that follows its age (`07-zone-types.md`).
+//!   reads back equal, and a state that follows its age.
 //! - The text of `records.zone` read as a static stub gives the servers or a refusal, never a
 //!   panic. Servers that read are one to eight, each with eight addresses at most, none twice, and
 //!   one at least reachable: outside the zone, or with an address. A refusal of a line names a
-//!   line (`09-authoritative-zones/07-zone-types.md`).
+//!   line.
 //! - The export of the zone reads back into the same records, each name in its case, the same
 //!   ANAME sets, the same records turned off and the same comments, where it fits the text one
-//!   zone reads (`09-authoritative-zones/04-zone-files.md`).
-//! - The comment of a record (ADR-334 point 1). In a zone of one file, each record, served or
+//!   zone reads.
+//! - The comment of a record. In a zone of one file, each record, served or
 //!   turned off, has the comment that the oracle of `tests/support/comment_rules.rs` reads from the
 //!   last line of its entry, the SOA as the comment of the SOA, and no record has another. The
 //!   text with every comment taken out reads as the same zone, with no comment.
@@ -50,28 +50,25 @@
 //!   reads as the same records without the key, where no record has an expiry time. A refusal of
 //!   an `;expires=` mark comes only with the key, and names a line that holds `;expires=`. Any other
 //!   refusal with the key is the refusal of the same text without it. A zone that reads serves an
-//!   NS of the apex with no expiry time, and a text refused for that rule reads without the key
-//!   (ADR-334 point 5).
-//! - No record is served and turned off at once, by its owner without case, its type and its data
-//!   (ADR-069).
-//! - A `;refreshed=` mark changes no record (ADR-156). In a zone of one file, an entry has a mark
+//!   NS of the apex with no expiry time, and a text refused for that rule reads without the key.
+//! - No record is served and turned off at once, by its owner without case, its type and its data.
+//! - A `;refreshed=` mark changes no record. In a zone of one file, an entry has a mark
 //!   exactly where its comment opens with `;refreshed=`, the mark holds the time that an oracle of
 //!   this target reads from its text, and the records carry each time at the place of its entry.
 //!   The text with each mark made a plain comment of the same length reads as the same zone, with
 //!   no time. A refusal of a mark names a line that holds `;refreshed=`.
 //! - A zone that a set of one takes, the set takes stopped too, and the zone in it is stopped. A set
-//!   reads a stopped zone by its name alone, so a stop never adds a refusal
-//!   (`09-authoritative-zones/05-dynamic-updates.md`).
+//!   reads a stopped zone by its name alone, so a stop never adds a refusal.
 //! - `Zones::unchecked` and then `UncheckedZones::check` give a set of one what `Zones::new` gives:
-//!   the same set, or the same refusal (`09-authoritative-zones/01-zone-lookup.md`).
-//! - A backslash at the very end of a file that escapes nothing (ADR-173). The reader never refuses
+//!   the same set, or the same refusal.
+//! - A backslash at the very end of a file that escapes nothing. The reader never refuses
 //!   with `Problem::DanglingEscape`. `Zone::check_new_text` of each file of the input refuses with
 //!   it alone, where the file ends in an odd run of backslashes, at its last line. In a zone that
 //!   read, each file that an `$INCLUDE` reached warns with `ZoneWarning::DanglingEscape` exactly
 //!   where that check refuses it, at the same line. Where the byte before that backslash is part of
 //!   its word, the input without the backslash reads as the same zone, with no such warning for the
 //!   file. The export of a zone never ends so.
-//! - A backslash right before a CRLF line end, which escapes the CR (ADR-174). The scan of the
+//! - A backslash right before a CRLF line end, which escapes the CR. The scan of the
 //!   zone crate (`crlf_escapes_for_fuzzing`) names each, and the independent oracle of
 //!   `tests/support/escape_rules.rs`, which reads quotes, comments and escapes of its own, names the
 //!   same places (review REC-002). `Zone::check_new_text` of each file refuses what the oracle
@@ -186,7 +183,7 @@ fn content(zone: &Zone) -> (Vec<String>, Vec<String>) {
             )
         })
         .collect();
-    // The records turned off are part of what the export must carry back (ADR-069).
+    // The records turned off are part of what the export must carry back.
     records.extend(zone.turned_off().iter().map(|record| {
         let mut wire = Vec::new();
         record.rdata.write(&mut wire);
@@ -225,7 +222,7 @@ fn identity(record: &Record<'_>) -> (Vec<u8>, RecordType, Vec<u8>) {
 }
 
 /// Whether `error` refuses an `;expires=` mark, or a zone whose marks leave no NS of the apex
-/// without an expiry time (ADR-334 point 5).
+/// without an expiry time.
 fn about_an_expiry(error: &ZoneError) -> bool {
     matches!(error, ZoneError::ApexNsExpiry { .. })
         || matches!(
@@ -318,8 +315,7 @@ fn moment(word: &str) -> Option<u64> {
     Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
 }
 
-/// The rules of the marks of `text`, which read as `zone` with `record_expiry` set to `expiry`
-/// (ADR-156).
+/// The rules of the marks of `text`, which read as `zone` with `record_expiry` set to `expiry`.
 fn marks_hold(text: &str, apex: &Name<'static>, zone: &Zone, expiry: bool) {
     let Some(seen) = marks_for_fuzzing(&files_of(text).0.with_record_expiry(expiry), apex) else {
         return;
@@ -466,7 +462,7 @@ fn with_part(text: &str, name: &str, part: &str) -> String {
 
 /// The line that `Zone::check_new_text` refuses the file `name` of the input `part` at for a
 /// backslash at its very end, or `None`. It checks the text with a blank before each line end, so
-/// no backslash right before a line end, which it refuses first, is left (ADR-174 point 3). A
+/// no backslash right before a line end, which it refuses first, is left. A
 /// refusal is of a backslash at the end alone, and names the file and its last line.
 fn refused_end(name: &str, part: &str) -> Option<usize> {
     let id = ZoneId::new("fuzzed").expect("an id this target writes");
@@ -510,7 +506,7 @@ fn must_mark(part: &str) -> bool {
     run % 2 == 1 && !body.contains([';', '"'])
 }
 
-/// The rules of a backslash at the very end of a file (ADR-173), for the files `names` of the input
+/// The rules of a backslash at the very end of a file, for the files `names` of the input
 /// `text`, read as `zone` at `apex`.
 fn dangling_holds(text: &str, apex: &Name<'static>, names: &[&'static str], zone: &Zone) {
     let unread: HashSet<&str> = zone
@@ -585,7 +581,7 @@ fn dangling_holds(text: &str, apex: &Name<'static>, names: &[&'static str], zone
 }
 
 /// The places of a backslash right before a CRLF line end that the scan names in the file `name` of
-/// the input, `part` (ADR-174), held to the independent oracle of `escape_rules`: the same places,
+/// the input, `part`, held to the independent oracle of `escape_rules`: the same places,
 /// and the refusal of the check of a new text that the oracle gives. That is the first line that
 /// ends in a backslash right before its line end, a CRLF or an LF, with `EscapedLineEnd`, and else
 /// the backslash at the very end, with `DanglingEscape`, and else none (reviews REC-001 and
@@ -619,7 +615,7 @@ fn crlf_places(name: &str, part: &str) -> Vec<(usize, usize)> {
     escapes
 }
 
-/// The rules of a backslash right before a CRLF line end (ADR-174), for the files `names` of the
+/// The rules of a backslash right before a CRLF line end, for the files `names` of the
 /// input `text`, read as `zone` at `apex`.
 fn crlf_holds(text: &str, apex: &Name<'static>, names: &[&'static str], zone: &Zone) {
     let unread: HashSet<&str> = zone
@@ -727,7 +723,7 @@ fuzz_target!(|data: &[u8]| {
         Ok(zone) => zone,
         Err(error) => {
             // The rule of the NS of the apex with no expiry time reads the expiry times, so only
-            // the key refuses for it, and the same text reads without the key (ADR-334 point 5).
+            // the key refuses for it, and the same text reads without the key.
             if matches!(error, ZoneError::ApexNsExpiry { .. }) {
                 assert!(expiry, "the rule of the NS of the apex without the key");
                 let plain = Zone::read_files(
@@ -751,8 +747,8 @@ fuzz_target!(|data: &[u8]| {
                     "the key changed a refusal"
                 );
             }
-            // The reader takes a backslash at the end with a warning, and refuses no file for it
-            // (ADR-173). The check of a new text still holds for each file of the input.
+            // The reader takes a backslash at the end with a warning, and refuses no file for it.
+            // The check of a new text still holds for each file of the input.
             assert!(
                 !matches!(
                     error,
@@ -768,7 +764,7 @@ fuzz_target!(|data: &[u8]| {
                 crlf_places(name, part_of(&text, name).unwrap_or_default());
             }
             // The reader refuses a backslash before an LF line end, never one before a CRLF line
-            // end, which it reads with the CR in the word (ADR-174).
+            // end, which it reads with the CR in the word.
             if let ZoneError::Line {
                 line,
                 file,
@@ -834,7 +830,7 @@ fuzz_target!(|data: &[u8]| {
             return;
         }
     };
-    // The apex keeps one NS record that it serves with no expiry time (ADR-334 point 5).
+    // The apex keeps one NS record that it serves with no expiry time.
     assert!(
         zone.holds().any(|record| record.name == apex
             && record.record_type() == RecordType::NS
@@ -887,15 +883,15 @@ fuzz_target!(|data: &[u8]| {
     }
 
     // The records of a transfer: the SOA at both ends and nowhere else, every record of `holds`
-    // once, and the transferable part of the digest (`12-zone-replication/02-axfr.md`).
+    // once, and the transferable part of the digest.
     let order: Vec<&Record<'static>> = zone.transfer_order().collect();
     let held: Vec<&Record<'static>> = zone.holds().collect();
     if let Some(broken) = transfer_rules::broken(&order, &held, &zone.transferable()) {
         panic!("the transfer of the zone: {broken}");
     }
 
-    // A record is served or turned off, never both, and turned off once, by the identity of a set
-    // (ADR-069). The rule is the reader's, so a zone that read holds it.
+    // A record is served or turned off, never both, and turned off once, by the identity of a set.
+    // The rule is the reader's, so a zone that read holds it.
     let served: HashSet<_> = zone.holds().map(identity).collect();
     let mut off = HashSet::new();
     for record in zone.turned_off() {
@@ -919,7 +915,7 @@ fuzz_target!(|data: &[u8]| {
     // the names of the data are whole in it and its columns padded, so it can be larger than the
     // text it came from. The reader refuses it, and the spec says so.
     let exported = zone.export();
-    // The bound that the writers of a zone count its checkpoint by holds the export (ADR-094).
+    // The bound that the writers of a zone count its checkpoint by holds the export.
     assert!(
         exported.len() as u64 <= zone.text_bound(),
         "an export of {} octets over its bound of {}",
@@ -940,14 +936,14 @@ fuzz_target!(|data: &[u8]| {
         );
         // A comment of a file never holds a word that starts a second mark after a time or an
         // expiry time, which the reader refuses, so the export keeps every comment and every
-        // expiry time (ADR-334 point 1).
+        // expiry time.
         assert_eq!(
             comments(&again),
             comments(&zone),
             "the export changed the comments:\n{exported}"
         );
-        // The export never ends in a backslash that escapes nothing (ADR-173), and never holds
-        // one right before a CRLF line end (ADR-174).
+        // The export never ends in a backslash that escapes nothing, and never holds
+        // one right before a CRLF line end.
         assert!(
             !again.warnings().iter().any(|warning| matches!(
                 warning,
@@ -1329,7 +1325,7 @@ fuzz_target!(|data: &[u8]| {
     }
 
     // A zone at the root is refused by the set rather than by the reader. It holds every name,
-    // `localhost` included, so a set cannot take one (`12-reverse-forwarding.md`).
+    // `localhost` included, so a set cannot take one.
     if apex.is_root() {
         for served in [Served::Upstream, Served::Locally] {
             let refused = Zones::new(vec![zone.clone()], served)

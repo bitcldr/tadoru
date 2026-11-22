@@ -1,6 +1,6 @@
 //! One entry of a DNS listen list: an address and port, and the device that it is bound to.
 //!
-//! `11-console-parity/06-transport-settings.md`, "A listener on a device" (decision 316). The six
+//! `11-console-parity/06-transport-settings.md`, "A listener on a device". The six
 //! DNS listen lists of `node.toml` hold this type: `listen`, `tls_listen`, `https_listen`,
 //! `http_listen`, `quic_listen` and `http3_listen`. An entry is written as an address, a port
 //! after it or left to the default of its list, and `@` with the name of a device after that,
@@ -17,7 +17,7 @@ use std::net::{IpAddr, SocketAddr};
 /// 1 to 15 bytes, the limit of the kernel (`IFNAMSIZ` holds 16 with the closing NUL), with no
 /// `/`, no `:`, no `@`, no white space and no control character, and not `.` or `..`. White space
 /// and control characters are those of Unicode, so a no-break space or an em space past ASCII is
-/// refused too (review LD-A-007). The kernel
+/// refused too. The kernel
 /// refuses the same names in `dev_valid_name`, but for `@`, which an entry splits at, and for the
 /// control characters, which a log line must not carry. Its test of a space also takes the byte
 /// 0xA0, so a character whose UTF-8 holds that byte, such as `à`, is refused too: no device has
@@ -123,7 +123,7 @@ pub enum ListenEntryProblem {
 
 /// One of the six DNS listen lists of `node.toml`, whose entries are [`ListenEntry`].
 ///
-/// A served listener of DNS is keyed by its list and its address (decision 317), because one
+/// A served listener of DNS is keyed by its list and its address, because one
 /// address and port can be in a TCP list and a UDP list at once, such as `tls_listen` and
 /// `quic_listen`. `Serving` and `config` share this key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

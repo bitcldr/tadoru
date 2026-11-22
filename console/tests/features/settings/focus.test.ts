@@ -1,5 +1,5 @@
 // The setting that takes the focus in a settings form: a new refusal moves to its field, and a
-// new merge to its first setting in conflict (docs/04-server/01-forms.md).
+// new merge to its first setting in conflict.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 

@@ -147,7 +147,7 @@ fn fold_all(log: &Log) {
 /// those hours, whose questions are gone: the fold of each such hour deletes its rows in the four
 /// count trees, and `ON` zeroes what it frees. The list pages are few and known. The frames of the
 /// redaction stay under both figures. Break: charge no page of the count trees, and the exact
-/// figure is short of them (review RG-P-001).
+/// figure is short of them.
 #[test]
 fn the_count_tables_of_empty_hours_count() {
     let log = log();
@@ -182,7 +182,7 @@ fn the_count_tables_of_empty_hours_count() {
 /// of the lists of names, past what the fold of this build writes, written by SQL, with their count
 /// known. Updates wait in those hours, so the fold clears them. On a disk that holds the quick
 /// figure, which decides, the frames of the redaction stay under it. Break: bound the freed lists
-/// by three full lists for each rebuild, and the frames pass it (review RG-P-005).
+/// by three full lists for each rebuild, and the frames pass it.
 #[test]
 fn old_long_lists_count_where_the_quick_figure_decides() {
     let log = log();
@@ -238,7 +238,7 @@ fn lists_to_come_back() -> (Log, Figure) {
 /// The switches are off at the measure, and a reload turns both on before the fold, which then
 /// writes new lists of names for its hours. The frames stay under the figure that decided. Break:
 /// count the lists that the fold writes and frees by the switches at the measure, and the frames
-/// pass the figure (review RG-P-002).
+/// pass the figure.
 #[test]
 fn a_switch_turned_on_after_the_measure_is_counted() {
     let (log, exact) = lists_to_come_back();
@@ -257,7 +257,7 @@ fn a_switch_turned_on_after_the_measure_is_counted() {
 /// The switches are off at the measure and at the first pass of the fold, and a reload turns both
 /// on during it, so the second pass writes new lists of names for its 24 hours. The frames stay
 /// under the figure that decided. Break: count the lists by the switches at the measure, and the
-/// frames pass the figure (review RG-P-002).
+/// frames pass the figure.
 #[test]
 fn a_switch_turned_on_between_passes_is_counted() {
     let log = log();
@@ -286,8 +286,8 @@ fn a_switch_turned_on_between_passes_is_counted() {
 /// then folds the waiting rows: on a disk one byte short of the exact figure with the fold, the
 /// redaction refuses. Control: with that figure free, and the first reload at the step of the fold,
 /// it clears, and its frames stay under the figure. Break: count no fold where the switches are not
-/// known, and the short disk holds the figure, so the redaction clears (review RG-P-002). The
-/// writer refuses such a redaction before its measure (decision 237), so only a call of
+/// known, and the short disk holds the figure, so the redaction clears. The
+/// writer refuses such a redaction before its measure, so only a call of
 /// `redact_column` that does not pass through it reaches this measure.
 #[test]
 fn the_switches_not_known_still_count_the_fold() {
@@ -370,7 +370,7 @@ fn scattered_lists_of_one_hour_count_in_both_figures() {
 /// Then the questions go as a prune takes them, but in every tenth hour, whose types and codes are
 /// deleted by SQL, and the file packed with `VACUUM`. A question waits in each of those 200 hours.
 /// The fold inserts 50 rows of tallies into the packed trees 200 times, which splits their pages.
-/// The frames of the redaction stay under both figures (review RG-A-003). Break: charge neither the
+/// The frames of the redaction stay under both figures. Break: charge neither the
 /// count trees nor the lists that a rebuild writes, and the frames pass the exact figure. The count
 /// trees alone are covered here by the lists that each rebuild may write, whatever the switches.
 #[test]

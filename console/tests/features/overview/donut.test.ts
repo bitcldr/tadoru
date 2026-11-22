@@ -1,5 +1,5 @@
 // Each row of the legend of a donut is a button that opens a popover with the meaning of its part
-// and more facts (decision 216). The rules of the open popover and of the part that is lit are in
+// and more facts. The rules of the open popover and of the part that is lit are in
 // features/overview/donuts.ts, with their tests in donuts.test.ts. This test reads the source,
 // because the tests run no browser: it fails when a row loses its button, or when the popover
 // opens on a resting pointer, which only lights the part.

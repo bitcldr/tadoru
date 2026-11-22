@@ -2,7 +2,7 @@
 
 use dns_proto::{Class, Name};
 
-/// Which configuration produced a cache entry (ADR-004).
+/// Which configuration produced a cache entry.
 ///
 /// A number that increases when a new configuration commits. It sits in the
 /// cache key rather than next to the value, because an entry from an older
@@ -45,7 +45,7 @@ impl Default for Generation {
 /// without anything being folded. Folding here would throw away the bytes the
 /// 0x20 defense needs in phase 05.
 ///
-/// The route of a stub is part of the key (`09-authoritative-zones/07-zone-types.md`). A private
+/// The route of a stub is part of the key. A private
 /// `corp.example` behind a stub and a public one are different zones, so the answer of one is no
 /// answer of the other, and a lookup under one route never reads an entry of the other. The route
 /// of every `[[forward]]` is part of it too. A router behind a forward and the ordinary route give
@@ -53,8 +53,8 @@ impl Default for Generation {
 /// included, and the trust epoch of a validating forward keeps what an old chain store proved
 /// unread, and the rest of the cache stays. The first version gave a forward that does not validate
 /// the shared part, so the answer of a router for a public name answered every client, and a
-/// validating ordinary route served it unchecked
-/// (`04-blocking-and-first-deploy/12-reverse-forwarding.md`). Found by review.
+/// validating ordinary route served it unchecked.
+/// Found by review.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CacheKey {
     pub name: Name<'static>,
@@ -67,7 +67,7 @@ pub struct CacheKey {
     pub epoch: u64,
 }
 
-/// Which route's part of the cache an entry is in (`09-authoritative-zones/07-zone-types.md`).
+/// Which route's part of the cache an entry is in.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub enum PartRoute {
     /// The part of the ordinary route, of the walk from the root, and of the zones of this server.
@@ -193,7 +193,7 @@ impl Partition {
 
     /// The same part at the trust epoch `epoch`. A reload that gives a stub or a validating forward
     /// a new chain store moves its epoch, so what the old store proved, an answer that lands after
-    /// the reload included, is never read under the new one (`09-authoritative-zones/07-zone-types.md`).
+    /// the reload included, is never read under the new one.
     #[must_use]
     pub fn at_epoch(self, epoch: u64) -> Self {
         Self { epoch, ..self }

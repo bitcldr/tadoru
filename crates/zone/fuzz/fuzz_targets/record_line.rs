@@ -96,7 +96,7 @@ fuzz_target!(|bytes: &[u8]| {
                 "{generic} reads back, and the record gave data"
             );
             // The data is the reason, not the owner or the lifetime: the owner reads back as
-            // itself, and the same data at a plain owner gives data too (review RL-A-001).
+            // itself, and the same data at a plain owner gives data too.
             let owner = read_owner(&record.name.to_string());
             assert!(
                 owner.is_ok_and(|owner| owner.eq_exact(&record.name)),

@@ -1,4 +1,4 @@
-//! The expiry sweep (task 19 of `11-console-parity/01-zone-editing.md`, decision 496), each case
+//! The expiry sweep, each case
 //! with its zone, its times and what goes and stays written out. Each serial is written by hand.
 
 use super::*;
@@ -331,7 +331,7 @@ fn every_timed_ns_of_the_apex_can_go_and_the_untimed_one_stays() {
 /// 999 records at T-10 and a cut with its NS, its DS and its glue at T: the delegation goes whole
 /// or waits. The first sweep takes the 999 and leaves the 3, and the second takes the delegation.
 /// Split, the 1,000th record is the NS and the DS stays at a name with no cut, which `DsPlace`
-/// refuses (ZE-P-001). Control: with 997 records first, one sweep takes all. Break: `delegations`
+/// refuses. Control: with 997 records first, one sweep takes all. Break: `delegations`
 /// gives no delegation and the shrink of decision 503 is off.
 #[test]
 fn a_delegation_with_its_ds_goes_whole_across_the_bound() {
@@ -368,7 +368,7 @@ fn a_delegation_with_its_ds_goes_whole_across_the_bound() {
 
 /// A cut with two NS records, each with its own glue, all at T, after 999 records at T-10. Split
 /// between the two NS records, the glue of the first sits below the cut with no NS that names it,
-/// which `BelowCut` refuses (ZE-P-001). Whole, the four wait for the next sweep, which takes them.
+/// which `BelowCut` refuses. Whole, the four wait for the next sweep, which takes them.
 /// Break: `delegations` gives no delegation and the shrink of decision 503 is off.
 #[test]
 fn two_ns_records_of_a_cut_and_their_glue_go_together() {
@@ -518,8 +518,8 @@ fn older(count: usize) -> String {
 
 /// An MX at `zz` names `mail`, and a wildcard CNAME covers `mail` once its A goes. Both are due
 /// at T after 999 records at T-10, so the bound takes the A and leaves the MX, which
-/// `TargetIsAlias` refuses. The sweep takes the 999 alone, and the next sweep takes the two
-/// (decision 503, review ZE-A-001). Control: after 998 records, one sweep takes all 1,000. Break:
+/// `TargetIsAlias` refuses. The sweep takes the 999 alone, and the next sweep takes the two.
+/// Control: after 998 records, one sweep takes all 1,000. Break:
 /// no shrink, so the first sweep is refused.
 #[test]
 fn a_refused_prefix_shrinks_to_one_that_passes() {
@@ -579,7 +579,7 @@ fn a_prefix_that_never_passes_is_refused_whole() {
     assert_eq!(swept.left, 1);
 }
 
-/// A prefix that passes can sit between prefixes that fail (review ZE-F-001). A wildcard CNAME
+/// A prefix that passes can sit between prefixes that fail. A wildcard CNAME
 /// covers each name that loses its address. The groups, one record each at rising times, are
 /// `mail A`, 748 TXT records, `mid MX 10 mail`, 249 TXT records, `z A` and `zz MX 10 z`. So the
 /// prefixes of 1 to 749 groups leave the MX at `mid` with its target gone, those of 750 to 999 pass,
@@ -628,7 +628,7 @@ fn a_scan_finds_a_passing_prefix_between_two_that_fail() {
 
 /// The next expiry time is the time of the earliest group: glue at T under an NS at T plus a day
 /// makes T plus a day, and a sweep at T removes nothing. A record alone at T makes T. A zone
-/// without the key has none (review ZE-A-002). Break: give `next_expiry` the earliest time of
+/// without the key has none. Break: give `next_expiry` the earliest time of
 /// any record.
 #[test]
 fn the_next_expiry_is_the_time_of_the_earliest_group() {
@@ -644,7 +644,7 @@ fn the_next_expiry_is_the_time_of_the_earliest_group() {
 
 /// Glue below the cut `b` that only the NS of the cut `a` names ties `a` to `b`: the NS of `a` and
 /// the glue are due at T, and the NS of `b` a day later, so all three wait for it. The glue of `b`
-/// has no time and stays (review ZE-A-005). Break: drop the join of a glue owner to the cut above
+/// has no time and stays. Break: drop the join of a glue owner to the cut above
 /// it.
 #[test]
 fn glue_below_one_cut_named_by_another_ties_the_two() {

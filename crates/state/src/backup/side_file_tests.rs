@@ -1,6 +1,5 @@
 //! An archive that holds a side file of a database is refused, in its manifest and among the
-//! entries that `tar` unpacks, and the unpacked entries meet the reserved names of a node too
-//! (task 18a of `11-console-parity/04-logs-and-stats.md`, reviews PB-P-008 and PB-P-009).
+//! entries that `tar` unpacks, and the unpacked entries meet the reserved names of a node too.
 
 use super::tests::{a_server, placed, rewrite_with, with_listed, with_unlisted};
 use super::*;
@@ -155,7 +154,7 @@ fn an_unpacked_side_file_is_refused() {
                 b"pages",
             )),
         ),
-        // A link is refused as a link, before it is unpacked (AM-Y-001).
+        // A link is refused as a link, before it is unpacked.
         ("a link", "telemetry.sqlite-wal", Box::new(link)),
         (
             "a directory",
@@ -334,7 +333,7 @@ fn a_link(name: &str, target: &Path) -> impl FnOnce(&mut tar::Builder<Vec<u8>>) 
 
 /// Beside `state` and `manifest.json`, an archive holds nothing: an unlisted side file under the
 /// names of the scratch stores of the witness, which the restore makes beside `state`, and any
-/// other name, are refused (review PB-A-001). The control: the archive as the backup wrote it
+/// other name, are refused. The control: the archive as the backup wrote it
 /// stages. Break: walk `state` alone, as before, and these stage.
 #[test]
 fn a_name_beside_the_state_root_is_refused() {
@@ -366,7 +365,7 @@ fn a_name_beside_the_state_root_is_refused() {
 
 /// An archive whose `state` is a link to a directory outside it, with the files that its manifest
 /// lists there, is refused for the link, with no word of its target, and the database there is
-/// left byte for byte (reviews PB-X-002 and PB-A-003). Break: follow the link, and it stages.
+/// left byte for byte. Break: follow the link, and it stages.
 #[test]
 fn a_linked_state_root_is_refused() {
     let (dir, what) = a_server();
@@ -428,7 +427,7 @@ fn a_link_on_the_way_to_a_listed_file_is_refused() {
 
 /// A name outside ASCII where a database opens is refused, unlisted at the root and below it, and
 /// as a path of the manifest: a volume that folds Unicode takes `control.ſqlite-wal` (long s) as
-/// the log of the ledger (review PB-X-001). The control: a listed file of the config root outside
+/// the log of the ledger. The control: a listed file of the config root outside
 /// ASCII below `generations/` stages. Break: check ASCII at the first part of the manifest alone, as
 /// before.
 #[test]
@@ -501,8 +500,8 @@ fn a_file_of_the_config_root_under_such_a_name_comes_back_whole() {
 }
 
 /// A directory at the name of a side file of a database that the restore puts in place is a
-/// blocker before the mark, and the error of the put names the side file, not the database
-/// (review PB-A-004). Break: show the path of the database in the error.
+/// blocker before the mark, and the error of the put names the side file, not the database.
+/// Break: show the path of the database in the error.
 #[test]
 fn a_side_file_that_is_no_file_blocks_the_restore_and_is_named() {
     let (dir, what) = a_server();
@@ -530,7 +529,7 @@ fn a_side_file_that_is_no_file_blocks_the_restore_and_is_named() {
 /// A link whose spelling differs from the path of the manifest, `state/secrets/DNSSEC` beside the
 /// listed `secrets/dnssec/key`, and a link that the manifest never names, are each refused: on a
 /// volume that ignores case the first stands for the listed directory, and the restore would write
-/// the opened secret through it (review PB-Y-001). The bytes outside stay as they are. Break: refuse
+/// the opened secret through it. The bytes outside stay as they are. Break: refuse
 /// a link only where its exact path is an ancestor of a listed file, as before, and both stage.
 #[test]
 fn every_link_in_the_archive_is_refused() {
@@ -562,7 +561,7 @@ fn every_link_in_the_archive_is_refused() {
 }
 
 /// The staging directory is the owner's alone from its make, whatever the umask, and an archive
-/// whose directories carry mode 0777 does not open it to another user (review PB-Y-002). Break: make
+/// whose directories carry mode 0777 does not open it to another user. Break: make
 /// it with `tempfile::tempdir`, which takes the umask, and the mode is 0755 under 022.
 #[test]
 fn the_staging_directory_is_the_owners_alone() {

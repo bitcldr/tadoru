@@ -41,7 +41,7 @@ type NameDialogProps = {
 
 type FormProps = Omit<NameDialogProps, "open" | "onClosed" | "words" | "onClose"> & { done: string }
 
-// One blocked or allowed name in the form drawer (ADR-049): "Name" and
+// One blocked or allowed name in the form drawer: "Name" and
 // "Note". On the Rules page, "Done" puts it in the draft, and "Save changes"
 // sends it. A name that the other list holds gets a line that says which one
 // wins, as the user types. The query log opens it from the path panel, and

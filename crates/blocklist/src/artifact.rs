@@ -34,8 +34,8 @@ pub const VERSION: u16 = 2;
 
 /// The most an artifact this build reads can be.
 ///
-/// A gate refuses a compiled set above `max_compiled_bytes`, 256 mebibytes
-/// (`02-atomic-list-compilation.md`). The offsets add about a sixth of the buffer and the header
+/// A gate refuses a compiled set above `max_compiled_bytes`, 256 mebibytes.
+/// The offsets add about a sixth of the buffer and the header
 /// is small, so 320 mebibytes holds anything this server wrote with room to spare.
 ///
 /// The number is a quarter over the gate rather than double it, because reading one costs the file
@@ -147,13 +147,13 @@ pub struct Local {
 ///
 /// The reader's own tally (`crate::line::UnreadCounts`), under the name this format has used since
 /// version 1. One type rather than two that hold the same seven numbers: the counts an operator reads
-/// and the counts on disk are the same counts (`03-abp-syntax.md`).
+/// and the counts on disk are the same counts.
 pub type Unread = crate::line::UnreadCounts;
 
 /// What the artifact says about the body it was compiled from.
 ///
 /// The content-bound half of a source's record. The attempt half is a separate file, because
-/// nothing here changes when a fetch fails (`02-atomic-list-compilation.md`).
+/// nothing here changes when a fetch fails.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Record {
     /// The URL, or the path inside the config root. Recorded beside the fingerprint and not
@@ -182,7 +182,7 @@ pub struct Record {
     /// Zero on disk means the header declared nothing, so `Some(0)` reads back as `None`. A
     /// publisher who writes `# Entries: 0` is declaring an empty list, which the floor gate
     /// refuses before this is ever written. The reader that fills this field maps a declared zero
-    /// to `None` for that reason (`02-atomic-list-compilation.md`).
+    /// to `None` for that reason.
     pub declared: Option<u32>,
     /// The expiry the publisher declared, in minutes. Zero on disk means none, the same way.
     pub expires: Option<u32>,
@@ -252,8 +252,7 @@ pub fn encode(compiled: &Compiled, record: &Record) -> Vec<u8> {
         counts.unsupported,
         counts.invalid,
         // Version 2 added these two. A `$badfilter` line is a rule the publisher wrote that removes
-        // another rule they wrote, so a record of what a body held has to say how many went
-        // (`03-abp-syntax.md`).
+        // another rule they wrote, so a record of what a body held has to say how many went.
         counts.cancelled,
         counts.cancels_unmatched,
     ] {

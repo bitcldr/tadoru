@@ -11,9 +11,9 @@
 //! PI-P-005).
 //!
 //! Three versions read. Version 2 adds the device and the inode of the runtime root that holds a
-//! store in memory, for the place and for the cleanup (task 17d). Version 3 adds, to a place in the
+//! store in memory, for the place and for the cleanup. Version 3 adds, to a place in the
 //! runtime root, the device and the inode of the state root that wrote it, which binds the store in
-//! memory to its state root (task 19a): a place in the state root holds them already, as the
+//! memory to its state root: a place in the state root holds them already, as the
 //! identity of its directory. A text has the lowest version that holds its values: version 1 where
 //! no identity of a root is written, so a file of version 1 reads and writes byte for byte as
 //! before, version 2 where only one of a runtime root is, and version 3 where the state root's is.
@@ -38,7 +38,7 @@ pub const PLACE_FILE: &str = "telemetry.place";
 pub const PLACE_FILE_NEW: &str = "telemetry.place.new";
 
 /// The versions that this build reads and writes: the first, the one with the identity of the
-/// runtime root (task 17d), and the one with the identity of the state root (task 19a).
+/// runtime root, and the one with the identity of the state root.
 const VERSIONS: [i64; 3] = [1, 2, 3];
 
 /// The longest file that reads. A file of version 3 takes about 620 octets.
@@ -113,29 +113,29 @@ pub struct Recorded {
     /// as the start held it. `None` in a file of version 1. Only a place in the runtime root writes
     /// it: [`Recorded::to_text`] leaves it out for the state root.
     ///
-    /// It is evidence that a directory was replaced, not a token of its life (review PI-P-003). In
+    /// It is evidence that a directory was replaced, not a token of its life. In
     /// one boot a directory renamed keeps it, and another directory at the path, or another path,
     /// has another. Two names of one directory, by a link or a bind mount, have the same. A device
     /// and an inode that the system gives again to a later directory make the two look the same.
     pub runtime_root: Option<Identity>,
     /// The device and the inode of the state root that wrote a place in the runtime root, links
     /// followed. `None` in a file of version 1 or 2. Only a place in the runtime root writes it: a
-    /// place in the state root holds that identity in [`Recorded::identity`] (task 19a).
+    /// place in the state root holds that identity in [`Recorded::identity`].
     pub state_root: Option<Identity>,
     pub cleanup: Option<Cleanup>,
 }
 
 /// The old place of a change, whose copy of the store is still there: the pending record, with the
 /// identity of its directory and its boot, so the look of task 17 knows that directory again. The
-/// server never deletes the copy (ADR-363).
+/// server never deletes the copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cleanup {
     pub place: Place,
     pub identity: Identity,
     pub boot: Option<BootId>,
     /// The runtime root that held the old copy in memory, as [`Recorded::runtime_root`] kept it
-    /// while the store ran there, so the look tells that root from another directory at its path
-    /// (task 17d). `None` from a file of version 1, and for a cleanup in the state root.
+    /// while the store ran there, so the look tells that root from another directory at its path.
+    /// `None` from a file of version 1, and for a cleanup in the state root.
     pub runtime_root: Option<Identity>,
 }
 
@@ -232,16 +232,16 @@ impl Recorded {
         text
     }
 
-    /// Whether this record was written for the state root of identity `state_root`, links followed
-    /// (task 19a). A place in the state root holds that identity as the identity of its directory,
+    /// Whether this record was written for the state root of identity `state_root`, links followed.
+    /// A place in the state root holds that identity as the identity of its directory,
     /// and a place in the runtime root in [`Recorded::state_root`]. A place in the runtime root of
-    /// a file of version 1 or 2 holds none, so it is not bound to any state root (review SB-P-001).
+    /// a file of version 1 or 2 holds none, so it is not bound to any state root.
     ///
     /// Two directories that both exist never have one identity, so a copy of a state root is not
     /// bound to the record of its original while the original is there. The identity is no proof
-    /// of a state root across a reboot (decision 701), but a store in memory lives one boot at
+    /// of a state root across a reboot, but a store in memory lives one boot at
     /// most. The system can give the identity of a removed directory to a later one, which is then
-    /// bound to its record (review SB-P-003).
+    /// bound to its record.
     pub fn is_bound_to(&self, state_root: Identity) -> bool {
         self.state_root_identity() == Some(state_root)
     }
@@ -265,9 +265,9 @@ fn written_root(place: Place, runtime_root: Option<Identity>) -> Option<Identity
 }
 
 /// The root of the query log of a state root, as a command reads it with the server stopped or
-/// beside it: `tadoru backup` and `tadoru rewrite` take the query log only in the state root
-/// (decision 720). The start writes the file before the log takes a row at a new place, and keeps
-/// the log off where it cannot (task 18b), so each store that took rows is at the place that the
+/// beside it: `tadoru backup` and `tadoru rewrite` take the query log only in the state root.
+/// The start writes the file before the log takes a row at a new place, and keeps
+/// the log off where it cannot, so each store that took rows is at the place that the
 /// file names or at its pending record. Where the file does not read, the place is not known: the
 /// log of a server on the disk still runs in the state root, and no command takes it until a person
 /// resets the file.
@@ -601,7 +601,7 @@ pub fn write(state_root: &Path, recorded: &Recorded) -> Result<(), PlaceUnwritte
 /// Write `recorded` into the file in the directory that `directory` holds, every step relative to
 /// that descriptor: `telemetry.place.new` with mode 0600, a sync, a rename over the file and a sync
 /// of the directory, as [`write`] does by a path. A restore writes through the state root that it
-/// pinned, so a root moved or swapped after its check takes no write (task 18c, review PB-X-203).
+/// pinned, so a root moved or swapped after its check takes no write.
 /// `shown` names the state root in the errors and keys the failures of a test.
 pub fn write_through(
     directory: &std::os::fd::OwnedFd,

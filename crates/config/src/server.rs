@@ -6,8 +6,6 @@
 //! The numbers here are the ones phase 02 left as constants. Each was chosen
 //! with a reason written next to it, and each is now a value an operator can
 //! disagree with.
-//!
-//! See `docs/03-config-store-and-api/02-config-files.md`.
 
 use std::net::IpAddr;
 use std::path::Path;
@@ -97,7 +95,6 @@ pub struct Server {
 ///
 /// One value for the setting and the list together, so "recurse, and here are forwarders" is not a
 /// state anything downstream can meet. The reader refuses that file.
-/// See `docs/05-recursive-resolver/01-iterative-resolution.md`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Resolving {
     /// Hand the question to these. Empty means nothing is forwarded, and the server answers only
@@ -172,8 +169,7 @@ impl RecursionParallel {
     }
 }
 
-/// Which address family the recursive mode reaches a name server over
-/// (`05-recursive-resolver/09-outbound-network.md`).
+/// Which address family the recursive mode reaches a name server over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ipv6 {
     /// Both families, and a race of the two for a server not yet measured.
@@ -235,14 +231,14 @@ impl Server {
         self.case_randomization
     }
 
-    /// Whether an answer is checked against the DNSSEC signatures of its zone
-    /// (`07-dnssec-validation/01-chain-of-trust.md`). It moves the cache generation, because an
+    /// Whether an answer is checked against the DNSSEC signatures of its zone.
+    /// It moves the cache generation, because an
     /// answer stored under one of the two is not an answer under the other.
     pub fn dnssec_validation(&self) -> bool {
         self.dnssec_validation
     }
 
-    /// What a zone signed with SHA-1 proves (ADR-047). It moves the cache generation, for the
+    /// What a zone signed with SHA-1 proves. It moves the cache generation, for the
     /// reason `dnssec_validation` gives.
     pub fn dnssec_sha1(&self) -> Sha1 {
         self.dnssec_sha1
@@ -261,16 +257,14 @@ impl Server {
         self.lame_interval
     }
 
-    /// How many queries one client address can send in a minute, where zero turns the limit off
-    /// (`05-recursive-resolver/07-rate-limiting.md`).
+    /// How many queries one client address can send in a minute, where zero turns the limit off.
     pub fn rate_queries_per_minute(&self) -> u32 {
         self.rate_queries_per_minute
     }
 
     /// How many queries over plain UDP one client address can send in a minute, on the same count
     /// as `rate_queries_per_minute`, where zero turns this bar off:
-    /// `rate_udp_queries_per_minute`, or `rate_queries_per_minute` where the file names none
-    /// (`11-console-parity/06-transport-settings.md`, decision 313).
+    /// `rate_udp_queries_per_minute`, or `rate_queries_per_minute` where the file names none.
     pub fn rate_udp_queries_per_minute(&self) -> u32 {
         self.rate_udp_queries_per_minute
             .unwrap_or(self.rate_queries_per_minute)
@@ -292,13 +286,12 @@ impl Server {
     }
 
     /// How many minutes one count of a client runs over, from 1 to 60. Each limit of a minute
-    /// counts that many times over it (`11-console-parity/06-transport-settings.md`).
+    /// counts that many times over it.
     pub fn rate_window_minutes(&self) -> u8 {
         self.rate_window_minutes
     }
 
-    /// The two prefix lengths that group the clients of the rate limits
-    /// (`11-console-parity/06-transport-settings.md`, "The prefix").
+    /// The two prefix lengths that group the clients of the rate limits.
     pub fn rate_prefix(&self) -> RatePrefix {
         self.rate_prefix
     }
@@ -317,8 +310,7 @@ impl Server {
         self.edns_upstream_payload
     }
 
-    /// The bits of a client's address queries carry, or `None` where no option is sent
-    /// (`05-recursive-resolver/08-ecs.md`).
+    /// The bits of a client's address queries carry, or `None` where no option is sent.
     pub fn ecs_send(&self) -> Option<tadoru_core::SendBits> {
         self.ecs_send
     }
@@ -335,12 +327,12 @@ impl Server {
     }
 
     /// The networks that a query of the walk carries in place of the address of a client that
-    /// sent no option, at most one of each family (ADR-341 point 6).
+    /// sent no option, at most one of each family.
     pub fn ecs_network(&self) -> tadoru_core::DeclaredNetwork {
         self.ecs_network
     }
 
-    /// How many resolutions this server runs at once (`05-recursive-resolver/09-outbound-network.md`).
+    /// How many resolutions this server runs at once.
     pub fn max_concurrent_resolutions(&self) -> u32 {
         self.max_concurrent_resolutions
     }
@@ -465,13 +457,12 @@ impl Server {
 
     /// How long a denial with no SOA, a bare denial, is kept, in seconds. Zero keeps none, as RFC
     /// 2308 section 5 advises. The cache keeps one for the smaller of this and `maximum_ttl`, and
-    /// no longer than its proof (`11-console-parity/05-resolver-and-forwarders.md`).
+    /// no longer than its proof.
     pub fn denial_without_soa_ttl(&self) -> u32 {
         self.denial_without_soa_ttl
     }
 
-    /// How long past its time to live an answer is kept for serve-stale, in seconds. Zero is off
-    /// (`06-advanced-cache/01-serve-stale.md`).
+    /// How long past its time to live an answer is kept for serve-stale, in seconds. Zero is off.
     pub fn stale_ttl(&self) -> u32 {
         self.stale_ttl
     }
@@ -486,8 +477,7 @@ impl Server {
         self.stale_reset_ttl
     }
 
-    /// When a hit refreshes a cached answer before it expires, or `None` where prefetch is off
-    /// (`06-advanced-cache/02-prefetch.md`).
+    /// When a hit refreshes a cached answer before it expires, or `None` where prefetch is off.
     pub fn prefetch(&self) -> Option<tadoru_core::Prefetch> {
         let percent = u8::try_from(self.prefetch_trigger_percent).unwrap_or(u8::MAX);
         let minimum = dns_proto::Ttl::new(self.prefetch_minimum_ttl)?;
@@ -678,7 +668,7 @@ impl Server {
     /// How long the note of a `[[forward]]` or of a `[[negative_trust_anchor]]` may be, in bytes.
     ///
     /// A note shows in the file, on the API and in the log line of a load. No client receives the
-    /// note of a forward (ADR-051). The note of a negative trust anchor goes to each client under its
+    /// note of a forward. The note of a negative trust anchor goes to each client under its
     /// suffix, in the text of Extended DNS Error 33. 255 bytes is a sentence, which is what the
     /// reader of a log line wants.
     pub const MAX_NOTE_BYTES: usize = 255;
@@ -712,8 +702,7 @@ impl Server {
              to assume",
         ),
         // RFC 9462 section 6.1 asks a forwarder not to send these names on. The upstream answers
-        // with its own endpoints, and a client finds no address of this server in its certificate
-        // (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
+        // with its own endpoints, and a client finds no address of this server in its certificate.
         (
             "resolver.arpa",
             "A client asks there for the encrypted endpoints of this server, and a forward would \
@@ -733,7 +722,7 @@ impl Server {
     const RETENTION_MIB: (u32, u32) = (64, 65_536);
 
     /// How long the hourly counts are kept, in days. A month at the bottom, which is the longest
-    /// range the console draws, and ten years at the top, as for the rows (ADR-320).
+    /// range the console draws, and ten years at the top, as for the rows.
     const STATS_RETENTION: (u32, u32) = (30, 3650);
 
     /// The rule of each setting of this file, for the schema and for the test of the default file.
@@ -742,7 +731,7 @@ impl Server {
     /// `rules.rs` holds each limit to [`Server::validate`]. A bound that another setting moves, such
     /// as `upstream_timeout_ms` at most `resolution_deadline_ms`, has its fixed part here alone, and
     /// the description says the rest. `zones` is a table, and its keys have rules of their own.
-    /// Every setting of this file applies at once (`03-config-store-and-api/07-hot-reload.md`).
+    /// Every setting of this file applies at once.
     pub const RULES: &'static [Rule] = &[
         Rule::of("forwarders", &[Limit::MostItems(Self::MAX_FORWARDERS)]),
         Rule::of("resolution", &[Limit::Choices(&["forward", "recurse"])]),
@@ -910,7 +899,7 @@ impl Server {
     }
 
     /// Apply the defaults and check every value but the routes of the forwarders, which need
-    /// `node.toml` (ADR-346 point 7). The entries of `forwarders` and of each `to` are held in
+    /// `node.toml`. The entries of `forwarders` and of each `to` are held in
     /// [`Unrouted`] as read, and an encrypted entry that [`tadoru_core::Forwarder::parse`] refused
     /// for no list of addresses alone is held as its text. `cross_file::routed` gives each its
     /// route, makes the named form of such an entry where its route is SOCKS5, and only then
@@ -1559,7 +1548,7 @@ impl Server {
         // The keys of each forward are read in their place among the checks. The check that each
         // list holds one kind and the count of its addresses wait for the routes, in
         // `Unrouted::finish`, so a file with one of those faults and a later one is refused for
-        // the later one (review PS-A-003).
+        // the later one.
         let held_forwards;
         let server = Self {
             // Both lists are given by `cross_file::routed`, which alone makes a `Server` of this.
@@ -1774,7 +1763,7 @@ impl Server {
 }
 
 /// `server.toml` with every value checked but the routes of its forwarders, which need the
-/// `node.toml` beside it (ADR-346 point 7, `08-outbound-proxy.md`, "Forwarders through a proxy").
+/// `node.toml` beside it.
 ///
 /// The one way to a [`Server`] from it is [`Unrouted::finish`], which `cross_file::routed` calls
 /// with the routes of the node, or with none for the check of one file. So no `Server` holds an
@@ -1875,8 +1864,7 @@ fn forwarders_checked(
     forwarders: Vec<tadoru_core::Forwarder>,
 ) -> Result<Vec<tadoru_core::Forwarder>, ConfigError> {
     // One list holds one kind. A mixed list falls back from encrypted to plain the moment the
-    // encrypted entries fail, which is the downgrade an observer on the path wants
-    // (`08-encrypted-transports/04-encrypted-forwarders.md`).
+    // encrypted entries fail, which is the downgrade an observer on the path wants.
     let encrypted = forwarders
         .iter()
         .filter(|entry| matches!(entry, tadoru_core::Forwarder::Encrypted(_)))
@@ -1908,7 +1896,7 @@ fn forwarders_checked(
 }
 
 /// `retention_mib` and `stats_retention_days`, each in its range, and the counts of the days in a
-/// quarter of the room (ADR-320).
+/// quarter of the room.
 ///
 /// The counts are pruned by age alone, so a room too small for them would leave the rows to give
 /// way until none is left. The refusal names the key that the file writes where it writes one of
@@ -2039,7 +2027,7 @@ fn forwards(raw: Option<Vec<raw::Forward>>, file: &Path) -> Result<Vec<HeldForwa
             let one = format!("{setting}[{which}]");
             // A destination takes every form of `forwarders`: a plain address, most often the
             // router of the house, or `tls://`, `https://` and `quic://` with the certificate check
-            // of `08-encrypted-transports/04-encrypted-forwarders.md` (ADR-072).
+            // of `08-encrypted-transports/04-encrypted-forwarders.md`.
             to.push(unrouted_entry(file, one, text)?);
         }
 
@@ -2174,7 +2162,7 @@ fn check_note(file: &Path, setting: &str, note: &str) -> Result<(), ConfigError>
 /// These are the refusals of the file read, which every node and every start repeat. None of them
 /// reads the clock. An entry past its `until` passes here, because it does nothing, and a start
 /// that refused it would take DNS down for an entry that ended yesterday. The test of `until`
-/// against the clock belongs to the write path (`07-dnssec-validation/04-trust-anchors.md`).
+/// against the clock belongs to the write path.
 ///
 /// A suffix inside a zone of the operator's own is refused too, by `cross_file`, because this file
 /// alone cannot see the zones.
@@ -2496,7 +2484,7 @@ impl Default for Server {
             dnssec_validation: true,
             // RFC 9905: an operator treats SHA-1 signatures as unsupported.
             dnssec_sha1: Sha1::Insecure,
-            // On, as RFC 8198 section 7 asks of every validator (ADR-049).
+            // On, as RFC 8198 section 7 asks of every validator.
             aggressive_nsec: true,
             lame_interval: Duration::from_secs(30 * 60),
             hedge: true,
@@ -2533,15 +2521,15 @@ impl Default for Server {
             minimum_ttl: 0,
             maximum_ttl: 86_400,
             failure_ttl: 60,
-            // None kept, as RFC 2308 section 5 advises (ADR-341 point 5).
+            // None kept, as RFC 2308 section 5 advises.
             denial_without_soa_ttl: 0,
-            // On by default (ADR-038).
+            // On by default.
             stale_ttl: 259_200,
             stale_answer_ttl: 30,
             stale_reset_ttl: 30,
             stale_max_wait_ms: 1_800,
-            // Hit prefetch on by default, which is the reference server's choice and not Unbound's
-            // (`06-advanced-cache/02-prefetch.md`). The budget rules of ADR-039 bound its cost.
+            // Hit prefetch on by default, which is the reference server's choice and not Unbound's.
+            // The budget rules of ADR-039 bound its cost.
             prefetch_trigger_percent: 10,
             prefetch_minimum_ttl: 10,
             rebinding: tadoru_core::Rebinding::default(),
@@ -2618,7 +2606,7 @@ fn root_hints(file: &Path, entries: &[String]) -> Result<Vec<IpAddr>, ConfigErro
 }
 
 /// The two prefix lengths of `rate_prefix`, IPv4 then IPv6, which group the clients of the rate
-/// limits beside their address (`11-console-parity/06-transport-settings.md`, "The prefix").
+/// limits beside their address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RatePrefix {
     v4: u8,
@@ -2705,8 +2693,7 @@ fn send_bits(file: &Path, text: &str) -> Result<tadoru_core::SendBits, ConfigErr
 
 /// `ecs_network`: at most one network of each family, each one that routes on the internet and no
 /// longer than the bits that `ecs_send` sends of its family. Every refusal names `ecs_network`,
-/// also the two that the value of `ecs_send` causes, so a form shows it on that field
-/// (`11-console-parity/05-resolver-and-forwarders.md`, "The checks").
+/// also the two that the value of `ecs_send` causes, so a form shows it on that field.
 ///
 /// The routing check reads the network address, which is what the option carries and what an
 /// authoritative server judges, with `tadoru_core::destination::routes_publicly`. So a wide network
@@ -2802,7 +2789,7 @@ fn not_a_network(entry: &str) -> String {
 /// One entry of `forwarders`, read by [`tadoru_core::Forwarder::parse`]. An encrypted refusal
 /// follows the entry it refuses, and a plain one starts with its own words. An encrypted entry is
 /// shown by the scheme and the host of its part before the list of addresses, because it can hold
-/// a user, a password, a path token and a query (decision 478, review LS1-A-003). The scheme is
+/// a user, a password, a path token and a query. The scheme is
 /// shown only where it is one that the reader knows: any other text shows "the entry", because
 /// the user and the password of `user:password@host`, or a prefix such as `secret123://`, stand
 /// where a scheme would (decision 584, as the DNS client shows its target).
@@ -2832,7 +2819,7 @@ pub(crate) fn entry_refused(
 ) -> ConfigError {
     let problem = if error.follows_entry() {
         // A `tcp://` entry has no scheme of its own to show before "names no IP address": its
-        // shown host would read as the address that it names (review FT-A-005).
+        // shown host would read as the address that it names.
         let subject = match error {
             tadoru_core::ForwarderError::TcpNotAnAddress(_) => String::from("a tcp:// entry"),
             _ => shown_forwarder(text),
@@ -3848,7 +3835,7 @@ mod tests {
 
     /// `rate_window_minutes` reads 1 to 60, 1 where it is absent, and refuses the rest with the
     /// words of the other ranges. 256 does not fit the byte that holds the value, so it is checked
-    /// before it narrows (review RW-P-009). Break: narrow before the check, and 256 reads as 0.
+    /// before it narrows. Break: narrow before the check, and 256 reads as 0.
     #[test]
     fn the_window_of_the_rate_limits_is_one_to_sixty_minutes() {
         assert_eq!(parse("").unwrap().rate_window_minutes(), 1);
@@ -3931,7 +3918,7 @@ mod tests {
 
     /// `rate_prefix` reads two lengths in the form of its pattern, 24/56 where it is absent, and
     /// writes them back without leading zeros. It refuses each value outside the form or the ranges
-    /// with the setting named and the words of both ranges (review RP-P-005). Breaks: `1..=32` for
+    /// with the setting named and the words of both ranges. Breaks: `1..=32` for
     /// `8..=32`; a read by `u8::from_str` alone, which takes `+24` and ` 24`.
     #[test]
     fn the_rate_prefix_reads_two_lengths() {
@@ -4793,7 +4780,7 @@ mod tests {
     }
 
     /// Each of the eight refusals of the design, by the words its message carries, and naming the
-    /// entry (`08-encrypted-transports/04-encrypted-forwarders.md`).
+    /// entry.
     #[test]
     fn each_refusal_of_an_encrypted_forwarder_names_the_entry() {
         let refused = |entry: &str, words: &str| {
@@ -4921,7 +4908,7 @@ mod tests {
                 "https://dns.example/a b%68unter2-i (192.0.2.1)",
                 "https://dns.example",
             ),
-            // A `(` in the userinfo, which does not start the list (review CC-A-001). With no list,
+            // A `(` in the userinfo, which does not start the list. With no list,
             // a cut at the last `(` shows `https://admin:1234`.
             (
                 "https://admin:1234(@dns.example/dns-query",
@@ -4942,7 +4929,7 @@ mod tests {
                 "hunter2-l\nINFO forged://dns.example (192.0.2.1)",
                 "the entry",
             ),
-            // A scheme that reads but is not known: its text is a secret (decision 584).
+            // A scheme that reads but is not known: its text is a secret.
             ("hunter2-o://dns.example (192.0.2.1)", "the entry"),
             ("udp://dns.example (192.0.2.1)", "the entry"),
             // The known schemes still show. The text is not trimmed, as the reader does not trim.
@@ -4953,7 +4940,7 @@ mod tests {
             ),
             (" tls://dns.example (192.0.2.1)", "the entry"),
             ("tcp://user:hunter2-s@192.0.2.1", "a tcp:// entry"),
-            // A plain text that is no address, or that mimics a scheme (review FT-A-003).
+            // A plain text that is no address, or that mimics a scheme.
             ("admin:hunter2-q@dns.example", "the entry"),
             (
                 "https:/admin:hunter2-r@dns.example/tok3n (192.0.2.1)",
@@ -5055,7 +5042,7 @@ mod tests {
     /// `[[forward]]`: it reads, a revision writes it back with its port, and it reads back the
     /// same. It counts as one of the 8 of a list, a list of it and plain entries is one list, and
     /// a list of it and an encrypted entry of any scheme is refused as mixed, under the name of
-    /// the list (review TF-P-008).
+    /// the list.
     #[test]
     fn a_tcp_entry_is_plain_in_both_lists() {
         let in_forwarders = |entries: &[String]| format!("forwarders = {entries:?}\n");
@@ -5125,7 +5112,7 @@ mod tests {
     }
 
     /// An `h3://` entry is taken in `forwarders` and in the `to` of a `[[forward]]`, as DNS over
-    /// HTTPS on HTTP/3, and the file writes it back as it read it (11.05 task 17). A wrong `h3://`
+    /// HTTPS on HTTP/3, and the file writes it back as it read it. A wrong `h3://`
     /// entry gets the refusal of its rule, which starts with the scheme and the host and shows no
     /// user or password. Break: read `h3` as `https` in `Forwarder::parse`.
     #[test]

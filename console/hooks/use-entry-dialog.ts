@@ -21,7 +21,7 @@ type Options<O extends EntryPlace, D extends string> = {
 const isNew = (key: string) => key === "new"
 
 // The form of an entry and the question before a removal, as the list pages
-// keep them (UI-2). `open` is the form that shows, and `editing` the entry of
+// keep them. `open` is the form that shows, and `editing` the entry of
 // the draft that it edits. An entry that goes away, such as by a pick of its
 // list, closes its form. Each drawer keeps its last form while it slides out
 // (nextShown), so its title does not change. `ask` opens the question and

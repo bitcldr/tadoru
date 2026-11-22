@@ -246,7 +246,7 @@ mod tests {
         assert_eq!(BASES_BUILT.with(std::cell::Cell::get), 1);
     }
 
-    /// A zone that a rollback lists with no anchor pins its journals from 0 (ADR-162): its old
+    /// A zone that a rollback lists with no anchor pins its journals from 0: its old
     /// command at the first place of its journal stays, while an old command that no journal pins
     /// goes.
     #[cfg(debug_assertions)]
@@ -387,7 +387,7 @@ mod tests {
     /// The start runs one batch of each prune after the recovery and the replay: the window takes
     /// a row past its window, and the audit, with the bases of the revision that the replay
     /// published, takes an old command that no journal pins and keeps one that the replayed chain
-    /// pins. Before the replay, the audit has no revision to read and deletes nothing (task 9b).
+    /// pins. Before the replay, the audit has no revision to read and deletes nothing.
     /// Break: the batch of the start before the replay.
     #[cfg(debug_assertions)]
     #[test]

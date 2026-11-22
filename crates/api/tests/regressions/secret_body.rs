@@ -1,5 +1,5 @@
 //! The seeds of the fuzz target `secret_body`, written and replayed here, the replay of its
-//! regressions, and the cases of the oracle (11.07 task 8a, review SR-P-004).
+//! regressions, and the cases of the oracle.
 
 use std::path::PathBuf;
 

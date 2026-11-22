@@ -354,7 +354,7 @@ impl Ring {
     }
 
     /// The lock of the lines, where nobody holds it. A lock that a panic poisoned is taken back
-    /// with the octets counted again (review LG-A-008).
+    /// with the octets counted again.
     fn take(&self) -> Option<MutexGuard<'_, Lines>> {
         match self.lines.try_lock() {
             Ok(lines) => Some(lines),
@@ -530,8 +530,8 @@ impl Writer {
     }
 
     /// The handles of the lines with a seq from `from`, or from the first where it is `None`, and
-    /// below `before`, oldest first, within `room`, with the newest kept, for a sink that turns on
-    /// (11.04 task 11). It tries the lock alone, and gives `None` where a reader holds it. Under
+    /// below `before`, oldest first, within `room`, with the newest kept, for a sink that turns on.
+    /// It tries the lock alone, and gives `None` where a reader holds it. Under
     /// the lock the backlog goes into the ring first, since its lines came before the boundary.
     pub fn replay(&mut self, from: Option<Seq>, before: Seq, room: Room) -> Option<Replay> {
         self.replay_without(from, before, &std::collections::BTreeSet::new(), room)

@@ -292,7 +292,7 @@ fn a_full_store_pushes_out_the_entry_that_ends_first_by_both_clocks() {
 /// wall clock, the older put goes, A. A began at `t0`, and B an hour later by the monotonic clock
 /// and an hour earlier by the wall clock, so at 10 hours of the monotonic clock and 9 of the wall
 /// clock both are 10 hours old. The control moves B a nanosecond earlier by the wall clock, and B
-/// goes (TLE-P-002). Break: on a tie, the higher serial in `end_order`.
+/// goes. Break: on a tie, the higher serial in `end_order`.
 #[test]
 fn of_two_entries_that_end_together_the_older_put_goes() {
     for (case, nudge, gone) in [("tie", 0, 1), ("a nanosecond", 1, 2)] {
@@ -355,8 +355,8 @@ fn an_address_at_its_quota_pushes_out_the_one_that_ends_first_by_both_clocks() {
 
 /// A finish moves its entries into their chains before it drops what ended. The ticket of a full
 /// handshake was stored in a chain that has ended, and the finish moves it into a chain of its
-/// put, so it stays. The control is a finish of another entry, after which the ended one goes
-/// (TLE-P-003). Break: expire before the moves in `Store::finish`.
+/// put, so it stays. The control is a finish of another entry, after which the ended one goes.
+/// Break: expire before the moves in `Store::finish`.
 #[test]
 fn a_finish_drops_what_ended_after_its_moves() {
     for moved in [true, false] {
@@ -665,7 +665,7 @@ fn an_address_at_its_quota_pushes_out_its_own_new_session() {
 
 /// A newcomer of an address whose 32 sessions are all resumed, as behind a NAT of many phones,
 /// still gets its session: the resumed session of that address that ends first goes, counted as
-/// `address_resumed`, and the session of another address stays (ADR-305). The control holds 31
+/// `address_resumed`, and the session of another address stays. The control holds 31
 /// resumed sessions, and nothing goes.
 #[test]
 fn a_newcomer_of_an_address_of_resumed_sessions_gets_its_session() {
@@ -884,7 +884,7 @@ fn one_eviction_makes_room_for_the_address_and_the_prefix() {
 
 /// A newcomer of a network whose 256 sessions are all resumed still gets its session: the resumed
 /// session of that prefix that ends first goes, counted as `prefix_resumed`, and a session of the
-/// next prefix stays (ADR-305). The control holds 255 resumed sessions, and nothing goes.
+/// next prefix stays. The control holds 255 resumed sessions, and nothing goes.
 #[test]
 fn a_newcomer_of_a_prefix_of_resumed_sessions_gets_its_session() {
     for held in [255, 256] {
@@ -2240,7 +2240,7 @@ fn measure_the_memory_of_a_usual_store() {
 }
 
 /// What a flood costs, what the lock costs and what an expiry costs, printed rather than held,
-/// because the numbers belong to the machine (`docs/99-reference/benchmarks.md`). Run with
+/// because the numbers belong to the machine. Run with
 /// `cargo test --release -p server --lib measure_the_store -- --ignored --nocapture`.
 ///
 /// 1. Full handshakes on one thread, the client side included: the first 4096 fill the store, and

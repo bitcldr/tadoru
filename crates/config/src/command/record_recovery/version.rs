@@ -13,11 +13,11 @@ use super::reading::FileOf;
 impl ConfigManager {
     /// The version of the records of `zone` that the live answer of a change at `place` under
     /// `revision` named, from the current file `file` of the zone, which holds every frame up to
-    /// `place` with its checksum (ADR-095 Decision 7). The files are those that the record of
+    /// `place` with its checksum. The files are those that the record of
     /// `revision` gives the zone, the base is the base of its marks where they name the journal of
     /// `place`, and else the base of the header of that journal, and the history is the digest of
     /// that journal up to `place`. `Ok(None)` only where the ledger holds no record of `revision`,
-    /// or one that does not decode, which settles `applied` with no version (ADR-095). A read of
+    /// or one that does not decode, which settles `applied` with no version. A read of
     /// the ledger that fails, or any other input that is missing, is an error, and the row stays
     /// pending for the next start (R8B-003).
     pub(super) fn historical_version(

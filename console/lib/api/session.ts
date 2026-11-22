@@ -81,7 +81,7 @@ export function stopSessionCalls(): void {
 // dashboard shows the failure and offers to read again, and not a blank page.
 const READ_DEADLINE_MS = 10_000
 
-// GET /api/session, once when the page loads (ADR-030), as the query
+// GET /api/session, once when the page loads, as the query
 // ["session"] of the cache. The cookie outlives the page, so the server knows
 // the session after a reload or in a new tab. The answer fills the store as a
 // login does. A network failure, a read past the deadline and a server error
@@ -228,7 +228,7 @@ function toIdentity(answer: unknown): Result<Identity> {
   return { ok: true, data: { id, user, role }, etag: undefined }
 }
 
-// The login, the setup and the log out as changes of the cache of queries (ADR-046). They fill or
+// The login, the setup and the log out as changes of the cache of queries. They fill or
 // clear the store, which stays the source of the identity and the forgery token. They mark no
 // answer: the end of a session drops the answers (end-session.ts). The variables of a login and a
 // setup hold a password, so those two leave the cache as they settle.

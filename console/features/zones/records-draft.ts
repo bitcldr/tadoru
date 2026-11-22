@@ -2,8 +2,8 @@
 // removed, edited, turned off and turned on, before one review sends it as
 // one request. From the draft come the body of POST /api/zones/{id}/records,
 // the change that a refusal names, and the key. The design is in
-// docs/06-serve/01-zones.md, under "Change the records" (ADR-038), and the
-// replace of a set in docs/06-serve/05-replace-and-notes.md (ADR-074).
+// docs/06-serve/01-zones.md, under "Change the records", and the
+// replace of a set in docs/06-serve/05-replace-and-notes.md.
 import type { Problem } from "../../lib/api/problem.ts"
 import type { NoteItem, RecordChange, RecordLine, ReplaceItem, SetTtl } from "../../lib/api/zones.ts"
 import type { Phrase } from "../../lib/phrase.ts"
@@ -26,8 +26,8 @@ export type NoteChange = { comment?: string | null; expires_at?: number | null }
 // as the server gave it, with every name absolute, so the server finds the
 // record. An edit keeps the old line and the line with the new data. The TTL
 // of a set is not a change of one record, so it is an entry of its own in
-// `ttls` (ADR-038). The comment and the expiry time ride on the change that
-// names their record, and `notes` is a change of them alone (ADR-074).
+// `ttls`. The comment and the expiry time ride on the change that
+// names their record, and `notes` is a change of them alone.
 export type RecordEdit =
   | { kind: "add"; line: string; notes?: NoteChange }
   | { kind: "remove"; line: string }
@@ -42,10 +42,10 @@ export type RecordsDraft = {
   // a turn off of a record of the set leaves the entry alone.
   ttls: readonly SetTtl[]
   // The sets whose served records leave, one entry for each set, by setKey.
-  // Each one has at least one add of its set in `edits` (ADR-074 point 1).
+  // Each one has at least one add of its set in `edits`.
   replaces: readonly ReplaceItem[]
   // The save whose outcome is not known yet. A save of the same body sends
-  // the same key (ADR-023).
+  // the same key.
   pending: Pending<RecordChange> | null
 }
 
@@ -164,7 +164,7 @@ export function editId(edit: RecordEdit): string {
 // A second edit takes the place of the first in the list, so the order of the
 // body stays, and the same edit again gives the same draft. A turn off or a
 // turn on takes the comment and the expiry time of the change that it
-// replaces, and a removal drops them, because the record leaves (ADR-074).
+// replaces, and a removal drops them, because the record leaves.
 // A turn off or on after an edit of data drops the edit with its notes: it
 // names the old record, which keeps the notes of the read.
 export function withEdit(draft: RecordsDraft, edit: RecordEdit): RecordsDraft {
@@ -182,7 +182,7 @@ export function withEdit(draft: RecordsDraft, edit: RecordEdit): RecordsDraft {
 }
 
 // The draft with an add of each line that another page handed on, such as "Add to a zone" of the
-// DNS client (ADR-080). A line that the draft adds already comes once, so the same lines twice
+// DNS client. A line that the draft adds already comes once, so the same lines twice
 // give the same draft. The review and the refusals of the server judge each line.
 export function withAdds(draft: RecordsDraft, lines: readonly string[]): RecordsDraft {
   return lines.reduce((next, line) => withEdit(next, { kind: "add", line }), draft)
@@ -194,7 +194,7 @@ export function notesOfEdit(edit: RecordEdit): NoteChange | undefined {
 }
 
 // The draft after "Edit comment" of a row: a change of its comment and expiry
-// time alone (ADR-074 point 6). It never changes the data of the row or the
+// time alone. It never changes the data of the row or the
 // TTL of its set, so a row that another change turned on since keeps its
 // TTL. The notes ride on the change that the draft holds for the row: a turn
 // on or off, an edit of data, whose notes hold each value of its new line,
@@ -232,7 +232,7 @@ export function ttlId(set: string): string {
 // The draft with the TTL that the Edit dialog gives the set of `line`. An
 // empty TTL, or the TTL that the set has on the server, removes the entry.
 // So does the TTL that the adds of a replaced set give it already, because
-// the server gives the set that TTL with no entry (ADR-074).
+// the server gives the set that TTL with no entry.
 export function withSetTtl(draft: RecordsDraft, line: string, ttl: string): RecordsDraft {
   const match = LINE.exec(line)
   if (match === null) return draft
@@ -273,7 +273,7 @@ export function withRowDialog(
   const edit = editOfRow(row.record, data)
   // New data that another served record of the read has already: the add is
   // in effect, and that record keeps its own notes, so nothing is carried
-  // onto it (review RN4-A-006).
+  // onto it.
   const onto = edit !== null && editOnto(edit, read?.lines ?? [])
   const next = onto && edit !== null ? edit : rowChange(row, had, edit, notes)
   let edited = draft
@@ -388,7 +388,7 @@ function addedSets(draft: RecordsDraft): Set<string> {
 
 // The count of changes: each edit of a record, each new TTL of a set and each
 // replace of a set. An add with a replace is two changes, because each has
-// its own "Undo" (ADR-074 point 1).
+// its own "Undo".
 export function changeCount(draft: RecordsDraft): number {
   return draft.edits.length + draft.ttls.length + draft.replaces.length
 }
@@ -426,7 +426,7 @@ export function draftTtls(draft: RecordsDraft): ReadonlyMap<string, number> {
 // The draft without the change of this id: "Undo". The id of a row undoes
 // the change of that record alone, the id of a TTL the new TTL of its set,
 // and the id of a replace the replace of its set. A replace goes with the
-// last add of its set, so no replace removes a whole set (ADR-074 point 1).
+// last add of its set, so no replace removes a whole set.
 export function withoutEdit(draft: RecordsDraft, id: string): RecordsDraft {
   const edits = draft.edits.filter((edit) => editId(edit) !== id)
   const added = addedSets({ ...draft, edits })
@@ -443,7 +443,7 @@ export function withoutEdit(draft: RecordsDraft, id: string): RecordsDraft {
 
 // The draft without the change of the notes alone of each served row that a
 // replace removes. A note is no line that keeps a record, so the record leaves
-// and the server refuses the note as `absent` (ADR-074 point 5). Each such
+// and the server refuses the note as `absent`. Each such
 // change is dropped, for the line of the review. A row that the read does not
 // hold counts as served.
 export function dropReplacedNotes(
@@ -471,7 +471,7 @@ export function replaceId(set: string): string {
 
 // The draft with a replace of the set of `owner` and `type`, once. "Add
 // record" adds the record of the set first: a set with no add in the draft
-// gets no replace, so no replace removes a whole set (ADR-074 point 1).
+// gets no replace, so no replace removes a whole set.
 export function withReplace(draft: RecordsDraft, owner: string, type: string): RecordsDraft {
   const set = setKey(owner, type)
   if (!addedSets(draft).has(set)) return draft
@@ -862,11 +862,11 @@ export function changeBody(draft: RecordsDraft): { body: RecordChange; origins: 
   }
   // One note for each change with a comment or an expiry time, last. It names
   // the add line of an add, the new line of an edit, and the line of the row
-  // for the rest (ADR-074 point 3).
+  // for the rest.
   // Two changes can name one record, such as an add that keeps a served
   // record and a change of the notes of its row. The server refuses two notes
   // of one record as `named-twice`, so they go as one item, and the later
-  // change wins for each field that it sets (review RN4-A-005).
+  // change wins for each field that it sets.
   const notes: NoteItem[] = []
   for (const edit of draft.edits) {
     const change = notesOfEdit(edit)

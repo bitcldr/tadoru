@@ -68,7 +68,7 @@ async fn until(ready: impl Fn() -> bool) {
     .await;
 }
 
-/// No field of `problem` names the config root or the state root (review LD-P-004).
+/// No field of `problem` names the config root or the state root.
 fn names_no_root(server: &Server, problem: &serde_json::Value) {
     let text = problem.to_string();
     for root in [
@@ -239,7 +239,7 @@ fn large() -> String {
 
 /// The body of a list larger than 1 MiB holds the place of the large bodies until it is sent: while
 /// the answer is not read, and not after its body was read, since the door copied the chunks it
-/// took. An answer that is dropped unread gives the place back too (reviews LD-P-001, LD-A-003).
+/// took. An answer that is dropped unread gives the place back too.
 #[tokio::test]
 async fn the_body_of_a_large_list_holds_the_place_until_it_is_sent() {
     let text = large();
@@ -275,7 +275,7 @@ async fn the_body_of_a_large_list_holds_the_place_until_it_is_sent() {
 }
 
 /// A list of 1 MiB or less takes no place: it reads while the place of the large bodies is taken,
-/// as by an upload (review LD-A-003).
+/// as by an upload.
 #[tokio::test]
 async fn a_small_list_reads_while_the_place_is_taken() {
     let server = serving("small-read", "ads.example.com\n");
@@ -287,8 +287,7 @@ async fn a_small_list_reads_while_the_place_is_taken() {
 }
 
 /// The body of a large list that nobody reads gives its bytes and its place back at its delivery
-/// deadline, and a read after it ends with an error rather than with part of the file as a whole
-/// (decision 520, review LD-A-002).
+/// deadline, and a read after it ends with an error rather than with part of the file as a whole.
 #[tokio::test]
 async fn an_unread_body_gives_the_place_back_at_its_deadline() {
     let server = serving("late-body", &large());
@@ -398,7 +397,7 @@ async fn a_file_that_went_is_409_where_its_revision_moved_and_500_where_it_runs(
 }
 
 /// A revision that lands between the read of the file and the read of its tag: the answer is the
-/// bytes of the revision that the read named, with its tag, so the two agree (review LD-P-007).
+/// bytes of the revision that the read named, with its tag, so the two agree.
 #[tokio::test]
 async fn a_revision_between_the_file_and_the_tag_keeps_the_tag_of_the_bytes() {
     let server = serving("between", "ads.example.com\n");
@@ -438,7 +437,7 @@ fn the_document_names_both_types_and_the_tag() {
         answer["content"].get("text/plain; charset=utf-8").is_some(),
         "{answer}"
     );
-    // A string of bytes, not an array of integers (review LD-A-005).
+    // A string of bytes, not an array of integers.
     assert_eq!(
         answer["content"]["application/octet-stream"]["schema"],
         serde_json::json!({"type": "string", "format": "binary"}),

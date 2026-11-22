@@ -29,7 +29,7 @@ use crate::telemetry::{
 /// `manual/observability.md` names.
 const TARGET: &str = "state::telemetry::room::redaction";
 
-/// How long the exact measure may hold the writer (decision 186).
+/// How long the exact measure may hold the writer.
 pub(in crate::telemetry) const BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The trees of the counts that a rebuild of an hour writes or deletes in: `stats_hourly`,
@@ -120,7 +120,7 @@ pub(in crate::telemetry) struct Shape {
     count: u64,
     live: u64,
     free: u64,
-    /// The pages of the three lists, where their count is known (ADR-323).
+    /// The pages of the three lists, where their count is known.
     lists: Option<u64>,
     /// A bound of the rows: the span of their identifiers.
     rows: u64,
@@ -157,7 +157,7 @@ pub(in crate::telemetry) struct Measured {
 /// A redaction of `client` folds the waiting rows, by the switches that the fold reads at each of
 /// its passes. A reload of the switches does not wait for the writer, so it can land after the
 /// measure, between two passes, or as the first reload before the fold. So the fold is counted
-/// whatever the switches, known or not, with every list that a rebuild can write (RG-P-002).
+/// whatever the switches, known or not, with every list that a rebuild can write.
 pub(in crate::telemetry) fn measure(
     connection: &Connection,
     column: Column,
@@ -235,7 +235,7 @@ pub(in crate::telemetry) fn shape(connection: &Connection) -> Result<Shape, Stor
         })
         .map_err(failed)?;
     // In `i128`, so the span of the times at the two ends of `i64` does not overflow. The hours by
-    // truncation, as the fold takes them: rows at -3,600,000 and -1 are in two hours (RG-P-003).
+    // truncation, as the fold takes them: rows at -3,600,000 and -1 are in two hours.
     let span = |first: Option<i64>, last: Option<i64>, of: fn(i64) -> i64| match (first, last) {
         (Some(first), Some(last)) => {
             u64::try_from((i128::from(of(last)) - i128::from(of(first)) + 1).max(0))
@@ -280,9 +280,9 @@ fn walk_rows() -> u64 {
 }
 
 /// The budget of time of the walk of the quick figure, past which it counts every hour of the log,
-/// as past its bound of rows (decision 228). A cooperative budget: the walk checks it after each
+/// as past its bound of rows. A cooperative budget: the walk checks it after each
 /// read, so a read that blocks on a slow disk runs to its end first, and the probe of the hours
-/// walked, at most [`PROBE_HOURS`] seeks, runs after it with no limit of time (RG-C-001).
+/// walked, at most [`PROBE_HOURS`] seeks, runs after it with no limit of time.
 const WALK_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// [`WALK_BUDGET`], or what a test sets on its thread.
@@ -328,7 +328,7 @@ pub(in crate::telemetry) enum Waiting {
 /// pass holds at most [`HOURS_PER_PASS`] hours, and the first row of one more hour starts the next,
 /// as [`crate::telemetry::pending`] cuts them. Each hour of each pass is a rebuild (RC-R3-001,
 /// RG-P-004). `stopped` is asked after each read, the last one included, so a walk that ran past
-/// its time never answers [`Waiting::Walked`]; a read that blocks is not cut short (RG-C-001).
+/// its time never answers [`Waiting::Walked`]; a read that blocks is not cut short.
 pub(in crate::telemetry) fn walk(
     connection: &Connection,
     limit: Option<u64>,
@@ -491,7 +491,7 @@ fn list_pages(entries: u64, key: u64, page_size: u64) -> u64 {
 /// The pages that the three lists of one rebuild of an hour can take: the busiest names and the
 /// most blocked names, at most `names` names of `name_key` bytes, and the busiest clients, at most
 /// `clients` clients of `client_key` bytes. All three, whatever the switches, since a reload can
-/// turn one on before a pass (RG-P-002).
+/// turn one on before a pass.
 fn lists_pages(names: u64, name_key: u64, clients: u64, client_key: u64, page_size: u64) -> u64 {
     list_pages(names, name_key, page_size)
         .saturating_mul(2)
@@ -505,7 +505,7 @@ fn lists_pages(names: u64, name_key: u64, clients: u64, client_key: u64, page_si
 /// level, up to the root. The depth is a bound with much slack: a tree is at most as deep as the
 /// bits of the live pages of the file, since each page above the leaves has two children at least,
 /// and a tree of SQLite has many more. An hour of updates alone deletes in all four trees, so it
-/// counts too (RG-P-001, RG-A-003).
+/// counts too.
 fn count_pages(shape: &Shape) -> u64 {
     let depth = u64::from(u64::BITS - shape.live.leading_zeros());
     COUNT_TREES.saturating_mul(5).saturating_mul(depth + 1)
@@ -762,12 +762,12 @@ pub(in crate::telemetry) const HOUR_KEYS: &str =
 /// What the fold of the waiting hours writes. It rebuilds an hour from all of its rows: its lists
 /// from the keys of its questions, which bound the new pages, and in place of the lists that the
 /// hour holds now, which it frees, whatever their size. All three lists, whatever the switches,
-/// which a reload can change before a pass (RG-P-002). The lists that it frees are every list page
+/// which a reload can change before a pass. The lists that it frees are every list page
 /// of the file, as in the quick figure: a count and a longest key do not bound the pages of the
 /// rows of an hour, which a file can hold scattered through the tree (RG-001, decision 226). An
 /// hour that the fold rebuilds in more than one pass
-/// writes its lists again each time, and frees the ones that the pass before wrote (RG-P-004); each
-/// rebuild changes its count trees (RG-P-001). The sorts: the one that finds the waiting hours,
+/// writes its lists again each time, and frees the ones that the pass before wrote; each
+/// rebuild changes its count trees. The sorts: the one that finds the waiting hours,
 /// over every waiting row, an update too, and those of the lists of one hour at a time (RC-R2-002).
 /// No statement here sorts, so the measure itself writes no temporary file. A walk of the quick
 /// figure that read every waiting row is not read again.
@@ -822,7 +822,7 @@ fn waiting_fold(
         let key = name_key.max(client_key);
         fold.temp = fold.temp.max(sort_bytes(rows, rows, key));
     }
-    // The count trees are apart from the lists (RG-P-001).
+    // The count trees are apart from the lists.
     fold.freed_pages = match any {
         true => held(shape).saturating_add(freed_later),
         false => 0,
@@ -887,7 +887,7 @@ fn tree_bytes(
 /// read.
 ///
 /// In memory it is the smaller of the free room of the mount and the room less what the store
-/// takes now, and a measure that fails refuses the redaction (task 16e, review SR-P-006).
+/// takes now, and a measure that fails refuses the redaction.
 pub(in crate::telemetry) fn free_space(
     connection: &Connection,
     path: &Path,
@@ -930,7 +930,7 @@ pub(in crate::telemetry) enum TempDisk {
     /// Its place or its free space could not be read: the temporary files go unchecked.
     Unknown,
     /// The store is in memory, with `temp_store = MEMORY`: its temporary files take memory of the
-    /// process, which the guard bounds, and no room of a disk (task 16c).
+    /// process, which the guard bounds, and no room of a disk.
     InMemory,
 }
 
@@ -955,7 +955,7 @@ pub(in crate::telemetry) fn temp_directory() -> Option<PathBuf> {
 }
 
 /// Whether `directory` is on the file system of the query log at `path`, and its free space where
-/// it is not. A test gives its own answer, so the disk of the host does not decide (RC-A-009).
+/// it is not. A test gives its own answer, so the disk of the host does not decide.
 pub(in crate::telemetry) fn temp_disk(path: &Path) -> TempDisk {
     // A store in memory sorts with `temp_store = MEMORY`, so no temporary file goes to a directory.
     // The redaction runs on the writer's thread, which holds the guard of a store in memory.
@@ -1036,7 +1036,7 @@ pub(in crate::telemetry) fn room_of(
         let short = first.is_some_and(|free| needed(figure, temp == TempDisk::Same) > free);
         let temp_short = matches!(&temp, TempDisk::Apart { free: room, .. } if figure.temp > *room);
         // Where only the temporary disk is short, the exact measure narrows only the sorts of the
-        // fold (RC-A-008).
+        // fold.
         match short || (temp_short && figure.fold > 0) {
             true => Narrow::Yes,
             false => Narrow::No,

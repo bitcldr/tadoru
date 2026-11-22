@@ -1,4 +1,4 @@
-//! The record types of the record catalog of phase 09 (`09-authoritative-zones/02-record-catalog.md`):
+//! The record types of the record catalog of phase 09:
 //! the data that a zone of a real domain holds beyond addresses and aliases.
 
 use core::fmt;

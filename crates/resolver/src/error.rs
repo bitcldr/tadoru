@@ -10,8 +10,7 @@ use crate::upstream::UpstreamProtocol;
 /// One attempt against one address failed.
 ///
 /// `address` names the peer of the attempt: the socket address of the upstream as it was built,
-/// or the name and port of one that a proxy reaches by its name, shown as `name:port`
-/// (`11-console-parity/08-outbound-proxy.md`).
+/// or the name and port of one that a proxy reaches by its name, shown as `name:port`.
 ///
 /// Most variants are a reason to try somewhere else, which is why none of them
 /// carries an answer. [`UpstreamError::NoSocketsLeft`] is the exception: it is
@@ -67,7 +66,7 @@ pub enum UpstreamError {
     /// The reply's alias chain cannot be walked: two links at one name, a name that is an alias
     /// and owns other data, or a chain past sixteen links. A client reading it would follow one of
     /// two answers, or names no rule of this server read, so it is a failed reply from that server
-    /// and another is asked (`04-blocking-and-first-deploy/08-cname-cloaking.md`).
+    /// and another is asked.
     #[error("{address} sent an answer whose alias chain cannot be walked ({})", fault.label())]
     Unwalkable {
         address: Destination,
@@ -86,8 +85,7 @@ pub enum UpstreamError {
 
     /// The route of the peer is not one that this transport takes: a name on a direct route or
     /// through an HTTP proxy, which only a SOCKS5 proxy reaches, or a route through a proxy, which
-    /// carries TCP alone and never a client subnet. Nothing was sent, and no name was looked up
-    /// (`11-console-parity/08-outbound-proxy.md`).
+    /// carries TCP alone and never a client subnet. Nothing was sent, and no name was looked up.
     #[error(
         "nothing was sent to {address}, because no transport of this client takes its route, or \
          the query carries a client subnet, which never goes through a proxy"
@@ -96,7 +94,7 @@ pub enum UpstreamError {
 
     /// The source addresses of this client name none of the family of `address`, so nothing went
     /// to it. A NOTIFY alone meets this: it never lets the system pick for a family that a list
-    /// with addresses leaves out (`12-zone-replication/04-notify.md`).
+    /// with addresses leaves out.
     #[error("outbound_addresses names no address of the family of {address}")]
     NoSource { address: Destination },
 
@@ -106,8 +104,7 @@ pub enum UpstreamError {
     NoSocketsLeft { limit: usize },
 
     /// The upstream refused the OPT record, and this server validates. Asking again without the
-    /// record gets an answer without signatures, so the attempt fails instead
-    /// (`07-dnssec-validation/01-chain-of-trust.md`).
+    /// record gets an answer without signatures, so the attempt fails instead.
     #[error("{address} refused EDNS, which a validating server needs")]
     EdnsRefused { address: Destination },
 
@@ -163,7 +160,7 @@ pub enum UpstreamError {
     /// The proxy of the route did not carry the connection: it was down, refused the login or the
     /// tunnel, answered in a way that the client cannot read, or the credential could not be sent.
     /// Nothing went direct in its place. The refusal names the proxy, the destination and the
-    /// reason, and nothing of the user or the password (`11-console-parity/08-outbound-proxy.md`).
+    /// reason, and nothing of the user or the password.
     /// Boxed, because a refusal holds the proxy and the destination, and every result of a query
     /// carries this error.
     #[error("{refusal}")]
@@ -198,7 +195,7 @@ pub enum UpstreamError {
     },
 
     /// Every upstream of the route rests after it answered nothing, and its probe is out or not
-    /// yet due, so nothing was asked (`02-forwarder-and-cache/05-latency-based-selection.md`).
+    /// yet due, so nothing was asked.
     #[error("every upstream rests after answering nothing, so none was asked")]
     Resting,
 

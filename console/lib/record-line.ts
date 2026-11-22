@@ -1,6 +1,6 @@
 // The parts of a record line as the server writes it, such as
 // `www.home.arpa. 300 IN A 192.168.1.10`. The Zones and the Cache pages show
-// each part with its label (03-design-system.md, "Words"). This file gives
+// each part with its label. This file gives
 // keys of common.json and no English.
 import { recordTypeInfoKey } from "./query-rows.ts"
 

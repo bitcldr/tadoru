@@ -1,5 +1,5 @@
 //! The task of the expiry sweep: its four wakes, its reads on the blocking pool, its rounds of
-//! sweeps, and its stop (task 21 of `11-console-parity/01-zone-editing.md`).
+//! sweeps, and its stop.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,9 +22,9 @@ pub(crate) struct Sweeper {
     pub(crate) live: Arc<config::Live>,
     pub(crate) clock: Arc<SharedClock>,
     /// Whether an update holds a place in the queue of the query path, which a due zone gives way
-    /// to for 10 minutes at most (ADR-081).
+    /// to for 10 minutes at most.
     pub(crate) busy: Arc<dyn Fn() -> bool + Send + Sync>,
-    /// Where the task publishes what it knows, for the API (task 22).
+    /// Where the task publishes what it knows, for the API.
     pub(crate) report: Arc<arc_swap::ArcSwap<ExpiryReport>>,
     /// A test runs it inside the blocking closure of each sweep, before the writer, so a hook of
     /// a thread arms on the thread of the writer (review SC21-P-006).

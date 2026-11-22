@@ -1,4 +1,4 @@
-// The search and the pages of the devices table (decision 487). The search
+// The search and the pages of the devices table. The search
 // is one text over the name, every address and the group of each device, in
 // any case. The link of a group of the groups table keeps the devices of
 // that group alone, by its exact name. It filters the rows of the draft in the browser, because the read

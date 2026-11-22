@@ -2,15 +2,13 @@
 //!
 //! Here rather than in `config` or in `state`, because an account is one object
 //! across both: `state` owns it and `api` reads it, and neither may depend on the
-//! other's crate to say what a role is (ADR-021).
+//! other's crate to say what a role is.
 //!
 //! An account is the whole of it: the identity, the role, and what proves the
 //! identity. The parts have one lifecycle, so they live in one place. Splitting
 //! them across a configuration file and a database made a rename disconnect a
 //! credential, a delete depend on a later pass, and a restore able to move
 //! authority between installations.
-//!
-//! See `docs/03-config-store-and-api/10-auth-tokens.md`.
 
 /// What somebody is allowed to do.
 ///

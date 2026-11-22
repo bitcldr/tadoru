@@ -15,7 +15,7 @@ type Handoff = {
 
 const HandoffContext = createContext<Handoff | null>(null)
 
-// The lines that "Add to a zone" of the DNS client hands to the page of a zone (ADR-080). They live
+// The lines that "Add to a zone" of the DNS client hands to the page of a zone. They live
 // in memory alone, not in the address or in storage, and only for the session that handed them:
 // a log out drops them. The rules are in lib/records-handoff.ts.
 export function RecordsHandoffProvider({ children }: Readonly<{ children: React.ReactNode }>) {

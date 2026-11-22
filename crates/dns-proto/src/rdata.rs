@@ -11,7 +11,6 @@
 //! Second, **RDATA is not self-contained**. A compressed name inside a payload
 //! points somewhere else in the message, usually into the question section.
 //! Parsing needs the whole message buffer, not the record's own bytes.
-//! See `docs/01-wire-format-and-transports/03-core-record-types.md`.
 
 use core::fmt;
 use core::ops::Range;
@@ -475,7 +474,7 @@ impl fmt::Display for RData<'_> {
             // The text form of a key, a signature or a DHCID has no way to write an empty one: the
             // field is the last word, and its reader needs one. The wire form carries one, so such a record
             // writes the generic form of RFC 3597 section 5, which the reader takes back through
-            // the wire codec of its type (`09-authoritative-zones/02-record-catalog.md`). The
+            // the wire codec of its type. The
             // reader of DS takes a record with no digest, so DS keeps its text form.
             Self::Dnskey(key) if key.public_key().is_empty() => write_generic(f, self),
             Self::Rrsig(sig) if sig.signature().is_empty() => write_generic(f, self),
@@ -982,8 +981,7 @@ impl<'a> RData<'a> {
         }
     }
 
-    /// An upper bound on the heap that this payload holds, for a budget that must not undercount
-    /// (`12-zone-replication/02-axfr.md`, "The retained memory").
+    /// An upper bound on the heap that this payload holds, for a budget that must not undercount.
     ///
     /// Each block that the payload owns counts at its capacity, rounded the way an allocator rounds
     /// it ([`crate::heap_block`]), nested parts included: each id of the `alpn` of an SVCB record,
@@ -1129,7 +1127,7 @@ impl<'a> RData<'a> {
 
     /// The octets that [`RData::write`] appends: the payload with every name in full. A pointer
     /// can make the payload shorter in a message, never longer, so a writer can bound a record by
-    /// this before it copies a byte of it (`12-zone-replication/02-axfr.md`).
+    /// this before it copies a byte of it.
     pub fn wire_len(&self) -> usize {
         match self {
             Self::A(_) => 4,

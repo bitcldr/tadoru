@@ -1,6 +1,6 @@
 // The reads and the clear of the query log, on the cache of queries (07-server-state.md, "What
-// each rule of today becomes"). Each page is a query under ["queries", { ...filters, before }]
-// (ADR-053). The poll reads the newest page again through its query, or counts the new rows and
+// each rule of today becomes"). Each page is a query under ["queries", { ...filters, before }].
+// The poll reads the newest page again through its query, or counts the new rows and
 // merges the count into it. Tests give their own fetch as the last parameter.
 import {
   keepPreviousData,

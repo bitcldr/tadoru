@@ -1,4 +1,4 @@
-//! The rules of each setting, written into the schema of the files (`03-settings-forms.md`).
+//! The rules of each setting, written into the schema of the files.
 //!
 //! `config::rules` holds what `config` checks about each setting. This modifier writes it into the
 //! document as keywords of JSON Schema 2020-12, so a form draws its limits, its closed choices and
@@ -279,7 +279,7 @@ fn fill(property: &mut Value, rule: &Rule, default: Option<Value>) {
     }
 }
 
-/// The keywords of one limit (`03-settings-forms.md`, "The schema"). `AtLeast` replaces the 0 that
+/// The keywords of one limit. `AtLeast` replaces the 0 that
 /// the derive gives an unsigned type.
 fn keywords_of(node: &mut Map<String, Value>, limit: &Limit, takes_null: bool) {
     let mut set = |keyword: &str, value: Value| {
@@ -543,7 +543,7 @@ mod tests {
         assert_eq!(at("Node", "name", "maxLength"), Some(json!(63)));
         assert_eq!(at("Node", "name", "default"), None);
         assert_eq!(at("Server", "forward", "maxItems"), Some(json!(32)));
-        // One network of each family (11.05 task 18, review EN-A-004), in the read and the body.
+        // One network of each family, in the read and the body.
         assert_eq!(at("Server", "ecs_network", "maxItems"), Some(json!(2)));
         assert_eq!(at("ServerPatch", "ecs_network", "maxItems"), Some(json!(2)));
         assert_eq!(at("Server", "ecs_network", "default"), Some(json!([])));
@@ -591,7 +591,7 @@ mod tests {
 
     /// `telemetry_storage` is `disk` or `memory`, `disk` by default, and `telemetry_memory_mib` is
     /// 16 to 4096, 64 by default, in the read; a body keeps the words and the bounds alone. Both wait
-    /// for a restart (11.04 task 19d, decision 785). Break: a default of `"memory"`, or a room that
+    /// for a restart. Break: a default of `"memory"`, or a room that
     /// applies at once.
     #[test]
     fn the_schema_of_the_place_of_the_query_log() {
@@ -632,7 +632,7 @@ mod tests {
     }
 
     /// `update_check` and `update_prereleases` are booleans, off by default in the schema that the
-    /// console reads, and neither waits for a restart (11.09 task 7). Break: a default of `true`,
+    /// console reads, and neither waits for a restart. Break: a default of `true`,
     /// or an `x-restart`.
     #[test]
     fn the_schema_of_the_update_check() {
@@ -653,7 +653,7 @@ mod tests {
     }
 
     /// `log_local_time` is off by default in the schema that the console reads, and it does not wait
-    /// for a restart (11.04 task 12). Break: a default of `true`, or an `x-restart`.
+    /// for a restart. Break: a default of `true`, or an `x-restart`.
     #[test]
     fn the_schema_of_the_local_time_setting() {
         let document = document();
@@ -669,7 +669,7 @@ mod tests {
     }
 
     /// `tls_self_signed` is a boolean of `GET` and `PATCH /api/node`, `false` by default in the
-    /// read and with no default in a body, and it waits for no restart (11.07 task 18). Break: a
+    /// read and with no default in a body, and it waits for no restart. Break: a
     /// default of `true` in the rules of `config`, or the setting left out of the schema.
     #[test]
     fn the_schema_of_the_self_signed_setting() {
@@ -705,7 +705,7 @@ mod tests {
     }
 
     /// `console_http3` is a boolean of `GET` and `PATCH /api/node`, `false` by default in the read
-    /// and with no default in a body, and it waits for no restart (11.07 task 20). Break: a default
+    /// and with no default in a body, and it waits for no restart. Break: a default
     /// of `true` in the rules of `config`, or no field in the raw type.
     #[test]
     fn the_schema_of_the_setting_of_http3_for_the_console() {
@@ -723,7 +723,7 @@ mod tests {
     }
 
     /// `log_resolution_errors` is on by default in the schema that the console reads, and it does
-    /// not wait for a restart (11.04 task 13). Break: a default of `false`, or an `x-restart`.
+    /// not wait for a restart. Break: a default of `false`, or an `x-restart`.
     #[test]
     fn the_schema_of_the_resolution_errors_setting() {
         let document = document();
@@ -739,7 +739,7 @@ mod tests {
     }
 
     /// `rate_window_minutes` of `GET` and `PATCH /api/server` holds 1 to 60, 1 by default in the
-    /// read and no default in a body, and waits for no restart (11.06 task 15). Break: a range of
+    /// read and no default in a body, and waits for no restart. Break: a range of
     /// 0 to 60 in the rule of `config`.
     #[test]
     fn the_schema_of_the_rate_window() {
@@ -792,7 +792,7 @@ mod tests {
     }
 
     /// `denial_without_soa_ttl` is 0 to 300 seconds of `GET` and `PATCH /api/server`, 0 by default
-    /// in the read and with no default in a body, and it waits for no restart (11.05 task 13).
+    /// in the read and with no default in a body, and it waits for no restart.
     /// Breaks: a range of (0, 3600), or a default of 30, in the rules of `config`.
     #[test]
     fn the_schema_of_the_bare_denial_setting() {
@@ -813,7 +813,7 @@ mod tests {
 
     /// `rate_prefix` of `GET` and `PATCH /api/server` is a string of the form of two lengths, with
     /// the example 24/56 in its description, "24/56" by default in the read and no default in a
-    /// body, and waits for no restart (11.06 task 16b, review RP-P-005). Break: no pattern in the
+    /// body, and waits for no restart. Break: no pattern in the
     /// rule of `config`.
     #[test]
     fn the_schema_of_the_rate_prefix() {
@@ -1472,7 +1472,7 @@ mod tests {
         assert_eq!(default("NegativeTrustAnchor", "probe"), Some(json!(true)));
         assert_eq!(default("NegativeTrustAnchor", "until"), None);
         assert_eq!(default("Forward", "rebind_protection"), Some(json!(true)));
-        // A read gives `enabled` as a bool, and the schema says its default (decision 406).
+        // A read gives `enabled` as a bool, and the schema says its default.
         assert_eq!(default("Blocking", "enabled"), Some(json!(true)));
         assert_eq!(default("Blocking", "block_report"), Some(json!(true)));
     }
@@ -1546,7 +1546,7 @@ mod tests {
     /// The four settings of the proxy in the read of the node and in its body: the words of
     /// `outbound_proxy_for` on its entries, each once, with the three kinds of the default in the
     /// read alone, and a user of 1 to 255 bytes that a body can clear with `null`. None waits for
-    /// a restart (review PS-P-003). Break: put `enum` on the list, or a default in the body.
+    /// a restart. Break: put `enum` on the list, or a default in the body.
     #[test]
     fn the_settings_of_the_proxy_reach_the_schema() {
         let document = document();

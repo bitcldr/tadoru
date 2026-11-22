@@ -77,7 +77,7 @@ fn listeners(address: SocketAddr, transports: &[Transport]) -> watch::Receiver<A
 
 /// A UDP reply with TC is asked again over TCP: two attempts, the message of the TCP reply, and the
 /// outcome `answered`. A budget of one is enough, so the UDP attempt gives its place back before TCP
-/// takes one (review DT-P-003).
+/// takes one.
 #[test]
 fn a_reply_with_tc_is_asked_again_over_tcp() {
     watchdog(10, false, || async {
@@ -179,7 +179,7 @@ fn the_route_gate_refuses_a_retry_with_no_tcp_listener() {
 
 /// The TCP listener leaves the watch between the UDP attempt and the retry: the server takes it out
 /// before it sends its reply with TC, so the gate of the retry reads the list without it, and
-/// refuses (review DC-C-002).
+/// refuses.
 #[test]
 fn a_listener_that_closes_before_the_retry_refuses_it() {
     watchdog(10, false, || async {
@@ -360,7 +360,7 @@ fn the_deadline_of_the_query_ends_the_retry() {
 }
 
 /// A server over TCP alone, on a clock that only the test moves: an `attempt_time` of 100 ms ends
-/// the attempt at 100 ms where the deadline is 5 s (review DT-A-004).
+/// the attempt at 100 ms where the deadline is 5 s.
 #[test]
 fn a_tcp_server_alone_ends_at_its_attempt_time() {
     watchdog(10, true, || async {
@@ -430,7 +430,7 @@ fn each_attempt_ends_at_its_own_time_or_the_deadline() {
 }
 
 /// A server over DoT is not asked here: one attempt with `NotPlain`. The target names the port of a
-/// UDP socket and of a TCP listener, and neither sees anything (review DT-A-005).
+/// UDP socket and of a TCP listener, and neither sees anything.
 #[test]
 fn an_encrypted_server_is_not_asked_here() {
     watchdog(10, false, || async {

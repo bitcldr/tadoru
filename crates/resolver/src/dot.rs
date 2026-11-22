@@ -4,14 +4,12 @@
 //! other waiting query holds, and a reader task hands each answer to the query of its ID (RFC 7858
 //! section 3.3). Only a writer task writes to the stream, and it writes each frame whole. The
 //! pool of `connections.rs` holds the connection, so the handshake happens once per key, and a
-//! second connection resumes the TLS session of the first
-//! (`08-encrypted-transports/04-encrypted-forwarders.md`).
+//! second connection resumes the TLS session of the first.
 //!
 //! The connection, [`StreamConnection`], works on any stream. So a `tcp://` forwarder of
 //! `tcp.rs` shares it, with a plain TCP connect in place of the TLS handshake: the length of two
 //! octets in front of each message, the table of the queries that wait, and [`Streams::ask`], the
-//! loop that takes a connection from the pool, moves once and sends once more
-//! (`11-console-parity/05-resolver-and-forwarders.md`, "`tcp://` forwarders").
+//! loop that takes a connection from the pool, moves once and sends once more.
 //!
 //! A reply reaches the query of its ID only once the writer took the frame of that query, and only
 //! where it asks the question of the query: its name without regard to case, its type and its
@@ -19,7 +17,7 @@
 //! so an ID stays taken until the reply to its own question comes (RFC 7766 section 6.2.1, review
 //! TF-P-001). A frame under the ID of a written query that is no reply to it, such as a query, a
 //! reply with no question, or records that do not parse, closes the connection, so its ID is
-//! never free while the real reply can still come (review TF-C-001, decision 599). RFC 7766
+//! never free while the real reply can still come. RFC 7766
 //! section 7 matches a reply with no question by its ID alone. This connection does not: such a
 //! frame cannot show which question it answers. The check does not authenticate a peer. Over
 //! plain TCP, anybody on the path can write a frame with the right ID and question, as over UDP.
@@ -282,7 +280,7 @@ impl Streams {
                     // A connection that drains while a query still waits on it refuses this one, and
                     // the pool forgets it. Its socket stays held until that last query leaves, so the
                     // move opens a new connection where the budget has a place, and fails with
-                    // `NoSocketsLeft` where it has none (review TF-P-003).
+                    // `NoSocketsLeft` where it has none.
                     Err(Refusal::Closed) => {
                         self.pool.lost(key, pooled.generation);
                         if !moved {
@@ -458,8 +456,7 @@ struct Entry {
     /// Until when the entry is settled: a race dropped its query at the win of another, before the
     /// moment of its write plus `limit`, the timeout of the forwarder (review T6-03). Until then it is no abandoned
     /// entry, so a live server that answers a loser late does not drain the connection. After it, a
-    /// settled entry with no reply is abandoned, as a dead server's are
-    /// (`11-console-parity/05-resolver-and-forwarders.md`, "A loser on a shared connection").
+    /// settled entry with no reply is abandoned, as a dead server's are.
     settled: Option<Instant>,
 }
 
@@ -1018,10 +1015,9 @@ async fn read_answers<S: AsyncRead>(mut stream: ReadHalf<S>, shared: Arc<Shared>
         let mut waiting = shared.lock();
         // A frame for an ID that no entry holds, or for a query whose frame the writer has not
         // taken, is dropped. So is a reply to another question, and the entry keeps its ID and
-        // its wait (review TF-P-001). The reply of a written query frees its ID, and a reply for
+        // its wait. The reply of a written query frees its ID, and a reply for
         // an abandoned entry goes nowhere. A frame under the ID of a written query that is no
-        // reply to it closes the connection, so no ID is freed while its reply can still come
-        // (review TF-C-001, decision 599).
+        // reply to it closes the connection, so no ID is freed while its reply can still come.
         let heard = match waiting.entries.get(&id) {
             Some(entry) if entry.written => heard(entry.question.as_ref(), &bytes),
             Some(_) | None => Heard::Other,
@@ -2979,7 +2975,7 @@ pub(crate) mod tests {
 
     /// A reply with the ID of a written query and another name, type or class reaches nobody. The
     /// query keeps its ID and its wait, and the reply to its own question reaches it after them. A
-    /// name in another case asks the same question (review TF-P-001). Break: hand a frame to the
+    /// name in another case asks the same question. Break: hand a frame to the
     /// entry of its ID alone, as before.
     #[tokio::test]
     async fn a_frame_with_another_question_keeps_the_id_and_the_wait() {
@@ -3139,8 +3135,8 @@ pub(crate) mod tests {
     }
 
     /// A frame for a query whose frame has not left reaches nobody, even with its ID and its
-    /// question, and the query keeps its entry until the writer took its own frame and its reply came
-    /// (review TF-P-001). Break: drop the check of `written` in the reader.
+    /// question, and the query keeps its entry until the writer took its own frame and its reply came.
+    /// Break: drop the check of `written` in the reader.
     #[tokio::test]
     async fn a_frame_before_the_write_of_its_query_reaches_nobody() {
         let (connection, mut peer) = piped(64);
@@ -3179,7 +3175,7 @@ pub(crate) mod tests {
 
     /// Two queries that draw one ID. While the first waits, a frame of another question under its
     /// ID frees nothing, so the second draws again, and the late answer of the first reaches the
-    /// first (review TF-P-001). Break: hand a frame to the entry of its ID alone, and the second
+    /// first. Break: hand a frame to the entry of its ID alone, and the second
     /// gets ID 7.
     #[tokio::test]
     async fn a_drawn_id_of_a_waiting_query_is_drawn_again() {
@@ -3213,7 +3209,7 @@ pub(crate) mod tests {
     /// A query reads whether the connection answered before as it takes its ID. Two queries in a
     /// new connection: the first is answered, the connection closes, and the second loses it with
     /// `served` false, so it is not sent again. A query that got in after the answer loses it with
-    /// `served` true (review TF-P-010). Break: read `served` as the connection closes.
+    /// `served` true. Break: read `served` as the connection closes.
     #[tokio::test]
     async fn served_is_what_the_connection_had_answered_as_a_query_got_in() {
         let (connection, mut peer) = piped(64 * 1024);
@@ -3326,7 +3322,7 @@ pub(crate) mod tests {
     }
 
     /// A write that fails after 10 octets of a frame closes the connection, the query loses it, and
-    /// no octet more leaves (review TF-P-006). Break: keep the connection open after a failed write.
+    /// no octet more leaves. Break: keep the connection open after a failed write.
     #[tokio::test]
     async fn a_write_that_fails_in_the_middle_of_a_frame_closes_the_connection() {
         let gated = Gated::with_room(10);
@@ -3345,7 +3341,7 @@ pub(crate) mod tests {
     }
 
     /// A write that stops after 10 octets of a frame and passes the limit of its frame closes the
-    /// connection, and no octet more leaves (review TF-P-006). Break: no limit on a write.
+    /// connection, and no octet more leaves. Break: no limit on a write.
     #[tokio::test(start_paused = true)]
     async fn a_write_that_stops_in_the_middle_of_a_frame_closes_at_its_limit() {
         let gated = Gated::with_room(10);
@@ -3362,7 +3358,7 @@ pub(crate) mod tests {
     }
 
     /// A query that stops waiting in the middle of the write of its frame leaves the frame to end
-    /// whole, and the frame of the next query follows it whole (review TF-P-006). Break: stop the
+    /// whole, and the frame of the next query follows it whole. Break: stop the
     /// write of a frame whose query left.
     #[tokio::test(start_paused = true)]
     async fn a_query_that_leaves_in_the_middle_of_its_write_leaves_the_frame_whole() {
@@ -3390,7 +3386,7 @@ pub(crate) mod tests {
     }
 
     /// A query to a DoT upstream takes the allowance of TLS alone: it goes out where TCP has none
-    /// left, and nothing leaves where TLS has none (review TF-P-005). Break: take the first permit
+    /// left, and nothing leaves where TLS has none. Break: take the first permit
     /// over another protocol in `Streams::ask`.
     #[tokio::test]
     async fn a_dot_query_spends_the_allowance_of_tls_alone() {
@@ -3439,7 +3435,7 @@ pub(crate) mod tests {
     }
 
     /// A DoT query whose connection answered before and then breaks with its frame out goes once
-    /// more on a new connection, and both sends count over TLS (review TF-P-005). Break: take the
+    /// more on a new connection, and both sends count over TLS. Break: take the
     /// resend over another protocol.
     #[tokio::test]
     async fn a_dot_resend_counts_over_tls() {
@@ -3500,7 +3496,7 @@ pub(crate) mod tests {
     }
 
     /// A DoT address with no name fails before it takes a query or a socket, and connects to
-    /// nothing (review TF-P-005). Break: check the name after the first permit.
+    /// nothing. Break: check the name after the first permit.
     #[tokio::test]
     async fn a_dot_address_with_no_name_opens_nothing() {
         let peer = peer(NAME).await;

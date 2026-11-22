@@ -153,7 +153,7 @@ impl Faults {
 }
 
 /// The result of `handle` once its thread ends, within [`AT_MOST`], or a failed test: a store that
-/// waits where it must not fails rather than hangs (review SR-X-105).
+/// waits where it must not fails rather than hangs.
 fn joined<T>(handle: std::thread::JoinHandle<T>) -> T {
     let deadline = std::time::Instant::now() + AT_MOST;
     while !handle.is_finished() {
@@ -1558,7 +1558,7 @@ fn a_prune_removes_the_rest_after_a_removal_that_fails() {
     }
 }
 
-/// A backup of the store, beside the changes of the store (task 16a).
+/// A backup of the store, beside the changes of the store.
 mod backup;
 
 /// A shared hold of `lock`, as a backup takes it, until the file drops.
@@ -1657,7 +1657,7 @@ fn a_drop_under_a_hold_waits_for_nothing() {
 }
 
 /// A pair put in the directory of a pending generation after its write, valid and of the same
-/// serial, is refused by the commit before `current` moves (review SR-P-002). Break: the check of
+/// serial, is refused by the commit before `current` moves. Break: the check of
 /// the content after the rename, or none.
 #[test]
 fn a_pair_swapped_in_after_the_write_does_not_commit() {

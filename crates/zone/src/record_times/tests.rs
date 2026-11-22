@@ -1,4 +1,4 @@
-//! What a change does to the times of the records (ADR-307): the identity and its encoding, the
+//! What a change does to the times of the records: the identity and its encoding, the
 //! rows of a frame against the replay, and the diff of two zones.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -388,8 +388,8 @@ fn a_refresh_alone_gives_no_row() {
     assert!(rows(&zone, &refresh).is_empty());
 }
 
-/// An add of a record held off changes nothing, at its lifetime or another (RT-P-001), and a turn
-/// off then an add of one record in one frame leaves it off (RT-P-001). Breaks: read the state of
+/// An add of a record held off changes nothing, at its lifetime or another, and a turn
+/// off then an add of one record in one frame leaves it off. Breaks: read the state of
 /// an add from its kind, and the first sets a served row; pair the removal and the add, and the
 /// second gives no row.
 #[test]
@@ -411,7 +411,7 @@ fn an_add_of_a_record_held_off_changes_nothing() {
 }
 
 /// One identity can take more than one list entry: turned off and then deleted while off, it is
-/// gone (RT-P-002); added off and then added again, it stays off. Break: keep the first entry of
+/// gone; added off and then added again, it stays off. Break: keep the first entry of
 /// an identity alone.
 #[test]
 fn one_identity_can_take_more_than_one_entry() {
@@ -443,7 +443,7 @@ fn one_identity_can_take_more_than_one_entry() {
 }
 
 /// An add of a served record at another lifetime with no removal is refused by the replay, so no
-/// zone after it exists and it has no rows (RT-P-003).
+/// zone after it exists and it has no rows.
 #[test]
 fn an_add_at_another_lifetime_alone_does_not_apply() {
     let zone = zone("www 60 IN A 192.0.2.80\n");
@@ -745,7 +745,7 @@ fn apply(rows: &mut Rows, change: &RecordTimesChange, at: u64) {
 
 /// Over a run of drawn frames, the rows that each frame gives at its own time are the rows that
 /// each diff of the zones on both sides of it gives at that time: not the diff of the ends, which
-/// loses a change and its undoing (RT-P-004). Break: drop the list of records turned off from the
+/// loses a change and its undoing. Break: drop the list of records turned off from the
 /// states of a frame.
 #[test]
 fn a_run_of_frames_gives_the_rows_of_its_diffs() {

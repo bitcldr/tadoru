@@ -52,7 +52,7 @@ const UNFOUND: Duration = Duration::from_secs(30 * 60);
 /// Forgetting one costs a query to a server that answers uselessly.
 const MOST_LAME: usize = 4096;
 
-/// Which address family the walk reaches a name server over (`09-outbound-network.md`).
+/// Which address family the walk reaches a name server over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Family {
     /// Both. The order of this module sorts the measured addresses by speed, and the first query
@@ -102,7 +102,7 @@ pub struct ServerHealth {
     /// Until when each name server name whose lookup failed is left out of the explore turns.
     unfound: Mutex<HashMap<Name<'static>, Instant>>,
     /// Whether each address answered a query with an EDNS Client Subnet option with one of its own,
-    /// and until when that is known (`08-ecs.md`).
+    /// and until when that is known.
     subnet: Mutex<HashMap<IpAddr, (bool, Instant)>>,
 }
 
@@ -317,7 +317,7 @@ impl ServerHealth {
 
     /// [`ServerHealth::order_in`], with why its lead leads, from the same reading of the table and
     /// of `turn`. The group of the walk sends a turn of exploration alone, so the explored server
-    /// gets a sample (`11-console-parity/05-resolver-and-forwarders.md`, decision 455). A second
+    /// gets a sample. A second
     /// call for the reason could read another turn.
     pub(crate) fn order_led<'d>(
         &self,
@@ -383,7 +383,7 @@ impl ServerHealth {
         let latency = |address: &IpAddr| latencies.get(address).copied();
         // Within one family, `None` sorts before `Some`, so an address with no sample goes first.
         // Across families, a family with a sample goes before a family with none, because a number
-        // beats no number (`09-outbound-network.md`). The other family is then asked where the
+        // beats no number. The other family is then asked where the
         // measured one fails or is slow enough to hedge. Found by review. The sort is stable, so
         // two addresses that tie keep the order `servers_of` gave, which is IPv4 first, and
         // `Preferred` puts IPv6 first among those.

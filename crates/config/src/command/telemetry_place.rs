@@ -163,7 +163,7 @@ fn the_shared_file_alone_and_a_kept_place_are_taken() {
 
 /// A running `node.toml` whose place does not read is no proof of a change: a change of the shared
 /// file alone and a repair of the node are taken, even to a place that would not fit. An actual
-/// change from a place that reads is refused (review SP-P-001). Break: judge an unknown place as a
+/// change from a place that reads is refused. Break: judge an unknown place as a
 /// change.
 #[test]
 fn a_running_place_that_does_not_read_refuses_nothing() {
@@ -196,7 +196,7 @@ fn a_running_place_that_does_not_read_refuses_nothing() {
 }
 
 /// The first boot adopts a node in memory that does not fit, because a refusal there takes DNS
-/// down: the start will judge the place (task 15), and turn telemetry off. The control: the same
+/// down: the start will judge the place, and turn telemetry off. The control: the same
 /// change as a save is refused, in the test above. Break: take `Adopt` out of the pass of `judge`.
 #[test]
 fn adopt_takes_a_place_that_does_not_fit() {
@@ -255,7 +255,7 @@ fn a_rollback_takes_a_place_that_does_not_fit() {
 
 /// The place that the bytes of a running `node.toml` ask for, with no reader of the tests: a value
 /// that `Node::validate` refuses, a log level that does not exist, leaves the place known, and text
-/// that is not TOML or not UTF-8 is a place not known (review SP-A-002). Break: read the bytes
+/// that is not TOML or not UTF-8 is a place not known. Break: read the bytes
 /// through `Node::validate` in place of the TOML of `raw::Node`.
 #[test]
 fn the_place_of_a_running_node_reads_from_its_toml_alone() {

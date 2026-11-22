@@ -30,9 +30,9 @@ pub enum Timeout {
         last: Broken,
     },
     /// The query had no time left for the attempt, which made no step: the deadline had passed as it
-    /// began, or less than 100 ms were left for the retry over TCP (decision 515).
+    /// began, or less than 100 ms were left for the retry over TCP.
     NoTimeLeft,
-    /// A part of a reply came on a stream, and the rest did not come in time (review DT-A-009), or a
+    /// A part of a reply came on a stream, and the rest did not come in time, or a
     /// whole reply came whose verdict came at the deadline (review DH10-003).
     Partial {
         /// The octets that came, the length field included where the transport has one.
@@ -60,7 +60,7 @@ impl fmt::Display for Timeout {
 }
 
 /// Why an attempt failed on this machine: it did not start here, or a socket of this machine failed
-/// after it started (reviews DC-A-010 and DU-P-005).
+/// after it started.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Local {
     /// The socket budget of the server is full.
@@ -75,7 +75,7 @@ pub enum Local {
     /// A socket of this machine failed at the connect, the send, or a read of a stream, with a kind
     /// that is not a refusal of the network, such as `PermissionDenied`. The kind is the kind of the
     /// operating system, and says nothing of who refused. An error of a read of a datagram after the
-    /// send is `unreachable` (review DT-A-006).
+    /// send is `unreachable`.
     Socket(ErrorKind),
 }
 
@@ -224,7 +224,7 @@ impl Attempt {
     }
 
     /// The same attempt over DoH, whose reply had the `Age` header `age`. The TTLs of the reply stay
-    /// as the server sent them (decision 10).
+    /// as the server sent them.
     #[must_use]
     pub fn with_age(self, age: u32) -> Self {
         Self {

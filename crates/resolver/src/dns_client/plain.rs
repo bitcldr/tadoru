@@ -1,5 +1,5 @@
 //! The query of the DNS client to a server of plain DNS: over UDP with its retry over TCP after TC,
-//! or over TCP alone (`11-console-parity/03-dns-client.md`, "The retry over TCP", task 7).
+//! or over TCP alone.
 
 use std::time::Duration;
 
@@ -23,8 +23,7 @@ const RETRY_FLOOR: Duration = Duration::from_millis(100);
 ///
 /// `deadline` is the absolute end of the network part of the query. Task 14 passes it: the binary
 /// is to work it out once, as the deadline of the query less the second that it keeps for the
-/// conversion, so the lookup of a host name, the UDP attempt and the retry over TCP all end by it
-/// (review DT-A-008).
+/// conversion, so the lookup of a host name, the UDP attempt and the retry over TCP all end by it.
 ///
 /// - A server over UDP gets one attempt, which ends at the smaller of its `attempt_time` and
 ///   `deadline`. Where it answers with TC and the query asks again, the retry goes over TCP to the

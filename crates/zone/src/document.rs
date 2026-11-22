@@ -1,5 +1,4 @@
-//! A master file as it was written, with each record mapped to the lines that hold it
-//! (`09-authoritative-zones/04-zone-files.md`).
+//! A master file as it was written, with each record mapped to the lines that hold it.
 //!
 //! The reader builds the records of a zone, and on request a [`Document`] beside them: the text of
 //! [`crate::Files::START`], the span of each entry in it, whether the entry wrote its owner, the
@@ -35,7 +34,7 @@ pub struct Document {
     /// The line end of the text, CRLF where its first line ends so, which an added line takes.
     line_end: &'static str,
     /// Whether the zone has `record_expiry`, so a word of a comment that starts `;expires=` reads
-    /// as a mark after a `;refreshed=` mark (ADR-334 point 1).
+    /// as a mark after a `;refreshed=` mark.
     record_expiry: bool,
 }
 
@@ -81,15 +80,15 @@ pub(crate) struct Comment {
     /// The byte after the last word, `(` or `)` of the line, where the blanks before the comment
     /// start. An escaped blank is part of its word, so it stays before this byte.
     pub(crate) after_words: usize,
-    /// The `;refreshed=` mark that opens the comment, where it opens with one (ADR-156).
+    /// The `;refreshed=` mark that opens the comment, where it opens with one.
     pub(crate) mark: Option<Mark>,
     /// The `;expires=` mark of the comment, first or right after the `;refreshed=` mark, which
-    /// only a read of a zone with `record_expiry` gives (ADR-334 point 1).
+    /// only a read of a zone with `record_expiry` gives.
     pub(crate) expiry: Option<Mark<crate::Expiry>>,
 }
 
 /// A mark of a comment and its time: `;refreshed=<time>` that opens it, the time of the record of
-/// its entry (ADR-156), or `;expires=<time>`, its expiry time (ADR-334).
+/// its entry, or `;expires=<time>`, its expiry time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Mark<T = crate::Refreshed> {
     /// The bytes of the mark, from its `;` to the end of its time.
@@ -183,9 +182,9 @@ fn notes_of(change: &Change, on: bool) -> Result<HashMap<RecordKey, Option<&Note
 pub(crate) enum Held {
     /// A record that the zone serves.
     Record(Record<'static>),
-    /// An ANAME, which has no wire form (`03-aname.md`).
+    /// An ANAME, which has no wire form.
     Aname(crate::Aname),
-    /// A record turned off, an `;off` line (ADR-069). Its owner passes to no line below, and its
+    /// A record turned off, an `;off` line. Its owner passes to no line below, and its
     /// lifetime does not count as stated.
     Off(Record<'static>),
 }
@@ -208,7 +207,7 @@ pub enum Rewrite {
     Canonical,
 }
 
-/// The mark of a record turned off (ADR-069).
+/// The mark of a record turned off.
 const MARK: &str = ";off ";
 
 /// The time of each added record of `change`, by its identity. A time of a record that `change`
@@ -228,7 +227,7 @@ fn times_of(change: &Change) -> Result<HashMap<Identity, NonZeroU64>, Rewrite> {
 }
 
 /// What the reader finds of the `;refreshed=` marks of a zone, for the fuzz targets `zone_read`
-/// and `zone_rewrite` alone (ADR-156).
+/// and `zone_rewrite` alone.
 #[cfg(fuzzing)]
 #[derive(Debug)]
 pub struct MarksSeen {
@@ -277,7 +276,7 @@ pub fn marks_for_fuzzing(files: &crate::Files<'_>, apex: &Name<'_>) -> Option<Ma
 }
 
 /// Each entry of `records.zone` that holds a record, served or turned off, with the bytes of the
-/// entry, for the oracle of the comment of a record (ADR-334 point 1). `None` where the files do
+/// entry, for the oracle of the comment of a record. `None` where the files do
 /// not read, or where an `$INCLUDE` reads another file, as for [`marks_for_fuzzing`].
 #[cfg(fuzzing)]
 pub fn entries_for_fuzzing(
@@ -370,7 +369,7 @@ impl Document {
     /// entry, and the serial word changes in place. A SOA in the generic form has no serial word,
     /// so it is removed and added as rules 1 and 3 say.
     ///
-    /// Rule 5: the `;refreshed=` mark of a record follows its time in `change` (ADR-156 point 5).
+    /// Rule 5: the `;refreshed=` mark of a record follows its time in `change`.
     /// A record that `change` adds alone, which an entry already holds exactly, its lifetime
     /// included, is a change of its time: the entry stays, and its mark is set, changed or taken
     /// away to the time of the record in `change.times`, none for a clear. So does a removal and an
@@ -401,7 +400,7 @@ impl Document {
     ///
     /// Rule 8: an entry that took its owner from the entry above gets its owner written out where
     /// a removal leaves an `;off` line right above it, because the reader refuses a line there
-    /// that takes the owner of another (ADR-069). An `;off` entry takes rule 7 as a record does: it
+    /// that takes the owner of another. An `;off` entry takes rule 7 as a record does: it
     /// gets its inherited lifetime written out where the text above it now states another. It
     /// passes no owner and no lifetime on, as the reader reads it.
     ///
@@ -409,11 +408,11 @@ impl Document {
     /// the mark `;off ` at the start of its line, and the rest of the line stays: its comment less
     /// a `;refreshed=` mark, its names as written, and a lifetime that it takes from `$TTL`. A
     /// comment that is the mark alone goes with the blanks before it, back to the end of the last
-    /// word. Otherwise the `;` and the rest of the comment stay (ADR-156). Where it took its owner from the
+    /// word. Otherwise the `;` and the rest of the comment stay. Where it took its owner from the
     /// line above, the owner is written after the mark, and where rule 7 asks, its lifetime. A
     /// record that it turns on loses the mark and the blanks before it in the same way. The record
     /// is the one of the list by its identity: its owner in any case, its type and its canonical
-    /// data, and not its lifetime (`07-zone-types.md`). Where the record turned off or on is not
+    /// data, and not its lifetime. Where the record turned off or on is not
     /// the one of the text as written, or spans more than one line, its entry goes and a line of
     /// the record goes in its place, written as an added record is. A record removed off alone
     /// loses its `;off` line, and one added off alone gets an `;off` line after the last entry of
@@ -426,7 +425,7 @@ impl Document {
     /// point 5, review RECA-001). The word keeps byte 13, so the text reads as the same records.
     /// Every other byte stays.
     ///
-    /// Rule 11: the notes of a record follow `change.notes` (ADR-334 point 4). A line that holds
+    /// Rule 11: the notes of a record follow `change.notes`. A line that holds
     /// the record after the change, served or off, takes the notes that a note gives it, or loses
     /// them for a clear: its comment and its `;expires=` mark are set, changed or taken away in
     /// place, after its time mark ([`Document::note`]). A line that the change writes for a record,
@@ -507,7 +506,7 @@ impl Document {
                     edits.push((insert, format!("{} ", record.ttl.seconds())));
                 }
                 // A record turned off has no time, and the reader refuses a mark on an `;off`
-                // line (ADR-156). Rule 5 never names such an entry.
+                // line. Rule 5 never names such an entry.
                 match plan.note_of(record, &mut placed) {
                     Some(notes) => edits.extend(self.note(entry, None, notes)?),
                     None => edits.extend(self.unmark(entry)?),
@@ -606,8 +605,7 @@ impl Document {
             return Err(Rewrite::Canonical);
         }
         // The text did not end in a lone backslash, so where it does now, a comment of a note on
-        // its last line ends so. The line takes its line end, so a later `apply` takes the text
-        // (review NW-A-002).
+        // its last line ends so. The line takes its line end, so a later `apply` takes the text.
         if ends_in_escape(&out) {
             out.push_str(self.line_end);
         }
@@ -682,7 +680,7 @@ impl Document {
     /// after one blank, or `; <comment>` where the line has no mark. Empty where the line has
     /// none of them. After a mark, a comment with a word that would read as a mark gives
     /// [`Rewrite::Canonical`]: the export writes such a word as `; refreshed=`, and the checkpoint
-    /// that writes it warns (decision 269).
+    /// that writes it warns.
     fn tail(&self, time: Option<NonZeroU64>, notes: Option<&Notes>) -> Result<String, Rewrite> {
         let expiry = notes.and_then(Notes::expiry);
         let marked = time.is_some() || expiry.is_some();
@@ -807,10 +805,10 @@ impl Document {
         })
     }
 
-    /// The edit that takes the `;refreshed=` mark of `entry` away, or `None` where it has none
-    /// (ADR-156). Where the mark is all that the comment holds, the comment goes with the blanks
+    /// The edit that takes the `;refreshed=` mark of `entry` away, or `None` where it has none.
+    /// Where the mark is all that the comment holds, the comment goes with the blanks
     /// before it, back to the end of the last word. Where an `;expires=` mark follows it, the mark
-    /// goes with the blanks after it, so the `;expires=` mark opens the comment (ADR-334 point 1).
+    /// goes with the blanks after it, so the `;expires=` mark opens the comment.
     /// Otherwise the mark goes after its `;`, and the `;` and the rest of the comment stay.
     fn unmark(&self, entry: &Entry) -> Result<Option<(Range<usize>, String)>, Rewrite> {
         let Some((comment, mark)) = entry
@@ -863,7 +861,7 @@ impl Document {
                 return Err(Rewrite::Canonical);
             }
             // In a zone with the key, a word `;expires=` after a time mark would read as the
-            // `;expires=` mark, or be refused there (ADR-334 point 1), so such a comment takes no
+            // `;expires=` mark, or be refused there, so such a comment takes no
             // time mark either. A comment that the mark opens holds no such word.
             let expires = crate::master::EXPIRES;
             if self.record_expiry
@@ -872,7 +870,7 @@ impl Document {
             {
                 return Err(Rewrite::Canonical);
             }
-            // An `;expires=` mark opens the comment, and the time mark goes before it (ADR-334).
+            // An `;expires=` mark opens the comment, and the time mark goes before it.
             if comment.expiry.is_some() {
                 let at = comment.span.start;
                 return Ok(Some((at..at, format!("{REFRESHED}{text} "))));
@@ -1411,8 +1409,8 @@ mod tests {
     /// line end or not.
     ///
     /// A blank or a CR after a `(` at the start of its line marks the entry indented, apart from a
-    /// first word that can be no lifetime, class or type, which is the owner, as BIND reads it
-    /// (`04-zone-files.md`). The reader of 6184ce7 refused such an entry with a written owner.
+    /// first word that can be no lifetime, class or type, which is the owner, as BIND reads it.
+    /// The reader of 6184ce7 refused such an entry with a written owner.
     fn layout_of(seed: u64) -> (String, Vec<String>) {
         let mut state = seed;
         let mut pick = |count: usize| next(&mut state) % count;
@@ -1658,7 +1656,7 @@ mod tests {
     /// record turned off has no time and the reader refuses a mark on an `;off` line. A comment
     /// that holds the mark alone goes with the blanks before it, back to the end of the last word,
     /// so a word that ends in an escaped blank keeps it. Otherwise the `;` and the rest of the
-    /// comment stay. The text reads back with the record turned off (ADR-156).
+    /// comment stay. The text reads back with the record turned off.
     #[test]
     fn a_record_turned_off_loses_its_mark() {
         let mark = ";refreshed=2026-10-21T12:00:00Z";
@@ -1732,7 +1730,7 @@ mod tests {
     /// took its owner gets it written. A record turned on takes the place of its `;off` line. A
     /// record deleted while off loses its line. A record added off goes after the last entry of
     /// its owner, or at the end of the text. Each text reads back with the records and the records
-    /// turned off of the change (`07-zone-types.md`).
+    /// turned off of the change.
     #[test]
     fn a_record_turned_off_or_on_keeps_its_place() {
         // `old` has an entry after its `;off` line, so a record turned on that went beside its
@@ -2150,7 +2148,7 @@ mod tests {
                  \x20IN AAAA 2001:db8::1\nmail IN A 192.0.2.25\n",
             ),
             // Records turned off between the records of an owner, after the last one, and at the
-            // end of the text (ADR-069).
+            // end of the text.
             format!(
                 "{HEAD}www IN A 192.0.2.1\n;off www IN A 192.0.2.9\nwww IN AAAA 2001:db8::1\n\
                  \x20IN TXT \"t\"\n;off old 60 IN TXT \"a ; b\"\nmail IN A 192.0.2.25\n\
@@ -2164,7 +2162,7 @@ mod tests {
                  nas IN A 192.0.2.5\n",
             ),
             // Words that end in an escaped blank before a comment and before the line end, which
-            // a mark of rule 9 must not take away (ADR-156).
+            // a mark of rule 9 must not take away.
             format!("{HEAD}www IN TXT x\\ \nnas IN TXT a\\\t ; c\n"),
         ];
         for seed in 0..60 {
@@ -2271,7 +2269,7 @@ mod tests {
     /// hold one, reads as the text without the marks: the same records, ANAMEs and records turned
     /// off, with each mark the time of its own record. A change of nothing gives it back byte for
     /// byte, and every change of [`changes_of`] gives a text that reads, with the records and the
-    /// records turned off that the same change gives the text without the marks (ADR-156).
+    /// records turned off that the same change gives the text without the marks.
     #[test]
     fn a_mark_changes_no_record() {
         for text in &rewrite_texts() {
@@ -2561,7 +2559,7 @@ mod tests {
 
     /// The seeds of the `zone_rewrite` fuzz target: each text of the property, a text that ends in a
     /// backslash that escapes nothing, and texts with a backslash right before a CRLF line end, one
-    /// before a mark and one at the end (ADR-174), and then the steps of a change after a NUL byte,
+    /// before a mark and one at the end, and then the steps of a change after a NUL byte,
     /// three bytes to a step. Here a removal, an add with a lifetime of 60, a new lifetime of a
     /// set, a new serial, a record turned off and then on, a record added off, a record turned
     /// off and deleted while off, and two replays with a flag rewritten. Then the seeds of the
@@ -2619,7 +2617,7 @@ mod tests {
             4, 0xFF, 0xFF, 0x04, 2, 0, 0, 0x05, 0, 0, 0, 0x01, 5, 60, 0, 0x80, 5, 1, 2, 0x80, 0, 7,
             7,
         ];
-        // A word that ends in an escaped CR before a mark, which a clear takes away (ADR-174).
+        // A word that ends in an escaped CR before a mark, which a clear takes away.
         let crlf_mark =
             format!("{HEAD}www IN A 192.0.2.1\nx IN TXT a\\\r ;refreshed=2020-01-01T00:00:00Z\n");
         // And the text that the target found refused: a comment with no mark and a later word of a
@@ -2674,7 +2672,7 @@ mod tests {
                     .map(|(label, text)| (String::from(*label), text)),
             )
             .collect();
-        // The steps of notes (task 9 of `11-console-parity/01-zone-editing.md`): after the byte
+        // The steps of notes: after the byte
         // 0xB1 and the byte of `record_expiry`, four bytes to a step, and a step of notes where
         // the first byte is 0x40 to 0x7F. Here a hard comment and an expiry time set, a comment of
         // the step, a time set, an expiry time moved, a record turned off, a clear of both, a
@@ -2779,7 +2777,7 @@ mod tests {
     }
 
     /// The change of the time of `record` alone, in its form of a frame: an add alone of the record
-    /// as it is held, with `time` for a set and none for a clear (ADR-156).
+    /// as it is held, with `time` for a set and none for a clear.
     fn retimed(record: &Record<'static>, time: Option<u64>) -> Change {
         timed(
             Change {

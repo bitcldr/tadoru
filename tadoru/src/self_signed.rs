@@ -1,5 +1,5 @@
 //! The store of the certificate that the node makes, one generation at a time, under the state
-//! root (`11-console-parity/07-web-service.md`, "The store: one generation at a time", ADR-344).
+//! root.
 //!
 //! ```text
 //! pki/self-signed/
@@ -32,8 +32,8 @@
 //! A change holds the flock as a [`Locked`], taken before any lock of its caller. [`Store::lock`]
 //! waits for it until one deadline, and gives `Busy` after it. [`Store::try_lock`] does not wait,
 //! for a caller that holds the publishing mutex and the slots: the commit of a revision. The drop of
-//! a [`Pending`] does no work on the tree, so a drop under those locks waits for nothing either
-//! (reviews BL-P-003 and BL-A-001). No cycle forms: a wait for the flock happens only where its
+//! a [`Pending`] does no work on the tree, so a drop under those locks waits for nothing either.
+//! No cycle forms: a wait for the flock happens only where its
 //! taker holds no lock of the server, or the lock of the applier alone, which no holder of the
 //! flock waits for. So each wait for the flock ends when the backup or the change that holds it
 //! ends, or at its deadline. The names of the store and of its lock are those of `state`, which
@@ -393,14 +393,14 @@ pub(crate) struct Opened {
 /// A generation that is written whole and that nothing names yet. A commit can make it the one that
 /// serves. Its drop does no work on the tree, so it waits for no backup under any lock of its
 /// caller: a refused revision, a dropped candidate and a stale commit leave a directory that the
-/// next sweep, the prune of the next commit or the next start removes (ADR-344 point 4).
+/// next sweep, the prune of the next commit or the next start removes.
 #[derive(Debug)]
 pub(crate) struct Pending {
     shared: Arc<Shared>,
     serial: Serial,
     stamp: Stamp,
     /// The digest of the pair that the write put in the directory, which the commit checks before
-    /// it renames `current` (review SR-P-002).
+    /// it renames `current`.
     content: [u8; 32],
 }
 
@@ -698,7 +698,7 @@ impl Locked {
     /// `Stale` where a newer stamp renamed `current` first, or where this one committed already.
     /// `Failed` keeps the durable `current`, and a retry of the same `pending` passes the check of
     /// its stamp. A generation whose pair is not the one that its write put there is `Failed`
-    /// before `current` moves (review SR-P-002). `Unresolved` is a failure whose old `current`
+    /// before `current` moves. `Unresolved` is a failure whose old `current`
     /// could not be put back.
     pub(crate) fn commit(&self, pending: &Pending) -> Result<Arc<Generation>, CommitError> {
         let shared = &self.store.shared;
@@ -1034,7 +1034,7 @@ impl Shared {
     /// is missing. A `flock` holds an inode and not a name, so a hold checks that the name still
     /// names the inode that it locked, and opens the name again where it does not, up to
     /// [`LOCK_TRIES`] times: a backup that holds the file now under the name holds this change off
-    /// too (review BL-P-002). Every try of one hold shares one deadline, after which it gives
+    /// too. Every try of one hold shares one deadline, after which it gives
     /// `Busy`; with `Wait::No` a flock held elsewhere gives `None` at once. The first wait of a
     /// hold says so in the log, once.
     fn lock(&self, walk: &Walk, wait: Wait) -> Result<Option<OwnedFd>, StoreError> {

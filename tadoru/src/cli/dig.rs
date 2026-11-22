@@ -1,5 +1,4 @@
-//! `tadoru dig`: one question to one DNS server, asked from this process
-//! (`11-console-parity/03-dns-client.md`, "`tadoru dig`", ADR-338 point 6).
+//! `tadoru dig`: one question to one DNS server, asked from this process.
 //!
 //! The query is the one of the route. The options are the fields of its body, and
 //! [`DnsClientQuery::check`] reads them, so `--server` reads through `ClientTarget::parse` and each
@@ -49,8 +48,8 @@ pub(crate) enum NotAsked {
 }
 
 /// The exit code of a run that the command refused: a flag that does not parse, which clap refuses
-/// with the same code, an option that the checks refuse, or a default server that does not read
-/// (decision 730). 0 is the code of the outcome `answered`, and 1 of every other outcome.
+/// with the same code, an option that the checks refuse, or a default server that does not read.
+/// 0 is the code of the outcome `answered`, and 1 of every other outcome.
 const REFUSED_TO_RUN: u8 = 2;
 
 /// `tadoru dig`: the question, the server and the bits of one query, as the flags give them.
@@ -159,7 +158,7 @@ pub fn dig(args: DigArgs, roots: &RootArgs) -> std::process::ExitCode {
 
 /// The config root of the command: the flags, then the built-in default, as `config validate`
 /// reads it. `bootstrap.toml` never moves the config root, so the command reads no such file, and
-/// a damaged one, a link or a pipe in its place stops no query (review DG-X-002).
+/// a damaged one, a link or a pipe in its place stops no query.
 pub(crate) fn config_root(roots: &RootArgs) -> PathBuf {
     Roots::resolve(roots, &Bootstrap::default()).config.path
 }
@@ -167,9 +166,9 @@ pub(crate) fn config_root(roots: &RootArgs) -> PathBuf {
 /// Ask with the transports of this machine, in a runtime of its own, and say what the answer is.
 ///
 /// The options are checked first, so a refused one reads no file but `node.toml`. The trust store
-/// of the machine is read only for an encrypted transport, so a plain query reads no file of it
-/// (review DG-Y-001). That read is bounded, `config::trust_store`, so a pipe named by
-/// `SSL_CERT_FILE` is refused at once rather than waited for (task 18a).
+/// of the machine is read only for an encrypted transport, so a plain query reads no file of it.
+/// That read is bounded, `config::trust_store`, so a pipe named by
+/// `SSL_CERT_FILE` is refused at once rather than waited for.
 fn run(options: DnsClientQuery, config_root: &Path, json: bool) -> Finished {
     let request = match prepared(options, || default_server(config_root)) {
         Ok(request) => request,
@@ -201,7 +200,7 @@ fn run(options: DnsClientQuery, config_root: &Path, json: bool) -> Finished {
 /// The transports of a query whose first attempt goes over `transport`: with the TLS clients of the
 /// trust store that `load` reads for an encrypted transport, and with none for UDP or TCP, which
 /// never call `load`. Also the lines for standard error, one for each error of the store, such as
-/// a file it refused, so the reason of a failed handshake is on the screen (review TB-A-001). Each
+/// a file it refused, so the reason of a failed handshake is on the screen. Each
 /// is escaped, since a path can hold any character but `/` and NUL.
 fn transports_for(transport: Transport, load: impl FnOnce() -> TrustStore) -> (Transports, String) {
     let transports = Transports::new(resolver::SocketBudget::default());
@@ -213,7 +212,7 @@ fn transports_for(transport: Transport, load: impl FnOnce() -> TrustStore) -> (T
         .errors()
         .iter()
         // A path can hold a control or format character, so each line is escaped as the
-        // words of a server are (review TB-Z-001).
+        // words of a server are.
         .map(|error| format!("tadoru dig: {}\n", text::shown(error)))
         .collect();
     let transports = match store.clients() {
@@ -328,7 +327,7 @@ where
 ///
 /// The lookup ends by its own cut, in [`pin`]. The network part ends by `until` as `ask` promises,
 /// and a backstop cuts it there all the same, as the route does: a fault of a driver then answers
-/// `timeout` with the words of the route, and the command does not hang (review DG-A-005).
+/// `timeout` with the words of the route, and the command does not hang.
 async fn asked<L, LFut, N, NFut>(
     request: DnsClientRequest,
     lookup: L,
@@ -472,7 +471,7 @@ pub(crate) async fn machine_lookup(host: String, port: u16) -> std::io::Result<V
 /// `node.toml` of `config_root` that names no device, as the file writes it. The file refuses a
 /// wildcard address there, so the address is one that the server answers on. An entry with `@` and
 /// a device answers only what comes in on that device, and a query from this machine may not, so
-/// such an entry is skipped (review DG-A-006). Where the config root holds no `node.toml`,
+/// such an entry is skipped. Where the config root holds no `node.toml`,
 /// `127.0.0.1:53`.
 ///
 /// The file is read as the server reads it before its lock: a regular file, with no link followed

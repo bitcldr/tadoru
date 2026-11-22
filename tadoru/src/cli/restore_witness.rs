@@ -44,7 +44,7 @@ fn ledger_put_back(roots: &Roots, staged: &state::backup::Staged) -> PathBuf {
 /// A scratch directory of the witness under the staging directory, which the restore removes.
 /// It lies beside the staged state root, so no entry of the manifest names it. It is made new, and
 /// one that is there already refuses: the stage refuses any name beside `state`, and a directory
-/// that came from the archive could hold a side file of a scratch store (review PB-A-001).
+/// that came from the archive could hold a side file of a scratch store.
 fn scratch(staged: &state::backup::Staged, name: &str) -> Result<PathBuf, String> {
     let path = staged.directory.path().join(name);
     std::fs::create_dir(&path).map_err(|error| {
@@ -108,7 +108,7 @@ pub(super) enum DryLedger {
     /// with `--yes` stops at that refusal before it judges a frozen journal (R-W14-001).
     Refused,
     /// The dry run could not write its scratch copies of the stores, such as on a full staging
-    /// disk. The run with `--yes` makes none, so this stops it at nothing (task 19b).
+    /// disk. The run with `--yes` makes none, so this stops it at nothing.
     Unwritten,
 }
 
@@ -173,7 +173,7 @@ pub(super) fn preview(
     preview.lines.extend(preflight.lines());
     // The thaws of the restored revision, from the scratch copies of the ledger that the restore
     // puts in place and of the ledger here, as the run checks them before its mark. A refusal stops
-    // the run there, so nothing after it is judged (task 19e).
+    // the run there, so nothing after it is judged.
     let put_back_copy = match ledger_put_back(roots, staged) == roots.state.path {
         true => scratch.join("here"),
         false => scratch.join("staged"),
@@ -210,7 +210,7 @@ pub(super) fn preview(
     // settled, so the check reads what the run reads and opens no database of this node.
     let manager = ConfigManager::open_beside(&scratch_roots(&scratch.join("here"))).ok();
     // The running kind of each zone from the files of this node and the same copy of the ledger,
-    // for the way out of each refusal (SR-P-003).
+    // for the way out of each refusal.
     let here = ConfigManager::open_beside_ledger_at(roots, &scratch.join("here")).ok();
     for refusal in
         config::frozen_past_restore(&roots.state.path, &restored, &preflight, manager.as_ref())
@@ -229,7 +229,7 @@ pub(super) fn preview(
 /// witness exists into the ledger that the restore puts in place where the witness here is lost.
 /// That ledger is closed and its log folded into its file here, because the restore puts the file
 /// in place alone (R-B14A-C01). Then the check of the frozen journals against the rows after the
-/// restore (task 18b). It prints its lines, and a refusal prints each settle that stands first
+/// restore. It prints its lines, and a refusal prints each settle that stands first
 /// (C-003). Nothing of the installation is replaced on a refusal.
 pub(super) fn preflight(
     roots: &Roots,
@@ -268,8 +268,8 @@ pub(super) fn preflight(
             refusal
         })?;
     // Before the mark: a thaw of the restored revision that no journal here holds refuses the
-    // revision of the restore once its files are in place, and no run of the restore then finishes
-    // (task 19e). Read while the ledger of the archive is open, which its close then folds.
+    // revision of the restore once its files are in place, and no run of the restore then finishes.
+    // Read while the ledger of the archive is open, which its close then folds.
     let unheld = unheld_thaws(
         roots,
         &ledger_put_back(roots, staged),
@@ -311,13 +311,13 @@ pub(super) fn preflight(
 }
 
 /// Each thaw of revision `revision`, the revision that the restore puts back, that no journal here
-/// holds, as the refusal of the restore with its way out, by its zone (task 19e). `put_back` is the
+/// holds, as the refusal of the restore with its way out, by its zone. `put_back` is the
 /// directory of the ledger that the restore puts in place, and `here` that of the ledger of this
 /// node, or their scratch copies in the dry run. The journals are those of the state root.
 ///
 /// After the files, the restored revision runs, and a thaw of its record that its journal does not
 /// hold refuses the revision of the restore ([`ConfigManager::unheld_thaws_of`]). A zone with no
-/// journal here, as on a new machine, passes (ADR-321). Where a start here appends this very thaw,
+/// journal here, as on a new machine, passes. Where a start here appends this very thaw,
 /// the way out is a start first. Else the journal here cannot take it, and the way out is an
 /// archive of another revision, or a machine with no journal of the zone. While the mark of an
 /// earlier run stands, `rerun`, no start runs: the words say what not to do.
@@ -406,14 +406,14 @@ pub(super) fn thaw_refusal(
 #[cfg(all(test, debug_assertions))]
 thread_local! {
     /// Set by a test so that the next check of the frozen journals with `--yes` finds no manager,
-    /// as where the ledger beside the restore does not open (task 18b).
+    /// as where the ledger beside the restore does not open.
     pub(super) static NO_MANAGER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Set by a test to a path under the scratch directory of the next dry run, where a file then
-    /// stands so that a copy cannot be written there, as on a full staging disk (task 19b).
+    /// stands so that a copy cannot be written there, as on a full staging disk.
     pub(super) static NO_ROOM: std::cell::Cell<Option<&'static str>> =
         const { std::cell::Cell::new(None) };
     /// Set by a test so that the next check of the thaws of the restored revision finds none, as a
-    /// build before that check ran (task 19e).
+    /// build before that check ran.
     pub(super) static BEFORE_THE_CHECK: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
     /// Set by a test so that the next check of the thaws of the restored revision reads a record

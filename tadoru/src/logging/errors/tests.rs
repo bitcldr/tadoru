@@ -496,7 +496,7 @@ fn a_message_has_the_form_of_std() {
 
 /// The id that the panic hook reads inside a task of tokio is the id that the `JoinError` of that
 /// task names, so the message on standard error and the log line of the end of the task name the
-/// same task (task 8s, review LS3-A-007). Break: the id of the thread in place of the task.
+/// same task. Break: the id of the thread in place of the task.
 #[test]
 fn the_hook_and_the_end_of_a_task_name_the_same_task() {
     let runtime = tokio::runtime::Builder::new_current_thread()

@@ -1,5 +1,5 @@
 //! The tests of the attempt over UDP, against fake servers on loopback. Each test runs under a
-//! watchdog of its own (review DU-P-007), and each reply is written octet by octet from the query that
+//! watchdog of its own, and each reply is written octet by octet from the query that
 //! the fake server read.
 
 use std::future::Future;
@@ -139,7 +139,7 @@ pub(crate) async fn serve(
 
 /// A socket that nothing reads, which tells how many datagrams the kernel holds for it. It reads the
 /// queue of the kernel itself, nonblocking, so a datagram that arrived is never missed for want of a
-/// wake of tokio (review DU-P-003).
+/// wake of tokio.
 pub(crate) struct Silent(std::net::UdpSocket);
 
 impl From<std::net::UdpSocket> for Silent {
@@ -175,7 +175,7 @@ impl Silent {
 }
 
 /// 127.0.0.2, where this machine holds it. Linux holds all of 127/8, so there the test needs it, and
-/// only another system, such as macOS, skips it (review DU-A-007).
+/// only another system, such as macOS, skips it.
 pub(crate) fn second_loopback() -> Option<IpAddr> {
     let address: IpAddr = "127.0.0.2".parse().unwrap();
     let held = std::net::UdpSocket::bind((address, 0)).is_ok();
@@ -205,7 +205,7 @@ fn an_answer_over_udp_comes_with_the_time_of_the_attempt() {
 }
 
 /// A datagram with another ID and one with the right ID and another question come first. Each is
-/// dropped and counted, and the real reply answers (review DC-A-007).
+/// dropped and counted, and the real reply answers.
 #[test]
 fn datagrams_that_break_a_rule_are_dropped_before_the_answer() {
     watchdog(10, false, || async {
@@ -246,8 +246,8 @@ fn a_datagram_of_4097_octets_is_dropped() {
 }
 
 /// A datagram from another port of 127.0.0.1, and from 127.0.0.2 where the machine has it, with the
-/// ID and the question of the query, never reaches the attempt, because its socket is connected
-/// (review DU-P-002). It is not even counted, and the real reply answers.
+/// ID and the question of the query, never reaches the attempt, because its socket is connected.
+/// It is not even counted, and the real reply answers.
 #[test]
 fn a_reply_from_another_peer_never_reaches_the_attempt() {
     watchdog(10, false, || async {
@@ -322,7 +322,7 @@ fn a_server_of_bad_datagrams_times_out_naming_the_last_rule() {
 }
 
 /// A flood of datagrams that break a rule, from a thread of its own as fast as it can send, does not
-/// keep the attempt past its deadline (review DU-P-001).
+/// keep the attempt past its deadline.
 #[test]
 fn a_flood_of_bad_datagrams_ends_at_the_deadline() {
     watchdog(20, false, || async {
@@ -361,7 +361,7 @@ fn a_flood_of_bad_datagrams_ends_at_the_deadline() {
 
 /// A reply that is ready only once the deadline has passed is no answer: the fake server sends it,
 /// then holds the one thread of the runtime past the deadline, so the attempt sees the reply and the
-/// deadline at the same poll (review DU-P-001).
+/// deadline at the same poll.
 #[test]
 fn a_reply_ready_at_the_deadline_is_no_answer() {
     watchdog(10, false, || async {
@@ -484,7 +484,7 @@ fn the_gate_refuses_before_the_budget_and_any_socket() {
 }
 
 /// The attempt holds its place while it waits, and gives it back when it is cancelled, at its
-/// timeout and at an error of its socket (review DU-P-004).
+/// timeout and at an error of its socket.
 #[test]
 fn the_attempt_holds_its_place_until_it_ends() {
     watchdog(10, false, || async {
@@ -642,7 +642,7 @@ fn closed(server: &std::net::UdpSocket, peer: SocketAddr) -> bool {
 }
 
 /// The socket of the attempt is closed once the attempt ends, at a cancel and at a timeout. While the
-/// attempt waits, the same probe finds it open, the control (review DU-A-005).
+/// attempt waits, the same probe finds it open, the control.
 #[test]
 fn the_socket_closes_when_the_attempt_ends() {
     watchdog(10, false, || async {
@@ -683,7 +683,7 @@ fn the_socket_closes_when_the_attempt_ends() {
 
 /// The deadline comes before the gate: a refused target with no time left gives `timeout`, not
 /// `refused`. The check of UDP comes first of all: a server over TCP with no time left gives
-/// `NotUdp` (review DU-A-006).
+/// `NotUdp`.
 #[test]
 fn the_order_of_the_first_steps_holds() {
     watchdog(10, false, || async {
@@ -755,7 +755,7 @@ fn every_port_excluded_sends_nothing() {
 
 /// The query goes from the source address of its family: 127.0.0.2 where the machine has it, and
 /// not the IPv6 source beside it. A source that the machine does not hold falls back to the choice
-/// of the kernel, and keeps the excluded ports (review DU-P-006).
+/// of the kernel, and keeps the excluded ports.
 #[test]
 fn the_query_goes_from_the_source_of_its_family() {
     watchdog(10, false, || async {
@@ -791,8 +791,8 @@ fn the_query_goes_from_the_source_of_its_family() {
 
 /// At the connect and the send, the four refusals of the network are `unreachable`, a timeout of the
 /// socket is the timeout of the attempt with its drops, and every other kind is a socket of this
-/// machine (review DU-P-005). At a read after the send, every kind but a timeout is `unreachable`,
-/// because it is an ICMP error that the network sent back (review DU-A-001).
+/// machine. At a read after the send, every kind but a timeout is `unreachable`,
+/// because it is an ICMP error that the network sent back.
 #[test]
 fn each_kind_of_socket_error_has_its_outcome() {
     let none = Heard::default();
@@ -845,7 +845,7 @@ fn each_kind_of_socket_error_has_its_outcome() {
 
 /// A send in time goes on to the read. A send that the deadline cut, or that returned at the
 /// deadline or after it, is the timeout of the attempt, with its drops: no time left is only for an
-/// attempt that makes no step (reviews DU-A-002 and DT-A-001, decision 515).
+/// attempt that makes no step.
 #[test]
 fn a_send_after_the_deadline_is_the_timeout_of_a_sent_query() {
     let none = Heard::default();
@@ -870,7 +870,7 @@ fn a_send_after_the_deadline_is_the_timeout_of_a_sent_query() {
 }
 
 /// The reader of the queue of the kernel sees a datagram that is there: the positive control of
-/// every "nothing is sent" above (review DU-P-003).
+/// every "nothing is sent" above.
 #[test]
 fn the_queue_reader_sees_a_datagram_that_arrived() {
     let silent = Silent::bind();

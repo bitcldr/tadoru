@@ -3,7 +3,6 @@
 //! A map from the apex of a zone to its [`Link`]: the keys the chain validated there, or the reason
 //! no chain reaches it. It is apart from the answer cache, as [`crate::Delegations`] is, because
 //! nothing in it is served to a client and a link is about a zone rather than about one question.
-//! See `docs/07-dnssec-validation/01-chain-of-trust.md`.
 //!
 //! A hostile namespace writes into this store, because any zone can make a validator ask for the
 //! keys of a zone below it. So the store has a byte budget, and a link past its share of a shard is
@@ -58,7 +57,7 @@ impl Link {
 /// What proved a link: an anchor, or the link of the zone above it.
 #[derive(Debug, Clone, Copy)]
 pub enum Above<'a> {
-    /// A trust anchor at the zone itself (`04-trust-anchors.md`). Nothing above bounds the link.
+    /// A trust anchor at the zone itself. Nothing above bounds the link.
     Anchor,
     /// The parent zone whose DS set or denial the chase read, with the keys of its link.
     Zone(&'a Name<'a>),
@@ -105,7 +104,7 @@ impl Proved {
     }
 
     /// The epoch of the store before the link was read. What a chase proves from the link is
-    /// stored only while it holds (11.05 task 4g).
+    /// stored only while it holds.
     pub fn epoch(&self) -> &Epoch {
         &self.epoch
     }
@@ -123,11 +122,11 @@ pub type Heard = Option<Arc<ChainReply>>;
 /// evidence of those stores alone, and leaves the answer cache and the holds of chases as they
 /// were.
 ///
-/// An epoch read while a flush of its store runs holds nothing (11.05 task 4f). Evidence read then
+/// An epoch read while a flush of its store runs holds nothing. Evidence read then
 /// can come from a shard that the flush has not reached yet, and a link written from it can land in
 /// a shard that the flush already passed, where it would survive the flush. Each store counts its
 /// flushes with a [`Flushes`] of its own, whose mark of the flushes that run tells such a read, as
-/// it does for the count of the server (11.05 task 4i).
+/// it does for the count of the server.
 #[derive(Debug, Clone)]
 pub struct Epoch {
     flushes: Arc<Flushes>,
@@ -181,7 +180,7 @@ impl Fence {
 /// What makes a write of a link valid beyond the link above it: the [`Fence`] of the evidence that
 /// proved it, and the count of flushes of the server that its resolution started under, where the
 /// driver lends one. [`Chain::insert`] checks both under the lock of the shard it writes, so a
-/// flush that ends between the check and the write cannot let the link through (11.05 task 4f).
+/// flush that ends between the check and the write cannot let the link through.
 #[derive(Debug, Clone, Copy)]
 pub struct Grounds<'a> {
     pub fence: &'a Fence,
@@ -653,13 +652,11 @@ impl Chain {
         self.asking.join(&request)
     }
 
-    /// Remove the links a flush names, and answer how many went
-    /// (`06-advanced-cache/04-cache-api.md`).
+    /// Remove the links a flush names, and answer how many went.
     ///
     /// Every link at and below the name, or every link there is. A link above the name stays: it is
     /// another zone's, and the chain of trust asks for it again on its own. So an operator whose
-    /// zone owner fixed a broken DS set has a way out that does not wait for `failure_ttl`
-    /// (`07-dnssec-validation/01-chain-of-trust.md`).
+    /// zone owner fixed a broken DS set has a way out that does not wait for `failure_ttl`.
     ///
     /// `Flush::Name` reaches the names below it too, unlike the answer cache, where a name is one
     /// answer. A link below this one rests on it. Leaving it lets a later answer trust a child
@@ -680,7 +677,7 @@ impl Chain {
     /// [`Chain::flush`] over every store of `stores` at once, and how many links went in all.
     ///
     /// Every store is marked as flushing before any removal, and every mark ends after the last
-    /// removal (11.05 task 4g, CE-P-001). One flush after another would leave a race between the
+    /// removal. One flush after another would leave a race between the
     /// stores: a chase could write a child into a store that the flush already passed, from a parent
     /// of a store that the flush had not reached yet, and the child would survive. With one mark over
     /// all of them, an epoch of any store read during the flush holds nothing, and one read before it
@@ -1163,7 +1160,7 @@ pub(crate) mod pause {
 
     /// A pause that is never reached fails its wait, and its drop during that unwind releases the
     /// gate and forgets the place, so the test that failed holds no thread and leaves no pause for
-    /// the next one (review CE-C-002). The write at that place then goes through at once. Break:
+    /// the next one. The write at that place then goes through at once. Break:
     /// assert with the lock of the gate held, and release with `unwrap`: the drop panics during the
     /// unwind, and the test process aborts.
     #[test]
@@ -1363,7 +1360,7 @@ mod tests {
     }
 
     /// A flush that removes the parent between its read in `insert` and the write of the child
-    /// stops the child, which would hang in the store under no parent (11.05 task 4f). Control: no
+    /// stops the child, which would hang in the store under no parent. Control: no
     /// flush, and the child is stored under its parent. Break: drop the check of the epoch that
     /// `insert` reads before the parent, and the child is stored alone.
     #[test]
@@ -1457,7 +1454,7 @@ mod tests {
 
     /// A flush of every store marks them all before it removes from any, so a child written into
     /// a store that the flush already passed, from a parent of a store that it has not reached yet,
-    /// is refused (11.05 task 4g, CE-P-001). Store S holds the parent, and the test reads it, as a
+    /// is refused. Store S holds the parent, and the test reads it, as a
     /// chase keeps it. `Chain::flush_all` over D and then S pauses after the removal of D. The test
     /// writes the child into D under the parent it read: refused, and no child after the flush.
     /// After the flush, the parent read before it refuses the child with no fence too, by its own
@@ -1523,11 +1520,11 @@ mod tests {
     }
 
     /// A flush of every store keeps the mark of each store until the last removal, the stores that
-    /// it already passed included (11.05 task 4i, CM-P-001). `Chain::flush_all` over D and then S
+    /// it already passed included. `Chain::flush_all` over D and then S
     /// pauses after the removal of S, when the removal of D is done. A fresh epoch of D holds
     /// nothing, and a write into D refuses on its own epoch, with no fence. An epoch of D read while
     /// a second flush of D runs too holds nothing, and the two epochs, at two counts, are two
-    /// entries of a fence (CM-P-002).
+    /// entries of a fence.
     /// Control: after the flushes, the same write is stored. Break: end the mark of each store after
     /// its own removal, and the write into D is stored while S is still being flushed.
     #[test]
@@ -1564,7 +1561,7 @@ mod tests {
             let mut fence = fence_of(&early);
             fence.add(&late);
             // Both stay in the fence, as two counts of one store did before task 4i. Before it,
-            // two reads during flushes were one epoch whatever their counts (CM-P-002).
+            // two reads during flushes were one epoch whatever their counts.
             let printed = format!("{fence:?}");
             assert_eq!(printed.matches("Epoch").count(), 2, "{printed}");
             again.release();
@@ -2304,7 +2301,7 @@ mod tests {
     }
 
     /// A vector with much room to spare is charged its room, rounded as the allocator rounds it,
-    /// up to and past the size where a block is mapped on its own (11.05 task 4d, CR-C-003). Each
+    /// up to and past the size where a block is mapped on its own. Each
     /// reply holds one record in a vector of a capacity near that size.
     #[test]
     fn a_sparse_vector_is_charged_its_room() {

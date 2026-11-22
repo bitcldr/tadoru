@@ -198,7 +198,7 @@ pub fn primed(response: &Message<'_>, now: Instant) -> Result<Delegation, Refuse
 /// Why the walk has no root to start from.
 ///
 /// Every variant is this server's own failure rather than the root's, so none is cached as a
-/// failure of the root zone (`01-iterative-resolution.md`).
+/// failure of the root zone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum PrimingError {
     /// Every hint was asked, and none answered with a response the rules take.
@@ -422,7 +422,7 @@ impl Iteration {
     }
 
     /// `addresses` in the order a priming asks them: at random, in the families of the mode, and
-    /// with the two families taking turns (`09-outbound-network.md`).
+    /// with the two families taking turns.
     ///
     /// Each caller orders its own list, because a refresh orders the stored addresses and the
     /// hints apart, so that no hint goes before a stored address. Found by review. The first
@@ -547,7 +547,7 @@ impl Iteration {
                 .await;
             tried.push(hint);
             // The step of this question, a lookup of the servers of the root: no part of the
-            // question the walk asks, whatever it is (`10-web-console/06-query-log.md`).
+            // question the walk asks, whatever it is.
             let root = Name::root();
             let step = Exchanged::of(&exchange, socket, UpstreamProtocol::Udp, now.elapsed());
             let record = |walk: &mut Walk, outcome| {
@@ -663,8 +663,8 @@ impl Iteration {
         Err(PrimingError::Unreachable { tried: tried.len() })
     }
 
-    /// The verdict on the root NS set of a priming reply, judged with the root anchor
-    /// (`07-dnssec-validation/01-chain-of-trust.md`), or `None` where the walk does not validate.
+    /// The verdict on the root NS set of a priming reply, judged with the root anchor,
+    /// or `None` where the walk does not validate.
     /// A Bogus set is a useless reply, and the next hint is asked. The root's keys are asked of the
     /// server that answered, as the addresses are in [`Self::chase`], because the walk needs the
     /// root this builds. The addresses are not judged: the zone that holds the root servers' names

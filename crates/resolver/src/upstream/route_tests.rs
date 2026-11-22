@@ -131,14 +131,14 @@ fn a_plain_entry_through_a_proxy_asks_over_tcp_alone() {
     assert_eq!(tcp[0].addresses()[0].route(), &through(Some("user")));
 }
 
-/// What `routed` makes no upstream for, each with its control (review PR-P-006):
+/// What `routed` makes no upstream for, each with its control:
 ///
 /// - `quic://` and `h3://` through a proxy, which carries TCP alone; each makes its upstream with
 ///   no proxy;
 /// - a split entry, whose control with no proxy makes its upstreams.
 ///
 /// An onion name with a listed address, whose route is direct, is asked at its address as before
-/// this task, until task 14 refuses it at the check of a revision (review PR-A-011). Through a
+/// this task, until task 14 refuses it at the check of a revision. Through a
 /// SOCKS5 proxy it takes the proxy.
 ///
 /// Break: keep the upstream of a QUIC entry with its route through the proxy, or make no upstream
@@ -171,7 +171,7 @@ fn an_entry_with_no_route_that_its_transport_takes_makes_no_upstream() {
 
 /// An entry of `Addresses::ByProxy` through a SOCKS5 proxy is one upstream with one address, whose
 /// peer is its name at the port of its transport, with the name of its certificate, its path and
-/// the route of the proxy, with a user or with none (ADR-346, decision 336). Break: build it from
+/// the route of the proxy, with a user or with none. Break: build it from
 /// `entry.sockets()`, which gives none.
 #[test]
 fn a_named_entry_through_socks5_is_one_upstream_with_its_name() {
@@ -295,7 +295,7 @@ fn every_other_constructor_goes_direct() {
 
 /// A real selection on an entry outside loopback that changes its route: under SOCKS5 routes it
 /// takes the proxy, and with its network in the bypass list it goes direct. The two upstreams have
-/// the same peer, name and path, and two keys of the pool (review PR-P-003). Break: leave the route
+/// the same peer, name and path, and two keys of the pool. Break: leave the route
 /// out of `Key::of`.
 #[test]
 fn a_change_of_route_makes_another_key() {
@@ -399,9 +399,9 @@ fn random_routes(draw: &mut impl Rng) -> Routes {
 /// `TADORU_ROUTE_SWEEP=<count>`): each address of `routed` carries the one route that `select`
 /// gives the whole target of its entry, and its peer is the raw socket of the entry. Where
 /// `select` refuses a split, or the route is a proxy for QUIC, there is no upstream at all. A
-/// direct onion name goes direct until task 14 (review PR-A-011). An entry of `Addresses::ByProxy`
+/// direct onion name goes direct until task 14. An entry of `Addresses::ByProxy`
 /// is one upstream at its name where `select` gives a SOCKS5 proxy and its transport is TCP, and
-/// none on every other route (task 12). The sweep counts each outcome, those of the named form
+/// none on every other route. The sweep counts each outcome, those of the named form
 /// apart, and asserts that each one came up, so a sweep that never reaches a case fails. Break:
 /// select on the target of each address alone (a suffix entry then sends an address through the
 /// proxy where the whole entry goes direct).
@@ -428,7 +428,7 @@ fn a_sweep_of_entries_takes_the_route_of_each_whole_entry() {
         };
         let routes = random_routes(&mut draw);
         let upstreams = Upstream::routed(&entry, &routes);
-        // A direct onion name is asked at its addresses until task 14 (review PR-A-011).
+        // A direct onion name is asked at its addresses until task 14.
         let selected = match routes.select(RequestKind::Forwarders, &Target::forwarder(&entry)) {
             Err(tadoru_core::RouteProblem::OnionDirect(_)) => Ok(Route::Direct),
             selected => selected,

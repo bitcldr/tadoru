@@ -103,7 +103,7 @@ test("rulesOf marks x-restart, and keeps no list as a default", () => {
 })
 
 // Server 11.04 task 19 marks both settings of the query log store for a
-// restart (decision 785). The check names telemetry_memory_mib in
+// restart. The check names telemetry_memory_mib in
 // waits_for_restart only where the start and the revision both ask for
 // memory, so the mark of the schema is the most that the form can say.
 test("from the fixture, the place and the room of the query log both have the restart mark", () => {
@@ -133,7 +133,7 @@ test("each choice field of the table has closed words in the schema", () => {
 // set takes zones.default_ttl. A field with `inherits` takes the value of its
 // other field, so it has no default of its own and keeps its limits. The two
 // UDP buffers of node.toml have no default either: without them, each socket
-// keeps the size that the kernel gives (07.01 task 8c).
+// keeps the size that the kernel gives.
 test("each default of a whole field is a whole number within its limits", () => {
   for (const entry of FIELDS.filter((item) => item.kind === "whole")) {
     const rules = BOOKS[entry.file].get(entry.key)
@@ -196,8 +196,8 @@ test("withRules makes a choice with no closed words a text field", () => {
   assert.equal(withRules(field("log_format"), book).kind, "text")
 })
 
-// 07.01 task 14: outbound_proxy_for is an array whose items have closed words
-// (docs/07-parity/01-new-settings.md, "The set"). items.enum gives the choices
+// 07.01 task 14: outbound_proxy_for is an array whose items have closed words.
+// items.enum gives the choices
 // in the order of the server, and the default of the read schema stays a list.
 test("items.enum of an array gives the choices of a set, in the order of the server", () => {
   assert.deepEqual(NODE.get("outbound_proxy_for"), {

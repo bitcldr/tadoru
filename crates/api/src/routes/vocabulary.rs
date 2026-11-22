@@ -1,5 +1,5 @@
 //! The closed sets of words that the answers of the health, blocking, history, account, client and
-//! query log routes carry, as enums of the schema (`03-config-store-and-api/09-http-api.md`).
+//! query log routes carry, as enums of the schema.
 //!
 //! A caller that generates a client from `/api/openapi.json` gets each set as an enum rather than a
 //! `string`. Each enum is built from the type that decides the word, and writes the word that the

@@ -259,7 +259,7 @@ async fn a_redirect_on_the_same_host_through_the_proxy_is_followed() {
     assert!(fixture.asked().is_empty());
 
     // The same host, another port: the port of the redirect comes from this origin, so it cannot
-    // be the port that the origin listens on (review SP-A-004).
+    // be the port that the origin listens on.
     let origin = Origin::start_named("list.invalid", vec![]).await;
     let other = format!("https://list.invalid:{}/l", origin.port().wrapping_add(1));
     origin.then(Canned::status(302).with("location", &other));
@@ -279,7 +279,7 @@ async fn a_redirect_on_the_same_host_through_the_proxy_is_followed() {
 }
 
 /// A clear of the password between two hops of one fetch reaches the second hop: it is refused
-/// before any socket, and the proxy never sees a second login (review SP-P-002). Break: read the
+/// before any socket, and the proxy never sees a second login. Break: read the
 /// password once per fetch.
 #[tokio::test]
 async fn a_clear_of_the_password_between_two_hops_reaches_the_next_one() {
@@ -398,8 +398,8 @@ async fn a_host_under_onion_is_refused_before_any_lookup() {
 
 /// A host under `onion` goes to a SOCKS5 proxy as a name, and the list arrives. Through an HTTP
 /// proxy it is refused before any socket, because `CONNECT` to it can make the proxy ask the public
-/// DNS for it (decision 581). A host under `onion` that `PeerName` does not read, under a proxy that
-/// covers lists, gets the refusal of a host that does not read (review SP-A-002). Break: let an HTTP
+/// DNS for it. A host under `onion` that `PeerName` does not read, under a proxy that
+/// covers lists, gets the refusal of a host that does not read. Break: let an HTTP
 /// proxy take the name.
 #[tokio::test]
 async fn a_host_under_onion_goes_through_socks5_alone() {
@@ -490,7 +490,7 @@ async fn a_host_that_does_not_read_goes_direct_or_nowhere() {
 }
 
 /// Hops of fixed forms, with each lookup and each socket counted: a change of scheme, a private
-/// address, an IPv4-mapped one, and an address with a zone (review SP-P-006).
+/// address, an IPv4-mapped one, and an address with a zone.
 #[tokio::test]
 async fn the_fixed_forms_of_a_redirect() {
     // (location, bypass, what the status says, the lookups)
@@ -575,7 +575,7 @@ type Case = (
 
 /// No status holds a byte of the credential, in each refusal of each kind: a proxy that is down, a
 /// 407 whose reason phrase and body repeat the credential, a refused login, an answer that is not
-/// a proxy's, and each credential that cannot go, which opens no socket at all (review SP-P-005).
+/// a proxy's, and each credential that cannot go, which opens no socket at all.
 #[tokio::test]
 async fn no_status_holds_the_credential() {
     let echoed = format!(
@@ -881,7 +881,7 @@ fn table_routes(name: &str) -> Routes {
     }
 }
 
-/// Each hop of a table written by hand gives its leg (review SP-A-005).
+/// Each hop of a table written by hand gives its leg.
 #[test]
 fn the_leg_of_each_hop_of_the_table() {
     use Want::{Direct, Proxied, Refused};

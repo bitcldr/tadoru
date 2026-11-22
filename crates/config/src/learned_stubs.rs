@@ -1,12 +1,11 @@
-//! The file of a stub zone that learns its servers: `STATE_ROOT/zones/<zone-id>/stub.zone`
-//! (`docs/09-authoritative-zones/07-zone-types.md`).
+//! The file of a stub zone that learns its servers: `STATE_ROOT/zones/<zone-id>/stub.zone`.
 //!
 //! The refresh task of the binary is its one writer, through [`write`], [`remove`] and
 //! [`remove_all_but`]. The text is the one of [`zone::LearnedStub`]: the line of the refresh,
 //! with the primaries that the servers came from, then the servers as the `records.zone` of a
 //! static stub holds them. A start reads it with [`read`], so a restart does not wait for a
 //! primary. The file is generated state of one node: no cluster converges on it, and deleting it
-//! costs one refresh (`docs/00-project/05-storage-layout.md`).
+//! costs one refresh.
 
 use std::path::{Path, PathBuf};
 

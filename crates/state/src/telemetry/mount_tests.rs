@@ -1,4 +1,4 @@
-//! The checks of a memory mount (tasks 15a1 and 15a2 of `11-console-parity/04-logs-and-stats.md`).
+//! The checks of a memory mount.
 //! The roots are temporary directories, and the kind and the figures of the mount come from
 //! [`fake`], found by the runtime root. Two tests need more than that, are `#[ignore]`, and say
 //! what they need.
@@ -258,8 +258,8 @@ fn a_mount_one_octet_short_of_the_room_is_refused() {
     assert!(mount::settle(&memory(&roots, 64, ID)).is_ok());
 }
 
-/// A restart on the same mount counts the store that the mount kept as room that the store has
-/// (review LG-A-003). With the same free octets, another id has no store and is refused. Break:
+/// A restart on the same mount counts the store that the mount kept as room that the store has.
+/// With the same free octets, another id has no store and is refused. Break:
 /// leave the octets of the store out.
 #[test]
 fn a_restart_counts_the_store_that_the_mount_kept() {
@@ -316,7 +316,7 @@ fn a_store_that_would_be_in_the_state_root_is_refused() {
 }
 
 /// Two state roots on one runtime root get two directories, and a start of one leaves the files
-/// of the other as they were (review LG-A-018).
+/// of the other as they were.
 #[test]
 fn two_state_roots_on_one_runtime_root_never_share_a_directory() {
     let roots = roots();
@@ -343,7 +343,7 @@ fn two_state_roots_on_one_runtime_root_never_share_a_directory() {
 }
 
 /// The default of 1826 days of counts does not fit 64 MiB: `Unfit`, with the 204 days that fit,
-/// and nothing made. On the disk the same values pass (review SP-A-001).
+/// and nothing made. On the disk the same values pass.
 #[test]
 fn counts_that_do_not_fit_the_room_turn_telemetry_off() {
     let roots = roots();
@@ -412,7 +412,7 @@ fn a_directory_of_the_store_that_is_not_one_this_server_made_is_refused() {
 }
 
 /// A file of the store with a second name, a link, or no regular file is refused rather than
-/// counted or read as missing (review SS-P-004). Break: count each regular file.
+/// counted or read as missing. Break: count each regular file.
 #[test]
 fn a_file_of_the_store_that_could_lend_room_is_refused() {
     for case in ["second name", "link", "directory"] {
@@ -506,7 +506,7 @@ fn a_path_to_the_runtime_root_that_another_user_can_change_is_refused() {
 }
 
 /// A failure right after the make leaves the directory as it is: nothing proves that what has the
-/// name is the directory that was made (decision 610, review SS-C-003). Control: the same start
+/// name is the directory that was made. Control: the same start
 /// without the failure keeps it too, and settles. Break: remove the directory by its name.
 #[test]
 fn a_failure_after_the_make_leaves_the_directory_as_it_is() {
@@ -534,7 +534,7 @@ fn a_failure_after_the_make_leaves_the_directory_as_it_is() {
 
 /// Another process moves the new directory aside right after the make, and puts in its place one
 /// that others can write: the place is refused, and both directories stay as they are, the
-/// replacement with its mode (review SS-C-003). Break: remove what has the name after a refusal.
+/// replacement with its mode. Break: remove what has the name after a refusal.
 #[test]
 fn a_directory_replaced_after_the_make_is_refused_and_kept() {
     let roots = roots();

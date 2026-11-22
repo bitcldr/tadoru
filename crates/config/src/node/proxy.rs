@@ -1,5 +1,4 @@
-//! The four settings of the outbound proxy in `node.toml`, read into one [`Routes`]
-//! (`11-console-parity/08-outbound-proxy.md`, "The proxy and its user", ADR-346 point 8).
+//! The four settings of the outbound proxy in `node.toml`, read into one [`Routes`].
 //!
 //! The pure rules are in `tadoru_core::route`: the form of the proxy, the normal form of a bypass
 //! entry, and the bounds of the user for each kind. This module adds what one file can check: the
@@ -17,7 +16,7 @@ use crate::error::ConfigError;
 pub(crate) const MOST_BYPASS: usize = 64;
 
 /// The kinds of request that use a proxy where `outbound_proxy_for` is not written: every kind but
-/// the forwarders, which are opt-in (decision 337). Many HTTP proxies tunnel to port 443 alone.
+/// the forwarders, which are opt-in. Many HTTP proxies tunnel to port 443 alone.
 pub(crate) const DEFAULT_KINDS: [RequestKind; 3] = [
     RequestKind::Blocklists,
     RequestKind::Acme,

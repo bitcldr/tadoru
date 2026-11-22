@@ -17,9 +17,9 @@
 //! What this target holds `Zone::replay_all` to, against the replay one by one:
 //!
 //! - Where both give a zone, it is the same zone, and each time of it is the time of a record that
-//!   it serves (ADR-156). Each frame of the run carries the bound of the text: the bound before it
-//!   with what leaves and what joins, and the mark of each timed record, is the bound after it
-//!   (ADR-094). `tests/support/replay_rules.rs` reads the change of a frame in its order, by the
+//!   it serves. Each frame of the run carries the bound of the text: the bound before it
+//!   with what leaves and what joins, and the mark of each timed record, is the bound after it.
+//!   `tests/support/replay_rules.rs` reads the change of a frame in its order, by the
 //!   identity of each record, as the replay does: a turn on and a removal of a line turned off take
 //!   the line that the zone holds, and an add of a record held off changes nothing. A frame can
 //!   delete a line while off and add its record again as new with a time. No change writes that
@@ -27,7 +27,7 @@
 //! - Where both refuse, it is the same error, at the same transaction.
 //! - Where the replay one by one refuses a zone that breaks a rule and the fold gives a zone, the
 //!   fold built that zone with every rule of a zone. That is the one difference of the fold: a
-//!   journal that breaks a rule and mends it later (`05-dynamic-updates.md`). So the break is not
+//!   journal that breaks a rule and mends it later. So the break is not
 //!   the last transaction, and the fold of the run up to the break gives the same refusal: a fold
 //!   that skips the broken transaction, or the rules at the head, fails here.
 //! - Nothing else: the fold never gives a zone where the replay one by one refuses for another
@@ -39,7 +39,7 @@
 //!   served nor off, then each note of the frame in its order, which states the whole notes of a
 //!   record that the zone after holds. The comment of the SOA stays. A frame that keeps its serial
 //!   changes no record, served or off, whatever its times and its notes.
-//! - A zone that the run gives serves an NS of the apex with no expiry time (ADR-334 point 5). A
+//! - A zone that the run gives serves an NS of the apex with no expiry time. A
 //!   frame that leaves none is a zone that breaks a rule, so the rules above hold it: the fold
 //!   judges the end of the run, and the replay one by one each frame.
 
@@ -102,7 +102,7 @@ fn bodies(mut rest: &[u8]) -> Vec<&[u8]> {
 }
 
 /// At each frame of a run that replays, the rows that it gives the times of the records are the
-/// diff of the zones on both sides of it (ADR-307).
+/// diff of the zones on both sides of it.
 fn times_follow(zone: &Zone, transactions: &[Transaction]) {
     let mut at = zone.clone();
     for transaction in transactions {
@@ -240,12 +240,12 @@ fuzz_target!(|input: &[u8]| {
         (Ok(fold), Ok(each)) => {
             assert_eq!(fold, each, "the fold gave another zone");
             replay_rules::bounds_carry(&zone, &transactions);
-            // Every time of the zone is the time of a record that it serves (ADR-156).
+            // Every time of the zone is the time of a record that it serves.
             assert!(
                 fold.times_are_held(),
                 "a time of a record that the zone lacks"
             );
-            // The apex keeps one NS record that it serves with no expiry time (ADR-334 point 5).
+            // The apex keeps one NS record that it serves with no expiry time.
             assert!(
                 fold.holds().any(|record| record.name == *fold.apex()
                     && record.record_type() == dns_proto::RecordType::NS

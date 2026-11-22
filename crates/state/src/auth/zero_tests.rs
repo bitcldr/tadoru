@@ -1,5 +1,5 @@
-//! What a delete of `auth.sqlite` leaves in the file, its write-ahead log and a backup of it
-//! (ADR-328). Each scan reads the three while the store stays open, so no close folds the log in
+//! What a delete of `auth.sqlite` leaves in the file, its write-ahead log and a backup of it.
+//! Each scan reads the three while the store stays open, so no close folds the log in
 //! for it.
 
 use metrics_exporter_prometheus::PrometheusBuilder;
@@ -376,7 +376,7 @@ fn a_reader_holds_the_cut_and_the_retry_ends_it() {
 }
 
 /// A recorder installed after a cut that did not end reads 1 once the store publishes the state of
-/// its cut, and 0 once a cut ended (AZ-A-008). Break: publish nothing.
+/// its cut, and 0 once a cut ended. Break: publish nothing.
 #[test]
 fn the_state_of_the_cut_shows_on_a_later_recorder() {
     let (dir, store) = store();

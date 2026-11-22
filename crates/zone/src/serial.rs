@@ -1,5 +1,4 @@
-//! How the server moves the serial of a zone, by the arithmetic of RFC 1982
-//! (`docs/09-authoritative-zones/08-zone-defaults.md`).
+//! How the server moves the serial of a zone, by the arithmetic of RFC 1982.
 //!
 //! Every change that the server makes to a zone gives it a serial ahead of the old one, so a
 //! secondary that holds the old serial takes the new zone. The scheme only chooses how far ahead.
@@ -41,7 +40,7 @@ impl SerialScheme {
 /// Whether serial `new` is ahead of serial `old` by RFC 1982 section 3.2: the distance from `old` to
 /// `new`, modulo 2^32, is between 1 and 2^31 - 1. A distance of exactly 2^31 is no order, so it is
 /// not ahead either. The rule is the one of `dns-proto`, which the reader of a transfer reads too,
-/// so one rule of RFC 1982 exists (ADR-196).
+/// so one rule of RFC 1982 exists.
 pub use dns_proto::is_ahead;
 
 /// The seconds since 1970 at `now`, or 0 before 1970.

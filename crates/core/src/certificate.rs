@@ -31,7 +31,7 @@ pub const SELF_SIGNED_FILE: &str = "pki/self-signed/current";
 
 /// The two SHA-256 digests by which an operator knows a certificate that the server made: over the
 /// DER of the leaf, which a browser shows, and over its `SubjectPublicKeyInfo`, which a client of
-/// DoT or DoH can pin and which a renewal keeps (ADR-344 point 6).
+/// DoT or DoH can pin and which a renewal keeps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Fingerprints {
     pub certificate: [u8; 32],
@@ -124,8 +124,7 @@ impl CertificateReport {
     /// [`EXPIRES_SOON`] gives for files.
     ///
     /// Before the first certificate, a failure reads as it does after one, `reload_failed` for
-    /// files and `renewal_failing` for ACME, and the absent validity says that nothing serves
-    /// (review PS-Y-003).
+    /// files and `renewal_failing` for ACME, and the absent validity says that nothing serves.
     ///
     /// A certificate that the server made reads `renewal_failing` for a problem, before and after
     /// its first certificate: a renewal, a commit or a write of its store that failed or waits. A
@@ -260,7 +259,7 @@ mod tests {
     }
 
     /// A slot of files that waits for its first certificate reads `waiting_for_files`, and
-    /// `reload_failed` once a read of it was refused: never a state of ACME (PS-Y-003).
+    /// `reload_failed` once a read of it was refused: never a state of ACME.
     /// Break: return the states of ACME for every report with no validity.
     #[test]
     fn a_files_slot_that_waits_has_the_states_of_files() {
@@ -281,7 +280,7 @@ mod tests {
 
     /// A certificate that the server made, through the matrix of its states: `expired` before a
     /// problem, a problem as `renewal_failing` with and without a certificate, `expires_soon` at
-    /// 14 days (review SR-P-008). Break: the states of files for it, or a problem before `expired`.
+    /// 14 days. Break: the states of files for it, or a problem before `expired`.
     #[test]
     fn a_self_signed_certificate_has_its_states() {
         let day: i64 = 24 * 60 * 60;

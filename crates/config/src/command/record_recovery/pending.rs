@@ -166,7 +166,7 @@ impl ConfigManager {
     }
 
     /// Hold zone `id` as owing the pending row `row`, which waits for the replay of the start, as
-    /// `waits` says (task 8b). A zone that owes a result already keeps it.
+    /// `waits` says. A zone that owes a result already keeps it.
     fn wait_for_the_replay(
         &self,
         row: &PlacedRecordChange,

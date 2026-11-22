@@ -2,8 +2,7 @@
 //!
 //! `blocklists/<id>.body` is the body, as this server read it.
 //! `blocklists/<id>.bin` is the compiled set and the record of the body it came from. The format
-//! of the second one is `blocklist::artifact`, and this module is what puts it on a disk
-//! (`02-atomic-list-compilation.md`).
+//! of the second one is `blocklist::artifact`, and this module is what puts it on a disk.
 //!
 //! The artifact is the commit point and the body beside it is a cache. That is what makes two
 //! files safe. A pass writes the body first and the artifact second, and the artifact is written
@@ -18,7 +17,7 @@
 //! Keeping the body is what makes a change to the reader cost a sort rather than a fetch of every
 //! source. A body is a few megabytes against fifty for the compiled form. It is kept decoded, so
 //! nothing here decompresses anything and the checksum over it compares content rather than
-//! compression (`02-atomic-list-compilation.md`).
+//! compression.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -36,7 +35,7 @@ pub const DIRECTORY: &str = "blocklists";
 ///
 /// One file for every source rather than one each. A source checked every hour and refused every
 /// hour writes 24 records a day, and rewriting its 50 megabytes of compiled set for each of them is
-/// work nobody asked for (`02-atomic-list-compilation.md`).
+/// work nobody asked for.
 pub const ATTEMPTS: &str = "attempts.toml";
 
 /// The most sources one record file names.
@@ -73,8 +72,8 @@ impl Paths {
     /// The two paths for this source under this state root.
     ///
     /// The id decides the file name, which is why an id is checked like a name rather than taken
-    /// as a string: lower case letters, digits and hyphens, and nothing else
-    /// (`01-blocklist-engine.md`). Without that check a source called `../../etc` would name
+    /// as a string: lower case letters, digits and hyphens, and nothing else.
+    /// Without that check a source called `../../etc` would name
     /// where a file is written.
     pub fn of(state_root: &Path, id: &SourceId) -> Self {
         let directory = state_root.join(DIRECTORY);
@@ -141,8 +140,7 @@ pub fn publish(
 
 /// The body and the artifact of a set, written durably under temporary names beside their own,
 /// and not yet named. For a pass whose disk output may only replace the pair under a condition
-/// that its caller checks later, such as the accept of an upload pinned to its revision
-/// (`11-console-parity/02-allow-and-block-lists.md`, "A smaller list", review UA-P-002).
+/// that its caller checks later, such as the accept of an upload pinned to its revision.
 ///
 /// [`Prepared::commit`] renames the body, then the artifact, so the commit point is the artifact,
 /// as for [`publish`]. A prepared pair that is not committed removes its two files as it drops.
@@ -276,7 +274,7 @@ pub fn held(state_root: &Path, id: &SourceId) -> Result<Held, Missing> {
 /// Delete the files of a source the configuration no longer names.
 ///
 /// Generated state that nothing names is a file somebody has to explain later, and this is the pass
-/// that notices (`02-atomic-list-compilation.md`). A file that is already gone is not an error: the
+/// that notices. A file that is already gone is not an error: the
 /// point is that it is not there afterwards.
 ///
 /// The answer says whether every file of this source went. A caller reporting a source as forgotten
@@ -492,8 +490,8 @@ fn names_inside(directory: &Directory) -> Vec<String> {
 ///
 /// Deleting by path walks the path again for every file, and a link swapped in at any step of it
 /// points the delete somewhere else. Here the directory is opened once, with `O_NOFOLLOW`, and
-/// every deletion is relative to that descriptor. The rest of this crate reads a path the same way
-/// (ADR-030). Found by review, which pointed out that a link at `blocklists` sent the deletes
+/// every deletion is relative to that descriptor. The rest of this crate reads a path the same way.
+/// Found by review, which pointed out that a link at `blocklists` sent the deletes
 /// outside the state root.
 #[cfg(unix)]
 fn open_directory(path: &Path) -> Result<Directory, Missing> {
@@ -543,8 +541,7 @@ fn open_directory(path: &Path) -> Result<Directory, Missing> {
 ///
 /// The command line with no server running reads the same record the API reports, so
 /// `tadoru blocklist status` says the same thing either way. It is a read of one small file and it
-/// takes no lock: the caller holds the state root, or it is reading what a running server wrote
-/// (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+/// takes no lock: the caller holds the state root, or it is reading what a running server wrote.
 #[must_use]
 pub fn recorded(state_root: &Path) -> BTreeMap<SourceId, Attempt> {
     attempts(state_root)
@@ -637,7 +634,7 @@ pub fn attempts(state_root: &Path) -> BTreeMap<SourceId, Attempt> {
         let attempt: Attempt = match row.clone().try_into() {
             Ok(attempt) => attempt,
             // The error of a record has no span in the file, and its text can quote a value, so
-            // the line names no reason (task 8s).
+            // the line names no reason.
             Err(_) => {
                 tracing::warn!("one blocklist attempt record does not read, and the rest are kept");
                 continue;
@@ -747,8 +744,8 @@ fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, Missing> {
 
     // No link, and no waiting. These are files this server wrote in a directory it owns, and a
     // named pipe called `attempts.toml` would otherwise hold the refresh task open for ever
-    // waiting for a writer that never comes. The same rule the config root's own walk follows
-    // (ADR-030). Found by review.
+    // waiting for a writer that never comes. The same rule the config root's own walk follows.
+    // Found by review.
     let file = open_plainly(path)?;
     let found = file.metadata().map_err(|error| Missing::Unreadable {
         path: path.to_path_buf(),
@@ -823,7 +820,7 @@ fn open_plainly(path: &Path) -> Result<std::fs::File, Missing> {
 /// see the rename already, so a failure after it lies about what happened. Here the only reader
 /// is this server after a restart, and what it does depends on whether this file survives. A
 /// pass that believes it published and finds nothing later would send the validators of a body
-/// it does not have (`02-atomic-list-compilation.md`).
+/// it does not have.
 fn write_durably(path: &Path, bytes: &[u8]) -> Result<(), Problem> {
     let unwritable = |what: &Path, error: &std::io::Error| {
         Problem::Unreachable(format!("{} does not write: {error}", what.display()))
@@ -956,7 +953,7 @@ pub(crate) mod tests {
     }
 
     /// A prepared pair names nothing until its commit, and then reads back as the new pair, with
-    /// no file left behind (review UA-P-002).
+    /// no file left behind.
     #[test]
     fn a_prepared_pair_replaces_the_old_one_only_at_its_commit() {
         let dir = tempfile::tempdir().unwrap();
@@ -1046,7 +1043,7 @@ pub(crate) mod tests {
     }
 
     /// The temporary files of another process go, and those of this process, of a name that is
-    /// not a source id, or of another shape stay (review UA2-A-003).
+    /// not a source id, or of another shape stay.
     #[test]
     fn temporary_files_of_another_process_go() {
         let dir = tempfile::tempdir().unwrap();
@@ -1204,7 +1201,7 @@ pub(crate) mod tests {
     /// is registered, the first thread that meets a line decides that interest by its own
     /// subscriber. A thread of another test has none, so it decides "never", and the capture of a
     /// test on its own thread then loses the line. Under the load of the whole suite, that lost the
-    /// warning of a damaged list file (task 30 of `02-allow-and-block-lists.md`). With a second
+    /// warning of a damaged list file. With a second
     /// subscriber that never goes, every live subscriber, the capture included, decides each line
     /// met after the first capture registers. `capture` in the tests of `crates/config/src/zones.rs`
     /// does the same.
@@ -1240,7 +1237,7 @@ pub(crate) mod tests {
     }
 
     /// A capture holds a line that a thread with no subscriber met first, and not the line of that
-    /// thread (task 30 of `02-allow-and-block-lists.md`). The line is this test's own, and the body
+    /// thread. The line is this test's own, and the body
     /// runs in a child process of this binary with one test thread, so its capture is the first
     /// subscriber that the child registers, whatever other tests of this run hold. Break: take
     /// `registered_beside` out of `logging`.

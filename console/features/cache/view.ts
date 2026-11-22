@@ -31,7 +31,7 @@ const PRESENTATION = /^[\x21-\x7e]+$/
 // trailing dot included. The server checks the rest.
 //
 // The length of the name is the count of nameLabels, in the octets of the
-// wire form, as the server counts it (decision 555). A name with no escape
+// wire form, as the server counts it. A name with no escape
 // passes at 253 characters without the trailing dot, and fails at 254, as
 // before. A name with escapes is longer
 // in characters than in octets, and passes up to its 255 octets.
@@ -60,7 +60,7 @@ export function crumbsOf(name: string): Crumb[] {
 // The crumbs of the breadcrumb: the names above the name, from the root
 // down. The heading under the breadcrumb names the name itself, so the
 // breadcrumb does not say it again. The root has nothing above it, so the
-// page shows no breadcrumb there (decision 502).
+// page shows no breadcrumb there.
 export function crumbsAbove(name: string): Crumb[] {
   return crumbsOf(name).slice(0, -1)
 }
@@ -71,7 +71,7 @@ export type NameFlush = "name" | "below"
 
 // Each name has "Flush this name" and "Flush with below". At the root,
 // "Flush with below" would flush the whole cache, the same as "Flush all",
-// so only "Flush this name" shows there (decision 504).
+// so only "Flush this name" shows there.
 export function nameFlushes(name: string): readonly NameFlush[] {
   return name === ROOT ? ["name"] : ["name", "below"]
 }

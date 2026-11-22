@@ -83,8 +83,7 @@ pub(crate) struct Shard {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Moment {
     pub(crate) now: Instant,
-    /// How long past its time to live a record set or a denial is kept
-    /// (`06-advanced-cache/01-serve-stale.md`).
+    /// How long past its time to live a record set or a denial is kept.
     pub(crate) window: Duration,
     pub(crate) tick: u64,
 }
@@ -503,7 +502,7 @@ impl Shard {
     }
 
     /// Append one snapshot block per name of `generation` with a value `kept` keeps, under this
-    /// shard's read lock (`06-advanced-cache/03-persistent-cache.md`). `tick` is the moment of the
+    /// shard's read lock. `tick` is the moment of the
     /// write, which the idle time of each name is measured from.
     pub(crate) fn blocks(
         &self,
@@ -517,7 +516,7 @@ impl Shard {
             // The shared part, and the part of each forward of `forwards` at its trust
             // epoch: what a query reads now. The snapshot form has no place for the route of a
             // stub, so its entries stay out, and come back after a restart through the walk of the
-            // stub (`09-authoritative-zones/07-zone-types.md`).
+            // stub.
             let read = match &key.route {
                 tadoru_core::PartRoute::Shared => key.generation == generation,
                 tadoru_core::PartRoute::Forward(_) => forwards.iter().any(|part| key.is_in(part)),
@@ -687,7 +686,7 @@ impl Shard {
 
     /// Add each name in the class IN strictly below `name` that a browse shows: a name of one of
     /// the parts of `shown`, the shared part and the part of each stub and of each validating
-    /// forward at its trust epoch (`09-authoritative-zones/07-zone-types.md`).
+    /// forward at its trust epoch.
     pub(crate) fn count_below(
         &self,
         name: &Name<'_>,

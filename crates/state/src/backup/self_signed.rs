@@ -1,6 +1,6 @@
 //! The copy of `pki/` for a backup, through descriptors, with the store of the certificate that
 //! the node makes, `pki/self-signed/`, under its lock held shared from its listing to its last
-//! read (task 16a of `11-console-parity/07-web-service.md`, review SS-P-003).
+//! read.
 //!
 //! The server writes the store, in `tadoru`, and holds the `flock` of its `lock` exclusive across
 //! each change of the tree: a new generation, the rename of `current`, a prune. `state` cannot
@@ -67,7 +67,7 @@ struct Directory {
 /// A regular file as the listing found it: the directory it is in, its name there, its path in the
 /// archive, and, in the store, the file opened. The open file is kept until the copy counts, so
 /// its inode cannot go to another file in the meantime, and the end of the copy can prove that
-/// the name still names it (review BL-Y-001).
+/// the name still names it.
 struct File {
     directory: usize,
     name: OsString,
@@ -162,7 +162,7 @@ pub(super) fn copy(
         .collect();
     let Some(store) = store else {
         // With no store, `pki/` is still the directory that the copy read, as on a node with ACME
-        // alone (review AB-P-003).
+        // alone.
         if !names(&root, OsStr::new("pki"), pki) {
             return Err(pki_moved(&pki_path));
         }
@@ -181,7 +181,7 @@ pub(super) fn copy(
         LOCK_FILE,
         Hold::Shared,
         // A hold opens the name again where another file took it while it waited, and can wait
-        // for that one too: one wait, so one word of it (review BL-X-004).
+        // for that one too: one wait, so one word of it.
         &mut || {
             if !told {
                 told = true;
@@ -206,8 +206,7 @@ pub(super) fn copy(
     let (files, _locks) = list(&mut directories, state_root, LOCK, None, Snapshot::Kept)?;
     for file in &files {
         hooks::reading(&file.relative);
-        // A lock that another file replaced holds no change off, so no read goes on past it
-        // (review BL-X-002).
+        // A lock that another file replaced holds no change off, so no read goes on past it.
         locked(&directories[0].handle, held.as_ref(), &lock_path)?;
         let shown = state_root.join(&file.relative);
         // The bytes of the file that the listing opened, whatever its name names now.
@@ -258,11 +257,11 @@ pub(super) fn copy(
 /// is neither a file nor a directory are skipped, as the walk of the other secrets skips them.
 ///
 /// For `pki/`, `top` is the store, which the caller copies under its lock. For the store, it is the
-/// lock, because a volume that ignores case takes `LOCK` as the lock (review BL-P-005). A directory
+/// lock, because a volume that ignores case takes `LOCK` as the lock. A directory
 /// at the top that is the ACME store ([`super::acme::is_store`]) is not entered either, and where
 /// `acme` asks for it, its `stat` goes there. With
 /// [`Snapshot::Kept`], each entry is opened as it is found, and an open that finds another entry
-/// than the `stat` before it refuses (review BL-Y-002).
+/// than the `stat` before it refuses.
 fn list(
     directories: &mut Vec<Directory>,
     state_root: &Path,
@@ -515,7 +514,7 @@ fn moved(path: &Path) -> StoreError {
 }
 
 /// The refusal where `pki/` itself is no longer the directory that the backup opened, with the
-/// store of the certificate that the node makes or without it (review AB-A-101).
+/// store of the certificate that the node makes or without it.
 fn pki_moved(path: &Path) -> StoreError {
     StoreError::Unopenable {
         path: path.to_path_buf(),

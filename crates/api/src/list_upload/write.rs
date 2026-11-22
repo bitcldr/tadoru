@@ -1,11 +1,11 @@
 //! The steps of an upload that wait: the text, the record of the tag, the manifest, the batch, the
-//! submit and the record of a refusal (`11-console-parity/02-allow-and-block-lists.md`, "The work").
+//! submit and the record of a refusal.
 //!
 //! Each runs by the one deadline of the request, and each blocking task that holds the text keeps
 //! a clone of the [`Charge`] of the body. The submit and the record of a refusal take the steps of
 //! `routes::change_on` and `routes::refuse_keyed_as`, with no answer of their own: their outcome is
 //! a [`Landed`], so a repeat of the key stays a repeat up to the answer of the upload (review
-//! UP-P-001), and a revision that moved is the `409` of the upload (review UP-P-002). A thread that
+//! UP-P-001), and a revision that moved is the `409` of the upload. A thread that
 //! does not end is answered with its task id alone, never with the text of its panic (decision
 //! 469).
 
@@ -64,7 +64,7 @@ pub async fn read_text(
 /// read, so the route checks no list for it. `None` where the request sends no `If-Match`, where it
 /// names the tag of `base`, and where the record of `base` does not read: the applier then decides
 /// under its lock. The record is read by `deadline`, and past it the answer is `503 out-of-time`,
-/// with nothing submitted (review UR-P-002).
+/// with nothing submitted.
 pub async fn stale(
     config: &Arc<ConfigManager>,
     against: Option<&config::Against>,
@@ -137,7 +137,7 @@ pub async fn stale_for(
 /// The files of revision `base`, from its record, by `deadline`. A record that does not read where
 /// `base` no longer runs is the `409` of a moved base, and the route does not read again (review
 /// UP-P-002). Where `base` still runs, it is a `500`, and nothing is submitted. The words of the
-/// error name the state root, so they go to the log and not into the answer (review LD-P-004).
+/// error name the state root, so they go to the log and not into the answer.
 pub async fn held_at(
     config: &Arc<ConfigManager>,
     base: u64,
@@ -180,7 +180,7 @@ pub async fn held_at(
 }
 
 /// The batch of the upload of `text` against `held`, built on a blocking thread that keeps `keep`
-/// until it ends, by `deadline` (review UR-P-007). The text moves into the thread, and from there
+/// until it ends, by `deadline`. The text moves into the thread, and from there
 /// into the batch, with no copy where the check let go of its clone.
 pub async fn built(
     planned: Planned,
@@ -220,7 +220,7 @@ pub struct Request<'a> {
     /// Which route it is, for the words of its answers.
     pub act: landing::Act,
     /// The words of the audit row of a refusal recorded under a key, where the words of the
-    /// identity say nothing a person reads, as for the import (review IR-A-003). `None` takes the
+    /// identity say nothing a person reads, as for the import. `None` takes the
     /// words of the identity.
     pub summary: Option<&'a str>,
 }

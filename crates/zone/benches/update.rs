@@ -2,7 +2,7 @@
 //! records, and `Zones::with_zone` on a set of one million.
 //!
 //! `Zone::update` builds a new `Zone` from the old one and the change, so a zone of 100,000 records
-//! costs a copy of its maps per update (`docs/09-authoritative-zones/05-dynamic-updates.md`). The
+//! costs a copy of its maps per update. The
 //! design names a persistent map as the answer where that is too slow for a DHCP server, and this
 //! is where the number comes from. `Zones::with_zone` puts the new zone in the set in place of the
 //! old one, and shares every other zone by its `Arc`, so it must not cost a copy of the set.

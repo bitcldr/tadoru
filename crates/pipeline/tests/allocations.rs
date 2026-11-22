@@ -1,4 +1,4 @@
-//! The allocation budget of a cached A answer over UDP (audit finding PERF-6, decision 869).
+//! The allocation budget of a cached A answer over UDP.
 //!
 //! A hit on a warm cache is the path of most queries, and each allocation on it costs time at
 //! every rate. This test counts the allocations of one query with the heap profiler of `dhat`, in

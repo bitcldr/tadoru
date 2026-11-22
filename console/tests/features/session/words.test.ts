@@ -6,7 +6,7 @@ import { test } from "node:test"
 import { english } from "../../helpers.ts"
 
 // A copy of the table "Words on the screen" of the design page "The Session" of the console. The
-// design leaves this repository (decision 918), so the test reads no page of it. A change of the
+// design leaves this repository, so the test reads no page of it. A change of the
 // table changes the design page, this copy and common.json together.
 const WORDS: readonly (readonly [string, string])[] = [
   ["login.title", "Log in to Tadoru"],

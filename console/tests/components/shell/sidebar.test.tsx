@@ -1,4 +1,4 @@
-// The fold of the sidebar to a rail of icons (decision 319, ADR-068), rendered: the frame of the
+// The fold of the sidebar to a rail of icons, rendered: the frame of the
 // dashboard of components/shell/dashboard-frame.tsx with its sidebar and its top bar, on a wide
 // screen. The design is in docs/01-foundation/01-shell.md. The pure parts, such as
 // sidebarOpenFromCookie and the shortcut of the search, are in sidebar.test.ts. Each assert

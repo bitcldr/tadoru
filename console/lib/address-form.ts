@@ -1,7 +1,7 @@
 // The check of an IP address, and one form for each IP address. The query
 // log and the search of the lists check an address with isAddress before a
 // read. The devices page uses addressForm to find the address of the read
-// that an address of clients.toml names (docs/03-filter/03-devices.md).
+// that an address of clients.toml names.
 
 const IPV4_TEXT = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/
 

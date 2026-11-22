@@ -710,7 +710,7 @@ async fn a_late_head_is_rejected_and_never_reaches_the_router() {
 }
 
 /// A peer that gives the server no unidirectional stream, or no credit on one, holds the setup of
-/// HTTP/3: the connection closes at its deadline with `H3_EXCESSIVE_LOAD` (review H3-P-004).
+/// HTTP/3: the connection closes at its deadline with `H3_EXCESSIVE_LOAD`.
 #[tokio::test]
 async fn a_setup_with_no_credit_closes_at_its_deadline() {
     let (address, root) = door(Probe::default().router(), SHORT);
@@ -793,7 +793,7 @@ async fn a_closed_connection_drops_its_handlers() {
 /// A client that resets its request alone, after the handler dropped the body unread, drops the
 /// handler before its gate opens, and the answer resets with `H3_REQUEST_CANCELLED`. The reset
 /// comes while the handler waits on other work, so only the watch of the receive half that the body
-/// gave back can see it (review H3-X-201). The connection answers on.
+/// gave back can see it. The connection answers on.
 #[tokio::test]
 async fn a_reset_after_the_body_dropped_drops_the_handler() {
     let probe = Probe::default();
@@ -884,7 +884,7 @@ async fn a_goaway_lets_the_last_answer_arrive_whole() {
 
 /// A delivery of the watch that is not taken by its deadline drops its bytes at once, and its
 /// stream resets with `H3_REQUEST_CANCELLED`, while a send of it waits for the credit of the
-/// stream. Another request of the same connection is answered (review H3-P-007).
+/// stream. Another request of the same connection is answered.
 #[tokio::test]
 async fn a_delivery_past_its_deadline_resets_its_stream_alone() {
     let stall = crate::testing::Stall::new(Duration::from_millis(300));
@@ -1211,7 +1211,7 @@ async fn a_body_too_slow_gets_408() {
 
 /// A body of another length than its head declared breaks off in the guard of the body, whose 400
 /// is ready in the same poll as the outcome of the body: the stream resets with
-/// `H3_MESSAGE_ERROR`, and the 400 never goes out (review H3-P-005).
+/// `H3_MESSAGE_ERROR`, and the 400 never goes out.
 #[tokio::test]
 async fn a_body_of_another_length_wins_over_the_400_of_the_guard() {
     let (_dir, _state, _manager, address, root) = console_door(Waits::SERVED);
@@ -1300,7 +1300,7 @@ async fn malformed_pseudo_headers_reset_and_never_reach_the_router() {
         );
     }
     // Each `:status` of the static table of QPACK, at 24 to 28 and 63 to 71, indexed and as the
-    // name of a literal (review H3-Y-201).
+    // name of a literal.
     for index in (24_u8..=28).chain(63..=71) {
         let indexed = match index {
             0..=62 => vec![0xc0 | index],
@@ -1354,7 +1354,7 @@ fn whole_frames(octets: &[u8]) -> bool {
 
 /// A 431 that `h3` writes itself, before the head of its request resolved, and that the deadline
 /// of the head cuts in the middle of its frame, resets with `H3_REQUEST_REJECTED`: it never ends
-/// with FIN, which would give the client a cut frame for an answer (review H3-A-208). The client
+/// with FIN, which would give the client a cut frame for an answer. The client
 /// gives the connection a window of 1 to 48 octets and reads nothing before the deadline, so at
 /// some window the setup of the server fits and the 431 does not.
 #[tokio::test]
@@ -1422,7 +1422,7 @@ impl Drop for Mark {
 
 /// The task of a request drops all that its request owns, a stream among it, before what it holds
 /// of its connection, whether the request had started or not. Break: the fields of `Holding` the
-/// other way round (review DB-Y-101).
+/// other way round.
 #[test]
 fn a_request_task_drops_its_work_before_what_it_holds() {
     for started in [false, true] {
@@ -1451,7 +1451,7 @@ fn a_request_task_drops_its_work_before_what_it_holds() {
 /// A stop that the door published is read before a bound is made from it, with no wait: a deadline
 /// in the past is taken as it is, and a door that dropped its sender gives the drain of the
 /// connection. So the timer of a setup that wins its race with the watch cannot hide a deadline of
-/// the door that came first. Break: no read of the published stop (review DB-Y-102).
+/// the door that came first. Break: no read of the published stop.
 #[tokio::test]
 async fn a_published_stop_is_read_before_a_bound() {
     let past = Instant::now()

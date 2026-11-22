@@ -1,4 +1,4 @@
-// The rules of "Add a known list" (docs/07-parity/03-blocklists.md, "Add a known list", ADR-070).
+// The rules of "Add a known list".
 import assert from "node:assert/strict"
 import { test } from "node:test"
 

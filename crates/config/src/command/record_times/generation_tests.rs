@@ -1,4 +1,4 @@
-//! What a generation writes into the times of the records (ADR-307 Decision 5, task 3): the diff
+//! What a generation writes into the times of the records: the diff
 //! of each zone that it changed at `received_at` of its command, the point of each zone that it
 //! kept, and the rows of a zone that it made or dropped.
 
@@ -58,7 +58,7 @@ fn records(manager: &ConfigManager, name: &str, extra: &str, now: i64) {
 }
 
 /// A hand edit takes `received_at` of its command, which the applier wrote from the moment it took
-/// the edit, and not `finished_at` (ADR-307 Decision 2, review RT3-P-005). Only the records it
+/// the edit, and not `finished_at`. Only the records it
 /// changed take the time. Break: give the rows `finished_at`.
 #[test]
 fn a_hand_edit_takes_received_at_and_not_finished_at() {
@@ -81,7 +81,7 @@ fn a_hand_edit_takes_received_at_and_not_finished_at() {
 }
 
 /// A change of a setting keeps every row, shares them, and moves the point of each zone to the new
-/// revision, in the store too (ADR-307 Decision 5, review RT3-P-007). Breaks: write each zone
+/// revision, in the store too. Breaks: write each zone
 /// again; leave the point behind, and the next start leaves the zone unrepaired.
 #[test]
 fn a_change_of_a_setting_keeps_every_row() {
@@ -109,7 +109,7 @@ fn a_change_of_a_setting_keeps_every_row() {
 }
 
 /// A checkpoint keeps every row, and its point, whose head is the files, is the point that the
-/// next start finds (review RT3-P-001). Break: take the head of the point from the head map of the
+/// next start finds. Break: take the head of the point from the head map of the
 /// process, and the start leaves the zone unrepaired.
 #[test]
 fn a_checkpoint_keeps_every_row_across_a_restart() {
@@ -189,7 +189,7 @@ fn a_thaw_is_one_change_at_its_time() {
 }
 
 /// A deleted zone loses its rows and its point, in the store too; made again, it takes every row
-/// at the time of the generation that made it, and none of the rows it had (review RT3-P-008).
+/// at the time of the generation that made it, and none of the rows it had.
 /// A deletion that fails sends the zone off. Breaks: keep the old rows; drop the zone from memory
 /// alone on a failed deletion.
 #[test]

@@ -9,8 +9,6 @@
 //! multiplies them: three attempts at two seconds is six seconds, which is
 //! longer than the pipeline will wait, so the resolver's own limit would never
 //! apply. A deadline states the worst case directly.
-//!
-//! See `docs/02-forwarder-and-cache/01-upstream-client.md`.
 
 mod race;
 mod schedule;
@@ -112,8 +110,7 @@ fn heard_from(outcome: &Exchange, full: bool) -> Option<Heard> {
     }
 }
 
-/// What the reply of one exchange of the forwarding mode was, as the path of an answer records it
-/// (`10-web-console/06-query-log.md`, "The path of an answer").
+/// What the reply of one exchange of the forwarding mode was, as the path of an answer records it.
 ///
 /// A reply is read by [`Outcome::of_reply`], so a failure code such as SERVFAIL is its code. An
 /// error is a timeout, a reply that the rules refused, or a connection that failed. A reply the
@@ -149,7 +146,7 @@ pub(crate) fn error_outcome(error: &UpstreamError) -> Outcome {
 /// exchange its wait before any query could leave. A stream or an encrypted transport counts a
 /// query as sent once the connection is up, so a connect that timed out, a handshake that failed
 /// and a refused certificate sent nothing and still spent the time of the client, and so did a
-/// refusal of the proxy of the route (review PR-A-002). The health of the
+/// refusal of the proxy of the route. The health of the
 /// upstream counts each of them too. A shortage of this machine sends nothing and waits for
 /// nothing, so it is no step: no socket, a busy connection, a key known to be down, the bound of
 /// queries before the first one, and a socket error before anything left.
@@ -306,7 +303,7 @@ impl Resolution {
     /// Read by a caller that keeps latency measurements across a configuration
     /// change. An attempt that timed out is sampled as the timeout itself, so
     /// measurements taken under one timeout say something different from
-    /// measurements taken under another (`07-hot-reload.md`).
+    /// measurements taken under another.
     pub const fn upstream_timeout(&self) -> Duration {
         self.client.timeout()
     }
@@ -324,7 +321,7 @@ impl Resolution {
     /// quietly stops being enforced.
     ///
     /// `until` is an upper bound of the caller's: a resolution that answers a later part of a client
-    /// question ends at the deadline of that question at the latest (ADR-179).
+    /// question ends at the deadline of that question at the latest.
     fn remaining(&self, started: Instant, until: Option<Instant>) -> Option<Duration> {
         let mut left = self.policy.deadline.checked_sub(started.elapsed())?;
         if let Some(until) = until {
@@ -360,7 +357,7 @@ impl Resolution {
 
     /// [`Resolution::resolve`], recording each exchange in `path`: each attempt that sent a query,
     /// a failure that every upstream caused included, and the server's own probe of an upstream at
-    /// rest, with the purpose `probe` (`10-web-console/06-query-log.md`, "The path of an answer").
+    /// rest, with the purpose `probe`.
     pub async fn resolve_traced(
         &self,
         request: &Request<'_>,
@@ -374,7 +371,7 @@ impl Resolution {
 
     /// The same, ending at `until` at the latest, where that comes before the deadline. An attempt
     /// that `until` cuts short ends as any attempt that its deadline cuts short does, with its
-    /// error and its sample (ADR-179). Each exchange is recorded in `path`, as
+    /// error and its sample. Each exchange is recorded in `path`, as
     /// [`Resolution::resolve_traced`] records it.
     pub async fn resolve_before(
         &self,
@@ -444,7 +441,7 @@ impl Resolution {
     }
 
     /// Send the server's own probe, `. NS`, to the upstream `claimed` holds, and settle its rest by
-    /// what came back (`05-latency-based-selection.md`).
+    /// what came back.
     ///
     /// The question is the server's, so no client chooses it. It goes over the route's transport,
     /// with the route's EDNS and DNSSEC bits, within what is left of the deadline. A reply of any
@@ -774,7 +771,7 @@ pub(crate) mod tests {
 
     /// A resolution given an upper bound ends there, before its own deadline, with the error of
     /// an attempt that timed out and a sample of the upstream, and one with a bound past its own
-    /// deadline ends at that deadline (ADR-179).
+    /// deadline ends at that deadline.
     #[tokio::test]
     async fn a_bound_before_the_deadline_ends_the_resolution() {
         let silent = Counting::bind(Reply::Silence).await;
@@ -2440,8 +2437,7 @@ pub(crate) mod tests {
     }
 
     /// An encrypted upstream that refuses EDNS is a failure of that upstream, so the next query goes
-    /// to the next upstream, with its OPT record and its padding. No query goes out without EDNS
-    /// (`08-encrypted-transports/05-padding.md`).
+    /// to the next upstream, with its OPT record and its padding. No query goes out without EDNS.
     #[tokio::test]
     async fn a_refusal_of_edns_moves_to_the_next_encrypted_upstream() {
         use crate::dot::tests::{NAME, Peer, peer, read_frame, write_frame};
@@ -3330,7 +3326,7 @@ pub(crate) mod tests {
     }
 
     /// The probe of an upstream at rest marks it as losing large datagrams only where its wait was
-    /// a whole timeout (decision 433, review EM-A-003). Under a bound of 150 ms from the caller, the
+    /// a whole timeout. Under a bound of 150 ms from the caller, the
     /// probe at 4096 of an upstream whose answer the path drops is cut, and nothing is marked.
     /// With no bound, it waits its whole 300 ms and marks the upstream. Break: give the probe
     /// `uncut` whatever is left, and the cut probe marks it.
@@ -3716,8 +3712,7 @@ pub(crate) mod tests {
     }
 }
 
-/// The DNSSEC cases of the forwarding mode over every protocol of an upstream
-/// (`07-dnssec-validation/01-chain-of-trust.md`, "The transport matrix").
+/// The DNSSEC cases of the forwarding mode over every protocol of an upstream.
 ///
 /// `Chase` reads a parsed reply and knows nothing of the protocol that carried it. These tests hold
 /// that to the facts: a fixture serves a signed root and a signed `example` over UDP, TCP, DNS over

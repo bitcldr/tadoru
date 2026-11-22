@@ -239,7 +239,7 @@ fn a_crash_of_a_rollback_that_the_start_cannot_finish_moves_once_more() {
 }
 
 /// A write of the rows of a rollback that fails refuses the rollback, which a failed write of the
-/// witness does to every generation (ADR-194 Decision 5): the old revision serves 3, and no zone
+/// witness does to every generation: the old revision serves 3, and no zone
 /// is stopped. Before its commit the row stays at 3. After its commit the row is on the disk at 4,
 /// and the next rollback counts past it, to 5: one extra serial. The control is the first try of
 /// each, which the seam does not touch.

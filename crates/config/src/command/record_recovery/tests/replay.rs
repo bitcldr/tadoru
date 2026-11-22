@@ -476,7 +476,7 @@ fn tag(version: [u8; 16]) -> String {
 }
 
 /// Where the record of the revision of the row does not read, the start settles the change
-/// `applied` with no version: its stored answer names none, and has no ETag (ADR-095 Decision 6).
+/// `applied` with no version: its stored answer names none, and has no ETag.
 /// A generation before the replay makes the revision of the row an older one, whose record the
 /// test takes away.
 #[cfg(debug_assertions)]

@@ -1,5 +1,5 @@
 // The rules of the links and the moves of the console, for the router of
-// the single-page app (docs/01-foundation/06-single-page-app.md).
+// the single-page app.
 
 // The search of an address as plain text. Each value is a string, as it is
 // in the address. The default of the router reads a value as JSON where it

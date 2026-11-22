@@ -1,5 +1,5 @@
 // On a phone, a table that hides its header row loses the label of each
-// cell. The rule of labels (03-design-system.md, "Words") then needs a label
+// cell. The rule of labels then needs a label
 // in the cell. Each such table uses the one PhoneLabel of the core, with the
 // keys of the table below, and each key is a header of its table. No file
 // keeps a label of its own.

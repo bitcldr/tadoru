@@ -1,4 +1,4 @@
-//! The sweep of one zone (task 20 of `11-console-parity/01-zone-editing.md`): the checks before the
+//! The sweep of one zone: the checks before the
 //! row of the ledger, under the lock of the applier and then of the zone clock, and the outcome of
 //! a sweep that writes nothing. The writes are in `write.rs`.
 
@@ -50,7 +50,7 @@ fn limit_of(through: SystemTime) -> Option<zone::Expiry> {
 }
 
 /// The records that a change of a sweep removes: the served records but the SOA, which it removes
-/// and adds with its new serial, and the records turned off (review SW-P-006).
+/// and adds with its new serial, and the records turned off.
 fn removed_by(change: &zone::Change) -> usize {
     let served = change
         .removed
@@ -80,7 +80,7 @@ impl ConfigManager {
                 };
             }
         };
-        // The owed result first, as every writer of a journal (ADR-095 Decision 6).
+        // The owed result first, as every writer of a journal.
         match self.tried_barrier(id, &|| self.wall_now()) {
             Barrier::Open => {}
             Barrier::Owed { .. } => return ExpiryOutcome::Passed(PassedOver::Received),
@@ -165,7 +165,7 @@ impl ConfigManager {
             Ok(Some(false)) => None,
             Ok(Some(true)) => Some(ExpiryOutcome::Passed(PassedOver::Listed)),
             // Nothing says whether the zone serves its journal, so the sweep fails and tries again
-            // after its wait, as a change of records answers again (review SW-A-003).
+            // after its wait, as a change of records answers again.
             Ok(None) => Some(failed(format!(
                 "the record of revision {} does not read",
                 published.revision
@@ -219,14 +219,14 @@ impl ConfigManager {
         };
         let (left, kept_bound) = (sweep.left, sweep.bound);
         // The due records that a refusal keeps past those of its change: the groups that the bound
-        // of this sweep left, and those that no frame holds (review SW-A-004).
+        // of this sweep left, and those that no frame holds.
         let kept_after = left.saturating_add(kept_bound);
         let applied = match change_of(id, sweep) {
             Ok(applied) => applied,
             Err(outcome) => return outcome,
         };
         let removed = removed_by(&applied.change);
-        // The serial counts from the row of the apex (ADR-194 Decision 7), before the room and the
+        // The serial counts from the row of the apex, before the room and the
         // checks count it.
         let (applied, written) = match self.judge_writer(before, applied, scheme, (serial_at, now))
         {
@@ -269,7 +269,7 @@ impl ConfigManager {
             Err(failure) => return failed(failure.to_string()),
         };
         // The list of differences of the zone, decided before anything is written, so the publish
-        // serves the difference of the sweep for IXFR (`03-ixfr.md`, ADR-316).
+        // serves the difference of the sweep for IXFR.
         let publish = super::super::lists::PublishedAs::Journal {
             id,
             base: before,
@@ -342,7 +342,7 @@ fn not_swept(id: &zone::ZoneId, not: zone::NotSwept) -> ExpiryOutcome {
 }
 
 /// The change of `sweep` of zone `id` to write, or the outcome of a sweep that writes nothing: no
-/// record due, due records that no frame holds and nothing else (review SW-P-005, decision 522),
+/// record due, due records that no frame holds and nothing else,
 /// or a rule of the zone that refuses the zone after the sweep.
 fn change_of(id: &zone::ZoneId, sweep: zone::ExpirySweep) -> Result<zone::Applied, ExpiryOutcome> {
     match sweep.outcome {

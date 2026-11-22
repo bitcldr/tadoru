@@ -1,4 +1,4 @@
-// The build of the console is a Vite single-page app in out/ (ADR-045). These tests read
+// The build of the console is a Vite single-page app in out/. These tests read
 // package.json and vite.config.ts, because the tests run no build.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"

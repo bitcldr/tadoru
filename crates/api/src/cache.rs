@@ -1,5 +1,4 @@
-//! The two cache routes: a browse of what the cache holds at a name, and a flush
-//! (`06-advanced-cache/04-cache-api.md`).
+//! The two cache routes: a browse of what the cache holds at a name, and a flush.
 //!
 //! The handlers write nothing and hold no store. A request travels over a channel to a task in the
 //! binary, which runs it against the query path and answers on a oneshot. `api` must not depend on

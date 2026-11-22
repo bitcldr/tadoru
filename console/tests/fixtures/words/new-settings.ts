@@ -1,5 +1,5 @@
 // A copy of the tables "Words on the screen" of the design page "The New Settings" of the console.
-// The design leaves this repository (decision 918), so the tests read no page of it and share this
+// The design leaves this repository, so the tests read no page of it and share this
 // copy. A change of the table changes the design page, this copy and common.json together. Each row
 // gives a key, its English text and the last cell of its row. Most keys are keys of common.json, and
 // the last cell is then the text again. Two groups are not:

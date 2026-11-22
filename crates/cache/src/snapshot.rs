@@ -1,4 +1,4 @@
-//! The cache as bytes, and back (`06-advanced-cache/03-persistent-cache.md`).
+//! The cache as bytes, and back.
 //!
 //! Bytes in and bytes out, and no file. The binary owns the file and the timer, which is the split
 //! the blocklist artifact makes. The fields are little-endian, and the records inside keep DNS wire
@@ -44,8 +44,8 @@ pub const MAGIC: [u8; 4] = *b"ARCS";
 /// The format this build writes and reads. A file of another version is refused, and that costs
 /// one cold start. A scheme of fields a reader can skip has to decide, per field, that skipping it
 /// changes no answer, and one wrong decision serves a wrong answer. Version 4 gives each name the
-/// part of the cache it is in: the shared part, or the part of a validating `[[forward]]`
-/// (`09-authoritative-zones/07-zone-types.md`). Version 5 gives every `[[forward]]` its part. The
+/// part of the cache it is in: the shared part, or the part of a validating `[[forward]]`.
+/// Version 5 gives every `[[forward]]` its part. The
 /// shared part of a file of version 4 holds what each forward that did not validate answered, a
 /// router's answer for a public name among them, so loaded it would answer the ordinary route
 /// again. Such a file is refused at each start until a write of version 5 replaces it (ADR-178,
@@ -69,12 +69,10 @@ const LEAST_BLOCK: usize = 1 + 2 + 1 + 1 + 4 + 2 + LEAST_VALUE;
 pub struct Snapshot {
     /// Wall-clock seconds since the Unix epoch at the write.
     pub written: i64,
-    /// The configuration identity the cache was written under, compared byte for byte at a load
-    /// (ADR-040).
+    /// The configuration identity the cache was written under, compared byte for byte at a load.
     pub identity: Vec<u8>,
     /// The trust anchors the cache was written under, compared byte for byte at a load. They are
-    /// state rather than configuration, so they are a field of their own
-    /// (`07-dnssec-validation/04-trust-anchors.md`).
+    /// state rather than configuration, so they are a field of their own.
     pub anchors: Vec<u8>,
     pub blocks: Vec<Block>,
 }
@@ -278,7 +276,7 @@ fn encode_block(block: &Block) -> Option<Vec<u8>> {
         let records = match &saved.held {
             Held::Records(set) => {
                 // The signatures go with the set, because they are part of it and they expire with
-                // it (`07-dnssec-validation/01-chain-of-trust.md`).
+                // it.
                 let mut records = set.to_records(saved.ttl);
                 records.extend(set.signature_records(saved.ttl));
                 records
@@ -322,12 +320,12 @@ fn encode_block(block: &Block) -> Option<Vec<u8>> {
 ///
 /// `Unchecked`, `Secure` and each reason of `Insecure` but one have a byte. Bogus and Indeterminate
 /// have none: a Bogus answer is a failure entry, and the snapshot writes no failure, and an
-/// Indeterminate one is a fact about one moment of this server
-/// (`07-dnssec-validation/01-chain-of-trust.md`). `Insecure(Unsigned::Operator)` has none either.
+/// Indeterminate one is a fact about one moment of this server.
+/// `Insecure(Unsigned::Operator)` has none either.
 /// A negative trust anchor gave that state, and nothing proved the data. The load drops the trees
 /// of the entries in the file it reads, and an entry that the operator removed is not in that
 /// file. Without this rule, a restart after the entry ended serves the data it let through, which
-/// review found (`07-dnssec-validation/04-trust-anchors.md`). The byte 7 that named it is not used,
+/// review found. The byte 7 that named it is not used,
 /// and a file that holds it is refused. The encoder
 /// leaves out a value it cannot write, as it does for a set too large for its count.
 fn validation_byte(validation: Validation) -> Option<u8> {
@@ -787,8 +785,8 @@ mod tests {
     }
 
     /// A file of version 4, whose shared part holds what each forward that did not validate
-    /// answered, is refused (ADR-178), and so are version 3, the version before the route of each
-    /// name, and version 2 (ADR-153).
+    /// answered, is refused, and so are version 3, the version before the route of each
+    /// name, and version 2.
     #[test]
     fn another_version_is_refused() {
         for found in [4, 3, 2] {
@@ -975,7 +973,7 @@ mod tests {
     /// A name in the part of a forward reads back with its suffix, beside the same name in the
     /// shared part, which is another entry. A name outside the suffix reads back too, because the
     /// part of a forward holds the alias chain of its answers (FN1-001). A route other than 0 and 1
-    /// is refused (`09-authoritative-zones/07-zone-types.md`).
+    /// is refused.
     #[test]
     fn a_name_of_a_forward_reads_back_with_its_suffix() {
         let snapshot = with_a_forward();

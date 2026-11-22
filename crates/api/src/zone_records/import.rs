@@ -130,7 +130,7 @@ pub async fn merge(
     body: axum::body::Bytes,
 ) -> Response {
     // Each task that holds the body, or the submission made of it, keeps its charge until it ends,
-    // also past the answer (review IR-K-001).
+    // also past the answer.
     let charge = charge.map(|axum::Extension(charge)| charge);
     let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
         Ok(caller) => caller,
@@ -228,7 +228,7 @@ thread_local! {
 }
 
 /// The request of a merge into zone `zone` by `caller`, read alone, in the order of the checks: the
-/// key, `If-Match`, and the body as UTF-8. Each refusal records nothing (ADR-095 Decision 3).
+/// key, `If-Match`, and the body as UTF-8. Each refusal records nothing.
 fn read(
     zone: zone::ZoneId,
     headers: &HeaderMap,

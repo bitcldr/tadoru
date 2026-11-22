@@ -4,7 +4,7 @@
 //! (`RuntimeDirectoryPreserve=yes`), and a reboot empties it.
 //!
 //! The test is `#[ignore]`, and it changes the service, so it runs only on a host that is there for
-//! tests, such as a virtual machine (decision 822). It refuses to
+//! tests, such as a virtual machine. It refuses to
 //! run, and changes nothing, unless all of these hold:
 //!
 //! - it runs as root, and `TADORU_TEST_SYSTEMD` names the DNS listener of the service;
@@ -28,20 +28,19 @@
 //! user of the service. `node.toml` asks for `telemetry_storage = "memory"`, and `server.toml` for
 //! 30 days of counts, which fit the default room of 64 MiB. A stopped server leaves the write to
 //! the command, and the command runs as the user of the service, so the files, the lock and the
-//! generation stay that user's (review LX-A-001). No running server sees 30 days of counts on the
-//! store on the disk (review LX-A-002), and that store holds no counts in any case. It makes a
+//! generation stay that user's. No running server sees 30 days of counts on the
+//! store on the disk, and that store holds no counts in any case. It makes a
 //! viewer account with a name of its own, as that user.
 //!
 //! What it puts back, in this order: the account that it made, if it made one. Then it stops the
 //! service, and goes on only once systemd says that the service is stopped. It applies the two
 //! files that it found, the same way, and goes on only once both are back. It removes the store in
 //! memory that the service made for the test, by the id of `telemetry.place`, and starts the
-//! service (review LX-Y-001). A step that fails stops the steps after it, and leaves the service
+//! service. A step that fails stops the steps after it, and leaves the service
 //! stopped. Where the test passes, each step must succeed, and the health must ask for the storage
-//! of before the test (review LX-A-003). Where the test fails, the same steps run, and a failure
+//! of before the test. Where the test fails, the same steps run, and a failure
 //! goes to standard error. Each command runs in a process group of its own, within [`LIMIT`]. Past
-//! it, the whole group is killed, and no step of the put-back runs until the group is gone
-//! (review LX-Y-004).
+//! it, the whole group is killed, and no step of the put-back runs until the group is gone.
 
 #![cfg(target_os = "linux")]
 // A test panics where a program would answer, and that is the point of `expect` here: the message
@@ -68,7 +67,7 @@ const CONFIG_ROOT: &str = "/etc/tadoru";
 const STATE_ROOT: &str = "/var/lib/tadoru";
 const RUNTIME_ROOT: &str = "/run/tadoru";
 
-/// The file that marks a host whose service can lose its data (decision 822).
+/// The file that marks a host whose service can lose its data.
 const MARKER: &str = "/etc/tadoru-disposable-test-host";
 
 /// The name of the unit, and of the user of the service.
@@ -86,7 +85,7 @@ const REQUEST_LIMIT: Duration = Duration::from_secs(30);
 const PASSWORD: &str = "a long enough passphrase";
 
 /// Set where a command was killed and its process group was not seen to end: a command can still
-/// hold the lock of the state root, so the put-back does not start (review LX-Y-004).
+/// hold the lock of the state root, so the put-back does not start.
 static STRAY: AtomicBool = AtomicBool::new(false);
 
 /// Whether the process group `group` has no process left.
@@ -524,7 +523,7 @@ impl Scratch {
     }
 
     /// `tadoru config apply` of `text` as the file `name`, as the user of the service, with the
-    /// service stopped: the command writes the change itself, as that user (review LX-A-001).
+    /// service stopped: the command writes the change itself, as that user.
     fn apply(&self, name: &str, text: &str) -> Result<(), String> {
         let path = self.file(name, text)?;
         succeeded(as_service().args(["config", "apply"]).arg(&path)).map(drop)
@@ -542,7 +541,7 @@ struct PutBack {
     scratch: Scratch,
     node: String,
     server: String,
-    /// The account, once the test made it (review LX-Y-003).
+    /// The account, once the test made it.
     account: Option<String>,
     /// The directory of the store in memory that the service made for the test, by the id of
     /// `telemetry.place`, once the test read it.
@@ -554,7 +553,7 @@ struct PutBack {
 impl PutBack {
     /// Put back each change, in order. A step that fails stops the steps after it, so a file is
     /// never applied to a service that runs, and the service never starts with one file back and
-    /// the other not (review LX-Y-001).
+    /// the other not.
     fn restore(&self) -> Result<(), String> {
         if STRAY.load(Ordering::SeqCst) {
             return Err(
@@ -653,7 +652,7 @@ fn the_service_keeps_the_query_log_in_memory_across_a_restart_and_a_stop() {
     let server = std::fs::read_to_string(config.join("server.toml")).expect("server.toml");
 
     // The counts on the disk, read with the service stopped. Where it holds any, the test starts
-    // the service again and refuses, with nothing else changed (review LX-Y-002).
+    // the service again and refuses, with nothing else changed.
     stop().unwrap_or_else(|problem| panic!("{problem}"));
     let counts = counts_on_the_disk(&scratch);
     if !matches!(&counts, Ok(held) if held.is_empty()) {
@@ -672,8 +671,8 @@ fn the_service_keeps_the_query_log_in_memory_across_a_restart_and_a_stop() {
         store: None,
         done: false,
     };
-    // Memory mode, with counts that fit the default room, applied with the service stopped
-    // (review LX-A-002). The counts first, so no revision asks for memory with counts that do not
+    // Memory mode, with counts that fit the default room, applied with the service stopped.
+    // The counts first, so no revision asks for memory with counts that do not
     // fit it.
     put_back
         .scratch
@@ -698,7 +697,7 @@ fn the_service_keeps_the_query_log_in_memory_across_a_restart_and_a_stop() {
         )
         .unwrap_or_else(|problem| panic!("{problem}"));
     // A name of this run alone. An account of that name that is there already makes the add fail,
-    // so the test never takes an account that it did not make (review LX-Y-003).
+    // so the test never takes an account that it did not make.
     let seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("a clock after 1970")

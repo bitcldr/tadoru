@@ -12,10 +12,10 @@
 //!
 //! The certificate of the TLS listeners follows the same order. The preflight builds the TLS
 //! configuration, which can fail, and the commit swaps one pointer that every TLS listener reads
-//! per handshake (`08-encrypted-transports/01-dot.md`).
+//! per handshake.
 //!
 //! This lives in the binary because the binary owns the runtime and because
-//! `config` must not depend on `server` (`docs/00-project/01-architecture.md`).
+//! `config` must not depend on `server`.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -58,7 +58,7 @@ enum Kind {
     Https,
     /// Plain HTTP on an address of `http_listen`, of `acme_http_listen`, or of both. One socket
     /// serves the address in each of the three modes, so a revision that moves it between them
-    /// binds nothing (`11-console-parity/07-web-service.md`).
+    /// binds nothing.
     Http,
     Socket,
     Quic,
@@ -66,10 +66,9 @@ enum Kind {
     /// A door of `api_listen`.
     Api,
     /// A door of `console_listen`, which serves the console files beside the API in a build with
-    /// the feature `console` (`10-web-console/01-console-listener.md`).
+    /// the feature `console`.
     Console,
-    /// The UDP door of an address of `console_listen`, over HTTP/3, where `console_http3` is on
-    /// (`11-console-parity/07-web-service.md`, task 20).
+    /// The UDP door of an address of `console_listen`, over HTTP/3, where `console_http3` is on.
     ConsoleHttp3,
 }
 
@@ -171,8 +170,8 @@ enum Certificate {
     /// repeated.
     Unread,
     /// The preflight read the files of the revision. `read` is what it saw, and `ready` what
-    /// it built of them. The commit decides under its locks whether to install `ready`
-    /// (`11-console-parity/07-web-service.md`, "The commit of a revision"): not where the password
+    /// it built of them. The commit decides under its locks whether to install `ready`:
+    /// not where the password
     /// of a PKCS #12 file moved since the read, nor where a newer read of the same source wrote
     /// since. Where the content that serves is the one it read, nothing is installed, so the
     /// sessions and ticket keys stay, and no client pays a full handshake for a revision that
@@ -183,7 +182,7 @@ enum Certificate {
     },
     /// The certificate comes from ACME, for these entries. Where the entries are the ones served,
     /// what serves stays. Otherwise every slot empties, and the listeners refuse every handshake
-    /// until an order for the new entries finishes (`08-encrypted-transports/06-acme.md`).
+    /// until an order for the new entries finishes.
     Acme(AcmeEntries),
     /// The certificate that the server makes (`tls_self_signed`): the names of the check half, or
     /// what the bind half chose.
@@ -206,7 +205,7 @@ const PASSWORD_MOVED: &str = "the password of tls_pkcs12_file changed while a re
 
 /// The revision and the source generation that a change of the password looked at, and whether
 /// that revision reads a PKCS #12 file. The reload after its commit compares them with those of
-/// now (`11-console-parity/07-web-service.md`, "The try and the reload").
+/// now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Under {
     revision: u64,
@@ -225,8 +224,7 @@ struct AcmeEntries {
 /// The TLS configurations of one certificate: one each for DoT, DoH, the doors of the API, DoQ and
 /// DoH3. They differ in ALPN, and the doors and the two of QUIC take TLS 1.3 alone. Each has its
 /// own store of sessions (DoT and DoH, ADR-175) or its own ticket keys (the doors and QUIC), so no
-/// session of one listener resumes on another
-/// (`08-encrypted-transports/02-doh.md`, `10-web-console/01-console-listener.md`).
+/// session of one listener resumes on another.
 struct Configurations {
     dot: Arc<server::tls::Config>,
     doh: Arc<server::tls::Config>,
@@ -236,8 +234,7 @@ struct Configurations {
 }
 
 /// The three QUIC configurations of one certificate, in the form quinn takes: DoQ and DoH3, which
-/// share their ticket keys, and the UDP doors of the console, with a ticketer of their own
-/// (decision 348).
+/// share their ticket keys, and the UDP doors of the console, with a ticketer of their own.
 #[derive(Clone)]
 struct Quic {
     doq: Arc<quinn::crypto::rustls::QuicServerConfig>,
@@ -257,7 +254,7 @@ impl Quic {
 
 impl Configurations {
     /// Every configuration from one key. The key passed the checks of `certificates.rs`, so what
-    /// fails here is rustls itself. DoQ and DoH3 share one set of ticket keys (ADR-305).
+    /// fails here is rustls itself. DoQ and DoH3 share one set of ticket keys.
     fn of(key: rustls::sign::CertifiedKey) -> Result<Self, String> {
         let failed = |error: rustls::Error| format!("cannot build the TLS configuration: {error}");
         let keys = server::quic::TicketKeys::new();
@@ -300,8 +297,8 @@ struct Candidate {
 /// Every writer of the slots takes this lock: a revision, the watch of the files, and the ACME
 /// task. A revision that changes the source of the certificate or its entries adds one to
 /// the generation. A writer that read the generation before slow work checks it here before it
-/// writes, so a result of an old source never overwrites the certificate of a newer one
-/// (`08-encrypted-transports/06-acme.md`). The accept loops do not take this lock.
+/// writes, so a result of an old source never overwrites the certificate of a newer one.
+/// The accept loops do not take this lock.
 #[derive(Default)]
 struct Slots {
     served: Option<Served>,
@@ -316,7 +313,7 @@ struct Slots {
 
 /// What names a source of the certificate: the two PEM paths, the PKCS #12 path, or the ACME
 /// entries. A change of the password of the PKCS #12 file is no new source: the generation of the
-/// secret guards it (`11-console-parity/07-web-service.md`).
+/// secret guards it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SourceKey {
     Files {
@@ -372,8 +369,7 @@ struct Served {
     /// `None` while every slot is empty.
     quic: Option<Quic>,
     /// The QUIC endpoints that run. quinn holds its configuration inside the endpoint and reads
-    /// no pointer, so a change of certificate installs on each of them
-    /// (`08-encrypted-transports/03-doq.md`).
+    /// no pointer, so a change of certificate installs on each of them.
     endpoints: Vec<server::quic::Live>,
     /// The UDP doors of the console that run, by address, which a change of certificate installs
     /// on too.
@@ -399,7 +395,7 @@ struct Current {
     /// When its leaf starts and expires.
     validity: tadoru_core::Validity,
     /// The leaf, which the discovery part of the health report checks for the name and the
-    /// addresses (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
+    /// addresses.
     leaf: rustls::pki_types::CertificateDer<'static>,
     /// Why the last read of the watch failed. `None` after a read that worked.
     problem: Option<String>,
@@ -481,11 +477,11 @@ struct Running {
     tasks: Vec<JoinHandle<()>>,
     /// The endpoint of a QUIC listener, closed with the no-error code of its protocol before its
     /// tasks are aborted. A client then learns at once that the connection ended, rather than at
-    /// its idle timeout (`08-encrypted-transports/03-doq.md`).
+    /// its idle timeout.
     quic: Option<(server::quic::Listening, server::quic::Protocol)>,
     /// The stop of a door, which is not aborted. Its task closes the listening socket, gives each
     /// open connection the bounded graceful shutdown of `api::tcp`, and ends on its own, so the
-    /// answer to a request in flight still arrives (`10-web-console/01-console-listener.md`).
+    /// answer to a request in flight still arrives.
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     /// How many UDP workers a plain listener runs, as its bind took them. `None` for every other
     /// kind. A revision with another `udp_workers` leaves it, so this is what `Serving` reads.
@@ -494,7 +490,7 @@ struct Running {
     /// revision with another device leaves it, so this is what `Serving` reads too.
     device: Option<tadoru_core::Device>,
     /// What the watch of the devices last saw of the sockets of this bind, which a new bind of the
-    /// same address starts again (`11-console-parity/06-transport-settings.md`, task 18).
+    /// same address starts again.
     seen: device::Seen,
     /// The handles on the sockets of a listener of DNS, which a revision sets options on. Weak,
     /// because a handle keeps its socket open: the task that serves holds the strong one, so the
@@ -505,7 +501,7 @@ struct Running {
     leases: Vec<u64>,
 }
 
-/// The handles on the sockets of one running listener (`11-console-parity/06-transport-settings.md`).
+/// The handles on the sockets of one running listener.
 /// Empty for `doh.sock`, the ACME responder and the doors, whose sockets take no option of a
 /// revision.
 #[derive(Default)]
@@ -541,8 +537,7 @@ impl Handles {
     }
 }
 
-/// The options of the sockets of the listeners of DNS that a revision asks for
-/// (`11-console-parity/06-transport-settings.md`).
+/// The options of the sockets of the listeners of DNS that a revision asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SocketOptions {
     backlog: u32,
@@ -675,11 +670,11 @@ pub struct Listeners {
     report: Arc<ArcSwap<Vec<tadoru_core::CertificateReport>>>,
     /// The discovery part of the health report: what each commit knows, with the certificate parts
     /// that every change of certificate writes again, because a certificate changes without a
-    /// revision (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
+    /// revision.
     discovery: Arc<ArcSwap<tadoru_core::DiscoveryReport>>,
     /// Each served listener whose sockets do not hold the device of their name, for the health
     /// answer. Each pass of the watch of the devices and each commit write it, under the lock of
-    /// `running` (`11-console-parity/06-transport-settings.md`, task 18b).
+    /// `running`.
     device_report: Arc<ArcSwap<Vec<tadoru_core::DeviceFault>>>,
     /// The tokens of the pending HTTP-01 challenges, which the ACME task writes and the responder
     /// reads.
@@ -691,15 +686,14 @@ pub struct Listeners {
     /// proxies believed. Every commit stores its revision's, so no HTTP listener restarts for it.
     http: server::https::LiveHttp,
     /// The three waits of a TCP or TLS connection, which each one reads at its accept. Every
-    /// commit stores its revision's, so a revision applies to the next connection
-    /// (`11-console-parity/06-transport-settings.md`).
+    /// commit stores its revision's, so a revision applies to the next connection.
     waits: server::tcp::LiveWaits,
     /// The options of the sockets that the last commit applied, which the next one compares with
     /// its own to know what it changes on the sockets that serve. `None` before the first commit.
     options: Mutex<Option<SocketOptions>>,
     /// The device that the revision in force asks for each entry of the six DNS listen lists, which
     /// each commit writes under the lock of `running`. Its probe passed, so a later revision does
-    /// not probe it again (`11-console-parity/06-transport-settings.md`, review LD-A-004). Never
+    /// not probe it again. Never
     /// lock `running` while this is locked.
     asked: Mutex<
         std::collections::BTreeMap<
@@ -722,7 +716,7 @@ pub struct Listeners {
     /// the server makes rather than an ordinary event.
     stopped: tokio::sync::mpsc::UnboundedSender<String>,
     /// Whether a certificate serves now, which every change of certificate writes and the
-    /// designation reads (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
+    /// designation reads.
     serves: Arc<std::sync::atomic::AtomicBool>,
     /// What the doors of the API serve with, which [`Listeners::serve_doors`] sends once. The start
     /// commits its first revision before the API exists, so a door bound by that commit waits
@@ -734,10 +728,10 @@ pub struct Listeners {
     udp_places: api::quic::Places,
     /// The places that every DoQ and DoH3 listener shares, for the life of the process, so a
     /// listener that a revision retires still holds the places of its connections until quinn
-    /// drops them, while a new one serves (decision 844).
+    /// drops them, while a new one serves.
     quic_places: server::quic::Places,
-    /// The DNS listeners that serve now, for the rule of the target of the DNS client
-    /// (`11-console-parity/03-dns-client.md`). Each task that serves DNS holds its lease.
+    /// The DNS listeners that serve now, for the rule of the target of the DNS client.
+    /// Each task that serves DNS holds its lease.
     dns: Arc<DnsLeases>,
     /// The secrets of the node, for the password of a PKCS #12 file. The secret task writes them,
     /// and each read of the file takes the password and its generation from here.
@@ -754,7 +748,7 @@ pub struct Listeners {
     /// file at once with the password of now.
     read_now: tokio::sync::Notify,
     /// The revision that the last commit that asked for a read put in force. The watch waits for
-    /// it before it reads, so it reads the revision that asked (review PS-A-004).
+    /// it before it reads, so it reads the revision that asked.
     read_after: std::sync::atomic::AtomicU64,
     /// What a test runs in the reload of a password between its read and its store.
     #[cfg(test)]
@@ -850,7 +844,7 @@ impl Listeners {
     ///
     /// This is the bind half of the preflight. It runs on the thread that submits the command,
     /// with the configuration lock held and no async runtime, which is why the binds are
-    /// synchronous. It refuses only a bind (`10-web-console/03-settings-forms.md`).
+    /// synchronous. It refuses only a bind.
     ///
     /// An address that is already served is not rebound. `SO_REUSEPORT` would
     /// allow it, and binding a second set of sockets for an address that is
@@ -863,7 +857,7 @@ impl Listeners {
         // new generation asks for the same address. Found by review.
         self.forget_prepared();
         // Before any bind, so no answer names a UDP door on a port that a DNS listener of this
-        // revision takes, until a refused bind drops them or the commit serves them (task 21).
+        // revision takes, until a refused bind drops them or the commit serves them.
         let alternatives = self.udp_places.alternatives();
         let held = alternatives.hold_candidate(console_http3::dns_udp_ports(&snapshot.node));
         let Built(certificate) = certificate;
@@ -882,7 +876,7 @@ impl Listeners {
         let options = SocketOptions::of(&snapshot.node);
 
         let mut prepared = Vec::new();
-        // Each list is keyed by the address of its entries (decision 317).
+        // Each list is keyed by the address of its entries.
         for entry in snapshot.node.listen() {
             let address = entry.address();
             if served.contains(&(Kind::Plain, address)) {
@@ -1008,7 +1002,7 @@ impl Listeners {
             }
         }
         // The UDP doors of the console, on the same addresses and ports. The configuration keeps
-        // each from every UDP list of DNS (ADR-345 point 6).
+        // each from every UDP list of DNS.
         if snapshot.node.console_http3() {
             for address in snapshot.node.console_listen() {
                 if served.contains(&(Kind::ConsoleHttp3, *address)) {
@@ -1063,7 +1057,7 @@ impl Listeners {
     /// A read that the files refuse refuses the revision, so a bad file is a refused revision
     /// rather than a failed handshake. The judgement of a file belongs to `certificates`, and this
     /// set only serves what passed. The read notes the metadata of what it opened, which the watch
-    /// compares with the paths from the commit on (`11-console-parity/07-web-service.md`).
+    /// compares with the paths from the commit on.
     pub(crate) fn certificate_for(&self, snapshot: &Snapshot) -> Result<Built, String> {
         let seen = certificates::Source::of(&snapshot.node).map(|source| {
             // The preflight waits for a read of the file in progress.
@@ -1199,7 +1193,7 @@ impl Listeners {
         let file =
             certificates::Source::of(&snapshot.node).map(|source| source.file().to_path_buf());
         let source = SourceKey::of(&snapshot.node);
-        // The revision that a read at once of this commit must see (review PS-A-004).
+        // The revision that a read at once of this commit must see.
         self.read_after
             .store(snapshot.revision, std::sync::atomic::Ordering::Release);
         // A due watch has nothing to wait for once no PKCS #12 file is the source.
@@ -1253,7 +1247,7 @@ impl Listeners {
             Err(poisoned) => poisoned.into_inner(),
         };
         // Under the lock of `running`, where the watch of the devices reads it, so a pass sees the
-        // asks and the listeners of one commit (review DG-Z-001). The lock of `asked` is only ever
+        // asks and the listeners of one commit. The lock of `asked` is only ever
         // taken inside that of `running`, or alone.
         self.note_asked(&snapshot.node);
 
@@ -1334,7 +1328,7 @@ impl Listeners {
                         _ => server::quic::Protocol::Http3,
                     };
                     // Each protocol leases its own transport, so the DNS client may ask this
-                    // listener over `h3` alone (11.05 task 21), and an attempt over `https` goes
+                    // listener over `h3` alone, and an attempt over `https` goes
                     // over TCP.
                     let lease = lease(protocol.transport());
                     // Built before the start of the endpoint, which drops the socket where it
@@ -1475,7 +1469,7 @@ impl Listeners {
                 tracing::info!(%address, ?kind, "stopped listening");
             }
         }
-        // The DNS listeners of this revision alone hold UDP ports from here on (task 21).
+        // The DNS listeners of this revision alone hold UDP ports from here on.
         let alternatives = self.udp_places.alternatives();
         alternatives.commit_dns_ports(console_http3::dns_udp_ports(node));
         // A listener stopped leaves the health of the devices at once, and a new bind is not in it.
@@ -1613,7 +1607,7 @@ impl Listeners {
                 };
                 // A PKCS #12 file: the check of the generation of its password and the install
                 // run under the read lock of the book, after the publishing lock and the slots,
-                // so no write of the password commits between them (ADR-343 point 7).
+                // so no write of the password commits between them.
                 let installed = self.secrets.while_current(
                     tadoru_core::NodeSecret::TlsPkcs12Password,
                     generation,
@@ -1680,7 +1674,7 @@ impl Listeners {
     }
 
     /// The reload after a commit of the password at `generation`, which the try of `under`
-    /// allowed (`11-console-parity/07-web-service.md`, "The try and the reload").
+    /// allowed.
     ///
     /// Where the revision or the source moved since the try, the moved branch answers. Else a
     /// revision that reads no PKCS #12 file reloads nothing. Else the file is read again, through
@@ -1730,7 +1724,7 @@ impl Listeners {
             }
             // A revision landed, or a newer read wrote, after the check of the revision above. The
             // moved branch decides under all its locks: `served` where a read with this password
-            // serves, else a read is pending and the health says why (review PS-A-002).
+            // serves, else a read is pending and the health says why.
             (watch::Watched::Stale | watch::Watched::Superseded, _) => {
                 self.password_moved(live, generation)
             }
@@ -1758,7 +1752,7 @@ impl Listeners {
 
     /// The moved branch of [`Listeners::reload_password`]: the revision or the source moved since
     /// the try. Everything is decided and written in one section, under the publishing lock, the
-    /// slots and the read lock of the book (review PS-P-003):
+    /// slots and the read lock of the book:
     ///
     /// - where the source of now is no PKCS #12 file, nothing is written;
     /// - where a newer read already took the password of `generation`, nothing is written, and the
@@ -1822,7 +1816,7 @@ impl Listeners {
     }
 
     /// Step 1 of the commit of a revision that read a PKCS #12 file: the password moved since the
-    /// preflight, so what it read is not published (ADR-343 point 7). What serves keeps serving,
+    /// preflight, so what it read is not published. What serves keeps serving,
     /// a read is pending, the health says why, and the watch reads at once with the password of
     /// now, outside the publishing lock.
     ///
@@ -1875,8 +1869,8 @@ impl Listeners {
                     fingerprints: None,
                 }),
                 // A slot that waits for the first read of its PKCS #12 file, with the refusal of that
-                // read, so the health names the file while every handshake fails (PS-A-006). It reads
-                // `waiting_for_files`, or `reload_failed` after a refusal (PS-Y-003).
+                // read, so the health names the file while every handshake fails. It reads
+                // `waiting_for_files`, or `reload_failed` after a refusal.
                 (None, None) => {
                     served
                         .awaiting
@@ -2225,7 +2219,7 @@ impl Listeners {
     /// source of `generation`. `write` runs first, under the same lock: the write of `current` in
     /// `pki/acme/`. Returns `Ok(false)` and calls nothing where the source changed after the order
     /// started, so an order that started under ACME never overwrites a certificate that a later
-    /// revision published (`08-encrypted-transports/06-acme.md`).
+    /// revision published.
     pub fn publish_issued(
         &self,
         generation: u64,
@@ -2270,7 +2264,7 @@ impl Listeners {
 
     /// Show the buffers of the UDP sockets of each listener of DNS from the recorder of metrics
     /// that runs now. The binary calls it once it installed the recorder, which comes after the
-    /// first commit, so a buffer that the start set shows (review SO-C-001).
+    /// first commit, so a buffer that the start set shows.
     pub fn publish_buffers(&self) {
         let running = match self.running.lock() {
             Ok(running) => running,
@@ -2337,7 +2331,7 @@ impl Listeners {
         let (stop, stopping) = tokio::sync::oneshot::channel::<()>();
         let mut api = self.api.subscribe();
         let stopped = self.stopped.clone();
-        // What `Alt-Svc` names for this address, which only a door of the console reads (task 21).
+        // What `Alt-Svc` names for this address, which only a door of the console reads.
         let alternative = self.udp_places.alternatives().of(address);
         let task = self.runtime.spawn(async move {
             // A dropped sender stops the door too, so a door never outlives its entry.
@@ -2629,7 +2623,7 @@ impl Listeners {
 ///
 /// 2. A newer read of the same source wrote since the preflight: what it wrote stays, the
 ///    certificate and its health, or the refusal of a slot that waits for its first certificate,
-///    with its health and the state of its next read (PS-Y-001). Only the file of the report
+///    with its health and the state of its next read. Only the file of the report
 ///    follows the revision.
 /// 3. The content that serves is the one that the preflight read: nothing is installed, so the
 ///    sessions and ticket keys stay. The watch state becomes that of the read.
@@ -2687,7 +2681,7 @@ fn install_read(
     });
 }
 
-/// The address of each entry of a DNS listen list, which keys its listener (decision 317).
+/// The address of each entry of a DNS listen list, which keys its listener.
 fn addresses(entries: &[tadoru_core::ListenEntry]) -> impl Iterator<Item = SocketAddr> + '_ {
     entries.iter().map(tadoru_core::ListenEntry::address)
 }
@@ -3977,7 +3971,7 @@ pub(crate) mod tests {
     }
 
     /// DoQ and DoH3 of one certificate share their ticket keys as `Configurations::of` builds
-    /// them (ADR-305): a ticket that the DoQ endpoint issued resumes on the DoH3 endpoint. The
+    /// them: a ticket that the DoQ endpoint issued resumes on the DoH3 endpoint. The
     /// client counts the certificates it checks, and a resumed handshake sends none. The control
     /// serves DoH3 from a second build of the same key, whose keys are its own, so the same
     /// ticket, offered there, ends in a full handshake.
@@ -4318,8 +4312,7 @@ pub(crate) mod tests {
     }
 
     /// With ACME as the source and no order finished, all four transports listen and refuse every
-    /// handshake. After a store, the next handshake on each one succeeds
-    /// (`08-encrypted-transports/06-acme.md`).
+    /// handshake. After a store, the next handshake on each one succeeds.
     #[tokio::test]
     async fn an_empty_slot_refuses_until_a_certificate_is_stored() {
         let (listeners, _stopping) = Listeners::new(
@@ -4357,8 +4350,7 @@ pub(crate) mod tests {
     }
 
     /// Each running listener of DNS keeps one handle on each of its sockets, on its own address,
-    /// and the others keep none. A listener that stops drops its handles, so its ports come back
-    /// (`11-console-parity/06-transport-settings.md`).
+    /// and the others keep none. A listener that stops drops its handles, so its ports come back.
     #[tokio::test]
     async fn each_listener_of_dns_keeps_a_handle_on_each_socket() {
         let (listeners, _stopping) = Listeners::new(
@@ -4515,7 +4507,7 @@ pub(crate) mod tests {
 
     /// The buffers that a reset gives back on this host, in the terms of the settings. A reset asks
     /// for the default, and the cap of now cuts it, so a host whose default is above its cap gets
-    /// the cap (decision 425, review SO-C-004). In these terms an odd raw default comes back alike.
+    /// the cap. In these terms an odd raw default comes back alike.
     fn reset_buffers() -> (usize, usize) {
         use server::handle::{Direction, cap};
         let (receive, send) = kernel_buffers();
@@ -4625,7 +4617,7 @@ pub(crate) mod tests {
 
     /// The plain workers, DoQ and HTTP/3 take the buffers of a revision at their bind. A socket
     /// bound while a buffer is set gives back the default of the kernel when a revision removes the
-    /// setting, not the size of its bind (review SH-A-002). An address that a revision adds takes
+    /// setting, not the size of its bind. An address that a revision adds takes
     /// the buffers of that revision at once, beside one that served before it.
     #[tokio::test]
     async fn a_socket_bound_with_a_buffer_goes_back_to_the_kernel_default() {
@@ -4678,7 +4670,7 @@ pub(crate) mod tests {
 
     /// The start commits its first revision before the recorder of metrics runs, so the gauge of
     /// a buffer shows only once `publish_buffers` sets it again, as the binary does when it
-    /// installs the recorder (review SO-C-001).
+    /// installs the recorder.
     #[tokio::test]
     async fn the_buffers_show_once_the_recorder_runs() {
         let (listeners, _stopping) = Listeners::new(
@@ -4762,7 +4754,7 @@ pub(crate) mod tests {
     }
 
     /// A bind writes neither the gauge nor the lines of its buffers, so a candidate that never
-    /// commits leaves no series and no warning. Its commit writes both (review SO-C-002). The
+    /// commits leaves no series and no warning. Its commit writes both. The
     /// buffer asked, 64 MiB, is above the cap of a host with the sysctls of the kernel, so its
     /// commit warns.
     #[tokio::test]
@@ -4812,7 +4804,7 @@ pub(crate) mod tests {
     /// The backlog of a revision reaches each TCP listener of DNS: plain TCP, DoT, DoH and
     /// `http_listen`, at its bind and at each revision that changes it, and the default of 128
     /// comes back when a revision removes it. The kernel cannot give the backlog back, so the test
-    /// reads what each handle asked last (review SO-C-005).
+    /// reads what each handle asked last.
     #[tokio::test]
     async fn a_revision_sets_the_backlog_of_each_tcp_listener() {
         let (listeners, _stopping) = Listeners::new(
@@ -5578,7 +5570,7 @@ pub(crate) mod tests {
     }
 
     /// The DoQ and DoH3 listeners of every revision share one budget, which outlives a revision
-    /// that serves no QUIC (decision 844, review DQ-P-004). Two attempts whose handshakes stall,
+    /// that serves no QUIC. Two attempts whose handshakes stall,
     /// one on each protocol, fill a budget of two. A revision with no QUIC listener retires both,
     /// and the next one serves DoQ and DoH3 on new addresses: a client of the new DoH3 listener is
     /// refused while the two stalled attempts drain, and served once their places came back.
@@ -5829,7 +5821,7 @@ pub(crate) mod tests {
     /// Each commit puts the TCP waits of its `node.toml` on the live value that the TCP and TLS
     /// listeners read at each accept: the three settings where the file names them, and 10
     /// seconds each where it names none, and a listener kept across a revision serves its next
-    /// connection with them (`11-console-parity/06-transport-settings.md`).
+    /// connection with them.
     #[tokio::test]
     async fn a_commit_puts_the_tcp_waits_of_its_revision_on_the_listeners() {
         let (listeners, _stopping) = Listeners::new(
@@ -5877,7 +5869,7 @@ pub(crate) mod tests {
 
         // The TCP listener of `listen` stays across the next revision, and its next connection
         // takes the new idle wait of 1 second: a client that sends nothing is closed within it,
-        // where the default would hold it for 10 (review TW-A-003).
+        // where the default would hold it for 10.
         let third = snapshot(3, "tcp_idle_timeout_seconds = 1\n");
         listeners.bind_for(&third, None).unwrap();
         listeners.commit(&third, &service);
@@ -6519,7 +6511,7 @@ pub(crate) mod tests {
             .is_ok_and(|(length, _)| length >= 2 && answer[..2] == [0x55, 0x66])
     }
 
-    /// A held store of the accounts leaves DNS answering (ADR-336). One runtime of 2 workers
+    /// A held store of the accounts leaves DNS answering. One runtime of 2 workers
     /// serves DNS and a door of the API. With the lock of the store held, eight requests with a
     /// token wait in the reads of their proofs, and a DNS query still gets its answer within a
     /// second. Break: the read of `api::auth::Reads` runs as a task on a worker, so the eight
@@ -6570,7 +6562,7 @@ pub(crate) mod tests {
     }
 
     /// The stop of the runtime does not wait for a read of the accounts that a held store keeps on
-    /// its thread (ADR-336). A child process serves a door, holds the store, sends a request with a
+    /// its thread. A child process serves a door, holds the store, sends a request with a
     /// token whose proof waits in its read, and stops with `stop_runtime`. It ends before the
     /// watchdog of 30 seconds. Break: `drop(runtime)` in `stop_runtime`, which waits for the
     /// blocking thread, and the thread waits for the store that the stopping thread holds.

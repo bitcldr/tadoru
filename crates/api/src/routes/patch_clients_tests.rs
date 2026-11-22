@@ -1,6 +1,6 @@
 //! `PATCH /api/clients`: who may change the file, the headers of a change, what the file and the
 //! other file must be, a rename, the default group, an absent file, two writers, and a read sent
-//! back (`10-web-console/05-blocking-and-clients.md`, ADR-093).
+//! back.
 
 use std::path::PathBuf;
 

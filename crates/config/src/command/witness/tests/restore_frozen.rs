@@ -291,7 +291,7 @@ fn a_frozen_journal_is_held_to_the_apex_of_the_restored_zone() {
 
 /// A journal of a zone id that the revision of the restore does not hold is not checked: the
 /// revision of an archive that holds `example-test` alone leaves the frozen journal of `lab-test`
-/// alone, whatever its row. A later revision that makes the zone over it judges it (task 9g). The
+/// alone, whatever its row. A later revision that makes the zone over it judges it. The
 /// control is the first test.
 #[test]
 fn a_journal_of_a_zone_that_the_restore_does_not_hold_is_not_checked() {

@@ -14,7 +14,7 @@
 //!
 //! Both hold against that protocol alone. Something other than the server that renames a directory
 //! of the store aside, puts another in its place, and puts the first back before the end of the
-//! try can go unseen, and the manual says that only the server writes `pki/` (review AB-X-102).
+//! try can go unseen, and the manual says that only the server writes `pki/`.
 //! This is also less than the whole store at one moment: a file that the writer adds while a try
 //! runs can be missing from it, as a backup that ran a moment sooner would miss it.
 //!
@@ -22,7 +22,7 @@
 //! changed on each try refuses the backup. Where a try held still with a `current` at no whole
 //! certificate, the archive takes the last such try as it is, and the caller says so: the store
 //! stood so when that try read it, which the node may have mended since, and a refusal would leave
-//! the node with no backup at all (review AB-Y-004).
+//! the node with no backup at all.
 //!
 //! The temporary files of a write are never carried: the writer still writes one in place, and
 //! nothing reads one but its rename (`config::atomic::write_bytes`).
@@ -101,8 +101,7 @@ impl From<StoreError> for Stop {
 /// Whether `name`, which the listing of `pki/` found at its top as a directory with `stat`, is the
 /// store: the name spells `acme` in some case, and `pki/acme` names that directory now, with no link
 /// followed. So the exact name is always the store, and a name in another case is the store only
-/// on a volume that ignores case. The walk of `pki/` skips the store, and [`copy`] copies it
-/// (review AB-X-101).
+/// on a volume that ignores case. The walk of `pki/` skips the store, and [`copy`] copies it.
 pub(super) fn is_store(
     pki: &OwnedFd,
     name: &OsStr,
@@ -299,7 +298,7 @@ fn open_directory(above: &OwnedFd, name: &OsStr, shown: &Path) -> Result<Option<
 /// The path of the first name that no longer names what the try opened, or a file that changed
 /// since its open: the store under `pki/`, each directory under its parent, each file under its
 /// directory. A name that is gone is a change too. Any other error of a `stat` fails the backup,
-/// rather than trying again (review AB-X-103).
+/// rather than trying again.
 fn changed(
     pki: &OwnedFd,
     directories: &[Directory],
@@ -360,7 +359,7 @@ fn served(files: &[File]) -> bool {
     let Some(pointer) = files.iter().find(|file| file.relative == current) else {
         return true;
     };
-    // As `acme::Store::current` reads it: every newline at the end goes (review AB-X-104).
+    // As `acme::Store::current` reads it: every newline at the end goes.
     let mut serial = &pointer.bytes[..];
     while let Some(shorter) = serial.strip_suffix(b"\n") {
         serial = shorter;
@@ -424,7 +423,7 @@ pub mod hooks {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Point<'a> {
         /// In the copy of `pki/`, after its open and before its listing finds the store: where the
-        /// first version of this copy looked for the store, before the listing (review AB-Y-001).
+        /// first version of this copy looked for the store, before the listing.
         Walking,
         /// Right before the `stat` of the entry at this path of the archive.
         Collecting(u32, &'a Path),

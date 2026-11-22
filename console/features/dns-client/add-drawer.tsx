@@ -28,9 +28,9 @@ import {
   zoneFor,
 } from "@/features/dns-client/zone-pick"
 
-// "Add to a zone", in the heading of "Records" (docs/07-parity/04-tools.md, "Add to a zone"). The
-// drawer hands the picked lines to the page of the zone, where the user reviews and saves them
-// (ADR-080). It holds no change that a close loses, so Cancel closes it at once.
+// "Add to a zone", in the heading of "Records". The
+// drawer hands the picked lines to the page of the zone, where the user reviews and saves them.
+// It holds no change that a close loses, so Cancel closes it at once.
 export function AddToZone({ message }: { message: DnsClientMessage }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)

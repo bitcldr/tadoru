@@ -1,14 +1,12 @@
 //! What this server answers for a name a rule blocks.
 //!
 //! One value, checked where `blocking.toml` is read and rendered where the answer is built. No
-//! DNS type is here: this says which addresses, and `pipeline` writes the records
-//! (`04-blocking-and-first-deploy/04-blocking-responses.md`).
+//! DNS type is here: this says which addresses, and `pipeline` writes the records.
 
 /// What this server answers for a name a rule blocks.
 ///
 /// Variants rather than a mode beside optional addresses, so "NXDOMAIN with an address configured"
-/// and "an address mode with no address" are not states anything has to explain
-/// (`04-blocking-and-first-deploy/04-blocking-responses.md`).
+/// and "an address mode with no address" are not states anything has to explain.
 ///
 /// In `core` because both `config`, which checks the setting where the file is read, and
 /// `pipeline`, which turns the value into records, need the same shape, and neither may depend

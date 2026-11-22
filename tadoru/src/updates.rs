@@ -1,4 +1,4 @@
-//! The binary's end of the channel of RFC 2136 updates (`09-authoritative-zones/05-dynamic-updates.md`).
+//! The binary's end of the channel of RFC 2136 updates.
 //!
 //! The query path sends each update that the policy of its zone lets in. This end hands each one
 //! to the command applier as a command of origin `DynamicUpdate`, one at a time and in the order
@@ -125,7 +125,7 @@ async fn checkpoints_every(
             // Then each move of the serial witness that waits: one that a generation let go, or
             // that the settle of an owed result woke. Each holds the lock of the applier for one
             // zone alone, and a waiting update does not hold it back, because the zone answers
-            // SERVFAIL until it moves (task 12b of `12-zone-replication/01-serial-witness.md`).
+            // SERVFAIL until it moves.
             checkpointing.run_serial_moves(crate::unix_time());
         })
         .await;
@@ -222,7 +222,7 @@ fn apply(manager: &ConfigManager, request: UpdateRequest, now: i64) -> Option<Up
         // A refusal is the answer the zone gives the update: a prerequisite that fails, the
         // policy, a rule of the zones. A DHCP server meets the first every day.
         // A freeze that came after the query path let the update in: REFUSED, with the code 18
-        // that the query path gives an update of a frozen zone (`06-freeze-thaw.md`).
+        // that the query path gives an update of a frozen zone.
         Err(frozen @ UpdateFailed::Frozen { .. }) => {
             tracing::debug!(%zone, command = %id, reason = %frozen, "an update of a frozen zone was refused");
             UpdateAnswer {
@@ -298,7 +298,7 @@ mod tests {
     const APEX: &[u8] = b"\x04home\x04arpa\x00";
 
     /// The prunes of a tick whose task panicked give the line that names the task by its id, and
-    /// no part of the message of the panic, which holds a sentinel (task 8s, review LS3-A-005).
+    /// no part of the message of the panic, which holds a sentinel.
     /// The panic is real, from a task of tokio. Break: the `JoinError` in the line.
     #[tokio::test]
     async fn a_tick_whose_prunes_panicked_names_its_task_alone() {

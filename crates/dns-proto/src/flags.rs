@@ -136,7 +136,7 @@ impl Flags {
     /// Only the header's four response-code bits. The full twelve-bit value is
     /// owned by `Message`, which joins this with the OPT record, so this stays
     /// crate-private (see `Rcode`).
-    // Used by `Message` once it lands (docs/01-wire-format-and-transports/04-edns.md).
+    // Used by `Message` once it lands.
     #[allow(dead_code)]
     pub(crate) const fn rcode_low4(self) -> u8 {
         (self.0 & wire::RCODE_LOW4) as u8
@@ -181,7 +181,7 @@ impl Flags {
 
     /// Set the header's four response-code bits. Crate-private for the same
     /// reason as `rcode_low4`.
-    // Used by `Message` once it lands (docs/01-wire-format-and-transports/04-edns.md).
+    // Used by `Message` once it lands.
     #[allow(dead_code)]
     pub(crate) fn with_rcode_low4(self, low4: u8) -> Self {
         Self((self.0 & !wire::RCODE_LOW4) | (low4 as u16 & wire::RCODE_LOW4))

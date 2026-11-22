@@ -31,8 +31,8 @@ pub enum ImportRefused {
 }
 
 /// Check `text` as the records of zone `id` at `apex`, as one file that holds them all. The text is
-/// a new text, so a backslash right before a CRLF line end (ADR-174) and a backslash at its very
-/// end that escapes nothing (ADR-173) are refused, before any answer of no change.
+/// a new text, so a backslash right before a CRLF line end and a backslash at its very
+/// end that escapes nothing are refused, before any answer of no change.
 pub fn checked(
     id: &zone::ZoneId,
     apex: dns_proto::Name<'static>,
@@ -195,7 +195,7 @@ mod tests {
     }
 
     /// The text of an import is a new text, so a backslash at its very end that escapes nothing is
-    /// refused with its line, though the zone would load it (ADR-173). The command line and the
+    /// refused with its line, though the zone would load it. The command line and the
     /// route check the text before their answer of no change, so the same text again meets it too.
     /// Two backslashes, and a backslash in a comment at the end, pass.
     #[test]

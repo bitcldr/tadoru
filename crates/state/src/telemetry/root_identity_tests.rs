@@ -56,7 +56,7 @@ fn with_runtime(roots: &Roots, runtime: &Path) -> Asked {
 
 /// The problem of the report, where the old place does not read because the runtime root is not
 /// the one that held the copy. Such a report names no directory: the path under the root of now is
-/// known not to be the copy (review PI-A-102).
+/// known not to be the copy.
 fn unread(telemetry: &Telemetry) -> String {
     match telemetry.store.old_copy() {
         Some(OldCopy::Unread {
@@ -88,7 +88,7 @@ fn swap_back(roots: &Roots) {
 }
 
 /// A start in memory records the runtime root that it held, in a text of version 3 since it also
-/// records its state root (task 19a), and a restart on the same root writes nothing. Break: record the identity of the directory of the store as the
+/// records its state root, and a restart on the same root writes nothing. Break: record the identity of the directory of the store as the
 /// root, or write the file at each start.
 #[test]
 fn a_start_in_memory_records_its_runtime_root() {
@@ -108,7 +108,7 @@ fn a_start_in_memory_records_its_runtime_root() {
 
 /// A change to the disk carries the runtime root of the store in memory into the cleanup, and the
 /// end of the record drops it with the cleanup, so the file of a store on the disk is of version 1
-/// again. The rule is that of a restore too (task 18c). Break: take no runtime root into the
+/// again. The rule is that of a restore too. Break: take no runtime root into the
 /// cleanup, or keep it after the end.
 #[test]
 fn a_change_carries_the_runtime_root_and_the_end_drops_it() {
@@ -211,10 +211,10 @@ fn a_runtime_root_swapped_before_the_change_keeps_the_record() {
 
 /// Another runtime root on the same mount, as a changed `--runtime-dir` gives it, keeps the record,
 /// and so does one where a directory that sits inside the state root has the name of the old one:
-/// its overlap says nothing of the copy under the root that held it (review PI-P-001). Neither
+/// its overlap says nothing of the copy under the root that held it. Neither
 /// report names a directory, so none inside the state root is offered to a person to delete (review
 /// PI-A-102). A link to the root that held the copy names the same directory, so the copy is
-/// reported (review PI-P-003). Break: judge the overlap before the root, so the second start ends
+/// reported. Break: judge the overlap before the root, so the second start ends
 /// the record; name the directory under the root of now, so the report offers the one inside the
 /// state root; or compare the path of the root, so the link keeps the record as unread.
 #[test]
@@ -316,7 +316,7 @@ fn a_reboot_ends_the_record_of_a_swapped_root() {
     assert_eq!(bytes_under(&aside), kept);
 }
 
-/// A write in memory that only adds the runtime root, and fails (review PI-P-002). Since task 19a a
+/// A write in memory that only adds the runtime root, and fails. Since task 19a a
 /// file of version 1 in memory is bound to no state root, so this is a bound file that lacks only
 /// its runtime root. Where the file names the store that runs, by its place, the identity of its
 /// directory and its boot, the store runs: before the rename the file stays as it was, and after

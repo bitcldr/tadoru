@@ -1,5 +1,4 @@
-//! The merge of the copy of `serials.sqlite` from an archive into the witness of this node
-//! (ADR-194 Decision 13, `docs/12-zone-replication/01-serial-witness.md`, "Backup and restore").
+//! The merge of the copy of `serials.sqlite` from an archive into the witness of this node.
 //!
 //! A restore never replaces the witness, because the witness says what this node served. It merges
 //! the copy row by row, through the kind `import` of the table of transitions alone. The merge
@@ -8,13 +7,13 @@
 //!
 //! A copy of another lineage, or of a store with a lost history, says nothing that this node
 //! served. So each row that it adds or changes comes in fenced. A copy with a lost history carries
-//! its mark into this witness, so every apex with no row stops too (ADR-197).
+//! its mark into this witness, so every apex with no row stops too.
 //!
 //! The same transaction takes the union of the table `applied` by id, and settles for good each
 //! open entry of the copy, so no entry waits for an audit row of a ledger that the restore
 //! replaced (SWG-002). It takes the union of the quarantine rows by apex too, and each row keeps
 //! the larger EXPIRE of the two, so a deadline after a new history never comes in shorter than
-//! either side holds it (ADR-195).
+//! either side holds it.
 
 use rusqlite::{OptionalExtension as _, Transaction, params};
 
@@ -61,7 +60,7 @@ pub struct MergedRow {
     /// The row after the merge.
     pub merged: WitnessContent,
     /// The mark of a spent history of the row after the merge, so a preview can name a zone that
-    /// stays stopped until a reset (ADR-308).
+    /// stays stopped until a reset.
     pub spent: Option<i64>,
 }
 
@@ -96,7 +95,7 @@ impl SerialWitness {
     ///
     /// Before any write, it counts the union of the apexes of the two, and refuses a union past
     /// [`MAX_WITNESS_ROWS`]. Where the copy holds a mark of a lost history and this witness does
-    /// not, the merge sets the mark of this witness at `now`, before the rows (ADR-197). Each row
+    /// not, the merge sets the mark of this witness at `now`, before the rows. Each row
     /// of the copy then merges by the rules of [`MergeKind`]. A fence comes first: a fenced row on
     /// either side, or two first serials, give a fenced row (SWF-002). In a witness with a lost
     /// history, and for a copy of another lineage (SWC-002), a row that the merge adds or changes
@@ -106,7 +105,7 @@ impl SerialWitness {
     ///
     /// The union of the quarantine rows by apex, after the count of the witness rows: the later
     /// `until` and the larger `max_expire` stay. The passed local rows go first, a passed row of
-    /// the copy stays out, and the union holds at most [`super::MAX_QUARANTINE_ROWS`] (ADR-177).
+    /// the copy stays out, and the union holds at most [`super::MAX_QUARANTINE_ROWS`].
     /// A row of the copy whose `until` lies past `now` plus 2^32 - 1 seconds, which no write makes,
     /// refuses the merge before the transaction.
     ///
@@ -215,7 +214,7 @@ impl SerialWitness {
             });
         }
         // A copy with a lost history carries its mark, before the rows, so the rules of a lost
-        // history hold for each of them (ADR-197).
+        // history hold for each of them.
         let marked_lost = copy_file.history_lost.is_some() && file.history_lost.is_none();
         if marked_lost {
             transaction
@@ -248,8 +247,8 @@ impl SerialWitness {
             apply(&transaction, &WitnessWrite::Import(row), fence_incoming)?;
         }
         // The union of the quarantine rows, held to their own limit, where a row that the prune
-        // deletes counts nowhere (ADR-195, ADR-177). It comes after the rows, because the prune
-        // reads the witness rows of the merged store (ADR-322 point 5).
+        // deletes counts nowhere. It comes after the rows, because the prune
+        // reads the witness rows of the merged store.
         quarantine::union(&transaction, &archive.quarantine, now)?;
         // The marks of the copy, also where its row changes nothing here (R-14B-001).
         uncovered::union(&transaction, &archive.uncovered)?;
@@ -471,7 +470,7 @@ pub(super) fn merge_row(
     // The larger EXPIRE comes in whichever row stays, and it is no change of what the row says, so
     // it fences nothing (R5AA-007).
     row.max_expire = local.max_expire.max(archive.max_expire);
-    // The mark of a spent history (ADR-308): the local mark stays, and the mark of the copy comes
+    // The mark of a spent history: the local mark stays, and the mark of the copy comes
     // only where the merged W is the last serial from the F that the row keeps.
     row.spent_at = merged_mark(local.spent_at, archive.spent_at, &row);
     let fenced = local.state == WitnessState::Fenced

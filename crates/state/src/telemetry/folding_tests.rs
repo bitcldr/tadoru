@@ -702,7 +702,7 @@ fn rows_of(log: &Log) -> i64 {
 
 /// While a pass holds its snapshot, no row gives way to the growth of its log: the file is over its
 /// size by that growth, and every row stays. Once the pass is written, the log is cut. On the disk
-/// the prune counts the pages in use alone (ADR-364), so this holds whatever held log it gets: the
+/// the prune counts the pages in use alone, so this holds whatever held log it gets: the
 /// rule of the allowance in memory has its own tests in `stall_tests`. Breaks: count the whole log on
 /// the disk, with no discount of the held log, and rows give way to the log of the pass; no cut after
 /// the answer, and the log keeps its frames.
@@ -726,7 +726,7 @@ fn a_prune_under_a_fold_snapshot_keeps_every_row() {
 }
 
 /// On the disk no row gives way to the log that a fold holds, past its allowance too: the prune
-/// counts the pages in use alone (ADR-364). The allowance still bounds the hold: the writer cancels
+/// counts the pages in use alone. The allowance still bounds the hold: the writer cancels
 /// the pass, and once its thread ends the log is cut, and the next pass waits its interval. Breaks:
 /// count the log on the disk, and rows give way past the allowance; no check of the growth, and the
 /// pass is not cancelled; no cut at the end of the cancel, and the log keeps its frames.
@@ -828,7 +828,7 @@ fn the_log_warns_when_no_pass_is_written() {
 }
 
 /// The log warns once where the passes of one watermark are cancelled for the log or the time
-/// three times in a row (decision 142), and not after two. Break: count each cancel as the first,
+/// three times in a row, and not after two. Break: count each cancel as the first,
 /// and the warning never comes.
 #[test]
 fn the_log_warns_when_the_passes_of_one_watermark_keep_being_cancelled() {
@@ -1079,7 +1079,7 @@ fn a_cut_of_the_lists_moves_no_page_under_a_fold_snapshot() {
 
 /// The writer prunes beside the log that its pass holds: a store whose data is under its size and
 /// whose log of the pass takes it over keeps every row, at a prune of the writer loop itself
-/// (review R-FS-004). On the disk the log does not count at all (ADR-364). Break: count the whole log
+/// (review R-FS-004). On the disk the log does not count at all. Break: count the whole log
 /// on the disk, with no discount of the held log, and rows give way.
 #[test]
 fn the_writer_prunes_beside_the_log_of_its_pass() {
@@ -1263,8 +1263,8 @@ fn an_answer_sent_before_its_thread_ended_is_written() {
 
 /// The writer cancels a pass past its allowance before its prune: a batch that takes the log of
 /// the pass past the allowance, and the store over its size, while the data stays under it, loses
-/// no row at the prune of that turn (review R-FS2-003). On the disk the log does not count at all
-/// (ADR-364), so the order of the bound and the prune matters in memory alone. Break: count the whole
+/// no row at the prune of that turn (review R-FS2-003). On the disk the log does not count at all,
+/// so the order of the bound and the prune matters in memory alone. Break: count the whole
 /// log on the disk, with no discount of the held log, and the prune removes rows for the log.
 #[test]
 fn the_writer_cancels_a_pass_past_its_allowance_before_its_prune() {

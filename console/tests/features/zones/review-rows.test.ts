@@ -16,8 +16,8 @@ import { reviewRows, shownSet } from "../../../features/zones/review-rows.ts"
 const APEX = "home.arpa."
 const WWW = "www.home.arpa. 300 IN A 192.168.1.10"
 
-// A record shows in its parts, so each part takes its label
-// (03-design-system.md, "Words"). splitRecord is in view.test.ts.
+// A record shows in its parts, so each part takes its label.
+// splitRecord is in view.test.ts.
 const rec = (owner: string, ttl: string, type: string, data: string) => ({ owner, ttl, type, data })
 
 test("shownSet gives the name and the type of a set, with no TTL and no data", () => {
@@ -101,7 +101,7 @@ test("the TTL of a set shows once in the review, as the body sends it, whatever 
   assert.deepEqual(changeBody(draft).body.set_ttl, [{ owner: "www.home.arpa.", type: "A", ttl: 900 }])
 })
 
-// The replace of a set (docs/06-serve/05-replace-and-notes.md).
+// The replace of a set.
 const WWW2 = "www.home.arpa. 300 IN A 192.168.1.11"
 const WWW_OFF = "www.home.arpa. 300 IN A 192.168.1.12"
 const MAIL = "mail.home.arpa. 300 IN A 192.168.1.40"

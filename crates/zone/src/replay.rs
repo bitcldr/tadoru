@@ -1,5 +1,4 @@
-//! A transaction of the journal replayed onto a zone
-//! (`09-authoritative-zones/05-dynamic-updates.md`).
+//! A transaction of the journal replayed onto a zone.
 //!
 //! Pure: [`Zone::replay`] takes a zone and one transaction and gives the zone after it, or the
 //! reason the transaction does not fit the zone. The journal holds the change that
@@ -26,7 +25,7 @@ use crate::{Notes, Origin, RecordKey, Refreshed, Zone, ZoneError, made_by_a_sign
 /// Why a transaction of the journal does not replay onto a zone.
 ///
 /// A detail enum beside the crate error, [`ZoneError`], which it wraps where the zone after the
-/// replay breaks a rule (`06-rust-style.md`).
+/// replay breaks a rule.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ReplayError {
     /// A zone that this build serves itself, which no transaction changes.
@@ -37,7 +36,7 @@ pub enum ReplayError {
     #[error("the zone {apex} is stopped, and takes no transaction: {reason}")]
     Stopped { apex: Name<'static>, reason: String },
     /// A thaw or a base. The files of the generation hold the zone at its mark, so a replay starts
-    /// after it and never crosses it (`06-freeze-thaw.md`).
+    /// after it and never crosses it.
     #[error("transaction {sequence} is a {kind}, a base that no replay crosses")]
     Kind { sequence: u64, kind: Kind },
     /// A freeze, a thaw or a base that holds a record or a note. The reader never gives one,
@@ -62,7 +61,7 @@ pub enum ReplayError {
         zone: u32,
     },
     /// A SOA turned off or added off. A zone holds one SOA, and the reader refuses an `;off` line
-    /// that holds one (`07-zone-types.md`).
+    /// that holds one.
     #[error("transaction {sequence} turns off a SOA record, and a zone holds one SOA")]
     OffSoa { sequence: u64 },
     /// A time on a record turned on, added off, or added while the zone holds it off. A record
@@ -78,7 +77,7 @@ pub enum ReplayError {
         rtype: RecordType,
     },
     /// A time past the last moment that a `;refreshed=` mark can hold, 9999-12-31T23:59:59Z, so a
-    /// zone never holds a time that its file cannot keep (ADR-156 point 5).
+    /// zone never holds a time that its file cannot keep.
     #[error(
         "transaction {sequence} gives the {rtype} record at {name} the refresh time {time}, past \
          the last time that a mark can hold"
@@ -89,7 +88,7 @@ pub enum ReplayError {
         rtype: RecordType,
         time: u64,
     },
-    /// A time on the SOA record, which never ages (ADR-156 point 5).
+    /// A time on the SOA record, which never ages.
     #[error("transaction {sequence} gives the SOA record a refresh time, and the SOA never ages")]
     TimedSoa { sequence: u64 },
     /// A record of a class other than IN, which no zone of this server holds.
@@ -116,7 +115,7 @@ pub enum ReplayError {
     /// A change whose serial after is not ahead of its serial before by RFC 1982, and that changes
     /// records: at an equal serial, a frame that removes a record, turns one on, adds one off, adds
     /// a record that is new or held off, or holds neither an add nor a note. A frame of times
-    /// alone, of notes alone or of both keeps its serial (ADR-156 point 3, ADR-334 point 4).
+    /// alone, of notes alone or of both keeps its serial.
     #[error("transaction {sequence} moves the serial from {before} to {after}, which is not ahead")]
     SerialNotAhead {
         sequence: u64,
@@ -125,7 +124,7 @@ pub enum ReplayError {
     },
     /// A second note of one record in a transaction: its owner in any case, its type and its
     /// canonical data. A note states the whole notes of its record, so two notes of one record say
-    /// two things (ADR-334 point 4). No writer of this build writes one.
+    /// two things. No writer of this build writes one.
     #[error("transaction {sequence} notes the {rtype} record at {name} twice")]
     NotedTwice {
         sequence: u64,
@@ -133,12 +132,12 @@ pub enum ReplayError {
         rtype: RecordType,
     },
     /// A note of the SOA. The zone holds the comment of its SOA apart from the notes, and no
-    /// writer notes the SOA, which has no expiry time (ADR-334 point 1).
+    /// writer notes the SOA, which has no expiry time.
     #[error("transaction {sequence} notes the SOA record, and the SOA takes no note")]
     NotedSoa { sequence: u64 },
     /// A note of a record that the zone does not hold after the removals and the adds of the
     /// transaction, served or turned off: no record of the zone has its owner in any case, its type
-    /// and its canonical data (ADR-334 point 4). No writer of this build writes one.
+    /// and its canonical data. No writer of this build writes one.
     #[error(
         "transaction {sequence} notes a {rtype} record at {name} that the zone does not hold \
          after it"
@@ -239,7 +238,7 @@ impl Zone {
     /// serial moves ahead by RFC 1982, from the zone's serial to the serial after. Each removed
     /// record must be in the zone as written, as [`crate::Change`] counts a record: its owner in
     /// its case, its type, its data and its lifetime. The adds are judged after the removals. An
-    /// `Addition::New` of a record that the zone then serves as written changes its time (ADR-156):
+    /// `Addition::New` of a record that the zone then serves as written changes its time:
     /// a time sets it, none clears it. Any other added record must be new to its set, and takes the
     /// time it carries. A change keeps its serial only where it changes times alone. A record of a
     /// set keeps its place, and an added record goes after the others. [`Zone::update`]
@@ -254,7 +253,7 @@ impl Zone {
     /// list, and the zone refuses one that it serves or holds off already. No SOA is turned off.
     /// An add of a record that is off changes nothing.
     ///
-    /// The notes of the transaction apply after its removals and its adds (ADR-334 point 4). Each
+    /// The notes of the transaction apply after its removals and its adds. Each
     /// names a record that the zone then holds, served or off, by its identity, and states the
     /// whole notes of that record: a note with neither a comment nor an expiry time clears them.
     /// A record that no note names keeps its notes where the zone after still holds its identity,
@@ -272,7 +271,7 @@ impl Zone {
         // The records removed, in order, then the records added. A record turned off leaves the
         // served set as written and joins the end of the list of records turned off, and a record
         // turned on goes the other way. A record of the list is taken by the identity of a record
-        // of a set, as the reader holds the list (`07-zone-types.md`). Review found it taken as
+        // of a set, as the reader holds the list. Review found it taken as
         // written, so a record turned on with another lifetime stopped the zone.
         let mut replaying = Replaying::of_zone(self);
         let mut off = Off::of(self.turned_off());
@@ -280,7 +279,7 @@ impl Zone {
         let sequence = transaction.sequence;
         let (records, times) = replaying.into_parts();
         // The notes of the frame apply before the rule of the NS of the apex with no expiry time,
-        // which reads them (ADR-334 point 5).
+        // which reads them.
         let zone = self
             .with_records_off_and_notes(
                 records,
@@ -343,11 +342,11 @@ impl Zone {
         // What the transactions so far did to the notes of this zone, by identity: the notes that
         // a record took, or `None` where it lost its own. A record with notes that a transaction
         // deleted, and that the zone after it holds neither served nor off, loses them there, in
-        // the replay one by one, though a later transaction adds it again (ADR-334 point 1). Then
+        // the replay one by one, though a later transaction adds it again. Then
         // the notes of the transaction apply. The map holds an identity only where it differs
         // from this zone, so it never holds more than the notes of this zone and those that the
         // run gave, however long the run (review CR-003). It applies to the zone built at the end,
-        // which carries the notes of this zone, so a fold copies the notes once (review NR-A-001).
+        // which carries the notes of this zone, so a fold copies the notes once.
         let mut changed: HashMap<RecordKey, Option<Notes>> = HashMap::new();
         for transaction in transactions {
             if !Self::alone(transaction, serial).ok()? {
@@ -377,7 +376,7 @@ impl Zone {
         };
         let (records, times) = replaying.into_parts();
         // The rule of the NS of the apex with no expiry time reads the notes at the end of the run,
-        // as every rule of a zone runs on the zone at the end (ADR-334 point 5).
+        // as every rule of a zone runs on the zone at the end.
         self.with_records_off_and_notes(
             records,
             off.into_records(),
@@ -479,8 +478,8 @@ impl Zone {
             }
         }
         // A frame notes each record once, by its owner in any case, its type and its canonical
-        // data (ADR-334 point 4). The reader leaves this to the replay, which holds the records of
-        // the frame, so the reader of frames holds one record at a time (ADR-171 point 4).
+        // data. The reader leaves this to the replay, which holds the records of
+        // the frame, so the reader of frames holds one record at a time.
         let mut keys = HashSet::new();
         if let Some(twice) = transaction
             .noted
@@ -567,8 +566,8 @@ impl Zone {
             return Err(ReplayError::OffSoa { sequence });
         }
         // A change keeps its serial only where it changes no record: it removes nothing, adds each
-        // record as new, and holds an add or a note. `Zone::onto` holds each add to a time change
-        // (ADR-156 point 3), and the notes can be any (ADR-334 point 4). Any other change moves the
+        // record as new, and holds an add or a note. `Zone::onto` holds each add to a time change,
+        // and the notes can be any. Any other change moves the
         // serial ahead.
         let times_alone = transaction.serial_after == transaction.serial_before
             && transaction.removed.is_empty()
@@ -620,15 +619,15 @@ impl Zone {
                 }
             }
         }
-        // An add of a record that is turned off changes nothing, as in an update
-        // (`07-zone-types.md`, ADR-069): the record stays off, and only turning it on brings it
+        // An add of a record that is turned off changes nothing, as in an update:
+        // the record stays off, and only turning it on brings it
         // back. The list is read as the removals left it, through its index, and a turn-on or an
         // add off of this transaction decides its key from then on. So the check costs the records
         // of the transaction, and a fold of a journal builds the index once. Review found the
         // list read again for each transaction.
         let mut decided: HashMap<RecordKey, bool> = HashMap::new();
         // A frame at an equal serial changes times alone: each of its adds sets or clears the time
-        // of a record that the zone serves as written, and nothing else (ADR-156 point 3).
+        // of a record that the zone serves as written, and nothing else.
         let times_alone = transaction.serial_after == transaction.serial_before;
         let not_ahead = || ReplayError::SerialNotAhead {
             sequence,
@@ -738,7 +737,7 @@ impl Zone {
             }
         }
         // The notes come after the removals and the adds, so each names a record that the frame
-        // leaves in the zone, served or off (ADR-334 point 4).
+        // leaves in the zone, served or off.
         if let Some(noted) = transaction.noted.iter().find(|noted| {
             let key = record_key(&noted.record);
             !replaying.holds_key(&key) && !off.holds(&key)
@@ -755,7 +754,7 @@ impl Zone {
 
 /// The records turned off while a replay changes them, each taken by its [`record_key`], the
 /// identity of a record of the list: its owner in any case, its type and its canonical data, and
-/// not its lifetime (`07-zone-types.md`). Through an index, so a transaction costs its records and
+/// not its lifetime. Through an index, so a transaction costs its records and
 /// not their pairs with the list. A fold keeps one list, and its index, for a whole journal.
 pub(crate) struct Off {
     records: Vec<Option<Record<'static>>>,
@@ -955,7 +954,7 @@ mod tests {
     /// A record turned off leaves the served records and joins the list, and one turned on goes
     /// the other way. A record deleted while off leaves the list, and one added off joins it. An
     /// add of a record that is off changes nothing. Each flag goes into the transaction as the
-    /// change says (`07-zone-types.md`).
+    /// change says.
     #[test]
     fn a_replay_turns_records_off_and_on() {
         let www = record("www 60 IN A 192.0.2.80");

@@ -1614,7 +1614,7 @@ fn barriers(pipe: &Pipe) -> usize {
     pipe.shared().control.load(Ordering::SeqCst)
 }
 
-/// A stop at full queues (ADR-339 point 3). The pipe, full of lines that `log` does not take yet,
+/// A stop at full queues. The pipe, full of lines that `log` does not take yet,
 /// takes the barrier in a slot of its own, and refuses the next line all the same. Once `log` runs,
 /// the drain answers with the lines before it written. Then the queue of `log-out`, full of lines
 /// at a held standard output, takes a barrier too, and its drain answers once standard output
@@ -1893,7 +1893,7 @@ fn a_dead_sink_leaves_no_count_in_its_queue() {
 
 /// A thread `log` that panics with the pipe full leaves no count of a line in the pipe: the 4 lines
 /// count as `writer_gone`, the pipe counts 0 lines, and a later line is lost as `writer_gone` too,
-/// not as `queue_full` (review LS-C-001). Break: a permit that drops in an unwind keeps its count,
+/// not as `queue_full`. Break: a permit that drops in an unwind keeps its count,
 /// and the later line counts as `queue_full`.
 #[test]
 fn a_dead_distributor_leaves_no_count_in_the_pipe() {
@@ -1928,7 +1928,7 @@ fn a_dead_distributor_leaves_no_count_in_the_pipe() {
 }
 
 /// The slot of a barrier is back before its drain ends, even where the slot is slow to go back,
-/// so a drain right after it finds every slot free (review LS-A-002). Break: the end of the channel
+/// so a drain right after it finds every slot free. Break: the end of the channel
 /// of answers before the slot in `Barrier`, and the drain ends while the slot is still taken.
 #[test]
 fn a_slot_is_back_before_its_drain_ends() {

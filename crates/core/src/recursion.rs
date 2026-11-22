@@ -14,11 +14,11 @@ use crate::access::{AccessEntry, AccessList};
 /// in, rather than a list of clients to keep out (RFC 5358).
 ///
 /// A name in a local zone is not in this list's way. This server holds that data, so answering it
-/// costs nothing and hides nothing (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+/// costs nothing and hides nothing.
 ///
 /// It holds an [`AccessList`], so an entry can deny a range inside a wider allowed one, and the
-/// entry with the longest prefix decides (ADR-342). `allow_recursion` and
-/// `encrypted_allow_recursion` take the same entries (ADR-060).
+/// entry with the longest prefix decides. `allow_recursion` and
+/// `encrypted_allow_recursion` take the same entries.
 ///
 /// In `core` because `config` checks a written list, `pipeline` asks whether a client is in it,
 /// and neither crate can depend on the other. It is a separate value from the
@@ -87,7 +87,7 @@ impl Recursion {
 
     /// Whether the clients this list allows hold every address of each of `nets`, deny entries
     /// applied ([`AccessList::covers`]). The two checks of an ANAME ask this of the `query_from`
-    /// of a zone (`09-authoritative-zones/03-aname.md`), so a denied subnet inside it is a hole.
+    /// of a zone, so a denied subnet inside it is a hole.
     #[must_use]
     pub fn covers(&self, nets: &[IpNet]) -> bool {
         self.list.covers(nets)

@@ -474,7 +474,7 @@ test("saveBlock counts lines: 501 edits of data are 1002 lines, past one request
   assert.equal(saveBlock(draft(...edits.slice(1)), TAG), null)
 })
 
-// The replace of a set (docs/06-serve/05-replace-and-notes.md, ADR-074).
+// The replace of a set.
 const NEW = "www.home.arpa. IN A 192.168.1.30"
 const NEW_TTL = "www.home.arpa. 60 IN A 192.168.1.31"
 const WWW_OFF = "www.home.arpa. 300 IN A 192.168.1.13"

@@ -2,7 +2,7 @@
 // sidebar, Your account, the tabs of the pages, each setting of the
 // settings forms with each secret of This node, and each zone of the server. A label is the key of common.json that the page itself
 // shows, so the box and the page say the same thing. The design is in
-// docs/01-foundation/09-search.md, under "The places" (ADR-064).
+// docs/01-foundation/09-search.md, under "The places".
 
 import type { Translate } from "../feedback/problem-message.ts"
 import { FIELDS, SECRETS, type SettingsFile, TABS } from "../drafts/fields.ts"
@@ -49,7 +49,7 @@ const SETTINGS_PAGES: Record<SettingsFile, string> = {
 }
 
 // The tabs of Rules and Your account. They are data of their features, which
-// the core cannot import (ADR-048). So this is a copy, and
+// the core cannot import. So this is a copy, and
 // tests/lib/places/table.test.ts holds it to RULE_TABS and ACCOUNT_TABS.
 export const COPIED_TABS: readonly { page: string; tabs: readonly { id: string; label: string }[] }[] = [
   {

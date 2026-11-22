@@ -1,4 +1,4 @@
-// The cards of the matches of features/search-lists/matches.tsx, rendered (decision 215). The
+// The cards of the matches of features/search-lists/matches.tsx, rendered. The
 // closed line of a card has no header at any width, so each value that does not name itself has
 // its label, with the words of the open card. The lead names itself, such as "Rule
 // ads.example.com". Each assert compares a text or a boolean, never an element.

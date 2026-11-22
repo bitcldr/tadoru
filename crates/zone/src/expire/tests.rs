@@ -77,7 +77,7 @@ fn a_deadline_that_overflows_is_never_reached() {
 }
 
 /// A lone record is stale at its deadline exactly, and not one second before it. A time in the
-/// future of `now` is not stale (ADR-156 point 6). Breaks: `>` for `>=`; a deadline of the
+/// future of `now` is not stale. Breaks: `>` for `>=`; a deadline of the
 /// no-refresh interval alone.
 #[test]
 fn a_lone_record_is_stale_at_its_deadline_and_not_before() {
@@ -191,7 +191,7 @@ fn a_server_outside_the_zone_protects_nothing() {
 /// A delegation stays whole: the NS records of a cut and its glue stay, kept as `Glue`, and its DS
 /// record goes (D2 of the plan). An address of a server of a cut elsewhere in the zone stays too.
 /// An address that the apex and a cut both name is `NsAddress`. An AAAA glue record stays as its A
-/// does (ADR-164). Breaks: drop the protection of the glue; protect the DS; take `Glue` before
+/// does. Breaks: drop the protection of the glue; protect the DS; take `Glue` before
 /// `NsAddress`; protect the A records of a server alone.
 #[test]
 fn a_delegation_keeps_its_ns_records_and_its_glue() {

@@ -1,5 +1,4 @@
-//! What a flush of the cache asks for and removes, and what a browse of it reads, as plain data
-//! (`06-advanced-cache/04-cache-api.md`).
+//! What a flush of the cache asks for and removes, and what a browse of it reads, as plain data.
 //!
 //! Here because two crates that do not depend on each other both need it. The query path does the
 //! work, and the API answers with it. No tokio and no serde, which this crate has neither of.
@@ -35,16 +34,14 @@ pub struct Flushed {
     pub tailored: usize,
     /// Zone cuts of the delegation store.
     pub delegations: usize,
-    /// Links of the chains of trust, in every store
-    /// (`07-dnssec-validation/01-chain-of-trust.md`).
+    /// Links of the chains of trust, in every store.
     pub links: usize,
-    /// Zones of the span store, each the spans of one zone on one route
-    /// (`07-dnssec-validation/03-denial-of-existence.md`).
+    /// Zones of the span store, each the spans of one zone on one route.
     pub spans: usize,
 }
 
 /// How many flushes of a store or of the server ran, so a resolution that started before one
-/// stores nothing after it (`06-advanced-cache/04-cache-api.md`). The server keeps one, and each
+/// stores nothing after it. The server keeps one, and each
 /// chain store of `resolver` keeps one of its own.
 ///
 /// A flush does not stop a resolution in flight, and that resolution can bring back what the flush
@@ -58,7 +55,7 @@ pub struct Flushed {
 /// while the removal ran is dropped too. A resolution that starts after the flush reads only what
 /// the flush left.
 ///
-/// A count read while a flush runs holds nothing (11.05 task 4h). A resolution that starts then can
+/// A count read while a flush runs holds nothing. A resolution that starts then can
 /// read a store that the flush has not reached yet, such as a cut of the walk, and write into one
 /// that the flush already passed, such as a chain store, before the second move. That write would
 /// outlive the flush. So a flush also marks itself running, and a read that sees a mark holds
@@ -240,12 +237,12 @@ pub struct Entry {
     /// What is left, which is what a client is told. For a stale value, the stale answer time to
     /// live, which is what a client is told of one.
     pub ttl: Ttl,
-    /// Past its time to live, and kept for serve-stale (`01-serve-stale.md`).
+    /// Past its time to live, and kept for serve-stale.
     pub stale: bool,
     pub validation: Validation,
     /// The apex of the stub whose part of the cache holds this entry, and `None` for the shared
     /// part. A query of this type for the name reads that part: at the apex of a stub, a DS
-    /// question goes to the route above it (`09-authoritative-zones/07-zone-types.md`).
+    /// question goes to the route above it.
     pub stub: Option<Name<'static>>,
     /// The suffix of the `[[forward]]` whose part of the cache holds this entry, and
     /// `None` for every other part.
@@ -267,7 +264,7 @@ pub struct NameDenied {
 /// The names count each owner once, over the shared part and the part of each stub and of each
 /// forward at its trust epoch, as the browse lists them. The bytes count the whole
 /// cache, because the memory bound holds the whole cache, and each shard measures its tables
-/// rather than tracking them per part (`09-authoritative-zones/07-zone-types.md`).
+/// rather than tracking them per part.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AnswerTotals {
     /// Owner names that the shared part of the current generation, or the part of a stub or of a
@@ -440,7 +437,7 @@ pub struct Below {
     pub names: usize,
 }
 
-/// How much the span store holds, whole (`07-dnssec-validation/03-denial-of-existence.md`).
+/// How much the span store holds, whole.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SpanTotals {
     /// Zones of the current generation, each the spans of one zone on one route, and for the walk
@@ -462,13 +459,12 @@ pub struct Totals {
     pub spans: SpanTotals,
 }
 
-/// What the three stores hold at one name, and which labels below it hold something
-/// (`06-advanced-cache/04-cache-api.md`).
+/// What the three stores hold at one name, and which labels below it hold something.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Survey {
     pub name: Name<'static>,
     /// The apex of the stub whose part of the cache the name is read in, where a stub routes the
-    /// name, and `None` for the shared part (`09-authoritative-zones/07-zone-types.md`).
+    /// name, and `None` for the shared part.
     pub stub: Option<Name<'static>>,
     /// The suffix of the `[[forward]]` whose part of the cache the name is read in,
     /// where one routes the name, and `None` for every other part.
@@ -623,7 +619,7 @@ mod tests {
     /// read after both flushes end holds.
     ///
     /// The steps run on one thread, one after another, so the test holds for the orders that
-    /// `SeqCst` allows, and it would not see a weaker order of the atomics (review FC-C-002).
+    /// `SeqCst` allows, and it would not see a weaker order of the atomics.
     #[test]
     fn every_order_of_two_flushes_and_a_read() {
         #[derive(Clone, Copy)]

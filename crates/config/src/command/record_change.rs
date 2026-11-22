@@ -1,5 +1,5 @@
-//! The command of a change of records through the API (ADR-095 Decision 1), and the bytes that
-//! name it (Decision 4).
+//! The command of a change of records through the API, and the bytes that
+//! name it.
 //!
 //! The route reads a request into the lines of `zone::Lists`, and [`RecordSubmission::new`] checks
 //! them alone with `zone::Edit::new`, before any lock. Each line keeps its text as sent beside its
@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use sha2::Digest as _;
 
-/// The most octets of a caller id and of an idempotency key (ADR-095 Decision 4).
+/// The most octets of a caller id and of an idempotency key.
 pub const MAX_KEY_OCTETS: usize = 255;
 /// The most octets of the precondition, the field lines of `If-Match` joined with `, `.
 pub const MAX_PRECONDITION: usize = 1024;
@@ -59,11 +59,11 @@ impl IdempotencyKey {
 /// The precondition of a request: the field lines of `If-Match` joined with `, `, 1 to
 /// [`MAX_PRECONDITION`] octets of visible ASCII with a space or a tab between, and a visible octet
 /// first and last, as the row of the change keeps it. The bound counts the joined form, separators
-/// included, so a request that passes it fits the row (ADR-160). The text reads as RFC 9110
+/// included, so a request that passes it fits the row. The text reads as RFC 9110
 /// section 13.1.1 writes `If-Match`: a bare `*`, or a list of entity tags, so a field that is
-/// neither makes no precondition, and the route answers it `400` with no row (ADR-095 Decision 4).
+/// neither makes no precondition, and the route answers it `400` with no row.
 /// A list of no tag is a list too (`#entity-tag`), which holds for no version, and the row keeps
-/// it as `,` (task 10b).
+/// it as `,`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Precondition {
     text: String,
@@ -184,13 +184,13 @@ impl Precondition {
     }
 
     /// Whether this is a list of no entity tag, which holds for no version, so the gate needs no
-    /// version to refuse it (task 10b).
+    /// version to refuse it.
     pub fn is_empty_list(&self) -> bool {
         self.asked == Asked::Empty
     }
 
-    /// Whether this holds for the current version `version` of the records, its 32 hex digits
-    /// (ADR-095 Decision 4, ADR-099 point 4): a bare `*`, or a strong tag of the list whose
+    /// Whether this holds for the current version `version` of the records, its 32 hex digits:
+    /// a bare `*`, or a strong tag of the list whose
     /// opaque text is `version`. A weak tag, `"*"` in its quotes and any other tag never match.
     pub fn holds(&self, version: &str) -> bool {
         match &self.asked {
@@ -211,7 +211,7 @@ pub enum QuotaScope {
 }
 
 /// The command of a change of records: the zone, the caller, the work and the fingerprint of
-/// Decision 4 (ADR-095 Decision 1). Only [`RecordSubmission::new`] and
+/// Decision 4. Only [`RecordSubmission::new`] and
 /// [`RecordSubmission::import`] make one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordChange {
@@ -282,7 +282,7 @@ impl ImportWork {
     }
 }
 
-/// The refusal of a zone file alone, before any lock, which no row keeps (ADR-095 Decision 3),
+/// The refusal of a zone file alone, before any lock, which no row keeps,
 /// with the excerpt of the line that it names, where it names one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportRefused {
@@ -362,8 +362,8 @@ impl RecordChange {
     }
 }
 
-/// The refusal of a request alone, before any lock, which no row keeps (ADR-095 Decision 3), with
-/// the excerpt of the line that caused it where one did (Decision 2). No row keeps this excerpt,
+/// The refusal of a request alone, before any lock, which no row keeps, with
+/// the excerpt of the line that caused it where one did. No row keeps this excerpt,
 /// so it is the line cut at the last character boundary at or before
 /// [`state::MAX_EXCERPT`] octets, a NUL included, which the JSON of the answer escapes. A line
 /// with a NUL is refused for it, and its answer quotes it.
@@ -375,7 +375,7 @@ pub struct RequestRefusal {
 
 /// `text` as the excerpt of a refusal of its line that no row keeps: cut at the last character
 /// boundary at or before [`state::MAX_EXCERPT`] octets, as [`RequestRefusal`] cuts its excerpt, so
-/// the route quotes every line by one rule (ADR-095 Decision 2).
+/// the route quotes every line by one rule.
 pub fn excerpt(text: &str) -> String {
     let end = (0..=text.len().min(state::MAX_EXCERPT))
         .rev()
@@ -414,7 +414,7 @@ pub struct RecordSubmission {
 
 impl RecordSubmission {
     /// The submission of `lists` for zone `zone` by `caller` under `key`, or the refusal of the
-    /// request alone, which no row keeps (Decision 3), with the excerpt of its line. `user` is the
+    /// request alone, which no row keeps, with the excerpt of its line. `user` is the
     /// audit name: the account name, or `uid:<n>` for a peer of the socket. It takes no lock.
     pub fn new(
         zone: zone::ZoneId,
@@ -535,7 +535,7 @@ fn field(octets: &[u8], hasher: &mut sha2::Sha256) {
     hasher.update(octets);
 }
 
-/// The fingerprint of Decision 4 (ADR-334 point 8). Where `replace` and `notes` are both empty, it
+/// The fingerprint of Decision 4. Where `replace` and `notes` are both empty, it
 /// is `SHA-256("tadoru/record-change/v3" ‖ field(zone id) ‖ L(add) ‖ L(remove) ‖ L(turn_off) ‖
 /// L(turn_on) ‖ L(set_ttl))`, the fingerprint of a build before the two lists, so a repeat across
 /// the upgrade still matches. Otherwise it is `SHA-256("tadoru/record-change/v4" ‖ field(zone id)`
@@ -770,7 +770,7 @@ mod tests {
     }
 
     /// The octets of each line, the fingerprint, the key id and the command id are the ones that
-    /// Python's hashlib gives (ADR-095 Decision 4). RDLENGTH is in the octets of a record, a line
+    /// Python's hashlib gives. RDLENGTH is in the octets of a record, a line
     /// with no lifetime writes `0xFFFFFFFF`, a name in an owner, in a set_ttl item and in the data
     /// of an MX is in lowercase, the target of an HTTPS record, a type off the list of RFC 4034
     /// section 6.2, keeps its case, and the key of several octets per character is hashed by its
@@ -848,7 +848,7 @@ mod tests {
         assert_ne!(submission("acct-1", "k2").key(), first.key());
     }
 
-    // The known answers of `v4` (ADR-334 point 8), from Python's hashlib on the lines of `lists`
+    // The known answers of `v4`, from Python's hashlib on the lines of `lists`
     // and the two lists of `seven`, as for `v3` above, with:
     //
     //     replace = [name('WWW.Example.COM.') + struct.pack('<H', 1),
@@ -1241,7 +1241,7 @@ mod tests {
     /// A list of no tag is a list (RFC 9110 section 13.1.1, `#entity-tag`) that holds for no
     /// version, and the row keeps it: an empty field line, two of them, and empty elements alone
     /// are `,` once the blanks at both ends are trimmed. A tag before an empty line reads, and the
-    /// bound counts the form kept. No field line is no precondition (task 10b).
+    /// bound counts the form kept. No field line is no precondition.
     #[test]
     fn an_empty_list_holds_for_no_version() {
         let version = "0f".repeat(16);
@@ -1290,7 +1290,7 @@ mod tests {
 
     /// A revision, a batch, a thaw that holds one, `submit_if_changed`, `refuse_on` and
     /// `submit_update` refuse a change of records by name, with no row and no revision:
-    /// `submit_record_change` alone takes it (ADR-095 Decision 1). The summary of its row names
+    /// `submit_record_change` alone takes it. The summary of its row names
     /// the zone and the first octets of the fingerprint, and the hash of its command names the
     /// zone, the caller and the lines.
     #[test]

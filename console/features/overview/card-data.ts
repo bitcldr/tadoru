@@ -58,8 +58,8 @@ export function hourTime(hour: number, range: OverviewRange): string {
 // counted.
 //
 // `note` says that the server left hours out, where `answers` is less than `queries`. "since"
-// names the hour where the times start, where it is later than the first hour of the range
-// (decision 161). Else the hours left out come later, such as an hour of a damaged file, and
+// names the hour where the times start, where it is later than the first hour of the range.
+// Else the hours left out come later, such as an hour of a damaged file, and
 // "some" names no hour. A later `since` with every question counted is a quiet first hour, so it
 // gives no note. Every range ends now, so an hour is nearly always still being counted, and
 // `counting` gives no note.

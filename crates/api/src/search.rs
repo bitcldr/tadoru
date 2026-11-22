@@ -1,5 +1,4 @@
-//! The blocking search: what the blocking test does with one name for one client
-//! (`10-web-console/05-blocking-and-clients.md`).
+//! The blocking search: what the blocking test does with one name for one client.
 //!
 //! The answer must be what the query path does, and `api` must not depend on `pipeline`. So a
 //! search travels over a channel to a task of the binary, as the cache routes do, and this module
@@ -357,7 +356,7 @@ pub struct SearchQuery {
 /// What the blocking test does with one name for one client: which rule decides, in which list,
 /// for which group, and the other rules that cover the name.
 ///
-/// A reader's credentials. The socket's word counts for nothing here (ADR-093). It writes
+/// A reader's credentials. The socket's word counts for nothing here. It writes
 /// nothing: no counter, no log row, no switch.
 #[utoipa::path(
     get,
@@ -873,7 +872,7 @@ mod tests {
         assert_eq!(seen.recv().await, Some((SearchFor::Address(address), 28)));
     }
 
-    /// The socket's word counts for nothing here (ADR-093 point 2). Break: the row with
+    /// The socket's word counts for nothing here. Break: the row with
     /// `socket: true` and `reader_or_socket` in the handler.
     #[tokio::test]
     async fn the_socket_alone_is_refused() {

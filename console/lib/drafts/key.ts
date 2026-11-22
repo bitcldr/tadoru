@@ -1,7 +1,7 @@
 // The Idempotency-Key of a settings form. The key belongs to the draft, not
 // to one click: it stays until the outcome of the save is known or the body
 // changes. So a save after no answer sends the same key, and the server
-// answers with the first outcome (ADR-016, ADR-023).
+// answers with the first outcome.
 
 import type { Pending } from "./draft.ts"
 import type { SaveOutcome, SentOutcome } from "./save.ts"

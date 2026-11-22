@@ -1,5 +1,5 @@
 //! The `Alt-Svc` of the TCP doors of `console_listen`: which UDP door of the console each one names
-//! to a browser (`11-console-parity/07-web-service.md`, "`Alt-Svc`", task 21, ADR-345 point 5).
+//! to a browser.
 //!
 //! A TCP door of an address names the UDP door of the same address, `h3=":<port>"; ma=86400`, on an
 //! answer over HTTP/1.1 or HTTP/2, only where all of these hold:
@@ -9,7 +9,7 @@
 //! - it has a certificate, so a handshake can finish
 //! - the UDP doors take attempts: the latch of `untracked` (`quic::Places`) does not hold
 //! - no DNS listener holds its UDP port, on any address of the node and in either family, because
-//!   the browser tries the port at every address of the name that it asked for (decision 848)
+//!   the browser tries the port at every address of the name that it asked for
 //! - the peer of the request is not in `api_trust`, as the guard saw it, and nothing was published
 //!   while the request ran
 //!
@@ -33,7 +33,7 @@ pub const MAX_AGE: u32 = 86_400;
 pub struct Alternatives {
     table: Arc<Mutex<Table>>,
     /// The latch of the UDP doors that refuse every attempt (`quic::Places`), so no door is named
-    /// while it holds (review AS-X-101).
+    /// while it holds.
     refusing: Arc<AtomicBool>,
 }
 
@@ -47,7 +47,7 @@ struct Table {
     committed: BTreeSet<u16>,
     /// The same of the revision that a preflight binds and no commit served yet.
     candidate: BTreeSet<u16>,
-    /// Set at the stop of the process, after which no door is named (review AS-A-102).
+    /// Set at the stop of the process, after which no door is named.
     closed: bool,
 }
 
@@ -120,7 +120,7 @@ impl Alternatives {
 
     /// Hold `ports`, the UDP ports of the DNS listeners of a revision that a preflight is about to
     /// bind, beside those of the revision that runs. They go again when the value that this returns
-    /// drops, unless [`Candidate::keep`] kept them for the commit (review AS-A-103).
+    /// drops, unless [`Candidate::keep`] kept them for the commit.
     pub fn hold_candidate(&self, ports: impl IntoIterator<Item = u16>) -> Candidate {
         lock(&self.table).candidate = ports.into_iter().collect();
         Candidate {
@@ -259,7 +259,7 @@ pub struct Alternative {
 impl Alternative {
     /// The `Alt-Svc` of an answer to `peer`, whose request began under `began` and ends under
     /// `ended`. None where anything was published in between: the guard read the pointer between
-    /// the two, so only one pointer for both says which trust it saw (review AS-P-001).
+    /// the two, so only one pointer for both says which trust it saw.
     pub(crate) fn header(
         &self,
         began: &Arc<config::Snapshot>,

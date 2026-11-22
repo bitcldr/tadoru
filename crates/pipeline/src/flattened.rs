@@ -1,4 +1,4 @@
-//! The address sets of ANAME owners (`09-authoritative-zones/03-aname.md`).
+//! The address sets of ANAME owners.
 //!
 //! The flattening task of the binary looks up the targets of each owner and writes the set of the
 //! owner here. A query at an owner reads the map once and never waits for a lookup.
@@ -78,7 +78,7 @@ pub struct FlatSet {
     /// The chain of names that each lookup of the set read, the target first, with the type it
     /// asked: the chain that `DnsService::flatten_lookup_of` judged. The hand-over of a revision,
     /// and the publish of new zones, judge each chain again under the policy that comes, and drop
-    /// the set where one fails (`09-authoritative-zones/03-aname.md`). One chain per target and
+    /// the set where one fails. One chain per target and
     /// type, so 16 at most for the 8 targets of an owner, of at most `zone::MAX_CHAIN` + 1 names.
     chains: Vec<(RecordType, Vec<Name<'static>>)>,
 }

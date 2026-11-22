@@ -1,4 +1,4 @@
-//! The queue of `log-file` in the pipe (task 11b): its budget, its reasons, the copies of a barrier
+//! The queue of `log-file` in the pipe: its budget, its reasons, the copies of a barrier
 //! and the commands of each revision. A queue that the test reads stands for the worker, and one
 //! test runs the real worker over a directory of the test.
 
@@ -198,7 +198,7 @@ fn a_full_queue_of_the_file_loses_for_the_file_alone() {
     assert_eq!(pipe.shared().file.reserved(), 0);
 }
 
-/// The setup token goes to standard output alone, never to the file (ADR-326 point 8). Break: a
+/// The setup token goes to standard output alone, never to the file. Break: a
 /// plain item handed to the file.
 #[test]
 fn the_setup_token_never_reaches_the_file() {
@@ -387,7 +387,7 @@ fn text_of_the_zone_day(root: &Path, before: SystemTime, after: SystemTime) -> (
 }
 
 /// The worker names its file by the day of the zone that it is given: a zone a day east of UTC
-/// writes the file of the next day in UTC (review LT-A-004). Break: `Today::system()` at the start
+/// writes the file of the next day in UTC. Break: `Today::system()` at the start
 /// of the worker in place of `Today::in_zone(zone)`.
 #[test]
 fn the_worker_names_its_file_by_the_day_of_the_zone() {
@@ -408,7 +408,7 @@ fn the_worker_names_its_file_by_the_day_of_the_zone() {
 }
 
 /// The switch of the applier gives its zone to the worker that it starts, so the file follows the
-/// zone of the log (review LT-A-004). Break: `FileSwitch::start` with a zone of its own.
+/// zone of the log. Break: `FileSwitch::start` with a zone of its own.
 #[test]
 fn the_switch_gives_its_zone_to_the_worker() {
     let root = tempfile::tempdir().unwrap();
@@ -473,7 +473,7 @@ fn hold_in_order(texts: &[String], messages: &[&str]) -> bool {
 }
 
 /// The file starts with the lines that the ring held since the start, oldest first, and then the
-/// live lines (review LG-A-015). Break: a switch that hands the live lines alone.
+/// live lines. Break: a switch that hands the live lines alone.
 #[test]
 fn the_file_starts_with_the_lines_of_the_ring() {
     let sink = Sink::new(true, Mode::Fine);
@@ -622,7 +622,7 @@ fn an_on_again_replays_only_what_the_file_missed() {
 
 /// Lines from eight threads before the switch, while it waits for the replay, and after it: each
 /// is in the file once, all of the first in the replay, and the second before the third. The hold
-/// of the ring is the gate that keeps the switch pending (review LG-C-006). Break: a boundary drawn
+/// of the ring is the gate that keeps the switch pending. Break: a boundary drawn
 /// at the end of the replay, so the lines of the wait are in the replay and live.
 #[cfg(debug_assertions)]
 #[test]
@@ -787,7 +787,7 @@ fn a_failed_start_tries_again_at_the_next_revision() {
 }
 
 /// A file that refuses its lines while standard output is held: the worker settles each line as
-/// `file_write_failed` without a wait on standard output (review LG-P-003). Break: a worker that
+/// `file_write_failed` without a wait on standard output. Break: a worker that
 /// writes its warning to standard output itself.
 #[test]
 fn a_failing_file_does_not_wait_on_standard_output() {

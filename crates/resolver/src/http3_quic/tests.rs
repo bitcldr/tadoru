@@ -340,7 +340,7 @@ async fn a_server_of_h3_answers_through_the_limit() {
     }));
     let (mut sender, _driving) = tokio::time::timeout(LIMIT, driven(client)).await.unwrap();
     for query in [b"one".to_vec(), b"two".to_vec()] {
-        // Each whole exchange under the deadline of the test (review H3C-X-004).
+        // Each whole exchange under the deadline of the test.
         let (status, body) = tokio::time::timeout(LIMIT, async {
             let mut stream = sender.send_request(post()).await.unwrap();
             stream.send_data(Bytes::from(query.clone())).await.unwrap();
@@ -454,7 +454,7 @@ async fn a_request_stream_stops_at_its_bound() {
 
 /// The same bound, met exactly: an unknown frame and an answer that make 131072 octets in all
 /// answer, and 131073 close the connection. The sizes are literals, so a change of
-/// `REQUEST_STREAM_MOST` fails here (review H3C-X-003). Break: refuse a read that meets the bound,
+/// `REQUEST_STREAM_MOST` fails here. Break: refuse a read that meets the bound,
 /// or move the bound.
 #[tokio::test]
 async fn a_request_stream_of_exactly_its_bound_answers() {
@@ -522,7 +522,7 @@ async fn the_control_stream_stops_at_its_bound() {
 
 /// A request that waits for the credit of a stream and drops opens nothing: its mark stays clear,
 /// and once the server grants credit after the drop, no stream comes in the wait of 300 ms. The
-/// control: a request after that opens its stream on the same credit (review H3C-A-006). Break:
+/// control: a request after that opens its stream on the same credit. Break:
 /// set the mark before the open, or keep the open of a dropped request alive.
 #[tokio::test]
 async fn a_request_dropped_before_its_stream_opens_nothing() {

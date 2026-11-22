@@ -161,7 +161,7 @@ impl<'a> Edns<'a> {
     /// Write the OPT record, carrying `extended_rcode` in the metadata word.
     ///
     /// The bits are a parameter and not a field, because the response code is one
-    /// twelve-bit value that `Message` owns (ADR-016). A copy here is a second
+    /// twelve-bit value that `Message` owns. A copy here is a second
     /// place for that value to disagree with itself.
     pub(crate) fn write_with_extended_rcode(
         &self,

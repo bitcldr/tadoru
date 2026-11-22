@@ -12,7 +12,7 @@
 //! `seeds::pkcs12_seal::seal` and opens it with `open_within(&file, &secret(..), Bounds::FUZZ)`,
 //! which runs the judge of the bags too.
 //!
-//! What the reader must hold (`11-console-parity/07-web-service.md`, task 14):
+//! What the reader must hold:
 //!
 //! - Every rule of `pkcs12_read`, on the file of the sealer.
 //! - The MAC takes the password of the seal wherever the preflight passes. Only the bare form of

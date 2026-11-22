@@ -54,7 +54,7 @@ fuzz_target!(|data: &[u8]| {
     );
 
     // The heap bound of the owned payload never falls below the octets that it points at, which
-    // a budget of retained zones relies on (`12-zone-replication/02-axfr.md`).
+    // a budget of retained zones relies on.
     let owned = rdata.clone().into_owned();
     assert!(
         owned.heap_bound() >= owned.heap_size(),

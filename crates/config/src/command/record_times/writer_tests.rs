@@ -1,4 +1,4 @@
-//! The writer of the times of the records of a frame (ADR-307 Decision 5, task 3): what each frame
+//! The writer of the times of the records of a frame: what each frame
 //! writes, and the failures that send a zone unrepaired or stop the times.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -88,7 +88,7 @@ fn a_frame_that_deletes_a_record_deletes_its_row() {
 }
 
 /// A frame of times alone, a refresh, of a record with no row writes no row: the time of a refresh
-/// is not the time of a change (ADR-307 Decision 1, review RT3-P-006). Break: write the diff of a
+/// is not the time of a change. Break: write the diff of a
 /// refresh as a change.
 #[test]
 fn a_refresh_of_a_record_with_no_row_writes_no_row() {
@@ -118,8 +118,8 @@ fn a_refresh_of_a_record_with_no_row_writes_no_row() {
 }
 
 /// The fold of the changes of one zone in one lock takes each in order: a record set at one time,
-/// at another lifetime later, then back, ends at the last time, though its ends are the same
-/// (review RT3-P-006). Break: keep the first entry of an identity.
+/// at another lifetime later, then back, ends at the last time, though its ends are the same.
+/// Break: keep the first entry of an identity.
 #[test]
 fn the_fold_of_one_lock_takes_each_change_in_order() {
     let row = |ttl, at| ([7; 32], Timed::new(ttl, false, at).unwrap());

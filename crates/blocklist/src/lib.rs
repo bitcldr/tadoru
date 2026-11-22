@@ -4,7 +4,7 @@
 //! This crate is pure. It holds the checked types, the line reader, the compiler, the
 //! matcher and the decision. No HTTP, no filesystem, no timer, and no async: the fetch and
 //! the refresh task are `blocklist-sources`, which nothing on the request path depends on, so
-//! the crates a query goes through carry no socket (ADR-029).
+//! the crates a query goes through carry no socket.
 //!
 //! It never panics on input, which is the rule `dns-proto` follows for the same reason. A
 //! source is a megabyte of text from a host somebody else runs.
@@ -24,8 +24,6 @@
 //! let elsewhere = Key::from(&Name::new(b"adsnot.example.com").unwrap());
 //! assert_eq!(rules.decide(Origin::Baseline, &elsewhere), Decision::Unlisted);
 //! ```
-//!
-//! See `docs/04-blocking-and-first-deploy/01-blocklist-engine.md`.
 
 pub mod artifact;
 mod compile;
@@ -51,7 +49,7 @@ pub use set::Names;
 ///
 /// Re-exported so that a reader of a configuration file does not depend on `dns-proto` for
 /// one type. `config` says it knows nothing about DNS, and the rules it reads are this
-/// crate's (`01-architecture.md`).
+/// crate's.
 pub use dns_proto::RecordType;
 
 /// What can go wrong turning configuration or a body into a set of names.
@@ -68,13 +66,13 @@ pub enum BlocklistError {
     /// An artifact on disk is not one this build can read.
     ///
     /// Not a reason to stop: the body beside it is compiled again, which costs a sort and no
-    /// network request (`02-atomic-list-compilation.md`).
+    /// network request.
     #[error("this artifact does not read: {problem}")]
     Artifact { problem: artifact::ArtifactProblem },
 
     /// One set of names outgrew the offsets that address it.
     ///
-    /// A gate refuses a source long before this (`02-atomic-list-compilation.md`). It is
+    /// A gate refuses a source long before this. It is
     /// here so that the type cannot fail quietly at the edge instead.
     #[error("this source compiles to {bytes} bytes of names, and one set addresses {limit}")]
     TooManyBytes { bytes: usize, limit: usize },
@@ -82,7 +80,7 @@ pub enum BlocklistError {
     /// A pattern rule is not one this server can match names against.
     ///
     /// Reported while a revision is checked, so a pattern that does not compile is a refused
-    /// revision rather than a query that fails (`07-regex-rules.md`).
+    /// revision rather than a query that fails.
     #[error("{pattern} is not a pattern this server can match: {problem}")]
     Pattern {
         pattern: String,
@@ -93,7 +91,7 @@ pub enum BlocklistError {
     ///
     /// The whole set rather than a pattern in it, because every pattern of it compiles on its
     /// own. The engine reports the limit it stopped at and no size, so this carries the limit
-    /// and how many patterns were in the set (`07-regex-rules.md`). One pattern that is too
+    /// and how many patterns were in the set. One pattern that is too
     /// large alone is [`Self::Pattern`] with [`PatternProblem::TooLarge`] instead.
     #[error("these {patterns} patterns build a program over the {limit} byte limit: {problem}")]
     PatternSet {
@@ -144,8 +142,8 @@ impl BlocklistError {
 /// outside, around the call.
 ///
 /// Each tier carries its own `Origin`, because a hit has to say which tier answered and the
-/// four sets of a `Rules` cannot. That is the `block_origin` column of the log row
-/// (`06-client-groups.md`), and it is why the caller states the origin rather than this
+/// four sets of a `Rules` cannot. That is the `block_origin` column of the log row,
+/// and it is why the caller states the origin rather than this
 /// function counting positions.
 ///
 /// The patterns of `07-regex-rules.md` stay outside, in `pipeline::DnsService::blocked`. This
@@ -210,8 +208,7 @@ pub fn decide<'a>(
 /// does not cancel. The allow and the block of one source cancel each other whatever the scope
 /// of the source. So exactly one entry decides where `decide` answers a hit, and it is that hit.
 ///
-/// The patterns are outside, as they are for `decide`. The caller adds them
-/// (`10-web-console/05-blocking-and-clients.md`).
+/// The patterns are outside, as they are for `decide`. The caller adds them.
 pub fn matches<'a>(
     entries: &[(Origin<'a>, &'a Rules)],
     sources: impl IntoIterator<Item = &'a Compiled>,

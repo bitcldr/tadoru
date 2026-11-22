@@ -219,8 +219,8 @@ fn without_the_key_the_mark_is_comment_text() {
     }
 }
 
-/// An `;off` line takes the mark, and the record turned off keeps its expiry time and its comment
-/// (decision 6). Breaks: push no `off_expiries` in the reader, and the record turned off has no
+/// An `;off` line takes the mark, and the record turned off keeps its expiry time and its comment.
+/// Breaks: push no `off_expiries` in the reader, and the record turned off has no
 /// time.
 #[test]
 fn an_off_line_takes_the_mark() {

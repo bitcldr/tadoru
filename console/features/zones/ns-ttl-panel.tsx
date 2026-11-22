@@ -217,8 +217,7 @@ function NsTtlForm({ onClose, read, tag, limits, saving, onSave }: FormProps) {
       </p>
     ) : null
 
-  // Each view has its own key, so a change of view mounts a new footer
-  // (ADR-052).
+  // Each view has its own key, so a change of view mounts a new footer.
   if (view === "review") {
     return (
       <div key={view} className="flex min-h-0 flex-1 flex-col">

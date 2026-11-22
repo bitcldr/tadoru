@@ -6,10 +6,8 @@
 //! threat and a slow hash would only make every API request cost 100 milliseconds.
 //! It is hashed with SHA-256 and compared in constant time.
 //!
-//! Nothing here reads or writes a file. `state` keeps the strings this produces
-//! (`08-state-stores.md`), and this decides what they are.
-//!
-//! See `docs/03-config-store-and-api/10-auth-tokens.md`.
+//! Nothing here reads or writes a file. `state` keeps the strings this produces,
+//! and this decides what they are.
 
 use argon2::password_hash::phc::PasswordHash;
 use argon2::password_hash::{Error as HashError, PasswordHasher as _, PasswordVerifier as _};
@@ -78,7 +76,7 @@ pub fn verify_password(password: &Secret, verifier: &str) -> Result<bool, Verifi
 /// The shape only, with no password to check: it parses the stored string and says
 /// whether `verify_password` could use it. What needs this is the question "can anybody
 /// who can administer log in", which decides whether a setup token is written and whether
-/// the last administrator can step down (`03-config-store-and-api/10-auth-tokens.md`). A
+/// the last administrator can step down. A
 /// row holding a verifier nobody can present answers "yes" to that question by existing,
 /// and the answer is wrong: nobody can log in with it. Found by review.
 pub fn verifier_is_usable(verifier: &str) -> bool {

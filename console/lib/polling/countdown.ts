@@ -1,5 +1,5 @@
-// What the poll bar says about the next read, and where its ring stands
-// (docs/02-monitor/01-polling.md). The time is a parameter, so a test reaches
+// What the poll bar says about the next read, and where its ring stands.
+// The time is a parameter, so a test reaches
 // each state with no timer.
 import { SECOND_MS } from "../hours.ts"
 import type { Phrase } from "../phrase.ts"

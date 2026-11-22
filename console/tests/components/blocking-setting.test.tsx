@@ -1,5 +1,5 @@
-// The top bar while the setting enabled = false of blocking.toml turns blocking off, rendered
-// (docs/07-parity/03-blocklists.md, "The setting Blocking and the top bar"). The state of blocking
+// The top bar while the setting enabled = false of blocking.toml turns blocking off, rendered.
+// The state of blocking
 // is a stand-in of useBlocking, and the toasts are a stand-in of lib/feedback/toast.ts, as their
 // kind and their words. Each assert compares a text, a number or a boolean, never an element.
 import assert from "node:assert/strict"
@@ -161,7 +161,7 @@ test("Turn the switch on sends on, shows the info toast of the answer, and the f
 })
 
 // Under 640 px the switch hides its words, so "on" and every other state differ in the icon, not
-// in the color alone (03-design-system.md, "Color"). The setting off draws the shield with a cross
+// in the color alone. The setting off draws the shield with a cross
 // too. The path of an icon is its shape, as text.
 test("the switch draws the shield in pine for on, and the shield with a cross in ochre for off and for the setting off", () => {
   const pathOf = (Icon: typeof RiShieldLine) => {

@@ -159,7 +159,7 @@ fn restarted(dir: &tempfile::TempDir, now: i64) -> (ConfigManager, Arc<Live>) {
 /// A sweep removes each record due at the limit, served or turned off, in one frame that moves
 /// the serial once and counts from the row of the witness. Its row in the ledger is `activated`,
 /// of the origin `expiry`, with the count and the limit in its summary. A record due after the
-/// limit stays. The count leaves the SOA out (review SW-P-006).
+/// limit stays. The count leaves the SOA out.
 #[test]
 fn a_sweep_removes_the_records_due_in_one_frame() {
     let (dir, manager, live) = timed();
@@ -219,7 +219,7 @@ fn a_sweep_with_nothing_due_writes_nothing() {
     ));
 }
 
-/// The list of differences of the zone takes the sweep, so IXFR sends it (`03-ixfr.md`). The
+/// The list of differences of the zone takes the sweep, so IXFR sends it. The
 /// control: the zone before the sweep has no difference since serial 1. The manager keeps the
 /// lists, as the binary does where it answers IXFR, and holds no witness. The zone holds 24 hosts
 /// more, so a difference fits its bounds.
@@ -582,7 +582,7 @@ fn a_row_that_does_not_write_writes_nothing() {
 
 /// The first journal of a zone with none, made after the row, fails: the row is `failed`, and no
 /// frame (F3). Where the settle of the row fails too, the row stays at `received`, the next
-/// sweep passes over the zone, and a start fails the row (review SW-P-003). The control: the next
+/// sweep passes over the zone, and a start fails the row. The control: the next
 /// sweep after a good settle removes the records.
 #[test]
 fn a_first_journal_that_fails_fails_the_row() {
@@ -969,7 +969,7 @@ fn a_panic_inside_a_sweep_leaves_the_clock_whole() {
 }
 
 /// A zone at its files, a zone whose last append did not settle in this process, and a zone turned
-/// off get no row and no frame (ADR-156 point 14, review SW-A-007). The controls: an update binds
+/// off get no row and no frame. The controls: an update binds
 /// the journal of a zone at its files and clears the state, and the next sweep removes the
 /// records; a settled head and a zone turned on again sweep.
 #[test]
@@ -1126,7 +1126,7 @@ fn the_serial_of_a_date_zone_counts_at_the_clock_and_past_the_row() {
 }
 
 /// A refusal counts every due record that it keeps: those of its change and those that the bound
-/// of the sweep left for the next one (review SW-A-004). The timed cut under the `[[forward]]` goes
+/// of the sweep left for the next one. The timed cut under the `[[forward]]` goes
 /// first, with 998 of 1,000 later hosts, and the bound of 1,000 records leaves the other 2. The
 /// check across files refuses the sweep, which keeps all 1,002.
 #[test]

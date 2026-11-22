@@ -1,4 +1,4 @@
-//! An array of tables replaced whole, as `[[name]]` blocks (ADR-092).
+//! An array of tables replaced whole, as `[[name]]` blocks.
 //!
 //! A `Set` of a setting whose rule is `Limit::Tables`, such as `forward`, carries the whole list as
 //! TOML text, `[{ suffix = "lan", to = ["192.168.1.1"] }]`, and an `Unset` of it carries none. The
@@ -9,7 +9,7 @@
 //!
 //! An array inside a table, such as `[[transfer.allow]]` of `zone.toml`, goes by its dotted name.
 //! Where its table means something with no entry in it, an empty list keeps that table and an
-//! `Unset` takes it out (ADR-310).
+//! `Unset` takes it out.
 
 use std::path::Path;
 
@@ -107,7 +107,7 @@ fn same_tables(file: &Path, old: &str, new: &str, array: &ArrayOfTables) -> bool
 /// The checked `server.toml` of `raw`, with the routes of its forwarders left to the check of the
 /// set, which the write runs after this with the `node.toml` of its set: an entry of `[[forward]]`
 /// reads the same on every route, and the refusal of a route is the same for the text as sent and
-/// as changed (`11-console-parity/08-outbound-proxy.md`, task 15).
+/// as changed.
 fn server_of(raw: crate::raw::Server, file: &Path) -> Result<crate::Server, ConfigError> {
     crate::Server::validate_deferred(raw, file, crate::cross_file::Judged::New)
 }
@@ -192,7 +192,7 @@ fn blocks_in_text(
             let names: Vec<&str> = array.keys.iter().map(|rule| rule.setting).collect();
             // The key is text of the request, so it goes in the problem, which the caller who
             // sent it reads, and the setting names the place alone: the summary of a log line
-            // names the setting (review LS1-A-009).
+            // names the setting.
             return Err(ConfigError::invalid(
                 file,
                 &format!("{setting}[{at}]"),
@@ -350,7 +350,7 @@ fn blocks_in_text(
         ));
     };
     // An array whose table means something leaves that table after an empty list, and no table
-    // after an `Unset`, where a key of another table under it would keep it (ADR-310).
+    // after an `Unset`, where a key of another table under it would keep it.
     if keeps_table {
         let holds = |table: &toml::Table| {
             let mut at = table;
@@ -625,8 +625,8 @@ mod tests {
     }
 
     /// Two texts of `[[forward]]` that check to the same entries are the same, and neither is
-    /// refused, beside a named forwarder, whose route is the set's to judge
-    /// (`11-console-parity/08-outbound-proxy.md`, task 15). Break: check the texts with
+    /// refused, beside a named forwarder, whose route is the set's to judge.
+    /// Break: check the texts with
     /// `Server::validate`, whose direct routes refuse the named entry.
     #[test]
     fn the_same_entries_beside_a_named_forwarder_are_the_same() {
@@ -663,7 +663,7 @@ mod tests {
                            id = \"b\"\nurl = \"https://lists.example/b\"\n\n[[block]]\n\
                            name = \"ads.example\"\n";
 
-    /// The arrays of `blocking.toml` are written as blocks (ADR-092): the comments above a block
+    /// The arrays of `blocking.toml` are written as blocks: the comments above a block
     /// stay by place, the comments inside a replaced block go, the blocks take the order sent,
     /// and every other value stays.
     #[test]
@@ -789,7 +789,7 @@ mod tests {
 
     /// A key that no rule of a block names is refused with the key in the problem, which the
     /// caller who sent it reads, and the place alone in the setting, so the summary of a log line
-    /// names no key of the request (review LS1-A-009). Break: the key in the setting.
+    /// names no key of the request. Break: the key in the setting.
     #[test]
     fn a_key_of_a_request_stays_out_of_the_summary() {
         let sent = r#"[{ id = "ads", url = "https://lists.example/ads.txt", hunter2 = 1 }]"#;

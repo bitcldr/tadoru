@@ -1,5 +1,5 @@
 //! The reader of the heads of frames of HTTP/3 (RFC 9114 section 7.1), which sees each octet of a
-//! stream of the peer before `h3` does and says how many octets the glue can hand on now (ADR-367).
+//! stream of the peer before `h3` does and says how many octets the glue can hand on now.
 //!
 //! It parses the type and the length of each frame, and the type of a unidirectional stream, and
 //! nothing inside a frame but the size of the one varint of GOAWAY, CANCEL_PUSH and MAX_PUSH_ID. It
@@ -80,7 +80,7 @@ pub enum Breach {
     /// end of a frame. A fault of the glue, never of the peer.
     Overread,
     /// The stream ended inside a frame, or inside the type of a unidirectional stream (RFC 9114
-    /// section 7.1). `h3` 0.0.8 can reach an assert on a DATA frame cut so (review H3-X-101), so the
+    /// section 7.1). `h3` 0.0.8 can reach an assert on a DATA frame cut so, so the
     /// glue never hands such an end on.
     Cut,
 }
@@ -207,7 +207,7 @@ impl Reader {
     pub const FRAME_MOST: u64 = 16 * 1024;
 
     /// The longest DATA frame of a request stream: 4 GiB less one octet, so its length fits a
-    /// `usize` on every target (review H3-A-007).
+    /// `usize` on every target.
     pub const DATA_MOST: u64 = u32::MAX as u64;
 
     /// The most octets of a stream of QPACK, of push or of an unknown type, in its life.

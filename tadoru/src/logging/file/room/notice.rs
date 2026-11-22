@@ -1,4 +1,4 @@
-//! The warnings of the cap, the prune and the floor (task 10b). Each warning of this module goes
+//! The warnings of the cap, the prune and the floor. Each warning of this module goes
 //! out through `Worker::emit`, which counts it and writes it once. Each kind has its own slot: the
 //! warning that waits, and when the last one of that kind went out. A later warning of a kind takes
 //! the place of the one that waits, so the latest change goes out once the limit passes (reviews
@@ -13,8 +13,7 @@ use super::{Stop, Worker};
 
 /// The least time between two warnings of the stops, of failed prunes, or of entries left out.
 const QUIET: Duration = Duration::from_secs(60);
-/// The least time between two warnings of a line too large for the room above the floor
-/// (decision 540).
+/// The least time between two warnings of a line too large for the room above the floor.
 const HOURLY: Duration = Duration::from_secs(3600);
 
 /// A warning of this module.

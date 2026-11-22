@@ -6,7 +6,7 @@ import { test } from "node:test"
 import { english } from "../helpers.ts"
 
 // Rows of the table "Words on the screen" of the design page "The Shell" of the console: a key of
-// common.json and its English text. The tests read no page of the design (decision 918), so the
+// common.json and its English text. The tests read no page of the design, so the
 // rows are copied here. A change of the table changes the design page, this copy and common.json
 // together.
 const SHELL_WORDS: readonly (readonly [string, string])[] = [

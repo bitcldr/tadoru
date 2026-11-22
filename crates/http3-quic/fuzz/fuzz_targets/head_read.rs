@@ -1,5 +1,5 @@
 //! Fuzz the reader of the head of a request of HTTP/3, `http3_quic::head`, which reads the names of
-//! a field section of QPACK before `h3` folds them (ADR-369). It never panics, always reads a
+//! a field section of QPACK before `h3` folds them. It never panics, always reads a
 //! whole HEADERS frame and never one cut short, and the Huffman code goes both ways, as
 //! `tests/support/head_read.rs` checks.
 

@@ -1,15 +1,14 @@
-//! `GET /api/logs`: the recent lines of the log, from the ring alone
-//! (`11-console-parity/04-logs-and-stats.md`, task 8b).
+//! `GET /api/logs`: the recent lines of the log, from the ring alone.
 //!
 //! The role guard refuses a caller with no credential and a viewer before this handler: its row
 //! needs an operator or an admin, and the word of the kernel on the socket proves nobody for it.
-//! The handler proves its caller again in its first lines, as every protected handler does
-//! (review LB2-A-001). It reads the query next, then takes one of the two permits of the reads.
+//! The handler proves its caller again in its first lines, as every protected handler does.
+//! It reads the query next, then takes one of the two permits of the reads.
 //! The read of the ring and the JSON of the page run on a blocking thread. The page holds the
 //! permit, and the thread gives the page to the [`super::Watch`] of its connection as it builds
 //! it, so the deadline of 30 seconds starts then. The body of the answer is the delivery that the
 //! watch hands back, so the permit goes back with the last chunk of the page, when the body drops,
-//! or at the deadline (decisions 473, 474 and 521).
+//! or at the deadline.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -63,7 +62,7 @@ impl AsRef<[u8]> for Page {
     }
 }
 
-/// The permit of a read on its way to the blocking thread (review LB-P-001). Tokio drops the
+/// The permit of a read on its way to the blocking thread. Tokio drops the
 /// closure of an aborted blocking task only when a thread of the pool takes it, so a permit moved
 /// into the closure would stay held while the pool is busy. The closure takes the permit as it
 /// starts, and the end of the handler takes it back where it is still there. One lock decides who
@@ -138,13 +137,13 @@ pub(crate) async fn logs(
     asked: Result<Query<LogsQuery>, QueryRejection>,
 ) -> Response {
     // The guard proved the caller already. The handler does it again, so a route that a later
-    // change takes out of the guard still needs an operator (review LB2-A-001).
+    // change takes out of the guard still needs an operator.
     if let Err(problem) =
         crate::auth::operator_reader(&state, &headers, client, crate::routes::now_seconds).await
     {
         return problem.into_response();
     }
-    // The query is read before the permit, so a bad one costs no read (review LB-P-004).
+    // The query is read before the permit, so a bad one costs no read.
     let Ok(Query(asked)) = asked else {
         return Problem::bad_request("a parameter is given twice, or is not text").into_response();
     };
@@ -201,7 +200,7 @@ pub(crate) async fn logs(
 }
 
 /// The work of the blocking thread: take the permit, read the ring, write the page, and register
-/// it with the watch of its connection, so its deadline starts as it exists (review LB-P-002).
+/// it with the watch of its connection, so its deadline starts as it exists.
 fn build(served: &Served, query: &super::Query, watch: &Watch, handoff: &Handoff) -> Built {
     let Some(permit) = take(handoff) else {
         return Built::Cancelled;

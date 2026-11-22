@@ -1,4 +1,4 @@
-//! The merge of the mark of a spent history (ADR-308). A mark of the local file never changes. A
+//! The merge of the mark of a spent history. A mark of the local file never changes. A
 //! mark of the copy comes only where the local row has none and the merged W is the last serial
 //! from the F of the merged row: for a new apex, one F or two, an equal W and a copy ahead, with a
 //! lost history or not.

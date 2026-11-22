@@ -118,7 +118,7 @@ impl ZoneDefaults {
 
     /// The lifetime of a new NS set, one that the zone does not serve, where an add names none,
     /// in seconds. An add to a served set keeps the lifetime of that set. It is the first of `ns_ttl` of `zone.toml`, `ns_ttl` of `[zones]`, `default_ttl` of `zone.toml` and
-    /// `default_ttl` of `[zones]` (ADR-334 point 9). The record change and the read of a zone
+    /// `default_ttl` of `[zones]`. The record change and the read of a zone
     /// both ask this, so the answer of the API is the lifetime that an add gets.
     pub fn ns_lifetime(&self, overrides: &zone::Overrides) -> u32 {
         overrides
@@ -161,7 +161,7 @@ impl ZoneDefaults {
     }
 
     /// Whom a zone that names no list of its own notifies when its serial changes. Nobody by
-    /// default (ADR-313).
+    /// default.
     pub fn notify(&self) -> &zone::NotifyTargets {
         &self.notify
     }
@@ -273,8 +273,8 @@ impl ZoneDefaults {
         })
     }
 
-    /// The `records.zone` of a new primary zone at `apex`, for `POST /api/zones`
-    /// (`09-authoritative-zones/08-zone-defaults.md`): `$TTL` of `default_ttl`, the SOA of the
+    /// The `records.zone` of a new primary zone at `apex`, for `POST /api/zones`:
+    /// `$TTL` of `default_ttl`, the SOA of the
     /// table, an NS set of one name server at `ns_ttl` where the table names one, and the addresses
     /// of that server where it is inside the zone, at `default_ttl`. Without `ns_ttl`, the NS line
     /// is the line of before the key, with no lifetime of its own.
@@ -1016,7 +1016,7 @@ mod tests {
 
     /// `ns_ttl` sets the NS set of a created zone alone: the address of its name server and `$TTL`
     /// keep `default_ttl`. The control is the same table without the key, where the NS set takes
-    /// `default_ttl` (`11-console-parity/01-zone-editing.md`, "The lifetime of an NS set").
+    /// `default_ttl`.
     #[test]
     fn a_created_zone_takes_ns_ttl_for_its_ns_set_alone() {
         let four: std::net::IpAddr = "192.0.2.53".parse().unwrap();

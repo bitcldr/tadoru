@@ -1,6 +1,6 @@
 //! The route `POST /api/dns-client` over the socket of the API, through the real task of this
 //! module, with the fake network part of the tests: the whole channel, a task that panics, and a
-//! refused target (11.03 task 16). Each wait has a bound that fails rather than hangs.
+//! refused target. Each wait has a bound that fails rather than hangs.
 
 use std::path::Path;
 
@@ -225,7 +225,7 @@ async fn an_operator_asks_through_the_whole_channel() {
 }
 
 /// A query whose task panics after its acceptance answers 503 `dns-client-unavailable`, and the
-/// next query runs (review CT-A-005). Break: let the handler wait for the task past the panic.
+/// next query runs. Break: let the handler wait for the task past the panic.
 #[tokio::test]
 async fn a_query_whose_task_panics_is_503_and_the_next_runs() {
     let rig = rig().await;

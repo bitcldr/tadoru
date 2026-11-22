@@ -325,7 +325,7 @@ async fn a_new_connection_that_breaks_fails_its_query_and_the_next_reconnects() 
 }
 
 /// A connection that answered before and then closes with a query out sends that query once more
-/// on a new connection, and both sends count over TCP alone (reviews TF-P-005, TF-P-010). Break:
+/// on a new connection, and both sends count over TCP alone. Break:
 /// send nothing again after a loss, or take the resend over TLS.
 #[tokio::test]
 async fn a_warm_connection_that_closes_sends_its_query_again_once() {
@@ -436,7 +436,7 @@ async fn an_idle_connection_closes_at_its_limit_and_not_before() {
 
 /// A client made outside a runtime starts the sweep of its pool at its first query. With no call
 /// to the sweep, the connection closes once the idle limit and a sweep period passed, and its
-/// socket goes back to the budget (review TF-P-007). Break: no sweep start in `Tcp::ask`.
+/// socket goes back to the budget. Break: no sweep start in `Tcp::ask`.
 #[test]
 fn the_first_query_starts_the_sweep_of_a_pool_made_outside_a_runtime() {
     let tcp = tcp();
@@ -485,7 +485,7 @@ async fn drain_beside(
 /// With a budget of one socket, a connection that drains while a query still waits on it refuses
 /// the next query, and the move of that query finds no socket: `NoSocketsLeft`, and the key is not
 /// down. Once the last query left, the connection closes, its socket goes back, and the next query
-/// opens a new connection (review TF-P-003). Break: mark the key down at `NoSocketsLeft`.
+/// opens a new connection. Break: mark the key down at `NoSocketsLeft`.
 #[tokio::test]
 async fn a_drain_with_a_live_query_refuses_a_move_until_the_query_left() {
     let mut server = server().await;
@@ -584,7 +584,7 @@ async fn a_tcp_upstream_reuses_its_connection_and_the_stream_path_does_not() {
 }
 
 /// A client with no encrypted transport and a budget of one socket: its open `tcp://` connection
-/// counts as connected while the budget is full, and serves the next query (review TF-P-002).
+/// counts as connected while the budget is full, and serves the next query.
 /// Break: return false in `is_connected` where the client has no encrypted transports.
 #[tokio::test]
 async fn an_open_tcp_connection_is_connected_with_no_encrypted_transport() {
@@ -607,7 +607,7 @@ async fn an_open_tcp_connection_is_connected_with_no_encrypted_transport() {
 
 /// A TCP query takes the allowance of TCP alone: refused where TCP has none left, with nothing
 /// asked, and sent where TLS has none. A refusal of a step of the case sequence is counted under
-/// `case` (review TF-P-005). Break: take the permit over another protocol, or under `Initial`.
+/// `case`. Break: take the permit over another protocol, or under `Initial`.
 #[tokio::test]
 async fn a_tcp_query_spends_the_allowance_of_tcp_under_its_step() {
     let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
@@ -729,7 +729,7 @@ async fn speaking_both() -> (
 
 /// A `tcp://` and a DoT connection to one address are two keys of two pools: each transport
 /// opens its own connection, a second query of each reuses it, and the gauge counts one of each
-/// under its own label (review TF-P-009). Break: open the TCP connection under the label `tls`.
+/// under its own label. Break: open the TCP connection under the label `tls`.
 #[tokio::test]
 async fn a_tcp_and_a_dot_connection_to_one_address_are_two() {
     let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
@@ -768,7 +768,7 @@ async fn a_tcp_and_a_dot_connection_to_one_address_are_two() {
 /// connection excluded, opens its own from an allowed port while a query of the old revision still
 /// waits. The old query ends on its own connection, the old client keeps serving on it as a refused
 /// reload leaves it, and the old connection closes and gives its socket back once the old client
-/// dropped (review TF-P-004). Break: share the pool across `with_excluded_ports`.
+/// dropped. Break: share the pool across `with_excluded_ports`.
 #[tokio::test]
 async fn each_revision_has_a_pool_of_its_own_under_its_own_rules() {
     let mut server = server().await;
@@ -840,7 +840,7 @@ async fn each_revision_has_a_pool_of_its_own_under_its_own_rules() {
 
 /// A new revision with the same rules opens a connection of its own, the cost of a pool for each
 /// client. Where the old revision holds the only socket of the budget, the query of the new one
-/// gets `NoSocketsLeft` until the old connection closes (review TF-P-004).
+/// gets `NoSocketsLeft` until the old connection closes.
 #[tokio::test]
 async fn an_unchanged_revision_opens_its_own_connection_and_can_find_no_socket() {
     let server = answering().await;
@@ -861,7 +861,7 @@ async fn an_unchanged_revision_opens_its_own_connection_and_can_find_no_socket()
 
 /// A clone with other outbound rules gets a pool of its own: the connection that its source opened
 /// under the old rules never serves it, and it opens one from an allowed port. A clone with the
-/// same rules shares the connection (review TF-P-004). Break: keep the pool in
+/// same rules shares the connection. Break: keep the pool in
 /// `with_excluded_ports`.
 #[tokio::test]
 async fn a_clone_with_other_rules_opens_its_own_connection() {
@@ -899,7 +899,7 @@ async fn a_clone_with_other_rules_opens_its_own_connection() {
 }
 
 /// The DNS client asks a target written `tcp://` and an address over TCP alone: an actual query,
-/// with its answer, through the one entry of the client (review TF-P-011). Break: read
+/// with its answer, through the one entry of the client. Break: read
 /// `tcp://addr` as a target over UDP in `ClientTarget::parse`.
 #[tokio::test]
 async fn the_dns_client_asks_a_tcp_target_over_tcp() {
@@ -957,7 +957,7 @@ async fn the_dns_client_asks_a_tcp_target_over_tcp() {
 /// A frame under the ID of a written query that is no reply to it, here the query itself with QR
 /// clear, closes the connection. The query fails at once with nothing sent again, a second query
 /// for the same question goes on a new connection, and the late reply of the first on the old
-/// stream reaches nobody (review TF-C-001, decision 599). Break: free the ID at such a frame.
+/// stream reaches nobody. Break: free the ID at such a frame.
 #[tokio::test]
 async fn a_frame_that_is_no_reply_closes_the_connection_and_the_next_query_reconnects() {
     let mut server = server().await;

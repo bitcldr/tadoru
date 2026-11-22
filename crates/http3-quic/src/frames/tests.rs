@@ -111,7 +111,7 @@ fn cuts(length: usize) -> Vec<Box<dyn Fn(usize) -> usize>> {
 }
 
 /// The cut at each offset changes the reads where a payload is split: the sweep is not one
-/// sequence many times (review H3-X-004).
+/// sequence many times.
 #[test]
 fn a_cut_at_each_offset_gives_reads_of_its_own() {
     let input = request();

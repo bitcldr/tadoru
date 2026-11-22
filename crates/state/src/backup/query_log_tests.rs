@@ -162,7 +162,7 @@ fn the_plan_leaves_the_log_out_for_memory_and_for_a_damaged_file() {
 
 /// A move to the state root refuses where the state root holds any file of the query log, a link
 /// and a side file with no main file among them, and names each with its octets, before the mark;
-/// once they are gone the plan goes on (decision 717, review PB-Q-006). Break: look at
+/// once they are gone the plan goes on. Break: look at
 /// `telemetry.sqlite` alone, and a side file with no main file passes.
 #[test]
 fn a_move_over_an_old_copy_in_the_state_root_refuses() {
@@ -204,7 +204,7 @@ fn a_move_over_an_old_copy_in_the_state_root_refuses() {
 }
 
 /// A store in memory that sits inside the state root, `STATE_ROOT/run/telemetry-<id>`, refuses the
-/// move before the mark, since its old copy could never be reported (review PB-R-006). The control:
+/// move before the mark, since its old copy could never be reported. The control:
 /// the same store in a runtime root outside the state root. Break: drop the look, and the move goes
 /// on.
 #[test]
@@ -230,7 +230,7 @@ fn a_store_in_memory_inside_the_state_root_refuses_the_move() {
 }
 
 /// A file that a rewrite of the query log held aside in the state root refuses the restore, with
-/// `telemetry.place` naming the state root and naming the runtime root (review PB-Q-003). A copy
+/// `telemetry.place` naming the state root and naming the runtime root. A copy
 /// with no aside does not refuse. Break: drop the look for the asides.
 #[test]
 fn an_aside_of_a_rewrite_in_the_state_root_refuses_the_restore() {
@@ -315,7 +315,7 @@ fn a_held_back_query_log_stays_in_the_archive() {
 }
 
 /// A directory at `telemetry.place.new` would stop the write of the place after the mark at each
-/// run, so the plan refuses where it writes the place, and names it (review PB-X-201). Where the
+/// run, so the plan refuses where it writes the place, and names it. Where the
 /// plan writes no place, the same directory does not refuse (the control). Break: drop the look,
 /// and the plan goes on.
 #[test]
@@ -354,7 +354,7 @@ fn a_directory_at_the_new_place_file_refuses_before_the_mark() {
 
 /// A store in memory whose runtime root is the state root under another path, as a bind mount
 /// makes it, refuses the move: the identities of the directories on the canonical paths show the
-/// store inside the state root, though no path is a prefix of the other (review PB-X-202). The
+/// store inside the state root, though no path is a prefix of the other. The
 /// identity of the runtime root is given by the test. Break: compare the text of the paths, and the
 /// move goes on.
 #[test]
@@ -377,7 +377,7 @@ fn a_store_in_memory_inside_the_state_root_through_another_path_refuses() {
 
 /// The write of the place goes through the descriptor of the pinned root: a root swapped for
 /// another directory right before the write leaves the new directory as it was, and the pinned
-/// one takes the place (review PB-X-203). Break: write by the path, and the replacement gets it.
+/// one takes the place. Break: write by the path, and the replacement gets it.
 #[test]
 fn the_place_is_written_into_the_pinned_root_alone() {
     let (dir, what, mut staged, runtime) = an_archive_with_a_query_log();
@@ -405,7 +405,7 @@ fn the_place_is_written_into_the_pinned_root_alone() {
 
 /// The plan names the store in memory as an old copy only where it found one in this boot: not for
 /// a directory that is missing, nor for an empty one, nor for another directory at its name, nor
-/// for one of a record of another boot (reviews PB-X-204 and PB-Y-203). Since task 17f the plan
+/// for one of a record of another boot. Since task 17f the plan
 /// takes these from the look of the start. Breaks: name the recorded directory whatever is there;
 /// drop the check of its identity.
 #[cfg(debug_assertions)]
@@ -435,7 +435,7 @@ fn the_plan_names_an_old_copy_only_where_one_is_found() {
     std::fs::rename(&directory, &aside).unwrap();
     assert_eq!(old_copy(&mut staged), None, "a missing directory");
     // Another directory at the name, in the same boot, with a file in it: the start takes it as
-    // gone, so no old copy is named (review PB-Y-203).
+    // gone, so no old copy is named.
     std::fs::create_dir(&directory).unwrap();
     std::fs::write(directory.join("telemetry.sqlite"), b"other rows").unwrap();
     assert_ne!(identity(&directory), recorded.identity);
@@ -462,10 +462,10 @@ fn the_plan_names_an_old_copy_only_where_one_is_found() {
 }
 
 /// A restore over a store in memory of version 2, whose runtime root was swapped in one boot before
-/// the restore (task 17d, reviews PI-A-101 and PI-X-102): the place that the restore writes keeps,
+/// the restore: the place that the restore writes keeps,
 /// in its cleanup, the runtime root that held the store, not the one there now. A start on the disk
 /// after it then keeps the record of the copy as unread, names no directory, and leaves the copy
-/// aside byte for byte. The plan says the same as that start, by the same look (task 17f): an old
+/// aside byte for byte. The plan says the same as that start, by the same look: an old
 /// place that does not read, with no directory, as written here by hand. Breaks: drop the runtime
 /// root from the cleanup that the restore writes, and the start ends the record; judge the plan by
 /// the directory at the name alone, and it names no old copy.
@@ -564,7 +564,7 @@ fn a_restore_keeps_the_runtime_root_of_a_swapped_store_in_memory() {
 }
 
 /// `telemetry.place` naming the store in memory at `runtime/telemetry-<ID>`, with files, that was
-/// written for another state root, as in a copy of a state root (task 19a), or by a development
+/// written for another state root, as in a copy of a state root, or by a development
 /// build before the binding, with no state root at all.
 fn foreign(state_root: &Path, runtime: &Path, state_root_of_the_record: Option<(u64, u64)>) {
     let directory = runtime.join(ID.directory_name());
@@ -617,7 +617,7 @@ fn a_restore_under_a_record_of_another_state_root_names_no_old_copy() {
 }
 
 /// A restore under a record of another state root keeps its refusal where the state root holds
-/// files of the query log, so it never writes over rows on the disk (review SB-P-002): the main
+/// files of the query log, so it never writes over rows on the disk: the main
 /// file, a side file alone, the copy of a rewrite with its side file, and an aside of a rewrite.
 /// Each file stays. Break: drop a record that is not bound before the refusals, and the plan goes
 /// on.
@@ -683,9 +683,9 @@ fn a_store_of_another_state_root_inside_the_state_root_does_not_refuse() {
 }
 
 /// What a restore says of the store in memory that it leaves, and what the start on the disk after
-/// it reports, each written by hand (task 17f, reviews RE-P-004 and RE-X-102): the store at its
+/// it reports, each written by hand: the store at its
 /// name, a runtime root that is missing, a record that holds an older copy in memory beside the
-/// store, one whose older copy was deleted in this boot (review RE-A-102), and the old runtime root
+/// store, one whose older copy was deleted in this boot, and the old runtime root
 /// back at its path. Breaks: judge the plan by the directory at the name alone, and the missing
 /// root names no old copy; keep the older copy in the place written; drop the look of an older
 /// copy, and the one at the name is not said, or the one deleted is.
@@ -833,7 +833,7 @@ fn a_restore_says_what_the_start_after_it_reports() {
 
 /// A record of a store in memory of another boot: the restore names no old copy, whatever stands at
 /// its name, even a directory with the identity that the record keeps, as the system can give it
-/// again after a reboot, and a read in it that fails (review RE-X-101). Break: read the old place
+/// again after a reboot, and a read in it that fails. Break: read the old place
 /// before the judgement of the boot, and the failure names that directory.
 #[cfg(debug_assertions)]
 #[test]

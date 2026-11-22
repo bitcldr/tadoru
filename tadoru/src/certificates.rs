@@ -1,11 +1,10 @@
-//! The certificate of the TLS listeners, read from the two PEM files that `node.toml` names
-//! (`08-encrypted-transports/01-dot.md`, ADR-059), or from its PKCS #12 file
-//! (`11-console-parity/07-web-service.md`, ADR-343).
+//! The certificate of the TLS listeners, read from the two PEM files that `node.toml` names,
+//! or from its PKCS #12 file.
 //!
 //! This module reads files and judges them. It builds no TLS configuration and opens no
 //! socket, because `server` does both and reads no file. One judge, [`judge`], checks the chain
 //! and the key of every source: the PEM files, an issuance of ACME and a PKCS #12 file. So rustls
-//! and that judge stay the only code that judges a certificate (ADR-061).
+//! and that judge stay the only code that judges a certificate.
 //!
 //! **The copies of a PKCS #12 key.** The reader of `config::pkcs12` decodes in place, so a clear
 //! key bag sits in the buffer that the file is read into. That buffer has its full size,
@@ -53,13 +52,13 @@ const PKCS12_SETTING: &str = "tls_pkcs12_file";
 
 /// How to set the password of a PKCS #12 file, after a refusal that the password causes. The
 /// command goes to a server that runs, and writes the file itself where a start stopped, so it
-/// is the way at a start and at a reload alike (review SK-A-005).
+/// is the way at a start and at a reload alike.
 const PASSWORD_HINT: &str = ". Set the password with tadoru secret set tls_pkcs12_password, which \
                              asks the server while it runs and writes the file with it stopped";
 
 /// The hint of [`PASSWORD_HINT`] for a refusal of the MAC, which another password can fix.
 /// Nothing for the other refusals: where the MAC matched and a safe did not decrypt, the file holds
-/// a second password, and another password fails the MAC (review PS-A-007).
+/// a second password, and another password fails the MAC.
 fn password_hint(unopened: &Unopened) -> &'static str {
     match unopened {
         Unopened::Refused => PASSWORD_HINT,
@@ -329,8 +328,7 @@ impl Loaded {
 }
 
 /// The metadata of one file, after symbolic links, by which the watch of the files knows that it
-/// changed: the device, the inode, the size, and the time of the last change
-/// (`11-console-parity/07-web-service.md`).
+/// changed: the device, the inode, the size, and the time of the last change.
 ///
 /// The time is the change of the inode, `ctime`, rather than of the content, because a `chmod`
 /// moves it too, and a mode decides whether the file serves. No program can set it back, as
@@ -518,8 +516,7 @@ fn load_noting(files: &TlsFiles, observed: &mut Observed) -> Result<Loaded, Refu
 
 /// Build the key that a handshake signs with from a certificate an ACME order issued: the chain in
 /// PEM, leaf first, and the PKCS #8 key in DER. No file is read, so the publish builds this before
-/// it takes the lock of the slots, and writes no file before the check of the source generation
-/// (`08-encrypted-transports/06-acme.md`).
+/// it takes the lock of the slots, and writes no file before the check of the source generation.
 ///
 /// The `acme` store already checked that the leaf is for this key and for the names of the order.
 /// The judge of every source checks the pair here too, so a pair that cannot sign never serves.
@@ -623,7 +620,7 @@ fn load_pkcs12(
         .collect();
     let leaf = opened.places().first().copied().unwrap_or(1);
     // A borrow of the buffer of the reader, which is wiped when `opened` drops at the end of this
-    // function. ring builds its own key pair from it (PB-P-007).
+    // function. ring builds its own key pair from it.
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(opened.key()));
     let Judged {
         key: certified,
@@ -733,8 +730,8 @@ fn judge(chain: Vec<CertificateDer<'static>>, key: &PrivateKeyDer<'_>) -> Result
     })
 }
 
-/// When the leaf starts and expires, its `notBefore` and `notAfter`, read by `x509-parser`
-/// (ADR-061). The server parses no DER itself. An expired leaf is not refused: rustls serves it and
+/// When the leaf starts and expires, its `notBefore` and `notAfter`, read by `x509-parser`.
+/// The server parses no DER itself. An expired leaf is not refused: rustls serves it and
 /// the client refuses it, and the health report names it.
 fn validity(certified: &CertifiedKey) -> Result<tadoru_core::Validity, String> {
     let leaf = certified
@@ -886,7 +883,7 @@ fn rsa_bits(key: &PrivateKeyDer<'_>) -> Option<usize> {
 /// `08-encrypted-transports/08-discovery-of-designated-resolvers.md`, or `None` where `report`
 /// names no host.
 ///
-/// The verifier that rustls runs answers each name and each address (ADR-065). A leaf that does
+/// The verifier that rustls runs answers each name and each address. A leaf that does
 /// not parse holds nothing, so every check reads false. Never a refusal: a certificate that holds
 /// the address and not the name is correct for a client that found the server by its address.
 pub(crate) fn fit(
@@ -1610,7 +1607,7 @@ pub(crate) mod tests {
     }
 
     /// The judge of the PEM files judges the pair of a PKCS #12 file. RSA of 1024 bits is a kind
-    /// ring refuses, before the floor (review PS-P-007). RSA of 2047 bits reaches the floor. A key
+    /// ring refuses, before the floor. RSA of 2047 bits reaches the floor. A key
     /// that is not the key of the leaf names the place of the leaf in the file. In `mismatch.p12`
     /// the CA is certificate 1 and the leaf certificate 2, so the file order is not the order of
     /// the chain.
@@ -1727,7 +1724,7 @@ pub(crate) mod tests {
             .to_string();
         assert!(!ber.contains("Set the password"), "{ber}");
         // The MAC passes with `other`, and a safe is under `secret`: another password fails the MAC,
-        // so the hint would send the operator the wrong way (review PS-A-007).
+        // so the hint would send the operator the wrong way.
         let two = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../crates/config/testdata/pkcs12/two-passwords.p12"

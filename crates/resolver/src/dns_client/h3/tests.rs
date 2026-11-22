@@ -437,7 +437,7 @@ fn holding() -> Raw {
 
 /// H6b. A server that grants no request stream, sends a GOAWAY, and grants credit at once: the
 /// attempt ends `unreachable`, and no request stream ever reaches the server, which the end of the
-/// connection shows with no wait of time (review CH-A-005). Break: leave the race of the open
+/// connection shows with no wait of time. Break: leave the race of the open
 /// against the GOAWAY out, and the request opens on the new credit.
 #[tokio::test]
 async fn a_goaway_before_the_open_opens_no_request() {
@@ -611,7 +611,7 @@ fn post() -> Request<()> {
 
 /// H7. A server that takes the request and never answers: the attempt reaches the read of the head,
 /// and is a timeout at its deadline of 2 s, well within an outer bound of 8 s and far below the idle
-/// timeout of QUIC of 30 s, so a read with no deadline fails here (reviews CH-X-005, CH-Y-002). The
+/// timeout of QUIC of 30 s, so a read with no deadline fails here. The
 /// test requires the request to arrive and the attempt to wait for the head before it waits for the
 /// timeout. Break: a read of the head with no deadline.
 #[tokio::test]
@@ -646,7 +646,7 @@ async fn a_server_that_never_answers_is_a_timeout() {
     closed(&lingering, &transports).await;
 }
 
-/// Where the attempt stands when a test cancels it (reviews CH-P-001, CH-X-002, CH-A-004).
+/// Where the attempt stands when a test cancels it.
 #[derive(Debug, Clone, Copy)]
 enum Phase {
     /// The request stream is open and its HEADERS wait for credit of flow control.
@@ -656,7 +656,7 @@ enum Phase {
     /// The server wrote the HEADERS and a part of the DATA, and the attempt reads the body.
     Body,
     /// The server wrote the whole response with its trailers and holds back the end of the stream,
-    /// so the read of the trailers waits for it (review CH-Y-001).
+    /// so the read of the trailers waits for it.
     Trailers,
 }
 
@@ -818,7 +818,7 @@ async fn a_whole_response_with_trailers_answers_and_cancels_nothing() {
     assert_eq!(CANCEL_WAITS.with(std::cell::Cell::get), 0);
 }
 
-/// CH-A-001 (decision 685). A server that sends a DATA frame of 100 octets with 10 of them, and ends
+/// CH-A-001. A server that sends a DATA frame of 100 octets with 10 of them, and ends
 /// its stream only after the attempt took the 10, in a later read: `h3` 0.0.8 reads the body as
 /// whole and panics in the read of the trailers. The attempt is `malformed`, with the fixed reason
 /// of `http3_cut`, its task does not panic, and the connection closes with `H3_FRAME_ERROR`. The
@@ -880,7 +880,7 @@ fn a_header_section_past_its_bound_names_no_one_size() {
     assert_eq!(broken_rule(&StreamError::RemoteClosing), None);
 }
 
-/// CH-A-009. The client of HTTP/3 of the DNS client resumes no session (decision 516). The client
+/// CH-A-009. The client of HTTP/3 of the DNS client resumes no session. The client
 /// of the forwarders connects twice to a server whose store counts the lookups of resumption, and
 /// its second handshake asks the store, the control. Two attempts of the DNS client then answer,
 /// and the store is not asked again. Break: keep the resumption of the client of HTTP/3 in

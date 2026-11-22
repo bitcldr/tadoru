@@ -33,15 +33,15 @@ pub struct RecordSet {
     /// One payload per record. Empty is not a valid set, so the constructor
     /// refuses it.
     rdata: Vec<RData<'static>>,
-    /// The RRSIG records over this set, each at its owner and class and covering its type
-    /// (`07-dnssec-validation/01-chain-of-trust.md`). Empty for an unsigned set, and an empty box
+    /// The RRSIG records over this set, each at its owner and class and covering its type.
+    /// Empty for an unsigned set, and an empty box
     /// allocates nothing. A box rather than a `Vec`, because a set never grows its signatures after
     /// it is built, and the box is 8 bytes smaller on every set. The type is `Rrsig` rather than
     /// `RData`, so nothing but a signature can be here.
     signatures: Box<[Rrsig<'static>]>,
     /// The NSEC or NSEC3 sets that prove no closer name exists, where a wildcard made this set
-    /// (RFC 4035 section 3.1.3.3). A validator behind this server needs them to judge the set
-    /// (`07-dnssec-validation/01-chain-of-trust.md`). `None` for every other set. A box, so a set
+    /// (RFC 4035 section 3.1.3.3). A validator behind this server needs them to judge the set.
+    /// `None` for every other set. A box, so a set
     /// with no proof pays 8 bytes and nothing more. Equality counts the proof: the same records with
     /// and without one are two different sets.
     proof: Option<Box<Evidence>>,
@@ -350,7 +350,7 @@ pub enum Value {
     Failed,
     /// An answer that failed validation, kept whole for a client with CD set (RFC 4035 section
     /// 3.2.2). A failure like `Failed` to every other client, which gets SERVFAIL. Only the
-    /// failure list of a name holds one (`07-dnssec-validation/01-chain-of-trust.md`).
+    /// failure list of a name holds one.
     Bogus(Box<BadAnswer>),
 }
 
@@ -397,7 +397,7 @@ impl Value {
 ///
 /// The SOA, where the reply carried one, and the records that prove the denial. RFC 2308 section 6
 /// requires a cached negative reply to carry the SOA, and it is also where the lifetime came from. A
-/// bare denial has no SOA (`11-console-parity/05-resolver-and-forwarders.md`). `Cache::deny`
+/// bare denial has no SOA. `Cache::deny`
 /// refuses one, because only an SOA gives that call a lifetime, and the answer of one carries no
 /// SOA.
 ///
@@ -412,7 +412,7 @@ pub struct Denial {
     /// denial.
     pub soa: Option<Record<'static>>,
     /// The records that prove the denial, where the reply carried them. Empty for a denial nobody
-    /// proved (`07-dnssec-validation/03-denial-of-existence.md`).
+    /// proved.
     evidence: Evidence,
 }
 
@@ -534,8 +534,7 @@ impl Evidence {
 /// A negative answer and where it belongs.
 ///
 /// In `core` because both the resolver that recognizes one and the cache that
-/// stores it need the same shape, and neither may depend on the other
-/// (`00-project/01-architecture.md`).
+/// stores it need the same shape, and neither may depend on the other.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NegativeAnswer {
     /// The **terminal** name of the alias chain, which is the name the reply
@@ -555,14 +554,14 @@ pub struct NegativeAnswer {
     pub ttl: Ttl,
 }
 
-/// Whether the records were proved genuine (ADR-009).
+/// Whether the records were proved genuine.
 ///
 /// On the value and not on the key: it is a result, and a lookup cannot know it
 /// before it finds the entry. Keying on it would mean asking for a validated
 /// answer and missing the unvalidated one that is there.
 ///
 /// The four states of RFC 4035 section 4.3, each with the reason where it has one, and `Unchecked`
-/// for a server with validation off (`07-dnssec-validation/01-chain-of-trust.md`).
+/// for a server with validation off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Validation {
     /// Nobody looked, because `dnssec_validation` is off. Not Insecure: an Insecure set was looked
@@ -654,11 +653,10 @@ pub enum Unsigned {
 }
 
 /// Where a chain of trust broke. One variant per failure a client is told about. The
-/// signature and denial checks add their own variants with their files
-/// (`07-dnssec-validation/02-signature-validation.md`, `03-denial-of-existence.md`).
+/// signature and denial checks add their own variants with their files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
-    /// Every signature over the set failed with a trusted key (`02-signature-validation.md`).
+    /// Every signature over the set failed with a trusted key.
     Signature,
     /// The only signatures ended before now.
     Expired,
@@ -674,14 +672,13 @@ pub enum Fault {
     DsMismatch,
     /// The only DNSKEY record that matches a DS record is an RSA key outside 1024 to 4096 bits,
     /// and this is its size in bits. Bogus rather than Insecure, so an on-path attacker cannot make
-    /// the zone accept any answer (`07-dnssec-validation/02-signature-validation.md`).
+    /// the zone accept any answer.
     KeySize(u32),
     /// The Signer's Name is not a zone that holds the set.
     SignerOutside,
-    /// A denial whose NSEC or NSEC3 records do not prove it (`03-denial-of-existence.md`).
+    /// A denial whose NSEC or NSEC3 records do not prove it.
     NsecMissing,
-    /// A bound on the crypto work was reached before the check ended, and this is the bound
-    /// (ADR-048).
+    /// A bound on the crypto work was reached before the check ended, and this is the bound.
     Budget(CryptoLimit),
 }
 
@@ -690,7 +687,7 @@ fn key_size_text(bits: u32) -> String {
     format!("the key that matches the DS record is an RSA key of {bits} bits, outside 1024 to 4096")
 }
 
-/// A bound on the crypto work of one resolution (`07-dnssec-validation/02-signature-validation.md`).
+/// A bound on the crypto work of one resolution.
 ///
 /// In `core` because [`Fault::Budget`] names it, so the text of the Extended DNS Error can name it
 /// too. A unit variant, so `Validation` stays `Copy`.
@@ -747,7 +744,7 @@ impl Fault {
 /// Why this server cannot decide.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Undecided {
-    /// The clock gate does not let a signature time decide (`05-clock-sanity-gate.md`).
+    /// The clock gate does not let a signature time decide.
     Clock,
     /// The trust point above the name was deleted, because the zone revoked every anchor this
     /// server held (RFC 5011 section 5, `04-trust-anchors.md`).
@@ -756,7 +753,7 @@ pub enum Undecided {
 
 impl Validation {
     /// The one word this state is written with: in the query log's `dnssec` column, in the API and
-    /// in a metric label (`07-dnssec-validation/01-chain-of-trust.md`).
+    /// in a metric label.
     pub const fn word(self) -> &'static str {
         match self {
             Self::Unchecked => "unchecked",
@@ -783,8 +780,7 @@ impl Validation {
     }
 
     /// The state as an ordinary cache write may store it, or `None` for Bogus. A Bogus answer
-    /// goes to a failure entry alone, so no ordinary write can store one
-    /// (`07-dnssec-validation/01-chain-of-trust.md`).
+    /// goes to a failure entry alone, so no ordinary write can store one.
     #[must_use]
     pub const fn kept(self) -> Option<Kept> {
         match self {
@@ -797,8 +793,7 @@ impl Validation {
         }
     }
 
-    /// The Extended DNS Error that says why this state is not Secure, where there is one
-    /// (`07-dnssec-validation/06-extended-dns-errors.md`).
+    /// The Extended DNS Error that says why this state is not Secure, where there is one.
     ///
     /// A `match` with no wildcard arm, on the state and on each reason. A new reason then fails to
     /// compile until it names its code, or says it has none. `clock` picks the text of codes 5 and
@@ -1418,7 +1413,7 @@ mod tests {
     }
 
     /// The clock rows: code 5 with the grace text on an answer with data, code 14 with the refusal
-    /// text on SERVFAIL (`07-dnssec-validation/05-clock-sanity-gate.md`).
+    /// text on SERVFAIL.
     #[test]
     fn a_clock_state_carries_the_text_of_the_gate() {
         let clock = Validation::Indeterminate(Undecided::Clock);

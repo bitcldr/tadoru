@@ -1,4 +1,4 @@
-//! What an operator sees (task 19 of `01-serial-witness.md`): the line and the metric of one move
+//! What an operator sees: the line and the metric of one move
 //! and of one stop, the health report of a stop, and the warning of a history near its end.
 
 use metrics_exporter_prometheus::PrometheusBuilder;

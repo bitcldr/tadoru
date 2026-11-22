@@ -229,7 +229,7 @@ fn kind(body: &str) -> String {
 /// A capture of the log at `trace`, every target, in the text form or the JSON form, for `run` on a
 /// runtime of one thread. The dispatcher goes to each blocking thread, and spawned tasks run on the
 /// thread of the capture. A second dispatcher is registered first, so a callsite that another test
-/// met first is not read as never wanted (decision 607). Three control lines, from the thread, a
+/// met first is not read as never wanted. Three control lines, from the thread, a
 /// spawned task and a blocking thread, must be in the capture. `run` gets the capture, so a test
 /// can wait for a line of the server.
 fn traced<F: std::future::Future<Output = ()>>(json: bool, run: impl FnOnce(Kept) -> F) -> String {
@@ -478,8 +478,8 @@ async fn a_list_answers_while_a_write_is_held() {
 /// A write held past the wait of its route: the route answers 503 `secret-uncertain`, a second
 /// change is 429 while the first runs, and once it is let go, the value is on the disk and in the
 /// list, its one line names the actor, and the permit is free. Then the same with the request of
-/// the client dropped (review SR-P-007). The body stays charged while the write is held after the
-/// `503`, and the budget is whole once the write ends (task 26e, review SC-A-003). Break: drop the
+/// the client dropped. The body stays charged while the write is held after the
+/// `503`, and the budget is whole once the write ends. Break: drop the
 /// permit when the route gives up, or drop `keep` before the work of the secret task.
 #[test]
 fn a_write_past_the_wait_finishes_logs_and_frees_its_permit() {
@@ -569,7 +569,7 @@ async fn put_owning_its_connection(socket: &Path, value: &str) -> u16 {
 /// The write is let go only after the server saw it: the task of this module logs that the reply
 /// of the change closed, which is the handler gone with its connection. That is a handshake
 /// with the server, so the order is fixed. The change still finishes, is logged with its actor,
-/// and frees its permit (reviews SR-A-006 and SR-K-003). Break: drop the change when the reply
+/// and frees its permit. Break: drop the change when the reply
 /// closes.
 #[test]
 fn a_client_that_closes_its_connection_does_not_stop_its_change() {
@@ -631,7 +631,7 @@ fn a_client_that_closes_its_connection_does_not_stop_its_change() {
 /// The task of the routes stopped while the API still serves, as in the stop of the start: a
 /// write and a clear are 503 `secret-unwritten`, the disk keeps the value of before, no line names
 /// the actor, and the permit goes back, so the second change is refused the same way and not as
-/// busy (reviews SR-C-001 and SR-A-001). Break: answer an ask that was not sent as uncertain.
+/// busy. Break: answer an ask that was not sent as uncertain.
 #[test]
 fn after_the_stop_of_the_routes_a_change_keeps_the_value_of_before() {
     let mut actor = String::new();
@@ -674,7 +674,7 @@ fn after_the_stop_of_the_routes_a_change_keeps_the_value_of_before() {
 
 /// The stop of this task with a write held whose client went away, a change and a list waiting in
 /// the channel: the change that waits is answered `Stopping` with its line, the list from the book,
-/// and the stop ends only once the held write is on the disk and logged (review SR-P-002). Break:
+/// and the stop ends only once the held write is on the disk and logged. Break:
 /// end the stop without joining the changes.
 #[test]
 fn the_stop_answers_what_waits_and_joins_a_held_change() {
@@ -812,7 +812,7 @@ fn no_answer_and_no_line_holds_a_value() {
         assert!(!text.contains(MARKER), "{text}");
         assert_eq!(answers.len(), 7);
         if !json {
-            // Each result of a failure has its message (review SR-A-002).
+            // Each result of a failure has its message.
             let results: Vec<&str> = text
                 .lines()
                 .filter(|line| line.contains("result="))

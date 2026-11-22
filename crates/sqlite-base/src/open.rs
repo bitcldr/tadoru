@@ -3,8 +3,6 @@
 //! Write-ahead logging on all of them, a durability setting per database, and
 //! forward-only migrations. The parts that differ between the four are
 //! arguments; the parts that do not are here once.
-//!
-//! See `docs/03-config-store-and-api/08-state-stores.md`.
 
 use std::path::{Path, PathBuf};
 
@@ -32,7 +30,7 @@ pub enum Durability {
     /// is two machines told to use one address.
     Flush,
     /// Let the operating system decide when. For the times of records, which are
-    /// derived and which the next start mends or drops (ADR-307), and for the query
+    /// derived and which the next start mends or drops, and for the query
     /// log, where a lost row after a power failure costs a line in a log and the
     /// volume makes flushing on every batch expensive.
     Relaxed,
@@ -51,7 +49,7 @@ impl Durability {
 ///
 /// SQLite leaves them in the free space of the file until the space is reused, so a backup, a copy
 /// of the file or its write-ahead log can still hold what a row held. Not stored in the file: each
-/// open sets it again (ADR-324, ADR-328). Neither setting clears the unused space inside a page
+/// open sets it again. Neither setting clears the unused space inside a page
 /// that stays in use, which only a rewrite of the file clears.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Freed {
@@ -69,7 +67,7 @@ pub enum Freed {
     /// stores that hold no secret: `control.sqlite`, `serials.sqlite`, `record_times.sqlite`.
     ZeroedInPlace,
     /// Zeroed whatever it costs (`PRAGMA secure_delete = ON`): the cells that a delete drops, and
-    /// each page that it frees, at one more write for each freed page. `auth.sqlite` (ADR-328).
+    /// each page that it frees, at one more write for each freed page. `auth.sqlite`.
     Zeroed,
 }
 
@@ -122,8 +120,8 @@ pub fn flags() -> OpenFlags {
 
 /// The path that an open with [`flags`] takes for `path`: its directory resolved to the path
 /// with no link in it, and the name of the file. SQLite refuses a link in any part of the path
-/// under `SQLITE_OPEN_NOFOLLOW`, and a state root may sit under a directory that is a link
-/// (ADR-030), so the directory is resolved first, and only the name of the file is held to no
+/// under `SQLITE_OPEN_NOFOLLOW`, and a state root may sit under a directory that is a link,
+/// so the directory is resolved first, and only the name of the file is held to no
 /// link. Messages keep the path that the operator gave. Review found the start refused under a
 /// linked directory (FL-001).
 pub fn resolved(path: &Path) -> Result<PathBuf, StoreError> {
@@ -225,8 +223,7 @@ fn holders(identity: (u64, u64), first: bool) -> Result<Vec<u32>, String> {
             }
             Ok(_) => {}
             // A descriptor that another thread closed between the listing and the look. Any other
-            // refusal means that the list is not complete, and "not held" would be a guess
-            // (RW-A-001).
+            // refusal means that the list is not complete, and "not held" would be a guess.
             Err(rustix::io::Errno::NOENT | rustix::io::Errno::BADF) => {}
             Err(error) => return Err(listed(error)),
         }
@@ -236,7 +233,7 @@ fn holders(identity: (u64, u64), first: bool) -> Result<Vec<u32>, String> {
 
 /// Open a database, set it up, and bring it to the newest schema, with what its deletes leave as
 /// SQLite's default. For the fixtures of the tests that write a file as an older build did: a
-/// store opens with [`open_as`], which names its setting (ADR-328). A build of the tests has it. It
+/// store opens with [`open_as`], which names its setting. A build of the tests has it. It
 /// changes no path of production, so a release build of the tests has it too.
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(
@@ -306,7 +303,7 @@ pub struct Steps<'a> {
 /// through `steps.commit`. For the query log. Its prepare checks what a step that copies a table
 /// needs before the copy begins. Its stop can give up on an open that still runs, so it commits a
 /// step under the lock that the stop takes to give up, and each step commits before the give-up or
-/// not at all (`10-web-console/06-query-log.md`).
+/// not at all.
 pub fn open_committing_with(
     path: &Path,
     durability: Durability,
@@ -390,7 +387,7 @@ fn open_with(
 
     // Before the migrations, so a step that rewrites rows zeroes what it frees too. A store that
     // asks for it and does not get it is not opened: its deletes would leave what it says they
-    // zero (ADR-324, ADR-328). SQLite answers the new setting.
+    // zero. SQLite answers the new setting.
     if let Some((asked, answer)) = freed.setting() {
         let set: i64 = connection
             .query_row(&format!("PRAGMA secure_delete = {asked}"), [], |row| {
@@ -458,7 +455,7 @@ pub mod seen {
 }
 
 /// A build without debug assertions holds no module above. A twin of its name makes such a build fail
-/// to compile where the gate is lost (`04-command-write-path.md`).
+/// to compile where the gate is lost.
 #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
 mod seen {}
 
@@ -504,8 +501,8 @@ fn migrate(
     // The cache: a step ends with a check of every foreign key, which looks up the parent of each
     // row by its index. The ids of updates and ACME records are random, so on a large ledger each
     // lookup reads another page, and with the default cache of 2 MiB the check of 1,000,000
-    // commands took about 10 s against about 2 s with this one
-    // (`docs/99-reference/benchmarks.md`). SQLite also takes the memory of the sort of a
+    // commands took about 10 s against about 2 s with this one.
+    // SQLite also takes the memory of the sort of a
     // `CREATE INDEX` from this size, so a step can hold up to the cache and as much again for its
     // sort. The cache takes memory only as pages are read, and it goes back to its size before
     // the open answers.
@@ -716,7 +713,7 @@ mod tests {
     use super::*;
 
     /// Each setting of what a delete leaves reads back on the connection that asked for it, and
-    /// the default of SQLite sets nothing (ADR-328). Break: send `Zeroed` to `FAST`.
+    /// the default of SQLite sets nothing. Break: send `Zeroed` to `FAST`.
     #[test]
     fn each_setting_of_what_a_delete_leaves_reads_back() {
         for (freed, expected) in [
@@ -759,7 +756,7 @@ mod tests {
     }
 
     /// The query log asks for `secure_delete = FAST`, and gets it before its migrations; the other
-    /// stores open as SQLite leaves them (ADR-324 point 7). Break: no pragma, and the log reads 0;
+    /// stores open as SQLite leaves them. Break: no pragma, and the log reads 0;
     /// the pragma on every store, and the other reads 2.
     #[test]
     fn only_a_store_that_asks_zeroes_what_it_deletes() {

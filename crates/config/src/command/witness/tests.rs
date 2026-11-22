@@ -13,7 +13,7 @@ use crate::live::Live;
 
 const NOW: i64 = 1_791_374_400;
 
-/// The message of the line of a stop at the bound (task 12a).
+/// The message of the line of a stop at the bound.
 const BOUND_LINE: &str =
     "a zone serves nothing: its serial reaches half the serial space past its first serial";
 
@@ -83,7 +83,7 @@ fn started(dir: &tempfile::TempDir, now: i64, before: impl FnOnce(&ConfigManager
 
 /// A generation that a process with no witness writes over `dir` at `now`, as a command of the
 /// command line with the server stopped. The generation path judges nothing there, so the next
-/// start meets what `write` left, and its serve gate judges it (task 9).
+/// start meets what `write` left, and its serve gate judges it.
 fn offline(dir: &tempfile::TempDir, now: i64, write: impl FnOnce(&ConfigManager)) {
     let manager = ConfigManager::open(&roots_of(dir)).unwrap();
     manager.recover(now).unwrap();

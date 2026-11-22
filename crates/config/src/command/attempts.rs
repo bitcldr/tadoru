@@ -1,4 +1,4 @@
-//! The tests of the attempts of a command whose id is derived (ADR-200): a refused change that its
+//! The tests of the attempts of a command whose id is derived: a refused change that its
 //! submitter asks to judge again is a new attempt, `<id>#<revision>`, and a change that landed, or
 //! that has not settled, keeps its first answer.
 

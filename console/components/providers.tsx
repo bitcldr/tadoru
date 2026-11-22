@@ -12,7 +12,7 @@ export function Providers({ children }: Readonly<{ children: React.ReactNode }>)
     <ThemeProvider>
       <SessionProvider>
         <ApiProvider>
-          {/* The lines that the DNS client hands to the page of a zone (ADR-080). */}
+          {/* The lines that the DNS client hands to the page of a zone. */}
           <RecordsHandoffProvider>{children}</RecordsHandoffProvider>
         </ApiProvider>
       </SessionProvider>

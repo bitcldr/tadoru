@@ -1,5 +1,5 @@
 //! `GET /api/logs` through the real router: the guard, the query, the page, the permits, the
-//! cancel of a read and the registration of a page with the watch of its connection (task 8b).
+//! cancel of a read and the registration of a page with the watch of its connection.
 //! Each test names the break that it catches. Each wait has a bound.
 
 use std::time::Duration;
@@ -180,7 +180,7 @@ async fn the_guard_refuses_before_the_route() {
     drop(held);
 }
 
-/// The socket's word proves nobody for the log (ADR-093 point 2): a request of the uid that owns
+/// The socket's word proves nobody for the log: a request of the uid that owns
 /// the socket with no credential is `401`. Break: the row with its socket field set.
 #[tokio::test]
 async fn the_socket_proves_nobody_for_the_log() {
@@ -260,7 +260,7 @@ async fn the_route_pages_the_ring() {
 }
 
 /// A ring whose writer ended in a panic says so through the route: `stopped`, and `lost` with
-/// the lines of its backlog that it could not place, `writer_gone` (review LB-P-006). Breaks: a
+/// the lines of its backlog that it could not place, `writer_gone`. Breaks: a
 /// page that leaves out `stopped`; a `lost` that leaves out `writer_gone`.
 #[tokio::test]
 async fn a_stopped_log_says_so() {
@@ -314,7 +314,7 @@ async fn two_snapshots_held_across_the_turn_of_the_ring() {
     // ring holds 4 MiB. The copies of 70,000 octets are cuts of 64 KiB.
     let bound = 2 * 17 * (Ring::CUT + 64) + Ring::BYTES;
     // The two reads are still held at the gate as the copies are counted, so the count holds
-    // their snapshots (review LB2-A-006).
+    // their snapshots.
     assert_eq!(gate.arrived(), 2);
     assert_eq!(
         served.permits_left(),
@@ -497,7 +497,7 @@ fn cancelled_reads_give_their_permits_back() {
 }
 
 /// A page is registered with the watch of its connection as it is built, before the handler
-/// takes it (review LB-P-002): with the handler held after its blocking task, the watch already
+/// takes it: with the handler held after its blocking task, the watch already
 /// has the page, with its deadline. Break: the page registered by the handler after the task.
 #[tokio::test]
 async fn a_page_is_watched_from_when_it_is_built() {
@@ -537,7 +537,7 @@ async fn a_page_is_watched_from_when_it_is_built() {
     );
 }
 
-/// A bad query is refused before the permit (review LB-P-004): with both permits held, an
+/// A bad query is refused before the permit: with both permits held, an
 /// operator gets `400` for a value that does not read and for a key given twice, with no part of
 /// the value in the problem, and a good query gets `429`. Break: the decode after the permit.
 #[tokio::test]
@@ -630,7 +630,7 @@ async fn a_change_keeps_its_refusal_text() {
     assert!(!body.contains("changing the configuration"), "{body}");
 }
 
-/// The handler proves its caller again, apart from the guard (review LB2-A-001): through a router
+/// The handler proves its caller again, apart from the guard: through a router
 /// of the route alone, with no guard, a request with no credential is `401` and a viewer is `403`
 /// with the text of a read, and neither reads the ring. An operator reads. Break: no check in the
 /// handler.
@@ -664,7 +664,7 @@ async fn the_handler_proves_its_caller_again() {
 }
 
 /// The answers `401` and `403` of the route in the OpenAPI document are those of the guard, which
-/// come before the body, and say nothing of the handler (review LB2-A-003). Break: a text of the
+/// come before the body, and say nothing of the handler. Break: a text of the
 /// route that the guard does not know as its own.
 #[test]
 fn the_refusals_of_the_guard_are_described_as_the_guard_s() {

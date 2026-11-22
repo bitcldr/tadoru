@@ -349,7 +349,7 @@ async fn a_handler_that_goes_away_frees_an_undecided_ask_and_leaves_an_accepted_
 }
 
 /// A task that holds its channel but never reads it leaves the permit free after each wait: every
-/// later ask is `NotAccepted` after a second, never busy for good (review CC-A-003).
+/// later ask is `NotAccepted` after a second, never busy for good.
 #[tokio::test(start_paused = true)]
 async fn a_stalled_task_leaves_each_ask_not_accepted_and_the_permit_free() {
     let (control, _held) = DnsClientControl::channel();
@@ -371,7 +371,7 @@ async fn a_stalled_task_leaves_each_ask_not_accepted_and_the_permit_free() {
 
 /// An ask that the task comes to after its second has passed is expired and charges nothing, even
 /// where the handler has not yet run its own timer: the handler is polled once, the paused clock
-/// moves past the second with no poll of it, and then the task accepts (review CC-C-001). The
+/// moves past the second with no poll of it, and then the task accepts. The
 /// control: the same order within the second is charged.
 #[tokio::test(start_paused = true)]
 async fn an_overdue_ask_is_not_charged_before_the_handler_runs_its_timer() {
@@ -403,7 +403,7 @@ async fn an_overdue_ask_is_not_charged_before_the_handler_runs_its_timer() {
 
 /// The end of the wait and the decision of the task take one claim, so they cannot both win: a
 /// claim that the task took gives its decision, and one that it did not gives `NotAccepted` and
-/// frees the permit (review CC-A-002).
+/// frees the permit.
 #[tokio::test(start_paused = true)]
 async fn the_end_of_the_wait_and_the_acceptance_cannot_both_win() {
     let (control, _asks) = DnsClientControl::channel();
@@ -559,7 +559,7 @@ async fn asked(
 }
 
 /// The admission stays busy until the conversion and the cleanup both let go of the permit, in
-/// either order (review CC-P-004).
+/// either order.
 #[tokio::test(start_paused = true)]
 async fn the_permit_holds_until_the_conversion_and_the_cleanup_both_end() {
     for cleanup_first in [true, false] {

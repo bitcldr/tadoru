@@ -16,13 +16,12 @@ export const TRANSPORT_CHOICES: readonly TransportChoice[] = ["auto", "udp", "tc
 
 // The transports whose scheme the server reads at the start of "Server". Each scheme is the word of
 // its transport and `://`, such as `tcp://`. The server reads a scheme in lower case alone, and it
-// refuses `udp://` and `TCP://` as schemes that it does not know, so neither locks the field
-// (decision 794).
+// refuses `udp://` and `TCP://` as schemes that it does not know, so neither locks the field.
 const SCHEME_TRANSPORTS: readonly DnsClientTransport[] = ["tcp", "tls", "https", "quic", "h3"]
 
 // The transport that the scheme at the start of the text of "Server" names, or null where the
 // text starts with no such scheme. This reads the scheme alone, never the rest of the text, which
-// the server reads and judges (ADR-084). It reads the text as queryOf sends it, after a trim.
+// the server reads and judges. It reads the text as queryOf sends it, after a trim.
 export function schemeTransport(server: string): DnsClientTransport | null {
   const text = server.trimStart()
   return SCHEME_TRANSPORTS.find((transport) => text.startsWith(`${transport}://`)) ?? null
@@ -90,7 +89,7 @@ export const OPTION_FIELDS: ReadonlySet<AskField> = new Set([
 ])
 
 // The fields in the order of the form on the screen: Name and Server, Transport and Type, then
-// the three groups of Options (ADR-086): the switches of the question and "Class", "Send EDNS"
+// the three groups of Options: the switches of the question and "Class", "Send EDNS"
 // with the DO bit and the payload size under it, and the switch of TCP with the time of one
 // attempt.
 export const FORM_ORDER: readonly AskField[] = [
@@ -118,8 +117,8 @@ export function firstError(errors: AskErrors): AskField | null {
 const EDNS_FIELDS: ReadonlySet<AskField> = new Set(["dnssec", "payloadSize"])
 
 // The fields that the form shows but that the user cannot change now, because another field sets
-// them: "Transport" while "Server" starts with a scheme that the server reads (ADR-084), and the
-// DO bit and the payload size while EDNS is off (ADR-086). The body sends none of them. Each lock
+// them: "Transport" while "Server" starts with a scheme that the server reads, and the
+// DO bit and the payload size while EDNS is off. The body sends none of them. Each lock
 // gives one set, the same at each call, so an effect on it runs only when the lock changes.
 export function lockedFields(fields: Pick<AskFields, "server" | "edns">): ReadonlySet<AskField> {
   const scheme = schemeTransport(fields.server) !== null

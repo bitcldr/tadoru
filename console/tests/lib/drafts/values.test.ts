@@ -247,7 +247,7 @@ test("canReset offers the default only for a value that differs from it", () => 
   assert.equal(canReset(ruled("max_retries"), 2), false)
   assert.equal(canReset(ruled("hedge"), false), true)
   assert.equal(canReset(ruled("hedge"), true), false)
-  // The switch Blocking goes back to its default by the switch (decision 410).
+  // The switch Blocking goes back to its default by the switch.
   assert.equal(canReset(ruled("enabled"), false), false)
   assert.equal(canReset(ruled("listen"), ["0.0.0.0:53"]), true)
   assert.equal(canReset(ruled("listen"), ["127.0.0.1:5300"]), false)
@@ -335,7 +335,7 @@ test("valueShape with an access list gives the line of each entry", () => {
       { key: "settings.access.line.deny", values: { entry: "10.1.0.0/16" } },
     ],
   })
-  // An empty list lets nobody resolve, which is not "Not set" (CA-A-005).
+  // An empty list lets nobody resolve, which is not "Not set".
   assert.deepEqual(valueShape([], list), {
     kind: "noEntry",
     phrase: { key: "settings.access.nobody.encrypted_allow_recursion", values: {} },
@@ -352,8 +352,8 @@ test("canReset offers the default of an access list that differs from it", () =>
   assert.equal(String(shownInput(list, null)).includes('"entry":"192.168.0.0/16"'), true)
 })
 
-// 07.01 task 14: a set of closed words, outbound_proxy_for
-// (docs/07-parity/01-new-settings.md, "The set"). The input is the picked
+// 07.01 task 14: a set of closed words, outbound_proxy_for.
+// The input is the picked
 // words in the order of the schema, one on each line, and the value is that
 // list.
 test("a set gives its words in the order of the schema, both ways", () => {

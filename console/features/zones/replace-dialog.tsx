@@ -23,8 +23,8 @@ type ReplaceProps = {
   download: ReactNode
 }
 
-// "Replace records from a file", in the form drawer beside the records
-// (ADR-049). The title names what goes, the page's download comes first,
+// "Replace records from a file", in the form drawer beside the records.
+// The title names what goes, the page's download comes first,
 // then the file field and the destructive action. The form lives inside the
 // drawer, so closing it drops the file. A chosen file is a change, so the
 // first Cancel asks for a second click. While the file is read or sent,

@@ -1,4 +1,4 @@
-// The search of the lists, as a query of the cache of queries (07-server-state.md, "Query keys").
+// The search of the lists, as a query of the cache of queries.
 // Tests give their own fetch as the last parameter.
 import type { QueryFunctionContext } from "@tanstack/query-core"
 

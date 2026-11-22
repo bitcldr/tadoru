@@ -1,8 +1,8 @@
 //! The server that a query of the DNS client goes to, as the request or `tadoru dig` writes it.
 //!
 //! In `core` beside [`Forwarder::parse`], because the route of `api` and `tadoru dig` read one
-//! syntax, and the forms that the two share with an entry of `forwarders` mean one thing in each
-//! (`11-console-parity/03-dns-client.md`, "The form of a target", ADR-338). Which addresses a query
+//! syntax, and the forms that the two share with an entry of `forwarders` mean one thing in each.
+//! Which addresses a query
 //! may then go to is the rule of [`crate::destination::client_allowed`], not of this reader.
 
 use std::net::{IpAddr, SocketAddr};
@@ -122,7 +122,7 @@ impl PlainTarget {
     }
 }
 
-/// The server of one query of the DNS client (`11-console-parity/03-dns-client.md`).
+/// The server of one query of the DNS client.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientTarget {
     /// A plain address and its port, which [`Forwarder::parse`] reads, asked over UDP or TCP.
@@ -160,7 +160,7 @@ impl ClientTarget {
     /// list.
     ///
     /// An `h3://` target, with addresses or without, reads by every rule of an `https://` one, and
-    /// is asked over HTTP/3 (11.05 task 21).
+    /// is asked over HTTP/3.
     ///
     /// A name under `onion` is refused in every form, with addresses or without, because such a
     /// name is reached through Tor alone and the DNS client goes direct (ADR-346, RFC 7686).
@@ -283,7 +283,7 @@ impl ClientTarget {
 ///
 /// No message and no `Debug` shows the text that was refused, past an address, a port or a host
 /// name that it read. The text can hold a user and a password, or a token in the path of a DoH URL,
-/// and the text of a refusal passed no check that proves it holds none (review CC-P-001).
+/// and the text of a refusal passed no check that proves it holds none.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ClientTargetError {
     /// The text breaks a rule of an entry of `forwarders`, which a target shares.
@@ -342,7 +342,7 @@ pub enum ClientTargetError {
          h3://"
     )]
     PlainNotATarget(Withheld),
-    /// A host name under `onion`, which the DNS client never looks up or asks (ADR-346).
+    /// A host name under `onion`, which the DNS client never looks up or asks.
     #[error(
         "{} is a name under onion, which is reached through Tor alone, and the DNS client goes \
          direct",

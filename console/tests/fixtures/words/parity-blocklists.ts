@@ -1,5 +1,5 @@
 // A copy of the tables "Words on the screen" of the design page "The Blocklists of Phase 07" of the
-// console. The design leaves this repository (decision 918), so the tests read no page of it and
+// console. The design leaves this repository, so the tests read no page of it and
 // share this copy. A change of the table changes the design page, this copy and common.json
 // together. Each row is a key of common.json, its English text and the task of the page that adds
 // or changes the key.

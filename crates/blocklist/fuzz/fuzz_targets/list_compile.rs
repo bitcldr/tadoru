@@ -1,9 +1,9 @@
 //! Fuzz the compile of a body with each action: any bytes in, four sets out, and never a panic.
 //!
 //! A list file is any text an operator uploads or a host serves, and a source can now allow its
-//! names as well as block them (`11-console-parity/02-allow-and-block-lists.md`). So this target
+//! names as well as block them. So this target
 //! reads the whole input as one body, with each reading and each action, and holds the two compiles
-//! of the same body to each other (review AB-A-012):
+//! of the same body to each other:
 //!
 //! - An allow compile has empty block sets.
 //! - Its allow sets, by shape, are exactly the union of the four sets of the block compile of the

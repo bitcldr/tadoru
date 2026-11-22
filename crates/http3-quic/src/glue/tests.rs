@@ -17,8 +17,7 @@ impl Wake for Counting {
 }
 
 /// A stream that asks again and again while the budget is full keeps one waker, whether each ask
-/// brings the same waker or a new one. A release wakes it once, and a stream that ends leaves none
-/// (review H3-X-103).
+/// brings the same waker or a new one. A release wakes it once, and a stream that ends leaves none.
 #[test]
 fn a_stream_that_waits_keeps_one_waker() {
     let mut budget = Budget::new(100);

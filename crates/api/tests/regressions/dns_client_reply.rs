@@ -1,5 +1,5 @@
 //! The seeds of the fuzz target `dns_client_reply`, written and replayed here, the replay of its
-//! regressions, and the breaks that the oracle must find (11.03 task 12, review CR-P-005).
+//! regressions, and the breaks that the oracle must find.
 //!
 //! Each seed is a whole reply, written octet by octet from a header, the questions and the records
 //! with hand-written hex data. The data of the types of `HELD` is that of the tests of
@@ -452,7 +452,7 @@ fn every_dns_client_reply_regression_holds() {
 /// One way to break a converted message.
 type Break = dyn Fn(&mut api::dns_client::DnsClientMessage);
 
-/// The oracle finds a conversion that is broken on purpose, in each way (review CR-P-005).
+/// The oracle finds a conversion that is broken on purpose, in each way.
 #[test]
 fn the_oracle_finds_a_broken_conversion() {
     let octets = reply(

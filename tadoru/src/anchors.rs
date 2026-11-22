@@ -747,7 +747,7 @@ mod tests {
     }
 
     /// The start logs a damaged anchor file by its line through the real forms of the log, text
-    /// and JSON, and the value of the file stays out (review LS1-A-007). The line of the damage
+    /// and JSON, and the value of the file stays out. The line of the damage
     /// is there, so the capture reads it. Break: the message of the parser kept.
     #[test]
     fn a_damaged_anchor_file_is_logged_by_its_line_alone() {

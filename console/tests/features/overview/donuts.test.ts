@@ -645,7 +645,7 @@ test("failedPhrase gives the line of the failed queries only where some failed",
 })
 
 // Cached and Blocked keep their words and colors of the chart. The other parts take colors of the
-// neutral categories (ADR-060), and no color of a state.
+// neutral categories, and no color of a state.
 test("the parts by source keep the looks of the chart for Cached and Blocked, and have their own words", () => {
   assert.deepEqual(Object.keys(SOURCE_LOOKS), [
     "cached",

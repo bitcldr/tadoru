@@ -24,7 +24,7 @@ export function useTheme(): { theme: Theme; setTheme: (theme: Theme) => void } {
 // public/theme.js sets the class on <html> before the first paint. The
 // provider sets it again only after a change: a choice, a choice in another
 // tab, or a change of the theme of the operating system. It adds no <style>
-// element and does not stop transitions (ADR-017).
+// element and does not stop transitions.
 export function ThemeProvider({ children }: Readonly<{ children: React.ReactNode }>) {
   useEffect(() => {
     const current = themes()

@@ -188,7 +188,7 @@ fn a_renewal_between_the_listing_and_the_read_goes_in_whole() {
 
 /// A prune during the walk of a try is a change, wherever it lands: before the `stat` of the
 /// directory of A, before its open, before the `stat` of a file in it, and before the open of that
-/// file. The next try holds the store without A, and no refusal names a link (review AB-P-004).
+/// file. The next try holds the store without A, and no refusal names a link.
 /// Break: treat a name that is gone as a failure.
 #[test]
 fn a_prune_during_the_walk_is_a_change() {
@@ -531,7 +531,7 @@ fn a_temporary_file_is_told_by_its_name() {
 }
 
 /// On a node with ACME alone, and no store of the certificate that the node makes, `pki/` swapped
-/// under its name while the store is copied refuses the backup at the end (review AB-P-003). Break:
+/// under its name while the store is copied refuses the backup at the end. Break:
 /// return with no check of `pki/` where that store is missing.
 #[test]
 fn a_swap_of_pki_on_a_node_with_acme_alone_refuses() {
@@ -548,7 +548,7 @@ fn a_swap_of_pki_on_a_node_with_acme_alone_refuses() {
     });
     let refused = ran.backed.expect_err("pki moved");
     // Its own words, not those of the store of the certificate that the node makes, which this
-    // node does not have (review AB-A-101).
+    // node does not have.
     assert!(
         refused
             .to_string()
@@ -615,8 +615,8 @@ fn the_store_swapped_for_a_link_is_a_change() {
 
 /// A directory in `pki/` that spells the store in another case is walked once, as before, where it
 /// is another directory; where the volume ignores case it is the store, which goes in once, as
-/// `pki/acme` (review AB-P-005). Each spelling is made first in its turn, so with `ACME` first the
-/// listing finds `ACME` as the name on the disk where the volume ignores case (review AB-Y-002).
+/// `pki/acme`. Each spelling is made first in its turn, so with `ACME` first the
+/// listing finds `ACME` as the name on the disk where the volume ignores case.
 /// There a renewal between the listing and the read of `current` is a change that the next try
 /// gets past, under the canonical paths. No path goes in twice. Break: take the exact name `acme`
 /// alone as the store; on a volume that ignores case, the store made as `ACME` then goes in by the
@@ -703,8 +703,8 @@ fn a_store_name_in_another_case_is_the_store_or_is_walked_once() {
 
 /// A store that `pki/acme` names only once the backup has opened `pki/`, made right before the
 /// listing of `pki/` at the point where v1 had looked for the store, is still the store: it is
-/// copied in tries, so a renewal between its listing and the read of `current` goes in whole
-/// (reviews AB-X-101 and AB-Y-001). Break: v1 itself, with this one point added after its look; the
+/// copied in tries, so a renewal between its listing and the read of `current` goes in whole.
+/// Break: v1 itself, with this one point added after its look; the
 /// walk of `pki/` then copies the store by its names, and the archive holds `current` at C with no
 /// C. Also: no reservation of the store.
 #[test]
@@ -741,7 +741,7 @@ fn a_store_made_before_the_listing_of_pki_is_copied_in_tries() {
     assert_eq!(backed.acme_unserved, None);
 }
 
-/// The limit of the promise (review AB-X-102): the checks hold against the writer of the server,
+/// The limit of the promise: the checks hold against the writer of the server,
 /// which never renames a directory of the store. Something else that renames the directory of B
 /// aside after the walk, puts another in its place while the try reads, and puts B back before the
 /// check goes unseen: the try holds, with the bytes of B, though its names named the other files
@@ -778,7 +778,7 @@ fn an_outside_swap_and_back_of_a_directory_goes_unseen() {
 }
 
 /// A `stat` of the check that fails for another reason than a name that is gone fails the backup at
-/// once, with no pause and no words about a store that kept changing (review AB-X-103): here a
+/// once, with no pause and no words about a store that kept changing: here a
 /// directory of the store that loses its permission to search before the check of its files. Break:
 /// treat each error of the check as a change.
 #[test]
@@ -813,7 +813,7 @@ fn a_check_that_cannot_stat_fails_at_once() {
 }
 
 /// `current` with more than one newline at its end names its certificate, as `acme::Store::current`
-/// reads it, so the first try holds and the archive is no store at nothing (review AB-X-104).
+/// reads it, so the first try holds and the archive is no store at nothing.
 /// Break: take one newline off alone.
 #[test]
 fn a_current_with_two_newlines_names_its_certificate() {
@@ -828,7 +828,7 @@ fn a_current_with_two_newlines_names_its_certificate() {
 
 /// Of two tries that held still with `current` at no whole certificate, the second goes in, even
 /// where each later try saw a change, so the refusal says only what is true: that the store
-/// changed on each of its tries (reviews AB-A-102 and AB-Y-003). The two snapshots differ in
+/// changed on each of its tries. The two snapshots differ in
 /// `challenges.toml`, and the archive holds exactly the second. Break: decide by the last try alone,
 /// as v1 did (the backup is then refused), or keep the first such try (the archive then holds the
 /// first snapshot).

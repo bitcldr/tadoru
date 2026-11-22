@@ -454,7 +454,7 @@ fn a_stream_past_the_largest_message_is_too_long() {
         };
         assert!(*length > 65537 && *length <= 65537 + 4096, "{length}");
         assert_eq!(*most, 65537);
-        // The count is where the reads stopped, so the text says it is a lower bound (DQ9-A-005).
+        // The count is where the reads stopped, so the text says it is a lower bound.
         let text = Broken::TooLong {
             length: *length,
             most: *most,
@@ -470,7 +470,7 @@ fn a_stream_past_the_largest_message_is_too_long() {
 }
 
 /// The counts of a cut stream are true: one octet and FIN is `Closed { got: 1 }`, with the code 2,
-/// and 7 octets with no FIN at the deadline are `Partial { got: 7 }` (review DQ-P-006).
+/// and 7 octets with no FIN at the deadline are `Partial { got: 7 }`.
 #[test]
 fn a_cut_stream_gives_the_octets_that_came() {
     watchdog(10, false, || async {
@@ -640,7 +640,7 @@ fn a_stream_or_connection_that_the_server_ends_is_unreachable() {
 /// With a budget of one, three attempts in a row each answer. After each, on a clock that only the
 /// test moves, the socket is still open: the budget is full, and its port is taken. Once the test
 /// moves the clock through the drain, the register says it closed, and the place and the port are
-/// free (reviews DQ-P-001 and DQ-P-007).
+/// free.
 #[test]
 fn the_socket_keeps_its_place_until_it_closes() {
     watchdog(30, true, || async {
@@ -694,7 +694,7 @@ fn a_full_budget_is_local() {
 
 /// The drain of a cancelled attempt goes on past the deadline of the query, and the register still
 /// says when the socket closed. The server sees the stream of its answer stopped with the code 3
-/// before the connection closes (reviews DQ-P-002 and DQ-P-004).
+/// before the connection closes.
 #[test]
 fn a_cancelled_attempt_still_closes_its_socket() {
     watchdog(30, true, || async {
@@ -785,7 +785,7 @@ fn a_closed_port_is_a_timeout() {
 
 /// One deadline holds the handshake and the exchange: a handshake of 150 ms and a reply that does
 /// not come, against 250 ms. At 249 ms the attempt still waits, and at 250 ms it is silent, with a
-/// handshake of 150 ms. The server sees its stream stopped with the code 3 (review DQ-P-004).
+/// handshake of 150 ms. The server sees its stream stopped with the code 3.
 #[test]
 fn one_deadline_holds_the_handshake_and_the_exchange() {
     watchdog(20, true, || async {
@@ -828,7 +828,7 @@ fn one_deadline_holds_the_handshake_and_the_exchange() {
 
 /// The longest that a [`Spinner`] holds its worker: past it, the spinner ends whatever its guard
 /// says. It is shorter than the 10 s of [`on_workers`], so a lost guard cannot hold a runtime past
-/// its test (review DQ9-F-001).
+/// its test.
 const SPIN_LIMIT: Duration = Duration::from_secs(8);
 
 /// A task that holds one worker thread and never yields, until its guard drops, on unwind too, or
@@ -918,8 +918,7 @@ fn cancel_on_workers(workers: usize, busy: bool) -> Vec<u64> {
 }
 
 /// A failed assert beside a busy worker ends its runtime at once: the guard of the spinner frees
-/// the worker as the panic unwinds, so the shutdown of the runtime does not wait for the spinner
-/// (review DQ9-F-001).
+/// the worker as the panic unwinds, so the shutdown of the runtime does not wait for the spinner.
 #[test]
 fn a_failed_assert_beside_a_busy_worker_ends_its_runtime() {
     let started = std::time::Instant::now();
@@ -992,7 +991,7 @@ async fn relayed(
 
 /// Without EDNS, every datagram of application data of the attempt is padded to the MTU, 1200
 /// octets at least. With EDNS, the control, the datagram of the query is smaller, because its OPT
-/// record pads the message instead (decision 494, review DQ-P-008).
+/// record pads the message instead.
 #[test]
 fn a_query_without_edns_has_its_packets_padded() {
     watchdog(20, false, || async {
@@ -1088,8 +1087,7 @@ fn a_failure_of_tls_is_tls() {
 }
 
 /// A server that asks for a certificate of the client closes the connection with the alert of TLS
-/// after the handshake of the client ended: `tls`, with the time of the handshake, and no query
-/// (review DQ9-A-001).
+/// after the handshake of the client ended: `tls`, with the time of the handshake, and no query.
 #[test]
 fn a_server_that_asks_for_a_client_certificate_is_tls() {
     watchdog(10, false, || async {
@@ -1148,7 +1146,7 @@ fn an_address_must_be_in_the_certificate() {
 
 /// The DNS client resumes no session that the forwarders hold: the client of DoQ of the forwarders
 /// connects twice, and its second handshake asks the store of the server for a session, the
-/// control. The DNS client then connects, and the store is not asked again (decision 516).
+/// control. The DNS client then connects, and the store is not asked again.
 #[test]
 fn the_dns_client_resumes_no_session_of_the_forwarders() {
     watchdog(20, false, || async {
@@ -1256,7 +1254,7 @@ fn nothing_is_sent_before_the_socket() {
 // The pure parts.
 
 /// The frame of a stream, against an oracle that reads it by hand: 2 octets of length, then that
-/// many, over drawn lengths near 0, 2 and the bound (review DQ-P-009).
+/// many, over drawn lengths near 0, 2 and the bound.
 #[test]
 fn unframe_agrees_with_an_oracle() {
     let mut state: u64 = 0x5eed_1234_abcd_ef01;
@@ -1306,7 +1304,7 @@ fn unframe_agrees_with_an_oracle() {
 
 /// The errors of a connection: in the handshake, an alert and a peer that ends it are `tls`; after
 /// it, a close or a reset of the peer is `unreachable`; a timeout of quinn is a timeout, partial
-/// where octets came (review DQ-P-005).
+/// where octets came.
 #[test]
 fn each_error_of_a_connection_has_its_outcome() {
     let heard = Heard::default();
@@ -1324,7 +1322,7 @@ fn each_error_of_a_connection_has_its_outcome() {
         AttemptOutcome::Timeout(Timeout::Silent)
     );
     // A close of the peer with a code of the crypto range, its two ends and the alert 116
-    // (certificate_required), is `tls`, and one with another code is `unreachable` (DQ9-A-001).
+    // (certificate_required), is `tls`, and one with another code is `unreachable`.
     let closed = |error_code| {
         ConnectionError::ConnectionClosed(quinn::ConnectionClose {
             error_code,

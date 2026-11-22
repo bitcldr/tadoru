@@ -1,6 +1,5 @@
 //! Fuzz the differences of a zone: a zone file and a run of updates in, and after each publish a
-//! list of differences that the strict apply holds to every version, and never a panic
-//! (`docs/12-zone-replication/03-ixfr.md`, task 8).
+//! list of differences that the strict apply holds to every version, and never a panic.
 //!
 //! An IXFR answer sends the differences of a list to a secondary, which applies them to the copy
 //! that it holds. A difference that does not turn that copy into the zone leaves the secondary

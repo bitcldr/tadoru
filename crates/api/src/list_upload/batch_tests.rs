@@ -150,7 +150,7 @@ fn a_new_version_is_the_file_alone() {
 
 /// A turn to allow takes `exceptions` out and keeps every other key. The source of the plan is
 /// the allow source, with the global scope and other inputs, so the check meets no set of the
-/// block source (review AB-A-005). A turn back to block takes `action` out.
+/// block source. A turn back to block takes `action` out.
 #[test]
 fn a_change_to_allow_takes_exceptions_out() {
     let root = tempfile::tempdir().unwrap();
@@ -242,7 +242,7 @@ fn a_link_on_the_way_is_the_refusal_of_the_applier() {
 }
 
 /// A plan that starts past its deadline looks at no step of a path: the link that the check
-/// refuses is not met, and the answer is `503 out-of-time` (review UP-P-004).
+/// refuses is not met, and the answer is `503 out-of-time`.
 #[test]
 fn a_plan_past_its_deadline_looks_at_nothing() {
     let root = tempfile::tempdir().unwrap();
@@ -351,7 +351,7 @@ fn other_action(blocking: &Blocking, at: usize) -> Action {
 
 /// Over 300 random files of 1 to 12 sources, a turn of one uploaded source to the other action
 /// keeps every other source in its place with every key, and keeps every key of the turned one but
-/// `action` and `exceptions` (review UP-P-005).
+/// `action` and `exceptions`.
 #[test]
 fn a_change_of_action_keeps_every_other_source() {
     let root = tempfile::tempdir().unwrap();
@@ -478,7 +478,7 @@ async fn each_batch_lands_as_one_revision() {
 
 /// The first random files of the property, each written as a revision, then turned through the
 /// applier: every other source of the new revision is the source of the file before, with its
-/// limits (review UP-A-006).
+/// limits.
 #[tokio::test]
 async fn a_change_of_action_through_the_applier_keeps_every_other_source() {
     let (_dir, state, manager, _token) = crate::testing::served();
@@ -547,7 +547,7 @@ async fn a_change_of_action_through_the_applier_keeps_every_other_source() {
 
 /// One request names one command, whether its batch makes the list or replaces it: the batch
 /// against a manifest without the place is a `CreateFile`, and against one that holds it a
-/// `ReplaceFile`, and the identity and its command id are the same literal (review UP-A-005).
+/// `ReplaceFile`, and the identity and its command id are the same literal.
 #[test]
 fn one_text_is_one_command_whether_it_makes_or_replaces_the_list() {
     let root = tempfile::tempdir().unwrap();

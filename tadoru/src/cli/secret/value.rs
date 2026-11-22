@@ -1,5 +1,5 @@
 //! The reader of the value of `tadoru secret set`: straight from the descriptor into one buffer of
-//! a fixed size, wiped at its drop, with no buffered reader and no copy (review SS-P-004).
+//! a fixed size, wiped at its drop, with no buffered reader and no copy.
 
 use std::os::fd::BorrowedFd;
 
@@ -15,7 +15,7 @@ use super::terminal::{CANCELLED, terminal};
 pub(super) const BUFFER: usize = NodeSecret::LARGEST + 3;
 
 /// What a read gave: the value or why there is none, and whether the terminal may have kept its
-/// echo off after it, which is said on every path (review SS-X-003).
+/// echo off after it, which is said on every path.
 pub(crate) struct Read {
     pub(crate) value: Result<Secret, Unread>,
     pub(crate) echo_kept_off: bool,

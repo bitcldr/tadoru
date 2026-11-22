@@ -1,4 +1,4 @@
-//! The traits of `h3::quic` over a connection of quinn, for a server (ADR-367).
+//! The traits of `h3::quic` over a connection of quinn, for a server.
 //!
 //! Every octet of a stream of the peer goes through [`crate::frames::Reader`] before `h3` sees it,
 //! so `h3` holds no undecoded octet of a stream between two calls. A frame that a stream gathers
@@ -10,21 +10,21 @@
 //! A stream lets its task go once in a while: after [`STREAK_HANDOFFS`] handoffs or
 //! [`STREAK_OCTETS`] octets with no `Pending`, its next read answers `Pending` once and wakes the
 //! task. Without it, a peer that never pauses its small frames keeps one poll of `h3` busy for
-//! ever, and no deadline of the caller fires (review H3-A-102).
+//! ever, and no deadline of the caller fires.
 //!
 //! A request stream:
 //!
-//! - reads in place, so a stop and an ID always find their stream (review H3C-P-001);
+//! - reads in place, so a stop and an ID always find their stream;
 //! - ends both halves at a breach of its reader: its receive side stops and its send side resets
-//!   with the code of the breach, a writer that waits is woken, and no write or finish follows
-//!   (review H3-Q-005). A breach other than a frame past its bound closes the connection;
+//!   with the code of the breach, a writer that waits is woken, and no write or finish follows.
+//!   A breach other than a frame past its bound closes the connection;
 //! - resets and stops on a drop before its end, with `H3_REQUEST_REJECTED` while its head has not
 //!   resolved and `H3_REQUEST_CANCELLED` after it ([`Streams::take`]). An answer of `h3` itself
 //!   before the head resolved, such as 431, ends with FIN. A receive side that drops after a whole
 //!   answer stops with `H3_NO_ERROR`;
 //! - counts as abandoned where both halves drop before it was taken. `h3` keeps the ID of such a
 //!   stream for the life of the connection, so past [`Limits::abandoned_most`] the connection
-//!   closes with `H3_EXCESSIVE_LOAD` (review H3-Q-003).
+//!   closes with `H3_EXCESSIVE_LOAD`.
 //!
 //! A breach of the control stream, or of another unidirectional stream, closes the connection with
 //! its code.
@@ -61,8 +61,7 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// The budget of a connection: the octets of the frames that its streams gather for `h3`
-    /// (decision 774).
+    /// The budget of a connection: the octets of the frames that its streams gather for `h3`.
     pub const HELD_MOST: usize = 256 * 1024;
 
     /// The most octets of the decoded field section of a request (RFC 9114 section 4.2.2).
@@ -166,7 +165,7 @@ struct Budget {
     held: usize,
     most: usize,
     /// The waker of each stream that waits for room, by the number of its ID: one for each, kept
-    /// until the stream gets room or ends (review H3-X-103).
+    /// until the stream gets room or ends.
     waiting: HashMap<u64, Waker>,
 }
 
@@ -307,7 +306,7 @@ struct SendState {
     wrote: bool,
     /// The code of a breach of the receive side, which every later act of the send side keeps.
     breach: Option<u64>,
-    /// The waker of a write that waits for credit, which a breach wakes (review H3-X-104).
+    /// The waker of a write that waits for credit, which a breach wakes.
     writer: Option<Waker>,
 }
 
@@ -361,7 +360,7 @@ impl Request {
     /// The send side dropped, with `partial` where a frame was still going out. Before the head
     /// resolved, an answer that `h3` wrote whole itself, such as 431, ends with FIN (review
     /// H3-A-104). Any other drop before the end resets, a frame cut in the middle too, so a client
-    /// never takes a cut frame for an answer (review H3-A-208).
+    /// never takes a cut frame for an answer.
     fn send_dropped(&self, partial: bool) {
         let taken = self.taken.load(Ordering::SeqCst);
         let mut send = self.send();
@@ -854,8 +853,7 @@ impl RecvStream {
     }
 
     /// Hand what was gathered to `h3`, and give back its room, but for trailers, whose room stays
-    /// until the end of the stream. The buffer goes with it, so no allocation stays behind
-    /// (review H3-X-102).
+    /// until the end of the stream. The buffer goes with it, so no allocation stays behind.
     fn hand(&mut self) -> Option<Bytes> {
         if self.reader.trailing() && self.trailers.is_none() {
             self.trailers = Some(std::mem::take(&mut self.charged));
@@ -909,7 +907,7 @@ impl RecvStream {
                     return Poll::Ready(Err(read_error(error)));
                 }
                 Poll::Pending => {
-                    // A part of DATA that never came keeps no buffer (review H3-A-103).
+                    // A part of DATA that never came keeps no buffer.
                     if start == 0 {
                         self.gathered = BytesMut::new();
                     } else {
@@ -921,7 +919,7 @@ impl RecvStream {
             self.gathered.truncate(start + read);
             if read == 0 {
                 // An end inside a frame is an error of the connection (RFC 9114 section 7.1),
-                // and never a clean end: `h3` would reach an assert (review H3-X-101).
+                // and never a clean end: `h3` would reach an assert.
                 if self.reader.cut() {
                     return Poll::Ready(Err(self.breached(Breach::Cut)));
                 }

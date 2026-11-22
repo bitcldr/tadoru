@@ -3,8 +3,7 @@
 //! A zone file holds each record as words: the owner, the lifetime, the class, the type, and then
 //! the words of the data. The tokenizer of `zone` cuts a file into words, and this module reads the
 //! words of the data into an [`RData`]. The writer is the [`Display`](core::fmt::Display) of
-//! [`RData`], so the reader and the writer of one type sit in one crate, beside its wire codec
-//! (`docs/00-project/02-decisions.md`, ADR-066).
+//! [`RData`], so the reader and the writer of one type sit in one crate, beside its wire codec.
 //!
 //! Nothing here knows a line number. The caller has it, and it adds it to the [`TextError`] that
 //! comes back, as it does for [`Name::from_text`].
@@ -160,7 +159,7 @@ impl RData<'_> {
     ///
     /// Every type reads from the generic form of RFC 3597 section 5 as well: `\# <length> <hex>`.
     /// The bytes go through the wire codec of the type, so `TYPE5 \# ...` is a CNAME and is held
-    /// to the rules of one (ADR-066). A type that this build does not know stays opaque.
+    /// to the rules of one. A type that this build does not know stays opaque.
     pub fn from_text(
         rtype: RecordType,
         words: &[Word],
@@ -176,8 +175,7 @@ impl RData<'_> {
             Some((first, rest)) if !first.quoted && first.text == "\\#" => generic(rtype, rest)?,
             _ => Self::from_words(rtype, words, origin)?,
         };
-        // The rules of the type hold in both forms, so the generic form cannot step around one
-        // (ADR-066).
+        // The rules of the type hold in both forms, so the generic form cannot step around one.
         match rules_broken(&rdata) {
             Some(rule) => Err(TextError::BreaksRule { rtype, rule }),
             None => Ok(rdata),
@@ -619,8 +617,8 @@ pub const LIFETIME_UNITS: [(u8, u64); 5] = [
 ];
 
 /// A lifetime in seconds, as a master file writes it: a number of seconds, or numbers each with a
-/// unit, as BIND, Knot and the reference server write `1h30m` and `2d`
-/// (`09-authoritative-zones/04-zone-files.md`). No RFC defines the units. Each of `w`, `d`, `h`, `m`
+/// unit, as BIND, Knot and the reference server write `1h30m` and `2d`.
+/// No RFC defines the units. Each of `w`, `d`, `h`, `m`
 /// and `s` reads in any case, and the numbers add up in any order, as BIND reads them: `30m1h` is
 /// 5400. The last number carries its unit, so `1h30` is refused, as BIND refuses it. A total past
 /// `u32::MAX` is refused. A writer writes the seconds back.
@@ -1768,7 +1766,7 @@ mod tests {
     }
 
     /// A known type in the generic form of RFC 3597 section 5 is that type, through its wire
-    /// codec (ADR-066). The hex can stand in several words.
+    /// codec. The hex can stand in several words.
     #[test]
     fn a_known_type_in_the_generic_form_is_that_type() {
         let name = |text: &str| Name::from_text(text).unwrap();

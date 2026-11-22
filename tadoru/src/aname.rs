@@ -1,5 +1,5 @@
 //! The flattening task: it looks up the targets of each ANAME owner and keeps the set of its
-//! addresses in [`pipeline::flattened::Flattened`] (`09-authoritative-zones/03-aname.md`).
+//! addresses in [`pipeline::flattened::Flattened`].
 //!
 //! One task holds a timer per owner. A lookup asks for A and AAAA of each target through the query
 //! path, as the server itself, and joins the addresses of all targets into one set. The set is

@@ -218,7 +218,7 @@ fn a_new_set_takes_the_default() {
     assert_eq!(at(&after, "new"), ids(&[a("new", 40, 900)]));
 }
 
-/// Rule 4 for the type NS (ADR-334 point 9): a new NS set that no line gives a lifetime takes the
+/// Rule 4 for the type NS: a new NS set that no line gives a lifetime takes the
 /// lifetime of NS, and a new set of another type in the same request keeps the default. The
 /// control is the same request with one lifetime for both. Rules 2 and 3 still come first: the
 /// NS set of the apex keeps the lifetime it is served with, and an add that states one gives it.
@@ -815,7 +815,7 @@ fn matrix_refusal(lists: Lists) -> EditRefusal {
     }
 }
 
-/// The aliases and the data at one name, each refusal with its line (ADR-095 Decision 3).
+/// The aliases and the data at one name, each refusal with its line.
 #[test]
 fn an_alias_and_data_never_share_a_name() {
     let add0 = line(EditList::Add, 0);

@@ -1,5 +1,5 @@
-//! The server warns where the device of a listener that it serves is gone
-//! (`11-console-parity/06-transport-settings.md`, task 18), and its health says so (task 18b). The
+//! The server warns where the device of a listener that it serves is gone,
+//! and its health says so. The
 //! unit tests of `tadoru/src/listeners/device/tests.rs` hold the pass and the watch. This test
 //! holds the wiring in `start` that runs the watch and hands its report to the API: the binary
 //! runs in a user and network namespace of its own, with a dummy device, and the test deletes that
@@ -64,8 +64,8 @@ const COMMAND: Duration = Duration::from_secs(20);
 /// How long the pipes of a command can stay open after it ends.
 const PIPES: Duration = Duration::from_secs(1);
 
-/// Run `command` to its end with its output, or kill its process group and reap it at `limit`
-/// (reviews DG-X-104 and DG-Z-003). The command leads a process group of its own, so a process
+/// Run `command` to its end with its output, or kill its process group and reap it at `limit`.
+/// The command leads a process group of its own, so a process
 /// that it started dies with it and lets go of its pipes. Its output is read beside the wait, so a
 /// command that writes much never blocks on a full pipe, and the readers get [`PIPES`] from the
 /// end of the command. A reader that a process outside the group holds is left behind.
@@ -133,7 +133,7 @@ fn bounded(command: &mut Command, limit: Duration) -> Result<std::process::Outpu
 }
 
 /// The next line of the log that `pick` takes, before `deadline`. The deadline is checked before
-/// each receive, so a flood of other lines cannot hold the wait past it (review DG-X-104).
+/// each receive, so a flood of other lines cannot hold the wait past it.
 fn wait_for(
     lines: &mpsc::Receiver<String>,
     deadline: Instant,
@@ -166,7 +166,7 @@ fn runs(pid: &str) -> bool {
 
 /// A command that does not end is killed at its limit with its process group, and reaped: its
 /// shell has no entry in `/proc` once the call returns, and the `sleep` that the shell started is
-/// not running within 5 seconds, once the system reaps it (review DG-Z-002). Control: a command
+/// not running within 5 seconds, once the system reaps it. Control: a command
 /// that ends gives its output. The bound of 20 seconds watches the whole test alone.
 #[test]
 fn a_command_that_stalls_is_killed_with_its_group() {
@@ -205,7 +205,7 @@ fn a_command_that_stalls_is_killed_with_its_group() {
 }
 
 /// A wait whose deadline has passed takes no line, though a line that it would take is queued
-/// already, so a flood of lines cannot hold it past its deadline (review DG-Z-002). Control: the
+/// already, so a flood of lines cannot hold it past its deadline. Control: the
 /// same line with a deadline to come is taken.
 #[test]
 fn a_wait_takes_no_line_past_its_deadline() {
@@ -225,7 +225,7 @@ fn a_wait_takes_no_line_past_its_deadline() {
 /// start line. Once the test deletes the device, the server writes the warning of the watch, with
 /// the entry, the list, and the sockets of each transport. Then `tadoru health --json` and
 /// `tadoru health`, run in the namespace against the runtime root of the server, give the entry of
-/// `listener_devices`, written by hand, and the part of the line, both with exit code 0 (task 18b).
+/// `listener_devices`, written by hand, and the part of the line, both with exit code 0.
 #[test]
 fn the_server_warns_where_the_device_of_a_listener_is_gone() {
     let probe = bounded(

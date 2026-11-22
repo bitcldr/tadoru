@@ -106,7 +106,7 @@ pub fn places_hold(text: &str, escapes: &[(usize, usize)]) {
 }
 
 /// `text` with the backslash at each place of `escapes` written as `\013`, as `Document::apply`
-/// writes it (ADR-174 point 5): the CR stays as the blank of the line end, and the word keeps byte
+/// writes it: the CR stays as the blank of the line end, and the word keeps byte
 /// 13.
 pub fn with_decimal_escapes(text: &str, escapes: &[(usize, usize)]) -> String {
     let mut out = String::with_capacity(text.len() + 3 * escapes.len());

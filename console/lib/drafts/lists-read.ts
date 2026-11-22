@@ -1,4 +1,4 @@
-// The read of a file of lists under a draft of lists, on the query of the file (07-server-state.md).
+// The read of a file of lists under a draft of lists, on the query of the file.
 // The hook of the Blocklists and Rules pages watches the query of blocking.toml, and the devices page
 // that of clients.toml. The hook lands each new answer on the draft with withListsRead of
 // lists-draft.ts.

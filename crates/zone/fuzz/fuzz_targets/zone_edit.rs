@@ -1,11 +1,11 @@
 //! Fuzz a record change of the API against a zone: a zone file and the lines of a request in, and
-//! one result for two orders of the request out, and never a panic (ADR-095 Decision 3).
+//! one result for two orders of the request out, and never a panic.
 //!
 //! The input is the text of `records.zone` at `home.arpa` up to the first NUL byte, then the lines
 //! of the request, one to a line of text. The first byte of a line names its list: `a` an add with
 //! no lifetime, `A` an add with the lifetime that its record states, `r` a removal, `f` a turn off,
 //! `n` a turn on, `t` a `set_ttl` item of the owner, the type and the lifetime of its record, and
-//! `p` a replace of the set of the owner and the type of its record (ADR-334 point 8). `N` is a
+//! `p` a replace of the set of the owner and the type of its record. `N` is a
 //! note, followed by a letter for its comment and one for its expiry time, each `k` to keep and
 //! `x` to clear, then its record. A comment set is the text after the last `;` of the line,
 //! unchecked, or `note <line>`. A time `s` is 2,000,000 plus the number of the line, after the
@@ -36,9 +36,9 @@
 //!   the zone before gives the zone after whole, and the same request again on the zone after is
 //!   unchanged: one outcome per line, each in effect, and the serial of the zone after. The
 //!   change carries the bound of the text: from the zone before and its bound, the bound of the
-//!   zone after, with the mark of each timed record (ADR-094, ADR-156 point 5).
-//! - The NS record of the apex with no expiry time (ADR-334 point 5), for a request with no note,
-//!   which the zone without the key cannot judge (review ZR-P-002). Where the text holds a line
+//!   zone after, with the mark of each timed record.
+//! - The NS record of the apex with no expiry time, for a request with no note,
+//!   which the zone without the key cannot judge. Where the text holds a line
 //!   that starts `;record_expiry`, the zone is read with `record_expiry`, so its `;expires=` marks
 //!   are expiry times, and the same text read without the key is the oracle. Where the oracle
 //!   applies the request and the apex it leaves serves no NS that has no expiry time in the zone
@@ -277,10 +277,10 @@ fn wire_data(rdata: &RData<'_>) -> Vec<u8> {
 
 /// The lifetime that the set of each add of `lists` has in `after`, from the request and the zone
 /// before alone: the `set_ttl` item of the set, else the lifetime that `before` serves it with,
-/// else the lifetime that an add of the set states, else 600 for an NS set and 300 for any other
-/// (ADR-095 Decision 3, ADR-334 point 9). A set that a turn on names is passed over, because its
+/// else the lifetime that an add of the set states, else 600 for an NS set and 300 for any other.
+/// A set that a turn on names is passed over, because its
 /// `;off` line gives the lifetime. A replaced set takes the lifetime that an add states before the
-/// lifetime served, and a turn on states none there (ADR-334 point 8).
+/// lifetime served, and a turn on states none there.
 fn check_lifetimes(before: &Zone, lists: &Lists, after: &Zone) {
     let key = |owner: &Name<'_>| owner.to_string().to_ascii_lowercase();
     for add in &lists.add {
@@ -553,7 +553,7 @@ fn apex_ns_left(keyed: &Zone, lists: &Lists) -> Vec<(Name<'static>, RData<'stati
 }
 
 /// The rule of the NS of the apex with no expiry time for a request with notes, in a zone with the
-/// key (review ZR-A-003), against a model that shares no code with the planner: the NS records
+/// key, against a model that shares no code with the planner: the NS records
 /// that the apex keeps, each with its time after the request, that of its note by keep, clear and
 /// set over its time before, else its time before, and none for a new one. The request is
 /// `apex-ns-expiry` exactly where the model leaves no NS without a time, unless a rule before it
@@ -625,7 +625,7 @@ fn notes_explained(keyed: &Zone, lists: &Lists, judged: &Result<Edited, EditErro
 }
 
 /// The result `judged` of a request `lists` on `keyed`, a zone with expiry times, against
-/// `oracle`, its result on the same text without them (ADR-334 point 5). Where the oracle leaves
+/// `oracle`, its result on the same text without them. Where the oracle leaves
 /// an apex with no NS that `keyed` holds without an expiry time, the request is `apex-ns-expiry`.
 fn expiry_explained(
     keyed: &Zone,
@@ -765,14 +765,14 @@ fuzz_target!(|data: &[u8]| {
             let transaction = Transaction::change(1, serials, 0, [0; 16], &applied.change)
                 .expect("a frame that writes every time of the change");
             let replayed = before.replay(&transaction).expect("the change replays");
-            // Every time of the zone after is the time of a record that it serves (ADR-156).
+            // Every time of the zone after is the time of a record that it serves.
             assert!(
                 applied.zone.times_are_held(),
                 "a time of a record that the zone lacks"
             );
             assert_eq!(replayed, applied.zone, "the replay");
             // The bound of the text after is the bound before, carried by the change, with the
-            // mark of each timed record (ADR-094, ADR-156 point 5).
+            // mark of each timed record.
             assert_eq!(
                 applied
                     .change

@@ -49,7 +49,7 @@ const COLUMN_CLASS: Readonly<Record<ColumnId, ColumnClass>> = {
 const features = tableFeatures({})
 const helper = createColumnHelper<typeof features, JoinedRow>()
 
-// The class of the mark at the left edge of a changed row (ADR-040).
+// The class of the mark at the left edge of a changed row.
 const MARK_CLASS: Readonly<Record<Mark, string>> = {
   new: "border-l-primary",
   changed: "border-l-primary",

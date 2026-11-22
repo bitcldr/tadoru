@@ -23,7 +23,7 @@ const NO_ASK: SearchAsk = { name: "", client: "" }
 // Search lists: what the blocking test does with one name for one device (docs/07-parity/
 // 04-tools.md). The view is in the query string. When it holds a name and a device, the page
 // searches at once, so a link or a reload shows the answer. The page writes nothing, and it does
-// not poll, because the server runs one search at a time (ADR-009).
+// not poll, because the server runs one search at a time.
 export function SearchLists() {
   const { t } = useTranslation()
   // The tab is a view of the answer, so the form and the search do not read it.

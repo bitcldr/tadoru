@@ -455,7 +455,7 @@ pub const FORWARDERS: &[ForwarderProfile] = &[
     // Evidence, read on 2026-11-15:
     // - The plain addresses, under "Unfiltered": https://docs.controld.com/docs/free-dns. The
     //   filters, "Nothing blocked": https://controld.com/free-dns. No encrypted entry: the pages
-    //   give a host name for the encrypted service and no address of it (review FC-A-002).
+    //   give a host name for the encrypted service and no address of it.
     // - dnssec and ecs are unknown: the pages say nothing of them for the free resolvers.
     ForwarderProfile {
         id: "controld-unfiltered",
@@ -474,7 +474,7 @@ pub const FORWARDERS: &[ForwarderProfile] = &[
     // Evidence, read on 2026-11-15:
     // - The plain addresses, under "Malware": https://docs.controld.com/docs/free-dns. The filters,
     //   "Blocks known dangerous sites": https://controld.com/free-dns. No encrypted entry: the
-    //   pages give a host name for the encrypted service and no address of it (review FC-A-002).
+    //   pages give a host name for the encrypted service and no address of it.
     // - dnssec and ecs are unknown: the pages say nothing of them for the free resolvers.
     ForwarderProfile {
         id: "controld-malware",

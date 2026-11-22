@@ -190,7 +190,7 @@ fn the_dry_run_gives_the_rows_of_the_run() {
 }
 
 /// The dry run holds the names of the witness here to a regular file of one name before it copies
-/// anything, as the preflight does (ADR-317 point 3): a link at `serials.sqlite` refuses it, and
+/// anything, as the preflight does: a link at `serials.sqlite` refuses it, and
 /// the file that the link names keeps its octets. The control: the regular file of the tests
 /// above.
 #[test]

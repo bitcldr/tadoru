@@ -1,4 +1,4 @@
-//! The capture of the log in a test (task 31 of `11-console-parity/02-allow-and-block-lists.md`).
+//! The capture of the log in a test.
 //!
 //! `tracing` keeps one interest per log line for the whole process. Where one subscriber alone is
 //! registered, the first thread that meets a line decides that interest by its own subscriber. A

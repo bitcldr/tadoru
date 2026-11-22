@@ -173,7 +173,7 @@ impl Snapshot {
     }
 
     /// The seq to send in `after` at the next poll, so that the poll starts past each line that
-    /// this read looked at, matched or not (review LG-A-002). After a cursor: the newest line of
+    /// this read looked at, matched or not. After a cursor: the newest line of
     /// the page where more lines match, else the newest line of the ring, and never below the
     /// cursor. The newest lines: the newest line of the ring. Before a cursor: the newest line of
     /// the page. `None` where the ring and the page are empty. A page that task 8 cuts shorter

@@ -11,7 +11,7 @@
 //! is their pages. A rollback or a crash takes the change back with the writes.
 //!
 //! Until a measure sets it, the count is not known. It still sums the changes, so a measure on
-//! a snapshot that read the count adds the difference that it found (ADR-323).
+//! a snapshot that read the count adds the difference that it found.
 
 use std::io::Read;
 

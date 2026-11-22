@@ -195,7 +195,7 @@ mod doors {
 /// the console, which only the table of `build.rs` writes (the API's own policy is
 /// `default-src 'none'`), and three lines of `console/public/theme.js`, which Vite copies into
 /// `console/out/` byte for byte. The test reads that one source file. It never reads
-/// `console/out/`, and a plain build reads nothing of the console (ADR-351).
+/// `console/out/`, and a plain build reads nothing of the console.
 fn plain_marks() -> Vec<String> {
     let theme = std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../console/public/theme.js"),

@@ -47,7 +47,7 @@ fn archive_with_a_query_log(dir: &Path, roots: &Roots) -> PathBuf {
 
 /// The query log runs in memory here, and the state root holds a file of it, an old copy: the
 /// restore refuses before its mark, names the file, and leaves `telemetry.place` and the old copy
-/// byte for byte (decision 717). Once the old copy is removed, the same restore goes on, and
+/// byte for byte. Once the old copy is removed, the same restore goes on, and
 /// `telemetry.place` names the state root with the store in memory as its pending record. Break:
 /// drop the look of the old copy, and the restore writes over it.
 #[test]
@@ -134,8 +134,8 @@ fn a_restore_with_a_damaged_place_leaves_the_query_log_out() {
 }
 
 /// A directory at `telemetry.place.new` refuses the restore before its mark, with the name and the
-/// way out, and changes nothing; once it is removed, the same restore goes on and writes the place
-/// (review PB-X-201). Break: drop the look in the plan, and the restore stops after its mark at each
+/// way out, and changes nothing; once it is removed, the same restore goes on and writes the place.
+/// Break: drop the look in the plan, and the restore stops after its mark at each
 /// run.
 #[test]
 fn a_directory_at_the_new_place_file_refuses_the_restore_before_its_mark() {
@@ -170,7 +170,7 @@ fn a_directory_at_the_new_place_file_refuses_the_restore_before_its_mark() {
 
 /// A restore that moves the query log from memory to the state root, where the runtime root that
 /// held the store in memory is another directory now, in this boot, and the record holds an older
-/// copy in memory beside it (tasks 17e and 17f). The preview and the run each say that the store can
+/// copy in memory beside it. The preview and the run each say that the store can
 /// stay as an old copy at its old path, with the reason and no path of a runtime root, and that the
 /// record of the older copy ends. The place written keeps the store that ran as its old copy, and
 /// nothing of the older one. Breaks: judge the copy by the directory at its name alone, and no line

@@ -1,10 +1,9 @@
-//! `tadoru blocklist import` against a server that is running, and with none (11.02 task 27).
+//! `tadoru blocklist import` against a server that is running, and with none.
 //!
 //! The built binary runs as the server and as the command. One test puts a relay of its own in
 //! front of the socket of the server, which drops the answer of the first import after the server
 //! wrote it, so the command sends the import again with its key. With a restart of the server over
-//! the same roots between the two tries, the ledger of the server still gives the first answer
-//! (decision 674, review IC-P-002).
+//! the same roots between the two tries, the ledger of the server still gives the first answer.
 
 // A test panics where a program would answer, and the message says which step failed.
 #![allow(clippy::expect_used)]
@@ -302,7 +301,7 @@ fn connected(
 }
 
 /// The socket at `path` by `connect`, within [`RELAY_WAIT`], or none. The connect is dropped, and
-/// so cancelled, at the deadline or at `stopped` (review IC-K-002).
+/// so cancelled, at the deadline or at `stopped`.
 fn connect_within(
     runtime: &tokio::runtime::Runtime,
     connect: Connect,
@@ -328,7 +327,7 @@ fn connect_within(
 /// `drops` names after reading them whole, so the server has written them. It says so on `dropped`
 /// each time. With [`Drops::FirstPost`] it then waits for `go`, or for its stop, before the next
 /// request. Each read, write and connect has a deadline, and the worker ends within a few
-/// milliseconds of its stop where it waits for a connection (review IC-X-003).
+/// milliseconds of its stop where it waits for a connection.
 fn relay(
     front: &Path,
     back: PathBuf,
@@ -448,7 +447,7 @@ fn ends_in_time(guard: Relay) {
 }
 
 /// A relay that dropped the answer of a `POST` and waits for `go` ends when it is dropped, with no
-/// `go` (review IC-K-003). Break: wait for `go` alone, and the drop waits 120 seconds.
+/// `go`. Break: wait for `go` alone, and the drop waits 120 seconds.
 #[test]
 fn a_relay_that_waits_for_go_ends_when_it_is_dropped() {
     let dir = tempfile::tempdir().expect("a temporary directory");

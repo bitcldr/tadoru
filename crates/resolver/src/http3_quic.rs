@@ -1,22 +1,22 @@
 //! The QUIC streams that `h3` runs on, over quinn, for the client of DNS over HTTPS on HTTP/3.
 //!
-//! `h3` is the library of HTTP/3 and quinn the library of QUIC (ADR-001). This module is the glue
+//! `h3` is the library of HTTP/3 and quinn the library of QUIC. This module is the glue
 //! between the two: the traits of `h3::quic` over the connection and the streams of quinn. It parses
 //! no frame of HTTP/3 and no QPACK, and it knows no DNS. It takes the place of `h3-quinn` for the
-//! client alone, for three rules that `h3-quinn` 0.0.10 does not keep (ADR-360, decision 660):
+//! client alone, for three rules that `h3-quinn` 0.0.10 does not keep:
 //!
 //! - A read never takes its stream away. `h3-quinn` moves the stream into a read that waits, and a
-//!   stop of the stream then finds none and panics (review H3C-P-001). Here a read polls the stream
+//!   stop of the stream then finds none and panics. Here a read polls the stream
 //!   in place, so a stop, an ID and a drop always find it.
 //! - Each stream of the peer takes a bound of octets. `h3` buffers a whole frame other than DATA
 //!   before it decodes it, and each read gives the peer more credit, so the receive windows alone do
-//!   not bound that buffer (review H3C-P-003). A request stream takes at most
+//!   not bound that buffer. A request stream takes at most
 //!   [`REQUEST_STREAM_MOST`] octets, and a unidirectional stream of the peer at most
 //!   [`PEER_STREAM_MOST`] in its life. Past its bound, a read fails as an internal error, which
 //!   closes the connection with `H3_INTERNAL_ERROR`.
 //! - A request stream that drops before its own end resets its send side and stops its receive
 //!   side with `H3_REQUEST_CANCELLED` (RFC 9114 section 4.1.1), in every phase, also while `h3`
-//!   writes its HEADERS (review H3C-P-002). quinn's own drop finishes the send side, so a server
+//!   writes its HEADERS. quinn's own drop finishes the send side, so a server
 //!   would go on with a query that nobody waits for.
 //!
 //! The stream of a request marks [`Opened`] when quinn opens it, so the caller counts a query as
@@ -24,7 +24,7 @@
 //!
 //! `resolver::testing::Peer::over_http3`, a server of the tests of other crates, runs the server
 //! of `h3` on this glue too. Its request streams then take the drop rules of a client, which no
-//! such test reads (review H3C-A-011).
+//! such test reads.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -513,7 +513,7 @@ impl quic::RecvStream for RecvStream {
             self.ended = true;
             // A request stream stops. A stream of the peer does not: RFC 9114 section 6.2.1 keeps
             // a receiver from asking the sender to close the control stream, and the error closes
-            // the connection all the same (review H3C-A-008).
+            // the connection all the same.
             if self.request {
                 let _ = self.stream.stop(code(Code::H3_EXCESSIVE_LOAD.value()));
             }

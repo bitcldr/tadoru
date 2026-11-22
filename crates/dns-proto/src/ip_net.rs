@@ -14,7 +14,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 ///
 /// In `dns-proto` because `config`, which checks a written one, `pipeline`, which asks whether a
 /// client's address falls inside one, and `zone`, whose update policy names them, need the same
-/// shape, and `zone` depends on `dns-proto` alone (ADR-073). `05-client-identity.md` names this
+/// shape, and `zone` depends on `dns-proto` alone. `05-client-identity.md` names this
 /// shape `IpNet`, so it carries that name here rather than a second one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IpNet {
@@ -67,8 +67,7 @@ impl IpNet {
     /// How many bits decide the range.
     ///
     /// The client table sorts by this, longest first, so the first range that
-    /// contains an address is the most specific one that does
-    /// (`05-client-identity.md`).
+    /// contains an address is the most specific one that does.
     pub fn prefix(&self) -> u8 {
         self.prefix
     }
@@ -109,7 +108,7 @@ impl IpNet {
     /// covered by anything.
     ///
     /// The one reading of a list of clients inside another, for `config`, which checks a
-    /// revision, and `pipeline`, which checks a lookup (`09-authoritative-zones/03-aname.md`).
+    /// revision, and `pipeline`, which checks a lookup.
     pub fn union_covers(outer: &[IpNet], inner: &[IpNet]) -> bool {
         inner.iter().all(|net| {
             let (six, first, last) = net.bounds();
@@ -157,7 +156,7 @@ impl std::fmt::Display for IpNet {
 /// The one rule for every reader that must keep one spelling per client: a list of client rules
 /// refuses such an entry, because a client of it arrives as an IPv4 address, and the client
 /// address that a proxy or a load balancer names is refused in the compatible form, which no
-/// client rule can name (`08-encrypted-transports/07-proxy-protocol.md`).
+/// client rule can name.
 pub fn embeds_ipv4_address(address: IpAddr) -> bool {
     let IpAddr::V6(six) = address else {
         return false;
@@ -185,8 +184,8 @@ pub fn embeds_ipv4_address(address: IpAddr) -> bool {
 /// In `dns-proto`, beside [`IpNet`], because three crates hold the same rule: the recursive walk
 /// refuses to ask a name server at such an address, the configuration reader refuses a root hint
 /// at one, and `zone` refuses a static stub that names one, and `zone` depends on `dns-proto`
-/// alone (ADR-073). `tadoru_core::destination` names it from here. A second copy of the list is
-/// how two of them come to disagree (`05-recursive-resolver/01-iterative-resolution.md`).
+/// alone. `tadoru_core::destination` names it from here. A second copy of the list is
+/// how two of them come to disagree.
 pub fn sendable(address: IpAddr) -> bool {
     match address.to_canonical() {
         IpAddr::V4(four) => {

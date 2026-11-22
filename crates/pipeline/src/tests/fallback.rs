@@ -1,5 +1,5 @@
 //! The chase of a forwarded answer offers what the question offers: 1232 once a datagram of the
-//! question that offered more was lost (task 9d of `11-console-parity/06-transport-settings.md`).
+//! question that offered more was lost.
 //! The upstream sits behind a path that drops each datagram larger than 1232 bytes where the
 //! offer let it go whole, cuts a reply larger than the offer with TC, and answers whole over TCP.
 
@@ -291,7 +291,7 @@ async fn the_walk_from_the_root_asks_a_chain_question_at_the_offer_of_the_questi
 }
 
 /// An alias out of a validating `[[forward]]` into a name of the ordinary route, where the ordinary
-/// route is the walk from the root (task 9g, review EM-A-004). The first datagram to the forward,
+/// route is the walk from the root. The first datagram to the forward,
 /// at 4096, is lost, and the second, at 1232, comes back cut and is read over TCP. The alias leaves
 /// for `www.target`, which the walk from the root asks as a later half of the question, through
 /// `Iteration::resolve_sharing`. Every datagram that the root hears offers 1232: priming, its keys,

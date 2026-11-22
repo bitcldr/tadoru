@@ -106,7 +106,7 @@ impl RecvStream for Source {
                 Ok(Room::Read(room)) => room,
             };
             // The pause comes before each read, also inside a frame that is gathered, so a call can
-            // end with part of a frame in the glue (review H3-Y-001).
+            // end with part of a frame in the glue.
             self.reads += 1;
             if self.pauses && self.reads.is_multiple_of(3) {
                 self.paused_with = Some(self.gathered.len());
@@ -390,7 +390,7 @@ fn the_glue_gathers_at_most_one_frame() {
 }
 
 /// A pause inside a frame that is gathered leaves the part in the glue and nothing in `h3`, and the
-/// frame goes on once, whole (review H3-Y-001).
+/// frame goes on once, whole.
 #[test]
 fn a_pause_inside_a_gathered_frame_leaves_nothing_in_h3() {
     let mut input = vec![0x01, 0x40, 0x40];

@@ -2,7 +2,7 @@
 //! deleted and cleared values that the pages still in use keep go with the old file (ADR-330,
 //! `docs/03-config-store-and-api/08-state-stores.md`, "The rewrite with the server stopped").
 //!
-//! The locks come in the order of a restore (ADR-176): the claim of the state root, the mark of a
+//! The locks come in the order of a restore: the claim of the state root, the mark of a
 //! restore, then the gate and the lock of the accounts where `auth.sqlite` is chosen. The state
 //! crate holds each file itself, from before its copy to after its rename.
 
@@ -111,8 +111,8 @@ fn rewrite_reporting(roots: &Roots, only: &[RewriteStore]) -> Result<(), String>
             state::backup::unfinished_path(&roots.state.path).display()
         ));
     }
-    // An account command writes `auth.sqlite` beside a running server with no claim of the root
-    // (ADR-026), so the claim alone does not keep it out. Only where `auth.sqlite` is chosen, so a
+    // An account command writes `auth.sqlite` beside a running server with no claim of the root,
+    // so the claim alone does not keep it out. Only where `auth.sqlite` is chosen, so a
     // rewrite of the query log does not wait for one.
     let _accounts = match chosen.contains(&Store::Auth) {
         true => Some(accounts_lock(roots, "rewrite", |waiting| {
@@ -128,9 +128,9 @@ fn rewrite_reporting(roots: &Roots, only: &[RewriteStore]) -> Result<(), String>
     });
     root.still_here().map_err(|error| error.to_string())?;
 
-    // The query log only in the state root (decision 720, task 18b). In memory mode the files of the
+    // The query log only in the state root. In memory mode the files of the
     // query log in the state root are the old copy of a change, which no sweep, look or rewrite
-    // touches (ADR-363), so the run refuses before any of them.
+    // touches, so the run refuses before any of them.
     if chosen.contains(&Store::Telemetry) {
         match state::telemetry::place_file::query_log_root(&roots.state.path) {
             state::telemetry::place_file::QueryLogRoot::State => {}
@@ -248,7 +248,7 @@ fn rewrite_reporting(roots: &Roots, only: &[RewriteStore]) -> Result<(), String>
 }
 
 /// The refusal of `refused`, which stopped the run, with the stores that it rewrote before and the
-/// stores that it did not reach, as the maintainer chose (ADR-330).
+/// stores that it did not reach, as the maintainer chose.
 fn stopped(problem: &str, rewrote: &[Store], refused: Store, after: &[Store]) -> String {
     let names = |stores: &[Store]| match stores {
         [] => String::from("none"),
@@ -422,7 +422,7 @@ mod tests {
 
     /// Wait for the rewrite to say that it waits for the lock. The wait has a deadline of 30
     /// seconds. Where the sender is gone with nothing sent, the rewrite ended first, so it is
-    /// joined and its end is the answer (RW-C-003): a thread that is still on its way out has
+    /// joined and its end is the answer: a thread that is still on its way out has
     /// dropped its sender, and "finished" is not yet true. Where the deadline passes, the answer
     /// says whether the rewrite ended.
     fn told_or_why(

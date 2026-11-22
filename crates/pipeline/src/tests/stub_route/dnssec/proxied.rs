@@ -1,4 +1,4 @@
-//! A `[[forward]]` through the outbound proxy (`11-console-parity/08-outbound-proxy.md`, task 12b).
+//! A `[[forward]]` through the outbound proxy.
 //!
 //! Each forward through the proxy goes to an address of TEST-NET, where no server of this machine
 //! listens, or to a name under `.invalid`. The one direct forward is the inner forward of
@@ -346,7 +346,7 @@ fn www_corp_with_subnet() -> Vec<u8> {
 /// servers of the walk, for a client whose own query carries one. The server of the zone answers
 /// through the tunnel and hears no option. The control, in the same service: the root refers
 /// `other.test` to a server on loopback, and the walk of a name in it for the same client sends
-/// the option there (review PF-A-103). The root itself never carries one (RFC 7871 section 12.1).
+/// the option there. The root itself never carries one (RFC 7871 section 12.1).
 /// Breaks: set an option on every question of `ask_elsewhere` (the guard of `resolver` then fails
 /// the query), and remove that guard too (the option reaches `dc`). Stop the fixture from reading
 /// the option, and the control fails.
@@ -422,9 +422,9 @@ async fn a_forward_with_no_upstream_answers_servfail_and_asks_nobody() {
 
 /// A reload that moves a validating `[[forward]]` from SOCKS5 proxy A to proxy B, with the same
 /// TLS entry and the same ordinary list, moves the cache generation, because the route of each
-/// forward is in the identity of the answers (task 15 of `08-outbound-proxy.md`, decision 798),
+/// forward is in the identity of the answers,
 /// and gives the forward a new history and a new trust epoch, so its answer of the old route is
-/// not read: the next question goes to `dc` again, through proxy B (review PF-P-002). The entry
+/// not read: the next question goes to `dc` again, through proxy B. The entry
 /// stays TLS on both routes, so the route alone makes the change. Break: leave the route of a
 /// forward out of the identity (the generation stays). The trust epoch alone is tested where the
 /// identity stays, in [`a_forward_with_another_user_keeps_the_generation_and_takes_a_new_epoch`].
@@ -518,9 +518,9 @@ async fn a_forward_on_the_same_proxy_keeps_its_history_and_its_answers() {
 
 /// A question that started on proxy A and ends after the reload to proxy B stores its answer
 /// under the old trust epoch, and the next question does not read it: it goes to `dc` again,
-/// through proxy B (review PF-P-002). Proxy A holds its answer to `CONNECT` until the reload has
+/// through proxy B. Proxy A holds its answer to `CONNECT` until the reload has
 /// run. Each wait has a deadline of 10 s, and the old question 20 s. The reload moves the cache
-/// generation too, because the route of the forward is in the identity (decision 798), so the late
+/// generation too, because the route of the forward is in the identity, so the late
 /// answer is stored under the old generation as well. Break: compare the entries alone in the keep
 /// of `build_suffix_forwarders` and leave the route out of the identity (the next question reads
 /// the late answer).
@@ -600,7 +600,7 @@ fn insecure_forward(suffix: &str, to: Entry) -> Forward {
 /// `CONNECT`: it answers SERVFAIL, and the failure is held for `failure_ttl`, so a client of
 /// another prefix gets it with no new question to proxy A. A reload to proxy B, which tunnels,
 /// moves the cache generation, so the failure of A is not read, and the question of a third client
-/// answers through B (review PF-A-101, decision 798). Each client asks once, from a prefix of its
+/// answers through B. Each client asks once, from a prefix of its
 /// own, so the hold of one second of a costly failure for its prefix plays no part. Break: leave
 /// the route out of the identity of the answers (the generation stays, and the held failure of A
 /// answers SERVFAIL).
@@ -641,9 +641,9 @@ async fn a_forward_that_does_not_validate_reads_no_failure_of_its_old_proxy() {
 
 /// A reload that changes the user of the route of a validating `[[forward]]` alone, on one HTTP
 /// proxy, keeps the cache generation, because the identity of the answers holds whether a user is
-/// set and never the user (review PW-P-009). The route differs, so the forward takes a new history
+/// set and never the user. The route differs, so the forward takes a new history
 /// and a new trust epoch, and its answer of the old user is not read: the next question goes to
-/// `dc` again (decision 716). Break: compare the entries alone in the keep of
+/// `dc` again. Break: compare the entries alone in the keep of
 /// `build_suffix_forwarders` (the old epoch answers from the cache), or write the user in the
 /// identity (the generation moves).
 #[tokio::test]

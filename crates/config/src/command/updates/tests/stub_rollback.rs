@@ -75,7 +75,7 @@ fn stub_over(target: Target) -> (tempfile::TempDir, ConfigManager, Arc<Live>, u6
 /// A rollback that changes a stub with each trace of a journal, to other stub settings or to a
 /// primary, is refused with the words of ADR-332 and leaves the revision, the files, the journal
 /// and the rows of the history as they were. The refused rollback is a row that says `failed`,
-/// with its revision spent (SR-P-006). Control: the same rollback with no trace lands. Breaks: the
+/// with its revision spent. Control: the same rollback with no trace lands. Breaks: the
 /// rule of a stub left out of the rollback; the trace of a rollback read from `files_held` alone,
 /// which reads no file and no ledger.
 #[test]
@@ -276,7 +276,7 @@ fn a_blind_rollback_over_a_stub_with_a_trace_is_refused() {
 
 /// A crash between the record of a refused rollback and its refusal leaves a row that the next
 /// start settles, and no revision that runs it; a crash after the refusal leaves the `failed` row.
-/// Either way the stub and its files stay, and the rollback sent again is refused again (SR-P-006).
+/// Either way the stub and its files stay, and the rollback sent again is refused again.
 #[test]
 fn a_crash_around_the_refusal_of_a_rollback_changes_no_stub() {
     for crash in [true, false] {

@@ -2,7 +2,7 @@
 //!
 //! Linux gives `CLOCK_BOOTTIME`. On macOS `CLOCK_MONOTONIC` counts sleep too, while `Instant`
 //! reads `CLOCK_UPTIME_RAW` there, which does not. Any other host falls back to `Instant`, and
-//! there a suspend reads as a step of the wall clock (ADR-156 point 9).
+//! there a suspend reads as a step of the wall clock.
 
 use std::time::Duration;
 

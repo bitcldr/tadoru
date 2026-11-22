@@ -28,9 +28,9 @@ pub enum QueryLogPlan {
     /// Into the state root with the other files. `place` is the `telemetry.place` that the run
     /// writes before the files, where the file is missing or names the runtime root. `old_copy` is
     /// what the next start reports of the store in memory that the move leaves, by the same look:
-    /// the copy, or an old place that does not read, such as a runtime root swapped in this boot
-    /// (task 17f). `unkept` is an older copy whose record the move ends, since the record keeps one
-    /// old copy only, so the server no longer reports it (task 17e, review RE-P-002).
+    /// the copy, or an old place that does not read, such as a runtime root swapped in this boot.
+    /// `unkept` is an older copy whose record the move ends, since the record keeps one
+    /// old copy only, so the server no longer reports it.
     StateRoot {
         place: Option<Recorded>,
         old_copy: Option<OldCopy>,
@@ -42,26 +42,25 @@ pub enum QueryLogPlan {
 /// state root of `root`, before the mark, and a refusal of the whole restore where the state root
 /// is not one to take the log, each with a way out. It reads, and writes nothing in the state root.
 /// Where the plan leaves the log of the archive out, it holds it back in `staged`, so no step of the
-/// restore reads, probes or puts it in place (review PB-A-210).
+/// restore reads, probes or puts it in place.
 ///
 /// 1. No log in the archive: [`QueryLogPlan::NotCarried`].
-/// 2. A configuration that keeps the log in memory: left out, and the log here stays as it is
-///    (decision 722).
+/// 2. A configuration that keeps the log in memory: left out, and the log here stays as it is.
 /// 3. A `telemetry.place` that does not read: left out, and the file is not written over.
 /// 4. A file that a rewrite of the query log held aside in the state root: refused, since the
-///    restored file would stand beside a publication that no sweep can prove (review PB-Q-003).
+///    restored file would stand beside a publication that no sweep can prove.
 /// 5. A move from memory to the state root, where `telemetry.place` names the runtime root: the
-///    state root must hold no file of the query log, which would be an old copy (decision 717).
+///    state root must hold no file of the query log, which would be an old copy.
 ///    And the store in memory must not be, hold or sit inside the state root, by the identities of
-///    the directories on both canonical paths, since its old copy could then never be reported
-///    (ADR-363 point 2, reviews PB-R-006 and PB-X-202). A record of the runtime root that is not
+///    the directories on both canonical paths, since its old copy could then never be reported.
+///    A record of the runtime root that is not
 ///    bound to this state root keeps the first refusal, and then takes a new id with no pending
-///    record and no old copy, since that store is of another state root (task 19a, ADR-371).
+///    record and no old copy, since that store is of another state root.
 /// 6. Where the run writes `telemetry.place`, a `telemetry.place.new` that is no file would stop
-///    that write after the mark at each run, so it refuses now (review PB-X-201).
+///    that write after the mark at each run, so it refuses now.
 ///
 /// The old copy and the older copy that the record cannot keep come from the look of the start, on
-/// the record that the plan writes, so the restore says what the next start reports (task 17f).
+/// the record that the plan writes, so the restore says what the next start reports.
 pub fn plan_query_log(
     staged: &mut Staged,
     root: &PinnedRoot,
@@ -109,7 +108,7 @@ fn plan_for(
     if !asides.is_empty() {
         let way_out = match in_memory {
             // The query log runs in memory, so no start sweeps the state root and no rewrite takes
-            // it: these files belong to the old copy there (review PB-A-204).
+            // it: these files belong to the old copy there.
             Some(_) => {
                 "They belong to an old copy of the query log, since it runs in memory. \
                         Remove them by hand, and run the restore again"
@@ -163,9 +162,9 @@ fn plan_for(
                 )));
             }
             // A record of the runtime root that is not bound to this state root names the store of
-            // another state root, such as the original of a copy, or one of a development build
-            // (task 19a, ADR-371). The refusal above stays for it, so no restore writes over rows
-            // on the disk (review SB-P-002). The state root then takes a new id, with no pending
+            // another state root, such as the original of a copy, or one of a development build.
+            // The refusal above stays for it, so no restore writes over rows
+            // on the disk. The state root then takes a new id, with no pending
             // record and no old copy: that store is never reported, so where it sits does not
             // matter.
             if !found.is_bound_to(identity) {
@@ -200,7 +199,7 @@ fn plan_for(
             };
             // What the next start reports, by its look: a copy that a reboot took, another
             // directory at its name under the same runtime root, or a directory that holds nothing
-            // is no copy (review PB-Y-203), and a runtime root that is missing, another mount or
+            // is no copy, and a runtime root that is missing, another mount or
             // another directory in this boot keeps it as an old place that does not read (task
             // 17f). An older copy that the record cannot keep is said only where a look still finds
             // it or cannot read it.
@@ -228,7 +227,7 @@ fn plan_for(
 }
 
 /// The plan, or a refusal where it writes `telemetry.place` and a `telemetry.place.new` stands as
-/// no file, which would stop that write after the mark at each run (review PB-X-201).
+/// no file, which would stop that write after the mark at each run.
 fn checked(plan: QueryLogPlan, state_root: &Path) -> Result<QueryLogPlan, StoreError> {
     if let QueryLogPlan::StateRoot { place: Some(_), .. } = &plan {
         match std::fs::symlink_metadata(state_root.join(PLACE_FILE_NEW)) {
@@ -261,7 +260,7 @@ thread_local! {
 
 /// Write `telemetry.place` that `plan` names, under the mark and before the files, through the
 /// descriptor of the pinned root, each step relative to it, and the sync of that descriptor: a
-/// root moved or swapped after the check takes no write (review PB-X-203). Nothing for another
+/// root moved or swapped after the check takes no write. Nothing for another
 /// plan.
 pub fn write_query_log_place(plan: &QueryLogPlan, root: &PinnedRoot) -> Result<(), StoreError> {
     let QueryLogPlan::StateRoot {
@@ -305,7 +304,7 @@ fn identity_of(directory: &Path) -> Result<(u64, u64), StoreError> {
 /// The names of the query log in the state root, with no link followed, and the octets of each that
 /// stands: the store, its side files, and the copy of a rewrite with its side files. Anything that
 /// stands at one of those names counts, a link, a directory or a side file with no main file among
-/// them (review PB-Q-006).
+/// them.
 fn old_copy_files(state_root: &Path) -> Result<Vec<(String, u64)>, StoreError> {
     let rewrite = format!("{}{}", crate::telemetry::FILE, crate::rewrite::COPY_SUFFIX);
     let mut names = Vec::new();
@@ -329,7 +328,7 @@ fn old_copy_files(state_root: &Path) -> Result<Vec<(String, u64)>, StoreError> {
 /// Whether `memory`, the directory of a store in memory, is, holds or sits inside `state_root`: by
 /// the identities of each directory on the canonical path of each, as the look of an old copy
 /// judges it (`old_copy::Watch::overlaps`), so a bind mount that gives one directory two paths is
-/// found too (review PB-X-202). A directory that is not there holds no store to report. Any other
+/// found too. A directory that is not there holds no store to report. Any other
 /// failure of the look refuses, with its reason.
 fn sits_with(memory: &Path, state_root: &Path) -> Result<bool, StoreError> {
     let memory = match std::fs::canonicalize(memory) {
@@ -354,7 +353,7 @@ fn sits_with(memory: &Path, state_root: &Path) -> Result<bool, StoreError> {
 }
 
 /// The identities that a test gives some paths in place of the file system's, as a bind mount of a
-/// directory gives it two paths (review PB-X-202).
+/// directory gives it two paths.
 #[cfg(test)]
 pub(super) mod identities_for_tests {
     use std::cell::RefCell;

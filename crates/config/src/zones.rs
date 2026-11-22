@@ -4,7 +4,7 @@
 //! and what kind it is. `records.zone` holds the records, as an RFC 1035 master file. Beside them,
 //! a zone can hold more `*.zone` files, which an `$INCLUDE` line reads in place. A zone
 //! edit is a revision with an audit row, a validation pass and a rollback, the same as any
-//! other file (ADR-005, ADR-013).
+//! other file.
 //!
 //! Shared. In a cluster every node answers the same names, because a zone is data rather than
 //! a fact about one machine.
@@ -19,9 +19,7 @@
 //! revision rather than half a zone.
 //!
 //! This module is the files: the names, the pairing and the refusals. The `zone` crate is the
-//! format and the lookup, and it opens nothing (`00-project/01-architecture.md`).
-//!
-//! See `docs/04-blocking-and-first-deploy/10-local-zone-lite.md`.
+//! format and the lookup, and it opens nothing.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -49,7 +47,7 @@ pub const RECORDS: &str = "records.zone";
 /// The kind of a zone whose `zone.toml` names none, and the kind of a zone made by the command line.
 ///
 /// A primary zone is one whose records are here. A stub zone is somewhere else, and this server
-/// knows its name servers (`09-authoritative-zones/07-zone-types.md`). Zone replication adds a
+/// knows its name servers. Zone replication adds a
 /// secondary, whose records come from another server. A file states its kind, because a file that
 /// says what it is does not change meaning when another kind arrives.
 pub const KIND: &str = "primary";
@@ -57,7 +55,7 @@ pub const KIND: &str = "primary";
 /// The word of a stub zone in `kind`.
 pub const STUB: &str = "stub";
 
-/// What `zone.toml` says a zone is, checked (`09-authoritative-zones/07-zone-types.md`).
+/// What `zone.toml` says a zone is, checked.
 ///
 /// Only [`validate_meta`] makes one, so every value holds what the checks let through.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,7 +98,7 @@ impl ZoneMeta {
 pub enum ZoneKind {
     /// The records are here, in `records.zone`.
     Primary,
-    /// The zone is somewhere else, and this server knows its name servers (ADR-072).
+    /// The zone is somewhere else, and this server knows its name servers.
     Stub(Stub),
 }
 
@@ -383,7 +381,7 @@ pub fn put<'a>(placement: &Placement, text: &'a str, into: &mut BTreeMap<ZoneId,
 ///
 /// `served` is `local_zones` from `server.toml`. A set with no zone in it still goes through
 /// here, because the zones this server answers itself are added on this path and a revision
-/// without an operator's zone still holds them (`11-first-deploy-safety.md`).
+/// without an operator's zone still holds them.
 ///
 /// Every rule of a set runs on the files here, those of the records included
 /// ([`assemble_unchecked`], then [`zone::UncheckedZones::check`]). A check of files that a
@@ -409,7 +407,7 @@ pub(crate) fn check(root: &Path, zones: zone::UncheckedZones) -> Result<Zones, C
 /// The budget is spent on the files as each zone compiles, so a set past it stops at the zone that
 /// passes it, rather than with every zone in memory. The rules of the records, such as an MX at a
 /// name that is an alias, wait for the set as a generation or the start serves it, with the
-/// journals replayed (`09-authoritative-zones/05-dynamic-updates.md`). The files alone can break
+/// journals replayed. The files alone can break
 /// such a rule where a journal mends it.
 pub fn assemble_unchecked(
     root: &Path,
@@ -589,7 +587,7 @@ pub(crate) fn one(root: &Path, id: &ZoneId, parts: &Parts<'_>) -> Result<Zone, C
 
 /// [`one`], with the key `record_expiry` on whatever `zone.toml` writes, and no warning in the log:
 /// for the check of a revision that turns the key off, which judges each `;expires=` mark of the
-/// files as the zone read it with the key (ADR-334 point 2). Files whose marks do not read with
+/// files as the zone read it with the key. Files whose marks do not read with
 /// the key are refused.
 pub(crate) fn one_with_expiry(
     root: &Path,
@@ -612,7 +610,7 @@ pub(crate) fn one_quietly(
 
 /// Whether `parts` read as a stub zone, with every check of a stub, and no warning in the log: for a
 /// look at what kind the files of a generation hold, whose reading for the server logged its
-/// warnings (review ZRP-P-001). Files that do not read say no.
+/// warnings. Files that do not read say no.
 pub(crate) fn reads_as_stub(root: &Path, id: &ZoneId, parts: &Parts<'_>) -> bool {
     // The kind of `zone.toml` first, so a primary is not read with its records for this.
     let stub = parts
@@ -635,7 +633,7 @@ enum Logging {
     Quiet,
 }
 
-/// Which key `record_expiry` a read of a zone takes (ADR-334 point 2).
+/// Which key `record_expiry` a read of a zone takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Key {
     /// The key that `zone.toml` writes, off where it writes none.
@@ -645,7 +643,7 @@ enum Key {
 }
 
 /// [`one`], with the [`zone::Document`] of its `records.zone` beside it, for the checkpoint of a
-/// zone, which writes a change back into that text (`04-zone-files.md`).
+/// zone, which writes a change back into that text.
 pub(crate) fn document_of(
     root: &Path,
     id: &ZoneId,
@@ -691,7 +689,7 @@ fn one_read(
 }
 
 /// One entry of the zones directory, read and checked: a zone with its records, or a stub zone
-/// with the rule of its route (`09-authoritative-zones/07-zone-types.md`).
+/// with the rule of its route.
 enum Entry {
     Zone(Box<(Zone, Option<zone::Document>)>),
     Stub(zone::StubZone, tadoru_core::StubRule),
@@ -726,7 +724,7 @@ fn read_entry(
     let policy = policy_of(&raw, &meta_path, checked.apex())?;
     let overrides = overrides_of(&raw, &checked, &meta_path)?;
     // The kind decides the pair. A stub that learns its servers holds no records, because the
-    // server reads only one of the two (`09-authoritative-zones/07-zone-types.md`).
+    // server reads only one of the two.
     let records = match (checked.has_records(), parts.records.as_deref()) {
         (true, Some(records)) => Some(records),
         (true, None) => {
@@ -793,7 +791,7 @@ fn read_entry(
                 zone::StubSource::Static(read)
             }
             // The refresh task of the binary learns its servers from the primaries, and keeps them
-            // in `stub.zone` of the state root (`07-zone-types.md`).
+            // in `stub.zone` of the state root.
             (StubSource::Learned(primaries), _) => zone::StubSource::Learned {
                 primaries: primaries.iter().copied().collect(),
             },
@@ -821,7 +819,7 @@ fn read_entry(
     };
     let apex = checked.apex().clone();
     // Only a zone with `record_expiry` reads the mark `;expires=`. In any other zone it is the
-    // text of a comment, so a file of a build before the key deletes no record (ADR-334 point 2).
+    // text of a comment, so a file of a build before the key deletes no record.
     let expiry = match key {
         Key::Written => raw.record_expiry.unwrap_or(false),
         Key::On => true,
@@ -851,7 +849,7 @@ fn read_entry(
         ));
     }
     // A zone turned off is read and checked as any zone, so a line of it that does not read is
-    // refused, and it stays in the set, out of the answers (`09-authoritative-zones/07-zone-types.md`).
+    // refused, and it stays in the set, out of the answers.
     let zone = zone
         .with_policy(policy)
         .with_enabled(checked.enabled())
@@ -865,7 +863,7 @@ fn read_entry(
 
 /// The stub zones of a set, each with the rule of its route, read from the files that [`collect`]
 /// gathered, in the order of the ids: each entry whose `zone.toml` says `kind = "stub"`, with every
-/// check of its files (`09-authoritative-zones/07-zone-types.md`). A primary is left to
+/// check of its files. A primary is left to
 /// [`assemble`], and a refusal of one shows there.
 pub fn stubs_in(
     root: &Path,
@@ -914,12 +912,11 @@ pub fn stub_set_refused(root: &Path, error: &zone::StubSetError) -> ConfigError 
 }
 
 /// The values of `zone.toml` that win over `[zones]` of `server.toml`, each checked as the table
-/// checks it (`09-authoritative-zones/08-zone-defaults.md`). A key that the file does not write
+/// checks it. A key that the file does not write
 /// leaves the table to decide. A stub takes none of them: it holds no records to add or to remove at
 /// an expiry time, moves no serial, the recursion list already decides who resolves through it,
-/// and it has nothing to transfer. The rules of `[[transfer.allow]]` replace those of `[zones]` whole
-/// (`12-zone-replication/02-axfr.md`), and so does the list of `notify`
-/// (`12-zone-replication/04-notify.md`).
+/// and it has nothing to transfer. The rules of `[[transfer.allow]]` replace those of `[zones]` whole,
+/// and so does the list of `notify`.
 pub fn overrides_of(
     raw: &raw::Zone,
     checked: &ZoneMeta,
@@ -1197,10 +1194,10 @@ fn stub_refusal(meta: &Path) -> ConfigError {
 }
 
 /// The update policy that `[[update.allow]]` of `zone.toml` writes, checked, or `None` where the
-/// file writes no rule and the zone takes no update (ADR-071).
+/// file writes no rule and the zone takes no update.
 ///
 /// Each rule names at least one network and one name. A network is an address or a canonical
-/// range, and an IPv4 address or range written in IPv6 form is refused (ADR-073), because a sender
+/// range, and an IPv4 address or range written in IPv6 form is refused, because a sender
 /// of it arrives as an IPv4 address. A name is the name itself or `*.` and a name, at or
 /// below the apex. A type is a name of a type that a record can have, or `*` alone for every type.
 pub fn policy_of(
@@ -1232,7 +1229,7 @@ pub fn policy_of(
             })?;
             crate::check::not_a_mapped_range(meta, "from", written, net)?;
             crate::check::refuse_a_link_local(net.address(), written, meta, "from")?;
-            // Every address of a family, which no network of trust is (ADR-071). Before the check
+            // Every address of a family, which no network of trust is. Before the check
             // of the link-local range, which `::/0` holds too. Review found it under that message.
             if net.prefix() == 0 {
                 return Err(ConfigError::invalid(
@@ -1306,7 +1303,7 @@ pub fn policy_of(
     Ok(UpdatePolicy::new(checked).map(|policy| policy.with_aging(aging)))
 }
 
-/// The aging of `[update.aging]`, checked (ADR-156). Each interval is a time with the units of a
+/// The aging of `[update.aging]`, checked. Each interval is a time with the units of a
 /// lifetime in a zone file, from 1 hour to 365 days, and [`Aging::DEFAULT_INTERVAL`] where the
 /// table names none.
 pub fn aging_of(raw: &raw::UpdateAging, meta: &Path) -> Result<Aging, ConfigError> {
@@ -1417,8 +1414,7 @@ pub(crate) fn refused(file: &Path, error: &ZoneError) -> ConfigError {
             problem: problem.to_string(),
             rule: None,
         },
-        // A rule with a name of its own, so a client tells it from the other rules of a zone
-        // (ADR-334 point 5).
+        // A rule with a name of its own, so a client tells it from the other rules of a zone.
         ZoneError::ApexNsExpiry { .. } => {
             ConfigError::invalid(file, "zones", error.to_string()).with_rule(Rule::ApexNsExpiry)
         }
@@ -1461,7 +1457,7 @@ pub fn parts_under(root: &Path) -> Result<BTreeMap<ZoneId, Parts<'static>>, Conf
     // entries makes both paths use the same string comparison, on every filesystem.
     // Each directory opens relative to the one before it with no link followed, so a directory
     // swapped for a link between the look at it and the reads under it leads nowhere outside the
-    // root (ADR-030).
+    // root.
     let directory = root.join(DIR);
     let top = match crate::walk::Directory::root(root) {
         // No config root here is no zones. `crate::load` reads the files it needs by name and
@@ -1632,7 +1628,7 @@ fn parts_in(
 ///
 /// A symbolic link is refused rather than followed, and the config root's own walk refuses one
 /// for the same reason: what it leads to is outside what this server manages, and a generation
-/// refuses one anyway (`03-config-store-and-api/03-generations.md`). Following one here would
+/// refuses one anyway. Following one here would
 /// let a zone directory read a file from anywhere on the machine.
 fn kind_of(path: &Path) -> Result<std::fs::FileType, ConfigError> {
     let metadata =
@@ -1729,7 +1725,7 @@ pub fn check_one(directory: &Path) -> Result<(), ConfigError> {
         .unwrap_or(Path::new(""));
     // Each `.zone` file of the directory is a text that the operator asks about before a command
     // brings it, read by the zone or not yet, so it meets the check of a new text: a backslash
-    // before a line end, a CRLF or an LF, and one at the very end (ADR-173, ADR-174). A stub holds
+    // before a line end, a CRLF or an LF, and one at the very end. A stub holds
     // `records.zone` alone. The check comes before the reader, which takes a CRLF case of an
     // earlier line with a warning and refuses an LF case of a later one, so the first such line is
     // the one named (review RECC-001).
@@ -1767,7 +1763,7 @@ pub enum Rewritten {
 }
 
 /// The text of the `records.zone` of zone `id` that holds `at_head`, from the files `parts` of the
-/// zone, for its checkpoint (`09-authoritative-zones/05-dynamic-updates.md`), with the bound of the
+/// zone, for its checkpoint, with the bound of the
 /// text of the zone that it reads back as ([`zone::Zone::text_bound`], ADR-094).
 ///
 /// The change from the zone that `parts` hold to `at_head` goes into the text through
@@ -1777,7 +1773,7 @@ pub enum Rewritten {
 /// Reading as `at_head` takes its times too ([`same_checkpoint_state`]), so the text writes the time
 /// of each record.
 /// `root` is only what a refusal names. The room is what the writers of the zone counted for its
-/// checkpoint (ADR-094).
+/// checkpoint.
 pub fn checkpoint_text(
     root: &Path,
     id: &ZoneId,
@@ -1800,13 +1796,13 @@ pub fn checkpoint_text(
         return Ok(None);
     };
     // The export writes such a comment otherwise than the zone holds it, once: the file then holds
-    // the new text (decision 269).
+    // the new text.
     for record in at_head.respaced() {
         let (marks, spaced) = respaced_words(at_head, record);
         tracing::warn!(
             zone = %id,
             // The owner and the type, and not the data of the record, which is text of the
-            // file that no check bounds, as in a TXT record (task 8s).
+            // file that no check bounds, as in a TXT record.
             owner = %record.name,
             rtype = %record.record_type(),
             "the comment of the record holds a word that starts {marks}, which would read as a \
@@ -1819,7 +1815,7 @@ pub fn checkpoint_text(
 
 /// The marks whose words the comment of `record` holds and the export of `zone` writes with a
 /// space after the `;`, as `;refreshed=` and `; refreshed=`: `;refreshed=` in any zone, and
-/// `;expires=` in a zone with `record_expiry` (decision 269, RE-C-003). Each list joins its words
+/// `;expires=` in a zone with `record_expiry`. Each list joins its words
 /// with ` and `.
 fn respaced_words(zone: &Zone, record: &dns_proto::Record<'_>) -> (String, String) {
     let text = zone
@@ -1880,7 +1876,7 @@ fn identity(record: &dns_proto::Record<'_>) -> (Vec<u8>, u16, Vec<u8>, u32) {
 /// moved, in the order of `after`. Nothing reads that order: `zone::Times::new` sorts the times,
 /// and rule 5 of the document writes a mark in its own line. The records
 /// turned off go the same way, so a record turned off or on between the two is in both lists, and
-/// the text keeps it in its place (`07-zone-types.md`).
+/// the text keeps it in its place.
 ///
 /// The times go with it, in the forms of the frames (ADR-156, A2b-4): each added record, a new one,
 /// one of a new lifetime or one turned on, with its time in `after` where it has one; and each
@@ -1934,7 +1930,7 @@ fn change_between(before: &Zone, after: &Zone) -> zone::Change {
         Ok(timed) => timed,
         Err(_) => change,
     };
-    // The notes of each record whose notes `after` changed, or cleared (ADR-334 point 4). The zone
+    // The notes of each record whose notes `after` changed, or cleared. The zone
     // holds no note of its SOA and one note per identity, so they hold to the rules of
     // `with_notes`. Notes that they did not fit would be written by no line, and the text would
     // then not read as `after`, so the checkpoint takes the export.
@@ -1949,12 +1945,12 @@ fn change_between(before: &Zone, after: &Zone) -> zone::Change {
 /// same time of each served record, by its key (ADR-156, A2b-4), and the same notes of each record,
 /// its comment and its expiry time, and the same comment of the SOA (ADR-334 points 1 and 2). A
 /// kept line keeps an `;expires=` mark that a note of the journal cleared, and the record would go
-/// at a time that was removed, so that text gives way too (review EX-A-001). A kept text can hold a comment that the head
+/// at a time that was removed, so that text gives way too. A kept text can hold a comment that the head
 /// dropped, or lose one that the head keeps, where the change of the checkpoint does not carry
 /// the notes that the head changed. Either gives way to the export (reviews CR-002, CR-A-001).
 /// Since rule 11, the change carries them, and `Document::apply` writes them in place. Each comment compares as the export writes it
 /// ([`zone::Zone::comment_as_written`]), so a word `;refreshed=` that the export writes as
-/// `; refreshed=` after a mark reads back as the same comment (decision 269). For the checkpoint alone: a thaw, a rollback and the warning of a serial
+/// `; refreshed=` after a mark reads back as the same comment. For the checkpoint alone: a thaw, a rollback and the warning of a serial
 /// that stays compare records, and a change of times alone is no change of records for them.
 pub(crate) fn same_checkpoint_state(one: &Zone, other: &Zone) -> bool {
     let (ones, others) = (one.times(), other.times());
@@ -1980,7 +1976,7 @@ pub(crate) fn same_records(one: &Zone, other: &Zone) -> bool {
             .map(identity)
             .collect::<std::collections::HashSet<_>>()
     };
-    // The records turned off too (ADR-069): a text that lost one, or kept one that the zone no
+    // The records turned off too: a text that lost one, or kept one that the zone no
     // longer holds, is no checkpoint of the zone.
     let off = |zone: &Zone| {
         zone.turned_off()
@@ -2028,8 +2024,7 @@ pub(crate) mod tests {
     /// The size of a set holding the one zone these tests write, which is at `home.arpa`.
     ///
     /// The same as the built-in count, because this build serves `home.arpa` itself and an
-    /// operator's zone at that name replaces the built-in one rather than joining it
-    /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    /// operator's zone at that name replaces the built-in one rather than joining it.
     fn with_one_zone(served: Served) -> usize {
         built_in(served)
     }
@@ -2055,7 +2050,7 @@ pub(crate) mod tests {
 
     /// The stub zones of a set are read with the rules of their routes, a static stub from its
     /// `records.zone` and one that learns its servers with its primaries, and the primaries of the
-    /// set are left to the zones (`09-authoritative-zones/07-zone-types.md`).
+    /// set are left to the zones.
     #[test]
     fn the_stubs_of_a_set_are_read_with_their_rules() {
         let files = [
@@ -2364,7 +2359,7 @@ pub(crate) mod tests {
 
     /// A static stub reads and checks its `records.zone`, and a mistake in it is refused with its
     /// line. A master file beside it is refused, as an `$INCLUDE` in it is. A file that reads is a
-    /// stub of the set, served apart from the zones (`09-authoritative-zones/07-zone-types.md`).
+    /// stub of the set, served apart from the zones.
     #[test]
     fn a_static_stub_is_read_and_checked() {
         let meta = format!("{DIR}/corp/{META}");
@@ -2806,7 +2801,7 @@ pub(crate) mod tests {
 
     /// `tadoru config validate` of a zone directory refuses a backslash at the very end of any
     /// `.zone` file in it, read by the zone or not yet, with the file and the line, though the zone
-    /// loads it (ADR-173). Two backslashes pass.
+    /// loads it. Two backslashes pass.
     #[test]
     fn check_one_refuses_a_backslash_at_the_end_of_a_zone_file() {
         let dir = tempfile::tempdir().unwrap();
@@ -2843,8 +2838,8 @@ pub(crate) mod tests {
     }
 
     /// `tadoru config validate` of a zone directory refuses a backslash right before a CRLF line end
-    /// in any of its `.zone` files, read by the zone or not, as the text that a command brings
-    /// (ADR-174 point 4). The same file with `\013` passes.
+    /// in any of its `.zone` files, read by the zone or not, as the text that a command brings.
+    /// The same file with `\013` passes.
     #[test]
     fn check_one_refuses_a_backslash_before_a_crlf_line_end() {
         let dir = tempfile::tempdir().unwrap();
@@ -3049,7 +3044,7 @@ pub(crate) mod tests {
 
     /// Only a zone with `record_expiry` reads the mark `;expires=` as the expiry time of its
     /// record. Without the key, or with the key off, the same text is a comment, with a time that
-    /// has passed too, so a file of today deletes nothing (ADR-334 point 2). Break: read every zone
+    /// has passed too, so a file of today deletes nothing. Break: read every zone
     /// without the key in `read_entry`.
     #[test]
     fn the_key_decides_whether_the_mark_of_an_expiry_time_reads() {
@@ -3838,7 +3833,7 @@ pub(crate) mod tests {
         assert_eq!(refused(missing).as_deref(), Some("from"));
     }
 
-    /// `[update.aging]` reads into the aging of the policy (ADR-156). Each interval is 7 days unless
+    /// `[update.aging]` reads into the aging of the policy. Each interval is 7 days unless
     /// set, and takes the units of a lifetime of a zone file, from 1 hour to 365 days, both ends
     /// taken. A time outside them, or a text that is no time, is refused by its key.
     #[test]
@@ -3904,7 +3899,7 @@ pub(crate) mod tests {
 
     /// A stub takes no `[update]`, so no `[update.aging]` either, and a `;refreshed=` mark in the
     /// `records.zone` of a static stub is refused at its line: a stub is no primary, and its records
-    /// never age (ADR-156).
+    /// never age.
     #[test]
     fn a_stub_refuses_aging_and_a_mark() {
         let stub = "name = \"corp.example\"\nkind = \"stub\"\n";
@@ -4140,7 +4135,7 @@ pub(crate) mod tests {
 
     /// The text of a checkpoint over `files`, where the zone at the head reads from `head`. The
     /// zone at the head is the zone of the files with the change to `head` replayed, as the server
-    /// holds it, so it keeps the notes of the records that stay (ADR-334 point 1). Where no frame
+    /// holds it, so it keeps the notes of the records that stay. Where no frame
     /// gives it, it is `head` as it reads.
     fn rewrite(files: &Parts<'_>, head: &str) -> (Option<Rewritten>, zone::Zone) {
         let root = Path::new("");
@@ -4235,7 +4230,7 @@ pub(crate) mod tests {
     }
 
     /// A kept text longer than the room that the writers counted gives way to the export, which
-    /// the room holds, and a room as long as the kept text keeps it (ADR-094).
+    /// the room holds, and a room as long as the kept text keeps it.
     #[test]
     fn a_kept_text_past_its_room_gives_way_to_the_export() {
         let files = checkpoint_parts(FILES, &[]);
@@ -4257,7 +4252,7 @@ pub(crate) mod tests {
 
     /// A checkpoint keeps the `;off` lines of the text, and the records turned off count toward
     /// the zone it must read as: a text that keeps a record turned off that the zone at the head
-    /// does not hold is written whole instead (ADR-069).
+    /// does not hold is written whole instead.
     #[test]
     fn a_checkpoint_keeps_the_records_turned_off() {
         let off = ";off www IN A 192.0.2.7\n";
@@ -4281,8 +4276,8 @@ pub(crate) mod tests {
     }
 
     /// A record that the zone at the head holds turned off takes the mark `;off ` in its line, and
-    /// a record turned on loses it, each with its comment and its lifetime as written
-    /// (`07-zone-types.md`). Review found the line written anew and its comment gone (OF1-002).
+    /// a record turned on loses it, each with its comment and its lifetime as written.
+    /// Review found the line written anew and its comment gone (OF1-002).
     #[test]
     fn a_checkpoint_turns_a_record_off_and_on_in_its_place() {
         let files_text = format!("{FILES};off www 60 IN A 192.0.2.7 ; the old one\n");
@@ -4636,7 +4631,7 @@ pub(crate) mod tests {
     /// A note of the journal that clears the expiry time of a record and keeps its comment leaves
     /// the same records and the same comments as the files that hold its `;expires=` mark. Those
     /// files are no checkpoint of the head: a kept line would keep the mark, and the record would
-    /// go at a time that was removed (review EX-A-001). A note that moves the time is no
+    /// go at a time that was removed. A note that moves the time is no
     /// checkpoint of them either. The control: a note of the same notes is. Break: compare no
     /// expiry time in `same_checkpoint_state`.
     #[test]
@@ -4691,7 +4686,7 @@ pub(crate) mod tests {
             &at_files,
             &noted(Some(1_800_000_000))
         ));
-        // The checkpoint reads its text back with the key of the zone (task 10), so a head with a
+        // The checkpoint reads its text back with the key of the zone, so a head with a
         // moved time takes the kept text, with the new mark in place of the old one. Without the
         // key, a head with an expiry time finds no text that reads as it, and the checkpoint gives
         // none rather than lose the time. The head with the time cleared takes a text either way.
@@ -4720,7 +4715,7 @@ pub(crate) mod tests {
     }
 
     /// A record that one frame removes and a later one adds again has lost its comment, as the
-    /// replay one by one gives it (ADR-334 point 1), though the file still holds its old line. The
+    /// replay one by one gives it, though the file still holds its old line. The
     /// change of the checkpoint clears its notes, so the kept text takes the comment away in place
     /// (rule 11). It reads back with no comment on the record, and keeps the comments of the
     /// others. The bound that it gives holds the zone that the text reads back as (review
@@ -4759,7 +4754,7 @@ pub(crate) mod tests {
     /// update then gives the record a time. The kept text cannot put the mark before that word, so
     /// the checkpoint writes the export, with the word as `; refreshed=`. The text reads back as the
     /// zone at the head, with the time and the comment on the record, so the checkpoint passes, and
-    /// it logs one warning that names the record (decision 269). Breaks: compare each comment as
+    /// it logs one warning that names the record. Breaks: compare each comment as
     /// the zone holds it in `same_checkpoint_state`, and no text reads back; log nothing for
     /// `Zone::respaced`, and the warning is gone.
     #[test]
@@ -4808,7 +4803,7 @@ pub(crate) mod tests {
             "{log}"
         );
         assert!(log.contains("www.example.test."), "{log}");
-        // The line names the owner and the type, and no data of the record (task 8s). Break: the
+        // The line names the owner and the type, and no data of the record. Break: the
         // whole line of the record logged, as it was.
         assert!(log.contains("rtype"), "{log}");
         assert!(!log.contains("192.0.2.80"), "{log}");
@@ -4816,7 +4811,7 @@ pub(crate) mod tests {
 
     /// The same case in a zone with `record_expiry`, with a word that starts `;expires=` alone: the
     /// export writes it as `; expires=` after the new `;refreshed=` mark, and the warning names
-    /// `;expires=` and not `;refreshed=` (RE-C-003). The control: without the key the word is no
+    /// `;expires=` and not `;refreshed=`. The control: without the key the word is no
     /// mark, the kept text takes the time in place, and nothing is logged. Break: the warning of
     /// before, which named `;refreshed=` alone.
     #[test]
@@ -4930,7 +4925,7 @@ pub(crate) mod tests {
     /// A checkpoint whose kept text cannot hold a note falls back to the export, and the export
     /// keeps every comment of a record: of the SOA, of a served record, of an `;off` line, and the
     /// new comment, which has a word of a mark after the time of its record and goes out as
-    /// `; refreshed=` with its warning (decision 269). The text reads back as the head. Break: let
+    /// `; refreshed=` with its warning. The text reads back as the head. Break: let
     /// `Document::as_written` give the comment as `after_a_mark` writes it, and the kept text holds
     /// it with no warning.
     #[test]
@@ -5038,7 +5033,7 @@ pub(crate) mod tests {
     }
 }
 
-/// The readers of the zones of a config root, through held directories (ADR-030). A hook makes
+/// The readers of the zones of a config root, through held directories. A hook makes
 /// each change between two steps of the read.
 #[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

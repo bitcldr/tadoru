@@ -1,5 +1,4 @@
-//! The anchor, the chain, the floor and the pairs that count for the current journal of a zone
-//! (ADR-079).
+//! The anchor, the chain, the floor and the pairs that count for the current journal of a zone.
 //!
 //! The function reads no file and no database. Its caller gives it what the running revision says
 //! of the zone, the journals that the ledger records, and the header of the file of the zone. Every
@@ -16,7 +15,7 @@ use super::JournalMark;
 pub enum Standing {
     /// The revision marks the zone. This is its base mark.
     Marked(JournalMark),
-    /// The revision lists the zone in `ConfigGeneration::unmarked` (ADR-074).
+    /// The revision lists the zone in `ConfigGeneration::unmarked`.
     Listed,
     /// The revision neither marks nor lists the zone.
     Neither,
@@ -338,8 +337,8 @@ impl Chain {
     }
 
     /// How the current journal stands to a pair of a journal id and a sequence, back along the
-    /// links from the current journal, inside the chain or behind the journal of the anchor
-    /// (ADR-079). Each link on the way counts, not the last alone.
+    /// links from the current journal, inside the chain or behind the journal of the anchor.
+    /// Each link on the way counts, not the last alone.
     pub fn behind(&self, journal: [u8; 16], sequence: u64) -> Behind {
         let mut at = self.current();
         if at == journal {

@@ -139,8 +139,7 @@ test("nsTtlReview gives the old value of the read and the new value of the body"
   assert.deepEqual(nsTtlReview(INHERITED, { ns_ttl: 600 }), { old: null, new: 600 })
   assert.equal(nsTtlReview(OWN, {}), null)
   // After an unknown outcome, the body that went can hold the value of the
-  // new read. The review then gives no line, and the save sends it again
-  // (ZN-A-004).
+  // new read. The review then gives no line, and the save sends it again.
   assert.equal(nsTtlReview(OWN, { ns_ttl: 3600 }), null)
   assert.equal(nsTtlReview(INHERITED, { ns_ttl: null }), null)
 })
@@ -152,7 +151,7 @@ test("nsTtlRebase: a field that the user did not change takes the new read, and 
   assert.equal(nsTtlRebase(OWN, moved, "600"), "600")
   assert.equal(nsTtlRebase(OWN, moved, ""), "")
   // The value of the read in another text is no change, so it takes the new
-  // read and never sends 3600 back over the other change (ZN-A-001).
+  // read and never sends 3600 back over the other change.
   assert.equal(nsTtlRebase(OWN, moved, "03600"), "7200")
   // A text that does not read stays, so the check can name it.
   assert.equal(nsTtlRebase(OWN, moved, "x"), "x")

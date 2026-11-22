@@ -1,4 +1,4 @@
-//! Tests of `tadoru secret` over the socket (11.07 task 9): the body of a write, the path that the
+//! Tests of `tadoru secret` over the socket: the body of a write, the path that the
 //! lock and the owner choose, the check of the process that answers, the one connection from the
 //! list to the change, the words of each answer, and no value in any of them (reviews SK-P-001 to
 //! SK-P-007, SK-A-001 to SK-A-004, SK-X-001 and SK-X-006).
@@ -314,7 +314,7 @@ fn refused(said: &Said) -> (&str, u8) {
 
 /// The fake ends at its bound where the command keeps its connection open and sends nothing, where
 /// nobody connects, and where a client trickles bytes past the bound, so a test that goes wrong
-/// fails rather than hangs (reviews SK-X-006 and SK-Y-002). Break: give each read the whole bound
+/// fails rather than hangs. Break: give each read the whole bound
 /// in place of the time left, and the trickle keeps the fake past it.
 #[test]
 fn the_fake_server_ends_at_its_bound() {
@@ -600,9 +600,9 @@ fn each_answer_of_a_write_has_its_words_and_no_value() {
 }
 
 /// A list that the server refuses stops `set` before the value is read: the value is still in the
-/// pipe, no second request came, and the words say that nothing changed (review SK-A-003). An older
+/// pipe, no second request came, and the words say that nothing changed. An older
 /// server refuses root and its own user with 401, and the words say what the server takes, with the
-/// command that was run, and claim no other user (review SK-P-007). Break: read the value before
+/// command that was run, and claim no other user. Break: read the value before
 /// the list, or leave "nothing changed" out of a refused list of a change.
 #[test]
 fn a_refused_list_stops_before_the_value_and_names_the_command() {
@@ -693,7 +693,7 @@ fn a_server_that_knows_no_such_secret_gets_no_change() {
 }
 
 /// A process of another user on the socket gets no request, with the lock held and with a user
-/// who does not own the state root, and the files are not touched (review SK-P-002). The kernel
+/// who does not own the state root, and the files are not touched. The kernel
 /// names the user of the test's own listener, so a hook names another. Break: compare the uid of
 /// the peer with nothing.
 #[test]
@@ -739,7 +739,7 @@ fn a_process_of_another_user_on_the_socket_gets_nothing() {
 /// A process of the owner on the socket that does not hold the lock of this state root, such as a
 /// server of another state root on the same runtime directory, gets no request: as the owner with
 /// the lock held, as root, and for the list. The hooks name another holder, and a peer that the
-/// kernel names no pid for (review SK-A-001). Break: compare no pid.
+/// kernel names no pid for. Break: compare no pid.
 #[test]
 fn a_server_that_does_not_hold_this_state_root_gets_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -794,7 +794,7 @@ fn a_server_that_does_not_hold_this_state_root_gets_nothing() {
 
 /// A user who does not own the state root, such as root, takes no lock and goes to the server that
 /// holds it, which writes. With nobody on the socket, or with the lock free, the refusal of the
-/// owner stands, so root never sends a value beside a stopped server (review SK-A-002). The state
+/// owner stands, so root never sends a value beside a stopped server. The state
 /// root here has no lock file, so the path of the files would refuse at once. Break: judge the
 /// owner before the socket, take the lock first, or go on with the lock free.
 #[test]
@@ -843,7 +843,7 @@ fn names_in(path: &Path) -> Vec<String> {
 }
 
 /// With the lock held and nobody on the socket, as while a server starts before it binds, the
-/// words say what was seen, and nothing is written (review SK-P-004). With the lock come free
+/// words say what was seen, and nothing is written. With the lock come free
 /// before the socket was asked, nothing is sent. Break: the old words, which claimed another
 /// command, or a request to a server that holds no lock.
 #[test]
@@ -873,7 +873,7 @@ fn a_held_lock_with_nobody_on_the_socket_says_what_was_seen() {
 }
 
 /// A listener that takes the name of the socket after the list gets nothing: the write goes over
-/// the connection that was checked (review SK-P-002). Break: connect anew for the write.
+/// the connection that was checked. Break: connect anew for the write.
 #[test]
 fn a_listener_that_takes_the_name_after_the_list_gets_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -897,7 +897,7 @@ fn a_listener_that_takes_the_name_after_the_list_gets_nothing() {
 
 /// A server that ends the connection after the list, with a word of a close or with none while the
 /// value is asked: the write never left, so nothing changed, and the command does not go to the
-/// files (review SK-A-004). A server that takes the write and ends the connection with no answer:
+/// files. A server that takes the write and ends the connection with no answer:
 /// the result is not known. Break: read a failed send, or a request that `hyper` gave back, as not
 /// known, or go to the files after the socket.
 #[test]

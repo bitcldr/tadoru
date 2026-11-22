@@ -180,7 +180,7 @@ async fn the_age_comes_with_the_answer() {
 }
 
 /// A body of exactly 65535 octets answers, and one of 65536 fails as `unparsable`. The sizes are
-/// literals, so a change of `MOST_BODY` fails here (review H3C-X-003). Break: take one octet more
+/// literals, so a change of `MOST_BODY` fails here. Break: take one octet more
 /// in `Body::take`, or move `MOST_BODY`.
 #[tokio::test]
 async fn a_body_of_exactly_65535_octets_answers() {
@@ -250,8 +250,8 @@ fn of_size(size: usize, status: bool) -> Vec<u8> {
 }
 
 /// A header section of exactly 16384 octets, decoded, answers, and one of 16385 fails as
-/// `protocol`. The same holds for the trailers (review H3C-P-004). The sizes are literals, so a
-/// change of `HEADER_SECTION_MOST` fails here (review H3C-X-003). Break: move
+/// `protocol`. The same holds for the trailers. The sizes are literals, so a
+/// change of `HEADER_SECTION_MOST` fails here. Break: move
 /// `HEADER_SECTION_MOST`, or leave out the read of the trailers.
 #[tokio::test]
 async fn a_header_section_of_exactly_16_kib_answers() {
@@ -389,7 +389,7 @@ async fn closing(client: &Http3, address: &UpstreamAddress) {
 
 /// A GOAWAY on a connection that answered before, with the ID of the third request: the second,
 /// below it, answers, and the third, which the server resets with `H3_REQUEST_REJECTED`, fails
-/// with no resend, though the connection served (review H3C-A-006). The next query opens a new
+/// with no resend, though the connection served. The next query opens a new
 /// connection. Break: resend a rejected request where the connection served.
 #[tokio::test]
 async fn a_goaway_answers_below_its_id_and_fails_above_it() {
@@ -475,7 +475,7 @@ async fn a_goaway_answers_below_its_id_and_fails_above_it() {
 }
 
 /// A request that waits for the credit of a stream when a GOAWAY comes opens none on that
-/// connection, though credit comes after, and answers from a new one (review H3C-P-005). Break:
+/// connection, though credit comes after, and answers from a new one. Break:
 /// leave out the race against the GOAWAY in `H3Connection::ask`.
 #[tokio::test]
 async fn a_request_waiting_for_credit_at_a_goaway_moves_to_a_new_connection() {
@@ -630,7 +630,7 @@ fn serve_the_next(mut server: Raw) {
 /// A request in the wait for credit, on a connection that never answered, whose connection then
 /// ends: by a close alone, or by a GOAWAY and a close at once. Nothing of it left, so it moves to
 /// a new connection and answers there, and the held request, whose stream opened, fails with no
-/// resend (reviews H3C-X-002, H3C-A-002). Break: let an error of the start of a request reach
+/// resend. Break: let an error of the start of a request reach
 /// `refused` while its stream is not open.
 #[tokio::test]
 async fn a_request_whose_connection_ends_in_its_wait_moves() {
@@ -694,8 +694,8 @@ async fn a_request_whose_connection_ends_in_its_wait_moves() {
 }
 
 /// A request on a connection whose GOAWAY `h3` read and whose driver has not told the watch yet:
-/// `h3` refuses it before it opens a stream, and nothing of it left, so it is `Closed` and moves
-/// (review H3C-X-002). The watch of the test stands still at `Open`. Three guards hold it: the
+/// `h3` refuses it before it opens a stream, and nothing of it left, so it is `Closed` and moves.
+/// The watch of the test stands still at `Open`. Three guards hold it: the
 /// flag of `h3` in `going_away`, the rule that an error of a start with no stream is `Closed`, and
 /// the arm of `RemoteClosing` in `refused`. Break: take the three out, and the request fails.
 #[tokio::test]
@@ -794,7 +794,7 @@ async fn a_close_that_the_watch_has_not_seen_closes_the_request() {
 /// A request in the wait for credit, whose GOAWAY `h3` reads while the watch of the driver stands
 /// still at `Open`, and new credit: at the next poll, the flag of `h3` stops the start before it
 /// opens a stream, so the request is `Closed`, its permit unsent, and no request comes to the old
-/// connection (review H3C-K-001). Break: poll the start without reading `going_away` first.
+/// connection. Break: poll the start without reading `going_away` first.
 #[tokio::test]
 async fn a_goaway_that_only_h3_saw_wins_over_new_credit() {
     let mut transport = TransportConfig::default();
@@ -914,7 +914,7 @@ async fn a_stream_past_its_bound_fails_with_no_resend() {
 /// A DATA frame that declares 100 octets and carries 10, on a connection that answered before. Where
 /// the server ends the stream only after the client took the 10 octets, `h3` 0.0.8 reads the end
 /// after it handed them out and panics in `recv_trailers`, and the guard makes the attempt fail as
-/// `protocol` (decision 685, review CH-A-001). In the control, the end leaves with the octets, so
+/// `protocol`. In the control, the end leaves with the octets, so
 /// `h3` has read it when it takes them, and fails the stream itself. Both fail with no resend and
 /// one query counted, and close the connection with `H3_FRAME_ERROR` (RFC 9114 section 7.1).
 /// Break: read the body and the trailers outside `http3_cut::guard`, or leave out the close.
@@ -989,7 +989,7 @@ async fn a_data_frame_cut_by_the_end_of_its_stream_fails_with_no_resend() {
 /// Two requests wait on a connection that answered before. The server cuts the DATA frame of `A`
 /// after the client took its octets, and leaves `B` with no head. `B` is polled in the same pass as
 /// the end of `A`, before the driver of `h3` can see the close, so it meets a local close of quinn
-/// alone. It fails as `protocol` with no resend, and no new connection opens (review HP-X-001).
+/// alone. It fails as `protocol` with no resend, and no new connection opens.
 /// Break: leave out the check of `broke` in `refused`.
 #[tokio::test]
 async fn a_cut_data_frame_fails_the_other_requests_with_no_resend() {
@@ -1132,7 +1132,7 @@ async fn a_rejected_request_fails_with_no_resend() {
 
 /// A query cancelled while it waits for the credit of a stream gives its allowance back and
 /// opens nothing: once the server grants credit after the cancel, no stream comes in the wait of
-/// 300 ms (review H3C-A-006). Break: mark the query sent before its stream opens.
+/// 300 ms. Break: mark the query sent before its stream opens.
 #[tokio::test]
 async fn a_cancel_before_the_stream_opens_gives_the_query_back() {
     let mut transport = TransportConfig::default();
@@ -1166,7 +1166,7 @@ async fn a_cancel_before_the_stream_opens_gives_the_query_back() {
 }
 
 /// A query cancelled while flow control holds its HEADERS resets its stream and stays counted,
-/// because its stream opened (review H3C-P-002). The window of a stream of the server takes the
+/// because its stream opened. The window of a stream of the server takes the
 /// SETTINGS of the client and not HEADERS with a path of 2 KiB. Break: drop the guard of the
 /// permit, `Marks`, so that only a `send_request` that returned marks the query.
 #[tokio::test]

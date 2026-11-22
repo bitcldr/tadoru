@@ -1,5 +1,5 @@
 //! The attempt of the DNS client over DNS over QUIC (`11-console-parity/03-dns-client.md`, "TLS and
-//! the name of the certificate", "Padding (decision 494)", task 9).
+//! the name of the certificate", "Padding", task 9).
 
 use std::io::ErrorKind;
 use std::net::SocketAddr;
@@ -59,7 +59,7 @@ const CANCEL_STEP: Duration = Duration::from_millis(1);
 /// The attempt owns its endpoint. Its socket holds its place of the budget until it closes, which
 /// can be after the attempt returned: quinn closes it once the drain of the connection ends (RFC
 /// 9000 section 10.2). The attempt registers the socket in `lingering` as soon as it exists, so the
-/// owner of the query knows when it closed, after a cancel too (decision 518). The close never
+/// owner of the query knows when it closed, after a cancel too. The close never
 /// waits past the deadline: a task of its own tries to send the cancel of the stream first, then
 /// closes the connection and the endpoint, and waits for the drain (see `Closing`).
 ///
@@ -186,7 +186,7 @@ async fn exchange(
 /// The endpoint of one attempt over QUIC to `target`, which DoQ and HTTP/3 share: a place of the
 /// budget, the bind of its socket through the outbound rules, and the endpoint on it. The place of
 /// the budget rides on the socket, and the socket is in `lingering` before any wait, so neither is
-/// lost to a cancel (decision 518). Each failure is the outcome of the attempt.
+/// lost to a cancel. Each failure is the outcome of the attempt.
 pub(super) async fn open_endpoint(
     target: SocketAddr,
     transports: &Transports,
@@ -424,7 +424,7 @@ fn client_config(
     client
 }
 
-/// The outcome of a handshake that failed with `error` (decision 515). An alert of TLS and a peer
+/// The outcome of a handshake that failed with `error`. An alert of TLS and a peer
 /// that closes or resets the handshake are `tls`. A timeout of quinn is the timeout of the attempt.
 pub(super) fn handshake_failure(error: &ConnectionError, heard: &Heard) -> AttemptOutcome {
     match error {
@@ -444,8 +444,8 @@ pub(super) fn handshake_failure(error: &ConnectionError, heard: &Heard) -> Attem
 
 /// The outcome of a connection that ended after the handshake, with `got` octets of the reply in.
 /// An alert of TLS is `tls`, whether quinn or the peer closed the connection with it, as a peer
-/// that asks for a certificate of the client does (review DQ9-A-001). Another close or a reset of
-/// the peer is `unreachable`. A timeout of quinn is the timeout of the attempt (review DQ-P-005).
+/// that asks for a certificate of the client does. Another close or a reset of
+/// the peer is `unreachable`. A timeout of quinn is the timeout of the attempt.
 pub(super) fn connection_lost(
     error: &ConnectionError,
     got: usize,
@@ -561,7 +561,7 @@ pub(super) async fn cancel_sent(connection: &Connection, baseline: u64) {
 }
 
 /// The socket of the endpoint of an attempt: a [`BudgetSocket`], and its count in the register of
-/// the query, which goes down once it is closed (decision 518, review DQ-P-001).
+/// the query, which goes down once it is closed.
 ///
 /// `inner` is declared first, so it drops first: the `BudgetSocket` closes its socket and gives its
 /// place of the budget back, and only then does `_closes` drop and lower the count. Each poller that

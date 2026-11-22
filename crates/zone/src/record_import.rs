@@ -62,7 +62,7 @@ pub enum ImportRefusal {
     /// A file that holds no record at all, not even one that the merge skips.
     #[error("the file holds no record")]
     NoRecord,
-    /// An ANAME, which a change of records does not take (ADR-095 Decision 3).
+    /// An ANAME, which a change of records does not take.
     #[error("line {line}: an ANAME is no record that a change of records takes")]
     Aname { line: usize },
     /// A rule of a change of records that the file breaks alone, at the line of the file where
@@ -133,15 +133,15 @@ impl RecordImport {
     /// stated (RFC 1035 section 5.1). The mark `;expires=` is read whatever the zone says, and the
     /// zone judges it under the lock (`expiry-off`). The steps, in order:
     ///
-    /// 1. A backslash right before a line end or at the very end, as for every new text
-    ///    (ADR-173, ADR-174), and every refusal of the reader, at its line. `$INCLUDE` is
+    /// 1. A backslash right before a line end or at the very end, as for every new text,
+    ///    and every refusal of the reader, at its line. `$INCLUDE` is
     ///    [`ImportRefusal::Include`], and the record past [`MAX_IMPORT_RECORDS`] is
     ///    [`ImportRefusal::TooManyRecords`].
     /// 2. The first ANAME, [`ImportRefusal::Aname`]. A file with no record at all,
     ///    [`ImportRefusal::NoRecord`].
     /// 3. Each SOA record and each record turned off is skipped and counted, with its notes: the
     ///    zone keeps its own SOA, and a merge adds served records alone. A `;refreshed=` mark gives
-    ///    no time, as for any add of the API (ADR-156 point 1).
+    ///    no time, as for any add of the API.
     /// 4. The rules of a change of records that the file decides alone, on its adds, on a replace
     ///    item for each set they name where `replace` is set, and on a note for each record with a
     ///    comment or an expiry time: `comment-form`, `expiry-time`, `named-twice`, `two-lifetimes`
@@ -334,7 +334,7 @@ impl Edit {
     /// - Without `replace`, a record that the zone serves keeps its own notes, whatever the file
     ///   says. One exception: in a zone without `record_expiry`, a record with an expiry time in
     ///   the file gets a note that sets it, so the planner refuses it with `expiry-off`, in its
-    ///   order of rules (review ZI-P-002). So a mark that the zone cannot hold is refused whatever
+    ///   order of rules. So a mark that the zone cannot hold is refused whatever
     ///   the zone serves.
     /// - With `replace`, a record that the zone serves takes the notes of the file, and each field
     ///   that the file does not give is cleared. So each named set ends as the file states it.
@@ -345,7 +345,7 @@ impl Edit {
         import: &RecordImport,
         zone: &Zone,
     ) -> Result<(Edit, ImportLines), ImportRefusal> {
-        // The records that the zone serves at the names of the file, read once (review ZI-P-003).
+        // The records that the zone serves at the names of the file, read once.
         let mut owners: HashMap<Vec<u8>, &Name<'static>> = HashMap::new();
         for imported in &import.adds {
             let owner = imported.add.item.owner();

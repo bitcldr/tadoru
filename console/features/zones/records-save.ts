@@ -2,7 +2,7 @@
 // functions: the draft, the review, the line of moved records and the line of
 // no answer. The hook calls them and only runs their effects: the toast, the
 // read again and the way back to the list. The design is in
-// docs/06-serve/01-zones.md, under "Change the records" (ADR-038).
+// docs/06-serve/01-zones.md, under "Change the records".
 import type { Problem } from "../../lib/api/problem.ts"
 import type { RecordLine, RecordsChanged } from "../../lib/api/zones.ts"
 import type { Notice } from "../../lib/feedback/toast.ts"

@@ -1,8 +1,8 @@
 // GET /api/clients: the devices and the groups that the server runs. The
 // path of one answer uses it to name the group of a query that no rule
 // blocked. PATCH /api/clients changes the lists of clients.toml, and POST
-// /api/clients/check runs the checks of that save and changes nothing
-// (ADR-062). The console never sends the file as text with PUT (ADR-008).
+// /api/clients/check runs the checks of that save and changes nothing.
+// The console never sends the file as text with PUT.
 // Tests give their own fetch as the last parameter.
 import type { QueryFunctionContext } from "@tanstack/query-core"
 
@@ -35,7 +35,7 @@ export function devicesQuery(send?: typeof fetch) {
 }
 
 // The body of a change of clients.toml: `client`, `group` or both. Each list
-// goes whole, as `file` of the read gives it (ADR-033). The draft of lists
+// goes whole, as `file` of the read gives it. The draft of lists
 // holds open entries, and the server checks each member.
 export type DevicesBody = Readonly<Record<string, readonly Readonly<Record<string, unknown>>[]>>
 

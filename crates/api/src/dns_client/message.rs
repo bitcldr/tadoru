@@ -1,5 +1,5 @@
 //! The message of a reply of the DNS client, as the answer of the route shows it. No field holds
-//! raw octets of the reply (review DC-P-008).
+//! raw octets of the reply.
 
 use serde::Serialize;
 
@@ -82,7 +82,7 @@ pub struct DnsClientRecord {
     #[serde(rename = "type")]
     pub rtype: String,
     /// The data in its presentation form. Data of a class other than IN is in the generic form of
-    /// RFC 3597 (decision 495).
+    /// RFC 3597.
     pub data: String,
     /// The line of the record for `add` of `POST /api/zones/{id}/records`, where a zone can hold
     /// the record. Absent otherwise, and `not_addable` says why.

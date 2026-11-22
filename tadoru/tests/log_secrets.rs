@@ -135,8 +135,8 @@ fn production_sources(dir: &std::path::Path, found: &mut Vec<(std::path::PathBuf
 /// The payload of a panic is read in one place of the production code alone, the panic hook,
 /// which writes it to standard error (task 8s, kind K5, review LS3-A-005). Clippy refuses
 /// `JoinError::into_panic` and `try_into_panic`. This holds the reads of a payload by type that
-/// clippy cannot see: a `downcast` to `&str` or `String`, and `payload_as_str`. One exception
-/// (decision 691): the guard of `resolver` `http3_cut.rs` compares a prefix of the `&'static str`
+/// clippy cannot see: a `downcast` to `&str` or `String`, and `payload_as_str`. One exception:
+/// the guard of `resolver` `http3_cut.rs` compares a prefix of the `&'static str`
 /// payload of an assert of `h3` 0.0.8, writes and keeps nothing of it, and resumes every other
 /// panic, so no text of a payload reaches a log or an answer from there. Break: a read of a payload
 /// anywhere else.

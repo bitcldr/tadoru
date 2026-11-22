@@ -1,9 +1,9 @@
 // Each time on the cache page is a time left, so it shows in its two largest units with
-// spanText, such as "23 h 56 min", and never as a count of seconds (decision 502). A record line
+// spanText, such as "23 h 56 min", and never as a count of seconds. A record line
 // keeps its TTL as a count of seconds, as a line of a zone file does. The rules are spanParts of
 // lib/format.ts and spanText of features/cache/view.ts, with their own tests, and
 // tests/features/cache/page.test.tsx holds the page. The words come from the copy of the table of
-// the design page "The Cache" (decision 918).
+// the design page "The Cache".
 import assert from "node:assert/strict"
 import { test } from "node:test"
 

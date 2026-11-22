@@ -1,7 +1,7 @@
-// DnssecTip of features/cache/dnssec-tip.tsx, rendered alone (ADR-088): a popup of help opens on a
-// tap, a click or a key, and never on a pointer that rests on its button (decision 536).
+// DnssecTip of features/cache/dnssec-tip.tsx, rendered alone: a popup of help opens on a
+// tap, a click or a key, and never on a pointer that rests on its button.
 // tests/features/cache/page.test.tsx holds its words and its places on the page. Each assert
-// compares a text or a boolean, never an element (06-typescript-style.md, "Tests").
+// compares a text or a boolean, never an element.
 import assert from "node:assert/strict"
 
 import { act, render, screen, waitFor } from "@testing-library/react"
@@ -15,7 +15,7 @@ import { english } from "../../helpers.ts"
 const words = (key: string) => String(english(key))
 
 // Fake timers that move with the clock, so a hover of user-event ends, and the test moves the
-// time past any delay of a hover open (06-typescript-style.md, "Tests").
+// time past any delay of a hover open.
 test("the word DNSSEC opens nothing on a pointer that rests on it", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
   const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })

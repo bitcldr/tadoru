@@ -120,7 +120,7 @@ pub struct UnfitHealth {
 }
 
 /// One declaration of the reasons of `off`, which makes the enum and its list together, so the list
-/// holds every reason by construction (review QP-V-004).
+/// holds every reason by construction.
 macro_rules! off_reasons {
     ($($(#[$doc:meta])* $reason:ident,)*) => {
         /// Why telemetry is off. The set is closed.
@@ -133,7 +133,7 @@ macro_rules! off_reasons {
 
         impl OffReason {
             /// Every reason, in the order of the enum, for a client of this build that keeps its
-            /// words, such as `tadoru health` (review QP-Z-005).
+            /// words, such as `tadoru health`.
             pub const ALL: &'static [Self] = &[$(Self::$reason,)*];
         }
     };

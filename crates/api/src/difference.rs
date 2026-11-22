@@ -1,5 +1,4 @@
-//! What a rollback to an older revision changes now: `GET /api/revisions/{revision}/difference`
-//! (`docs/10-web-console/04-revision-history.md`, "What a rollback restores").
+//! What a rollback to an older revision changes now: `GET /api/revisions/{revision}/difference`.
 //!
 //! A read. It compares the manifests of the running revision and of the older one by digest, and
 //! reads the two texts of a file of settings that differs, one file at a time, each held to its
@@ -273,7 +272,7 @@ fn compare(
     }
     // A record that names a file under a name the walk skips, which the rollback refuses before it
     // compares anything: the same answer here, rather than a difference that lists the file as one
-    // the rollback would add (`04-command-write-path.md`).
+    // the rollback would add.
     if let Some(refused) = row.as_ref().and_then(config::skipped_record_refusal) {
         return Err(Problem::invalid(&refused));
     }
@@ -375,8 +374,7 @@ fn after_a_failed_read(config: &config::ConfigManager, pair: &Pair, failed: Unre
         ));
     }
     // The summary of the error goes to the log, which the console shows. The answer names the
-    // file and the way out, and no path of the state root, as a read of the text of a file does
-    // (task 8s).
+    // file and the way out, and no path of the state root, as a read of the text of a file does.
     tracing::error!(
         error = %error.logged(),
         file = %path.display(),

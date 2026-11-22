@@ -458,7 +458,7 @@ test("the view of the entry form of a forward follows pick, back, use and close"
   assert.equal(pickerView("form", "back"), "form")
 })
 
-// pickerFocus, pickerFooter and afterUse: the picker as the second view of the entry form (task 3b).
+// pickerFocus, pickerFooter and afterUse: the picker as the second view of the entry form.
 
 test("the picker takes the focus as it shows only as a second view: the search, or the drawer", () => {
   // The first view gets its focus from the open of the drawer.
@@ -489,7 +489,7 @@ test("Use this forwarder sets each input that the pick changes, and keeps the ot
   assert.equal(inputs.to, "192.168.1.1:53")
 })
 
-// chosenTransport and outcomeOfUse: the click on "Use this forwarder" (task 2a).
+// chosenTransport and outcomeOfUse: the click on "Use this forwarder".
 
 test("the transport shown picked is the pick of the user where the service offers it, else the first", () => {
   const choices = transportsOf(QUAD9)

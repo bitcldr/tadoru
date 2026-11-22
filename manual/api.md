@@ -5262,7 +5262,7 @@ One record of a section.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `class` | string | yes | The class, such as `IN` or `CH`. |
-| `data` | string | yes | The data in its presentation form. Data of a class other than IN is in the generic form of RFC 3597 (decision 495). |
+| `data` | string | yes | The data in its presentation form. Data of a class other than IN is in the generic form of RFC 3597. |
 | `not_addable` | [`NotAddableReason`](#schema-notaddablereason) | no | Why the record has no `zone_line`. Absent where it has one. |
 | `owner` | string | yes | The owner, in the case that the server wrote, escaped as a zone file escapes it. |
 | `ttl` | integer | yes | The TTL that the server sent, as a resolver reads it. A DoH reply keeps its TTLs, and its `Age` is in the attempt. A value of the wire with its top bit set reads as 0 (RFC 2181 section 8), here and in `zone_line`, and `wire_ttl` holds it. |
@@ -5281,7 +5281,7 @@ What the route answers with `200`: the server, the outcome, each attempt, and th
 | `attempts` | array of [`DnsClientAttempt`](#schema-dnsclientattempt) | yes |  |
 | `message` | [`DnsClientMessage`](#schema-dnsclientmessage) | no | The message of the last attempt that answered. For `too-large`, its header part and its counts alone, with no question, no record and no `edns`. Absent where no attempt answered, where the octets do not read (`malformed`), and where no time was left to convert it (`timeout`). |
 | `outcome` | [`DnsClientOutcome`](#schema-dnsclientoutcome) | yes |  |
-| `problem` | string | no | What went wrong with the query itself, where the attempts do not say it. Absent where the query answered, and where the problem of the last attempt is the whole story. - `too-large`: the bound that the reply passed, such as "the text of the reply passes 1 MiB". - `malformed` from the conversion: why the octets do not read. - `timeout` of the conversion: "no time was left to convert the reply". - `unresolved` and `refused` of a host name: what the lookup gave, and the rule of each address (task 15). |
+| `problem` | string | no | What went wrong with the query itself, where the attempts do not say it. Absent where the query answered, and where the problem of the last attempt is the whole story. - `too-large`: the bound that the reply passed, such as "the text of the reply passes 1 MiB". - `malformed` from the conversion: why the octets do not read. - `timeout` of the conversion: "no time was left to convert the reply". - `unresolved` and `refused` of a host name: what the lookup gave, and the rule of each address. |
 | `server` | [`DnsClientServer`](#schema-dnsclientserver) | yes |  |
 
 <a id="schema-dnsclientserver"></a>

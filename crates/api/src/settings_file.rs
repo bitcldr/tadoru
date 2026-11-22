@@ -1,5 +1,5 @@
 //! The files of settings that a route reads and writes whole: `server.toml`, `node.toml`,
-//! `blocking.toml` and `clients.toml` (`10-web-console/05-blocking-and-clients.md`).
+//! `blocking.toml` and `clients.toml`.
 //!
 //! The shared functions of those routes take a [`SettingsFile`], not a path. So the path of each
 //! payload comes from the file that the route serves, and never from the body or the URL. A route
@@ -26,7 +26,7 @@ impl SettingsFile {
     }
 
     /// Whether a generation can lack the file. An absent `blocking.toml` or `clients.toml` holds
-    /// every default (`00-project/05-storage-layout.md`), so the text read of it answers empty
+    /// every default, so the text read of it answers empty
     /// text. `validate` refuses a generation without `server.toml` or `node.toml`.
     pub(crate) const fn optional(self) -> bool {
         matches!(self, Self::Blocking | Self::Clients)

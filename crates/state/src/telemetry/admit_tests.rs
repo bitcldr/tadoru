@@ -85,7 +85,7 @@ fn a_write_that_grows_keeps_one_reserve_free() {
 }
 
 /// The mount must also hold the growth that the next checkpoint owes the main file, which the
-/// files of the store do not take yet (review SR-A-004). Break: leave the owed growth out of the
+/// files of the store do not take yet. Break: leave the owed growth out of the
 /// check of the mount.
 #[test]
 fn the_mount_must_hold_what_a_checkpoint_owes() {
@@ -170,7 +170,7 @@ fn size_of(path: &Path) -> u64 {
     std::fs::metadata(path).map_or(0, |metadata| metadata.len())
 }
 
-/// The property of the bounds (review SR-P-003): on a store of random rows, the write-ahead log
+/// The property of the bounds: on a store of random rows, the write-ahead log
 /// that a batch or a delete of the prune writes, and the growth that it leaves for the checkpoint,
 /// never pass the bound that the writer computes for it. Break: count no page of overflow.
 #[test]
@@ -237,7 +237,7 @@ fn the_bounds_of_a_batch_and_of_a_delete_hold_on_random_rows() {
     }
 }
 
-/// A deterministic worst case (review SR-A-012): rows at the limits of every field, with keys in
+/// A deterministic worst case: rows at the limits of every field, with keys in
 /// an order that lands each in another leaf of every index, on a store deep with such rows. The
 /// growth of each batch stays within its bound. Break: count one page a tree in place of five.
 #[test]
@@ -317,7 +317,7 @@ fn roots() -> Roots {
 
 /// A retention of `mib` MiB, whose days of counts fit a quarter of it, as `config` asks of
 /// `retention_mib`: 30 days, or fewer where `mib` is small. Counts that do not fit turn a store in
-/// memory off at its next pass (task 19b).
+/// memory off at its next pass.
 fn retention(mib: u64) -> Retention {
     let days = (mib * 4).clamp(1, 30);
     Retention {
@@ -410,7 +410,7 @@ fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
 
 /// LG-C-003, SR-P-001 and SR-P-002: a mount far larger than the room, with a reader that holds a
 /// snapshot, made by a read. The writer stops at the room: the files never pass it, each of 200
-/// rows past it is in the store or counted as lost exactly once (review SR-L-002), and a fold of
+/// rows past it is in the store or counted as lost exactly once, and a fold of
 /// the writer is refused. Once the reader ends, the checkpoint gives the log back and the writer
 /// writes again. The writer's turns run on the thread of the test ([`Turns`]), so no guard of the
 /// memory of the process and no deadline decides it; the pass of the fold on a snapshot is out of
@@ -447,7 +447,7 @@ fn a_pinned_snapshot_stops_the_writer_at_the_room_and_its_end_lets_it_go_on() {
         ))
     ));
     // The pinned reader keeps the prune out until the count of the next 200 rows is done, so no
-    // row of them goes by size (review SR-L-002).
+    // row of them goes by size.
     assert!(turns.fold(Vec::new()).is_err());
     let baseline = store.lost();
     let past = at;
@@ -640,7 +640,7 @@ fn a_mount_with_too_little_free_room_writes_nothing() {
 }
 
 /// For the check of a release, on a real tmpfs of 16 MiB that root mounts, named by
-/// `TADORU_TEST_TMPFS` (review SR-P-002): a real read pins a snapshot, rows fill the store until
+/// `TADORU_TEST_TMPFS`: a real read pins a snapshot, rows fill the store until
 /// `full`, and the read ends. Recording goes on with no room added, and SQLite never finds the
 /// mount full: the checkpoint after the read fits, because the measure counted what it owes.
 #[test]
@@ -678,7 +678,7 @@ fn on_a_real_tmpfs_of_16_mib_a_pinned_snapshot_ends_and_the_writer_goes_on() {
     let began = Instant::now();
     while telemetry.store.full().is_none() {
         // An outer limit, so a broken admission fails the check of a release rather than hanging
-        // it (review SR-X-008).
+        // it.
         assert!(
             began.elapsed() < OUTER,
             "no full in {OUTER:?}, at {} rows, the files of the store taking {} octets, {:?}",
@@ -979,7 +979,7 @@ fn read_only(path: &Path) -> Connection {
 /// `a_prune_under_a_fold_snapshot_keeps_every_row` and `a_snapshot_past_its_time_is_cancelled`. The
 /// allowance in memory has the tests `in_memory_the_allowance_*` of `stall_tests.rs`.
 /// The end of each pass is `close_pass`, the function that `write_rows` calls too, so this helper
-/// cannot drift from the order of the writer (task 16f); only the turn of the fold is left out.
+/// cannot drift from the order of the writer; only the turn of the fold is left out.
 struct Turns<'a> {
     sink: Sink<'a>,
     limits: &'a Arc<Limits>,
@@ -1105,7 +1105,7 @@ impl<'a> Turns<'a> {
 /// writer, driven on the thread of the test ([`Turns`]): its 256 rows, then a fold of the writer
 /// behind them, each pass with its prune, which is due in memory where the data passes its bound.
 /// In the steady state a turn removes about its 256 rows, far more than the two chunks of
-/// `Budget::rows` that two passes of one chunk would (review SR-K-004). The rows lie in one fixed
+/// `Budget::rows` that two passes of one chunk would. The rows lie in one fixed
 /// hour, and nothing else reads the store. The pass of the fold on a snapshot is out of scope, as
 /// [`Turns`] says. Break: one delete chunk a pass.
 #[test]

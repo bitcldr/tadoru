@@ -1,6 +1,6 @@
 //! A backup of the store beside the changes of the store: the hold of its lock against a commit
 //! and its prune, a lock replaced while a change waits or while a backup copies, and an unresolved
-//! store (task 16a of `11-console-parity/07-web-service.md`). The tests that stop a backup at a point
+//! store. The tests that stop a backup at a point
 //! of its copy need a build with debug assertions, which alone has the points.
 
 use super::*;
@@ -59,7 +59,7 @@ fn held(lock: &Path) -> bool {
 }
 
 #[cfg(debug_assertions)]
-/// The test of task 16a of `11-console-parity/07-web-service.md` (review SS-P-003): a backup
+/// The test of task 16a of `11-console-parity/07-web-service.md`: a backup
 /// paused after its listing, while a commit of C runs and its prune would remove A. The commit
 /// waits for the backup, which holds the lock from its listing to its last read. The archive holds
 /// the store as it was, and no lock: a restore of it serves B, keeps A, and the start removes C,
@@ -151,7 +151,7 @@ fn a_backup_paused_after_its_listing_holds_a_commit_and_its_prune_off() {
 
 /// A change that waited for its lock, while another file took the name, opens the name again and
 /// waits for the hold of that file too, as a backup takes it: it does not change the store through
-/// the inode that it locked first (review BL-P-002). Break: no check of the name after the wait.
+/// the inode that it locked first. Break: no check of the name after the wait.
 #[test]
 fn a_change_that_waited_while_the_lock_was_replaced_waits_for_the_new_one() {
     let root = tempfile::tempdir().unwrap();
@@ -231,7 +231,7 @@ fn a_backup_of_an_unresolved_store_restores_the_current_on_the_disk() {
 #[cfg(debug_assertions)]
 /// A lock replaced after the listing of a backup lets the real writer take the new file and
 /// commit C over B while the copy goes on. The backup refuses at its next read, names the lock, and
-/// writes no archive (reviews BL-X-002 and BL-A-004). Break: no check of the lock after the hold,
+/// writes no archive. Break: no check of the lock after the hold,
 /// and the refusal then comes later, at `current`, with other words.
 #[test]
 fn a_lock_replaced_while_a_backup_copies_refuses_the_backup() {

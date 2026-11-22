@@ -1,5 +1,5 @@
 //! Fuzz the reader of a page of the release feed: `release_check::body::page`, which the update
-//! check runs on each body that GitHub answers with a 200 (`09-update-check.md`, task 10). It
+//! check runs on each body that GitHub answers with a 200. It
 //! never panics, and its answer holds the oracle of `src/release_check/body/oracle.rs`.
 
 #![no_main]

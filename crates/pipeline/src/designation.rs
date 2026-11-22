@@ -1,5 +1,4 @@
-//! The SVCB records this node answers at `_dns.resolver.arpa`
-//! (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
+//! The SVCB records this node answers at `_dns.resolver.arpa`.
 //!
 //! A client that asks plain DNS for that name learns the encrypted endpoints of this server, and
 //! can move to them ([RFC 9462](https://datatracker.ietf.org/doc/html/rfc9462)). The records

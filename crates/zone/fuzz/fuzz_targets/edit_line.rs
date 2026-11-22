@@ -1,5 +1,5 @@
 //! Fuzz the reader of one line of a change of records through the API: any text in, a record, an
-//! ANAME, a type that a signer makes or a refusal out, and never a panic (ADR-095 Decision 2).
+//! ANAME, a type that a signer makes or a refusal out, and never a panic.
 //!
 //! The line comes from a client of the API, so it is not under this code's control. What this
 //! target holds `zone::read_line` and `zone::read_owner` to:
@@ -92,7 +92,7 @@ fuzz_target!(|bytes: &[u8]| {
             }) => {
                 assert!(owner.eq_exact(&record.name), "{line}");
                 assert_eq!(lifetime, Some(ttl), "{line}");
-                // Octets, because the data compares a name without case (review RL-P-004).
+                // Octets, because the data compares a name without case.
                 assert_eq!(wire(&rdata), wire(&record.rdata), "{line}");
             }
             other => panic!("{line} of {text:?} reads as {other:?}"),

@@ -259,7 +259,7 @@ test("matchTabs keeps the order of the test in each tab, and a later origin in t
   assert.deepEqual(matchTabs(answer()), { rules: [], lists: [] })
 })
 
-// The page opens on the tab of the rule that decides (decision 214). Where no rule decides, it
+// The page opens on the tab of the rule that decides. Where no rule decides, it
 // opens on the first tab with a match, the rules first.
 test("shownTab opens the tab of the rule that decides", () => {
   const onList = matchTabs(answer({ matches: MIXED }))
@@ -290,7 +290,7 @@ test("shownTab keeps the tab of the address", () => {
 // The one line of a closed card: the list or the rule that leads it, and the key fact after what
 // it does. A blocklist leads with the list and gives the rule. Every other rule leads with the
 // rule and gives its place. "List hagezi-pro" and "Rule ads.example.com" name themselves, and the
-// place of a rule, such as "Patterns", takes the label "Where" (decision 215).
+// place of a rule, such as "Patterns", takes the label "Where".
 test("cardLine leads a card of a blocklist with the list, and gives the rule", () => {
   const [row] = matchRows(answer({ matches: [match({ effect: "decides" })] }))
   assert.ok(row)

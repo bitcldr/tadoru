@@ -51,7 +51,7 @@ afterEach(() => session.clear())
 const pause = () => new Promise((resolve) => setTimeout(resolve, 10))
 
 // A session that comes back with no login, after a reload or "Try again", reads the document again
-// when its read at load failed (07-server-state.md, "The contract").
+// when its read at load failed.
 test("a session that becomes active reads the document again after a failed read", async () => {
   const client = makeQueryClient()
   let reads = 0

@@ -60,7 +60,7 @@ pub enum WitnessRestoreError {
     #[error("{}", merge_refusal(.0))]
     Merge(StoreError),
     /// The dry run could not write its scratch copies of the stores, such as on a full staging
-    /// disk. The run with `--yes` makes no such copy, so this is no refusal of it (task 19b).
+    /// disk. The run with `--yes` makes no such copy, so this is no refusal of it.
     #[error(
         "the dry run could not write its scratch copies in the staging directory, a folder under \
          TMPDIR that the restore removes ({0}). It judged neither the serial witness nor the \
@@ -159,7 +159,7 @@ impl WitnessRestoreRefused {
     }
 }
 
-/// The text of a refusal of the merge, with its way out (task 17).
+/// The text of a refusal of the merge, with its way out.
 fn merge_refusal(error: &StoreError) -> String {
     match error {
         StoreError::WitnessFull { rows, limit } => format!(
@@ -205,7 +205,7 @@ pub enum WitnessHereKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RestoredRow {
     pub content: WitnessContent,
-    /// The mark of a spent history (ADR-308).
+    /// The mark of a spent history.
     pub spent_at: Option<i64>,
 }
 
@@ -260,7 +260,7 @@ impl WitnessRestore<'_> {
     /// the preview of the merge against the store that reads, or against a store with a lost
     /// history under `scratch` where none reads. `staged` is the ledger that the restore puts in
     /// place. `rerun` says that the mark of an unfinished restore stands, so the ledger in place
-    /// can be the archive's: its rows at `received` settle `unknown` first (ADR-317 point 4).
+    /// can be the archive's: its rows at `received` settle `unknown` first.
     ///
     /// # Errors
     ///
@@ -399,7 +399,7 @@ impl WitnessRestore<'_> {
 
     /// The dry run of the preflight, which changes no file of `state_root` and none of `staged`
     /// (D6 of the plan of the batch): it holds the names of the witness of `state_root` to a
-    /// regular file of one name, as the preflight does (ADR-317 point 3), then copies
+    /// regular file of one name, as the preflight does, then copies
     /// `control.sqlite` and `serials.sqlite` of `state_root`, each with its `-wal` and its `-shm`,
     /// and the ledger in `staged` that the restore puts in place, into `scratch`, and runs
     /// [`WitnessRestore::preflight`] on the copies. `staged` is the directory of that ledger, or
@@ -437,7 +437,7 @@ impl WitnessRestore<'_> {
             error: error.shown_at(&places),
             dry_run: true,
         };
-        // A write on a copy that finds no room is the dry run's alone (task 19c).
+        // A write on a copy that finds no room is the dry run's alone.
         let store_error = |error: StoreError| refused(on_copies(WitnessRestoreError::Store(error)));
         SerialWitness::check_names(state_root)
             .map_err(|error| refused(WitnessRestoreError::at(stage)(error)))?;
@@ -562,7 +562,7 @@ fn copy_store(from: &Path, name: &str, to: &Path) -> Result<(), WitnessRestoreEr
         problem: error.to_string(),
     };
     // A file of the node that does not read is what the run meets too. The copy that cannot be
-    // written is the dry run's alone (task 19b).
+    // written is the dry run's alone.
     let here = |error: &dyn std::fmt::Display| WitnessRestoreError::Store(failed(error));
     let scratch = |error: &dyn std::fmt::Display| WitnessRestoreError::Scratch(failed(error));
     std::fs::create_dir_all(to).map_err(|error| scratch(&error))?;
@@ -594,7 +594,7 @@ fn copy_store(from: &Path, name: &str, to: &Path) -> Result<(), WitnessRestoreEr
 }
 
 /// `error` of a write on the scratch copies of the dry run, as [`WitnessRestoreError::Scratch`]
-/// where it found no room: the run with `--yes` writes on no copy (task 19c). The cause of a
+/// where it found no room: the run with `--yes` writes on no copy. The cause of a
 /// [`StoreError`] is held as text, so no room is the words of SQLite, "database or disk is full"
 /// (`SQLITE_FULL`), or of the system, "No space left on device (os error 28)". Every other error
 /// keeps its kind, since the run can meet it too.
@@ -619,8 +619,7 @@ pub(super) fn no_room(error: &StoreError) -> bool {
         .any(|words| text.contains(words))
 }
 
-/// A step of the preflight that writes on the stores, where a test can make the next write fail
-/// (task 19c).
+/// A step of the preflight that writes on the stores, where a test can make the next write fail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Step {
     /// The open of the copy of `control.sqlite`, which can make its `-shm` or migrate it.
@@ -937,7 +936,7 @@ pub enum RestoreOutcome {
     /// served.
     Moves { from: u32, to: u32, past: u32 },
     /// The zone serves nothing, for the reason with its way out. A row with the mark of a spent
-    /// history stops its zone so, with the way out of the reset (ADR-308, task 11g2).
+    /// history stops its zone so, with the way out of the reset.
     Stops(String),
 }
 
@@ -1003,8 +1002,7 @@ pub fn restore_judgments(
             max_expire: None,
             spent_at: row.spent_at,
         });
-        // The mark of a spent history stops the zone, whatever its text, as the start stops it
-        // (ADR-308, task 11g2).
+        // The mark of a spent history stops the zone, whatever its text, as the start stops it.
         if let Some(row) = row.as_ref().filter(|row| row.spent_at.is_some()) {
             judged.push(stop(super::spent_reason(name, row.first, row.serial)));
             continue;

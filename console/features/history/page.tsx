@@ -28,7 +28,7 @@ import { keyFor } from "@/lib/drafts/key"
 
 // The History page: every revision of the settings files, newest first,
 // and "Roll back to this" for an operator and an admin. The design is a
-// draft in docs/04-server/04-history.md. The page does not poll (ADR-009).
+// draft in docs/04-server/04-history.md. The page does not poll.
 // It reads the first page on open, on "Read again", and after each
 // rollback, each time from the top, with no older page. "Load older
 // revisions" adds the page below. ?revision= marks a row, which the toast of
@@ -61,7 +61,7 @@ export function History() {
   const [asking, setAsking] = useState(false)
   const [questions, setQuestions] = useState(0)
   // The rollback that waits for its outcome. A second "Roll back" of the
-  // same revision sends its key again (ADR-026).
+  // same revision sends its key again.
   const pending = useRef<PendingRollBack | null>(null)
   const alive = useUnmountSignal()
   const { mutate: sendRollBack, isPending: rolling } = useMutation(rollBackChange())
@@ -79,7 +79,7 @@ export function History() {
   // so the user rolls back from the list that they see. The question gives
   // that tag only where the preview compared with the same tag (ADR-039,
   // ADR-029.5). It uses
-  // the resend rule and the outcomes of a save of a form (ADR-023). Leaving
+  // the resend rule and the outcomes of a save of a form. Leaving
   // the page stops it, and the key stays for nothing then, because the page
   // has gone. The mutation reads the list again after the outcome.
   const run = (target: number, tag: string) => {

@@ -250,7 +250,7 @@ fn an_off_check_asks_nothing() {
 }
 
 /// A good check, then a revision that turns the check off: the field goes at once, a reader that
-/// loaded the snapshot of before the commit reads `waiting` (review RC-P-003), and past a day the
+/// loaded the snapshot of before the commit reads `waiting`, and past a day the
 /// feed counts no other request. Break: take the call of the check out of `Reload::commit`, and
 /// the field stays and the next check comes.
 #[test]
@@ -373,7 +373,7 @@ fn a_revision_that_adds_the_proxy_reaches_the_next_check() {
 }
 
 /// A revision that adds the proxy while page 1 is held: page 1 went direct, and page 2 goes
-/// through the proxy (decision 357). Break: select the route once for the whole check.
+/// through the proxy. Break: select the route once for the whole check.
 #[test]
 fn a_proxy_added_between_two_pages_carries_the_second() {
     let runtime = runtime();
@@ -442,7 +442,7 @@ fn a_running_prerelease_counts_prereleases() {
     });
 }
 
-/// The order of a commit (review UC-P-002), seen just before and just after its routes are set. A
+/// The order of a commit, seen just before and just after its routes are set. A
 /// revision that turns the check off and drops the proxy has stopped the check before the routes
 /// change. A revision that turns it on with a proxy starts it only after the routes are its own.
 /// Break: stop the check after `set_routes`, or start it before.
@@ -538,7 +538,7 @@ fn a_start_with_the_check_on_runs_a_check() {
     assert_eq!(fake.accepted(), 1);
 }
 
-/// The stop of a run closes the check before its waits (reviews UC-X-101 and UC-A-102). A writer
+/// The stop of a run closes the check before its waits. A writer
 /// that the stop waits for commits a revision with the check on during those waits: the check
 /// stays closed, and past a day it asks nothing. Break: take the close out of `wind_down`, or move
 /// it after the waits, and the revision of the writer finds the check on, and its check asks the
@@ -555,7 +555,7 @@ fn a_writer_that_commits_during_the_stop_starts_no_check() {
     let (go, held) = std::sync::mpsc::channel::<()>();
     // The writer, held until the stop has begun, as a change that the stop waits for. A thread
     // that nothing joins, so a commit that never returns fails the wait below within its bound, and
-    // the test ends with that failure rather than hanging on the thread (review UC-Y-101).
+    // the test ends with that failure rather than hanging on the thread.
     {
         let (rig, committed) = (Arc::clone(&rig), Arc::clone(&committed));
         std::thread::spawn(move || {

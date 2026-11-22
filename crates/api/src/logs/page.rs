@@ -1,5 +1,4 @@
-//! The page of `GET /api/logs`: the decode of its query, and its JSON, cut at 1 MiB
-//! (`11-console-parity/04-logs-and-stats.md`, "`GET /api/logs`", task 8a).
+//! The page of `GET /api/logs`: the decode of its query, and its JSON, cut at 1 MiB.
 //!
 //! The JSON is counted whole before it is written: the envelope, its cursors, the commas and each
 //! line after its escapes. The page stops at the first line that takes it to [`PAGE_BYTES`] or

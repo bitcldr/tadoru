@@ -1,4 +1,4 @@
-//! The mark of a spent history (ADR-308): the write `spend`, what each write does to it, and the
+//! The mark of a spent history: the write `spend`, what each write does to it, and the
 //! schema of migration 4.
 
 use super::tests::{EXPIRE, NOW, audited, by_hand, refusal, served, store};

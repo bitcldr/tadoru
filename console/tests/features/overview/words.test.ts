@@ -36,7 +36,7 @@ const SECRET_REASONS: SecretReason[] = [
 ]
 
 // The setting enabled of blocking.toml: on, and off, which gives the problem
-// of the setting (03-blocklists.md task 8).
+// of the setting.
 const SETTINGS = [true, false]
 
 // The parts of the page that are built: the range control, the status icon,
@@ -154,7 +154,7 @@ test("each problem that the helpers give has its line of help", () => {
       ).map((state) => ({ file: "certs/dot.pem", ok: false, state, expires_at: 2_000_000_000 })),
       // A refused read before the first certificate has no expires_at.
       { file: "certs/dot.p12", ok: false, state: "reload_failed", problem: "the password does not open the file" },
-      // The certificate that the server makes itself (07.01 task 13c).
+      // The certificate that the server makes itself.
       ...(["expired", "expires_soon", "renewal_failing"] as const).map((state) => ({
         file: "pki/self-signed/current",
         ok: false,

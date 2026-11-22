@@ -2,8 +2,7 @@
 //!
 //! A pattern is the answer to "block every host that starts with `ads`", which a list of
 //! names cannot express. A pattern runs after the sorted sets of `01-blocklist-engine.md` in
-//! its own stage, so an allow pattern still decides for a name a block list holds
-//! (`04-blocking-and-first-deploy/07-regex-rules.md`).
+//! its own stage, so an allow pattern still decides for a name a block list holds.
 //!
 //! The engine is the `regex` crate, which matches in time linear in the length of the name
 //! whatever the pattern. A backtracking engine takes exponential time on a pattern like
@@ -17,7 +16,7 @@
 //! [`Programs`] is that program, [`Patterns`] is the rules of one group and one action, and
 //! [`GroupPatterns`] holds the two together. [`Search`] is one answer, which both halves of a group
 //! read. One program is also what bounds the size of a revision, because the engine's limit is per
-//! program (ADR-034).
+//! program.
 
 use crate::{BlocklistError, EscapedText};
 use dns_proto::RecordType;
@@ -35,7 +34,7 @@ pub const MAX_PATTERNS: usize = 200;
 // of its own and cost a match of its own, so those were the rules that cost per query. One
 // program per revision took that cost away: the set answers which of its patterns matched, and
 // an inverted rule reads the same answer the other way round. An inverted rule now costs what
-// any other rule costs, and `MAX_PATTERNS` bounds it with the rest (ADR-034).
+// any other rule costs, and `MAX_PATTERNS` bounds it with the rest.
 
 /// The most bytes one pattern can be.
 ///
@@ -54,7 +53,7 @@ pub const MAX_TYPES: usize = 16;
 ///
 /// The crate refuses a build that goes past it, so what stops a revision is the crate rather than
 /// a measurement of ours. Every pattern of a revision goes into that one program, so this number
-/// is what a revision is held to (ADR-034).
+/// is what a revision is held to.
 ///
 /// Thirty-two megabytes is far above what two hundred host patterns build, which measures at
 /// about 600 kilobytes, and far below what a machine notices.
@@ -102,8 +101,7 @@ impl Action {
 ///
 /// Typed fields rather than a common blocker's modifiers inside the pattern string. A dialect inside
 /// a string is three decisions hidden in one line: the API cannot check them one at a time,
-/// and a typo in the middle is a rule that quietly means something else
-/// (`07-regex-rules.md`).
+/// and a typo in the middle is a rule that quietly means something else.
 ///
 /// Public fields, because this is the checked form of what a file wrote and every field is
 /// already a checked type. The pattern is the exception and it is checked by compiling: a
@@ -128,7 +126,7 @@ pub struct RegexRule {
     /// The query types this rule applies to, or `None` for every type.
     ///
     /// `qtype` is the key the configuration file writes, so the field carries the same word.
-    /// One name for one thing, even where the word is short (`06-rust-style.md`).
+    /// One name for one thing, even where the word is short.
     ///
     /// An empty list is refused rather than read as every type. A rule that can match nothing
     /// is a rule somebody wrote by mistake.
@@ -138,7 +136,7 @@ pub struct RegexRule {
     /// An inverted block rule blocks the whole internet apart from what the pattern matches.
     /// That is a real policy for one machine in a walled garden, and a disaster by accident,
     /// so nothing here refuses it and `tadoru regex-test` is what shows an operator what it
-    /// does (`07-regex-rules.md`).
+    /// does.
     pub invert: bool,
     /// What a blocked answer is for this rule, or `None` for the group's answer.
     pub mode: Option<Blocked>,
@@ -366,7 +364,7 @@ pub enum PatternProblem {
 /// one it takes at build time. A program per bucket left that bound per bucket: sixty-four
 /// groups, two actions and sixteen types is over two thousand programs, each allowed its own
 /// ten megabytes, and nothing bounded the sum. One program makes the crate's own limit the
-/// revision's limit (ADR-034).
+/// revision's limit.
 ///
 /// A set answers which of its patterns matched, by index. So a rule finds its own answer by the
 /// index its pattern sits at, and an inverted rule reads the same answer the other way round.
@@ -454,7 +452,7 @@ impl Programs {
     /// `name` is the name as [`Key::escaped_text`](crate::Key::escaped_text) writes it:
     /// outermost label first, dots between, lower case, and escaped. That is what an operator
     /// writes a pattern against, so `^ads\.` and `\.example\.com$` both mean what they look
-    /// like (`07-regex-rules.md`).
+    /// like.
     ///
     /// The escaping is the argument's type rather than a rule the caller remembers. A label off
     /// the wire can hold a dot, and `text_of` writes the dot as it is, so the two labels
@@ -509,14 +507,14 @@ impl Found {
 /// The rules of one group and one action, in the order the file wrote them.
 ///
 /// The rules alone. What matches is the revision's one program, and each rule here carries the
-/// position of its own pattern in it (ADR-034).
+/// position of its own pattern in it.
 ///
 /// A flat list rather than a list per query type. The type filter is a field read and the pattern
 /// answer is one boolean read, over a list [`MAX_PATTERNS`] bounds at two hundred. What the earlier
 /// design saved was not a search: one search reads the name once whatever the number of patterns,
 /// because the engine builds one automaton for the lot. What a group with one rule pays now is a
 /// larger automaton, and no measurement here says which design runs faster. The reason for the
-/// change is the size bound, which a program per bucket did not give (ADR-034).
+/// change is the size bound, which a program per bucket did not give.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Patterns {
     /// Each rule this group and action takes, once, with where its pattern sits.
@@ -627,8 +625,8 @@ impl Patterns {
     /// A rule with no `qtype` is about every type, so a list of ordinary rules answers `true` at
     /// the first one. The query path asks before it refuses an answer it could not walk: a group
     /// whose only block rules are about AAAA blocks nothing in an A query, and refusing that
-    /// query would be a refusal with no rule behind it
-    /// (`04-blocking-and-first-deploy/08-cname-cloaking.md`). Found by review.
+    /// query would be a refusal with no rule behind it.
+    /// Found by review.
     #[must_use]
     pub fn any_applies(&self, qtype: RecordType) -> bool {
         self.held.iter().any(|held| held.rule.applies_to(qtype))
@@ -647,7 +645,7 @@ impl Patterns {
 ///
 /// Here rather than in `config`, because `config` builds one of these per group while a revision
 /// is validated and the query path reads it. Neither of those crates can name a type of the
-/// other, and both name this one (`01-architecture.md`).
+/// other, and both name this one.
 ///
 /// An `Arc` per list, so two groups whose rules are the same list hold the same list.
 ///
@@ -753,7 +751,7 @@ impl GroupPatterns {
     /// Whether this group has no pattern rule of either kind.
     ///
     /// The query path asks before it builds the text a pattern is matched against, because that
-    /// text allocates and most groups hold no pattern (`07-regex-rules.md`).
+    /// text allocates and most groups hold no pattern.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.allow.is_empty() && self.block.is_empty()
@@ -1170,7 +1168,7 @@ mod tests {
     /// A pattern that takes exponential time in a backtracking engine answers at once here.
     ///
     /// The property the engine choice buys: a configuration file cannot hold a pattern that
-    /// stops the server on one name (`07-regex-rules.md`).
+    /// stops the server on one name.
     #[test]
     fn a_catastrophic_pattern_is_not_catastrophic() {
         let patterns = compile([rule(0, r"(a+)+b", Action::Block)]).unwrap();
@@ -1235,7 +1233,7 @@ mod tests {
     /// The program holds the pattern of every rule of the revision, whichever stage takes it.
     ///
     /// One program per revision, so the allow rules and the other groups' rules are in it as well.
-    /// That is what makes the engine's size limit a limit on the revision (ADR-034).
+    /// That is what makes the engine's size limit a limit on the revision.
     #[test]
     fn the_program_holds_the_pattern_of_every_rule() {
         let held = [
@@ -1747,7 +1745,7 @@ mod tests {
     /// The pattern of an inverted rule is in the one program with the rest.
     ///
     /// It held a compiled expression of its own until one program per revision, which is what took
-    /// the limit of eight inverted rules per group away (ADR-034). So its size is bounded by the
+    /// the limit of eight inverted rules per group away. So its size is bounded by the
     /// same number every other pattern is.
     #[test]
     fn an_inverted_rule_is_in_the_one_program() {

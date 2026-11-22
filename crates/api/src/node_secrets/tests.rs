@@ -256,8 +256,8 @@ async fn each_role_gets_what_its_row_says() {
     }
 }
 
-/// The rows of the guard of the three routes: what each needs, the socket's word for all three
-/// (ADR-343 point 10), and the limit of a body. The handlers refuse the same callers, so this alone
+/// The rows of the guard of the three routes: what each needs, the socket's word for all three,
+/// and the limit of a body. The handlers refuse the same callers, so this alone
 /// holds the rows. Break: give `PUT` the need of an operator, or take the socket from the list.
 #[test]
 fn the_rows_of_the_guard() {
@@ -311,7 +311,7 @@ fn second_cookie(mut request: Request<Body>, session: &str) -> Request<Body> {
 }
 
 /// On the socket, through the guard and the handler, the kernel's word with no credential reads
-/// the list, writes and clears, and the change names `uid:998` (ADR-343 point 10). Break: take the
+/// the list, writes and clears, and the change names `uid:998`. Break: take the
 /// socket from one row.
 #[tokio::test]
 async fn the_socket_alone_reads_writes_and_clears() {
@@ -438,7 +438,7 @@ async fn a_session_changes_with_its_forgery_token_and_reads_without_it() {
 }
 
 /// The routes with no guard of the role, with the door and the client of a TCP door in each
-/// request, so each handler is held to its own checks (review SR-P-010).
+/// request, so each handler is held to its own checks.
 fn unguarded(state: ApiState) -> axum::Router {
     unguarded_at(state, crate::Door::Api)
 }
@@ -706,7 +706,7 @@ const INVALID: &[&[u8]] = &[
 ];
 
 /// The grammar of a body: each valid body reaches the task with its value, and each invalid one is
-/// 400 `unreadable-body`, the same problem byte for byte, with nothing sent (review SR-P-004).
+/// 400 `unreadable-body`, the same problem byte for byte, with nothing sent.
 /// Break: derive `Deserialize` for the body, so an array reads, or skip `end`.
 #[tokio::test]
 async fn a_body_is_one_object_with_one_string_member() {
@@ -903,7 +903,7 @@ async fn each_answer_of_the_task_has_its_status() {
     let (status, _, body) = call(&router, put(proof, &body_of("pass"))).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert_eq!(kind(&body), "/problems/secret-uncertain");
-    // A dropped reply promises nothing: the change may finish or not (review SR-K-001).
+    // A dropped reply promises nothing: the change may finish or not.
     assert!(body.contains("took the change"), "{body}");
     assert!(body.contains("may still finish or not"), "{body}");
     assert!(!body.contains("finishes it"), "{body}");
@@ -917,7 +917,7 @@ async fn each_answer_of_the_task_has_its_status() {
 }
 
 /// A value that the source cannot serve with, such as a file whose key is not the key of its leaf,
-/// is refused with the cause as it is, and the cause names no read of a file (review PS-P-008).
+/// is refused with the cause as it is, and the cause names no read of a file.
 /// Break: give `CannotServe` the text of an unread file.
 #[tokio::test]
 async fn a_value_that_the_source_cannot_serve_with_says_so() {
@@ -1063,7 +1063,7 @@ async fn with_no_channel_each_route_is_unavailable() {
 
 /// A channel whose room stays full for the whole wait, while its task lives: a write is 503
 /// `secret-unwritten` with the busy writer in its words, the list is 503 `unavailable` the same
-/// way, the change never reaches the channel, and the permit goes back (review SR-K-002). Break:
+/// way, the change never reaches the channel, and the permit goes back. Break:
 /// answer a full channel as a stop.
 #[tokio::test]
 async fn a_channel_that_stays_full_refuses_with_the_value_of_before() {
@@ -1179,7 +1179,7 @@ async fn one_change_at_a_time_until_the_task_answers() {
 }
 
 /// A write that the task holds past the wait of its handler keeps the charge of its body after the
-/// `503 secret-uncertain`, and gives it back when the task answers and drops the ask (task 26e).
+/// `503 secret-uncertain`, and gives it back when the task answers and drops the ask.
 /// A clear carries no charge. Break: send the write with no charge.
 #[tokio::test]
 async fn a_held_write_keeps_its_charge_past_its_answer() {
@@ -1221,7 +1221,7 @@ async fn a_held_write_keeps_its_charge_past_its_answer() {
 }
 
 /// A body of a `DELETE` is read by the guard and dropped, and a body that never ends is 408 before
-/// anything reaches the task (review SR-P-006). Break: give the `DELETE` row a body of 0.
+/// anything reaches the task. Break: give the `DELETE` row a body of 0.
 #[tokio::test]
 async fn a_delete_drops_its_body_and_a_stalled_body_is_408() {
     let (_dir, state, token, script) = served(Role::Admin);
@@ -1253,7 +1253,7 @@ async fn a_delete_drops_its_body_and_a_stalled_body_is_408() {
 /// A capture of the log at `trace`, every target, in the text form or the JSON form, for the run
 /// of `run` on a runtime of one thread. The dispatcher goes to each blocking thread, and spawned
 /// tasks run on the thread of the capture. A second dispatcher is registered first, so a callsite
-/// that another test met first is not read as never wanted (decision 607). Each run writes three
+/// that another test met first is not read as never wanted. Each run writes three
 /// control lines, from the thread, a spawned task and a blocking thread, which the capture must
 /// hold.
 fn traced<F: std::future::Future<Output = ()>>(json: bool, run: impl FnOnce() -> F) -> String {
@@ -1303,7 +1303,7 @@ fn traced<F: std::future::Future<Output = ()>>(json: bool, run: impl FnOnce() ->
 }
 
 /// The capture sees a line at `trace` with the marker from each place a value can be logged, so a
-/// test that finds no marker would find one (review SR-P-003). Break: capture at `info`.
+/// test that finds no marker would find one. Break: capture at `info`.
 #[test]
 fn the_capture_sees_a_marker_at_trace() {
     for json in [false, true] {
@@ -1318,7 +1318,7 @@ fn the_capture_sees_a_marker_at_trace() {
 
 /// A value with the marker, in each bad body and through each answer of the task, the wait that
 /// passes and the reply that drops: no answer and no line of the log at `trace`, in either form,
-/// holds it (review SR-P-003). Break: put the error of the parser in the detail, or log the body.
+/// holds it. Break: put the error of the parser in the detail, or log the body.
 #[test]
 fn no_answer_and_no_line_holds_a_value() {
     for json in [false, true] {
@@ -1437,7 +1437,7 @@ async fn a_stalled_answer_fails_within_its_bound() {
 
 /// The same over real connections: HTTP/1.1 on the socket that `crate::serve` serves, and HTTP/2
 /// over TLS on a door of `console_listen`, so the transports log at `trace` too, and none of their
-/// lines holds the value (review SR-P-003). `hyper` writes no line without its unstable `cfg`, and
+/// lines holds the value. `hyper` writes no line without its unstable `cfg`, and
 /// `rustls` writes to `log` and not to `tracing`. `h2` writes lines, which the capture must hold. Break: log the body in a layer of the router.
 #[test]
 fn no_line_of_a_real_connection_holds_a_value() {

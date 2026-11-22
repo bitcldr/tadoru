@@ -5,13 +5,13 @@
 //! to each address of a lookup of this machine, in its order. Then TLS, whose certificate must
 //! name the feed, and one request of HTTP/1.1. The connection of hyper runs in the same future as
 //! the request, and nothing is spawned, so a dropped check drops its socket, its tunnel, its TLS
-//! and its body at once (`09-update-check.md`, "The path of a request").
+//! and its body at once.
 //!
 //! Each step that sends something starts under the [`Gate`] of the task: the lookup, the open of
 //! each socket, each write of a tunnel request to a proxy, the TLS handshake, and the hand-off of
-//! the request to hyper. So once the check is turned off, none of them starts (decision 666).
+//! the request to hyper. So once the check is turned off, none of them starts.
 //! Each poll of a tunnel write runs under the gate, so no new write of it reaches the socket
-//! once the check is off (review RC-A-001).
+//! once the check is off.
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -34,9 +34,9 @@ use super::answer::{self, Failure, Reason};
 use super::body::{self, PER_PAGE, Page};
 use super::way::Way;
 
-/// The owner of the public repository of the project (ADR-357).
+/// The owner of the public repository of the project.
 pub(crate) const OWNER: &str = "bitcldr";
-/// The name of the public repository of the project (ADR-357).
+/// The name of the public repository of the project.
 pub(crate) const REPOSITORY: &str = "tadoru";
 /// The host of the REST API of GitHub.
 pub(crate) const HOST: &str = "api.github.com";
@@ -48,7 +48,7 @@ const PAGE_TIME: Duration = Duration::from_secs(30);
 /// The time of a whole check.
 const CHECK_TIME: Duration = Duration::from_secs(120);
 /// The most time of the connection to one address of a direct page, so an address that never
-/// answers, such as one of a broken path of IPv6, leaves time for the next (review UF-A-002).
+/// answers, such as one of a broken path of IPv6, leaves time for the next.
 const ADDRESS_TIME: Duration = Duration::from_secs(10);
 /// The most bytes of the head of an answer, its status line included.
 const HEAD_MAX: usize = 64 * 1024;
@@ -97,9 +97,9 @@ impl Net {
 /// A step starts under the lock, and only while the epoch is the epoch of now. So once
 /// `UpdateSlot::stop` returns, no new lookup, connection, handshake or request of the check
 /// starts. A request whose bytes hyper is already writing can finish, and the epoch refuses its
-/// result (decision 666). Through a proxy, `outbound` polls each write of the tunnel request
+/// result. Through a proxy, `outbound` polls each write of the tunnel request
 /// under the gate too, so no new byte of it reaches the socket after the stop. Bytes that the
-/// system already took can still reach the proxy (review RC-A-001).
+/// system already took can still reach the proxy.
 #[derive(Clone, Copy)]
 pub(crate) enum Gate<'a> {
     /// Every step starts: a check that no task runs, in a test of the feed.
@@ -134,7 +134,7 @@ impl Gate<'_> {
     /// works on any message of the peer that already came. A connect takes the gate through
     /// [`Gate::hook`] instead. A poll can take the internal locks of tokio, of its timer, its
     /// reactor and its blocking pool, so it has no fixed bound of time. It never waits for IO, and
-    /// takes no lock of this server (reviews RC-X-003 and RC-A-002).
+    /// takes no lock of this server.
     ///
     /// It never wraps a step that takes the gate itself, such as `outbound::connect_gated`: the
     /// mutex of the slot is not re-entrant, so the inner step would lock it again on the same
@@ -197,7 +197,7 @@ impl Feed {
     }
 
     fn with(name: &str, port: u16, path: &str, roots: RootCertStore, net: Net) -> Self {
-        // The provider is named, so no provider of the process is needed (ADR-001). The ring
+        // The provider is named, so no provider of the process is needed. The ring
         // provider has both versions that this asks for, so the fallback is never taken.
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let mut config = rustls::ClientConfig::builder_with_provider(provider)
@@ -382,7 +382,7 @@ impl Feed {
     /// A stream direct to the feed: the lookup of this machine, then each address in its order,
     /// until one accepts. Each address has [`ADDRESS_TIME`] of the time of the page, and the next
     /// address follows where it runs out. A private or loopback answer is tried too: TLS then
-    /// refuses a peer that lacks the certificate of the name (review UF-P-008).
+    /// refuses a peer that lacks the certificate of the name.
     async fn direct(
         &self,
         deadline: Deadline,

@@ -1,5 +1,5 @@
 // The route table of app/router.tsx, run: each page of navigation has its route in the frame of
-// the dashboard, and the route of a zone sends an old address to the path of its zone (ADR-047).
+// the dashboard, and the route of a zone sends an old address to the path of its zone.
 // The pure rules are in tests/lib/navigation.test.ts, which holds that zoneRedirect replaces the
 // old entry of the history. Each assert compares a text or a boolean.
 import assert from "node:assert/strict"

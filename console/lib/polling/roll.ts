@@ -1,5 +1,5 @@
-// Which characters of a figure roll when a poll gives it a new value
-// (docs/02-monitor/01-polling.md). Only the characters that changed roll, so
+// Which characters of a figure roll when a poll gives it a new value.
+// Only the characters that changed roll, so
 // 12,481 -> 12,493 moves the last two digits and nothing else. The figures
 // are text that the page formatted, such as a count, a share or a time of
 // day, so the rule compares text and never parses a number.

@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-//! The runtime ticks the clock with a controlled host and gate (review ZC3-P-008). The loop runs
+//! The runtime ticks the clock with a controlled host and gate. The loop runs
 //! at a short interval of real time, and the host moves by hand, so each test waits for an outcome
 //! with a deadline. A loop that never ticks fails each test at its deadline.
 
@@ -275,7 +275,7 @@ fn a_zone_with_record_expiry_relies_on_the_clock() {
 }
 
 /// The start of the runtime writes the mark, runs its ticking task at the interval it is given,
-/// and the stop ends that task and clears the mark (review ZC3-A-011).
+/// and the stop ends that task and clears the mark.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_start_runs_its_tick_and_the_stop_ends_it() {
     let dir = tempfile::tempdir().unwrap();

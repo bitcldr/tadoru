@@ -105,7 +105,7 @@ impl Drop for Lease {
 }
 
 /// The lease of one task that serves DNS, where it has one, and the strong handles of the sockets
-/// of the task (reviews CT-C-001 and CT-K-001).
+/// of the task.
 ///
 /// The handles are other descriptors of each socket, so the port stays bound while they are open.
 /// A hold is made once the sockets are bound, before anything that can drop them: the start of a

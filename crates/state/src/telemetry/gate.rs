@@ -72,8 +72,7 @@ pub enum Point {
     /// In the open of a reader, after the check that the log is usable and before its
     /// connection. A read of a route waits here on its blocking thread.
     Reader,
-    /// In a reset of a store in memory, after its marker is written and before the first removal
-    /// (task 16e).
+    /// In a reset of a store in memory, after its marker is written and before the first removal.
     BeforeReset,
     /// In a reset of a store in memory, after the main file went and before its side files go.
     BetweenRemovals,
@@ -83,14 +82,14 @@ pub enum Point {
     /// an open with no file.
     AfterRemovals,
     /// Right after the record of the place, at a start whose record holds the cleanup of an old
-    /// place, before the start looks at the old copy (task 17). The gate is found by the state
+    /// place, before the start looks at the old copy. The gate is found by the state
     /// root, whatever the place.
     AfterRecord,
     /// In memory, at the end of a pass of the writer, right after it read the bounds of the pass
-    /// and before it judges them (task 19b): a reload here comes after the read.
+    /// and before it judges them: a reload here comes after the read.
     AfterBounds,
     /// In the move off of a store at a pass, with `Failed` and its reason set under the lock of
-    /// the stage, before the stall is cleared and the reports are published (task 19e).
+    /// the stage, before the stall is cleared and the reports are published.
     MoveOff,
 }
 
@@ -306,8 +305,7 @@ fn rooms() -> std::sync::MutexGuard<'static, Vec<Arc<Reporting>>> {
 }
 
 /// Free space given by a test to the query log under a state root, until this is dropped. The free
-/// space is a dependency of its own, like the clock, so a test gives it rather than filling a disk
-/// (`06-rust-style.md`).
+/// space is a dependency of its own, like the clock, so a test gives it rather than filling a disk.
 #[derive(Debug)]
 pub struct Room {
     reporting: Arc<Reporting>,
@@ -345,8 +343,8 @@ pub(crate) fn reported(path: &Path) -> Option<std::io::Result<u64>> {
 }
 
 /// Where SQLite's temporary directory of the query log under a state root is, as a test gives it,
-/// until this is dropped (ADR-333). Without one, a test's temporary directory is on the disk of
-/// the log, whatever the disks of the host are (RC-A-009).
+/// until this is dropped. Without one, a test's temporary directory is on the disk of
+/// the log, whatever the disks of the host are.
 #[cfg(test)]
 #[derive(Debug)]
 pub(in crate::telemetry) struct TempApart {

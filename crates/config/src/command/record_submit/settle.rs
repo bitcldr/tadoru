@@ -38,7 +38,7 @@ pub(in crate::command) struct OwedResult {
 enum OwedKind {
     /// An append that did not settle: its write or its sync failed at `stage`, so the frame at the
     /// place after `before` can be whole on the disk, short, or not there. A sync that failed
-    /// never becomes `applied` (Decision 6).
+    /// never becomes `applied`.
     Append { before: Before, stage: AppendStage },
     /// A settlement `applied` of the change `served` that the ledger did not take. Where
     /// `witnessed`, the highest sequence of the journal took its place.
@@ -478,7 +478,7 @@ pub(super) fn settled_answer(
 
 /// The reason of the stop of a zone where the ledger and this process disagree on the change of
 /// records `command`, as `what` says. The next start reads the zone again, and checks each row of
-/// a change of records against its journal (task 8a).
+/// a change of records against its journal.
 fn stop_reason(command: &CommandId, what: &str) -> String {
     format!(
         "the ledger and this process disagree on the change of records {command}: {what}. The \
@@ -569,7 +569,7 @@ pub(super) struct Landing<'a> {
 impl ConfigManager {
     /// Land the change of `landing` (ADR-095 Decision 5, steps 13 to 17), under the lock of the
     /// applier:
-    /// - step 13: the journal, made where the zone has none (ADR-079). The start of step 14 can
+    /// - step 13: the journal, made where the zone has none. The start of step 14 can
     ///   refuse after it only where a writer outside the lock of the applier changed the ledger
     ///   since the admission, which no writer of the rows of record changes does. The journal then
     ///   stays, empty: a valid state that serves nothing new, which the zone reads with no frame,
@@ -620,7 +620,7 @@ impl ConfigManager {
             return internal("a crash of a test");
         }
         // The row of the serial witness is the last write before the rows of the ledger and the
-        // append (ADR-194 Decision 5). A failed row is a `503` that keeps nothing, so the same key
+        // append. A failed row is a `503` that keeps nothing, so the same key
         // can land later. The journal of step 13 stays, empty, as after a refusal of step 14.
         if let super::super::witness::Written::Row { row, .. } = &written
             && let Err(error) = self.write_writer_row(id, row)
@@ -895,7 +895,7 @@ impl ConfigManager {
 
     /// The ledger and this process disagree on the row of `of`, as `what` says: stop its zone,
     /// with its head `Unsettled` at `known`. The next start reads the zone again, and checks each
-    /// row against its journal (task 8a).
+    /// row against its journal.
     fn disagree(&self, of: &Settling<'_>, known: state::JournalPlace, what: &str) -> Settled {
         let (command, zone) = (of.command, of.zone);
         let reason = stop_reason(command, what);
@@ -1179,7 +1179,7 @@ mod owed_tests {
             );
             let held = Some(Head::Unsettled { known });
             assert_eq!(row.manager.head(&row.id), held);
-            // The try of the writer finds a ledger that still fails (task 7a3).
+            // The try of the writer finds a ledger that still fails.
             owed::LEDGER_FAILS.with(|fails| fails.set(2));
             let refusal = row
                 .manager
@@ -1471,7 +1471,7 @@ mod tests {
                 reason.contains("whose settlement the ledger did not take"),
                 "{reason}"
             );
-            // The try of the writer finds a ledger that still fails (task 7a3).
+            // The try of the writer finds a ledger that still fails.
             owed::LEDGER_FAILS.with(|fails| fails.set(2));
             let refusal = row
                 .manager
@@ -1790,7 +1790,7 @@ mod landing {
     }
 
     /// The next writers of the zone meet the barrier where their try finds a ledger that still
-    /// fails (task 7a3): a client update and another change of records, each with no row.
+    /// fails: a client update and another change of records, each with no row.
     fn barred(manager: &ConfigManager, command: &CommandId) {
         super::owed::LEDGER_FAILS.with(|fails| fails.set(2));
         let refused = manager

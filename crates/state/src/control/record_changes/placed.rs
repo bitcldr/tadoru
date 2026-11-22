@@ -116,7 +116,7 @@ impl ControlStore {
     /// Every row of `record_changes` whose result names a place in a journal, pending, `applied`,
     /// `failed` or `unknown`, and every row that holds a place whatever its result, in one
     /// statement and one snapshot, in the order of its zone, its journal and its sequence. The
-    /// recovery of a start reads it once (ADR-095 Decision 6, ADR-170). Each row is read whole, by
+    /// recovery of a start reads it once. Each row is read whole, by
     /// every rule of the read of one row but the window. A row that does not read is its
     /// [`StoreError::Unreadable`] in its place in the list, so it hides no other row: a key id that
     /// is not 16 octets, a column past its bound, an era or a flag that a row does not keep, a

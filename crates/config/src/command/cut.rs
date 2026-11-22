@@ -1,4 +1,4 @@
-//! `tadoru zone journal cut` (ADR-079) runs with the server stopped. This module decides whether a
+//! `tadoru zone journal cut` runs with the server stopped. This module decides whether a
 //! zone takes a cut of its current journal. It also decides the point, and what the cut names.
 
 use tadoru_core::CommandId;
@@ -11,7 +11,7 @@ use crate::journal::chain::Chain;
 use crate::journal::{FILE, Journal};
 use zone::journal::{Header, JournalId, Replacement};
 
-/// A cut of the current journal of a zone, decided before any of its steps (ADR-079).
+/// A cut of the current journal of a zone, decided before any of its steps.
 ///
 /// Only [`ConfigManager::decide_cut`] makes one, and its fields are read through its methods.
 /// So [`ConfigManager::make_cut`] keeps exactly what was decided.
@@ -28,7 +28,7 @@ pub struct Cut {
     /// The `blake3` digest of the octets of `updates.jnl` that the decision read.
     /// [`ConfigManager::make_cut`] makes nothing where the file holds other octets.
     digest: [u8; 32],
-    /// What the cut read of the journal that it cuts (ADR-309), which the ledger keeps.
+    /// What the cut read of the journal that it cuts, which the ledger keeps.
     freeze_read: state::FreezeRead,
 }
 
@@ -75,7 +75,7 @@ impl Cut {
     }
 
     /// What the cut read of the journal that it cuts: `read` where it read that journal whole, that
-    /// journal was certain, and the frames that it drops hold no freeze and no thaw (ADR-309).
+    /// journal was certain, and the frames that it drops hold no freeze and no thaw.
     pub fn freeze_read(&self) -> state::FreezeRead {
         self.freeze_read
     }
@@ -100,7 +100,7 @@ pub enum CutDecision {
 
 impl ConfigManager {
     /// Decide a cut of the current journal of zone `id` at the point `at`, with the server stopped
-    /// and its root claimed (ADR-079).
+    /// and its root claimed.
     ///
     /// Where `at` is `None`, the point is the last good frame of the file. A good frame is a whole
     /// frame before the first bad one. The frames before the first mark that differs replay
@@ -136,7 +136,7 @@ impl ConfigManager {
     ///
     /// It refuses a zone that the start does not stop for its journal or for a change of records
     /// ([`ConfigManager::records_stop_of`]), as the remake does. The cut
-    /// takes a damaged journal or one that ends short (ADR-079). So it drops no answered
+    /// takes a damaged journal or one that ends short. So it drops no answered
     /// transaction of a journal that replays. That refusal does not name the remake, because the
     /// remake refuses the zone too.
     ///
@@ -199,14 +199,14 @@ impl ConfigManager {
                 "zone {id} has no anchor, so nothing says which frames its files hold"
             ));
         };
-        // The cut takes a damaged journal, or one that ends short (ADR-079), so it drops no
+        // The cut takes a damaged journal, or one that ends short, so it drops no
         // answered transaction of a journal that replays. The remake refuses that zone too, so
         // this refusal does not name it.
         let reading = match reader {
             ReadFor::Start => self.read_of_start(read),
             ReadFor::Generation => self.read_of_generation(read),
         };
-        // Only a zone that the start does not stop for its journal can be read whole (ADR-309).
+        // Only a zone that the start does not stop for its journal can be read whole.
         let journal_read = reading.is_ok();
         match reading {
             Err(super::updates::Stop::Failed(reason)) => {
@@ -385,7 +385,7 @@ impl ConfigManager {
         // which `prepare_journal_command` and the checks above hold it to, whose whole frames read in
         // order and end in the freeze, cut at the freeze. It keeps the freeze, so the next start
         // finds the zone frozen and its thaw comes later: the way back for a frozen zone with a
-        // damaged tail (`06-freeze-thaw.md`).
+        // damaged tail.
         if let Some(frozen) = self.standing_freeze(id, Some(&bytes))?
             && at != frozen.sequence
         {
@@ -446,7 +446,7 @@ impl ConfigManager {
             ))
         })?;
         self.check_after(read, after, Work::Cut)?;
-        // What the cut reads of the journal that it cuts (ADR-309): the whole journal, known to its
+        // What the cut reads of the journal that it cuts: the whole journal, known to its
         // end, which was itself certain, and frames past the point that hold no freeze and no
         // thaw, so the freeze state of the zone carries over.
         let whole =
@@ -621,7 +621,7 @@ fn first_bad(
     // the floor, as a walk of the frames in order meets them. The frames before the mark replay
     // folded, with the zone built once, and the fold gives the error of the walk
     // (`Zone::replay_all`). A run that breaks a rule and mends it before the mark folds, so it is
-    // good for a cut, as it is for a start (`05-dynamic-updates.md`).
+    // good for a cut, as it is for a start.
     let marked = reading
         .transactions
         .iter()

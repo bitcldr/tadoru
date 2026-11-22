@@ -41,7 +41,7 @@ pub(crate) struct TransferLimits {
     pub(crate) versions: usize,
     /// The footprints of every version that transfers hold, live or not.
     pub(crate) budget: usize,
-    /// Keys of the table of counts, addresses and prefixes together (ADR-306).
+    /// Keys of the table of counts, addresses and prefixes together.
     pub(crate) keys: usize,
 }
 
@@ -68,8 +68,7 @@ pub(crate) enum Limit {
     Octets,
     Versions,
     Budget,
-    /// The table of counts was full, so the address or the prefix of the client has no count
-    /// (ADR-306).
+    /// The table of counts was full, so the address or the prefix of the client has no count.
     Keys,
 }
 
@@ -167,7 +166,7 @@ struct State {
     running: usize,
     versions: Vec<HeldVersion>,
     /// The footprints of the runs of differences that incremental transfers hold, which share
-    /// the budget with the versions (`03-ixfr.md`, "The decision in the pipeline").
+    /// the budget with the versions.
     runs: usize,
 }
 
@@ -211,7 +210,7 @@ enum Retained {
     /// A version of a zone, which counts against the versions of its zone and the budget.
     Version(Arc<zone::Zone>),
     /// The footprint of a run of differences, which counts against the budget alone. An
-    /// incremental transfer holds no version of its zone (ADR-195 point 9).
+    /// incremental transfer holds no version of its zone.
     Run(usize),
 }
 
@@ -295,7 +294,7 @@ impl Transfers {
     }
 
     /// Whether `client` stays inside its starts at `now`: the starts of the minute, this one
-    /// included, of its address and of its prefix. A key with no count is refused (ADR-306).
+    /// included, of its address and of its prefix. A key with no count is refused.
     pub(crate) fn starts_within(&self, client: IpAddr, now: Instant) -> Result<(), Limit> {
         let mut state = self.lock();
         let limits = [self.limits.starts, self.limits.prefix_starts];

@@ -2,9 +2,7 @@
 //!
 //! This crate owns the two storage roots, the file set, and the reading and
 //! validating of it. It knows nothing about DNS: the types it produces are
-//! handed to whoever needs them (`docs/00-project/01-architecture.md`).
-//!
-//! See `docs/03-config-store-and-api/`.
+//! handed to whoever needs them.
 
 pub mod atomic;
 pub mod blocking;
@@ -111,7 +109,7 @@ pub use roots::{Bootstrap, Decided, RootArgs, Roots, Source};
 pub use tadoru_core::Clients;
 pub use tadoru_core::{ChangeOrigin, CommandId, Forwarder};
 // The state root's owner, re-exported so a caller that claims it does not need
-// `state` for one type (`06-config-cli.md`).
+// `state` for one type.
 pub use server::{Ipv6, Minimization, RatePrefix, Resolving, Server, Sha1};
 pub use state::Owner;
 
@@ -130,8 +128,7 @@ pub const DIRECTORY_MODE: u32 = 0o750;
 /// A configuration file is text somebody edits. `blocking.toml` is the one that can hold
 /// thousands of entries, and 10,000 allow entries with their notes is under a megabyte. Four
 /// mebibytes is room for that and a bound on what every generation check has to parse. Phase
-/// 03 left the bound for the first file that could reach it
-/// (`03-config-store-and-api/02-config-files.md`).
+/// 03 left the bound for the first file that could reach it.
 ///
 /// The whole set has its own bound, which is larger. One file could be all of it before this. A
 /// master file of a zone has a bound of its own, [`MAX_ZONE_FILE_BYTES`], and so has a file
@@ -140,17 +137,17 @@ pub const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// How large one master file of a zone may be: a `*.zone` file under `zones/`.
 ///
-/// Room for 100,000 records with their comments, which is the record limit of one zone
-/// (`09-authoritative-zones/04-zone-files.md`). A zone from another server arrives as one file,
+/// Room for 100,000 records with their comments, which is the record limit of one zone.
+/// A zone from another server arrives as one file,
 /// so the bound of every other configuration file is too small for it.
 pub const MAX_ZONE_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// How large one list file under `blocklists/` of the config root may be: the file of a
-/// `[[source]]` with a `path`, such as an uploaded list (ADR-337).
+/// `[[source]]` with a `path`, such as an uploaded list.
 ///
 /// The bound of a master file of a zone. A list holds about 25 octets a name, so this is about
 /// 600,000 names. A larger published list stays a source with a `url`. A list file at another
-/// place keeps [`MAX_FILE_BYTES`] (`11-console-parity/02-allow-and-block-lists.md`).
+/// place keeps [`MAX_FILE_BYTES`].
 pub const MAX_LIST_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// The directory of the config root that holds the list files of the sources.
@@ -248,14 +245,14 @@ pub fn write_missing_defaults(roots: &Roots) -> Result<Prepared, ConfigError> {
 ///
 /// This reads the config root. A start reads the generation instead, through
 /// `Manager::snapshot_of`, because the generation is the truth and the root is a copy
-/// of it (`03-generations.md`).
+/// of it.
 pub fn load(roots: &Roots) -> Result<Config, ConfigError> {
     // Read before the rest, because the zones this server answers itself are part of the set and
     // `local_zones` is what says whether the reverse ones are in it. The four special names
     // are in it whatever the setting says.
     let server = Server::read_unrouted(&roots.config.path.join(server::FILE))?;
     // The node next, because the forwarders take the routes of its proxy settings, and the zones
-    // need `local_zones` of the `Server` that they make (ADR-346 point 7).
+    // need `local_zones` of the `Server` that they make.
     let node = Node::read(&roots.config.path.join(node::FILE))?;
     let server = cross_file::routed(server, node.routes(), cross_file::Judged::New)?;
     let parts = zones::parts_under(&roots.config.path)?;
@@ -318,7 +315,7 @@ pub fn checked_files() -> [&'static str; 5] {
 /// Refuse a path, from the config root `root`, that a command cannot write: one that is not a plain
 /// relative path, or whose name the walk of the config root skips (a name that starts with `.`, or
 /// ends with `~` or `.tmp`, or `bootstrap.toml` at the top). The same rule the write path applies
-/// first (`04-command-write-path.md`), called by `tadoru config apply` and `edit` so the refusal
+/// first, called by `tadoru config apply` and `edit` so the refusal
 /// comes before a revision number is spent on it.
 pub fn check_file_name(path: &Path, root: &Path) -> Result<(), ConfigError> {
     generation::stays_inside(path)?;
@@ -334,9 +331,9 @@ pub fn check_file_name(path: &Path, root: &Path) -> Result<(), ConfigError> {
 /// crate does not know is not this crate's to judge: a zone file belongs to the
 /// zone engine, and a file no version knows about is somebody's note.
 ///
-/// The same rule the write path applies (`04-command-write-path.md`), called by
+/// The same rule the write path applies, called by
 /// the command line so a mistake is found before a revision number is spent on
-/// it (`06-config-cli.md`).
+/// it.
 ///
 /// One file is all it sees, so the `cross_file` checks are not in it. A group naming a
 /// source that `blocking.toml` does not define passes here and is refused by the write
@@ -344,8 +341,8 @@ pub fn check_file_name(path: &Path, root: &Path) -> Result<(), ConfigError> {
 ///
 /// A `.zone` file of a zone, by its path under `zones/`, meets the one check of its text that the
 /// write path makes alone, `zone::Zone::check_new_text`: a backslash right before a line end, a
-/// CRLF or an LF, at its first such line (ADR-174), and a backslash at the very end that escapes
-/// nothing (ADR-173). The rest of a zone needs its pair and its other files. `tadoru config apply` runs this before its own test
+/// CRLF or an LF, at its first such line, and a backslash at the very end that escapes
+/// nothing. The rest of a zone needs its pair and its other files. `tadoru config apply` runs this before its own test
 /// of no change, so the same text again is refused too.
 ///
 /// The routes of the forwarders of `server.toml` need `node.toml`, so they are left to the check
@@ -378,7 +375,7 @@ pub fn check_file_routed(path: &Path, text: &str, routes: &Routes) -> Result<(),
 /// The routes of the outbound proxy in `text`, the text of a `node.toml` at `path`, or those of
 /// the defaults where `text` is `None`, for a set with no `node.toml`. A text that does not read,
 /// or that its check refuses, is an error, and never the routes of the defaults: a direct route
-/// takes a QUIC forwarder and a split that a proxy refuses (review PW-P-001).
+/// takes a QUIC forwarder and a split that a proxy refuses.
 pub fn routes_of_node(text: Option<&str>, path: &Path) -> Result<Routes, ConfigError> {
     let Some(text) = text else {
         return Ok(Node::default().routes().clone());
@@ -391,7 +388,7 @@ pub fn routes_of_node(text: Option<&str>, path: &Path) -> Result<Routes, ConfigE
 }
 
 /// [`check_file`] for a file of the generation that a restore makes active, which is read as the
-/// generation that runs (decision 776). A forwarder of `server.toml` under `onion` with addresses,
+/// generation that runs. A forwarder of `server.toml` under `onion` with addresses,
 /// which a build before task 14 of `11-console-parity/08-outbound-proxy.md` took, is not refused,
 /// and logs the warning that a start logs for it. Every other check of the file runs, as in
 /// [`check_file`], and the routes of the forwarders are left to [`check_set_of_running`], which
@@ -407,10 +404,10 @@ pub fn check_file_of_running(path: &Path, text: &str) -> Result<(), ConfigError>
 }
 
 /// [`check_file`] for a file of a generation of the history, which a rollback can make active
-/// again. A list of proxies whose allow entries hold a whole family, every public address of it
-/// (ADR-349), is not refused, in `api_trust`, `http_trust` or `proxy_protocol_from`: an older build
+/// again. A list of proxies whose allow entries hold a whole family, every public address of it,
+/// is not refused, in `api_trust`, `http_trust` or `proxy_protocol_from`: an older build
 /// took such a list, and a rollback to that generation refuses it. A forwarder of `server.toml`
-/// under `onion` with addresses is not refused either, for the same reason (review PS-A-001).
+/// under `onion` with addresses is not refused either, for the same reason.
 /// Every other check of the file runs, and the routes of the forwarders are left to
 /// [`check_set_of_history`], which holds them to the `node.toml` of the same generation.
 pub fn check_file_of_history(path: &Path, text: &str) -> Result<(), ConfigError> {
@@ -494,8 +491,7 @@ fn check_file_as(
 ///
 /// [`check_file`] has one file, so it cannot see a group naming a source that is not
 /// there. A caller holding a whole set and no directory to read needs the other half, and
-/// a restore is that caller: it checks the staged copy before it replaces anything
-/// (`03-config-store-and-api/14-backup-restore.md`).
+/// a restore is that caller: it checks the staged copy before it replaces anything.
 ///
 /// A name this build does not know is skipped, the same as in [`check_file`]. A name the
 /// set does not carry stands in as the default, the same as an absent file in [`load`].
@@ -505,12 +501,12 @@ pub fn check_set(root: &Path, files: &[(&str, &str)]) -> Result<(), ConfigError>
 }
 
 /// [`check_set`] for the generation that a restore makes active, which is read as the generation
-/// that runs (decision 776). A forwarder under `onion` with addresses, which a build before task 14
+/// that runs. A forwarder under `onion` with addresses, which a build before task 14
 /// of `11-console-parity/08-outbound-proxy.md` took, passes with the warning that a start logs for
 /// it, and the next change that keeps it is refused. Every other check runs, as in [`check_set`].
 ///
 /// It gives each such entry, so the restore, which runs before any log is open, prints the
-/// warning in its report (review PS-Y-002).
+/// warning in its report.
 pub fn check_set_of_running(
     root: &Path,
     files: &[(&str, &str)],
@@ -522,7 +518,7 @@ pub fn check_set_of_running(
 /// stub zones are checked against each other and against `server.toml`, and not against the zones
 /// at their files: a stub can sit at a cut that an update added, which the journal holds and the
 /// files of that generation do not. A rollback runs the whole check against the zones as they are
-/// served at its time (`09-authoritative-zones/07-zone-types.md`). Review found a restore refused
+/// served at its time. Review found a restore refused
 /// for such a generation of its history.
 ///
 /// A `[[forward]]` can sit at such a cut too. So a forward below the name of a zone passes where
@@ -532,12 +528,12 @@ pub fn check_set_of_running(
 /// archive of a restore carries no journal.
 ///
 /// A list of proxies whose allow entries hold a whole family passes too, as in
-/// [`check_file_of_history`], and a rollback refuses it (ADR-349).
+/// [`check_file_of_history`], and a rollback refuses it.
 ///
 /// The forwarders of its `server.toml` take their routes from the `node.toml` of the same set,
-/// so a generation whose two files disagree is refused, as an active one is (review PS-P-004).
+/// so a generation whose two files disagree is refused, as an active one is.
 /// A forwarder under `onion` with addresses passes, which a build before task 14 of
-/// `11-console-parity/08-outbound-proxy.md` took, and a rollback refuses it (review PS-A-001).
+/// `11-console-parity/08-outbound-proxy.md` took, and a rollback refuses it.
 pub fn check_set_of_history(root: &Path, files: &[(&str, &str)]) -> Result<(), ConfigError> {
     check_set_as(root, files, Held::History, cross_file::Judged::History).map(|_| ())
 }
@@ -602,7 +598,7 @@ fn check_set_as(
                 server = Some(Server::validate_unrouted(raw, &path)?);
             }
             // For its recursion lists and its listeners, which the check of an ANAME behind a
-            // forward reads (`09-authoritative-zones/03-aname.md`).
+            // forward reads.
             node::FILE => {
                 let path = root.join(name);
                 let raw: raw::Node = toml::from_str(text)
@@ -616,7 +612,7 @@ fn check_set_as(
         }
     }
     // The forwarders on the routes of the `node.toml` of this set, a generation of the history
-    // too: its two files must agree with each other, as they did at its time (review PS-P-004).
+    // too: its two files must agree with each other, as they did at its time.
     let server = match server {
         Some(server) => cross_file::routed_noting(server, node.routes(), judged, &mut kept)?,
         None => Server::default(),
@@ -717,7 +713,7 @@ pub fn setting_value_of(
             // A text of a generation that a write took with its `node.toml`: the value of a
             // setting depends on no route, and a forwarder under `onion` with addresses that an
             // older build took still shows. Judged as the history is, which passes that entry
-            // with no warning, because this reads a value and serves nothing (review PW-P-007).
+            // with no warning, because this reads a value and serves nothing.
             let checked = Server::validate_deferred(raw, path, cross_file::Judged::History)?;
             let table = as_table(path, &raw::Server::from(&checked))?;
             server = Some(checked);
@@ -755,8 +751,7 @@ pub fn setting_value_of(
     {
         return Ok(None);
     }
-    // The user of the proxy has no default either, and left out, the proxy is asked for no user
-    // (review PS-P-007).
+    // The user of the proxy has no default either, and left out, the proxy is asked for no user.
     if name == node::FILE
         && let [only] = keys.as_slice()
         && only.get() == "outbound_proxy_user"
@@ -766,8 +761,7 @@ pub fn setting_value_of(
     }
     // A key with no default of its own, which the shape of the file writes only where the file
     // names it, so a later change of the setting it falls back to still reaches it. Left out, it
-    // prints what the server takes in its place. Review found `show` calling it no such setting
-    // (FT-C-001).
+    // prints what the server takes in its place. Review found `show` calling it no such setting.
     if let Some(server) = &server {
         let names: Vec<&str> = keys.iter().map(toml_edit::Key::get).collect();
         let held =
@@ -839,14 +833,13 @@ pub struct Config {
     /// run (`command::validate`), so what a query reads is built here or nowhere.
     pub patterns: std::collections::BTreeMap<tadoru_core::GroupName, blocklist::GroupPatterns>,
     /// The names this server answers for itself, compiled from the files of each zone
-    /// under `zones/` (`04-blocking-and-first-deploy/10-local-zone-lite.md`).
+    /// under `zones/`.
     ///
     /// Behind an `Arc` because a zone holds every record of itself, and a `Config` is cloned
     /// per revision while the records are the same in most of them. Equality stays what the
     /// records are, so a revision that changed a zone is not equal to the one before it.
     pub zones: std::sync::Arc<zone::Zones>,
-    /// The stub zones under `zones/`, checked against the zones, and the rule of the route of each
-    /// (`09-authoritative-zones/07-zone-types.md`).
+    /// The stub zones under `zones/`, checked against the zones, and the rule of the route of each.
     pub stubs: std::sync::Arc<zone::Stubs>,
     pub stub_rules: Vec<tadoru_core::StubRule>,
 }
@@ -990,7 +983,7 @@ mod tests {
 
     /// The check of a staged set reads its `node.toml` for an ANAME behind a forward: the same
     /// zone and forward pass with `allow_recursion` open to everybody, and are refused with the
-    /// default list or with no `node.toml` in the set (`09-authoritative-zones/03-aname.md`). The
+    /// default list or with no `node.toml` in the set. The
     /// check of a generation of the history leaves the rule out.
     #[test]
     fn the_check_of_a_set_reads_its_node_toml() {
@@ -1029,7 +1022,7 @@ mod tests {
 
     /// A generation of the history takes a list of proxies that holds every public address of a
     /// family, in each of the three lists, as an older build wrote it, where the generation that a
-    /// restore makes active, and a rollback, refuse it (ADR-349). Another refusal of the same file
+    /// restore makes active, and a rollback, refuse it. Another refusal of the same file
     /// still holds in the history.
     #[test]
     fn the_history_takes_a_list_of_proxies_that_holds_all_public() {
@@ -1132,7 +1125,7 @@ mod tests {
     }
 
     /// The notify list of a zone replaces that of `[zones]` whole, from a config root read as a
-    /// start reads it (ADR-313). `[zones]` names A. A zone with no key notifies A, a zone that names
+    /// start reads it. `[zones]` names A. A zone with no key notifies A, a zone that names
     /// B notifies B alone, and a zone with `notify = []` notifies nobody. The lists are written by
     /// hand.
     #[test]
@@ -1203,7 +1196,7 @@ mod tests {
     /// A generation of the history passes with a forward below the name of a zone whose files hold
     /// no cut there, because its journal can hold one. The generation that a restore makes active
     /// is refused for it, as the start after the restore would refuse it, because the archive
-    /// carries no journal (`09-authoritative-zones/07-zone-types.md`).
+    /// carries no journal.
     #[test]
     fn a_forward_at_a_cut_that_only_the_journal_holds_passes_the_history() {
         let records = records_with("");
@@ -1317,7 +1310,7 @@ mod tests {
 
     /// `zones.ns_ttl` has no one value where the file names none, because each zone can set its own
     /// `default_ttl`, so `show` says what it falls back to, and JSON says `null`. Set, it is the
-    /// number. Review found it called no such setting (FT-A-001).
+    /// number. Review found it called no such setting.
     #[test]
     fn show_says_what_an_unset_ns_ttl_means() {
         assert_eq!(
@@ -1535,8 +1528,7 @@ mod tests {
     ///
     /// Both files here are valid on their own. What is wrong is the pair: the group names a
     /// source that `blocking.toml` does not define. A start that took this configuration
-    /// would test that group against one list fewer than somebody wrote down
-    /// (`04-blocking-and-first-deploy/06-client-groups.md`).
+    /// would test that group against one list fewer than somebody wrote down.
     #[test]
     fn a_group_naming_a_source_that_is_not_defined_stops_the_read() {
         let dir = tempfile::tempdir().unwrap();
@@ -1572,8 +1564,7 @@ mod tests {
     /// The read refuses a `[[forward]]` for a name one of this server's own zones holds.
     ///
     /// `server.toml` and the zone are both valid alone, and the pair is the mistake. This is the
-    /// test that holds the wiring: review found that a check nothing calls passes its own tests
-    /// (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+    /// test that holds the wiring: review found that a check nothing calls passes its own tests.
     #[test]
     fn a_forward_landing_in_a_zone_stops_the_read() {
         let dir = tempfile::tempdir().unwrap();
@@ -1613,7 +1604,7 @@ mod tests {
         assert_eq!(config.server.forwards().len(), 1);
 
         // A cut at `iot` hands the names below it to another server, so the forward that was
-        // refused above loads (ADR-067).
+        // refused above loads.
         std::fs::write(
             zone.join(zones::RECORDS),
             "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
@@ -1714,7 +1705,7 @@ mod tests {
         "lab.example. 300 IN NS ns.lab.example.\nns.lab.example. 300 IN A 192.0.2.9\n";
 
     /// A static stub loads with the rule of its route, a forward at its name is refused, and so
-    /// is a stub at the name of a zone (`09-authoritative-zones/07-zone-types.md`).
+    /// is a stub at the name of a zone.
     #[test]
     fn a_static_stub_loads_and_a_second_answer_for_its_name_is_refused() {
         let dir = tempfile::tempdir().unwrap();

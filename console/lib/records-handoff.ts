@@ -1,5 +1,5 @@
-// The rules of the lines that "Add to a zone" of the DNS client hands to the page of a zone
-// (ADR-080): who holds them, and when the page of the zone takes them. The context of
+// The rules of the lines that "Add to a zone" of the DNS client hands to the page of a zone:
+// who holds them, and when the page of the zone takes them. The context of
 // contexts/records-handoff.tsx and the page of a zone only wire these rules.
 import type { ZoneRow } from "./api/zones.ts"
 import { canWrite, type Role } from "./session/store.ts"

@@ -1,11 +1,11 @@
-//! The oracle of the reader of replies (`08-outbound-proxy.md`, "The oracle of the tests").
+//! The oracle of the reader of replies.
 //!
 //! For any input, [`read`] returns a reply with the length that it took, a refusal, or the count
 //! of bytes that it needs. [`check`] (in `properties.rs`, which the fuzz target `proxy_reply` holds
 //! too) tests each property of that contract on its own and returns every property that a reader
 //! breaks. The generators below write the replies of the property tests. Each mutant breaks the
 //! real reader in a known way, and its test asserts that its named property catches it, so no
-//! property can pass in silence (review OB-P-001).
+//! property can pass in silence.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -235,7 +235,7 @@ const FITTING: [u8; 10] = [0x05, 0x00, 0x00, 0x01, 192, 0, 2, 7, 0x04, 0x38];
 #[test]
 fn an_ask_that_the_whole_input_does_not_repeat_breaks_the_property_split() {
     // Fed in the counts that it asks for, the reader asks for 5 at the start, so fed whole it must
-    // ask for the 4 that the cut input lacks. It asks for 5 there too (review OB-A-003).
+    // ask for the 4 that the cut input lacks. It asks for 5 there too.
     let broken = broken_on(&CUT, None, |bytes| match read(bytes, Reply::Connect) {
         Ok(Read::Incomplete { .. }) => Ok(Read::Incomplete { more: 5 }),
         other => other,

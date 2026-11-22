@@ -184,7 +184,7 @@ pub(crate) enum Stopped {
 ///
 /// The error is a main file whose check failed with another error than a missing name: the start
 /// cannot tell whether the removals began, so it keeps the marker and every file, and refuses the
-/// store with the cause (review QP-X-001).
+/// store with the cause.
 pub(crate) fn found(held: &Held) -> Result<Option<Found>, String> {
     let Some(read) = marker_of(held) else {
         return Ok(None);
