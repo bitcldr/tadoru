@@ -131,9 +131,9 @@ fn rewrite_reporting(roots: &Roots, only: &[RewriteStore]) -> Result<(), String>
     // query log in the state root are the old copy of a change, which no sweep, look or rewrite
     // touches, so the run refuses before any of them.
     if chosen.contains(&Store::Telemetry) {
-        match state::telemetry::place_file::query_log_root(&roots.state.path) {
-            state::telemetry::place_file::QueryLogRoot::State => {}
-            state::telemetry::place_file::QueryLogRoot::Runtime => {
+        match query_log::place_file::query_log_root(&roots.state.path) {
+            query_log::place_file::QueryLogRoot::State => {}
+            query_log::place_file::QueryLogRoot::Runtime => {
                 return Err(String::from(
                     "the query log is in memory, and tadoru rewrite takes only a query log in the \
                      state root. The files of the query log in the state root are the old copy of \
@@ -141,7 +141,7 @@ fn rewrite_reporting(roots: &Roots, only: &[RewriteStore]) -> Result<(), String>
                      the other stores",
                 ));
             }
-            state::telemetry::place_file::QueryLogRoot::Unknown(unread) => {
+            query_log::place_file::QueryLogRoot::Unknown(unread) => {
                 return Err(format!(
                     "{unread}, so where the query log is cannot be known, and nothing was \
                      rewritten. Stop the server, delete telemetry.place, and start the server \

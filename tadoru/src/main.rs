@@ -57,8 +57,8 @@ use config::{Bootstrap, RootArgs, Roots};
 use metrics::gauge;
 use metrics_exporter_prometheus::PrometheusBuilder;
 use pipeline::{DnsService, Forwarding, telemetry};
+use query_log::Retention;
 use resolver::{Resolution, RetryPolicy, Upstream, UpstreamClient};
-use state::telemetry::Retention;
 
 /// The cap of a UDP answer that each listener passes, the largest datagram that a socket of this
 /// server reads. Each query lowers it to `edns_answer_payload` of the revision that answers it.
@@ -906,7 +906,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // holds DNS. Until the open ends, rows wait in its queue and the routes of the log answer 503
     // `query-log-starting`. A place or a database that will not do leaves the server answering and
     // the log off, which is the rule: losing the log is not worth losing DNS.
-    let mut telemetry = state::TelemetryStore::start_unplaced(Retention::default());
+    let mut telemetry = query_log::TelemetryStore::start_unplaced(Retention::default());
     let queries = Some(Arc::new(telemetry.store.clone()));
 
     // What the query path answers with, before any configuration is read. The
@@ -2732,7 +2732,7 @@ struct Reload {
     service: DnsService,
     cache: Arc<cache::Cache>,
     /// The query log, for the retention a generation asks for.
-    queries: Option<Arc<state::TelemetryStore>>,
+    queries: Option<Arc<query_log::TelemetryStore>>,
     /// What the recursive mode learned about zone cuts, and the walk that used it, kept across
     /// reloads.
     ///
@@ -3140,8 +3140,8 @@ struct Parts<'a> {
     live: &'a Arc<config::Live>,
     manager: &'a Arc<config::ConfigManager>,
     auth: &'a Arc<state::AuthStore>,
-    queries: Option<Arc<state::TelemetryStore>>,
-    query_log: Option<state::QueryLog>,
+    queries: Option<Arc<query_log::TelemetryStore>>,
+    query_log: Option<query_log::QueryLog>,
     /// The compiled blocklists, which the refresh task writes and the query path reads.
     compiled: &'a Arc<arc_swap::ArcSwap<blocklist::Sources>>,
     /// Whether blocking is on, which the query path reads and `/api/blocking/state` writes.
@@ -3923,7 +3923,7 @@ fn stopped_early(
     signal: &str,
     stops: &Stops,
     runtime: tokio::runtime::Runtime,
-    telemetry: state::telemetry::Telemetry,
+    telemetry: query_log::Telemetry,
 ) -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!(%signal, "stopping before the start ends");
     stops.begin_stop();
@@ -6210,7 +6210,7 @@ mod tests {
             }
         };
         let rule = |list: &str| pipeline::SearchRule {
-            origin: state::telemetry::Origin::Source,
+            origin: query_log::Origin::Source,
             list: Some(list.to_owned()),
             text: Some(String::from("*.ads.example.com")),
         };

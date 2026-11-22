@@ -1,11 +1,11 @@
 //! The query log opens beside the start, through the built binary.
 //!
-//! A gate of `state::telemetry::gate` holds the writer of the query log inside the first step of
+//! A gate of `query_log::gate` holds the writer of the query log inside the first step of
 //! its upgrade, for as long as the test keeps a file. A server that opened the log before it
 //! served would not answer at all while the gate holds.
 
 // The gate across processes reads its variables in a build with `debug_assertions` only, and is
-// a no-op in a release build (`state::telemetry::gate`). There these tests could not hold the open.
+// a no-op in a release build (`query_log::gate`). There these tests could not hold the open.
 #![cfg(debug_assertions)]
 // A test panics where a program would answer, and that is the point of `expect` here: the message
 // says which step of the setup failed.
@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use state::telemetry::gate;
+use query_log::gate;
 
 mod common;
 use common::port;

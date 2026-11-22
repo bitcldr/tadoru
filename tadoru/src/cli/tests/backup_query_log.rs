@@ -8,21 +8,21 @@ use super::*;
 #[test]
 fn a_backup_of_a_query_log_in_memory_says_why_it_carries_none() {
     let (dir, roots) = adopted();
-    drop(state::TelemetryStore::open(&roots.state.path, state::Retention::default()).unwrap());
-    let place = |root: state::telemetry::Root| {
+    drop(
+        query_log::TelemetryStore::open(&roots.state.path, query_log::Retention::default())
+            .unwrap(),
+    );
+    let place = |root: query_log::Root| {
         use std::os::unix::fs::MetadataExt as _;
         let metadata = std::fs::metadata(&roots.state.path).unwrap();
-        state::telemetry::place_file::write(
+        query_log::place_file::write(
             &roots.state.path,
-            &state::telemetry::place_file::Recorded {
-                place: state::telemetry::Place::new(
-                    root,
-                    state::telemetry::StoreId::from_bytes([0x42; 16]),
-                ),
+            &query_log::place_file::Recorded {
+                place: query_log::Place::new(root, query_log::StoreId::from_bytes([0x42; 16])),
                 identity: (metadata.dev(), metadata.ino()),
                 boot: None,
                 runtime_root: None,
-                state_root: (root == state::telemetry::Root::Runtime)
+                state_root: (root == query_log::Root::Runtime)
                     .then_some((metadata.dev(), metadata.ino())),
                 cleanup: None,
             },
@@ -35,12 +35,12 @@ fn a_backup_of_a_query_log_in_memory_says_why_it_carries_none() {
             .manifest
             .entries
             .iter()
-            .any(|entry| entry.path == Path::new(state::telemetry::FILE))
+            .any(|entry| entry.path == Path::new(query_log::FILE))
     };
     let line = "the query log is in memory, and a backup carries only a query log in the state \
                 root. The archive carries no query log";
 
-    place(state::telemetry::Root::Runtime);
+    place(query_log::Root::Runtime);
     let archive = dir.path().join("memory.tar.gz");
     let mut report = Vec::new();
     backup_reporting(
@@ -56,7 +56,7 @@ fn a_backup_of_a_query_log_in_memory_says_why_it_carries_none() {
     assert!(said.contains(line), "{said}");
     assert!(!carries(&archive));
 
-    place(state::telemetry::Root::State);
+    place(query_log::Root::State);
     let archive = dir.path().join("disk.tar.gz");
     let mut report = Vec::new();
     backup_reporting(

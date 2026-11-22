@@ -4101,7 +4101,7 @@ fn times_refusal(blockers: &[PathBuf]) -> Option<String> {
 /// out, or what the next start reports of the store in memory that it leaves as an old copy, and an
 /// older copy whose record it ends since the record keeps one old copy only.
 fn query_log_lines(plan: Option<&state::backup::QueryLogPlan>) -> Vec<String> {
-    use state::telemetry::OldCopy;
+    use query_log::OldCopy;
     match plan {
         Some(state::backup::QueryLogPlan::LeftOut(why)) => {
             vec![format!(
@@ -4159,7 +4159,7 @@ fn query_log_lines(plan: Option<&state::backup::QueryLogPlan>) -> Vec<String> {
 
 /// Where the restored configuration keeps the query log: `telemetry_storage` of the `node.toml` of
 /// the active generation of the archive, read from the stage. `usable` read that generation before.
-fn restored_storage(staged: &state::backup::Staged) -> Result<state::telemetry::Storage, String> {
+fn restored_storage(staged: &state::backup::Staged) -> Result<query_log::Storage, String> {
     let generations = config::Generations::new(&staged.directory.path().join("state"));
     let Some(revision) = generations.current().map_err(|error| error.to_string())? else {
         return Err(String::from(
@@ -4547,13 +4547,13 @@ fn usable(staged: &state::backup::Staged) -> Result<Vec<config::KeptOnion>, Stri
 /// main file alone. So the frames are folded in after the probe, whatever its outcome, and where
 /// some remain this refuses: the restore must not install a file that mixes versions.
 fn query_log_warning(state_root: &Path) -> Result<Option<String>, String> {
-    if !state_root.join(state::telemetry::FILE).exists() {
+    if !state_root.join(query_log::FILE).exists() {
         return Ok(None);
     }
-    let note = state::TelemetryStore::open(state_root, state::telemetry::Retention::default())
+    let note = query_log::TelemetryStore::open(state_root, query_log::Retention::default())
         .err()
         .map(|error| query_log_note(&error));
-    state::telemetry::settle(state_root).map_err(|error| {
+    query_log::settle(state_root).map_err(|error| {
         format!(
             "the query log of this archive could not be written whole in the staging directory, \
              a folder under TMPDIR that the restore removes ({error}). Nothing was replaced. Free \

@@ -382,19 +382,19 @@ fn plant_a_store_in_memory(roots: &Roots) -> PathBuf {
     roots.wait_for_the_row();
     drop(server);
     let text = std::fs::read_to_string(roots.place()).expect("telemetry.place is written");
-    let id: state::telemetry::StoreId = id_of(&text).parse().expect("an id");
+    let id: query_log::StoreId = id_of(&text).parse().expect("an id");
     let old = roots.runtime.join(id.directory_name());
     std::fs::create_dir(&old).expect("the directory in memory");
     std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o700)).expect("its mode");
     std::fs::write(old.join("telemetry.sqlite"), b"old rows").expect("an old store");
     std::fs::write(old.join("telemetry.sqlite-wal"), b"old log").expect("its log");
     let directory = std::fs::metadata(&old).expect("the directory");
-    state::telemetry::place_file::write(
+    query_log::place_file::write(
         &roots.state(),
-        &state::telemetry::place_file::Recorded {
-            place: state::telemetry::Place::new(state::telemetry::Root::Runtime, id),
+        &query_log::place_file::Recorded {
+            place: query_log::Place::new(query_log::Root::Runtime, id),
             identity: (directory.dev(), directory.ino()),
-            boot: state::telemetry::place_file::BootId::current(),
+            boot: query_log::place_file::BootId::current(),
             runtime_root: None,
             state_root: Some(state_root_identity(&roots.state())),
             cleanup: None,
@@ -471,7 +471,7 @@ fn a_change_to_the_disk_reports_the_old_copy_and_keeps_it() {
 #[cfg(debug_assertions)]
 #[test]
 fn a_crash_after_the_record_of_a_change_reports_the_copy_at_the_next_start() {
-    use state::telemetry::gate;
+    use query_log::gate;
 
     let roots = Roots::new("place-crash");
     let old = plant_a_store_in_memory(&roots);
@@ -702,17 +702,17 @@ fn a_restore_ended_at_each_step_of_the_query_log_finishes_at_the_next_run() {
             let _ = std::fs::remove_file(roots.state().join(name));
         }
         let text = std::fs::read_to_string(roots.place()).expect("telemetry.place is written");
-        let id: state::telemetry::StoreId = id_of(&text).parse().expect("an id");
+        let id: query_log::StoreId = id_of(&text).parse().expect("an id");
         let memory = roots.runtime.join(id.directory_name());
         std::fs::create_dir(&memory).expect("the directory in memory");
         std::fs::write(memory.join("telemetry.sqlite"), b"rows of memory").expect("a store");
         let directory = std::fs::metadata(&memory).expect("the directory");
-        state::telemetry::place_file::write(
+        query_log::place_file::write(
             &roots.state(),
-            &state::telemetry::place_file::Recorded {
-                place: state::telemetry::Place::new(state::telemetry::Root::Runtime, id),
+            &query_log::place_file::Recorded {
+                place: query_log::Place::new(query_log::Root::Runtime, id),
                 identity: (directory.dev(), directory.ino()),
-                boot: state::telemetry::place_file::BootId::current(),
+                boot: query_log::place_file::BootId::current(),
                 runtime_root: None,
                 state_root: Some(state_root_identity(&roots.state())),
                 cleanup: None,
@@ -732,14 +732,14 @@ fn a_restore_ended_at_each_step_of_the_query_log_finishes_at_the_next_run() {
             assert!(state::backup::unfinished(&roots.state()), "{step}");
             // What the run left: the place written or not, and the store of the archive in
             // place or not.
-            let root_now = match state::telemetry::place_file::read(&roots.state()) {
-                state::telemetry::place_file::PlaceFile::Read(recorded) => recorded.place.root(),
+            let root_now = match query_log::place_file::read(&roots.state()) {
+                query_log::place_file::PlaceFile::Read(recorded) => recorded.place.root(),
                 other => panic!("{step}: {other:?}"),
             };
             let (root_then, store_then) = match step {
-                "before the place" => (state::telemetry::Root::Runtime, false),
-                "after the place" => (state::telemetry::Root::State, false),
-                _ => (state::telemetry::Root::State, true),
+                "before the place" => (query_log::Root::Runtime, false),
+                "after the place" => (query_log::Root::State, false),
+                _ => (query_log::Root::State, true),
             };
             assert_eq!(root_now, root_then, "{step}");
             assert_eq!(
@@ -751,21 +751,18 @@ fn a_restore_ended_at_each_step_of_the_query_log_finishes_at_the_next_run() {
         let done = command(&roots, &restore, &[]);
         assert!(done.status.success(), "{step:?}: {done:?}");
         assert!(!state::backup::unfinished(&roots.state()), "{step:?}");
-        let recorded = match state::telemetry::place_file::read(&roots.state()) {
-            state::telemetry::place_file::PlaceFile::Read(recorded) => recorded,
+        let recorded = match query_log::place_file::read(&roots.state()) {
+            query_log::place_file::PlaceFile::Read(recorded) => recorded,
             other => panic!("{step:?}: {other:?}"),
         };
         assert_eq!(
             recorded.place,
-            state::telemetry::Place::new(state::telemetry::Root::State, id),
+            query_log::Place::new(query_log::Root::State, id),
             "{step:?}"
         );
         assert_eq!(
             recorded.cleanup.map(|cleanup| cleanup.place),
-            Some(state::telemetry::Place::new(
-                state::telemetry::Root::Runtime,
-                id
-            )),
+            Some(query_log::Place::new(query_log::Root::Runtime, id)),
             "{step:?}"
         );
         let restored = rusqlite::Connection::open(roots.state().join("telemetry.sqlite"))

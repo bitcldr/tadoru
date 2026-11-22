@@ -28,6 +28,9 @@ cache.workspace = true
 clap.workspace = true
 api.workspace = true
 state.workspace = true
+# The query log: the store that the binary starts and places, the restore and the rewrite of its
+# file, and the names of its metrics that `/metrics` describes.
+query-log.workspace = true
 tadoru-core.workspace = true
 config.workspace = true
 metrics.workspace = true
@@ -132,3 +135,6 @@ config = { workspace = true, features = ["test-support"] }
 # The stops of `state` inside the files of a restore, and a ledger of an older build, for the tests
 # of the era of record changes at a restore.
 state = { workspace = true, features = ["test-support"] }
+# The gates of the query log that hold its open and report its room, for the tests of its start and
+# its restore.
+query-log = { workspace = true, features = ["test-support"] }
