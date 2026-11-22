@@ -1,7 +1,6 @@
 //! The hours of the rows that wait, as the fold and the room of a redaction take them
-//! (`telemetry/room/redaction.rs`, ADR-333, reviews RC-R3-001 and RG-P-008). The figure reads the
-//! file and writes nothing, so these tests change the rows by SQL where the writer would not write
-//! them.
+//! (`telemetry/room/redaction.rs`). The figure reads the file and writes nothing, so these tests
+//! change the rows by SQL where the writer would not write them.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -30,12 +29,12 @@ fn in_hour(hour: i64, many: i64) -> Vec<QueryRow> {
         .collect()
 }
 
-/// Codex's witness of RC-R3-001: the first waiting row is in `HOUR`, and after the clock steps
-/// back 10,001 more wait five hours before it. The fold rebuilds that hour, and its sort can take
-/// far more than the hours around the first waiting row. With a temporary disk one byte short of
-/// the exact figure, the redaction refuses and folds nothing; with the exact figure free, it
-/// clears. Break: find the waiting hours as the range from the hour before the first waiting row,
-/// and the quick figure fits the short disk, so the redaction clears.
+/// A witness that review found: the first waiting row is in `HOUR`, and after the clock steps back
+/// 10,001 more wait five hours before it. The fold rebuilds that hour, and its sort can take far
+/// more than the hours around the first waiting row. With a temporary disk one byte short of the
+/// exact figure, the redaction refuses and folds nothing; with the exact figure free, it clears.
+/// Break: find the waiting hours as the range from the hour before the first waiting row, and the
+/// quick figure fits the short disk, so the redaction clears.
 #[test]
 fn a_waiting_hour_before_the_first_counts_its_sort() {
     let log = filled(100);
@@ -238,7 +237,7 @@ fn row_of<T: rusqlite::types::FromSql>(log: &Log, sql: &str, hour: i64) -> Vec<T
 /// counted in its hour, with its percentiles, its lists and its tallies; the row at `i64::MAX` is
 /// past the end of every hour. With the exact figure less one byte free, the redaction refuses.
 /// Breaks: add `HOUR_MS` to the hour without saturation at any of the six reads of the fold, or in
-/// the measure, and a debug build panics on the overflow (review RG-P-008, RG-003).
+/// the measure, and a debug build panics on the overflow.
 #[test]
 fn rows_at_the_ends_of_time_measure_and_fold() {
     let ends = |log: &Log| {
@@ -452,13 +451,13 @@ fn fold_alone(log: &Log) -> (u64, u64) {
     (frames, sizes(&log.path).0.saturating_sub(file))
 }
 
-/// An hour that the fold rebuilds in two passes: 25 hours of long names, folded with the names
-/// off, so their hours hold no list of names, then one row waiting in each and one more in the
-/// first, with the names on, so the first comes back in the second pass and every hour gets new
-/// lists. The file grows (the control), and the frames of the fold alone stay under the fold and
-/// the pointer maps of each figure, and the growth of the file at the checkpoint under the growth
-/// of each figure (review RG-002). Break: leave the lists that the fold writes out of the new pages
-/// of the exact figure, and its growth is short of the file's. "Count each hour once" is caught by
+/// An hour that the fold rebuilds in two passes: 25 hours of long names, folded with the names off,
+/// so their hours hold no list of names, then one row waiting in each and one more in the first,
+/// with the names on, so the first comes back in the second pass and every hour gets new lists. The
+/// file grows (the control), and the frames of the fold alone stay under the fold and the pointer
+/// maps of each figure, and the growth of the file at the checkpoint under the growth of each
+/// figure. Break: leave the lists that the fold writes out of the new pages of the exact figure,
+/// and its growth is short of the file's. "Count each hour once" is caught by
 /// `the_walk_follows_the_passes_of_the_fold` alone: SQLite rebuilds an hour in a later pass in the
 /// pages that the earlier pass freed, so the file shows no extra page for it.
 #[test]

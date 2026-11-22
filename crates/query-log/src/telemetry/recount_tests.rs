@@ -1,5 +1,5 @@
-//! The measure of the lists off the writer (`telemetry/recount.rs`, ADR-323): on a snapshot of
-//! its own, while the writer goes on writing, and the rows wait for it as for any measure.
+//! The measure of the lists off the writer (`telemetry/recount.rs`): on a snapshot of its own,
+//! while the writer goes on writing, and the rows wait for it as for any measure.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -160,7 +160,7 @@ fn a_recount_of_an_older_epoch_starts_again() {
 /// A snapshot taken between the forget before a `VACUUM` and its end measures the lists as they
 /// were before it, so the pass gives that measure up when the `VACUUM` returns, and the next pass
 /// starts another and sets the count to what `dbstat` reads. With the forget after the `VACUUM`,
-/// and also where that forget fails, so the epoch did not move (review R-LM2-001).
+/// and also where that forget fails, so the epoch did not move.
 fn a_measure_during_a_vacuum(fail_the_forget_after_it: bool) {
     let dir = tempfile::tempdir().unwrap();
     let made = Connection::open(dir.path().join(FILE)).unwrap();

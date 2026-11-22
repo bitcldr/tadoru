@@ -1,5 +1,5 @@
 //! The response time of a range of hours, from the bands of time of its buckets
-//! (`telemetry/latency.rs`, ADR-329).
+//! (`telemetry/latency.rs`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -305,8 +305,8 @@ fn an_hour_past_the_bound_answers_its_bucket_and_counting() {
 /// counts none of its questions, and still says that the range is counting and `behind`, past
 /// `LIVE_ROWS` and after a wait of `LIVE_WAIT` alike. An older covered hour keeps its figures
 /// beside it. The read that counts the hour while the other waits is not `behind`. Break: mark
-/// `counting` only where the hour has a bucket, and both answers read `false` (RP-002). A second:
-/// mark `behind` only where the hour has a bucket, and the same.
+/// `counting` only where the hour has a bucket, and both answers read `false`. A second: mark
+/// `behind` only where the hour has a bucket, and the same.
 #[test]
 fn an_hour_with_no_bucket_that_the_read_does_not_count_is_counting() {
     let older = HOUR - 3 * HOUR_MS;
@@ -421,8 +421,8 @@ fn a_damaged_blob_is_no_bands() {
 }
 
 /// An hour with a negative time, from a damaged file, is left out of the figures, alone and beside
-/// other times, and counts in `queries` alone. Break: count it in band 0, and the median band of the
-/// range is under 100 µs, where the exact median of the same rows of `hourly` reads 9000 (RP-003).
+/// other times, and counts in `queries` alone. Break: count it in band 0, and the median band of
+/// the range is under 100 µs, where the exact median of the same rows of `hourly` reads 9000.
 #[test]
 fn an_hour_with_a_negative_time_is_left_out() {
     let log = log();
@@ -471,8 +471,8 @@ fn a_range_with_no_question_has_no_figure() {
 }
 
 /// What a read of the figures of five and ten years of buckets takes, each with the bands of a
-/// typical hour, in release mode: `cargo test --release -p query-log --lib -- --ignored
-/// the_time_of_a_read_of_years --nocapture`. Recorded in `docs/99-reference/benchmarks.md`.
+/// typical hour, in release mode:
+/// `cargo test --release -p query-log --lib -- --ignored the_time_of_a_read_of_years --nocapture`.
 #[test]
 #[ignore = "a measure, run by hand in release mode"]
 fn the_time_of_a_read_of_years() {

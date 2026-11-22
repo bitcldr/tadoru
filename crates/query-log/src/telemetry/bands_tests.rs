@@ -1,5 +1,5 @@
-//! The bands of time of an hour (`telemetry/bands.rs`, ADR-329): the edges, the band of a time,
-//! the blob of the file and the band of the nearest rank.
+//! The bands of time of an hour (`telemetry/bands.rs`): the edges, the band of a time, the blob of
+//! the file and the band of the nearest rank.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

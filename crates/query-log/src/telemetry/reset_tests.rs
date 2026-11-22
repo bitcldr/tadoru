@@ -1,7 +1,6 @@
-//! A store in memory whose migration does not fit its room starts empty (task 16e of
-//! `11-console-parity/04-logs-and-stats.md`, reviews LG-A-004, SR-P-004, SR-P-005, SR-P-006 and
-//! SR-P-009). The mount is a temporary directory with a fake of its kind and figures. Each wait has
-//! an outer limit that only a hung test meets.
+//! A store in memory whose migration does not fit its room starts empty. The mount is a temporary
+//! directory with a fake of its kind and figures. Each wait has an outer limit that only a hung
+//! test meets.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -124,10 +123,10 @@ pub(super) fn version_of(store: &TelemetryStore) -> u32 {
         .unwrap()
 }
 
-/// LG-A-004: the copy of migration 10 needs twice the table and 8 MiB, which a room of 16 MiB less
-/// the store does not hold, though the mount has 512 MiB. The store starts empty at the last
-/// version, says why, and leaves no marker. A second start keeps what the first wrote. On the disk
-/// the same store is off, and keeps every row. Break: turn memory off as the disk does.
+/// The copy of migration 10 needs twice the table and 8 MiB, which a room of 16 MiB less the store
+/// does not hold, though the mount has 512 MiB. The store starts empty at the last version, says
+/// why, and leaves no marker. A second start keeps what the first wrote. On the disk the same store
+/// is off, and keeps every row. Break: turn memory off as the disk does.
 #[test]
 fn a_copy_that_does_not_fit_the_room_starts_the_store_empty() {
     let roots = roots();
@@ -183,9 +182,9 @@ fn a_copy_that_does_not_fit_the_room_starts_the_store_empty() {
     assert_eq!(rows_in(&roots.state.join(FILE)), 1_000);
 }
 
-/// SR-P-004: a stop that gives up while the reset waits before its first removal. Once the gate
-/// lets go, nothing is removed and nothing is made: the store keeps its rows, and the marker stays
-/// for the next start. Break: check the give-up once, before the reset.
+/// A stop that gives up while the reset waits before its first removal. Once the gate lets go,
+/// nothing is removed and nothing is made: the store keeps its rows, and the marker stays for the
+/// next start. Break: check the give-up once, before the reset.
 #[test]
 fn a_stop_during_the_reset_removes_nothing_more() {
     let roots = roots();
@@ -234,10 +233,10 @@ fn the_main_file_goes_first() {
     );
 }
 
-/// SR-P-005: the state that a crash leaves at each point of a reset after its first removal, and
-/// the next start. Each one finishes the reset: the store opens empty and sound, the reason comes
-/// from the marker, and the marker goes. A marker beside the whole store is in
-/// `reset_found_tests.rs`. Break: read a marker as nothing to do.
+/// The state that a crash leaves at each point of a reset after its first removal, and the next
+/// start. Each one finishes the reset: the store opens empty and sound, the reason comes from the
+/// marker, and the marker goes. A marker beside the whole store is in `reset_found_tests.rs`.
+/// Break: read a marker as nothing to do.
 #[test]
 fn a_crash_at_each_point_of_a_reset_is_finished_by_the_next_start() {
     let reason = Emptied::Room {
@@ -331,9 +330,9 @@ fn side_files_with_no_main_file_go_before_the_new_store() {
     assert_eq!(telemetry.store.reader().unwrap().count().unwrap(), 0);
 }
 
-/// SR-P-009: a second name of the main file, made after the place settled, while the reset waits
-/// before its first removal. The reset leaves that file, telemetry is off with the reason, and the
-/// marker stays. Break: remove a file of more than one name.
+/// A second name of the main file, made after the place settled, while the reset waits before its
+/// first removal. The reset leaves that file, telemetry is off with the reason, and the marker
+/// stays. Break: remove a file of more than one name.
 #[test]
 fn a_file_of_the_store_with_a_second_name_stops_the_reset() {
     let roots = roots();
@@ -361,9 +360,9 @@ fn a_file_of_the_store_with_a_second_name_stops_the_reset() {
     assert!(dir.join(MARKER).exists());
 }
 
-/// SR-P-006: a measure of a step of the migration that fails refuses the step: telemetry is off
-/// with `Unmeasured`, every row stays, and no marker is written. Break: read a failed measure as
-/// no room, and reset the store.
+/// A measure of a step of the migration that fails refuses the step: telemetry is off with
+/// `Unmeasured`, every row stays, and no marker is written. Break: read a failed measure as no
+/// room, and reset the store.
 #[test]
 fn a_measure_that_fails_before_a_migration_keeps_every_row() {
     let roots = roots();
@@ -407,10 +406,10 @@ fn the_room_of_a_step_in_memory_is_the_smaller_of_the_mount_and_the_room_left() 
     assert!(admit::free_for_a_step(&connection, &path, room, None).is_err());
 }
 
-/// SR-X-001 and SR-A-006: a marker that does not go, by a failed unlink or a failed sync of the
-/// directory, keeps telemetry off for that start, so no store reaches `Ready` with a marker. The
-/// next start finishes the reset, and the start after it keeps the rows that the store took.
-/// Break: warn and go on to `Ready`.
+/// A marker that does not go, by a failed unlink or a failed sync of the directory, keeps telemetry
+/// off for that start, so no store reaches `Ready` with a marker. The next start finishes the
+/// reset, and the start after it keeps the rows that the store took. Break: warn and go on to
+/// `Ready`.
 #[test]
 fn a_marker_that_does_not_go_keeps_telemetry_off_and_a_later_start_keeps_its_rows() {
     for step in ["unlink", "sync"] {
@@ -481,9 +480,9 @@ fn a_directory_at_the_name_of_the_marker_keeps_telemetry_off() {
     assert!(dir.join(MARKER).is_dir());
 }
 
-/// SR-X-007 and SR-A-007: a stop that gives up while the reset waits before its marker, or after
-/// its last removal. Released, the writer writes no marker, or makes no new file. Break: write the
-/// marker, or make the file, outside the lock.
+/// A stop that gives up while the reset waits before its marker, or after its last removal.
+/// Released, the writer writes no marker, or makes no new file. Break: write the marker, or make
+/// the file, outside the lock.
 #[test]
 fn a_stop_before_the_marker_or_after_the_removals_makes_nothing() {
     for (point, marker_left) in [(Point::BeforeMarker, false), (Point::AfterRemovals, true)] {

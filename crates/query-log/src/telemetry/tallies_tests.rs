@@ -1,4 +1,4 @@
-//! The rewrite of the types and the codes of an hour in place (`write_tally`, decision 164).
+//! The rewrite of the types and the codes of an hour in place (`write_tally`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

@@ -1,6 +1,5 @@
-//! The lists of an hour that migration 16 keeps (`10-web-console/07-hourly-stats.md`, "Three new
-//! tables"): the record types, the response codes and the blocked names, as `tally_of` and
-//! `blocked_of` count them from the rows.
+//! The lists of an hour that migration 16 keeps: the record types, the response codes and the
+//! blocked names, as `tally_of` and `blocked_of` count them from the rows.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -775,12 +774,12 @@ fn names_off_keeps_the_blocked_names_that_are_there() {
     );
 }
 
-/// The rule of an exact list of blocked names for one folded hour (`07-hourly-stats.md`, "Top
-/// blocked names"): the rows of the hour sum to `blocked` of its bucket, and none is `other`. The
-/// rule of the first design, no `other` row alone, called three kinds of hour exact that hold no
-/// list of their blocks: one that an older build folded, one first folded with `store_names` off,
-/// and one after a purge of `name`. The full list of an hour is exact under both rules, the
-/// control. The route of the blocked names reads the rule with its task.
+/// The rule of an exact list of blocked names for one folded hour: the rows of the hour sum to
+/// `blocked` of its bucket, and none is `other`. The rule of the first design, no `other` row
+/// alone, called three kinds of hour exact that hold no list of their blocks: one that an older
+/// build folded, one first folded with `store_names` off, and one after a purge of `name`. The full
+/// list of an hour is exact under both rules, the control. The route of the blocked names reads the
+/// rule with its task.
 #[test]
 fn an_hour_is_exact_only_where_its_list_sums_to_its_blocks() {
     let dir = tempfile::tempdir().unwrap();

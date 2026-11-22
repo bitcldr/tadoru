@@ -138,12 +138,12 @@ fn the_limit_holds_after_the_merge() {
 /// With `store_names` off, a live hour keeps the lists of names that the last fold left, as the
 /// next fold does, and its `other` takes the new rows. A name written with the switch on after the
 /// fold is not in the answer, and `exact` is false, as the folded list is short of the blocked
-/// questions of the rows. The control with the switch on lists it, and leaves its count in
-/// `Live`. The read after the switch comes a millisecond later, at the same watermark, so only the
-/// switches in the key keep the count of the names from it (R-LT-004). Break: let a live hour with
-/// no list replace its folded list, and the folded name is gone. A second: judge the hour by its
-/// own list alone, and `exact` is true. A third: leave the switches out of the key, and the read
-/// after the switch lists the name.
+/// questions of the rows. The control with the switch on lists it, and leaves its count in `Live`.
+/// The read after the switch comes a millisecond later, at the same watermark, so only the switches
+/// in the key keep the count of the names from it. Break: let a live hour with no list replace its
+/// folded list, and the folded name is gone. A second: judge the hour by its own list alone, and
+/// `exact` is true. A third: leave the switches out of the key, and the read after the switch lists
+/// the name.
 #[test]
 fn a_live_hour_keeps_its_folded_names_with_the_switch_off() {
     let log = log();
@@ -231,13 +231,12 @@ fn a_live_hour_past_the_bound_is_not_exact() {
     assert_eq!(blocked(&log, HOUR, HOUR, NOW + EVERY), (listed, false));
 }
 
-/// An hour past the bound that the folding has reached keeps the folded rule, though more rows
-/// wait in another hour than one walk of the bound reads (R-LT-001): 11 folded rows of one blocked
-/// name with a bound of 10, and 11 rows waiting in an older hour, read exact. So does the hour
-/// where the writer wrote down a row of it that the snapshot does not hold yet (R-LT2-001). Break:
-/// answer the hour as one that waits wherever the walk cannot settle it, and it is not exact. A
-/// second: take a run that the writer wrote down as a row that waits, and the second read is not
-/// exact.
+/// An hour past the bound that the folding has reached keeps the folded rule, though more rows wait
+/// in another hour than one walk of the bound reads: 11 folded rows of one blocked name with a
+/// bound of 10, and 11 rows waiting in an older hour, read exact. So does the hour where the writer
+/// wrote down a row of it that the snapshot does not hold yet. Break: answer the hour as one that
+/// waits wherever the walk cannot settle it, and it is not exact. A second: take a run that the
+/// writer wrote down as a row that waits, and the second read is not exact.
 #[test]
 fn a_folded_hour_past_the_bound_is_exact() {
     let log = log_with(Live::bounded(10));

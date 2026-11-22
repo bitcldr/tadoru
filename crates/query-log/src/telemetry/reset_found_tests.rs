@@ -1,7 +1,6 @@
-//! A start that finds the marker of a reset tells the store of before from its replacement (task
-//! 19c of `11-console-parity/04-logs-and-stats.md`, reviews SR-A-019, QP-P-001, QP-X-001 and
-//! QP-A-001). The mount is a temporary directory with a fake of its kind and figures, as in
-//! `reset_tests.rs`. Each wait has an outer limit that only a hung test meets.
+//! A start that finds the marker of a reset tells the store of before from its replacement. The
+//! mount is a temporary directory with a fake of its kind and figures, as in `reset_tests.rs`. Each
+//! wait has an outer limit that only a hung test meets.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -23,7 +22,7 @@ fn reason() -> Emptied {
     }
 }
 
-/// The text of a marker of version 1, which a build of task 16e wrote.
+/// The text of a marker of version 1, which a build before version 2 of the marker wrote.
 fn marker_of_version_1() -> &'static str {
     "version = 1\nmigration = 10\nneeded = 20971520\nfree = 9437184\ncomplete = true\n"
 }
@@ -42,9 +41,9 @@ fn marked(rows: i64) -> (Roots, mount::fake::Given, PathBuf) {
     (roots, fake, dir)
 }
 
-/// SR-A-019: a stop that gave up after the marker and before the first removal leaves the whole
-/// store. The next start, whose room now holds the copy, keeps its rows, gives no reason of a
-/// store started empty, and leaves no marker. Break: finish every reset that a marker names.
+/// A stop that gave up after the marker and before the first removal leaves the whole store. The
+/// next start, whose room now holds the copy, keeps its rows, gives no reason of a store started
+/// empty, and leaves no marker. Break: finish every reset that a marker names.
 #[test]
 fn a_marker_beside_the_whole_store_keeps_the_rows_where_they_fit_now() {
     let roots = roots();
@@ -99,10 +98,10 @@ fn a_marker_beside_a_store_that_still_does_not_fit_resets_it() {
     assert!(!dir.join(MARKER).exists());
 }
 
-/// QP-P-001: each state that a crash leaves after the first removal, and a replacement in each
-/// state of its making. Each start finishes the reset: the store opens empty at the last version,
-/// with the reason of the marker, and no marker. Break: read a main file beside a marker as the
-/// store of before.
+/// Each state that a crash leaves after the first removal, and a replacement in each state of its
+/// making. Each start finishes the reset: the store opens empty at the last version, with the
+/// reason of the marker, and no marker. Break: read a main file beside a marker as the store of
+/// before.
 #[test]
 fn a_crash_after_the_first_removal_or_in_the_replacement_finishes_the_reset() {
     let states = [
@@ -246,10 +245,10 @@ fn a_marker_reads_only_in_the_form_of_its_version() {
     );
 }
 
-/// QP-X-001: a check of the main file beside the marker that fails, after the first removal, keeps
-/// the marker with its reason and every file, and turns the log off with the cause. The next start,
-/// whose check works, finishes the reset with the reason of the marker. Break: read a failed check
-/// as the main file there, and the start drops the marker as nothing removed.
+/// A check of the main file beside the marker that fails, after the first removal, keeps the marker
+/// with its reason and every file, and turns the log off with the cause. The next start, whose
+/// check works, finishes the reset with the reason of the marker. Break: read a failed check as the
+/// main file there, and the start drops the marker as nothing removed.
 #[test]
 fn a_failed_check_of_the_main_file_keeps_the_marker_and_its_reason() {
     let (roots, _fake, dir) = marked(100);
@@ -278,11 +277,11 @@ fn a_failed_check_of_the_main_file_keeps_the_marker_and_its_reason() {
     assert!(!dir.join(MARKER).exists());
 }
 
-/// QP-A-001: a real reset through its second marker. At the gate before the empty file, the marker
-/// says `removed = true`. A stop that gives up during the first step of the migration of the
-/// replacement leaves that marker beside a half-made store, and the next start finishes the reset
-/// with the reason of the first: the copy of migration 10, and no row. Break: leave out the second
-/// marker, and the next start keeps the half-made store as the store of before.
+/// A real reset through its second marker. At the gate before the empty file, the marker says
+/// `removed = true`. A stop that gives up during the first step of the migration of the replacement
+/// leaves that marker beside a half-made store, and the next start finishes the reset with the
+/// reason of the first: the copy of migration 10, and no row. Break: leave out the second marker,
+/// and the next start keeps the half-made store as the store of before.
 #[test]
 fn a_real_reset_writes_its_second_marker_before_the_replacement() {
     let roots = roots();

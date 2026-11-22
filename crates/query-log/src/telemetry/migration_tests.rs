@@ -1,20 +1,19 @@
-//! Migrations 10 and 11 of the query log (`10-web-console/06-query-log.md`, "The identifier of a
-//! row"). Migration 10:
-//! `queries` copied into a table with `id INTEGER PRIMARY KEY AUTOINCREMENT`, with each row under
-//! its old rowid and its name in lower case, the sequence above the watermark, and the repair of a
-//! watermark past every row, and the prepare of the step: the objects that depend on `queries`,
-//! and the free space of the copy. Then the give-back of the free pages after the copy, and a
-//! crash inside the copy. Each test builds a file at version 9 through the migrations of that
-//! version, and writes its rows by SQL, with the rowids it names. Migration 11: the column
-//! `client_group`, and the fold of the names that builds since migration 10 wrote, with the check
-//! of its room. Those tests build a file at version 10 the same way. Migration 12: the index of
-//! the sort by time taken, the check of its room, and a crash inside it, from a file at version 11.
-//! Migration 13: the column `path`, with no check of room, and a crash inside it, from a file at
-//! version 12. Migration 14: the columns `transport` and `authoritative`, the same way from a file
-//! at version 13. Migration 15: the counts of an hour in `stats_hourly`, the same way from a file
-//! at version 14, with a bucket that the older build folded. Migration 19: the count of DoH on
-//! HTTP/3, from a file at version 18, with a bucket that the older build folded, a redaction over
-//! it, the refusal of a build of 18, and a crash inside the step.
+//! Migrations 10 and 11 of the query log. Migration 10, the identifier of a row: `queries` copied
+//! into a table with `id INTEGER PRIMARY KEY AUTOINCREMENT`, with each row under its old rowid and
+//! its name in lower case, the sequence above the watermark, and the repair of a watermark past
+//! every row, and the prepare of the step: the objects that depend on `queries`, and the free space
+//! of the copy. Then the give-back of the free pages after the copy, and a crash inside the copy.
+//! Each test builds a file at version 9 through the migrations of that version, and writes its rows
+//! by SQL, with the rowids it names. Migration 11: the column `client_group`, and the fold of the
+//! names that builds since migration 10 wrote, with the check of its room. Those tests build a file
+//! at version 10 the same way. Migration 12: the index of the sort by time taken, the check of its
+//! room, and a crash inside it, from a file at version 11. Migration 13: the column `path`, with no
+//! check of room, and a crash inside it, from a file at version 12. Migration 14: the columns
+//! `transport` and `authoritative`, the same way from a file at version 13. Migration 15: the
+//! counts of an hour in `stats_hourly`, the same way from a file at version 14, with a bucket that
+//! the older build folded. Migration 19: the count of DoH on HTTP/3, from a file at version 18,
+//! with a bucket that the older build folded, a redaction over it, the refusal of a build of 18,
+//! and a crash inside the step.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -845,11 +844,11 @@ fn short_room_leaves_a_log_at_10_unfolded() {
 }
 
 /// A log with no name to fold is not measured, and opens with no room at all: a file at 10 whose
-/// names are in lower case. A file at 9 in mixed case opens with the room of the copy alone, and
-/// no more: the copy writes each name in lower case in the same open, so the fold finds no row
-/// and a file at 9 is never measured for it (M11-05). The index of migration 12 is measured, so
-/// with no room the file at 10 stops at 11, and the refusal names the room of the index. Break:
-/// measure before the count of the rows, and the file at 10 stays at 10.
+/// names are in lower case. A file at 9 in mixed case opens with the room of the copy alone, and no
+/// more: the copy writes each name in lower case in the same open, so the fold finds no row and a
+/// file at 9 is never measured for it. The index of migration 12 is measured, so with no room the
+/// file at 10 stops at 11, and the refusal names the room of the index. Break: measure before the
+/// count of the rows, and the file at 10 stays at 10.
 #[test]
 fn a_log_with_no_name_to_fold_is_not_measured() {
     let ten = tempfile::tempdir().unwrap();
@@ -1164,7 +1163,7 @@ fn a_held_write_ahead_log_gets_no_credit_and_no_wait() {
     writer
         .execute_batch("PRAGMA wal_autocheckpoint = 0; UPDATE queries SET qtype = 28")
         .unwrap();
-    // Measured after the change to `queries`, so the two measures see the same table (BA-03).
+    // Measured after the change to `queries`, so the two measures see the same table.
     let without = needed(dir.path());
     // Frames in the write-ahead log for the reader to hold, in a table that the measure of the
     // copy does not count.
@@ -1255,11 +1254,11 @@ fn a_prune_by_size_gives_no_identifier_again() {
     assert_eq!(insert_one(&connection, now), 3002);
 }
 
-/// A prepare that refuses reads the version again first. A file that another opener took to
-/// version 10 meanwhile is not refused: the prepare answers `Ok`, and the open goes on. Here the
-/// file is at 10 already and the room is short, so the check refuses and the read of the version
-/// turns it into `Ok`. Control: the same room on a file at 9 refuses. Break: no read of the version
-/// before the refusal, and the file at 10 answers `NoRoom` (MB-01).
+/// A prepare that refuses reads the version again first. A file that another opener took to version
+/// 10 meanwhile is not refused: the prepare answers `Ok`, and the open goes on. Here the file is at
+/// 10 already and the room is short, so the check refuses and the read of the version turns it into
+/// `Ok`. Control: the same room on a file at 9 refuses. Break: no read of the version before the
+/// refusal, and the file at 10 answers `NoRoom`.
 #[test]
 fn a_prepare_that_finds_the_copy_done_does_not_refuse() {
     let dir = tempfile::tempdir().unwrap();
@@ -1468,11 +1467,11 @@ fn a_stop_during_the_give_back_leaves_version_10_and_the_rest_for_the_next_start
 }
 
 /// A reader that holds the write-ahead log ends the give-back before its first chunk, at once and
-/// without waiting for it: the log does not grow, and the free pages stay (review R-SD-002). Once
-/// the reader ends, the next open gives them back, and the log is cut. Here the copy runs through
-/// the open of the test's own, which has no give-back, so the give-back is called alone. Breaks: no
-/// checkpoint before the first chunk, and one chunk runs; the checkpoint with the wait of the
-/// connection, and the give-back waits 5 s for the reader.
+/// without waiting for it: the log does not grow, and the free pages stay. Once the reader ends,
+/// the next open gives them back, and the log is cut. Here the copy runs through the open of the
+/// test's own, which has no give-back, so the give-back is called alone. Breaks: no checkpoint
+/// before the first chunk, and one chunk runs; the checkpoint with the wait of the connection, and
+/// the give-back waits 5 s for the reader.
 #[test]
 fn a_reader_held_through_the_give_back_leaves_the_rest_for_the_next_open() {
     let dir = tempfile::tempdir().unwrap();
@@ -1525,7 +1524,7 @@ fn a_reader_held_through_the_give_back_leaves_the_rest_for_the_next_open() {
 /// as `Held`, not `Done`: no page is free, but the checkpoint cannot fold the chunk in, so the file
 /// keeps its size. Held at the first chunk, a reader opens and a second connection frees the rest,
 /// so that chunk is the last. Break: answer `Done` once no page is free, before the result of the
-/// checkpoint, and this gives `Done` with every free page as given back (SM-01).
+/// checkpoint, and this gives `Done` with every free page as given back.
 #[test]
 fn a_reader_held_at_the_last_chunk_is_not_done() {
     let dir = tempfile::tempdir().unwrap();
@@ -1971,10 +1970,10 @@ fn index_room_of(state_root: &Path, rows: u64) -> u64 {
 }
 
 /// Too little free space stops the index before it begins: the file stays at version 11 with no
-/// index, and the refusal is `NoRoom`. The rows are counted, so ids with a gap of a million
-/// between them count as the 200 rows that they are (QS-C01). The room that it names is enough,
-/// and one byte less is not. Breaks: no check for version 12 in the prepare, and the short space
-/// builds the index. Count the span of the ids, and the figure is of a million rows.
+/// index, and the refusal is `NoRoom`. The rows are counted, so ids with a gap of a million between
+/// them count as the 200 rows that they are. The room that it names is enough, and one byte less is
+/// not. Breaks: no check for version 12 in the prepare, and the short space builds the index. Count
+/// the span of the ids, and the figure is of a million rows.
 #[test]
 fn short_room_leaves_a_log_at_11_without_the_index() {
     let dir = tempfile::tempdir().unwrap();
@@ -2000,12 +1999,12 @@ fn short_room_leaves_a_log_at_11_without_the_index() {
     assert!(has_index(&raw(dir.path()), "queries_by_duration").is_some());
 }
 
-/// The free pages already in the file count toward the room of the index: the checkpoint after
-/// the step reuses them before it grows the file. A log at 10 that pruned most of its rows asks
-/// less than the same rows in a file with no free page, and opens with that room. Without the
-/// credit, a refusal kept the free pages, because the give-back runs only after a good open, and
-/// each start refused again (QS-A01). Break: leave `freelist_count` out of the figure, and the
-/// open with the room it names refuses.
+/// The free pages already in the file count toward the room of the index: the checkpoint after the
+/// step reuses them before it grows the file. A log at 10 that pruned most of its rows asks less
+/// than the same rows in a file with no free page, and opens with that room. Without the credit, a
+/// refusal kept the free pages, because the give-back runs only after a good open, and each start
+/// refused again. Break: leave `freelist_count` out of the figure, and the open with the room it
+/// names refuses.
 #[test]
 fn the_free_pages_of_the_file_count_toward_the_room_of_the_index() {
     let dir = tempfile::tempdir().unwrap();

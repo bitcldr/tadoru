@@ -1,5 +1,5 @@
-//! The figure of a redaction: what it can write, by part (`telemetry/room/redaction.rs`, ADR-333).
-//! The figure reads the file and writes nothing, so these tests change the rows by SQL.
+//! The figure of a redaction: what it can write, by part (`telemetry/room/redaction.rs`). The
+//! figure reads the file and writes nothing, so these tests change the rows by SQL.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -111,11 +111,11 @@ fn the_quick_fold_is_of_the_waiting_rows() {
     assert_eq!(hours(), 2);
 }
 
-/// The rows of the waiting hours are counted in each hour that a waiting row is in, each at most
-/// up to its bound: two waiting hours give the larger of them, and a row far from them adds its
-/// own hour and no more. Past 24 hours, every row of the log. Break: count the hours between the
-/// waiting rows, and the row 30 hours on gives every row (review RC-R2-005, RC-R3-001). A second:
-/// drop the bound of 24 hours, and 25 waiting hours give their largest.
+/// The rows of the waiting hours are counted in each hour that a waiting row is in, each at most up
+/// to its bound: two waiting hours give the larger of them, and a row far from them adds its own
+/// hour and no more. Past 24 hours, every row of the log. Break: count the hours between the
+/// waiting rows, and the row 30 hours on gives every row. A second: drop the bound of 24 hours, and
+/// 25 waiting hours give their largest.
 #[test]
 fn the_rows_of_the_waiting_hours_are_probed() {
     let log = log();
@@ -149,7 +149,7 @@ fn the_rows_of_the_waiting_hours_are_probed() {
 
 /// The shape of the file is a few seeks, whatever the rows: the SQLite steps of its statement do
 /// not grow with the table. Break: one statement with the four aggregates, and the steps grow with
-/// every row (review RC-001).
+/// every row.
 #[test]
 fn the_shape_of_the_file_is_seeks() {
     let steps = |rows: usize| -> u64 {
@@ -187,10 +187,10 @@ fn the_shape_of_the_file_is_seeks() {
     );
 }
 
-/// The bound of a list holds the pages that SQLite gives it: 1,001 keys of 1,004 bytes, the
-/// longest name of a row with every byte escaped, in a table and the index of its primary key
-/// as the lists have, at pages of 4, 8 and 16 KiB. Break: leave the overflow pages out of the
-/// bound, and the index of the long keys passes it (review RC-002).
+/// The bound of a list holds the pages that SQLite gives it: 1,001 keys of 1,004 bytes, the longest
+/// name of a row with every byte escaped, in a table and the index of its primary key as the lists
+/// have, at pages of 4, 8 and 16 KiB. Break: leave the overflow pages out of the bound, and the
+/// index of the long keys passes it.
 #[test]
 fn the_bound_of_a_list_holds_its_pages() {
     for page_size in [4096u64, 8192, 16384] {
@@ -234,7 +234,7 @@ fn the_bound_of_a_list_holds_its_pages() {
 /// A log of 1 GiB with 4,194,304 rows, a current hour of 5,000 rows that a fold waits for, on a
 /// disk of 32 GiB that is half full: the quick figure of a redaction of `client` fits the 16 GiB
 /// free. Break: charge the sort of the fold with every row of the log, about 17 GiB, and it does
-/// not (review RC-R2-005).
+/// not.
 #[test]
 fn a_redaction_of_a_large_log_fits_a_half_full_disk() {
     let figure = room::redaction::tests::quick_of(

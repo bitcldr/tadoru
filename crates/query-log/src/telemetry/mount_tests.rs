@@ -119,7 +119,8 @@ fn a_store_in_memory_settles_in_its_own_directory_of_the_runtime_root() {
 }
 
 /// On the disk the store is the state root, with no check of a mount and no directory held, the
-/// start of before ADR-340, even where the runtime root would refuse. Break: run the checks.
+/// start of before a store could live in memory, even where the runtime root would refuse. Break:
+/// run the checks.
 #[test]
 fn a_store_on_the_disk_is_the_state_root_with_no_check() {
     let roots = roots();
@@ -366,7 +367,7 @@ fn counts_that_do_not_fit_the_room_turn_telemetry_off() {
     assert!(mount::settle(&disk).is_ok());
 }
 
-/// Memory with no id is refused, and makes nothing: the binary has none until task 16.
+/// Memory with no id is refused, and makes nothing.
 #[test]
 fn memory_with_no_id_is_refused() {
     let roots = roots();

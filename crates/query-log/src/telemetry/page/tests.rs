@@ -192,8 +192,8 @@ fn limit_reads_from_one_to_the_most_a_page_holds() {
     assert_eq!(most.before.map(|position| position.id), Some(2));
 }
 
-/// A cursor past the largest `id` that the log ever gave, as from a log made again from nothing
-/// or an older backup restored, starts again, so the rows of this log are not hidden behind it. A
+/// A cursor past the largest `id` that the log ever gave, as from a log made again from nothing or
+/// an older backup restored, starts again, so the rows of this log are not hidden behind it. A
 /// ceiling at or below that `id` holds, the ones of pruned rows too. Break: clamp `after` and the
 /// ceiling to the largest `id`, and rows 1 to 3 never come.
 #[test]
@@ -1672,8 +1672,8 @@ fn reads_with_no_place_do_the_work_of_their_rows() {
                 Cursor::Before(Position::newest_first(last, last + 1, 1)),
                 Cost::Grows,
             ),
-            // Review RL-A-001: a walk oldest first that reaches the rows written since its first
-            // page, and a cursor made by hand with a ceiling of 0.
+            // A walk oldest first that reaches the rows written since its first page, and a cursor
+            // made by hand with a ceiling of 0.
             (
                 "oldest first past the ceiling",
                 all,

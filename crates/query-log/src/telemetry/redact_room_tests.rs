@@ -1,6 +1,6 @@
-//! The room of a redaction, checked before its first write (`telemetry/room/redaction.rs`,
-//! ADR-333). The tests give the free space through `gate::Room`, as the tests of the migrations do,
-//! and watch the steps of the redaction through `redaction_steps`.
+//! The room of a redaction, checked before its first write (`telemetry/room/redaction.rs`, The
+//! tests give the free space through `gate::Room`, as the tests of the migrations do, and watch the
+//! steps of the redaction through `redaction_steps`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -279,9 +279,8 @@ fn a_temporary_directory_apart_is_checked_on_its_own() {
 }
 
 /// A redaction of `client` where no row carries a client still folds the waiting rows, whose names
-/// the sorts of the fold write to temporary files: a temporary disk with no room refuses it.
-/// Break: count no temporary files where the `UPDATE` clears nothing, and the redaction clears
-/// (review RC-003).
+/// the sorts of the fold write to temporary files: a temporary disk with no room refuses it. Break:
+/// count no temporary files where the `UPDATE` clears nothing, and the redaction clears.
 #[test]
 fn the_sorts_of_the_fold_count_where_nothing_is_cleared() {
     let log = filled(100);
@@ -309,7 +308,7 @@ fn the_sorts_of_the_fold_count_where_nothing_is_cleared() {
 
 /// A temporary directory whose disk cannot be read is not the disk of the log: its files go
 /// unchecked, with a warning, and do not count against the log. Break: count them on the disk of
-/// the log, and a redaction with the room of the log alone refuses (review RC-004).
+/// the log, and a redaction with the room of the log alone refuses.
 #[test]
 fn an_unread_temporary_disk_is_not_the_disk_of_the_log() {
     let log = filled(300);
@@ -401,9 +400,9 @@ fn a_directory_beside_the_log_is_on_its_disk() {
 }
 
 /// The fold frees the lists that its hours hold now, whatever their size: long lists that a
-/// redaction of names without a purge kept, beside rows whose names are gone, are freed and
-/// zeroed, and the frames of the redaction stay under the figure. Break: bound the freed lists by
-/// the keys of the rows, and the frames pass it (review RC-R2-001).
+/// redaction of names without a purge kept, beside rows whose names are gone, are freed and zeroed,
+/// and the frames of the redaction stay under the figure. Break: bound the freed lists by the keys
+/// of the rows, and the frames pass it.
 #[test]
 fn the_fold_frees_the_lists_that_its_hours_hold() {
     let log = log();
@@ -443,8 +442,7 @@ fn the_fold_frees_the_lists_that_its_hours_hold() {
 
 /// A backlog of updates alone, with `store_clients` off: the redaction of `client` clears nothing,
 /// but the fold still sorts every waiting row to find their hours, so a temporary disk with no room
-/// refuses it. Break: count the sorts of the fold from the questions alone, and it clears (review
-/// RC-R2-002).
+/// refuses it. Break: count the sorts of the fold from the questions alone, and it clears.
 #[test]
 fn a_backlog_of_updates_counts_its_sort() {
     let log = filled(50);
@@ -477,8 +475,8 @@ fn a_backlog_of_updates_counts_its_sort() {
 }
 
 /// No statement of the measure sorts into a temporary tree, so the measure writes no temporary file
-/// of its own on a disk that may be full. Break: find the waiting hours with `DISTINCT`, and its plan
-/// uses a temporary tree (review RC-R2-003).
+/// of its own on a disk that may be full. Break: find the waiting hours with `DISTINCT`, and its
+/// plan uses a temporary tree.
 #[test]
 fn the_measure_writes_no_temporary_tree() {
     let log = filled(10);
@@ -522,9 +520,9 @@ fn the_measure_writes_no_temporary_tree() {
     }
 }
 
-/// A first reading of the free space that fails does not stop the second: a second reading that
-/// is short refuses. Break: read again only where the first succeeded, and the redaction runs
-/// unchecked (review RC-R2-004).
+/// A first reading of the free space that fails does not stop the second: a second reading that is
+/// short refuses. Break: read again only where the first succeeded, and the redaction runs
+/// unchecked.
 #[test]
 fn a_failed_first_reading_is_read_again() {
     let log = filled(300);
@@ -547,7 +545,7 @@ fn a_failed_first_reading_is_read_again() {
 
 /// Each disk is judged on its own: where the free space of the log cannot be read, a temporary disk
 /// whose room is known and short still refuses. Break: skip every check where the log's disk is
-/// unread, and the redaction clears (review RC-R2-004).
+/// unread, and the redaction clears.
 #[test]
 fn an_unread_log_disk_still_checks_the_temporary_disk() {
     let log = filled(300);

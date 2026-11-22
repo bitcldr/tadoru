@@ -1,8 +1,7 @@
-//! The binding of the store in memory to its state root (task 19a of
-//! `11-console-parity/04-logs-and-stats.md`, ADR-371): a copy of a state root, beside its original
-//! on one runtime root, never takes or reports the store in memory of the original. The mount is a
-//! temporary directory with a fake of its kind and figures, as for the tests of task 16. Each wait
-//! has an outer limit that only a hung test meets.
+//! The binding of the store in memory to its state root: a copy of a state root, beside its
+//! original on one runtime root, never takes or reports the store in memory of the original. The
+//! mount is a temporary directory with a fake of its kind and figures, as in
+//! `place_file_start_tests.rs`. Each wait has an outer limit that only a hung test meets.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -481,11 +480,11 @@ fn a_record_on_the_disk_of_another_identity_takes_a_new_id_and_runs() {
     assert_eq!(after.identity, identity(&a.state));
 }
 
-/// The cost that the maintainer accepts: a copy whose state root has the identity
-/// of its original, as the system can give the identity of a removed directory to a later one,
-/// takes the store in memory of the original, with its row. The test gives the copy that identity.
-/// The control: the same copy with its own identity gets a store of its own. Break: a change of
-/// the binding that tells these two apart, which the ADR would then describe.
+/// The cost that the maintainer accepts: a copy whose state root has the identity of its original,
+/// as the system can give the identity of a removed directory to a later one, takes the store in
+/// memory of the original, with its row. The test gives the copy that identity. The control: the
+/// same copy with its own identity gets a store of its own. Break: a change of the binding that
+/// tells these two apart.
 #[test]
 fn a_copy_with_the_identity_of_its_original_takes_its_store() {
     let a = roots();
@@ -505,7 +504,7 @@ fn a_copy_with_the_identity_of_its_original_takes_its_store() {
 
 /// A copy whose file names the store in memory of its original, before it starts: a backup and a
 /// rewrite read the query log as in memory, so a backup leaves it out and a rewrite does not take
-/// it (Q7 of the plan of task 19a). Break: read a record that is not bound as the state root.
+/// it. Break: read a record that is not bound as the state root.
 #[test]
 fn a_copy_that_has_not_started_reads_its_query_log_as_in_memory() {
     let a = roots();

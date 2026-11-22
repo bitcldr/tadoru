@@ -1,5 +1,5 @@
-//! The bands of time in the fold: the band of each time, the blob of each bucket, and what moves
-//! it (`telemetry/bands.rs`, ADR-329).
+//! The bands of time in the fold: the band of each time, the blob of each bucket, and what moves it
+//! (`telemetry/bands.rs`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -159,7 +159,7 @@ fn the_bands_go_with_their_bucket() {
 /// An hour that holds a negative time, which only a damaged or edited file holds, keeps no bands,
 /// alone or beside other times: the exact percentiles of the hour answer the size of such a time,
 /// 9000 here, which no band would hold. Break: count it in band 0, and the blob of the hour is
-/// there (RP-003).
+/// there.
 #[test]
 fn an_hour_with_a_negative_time_keeps_no_bands() {
     let log = log();

@@ -1,7 +1,5 @@
-//! Every write of a store in memory within its room (task 16d of
-//! `11-console-parity/04-logs-and-stats.md`, reviews LG-C-003, SR-P-001, SR-P-002, SR-P-003,
-//! SR-P-006 and SR-P-009, Zeus decision 664). The mount is a temporary directory with a fake of its
-//! kind and figures. Each wait has an outer limit that only a hung test meets.
+//! Every write of a store in memory within its room. The mount is a temporary directory with a fake
+//! of its kind and figures. Each wait has an outer limit that only a hung test meets.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -36,8 +34,7 @@ fn the_reserve_and_the_steps_follow_the_room() {
         let budget = Budget::memory(room(mib));
         let reserve = admit::reserve(room(mib));
         assert!(budget.rows >= 1 && budget.pages >= 1);
-        // A step and the fixed part of its transaction fit the reserve together (review
-        // SR-A-012).
+        // A step and the fixed part of its transaction fit the reserve together.
         let rows = u64::try_from(budget.rows).unwrap();
         assert!(
             rows * admit::delete_row() + admit::batch_bound() <= reserve,
@@ -377,8 +374,8 @@ fn long(at: i64) -> QueryRow {
     }
 }
 
-/// SR-L-003: a fold whose work the queue does not take, or whose answer does not come, gives up at
-/// its deadline. Break: wait for the answer with no deadline.
+/// A fold whose work the queue does not take, or whose answer does not come, gives up at its
+/// deadline. Break: wait for the answer with no deadline.
 #[test]
 fn a_fold_with_no_answer_gives_up_at_its_deadline() {
     let deadline = Duration::from_millis(200);
@@ -408,14 +405,13 @@ fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-/// LG-C-003, SR-P-001 and SR-P-002: a mount far larger than the room, with a reader that holds a
-/// snapshot, made by a read. The writer stops at the room: the files never pass it, each of 200
-/// rows past it is in the store or counted as lost exactly once, and a fold of
-/// the writer is refused. Once the reader ends, the checkpoint gives the log back and the writer
-/// writes again. The writer's turns run on the thread of the test ([`Turns`]), so no guard of the
-/// memory of the process and no deadline decides it; the pass of the fold on a snapshot is out of
-/// scope, as [`Turns`] says. Breaks: skip the measure, and the files pass the room; leave a refused
-/// row uncounted, and the count of the 200 is short.
+/// A mount far larger than the room, with a reader that holds a snapshot, made by a read. The
+/// writer stops at the room: the files never pass it, each of 200 rows past it is in the store or
+/// counted as lost exactly once, and a fold of the writer is refused. Once the reader ends, the
+/// checkpoint gives the log back and the writer writes again. The writer's turns run on the thread
+/// of the test ([`Turns`]), so no guard of the memory of the process and no deadline decides it;
+/// the pass of the fold on a snapshot is out of scope, as [`Turns`] says. Breaks: skip the measure,
+/// and the files pass the room; leave a refused row uncounted, and the count of the 200 is short.
 #[test]
 fn a_pinned_snapshot_stops_the_writer_at_the_room_and_its_end_lets_it_go_on() {
     let roots = roots();
@@ -492,10 +488,10 @@ fn placed(roots: &Roots) -> (mount::Placed, Connection) {
     (placed, connection)
 }
 
-/// SR-P-009: `SQLITE_FULL` from SQLite itself, inside the transaction of a batch. The batch rolls
-/// back: none of its rows is in the store, and they count as `store_full`, and the stall says
-/// `Sqlite`. On the disk the same batch counts as `write_failed`, and no stall is kept. Break:
-/// count it as `write_failed` in memory.
+/// `SQLITE_FULL` from SQLite itself, inside the transaction of a batch. The batch rolls back: none
+/// of its rows is in the store, and they count as `store_full`, and the stall says `Sqlite`. On the
+/// disk the same batch counts as `write_failed`, and no stall is kept. Break: count it as
+/// `write_failed` in memory.
 #[test]
 fn sqlite_full_inside_a_batch_rolls_it_back_and_counts_store_full() {
     let roots = roots();
@@ -559,9 +555,9 @@ fn sqlite_full_inside_a_batch_rolls_it_back_and_counts_store_full() {
     assert_eq!(tally.of("dns_querylog_dropped_total{reason=store_full}"), 0);
 }
 
-/// SR-P-006: a measure that fails is a result of its own, for each of its calls. No row is written,
-/// they count as `store_unmeasured`, the stall names the call, and a measure that works again lets
-/// the writer go on. Break: read a failed measure as room.
+/// A measure that fails is a result of its own, for each of its calls. No row is written, they
+/// count as `store_unmeasured`, the stall names the call, and a measure that works again lets the
+/// writer go on. Break: read a failed measure as room.
 #[test]
 fn a_measure_that_fails_writes_nothing_and_names_its_call() {
     let roots = roots();
@@ -728,9 +724,9 @@ fn count_rows(connection: &Connection) -> i64 {
         .unwrap()
 }
 
-/// SR-X-002: the drain of a stop sends the rows before a fold or a redaction through the checks of
-/// the sink, and a fold through the check of its room. With no room, no row commits, and the fold
-/// is answered with an error. Break: write the rows before a work with `write_and_clear`.
+/// The drain of a stop sends the rows before a fold or a redaction through the checks of the sink,
+/// and a fold through the check of its room. With no room, no row commits, and the fold is answered
+/// with an error. Break: write the rows before a work with `write_and_clear`.
 #[test]
 fn the_drain_of_a_stop_admits_the_rows_before_each_work() {
     let roots = roots();
@@ -789,12 +785,12 @@ fn the_drain_of_a_stop_admits_the_rows_before_each_work() {
     assert_eq!(dropped.total(), 4);
 }
 
-/// SR-K-003: a checkpoint that fails, as on a full mount, leaves the log in the measure. No page
-/// moves on it, so the files never pass the room, the writer stops with `Full::Checkpoint`, and once
-/// a checkpoint works again the store writes rows again. The writer's turns run on the thread of
-/// the test ([`Turns`]); the pass of the fold on a snapshot is out of scope, as [`Turns`] says.
-/// Break: give no reason for the stall. A move of pages after a failed checkpoint passes here, as
-/// it did on the writer thread, and the test of a step holds it:
+/// A checkpoint that fails, as on a full mount, leaves the log in the measure. No page moves on it,
+/// so the files never pass the room, the writer stops with `Full::Checkpoint`, and once a
+/// checkpoint works again the store writes rows again. The writer's turns run on the thread of the
+/// test ([`Turns`]); the pass of the fold on a snapshot is out of scope, as [`Turns`] says. Break:
+/// give no reason for the stall. A move of pages after a failed checkpoint passes here, as it did
+/// on the writer thread, and the test of a step holds it:
 /// `a_step_back_moves_no_page_after_a_failed_checkpoint_or_without_room`.
 #[test]
 fn a_checkpoint_that_fails_stops_the_writer_within_the_room_and_its_end_lets_it_go_on() {
@@ -834,9 +830,9 @@ fn a_checkpoint_that_fails_stops_the_writer_within_the_room_and_its_end_lets_it_
     assert_eq!(count_rows(&store.connection), before + 1);
 }
 
-/// SR-K-003, step by step: the give-back after a step moves no page where the checkpoint before it
-/// failed, nor where a fresh measure has no room for the chunk, and moves them once both allow it.
-/// Break: take a failed checkpoint for no reader, as `held_now` does.
+/// A checkpoint that fails, step by step: the give-back after a step moves no page where the
+/// checkpoint before it failed, nor where a fresh measure has no room for the chunk, and moves them
+/// once both allow it. Break: take a failed checkpoint for no reader, as `held_now` does.
 #[test]
 fn a_step_back_moves_no_page_after_a_failed_checkpoint_or_without_room() {
     let roots = roots();
@@ -970,9 +966,9 @@ fn read_only(path: &Path) -> Connection {
 
 /// The writer of a store in memory, driven on the thread of a test: what a pass of `write_rows`
 /// does, with no thread of its own, no guard of memory and no pass of the fold on a snapshot. So no
-/// scheduler, no deadline and no other test of the process decides what it writes (lane F135). The minute of the prune still counts, as in the writer: a slow run can only add a
-/// pass of the prune. The end of each pass checks that the files stay within the room (review
-/// PF-A-005).
+/// scheduler, no deadline and no other test of the process decides what it writes. The minute of
+/// the prune still counts, as in the writer: a slow run can only add a pass of the prune. The end
+/// of each pass checks that the files stay within the room.
 ///
 /// The pass of the fold on a snapshot of its own thread is out of scope here. The tests of
 /// `folding_tests.rs` hold its bound on the disk: `on_the_disk_no_row_gives_way_to_the_log_of_a_fold`,
@@ -1099,15 +1095,15 @@ impl<'a> Turns<'a> {
     }
 }
 
-/// SR-A-001: the prune by size keeps up in memory. A store at 16 MiB with a bound of 4 MiB, fed
-/// 256 rows a turn far past its bound, reaches a steady state: no row is lost for want of room,
-/// the store is never `full`, and its files stay within the room. Each turn is two passes of the
-/// writer, driven on the thread of the test ([`Turns`]): its 256 rows, then a fold of the writer
-/// behind them, each pass with its prune, which is due in memory where the data passes its bound.
-/// In the steady state a turn removes about its 256 rows, far more than the two chunks of
-/// `Budget::rows` that two passes of one chunk would. The rows lie in one fixed
-/// hour, and nothing else reads the store. The pass of the fold on a snapshot is out of scope, as
-/// [`Turns`] says. Break: one delete chunk a pass.
+/// The prune by size keeps up in memory. A store at 16 MiB with a bound of 4 MiB, fed 256 rows a
+/// turn far past its bound, reaches a steady state: no row is lost for want of room, the store is
+/// never `full`, and its files stay within the room. Each turn is two passes of the writer, driven
+/// on the thread of the test ([`Turns`]): its 256 rows, then a fold of the writer behind them, each
+/// pass with its prune, which is due in memory where the data passes its bound. In the steady state
+/// a turn removes about its 256 rows, far more than the two chunks of `Budget::rows` that two
+/// passes of one chunk would. The rows lie in one fixed hour, and nothing else reads the store. The
+/// pass of the fold on a snapshot is out of scope, as [`Turns`] says. Break: one delete chunk a
+/// pass.
 #[test]
 fn the_prune_by_size_keeps_up_with_the_rows_in_memory() {
     let roots = roots();
@@ -1151,19 +1147,19 @@ fn the_prune_by_size_keeps_up_with_the_rows_in_memory() {
     assert_eq!(store.lost(), 0, "rows were lost");
 }
 
-/// SR-P-001, SR-X-003 and SR-A-003, the test of every path: a store near its room, with 40 hours
-/// of folded buckets and long lists, a reader that pins a snapshot by a read, rows past the room,
-/// a fold of the writer, a lower `stats_retention_days` that lets every hour go at once, the end of
-/// the reader, the prune that follows, a stop and the close of the writer's connection. A sampler
-/// reads the files all along, and they never pass the room.
+/// The test of every path: a store near its room, with 40 hours of folded buckets and long lists, a
+/// reader that pins a snapshot by a read, rows past the room, a fold of the writer, a lower
+/// `stats_retention_days` that lets every hour go at once, the end of the reader, the prune that
+/// follows, a stop and the close of the writer's connection. A sampler reads the files all along,
+/// and they never pass the room.
 ///
-/// The writer's turns run on the thread of the test ([`Turns`]), for two reasons that lane F135
-/// measured. On the thread of the writer, the guard of memory measures the whole process, so it
-/// stopped statements of the writer when another test, or the long rows in its own queue, grew
-/// the process. And the files of the fake mount are on the disk, where each checkpoint waits for
-/// it: a pass took 8 to 10 s at a load of 10 to 14 (3 s on a tmpfs for the whole test), and a fold
-/// behind such a pass met its outer limit of 120 s in a run with no test lock. The pass of the fold
-/// on a snapshot is out of scope, as [`Turns`] says. Break: admit the whole prune at once, with one
+/// The writer's turns run on the thread of the test ([`Turns`]), for two reasons that a measure
+/// found. On the thread of the writer, the guard of memory measures the whole process, so it
+/// stopped statements of the writer when another test, or the long rows in its own queue, grew the
+/// process. And the files of the fake mount are on the disk, where each checkpoint waits for it: a
+/// pass took 8 to 10 s at a load of 10 to 14 (3 s on a tmpfs for the whole test), and a fold behind
+/// such a pass met its outer limit of 120 s in a run with no test lock. The pass of the fold on a
+/// snapshot is out of scope, as [`Turns`] says. Break: admit the whole prune at once, with one
 /// statement for the hourly buckets.
 #[test]
 fn every_path_that_writes_stays_within_the_room() {
@@ -1199,8 +1195,7 @@ fn every_path_that_writes_stays_within_the_room() {
         .fold_in_pass(Vec::new())
         .is_ok_and(|folded| folded.more)
     {}
-    // The lists stand past their share, so the delete of all the hours at once is large (review
-    // PF-A-002).
+    // The lists stand past their share, so the delete of all the hours at once is large.
     let lists = share::lists_bytes(&store.connection).unwrap();
     let share = store.limits.get().share();
     assert!(
@@ -1266,8 +1261,7 @@ fn every_path_that_writes_stays_within_the_room() {
             |row| row.get(0),
         )
         .unwrap();
-    // The close of the writer's connection runs a checkpoint, which the sampler sees too (review
-    // PF-A-001).
+    // The close of the writer's connection runs a checkpoint, which the sampler sees too.
     drop(store);
     sampling.store(false, Ordering::Relaxed);
     sampler.join().unwrap();
@@ -1279,13 +1273,12 @@ fn every_path_that_writes_stays_within_the_room() {
     );
 }
 
-/// SR-K-002: a room cut from 64 MiB to 16 MiB, with an oldest hour of lists of about 6 MB, whose
-/// delete in one step does not fit the room left. The hour goes in chunks of its rows, or the rows
-/// give way by size meanwhile, so rows go on: the last ten turns lose no row, and the files stay
-/// within the room. The writer's turns run on the thread of the test ([`Turns`]), so no guard of
-/// the memory of the process stops a write of its long rows; the pass of the fold on a snapshot is
-/// out of scope, as [`Turns`] says. Break: answer `Cut` for a cut that could take no hour, as
-/// before.
+/// A room cut from 64 MiB to 16 MiB, with an oldest hour of lists of about 6 MB, whose delete in
+/// one step does not fit the room left. The hour goes in chunks of its rows, or the rows give way
+/// by size meanwhile, so rows go on: the last ten turns lose no row, and the files stay within the
+/// room. The writer's turns run on the thread of the test ([`Turns`]), so no guard of the memory of
+/// the process stops a write of its long rows; the pass of the fold on a snapshot is out of scope,
+/// as [`Turns`] says. Break: answer `Cut` for a cut that could take no hour, as before.
 #[test]
 fn a_room_cut_below_the_cut_of_the_oldest_hour_lets_rows_go_on() {
     let roots = roots();
@@ -1358,8 +1351,8 @@ fn a_room_cut_below_the_cut_of_the_oldest_hour_lets_rows_go_on() {
     );
 }
 
-/// SR-A-005: a store at the edge of its room that flips between a stall and none at each pass logs
-/// each of the two lines once a minute at most. Break: log at each change.
+/// A store at the edge of its room that flips between a stall and none at each pass logs each of
+/// the two lines once a minute at most. Break: log at each change.
 #[test]
 fn a_stall_that_flips_logs_once_a_minute() {
     let stage = Stage::new(Lifecycle::Ready);

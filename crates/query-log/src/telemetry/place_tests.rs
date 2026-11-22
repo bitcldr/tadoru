@@ -1,6 +1,6 @@
-//! The place of the telemetry store and the bound of its data in memory (task 14 of
-//! `11-console-parity/04-logs-and-stats.md`). The figures are worked by hand: a MiB of room gives
-//! 786,432 octets of data and a share of 196,608 octets for the counts, at 61,440 octets a day.
+//! The place of the telemetry store and the bound of its data in memory. The figures are worked by
+//! hand: a MiB of room gives 786,432 octets of data and a share of 196,608 octets for the counts,
+//! at 61,440 octets a day.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -92,7 +92,7 @@ fn the_default_1826_days_need_571_mib() {
 }
 
 /// A part of a day counts as a day, to the nanosecond, in the bytes of the counts and in the days
-/// of the reason. Before task 14 the nanoseconds were dropped. Break: read `as_secs` alone.
+/// of the reason. Break: read `as_secs` alone, and the nanoseconds are dropped.
 #[test]
 fn one_nanosecond_past_a_day_counts_a_day_more() {
     let nanosecond = Duration::from_nanos(1);

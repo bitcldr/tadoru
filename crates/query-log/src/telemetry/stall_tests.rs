@@ -1,5 +1,4 @@
-//! The writer of the query log under a log that a reader holds, at its size limit (task 23 of
-//! `11-console-parity/04-logs-and-stats.md`, ADR-364).
+//! The writer of the query log under a log that a reader holds, at its size limit.
 //!
 //! The prune by size counted the write-ahead log on the disk. A reader holds the log, and each
 //! delete chunk wrote more log than it freed, so the prune ran all its chunks pass after pass, and
@@ -108,9 +107,9 @@ fn data_of(path: &Path) -> u64 {
     data_bytes(&Connection::open(path).unwrap())
 }
 
-/// The reproduction of task 23: a store of 30,000 rows one page over its size, a reader that holds
-/// the write-ahead log, and 300 rows that arrive after each delete chunk of the prune by size, while
-/// the writer takes none off the queue.
+/// The reproduction of the stall: a store of 30,000 rows one page over its size, a reader that
+/// holds the write-ahead log, and 300 rows that arrive after each delete chunk of the prune by
+/// size, while the writer takes none off the queue.
 ///
 /// Today the prune counted the log. Each chunk grew it by more than it freed, so the first pass ran
 /// 20 chunks, 6000 rows arrived into a queue of 4096, and rows dropped as `queue_full`. With the
@@ -622,9 +621,9 @@ impl Drop for InMemory {
 }
 
 /// In memory the log counts against the size, and the growth of the log that a fold holds, up to
-/// its allowance, does not (ADR-325 point 9, which ADR-364 keeps in memory). A log grown by 512 KiB
-/// under an allowance of 1 MiB takes no row. The same growth with no fold gives way. Break: no
-/// discount of the held log, and rows give way under the fold.
+/// its allowance, does not. A log grown by 512 KiB under an allowance of 1 MiB takes no row. The
+/// same growth with no fold gives way. Break: no discount of the held log, and rows give way under
+/// the fold.
 #[test]
 fn in_memory_the_allowance_keeps_every_row_under_it() {
     let store = InMemory::at_its_size();
@@ -639,10 +638,10 @@ fn in_memory_the_allowance_keeps_every_row_under_it() {
     assert!(store.rows() < 2000, "control: the log of no fold counts");
 }
 
-/// In memory, past the allowance, the rows give way for the excess that the prune found at its start,
-/// and never for the log of its own deletes, which a held log keeps growing (review A-FS-002). A
-/// prune beside a cancelled pass counts none of the log. Breaks: count the log of the prune's own
-/// deletes, and every row goes; the allowance beside a cancelled pass, and its prune removes rows.
+/// In memory, past the allowance, the rows give way for the excess that the prune found at its
+/// start, and never for the log of its own deletes, which a held log keeps growing. A prune beside
+/// a cancelled pass counts none of the log. Breaks: count the log of the prune's own deletes, and
+/// every row goes; the allowance beside a cancelled pass, and its prune removes rows.
 #[test]
 fn in_memory_the_allowance_counts_the_excess_at_the_start_alone() {
     let store = InMemory::at_its_size();

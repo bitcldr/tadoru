@@ -1,6 +1,6 @@
 //! The exact figure of a redaction, from the trees that it writes and the hours that wait
-//! (`telemetry/room/redaction.rs`, ADR-333). The figure reads the file and writes nothing, so these
-//! tests change the rows by SQL.
+//! (`telemetry/room/redaction.rs`). The figure reads the file and writes nothing, so these tests
+//! change the rows by SQL.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

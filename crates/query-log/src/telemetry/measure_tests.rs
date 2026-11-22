@@ -1,8 +1,8 @@
-//! The measures of `10-web-console/07-hourly-stats.md`, "The measure of the live read at 512 MiB":
-//! the live read on a store of the size of the default, the fold of the busiest hour, the size of
-//! an hour of counts, and the measure of the lists by `dbstat`, also at the top of
-//! `retention_mib`. Also the fold of the busiest hour alone, for the percentiles of one band. Ignored, because they measure: run each by hand in release mode, as
-//! `docs/99-reference/benchmarks.md` says. They write scratch databases of the size they are given.
+//! The measures of the hourly statistics: the live read on a store of the size of the default, 512
+//! MiB, the fold of the busiest hour, the size of an hour of counts, and the measure of the lists
+//! by `dbstat`, also at the top of `retention_mib`. Also the fold of the busiest hour alone, for
+//! the percentiles of one band. Ignored, because they measure: run each by hand in release mode.
+//! They write scratch databases of the size they are given.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -234,10 +234,10 @@ fn the_live_read_at_the_size_of_the_log() {
     );
 }
 
-/// Hours of lists of `target` bytes in a log of migration 16, written straight into their tables
-/// as the fold writes them: 1000 names, 1000 clients and 1000 blocked names and their `other` rows
-/// an hour. Then the log opens at the newest version, as after an upgrade, with a count that is
-/// not known.
+/// Hours of lists of `target` bytes in a log of migration 16, written straight into their tables as
+/// the fold writes them: 1000 names, 1000 clients and 1000 blocked names and their `other` rows an
+/// hour. Then the log opens at the newest version, as after an upgrade, with a count that is not
+/// known.
 fn lists_of_migration_16(target: u64) -> super::live_tests::Log {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(FILE);
@@ -696,10 +696,9 @@ fn the_publication_of_a_full_pass() {
 /// percentiles: `TADORU_BUSY_ROWS` rows in one hour (1,000,000 by default), and no other row. Two
 /// shapes of the time that an answer took: the fixture of `the_live_read_at_the_size_of_the_log`,
 /// spread evenly from 0 to 5 ms, and a network that the cache answers, with 70 % of the answers
-/// under 100 µs and the rest from 10 to 100 ms. Each shape folds the hour `TADORU_RUNS` times (3
-/// by default) from the watermark of 0, after one fold that warms the cache, then times
-/// `bucket_of` alone as many times, and prints the median of each. `docs/99-reference/benchmarks.md`
-/// records five of each:
+/// under 100 µs and the rest from 10 to 100 ms. Each shape folds the hour `TADORU_RUNS` times (3 by
+/// default) from the watermark of 0, after one fold that warms the cache, then times `bucket_of`
+/// alone as many times, and prints the median of each. Five of each:
 /// `TADORU_RUNS=5 cargo test --release -p query-log --lib -- --ignored the_fold_of_the_busiest_hour --nocapture`
 #[test]
 #[ignore = "a measure, run by hand in release mode"]

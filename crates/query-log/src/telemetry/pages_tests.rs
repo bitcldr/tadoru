@@ -1,6 +1,6 @@
-//! The count of the pages of the lists (`telemetry/pages.rs`, ADR-323): each write of a list keeps
-//! it equal to what `dbstat` reads, a rollback takes it back with the writes, and a measure sets
-//! it only where it is not known.
+//! The count of the pages of the lists (`telemetry/pages.rs`): each write of a list keeps it equal
+//! to what `dbstat` reads, a rollback takes it back with the writes, and a measure sets it only
+//! where it is not known.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -597,7 +597,7 @@ fn a_vacuum_forgets_the_count() {
     prune(&log.writer, roomy(), &log.path);
     let forgotten = count(&log.writer);
     assert!(!forgotten.known);
-    // Forgotten before the `VACUUM` and again after it (review A-LM-001).
+    // Forgotten before the `VACUUM` and again after it.
     assert_eq!(epoch(&log.writer), kept_epoch + 2);
     assert!(
         dbstat_pages(&log.writer) < kept.pages,
@@ -868,8 +868,8 @@ fn a_migration_that_writes_the_lists_forgets_their_count() {
 /// The prune of a file without incremental auto-vacuum does not wait for a reader that holds a
 /// snapshot, as a measure of the lists on its own thread does: the writer keeps the busy wait of
 /// five seconds of every connection. It takes no `VACUUM` while the reader holds the log, because
-/// the reader would keep every page that the rewrite moves (review R-SD2-001), and takes it once
-/// the reader ends. Break: the checkpoint that waits, and the prune takes the five seconds.
+/// the reader would keep every page that the rewrite moves, and takes it once the reader ends.
+/// Break: the checkpoint that waits, and the prune takes the five seconds.
 #[test]
 fn the_vacuum_of_the_prune_does_not_wait_for_a_reader() {
     let log = store(4096, false);
