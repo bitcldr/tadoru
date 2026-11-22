@@ -472,11 +472,11 @@ mod tests {
         Step::Wait(301),
     ];
 
-    /// Every sequence of seven steps keeps these rules, checked after each step: a reply
-    /// clears the level, the count and the suspicion; suspicion comes only after three silences in
-    /// a row; the level moves only by one, and only on a probe that holds the claim; a claim changes
-    /// no level and no suspicion; a rest never reaches past five minutes; a new rest lasts 60, 120,
-    /// 240 or 300 seconds by its level.
+    /// Every sequence of seven steps keeps these rules, checked after each step: a reply clears the
+    /// level, the count and the suspicion; suspicion comes only after three silences in a row; the
+    /// level moves only by one, and only on a probe that holds the claim; a claim changes no level
+    /// and no suspicion; a rest never reaches past five minutes; a new rest lasts 60, 120, 240 or
+    /// 300 seconds by its level.
     ///
     /// Break: let a plain silence start or lengthen a rest, and a step breaks a rule.
     #[test]

@@ -3,9 +3,8 @@
 //!
 //! Pure: [`LearnedStub::read`] takes the text of the file and gives the servers, the time of the
 //! refresh and its timers, and [`LearnedStub::to_text`] writes them back. The refresh task writes
-//! the file and a start reads it, and neither runs here. The servers
-//! follow the rules of a static stub ([`StubServers`]), so the body of the file reads as the
-//! `records.zone` of one would.
+//! the file and a start reads it, and neither runs here. The servers follow the rules of a static
+//! stub ([`StubServers`]), so the body of the file reads as the `records.zone` of one would.
 
 use core::fmt;
 use std::net::SocketAddr;

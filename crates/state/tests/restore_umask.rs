@@ -20,7 +20,7 @@ fn mode(path: &Path) -> u32 {
 /// the mark. The umask `0777` takes even the bits of the owner away, so a directory that is opened
 /// before its mode is set cannot be opened.
 #[test]
-fn a_restore_under_a_narrow_umask_gives_the_modes_of_the_layout() {
+fn a_restore_under_a_narrow_umask_gives_the_modes_that_the_server_writes() {
     for narrow in [0o277, 0o777] {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("state");

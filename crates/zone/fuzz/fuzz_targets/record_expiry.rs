@@ -1,6 +1,6 @@
 //! Fuzz one expiry sweep: any zone with expiry times, any limit, any serial scheme and any time of
-//! the serial in, and `Zone::remove_expired` gives the sweep that a model of its own of "The expiry
-//! sweep" gives.
+//! the serial in, and `Zone::remove_expired` gives the sweep that a model of its own, written apart
+//! from the code, gives.
 //!
 //! The input is twelve bytes and then the text of `records.zone` in the zone `home.arpa`:
 //!

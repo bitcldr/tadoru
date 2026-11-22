@@ -3367,10 +3367,10 @@ fn place_in_thread(
     }
     let _ = file.set(placed.file.clone());
     // The place is recorded after the last check of the directory, and before the log is ready
-    // (step 5). Then the start looks at the old copy that a change left, and reports it, or ends
-    // its record where it is gone (steps 6 to 8). Nothing at the old place is deleted.
-    // A record of the place, the identity or the boot that is not durable keeps the log off, so
-    // `telemetry.place` always names the store that takes rows.
+    // (step 5 of the steps that `placing.rs` lists). Then the start looks at the old copy that a
+    // change left, and reports it, or ends its record where it is gone (steps 6 to 8). Nothing at
+    // the old place is deleted. A record of the place, the identity or the boot that is not durable
+    // keeps the log off, so `telemetry.place` always names the store that takes rows.
     let record = || {
         if let Some(keeping) = &prepared.keeping {
             let recorded = placing::record(keeping, &placed);

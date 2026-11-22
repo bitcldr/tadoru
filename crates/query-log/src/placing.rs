@@ -3,6 +3,19 @@
 //! a reboot, and a change of place, which records the cleanup of its old place and deletes nothing.
 //! The look at the old copy that a change leaves is in `old_copy.rs`.
 //!
+//! A change of the place takes these steps, which the comments of this crate name by number:
+//!
+//! 1. Take the lock of the state root, as every start does.
+//! 2. Read the requested place from the active generation.
+//! 3. Read `telemetry.place`. Where it does not read, nothing is written.
+//! 4. Check the new place, and open the store there. Where that fails, the log is off, and the
+//!    record stays as it was.
+//! 5. Write `telemetry.place` for the new place, with the pending record of the old place.
+//! 6. Look at the old place, and only read it.
+//! 7. Where the old copy is gone, write `telemetry.place` again, with no pending record.
+//! 8. Where it is there, the warning of the start names it, and the writer looks at it again once
+//!    a minute while the server runs.
+//!
 //! It all runs on the writer thread, after the gate point `settle`, so no read or write of the file
 //! holds the start. The server holds the lock of the state root for its whole run, so it is the one
 //! writer of the file while it runs.
@@ -273,7 +286,7 @@ fn anew(asked: &Asked, found: Option<Root>) -> Result<(StoreId, Option<Recorded>
 }
 
 /// Write the place where the store opened, once it opened and its directory passed its last
-/// check, and before the log is ready (step 5 of "A change of the place"). Gives the pending
+/// check, and before the log is ready (step 5 of a change of the place). Gives the pending
 /// record of the old copy that a change leaves, for the look of step 6, whether or not the write
 /// took: a write that failed leaves the old record, and the old copy is still there.
 ///

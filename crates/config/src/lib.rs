@@ -857,7 +857,7 @@ impl Prepared {
     }
 }
 
-/// Create a root that is missing, with the mode from the layout.
+/// Create a root that is missing, with mode 0750.
 ///
 /// What is created depends on where the path came from, and the rule is: **we
 /// make what we chose, and we refuse to invent what you named.**
@@ -930,7 +930,7 @@ fn refuse_a_symbolic_link(path: &Path) -> Result<(), ConfigError> {
     ))
 }
 
-/// Narrow a mode that is wider than the layout allows, and never widen one.
+/// Narrow a mode that is wider than `allowed`, and never widen one.
 ///
 /// Narrowing is safe and widening is not: a directory somebody deliberately
 /// made stricter must stay stricter, and one left world-readable by an unset
@@ -1848,13 +1848,13 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_directory_wider_than_the_layout_is_narrowed_and_never_widened() {
+    fn a_root_wider_than_0750_is_narrowed_and_never_widened() {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().unwrap();
         let roots = roots_in(dir.path());
 
-        // Wider than the layout allows: the world can read it.
+        // Wider than 0750: the world can read it.
         std::fs::create_dir_all(&roots.config.path).unwrap();
         std::fs::set_permissions(&roots.config.path, std::fs::Permissions::from_mode(0o755))
             .unwrap();
@@ -1865,7 +1865,7 @@ mod tests {
             .mode();
         assert_eq!(mode & 0o777, 0o750, "a wide directory was not narrowed");
 
-        // Stricter than the layout asks for: somebody meant that, so it stays.
+        // Stricter than 0750: somebody meant that, so it stays.
         std::fs::set_permissions(&roots.state.path, std::fs::Permissions::from_mode(0o700))
             .unwrap();
         prepare(&roots).unwrap();

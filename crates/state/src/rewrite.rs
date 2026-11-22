@@ -19,8 +19,8 @@
 //! The source runs in `journal_mode = TRUNCATE` while it is held, and its journal of 0 bytes is
 //! unlinked before the copy. In `DELETE` mode the close after the rename deletes the journal by its
 //! name, and the name is then the journal of the new file, which a writer that opened the new file
-//! can be using. A probe found that a close in `DELETE` mode deleted that writer's
-//! journal, and its commit failed.
+//! can be using. A probe found that a close in `DELETE` mode deleted that writer's journal, and its
+//! commit failed.
 //!
 //! The command trusts its own process and the folders of the state root and above it. The checks of
 //! the identities of the root, the source and the copy find an accident and another command of this

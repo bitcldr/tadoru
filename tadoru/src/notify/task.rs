@@ -25,9 +25,9 @@ use zone::{Found, Origin};
 
 use super::{Aim, End, Left, NOTIFY_JITTER, NOTIFY_WAITS, RoundId, Rounds, Sender};
 
-/// The zones of `snapshot` that send: an operator's zone that is on, not
-/// stopped, holds no ANAME, and has a target. A stub zone is not in the zones of a snapshot, and a
-/// zone that this build serves itself is not an operator's.
+/// The zones of `snapshot` that send: an operator's zone that is on, not stopped, holds no ANAME,
+/// and has a target. A stub zone is not in the zones of a snapshot, and a zone that this build
+/// serves itself is not an operator's.
 fn senders(snapshot: &config::Snapshot) -> Vec<Sender> {
     let defaults = snapshot.server.zone_defaults();
     snapshot

@@ -257,7 +257,7 @@ async fn verdict_of(id: &str) -> Verdict {
     judge(&text, against(held), &fixture.body).await
 }
 
-/// Each row of "A malformed file" that the check answers, with its numbers.
+/// Each malformed list file that the check answers, with the numbers of its gate.
 #[tokio::test]
 async fn each_malformed_list_is_refused_with_the_numbers_of_its_gate() {
     let too_few = Refusal::TooFew {

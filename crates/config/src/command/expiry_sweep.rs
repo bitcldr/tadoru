@@ -66,8 +66,8 @@ pub enum ExpiryOutcome {
     },
 }
 
-/// Why the zone clock lets no sweep run now. `Gate` is the reason `gate` of "What blocks a
-/// sweep", and the rest the reason `clock`.
+/// Why the zone clock lets no sweep run now. `Gate` gives the word `gate` of `blocked`, and the
+/// rest give `clock`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClockBlock {
     /// The gate says `Wrong` or `Unconfirmed`.
