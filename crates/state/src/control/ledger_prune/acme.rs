@@ -1,6 +1,5 @@
-//! The rows of ACME before and after the prune of the ledger (ADR-082, ADR-157, ADR-166, tasks
-//! L1b and L2d4): each row goes by its own rule, and every reader of `removes` reads a removal
-//! whose add went.
+//! The rows of ACME before and after the prune of the ledger: each row goes by its own rule, and
+//! every reader of `removes` reads a removal whose add went.
 
 #![allow(clippy::unwrap_used)]
 
@@ -64,11 +63,11 @@ fn ids(store: &ControlStore) -> Vec<String> {
         .collect()
 }
 
-/// Each row of the ACME matrix of ADR-157, written by the writers of the server, goes by its own
-/// rule: a held add stays, applied, failed in another way or at `received`; an add that a removal
-/// released goes with that removal; a removal goes while its add stays held; an add of
-/// `fail_releasing` and one of `fail_unwritten` go. Each command and its row of `acme_records`
-/// go together. Breaks: a held add taken, and the row of ACME deleted after its command.
+/// Each row of the ACME matrix, written by the writers of the server, goes by its own rule: a held
+/// add stays, applied, failed in another way or at `received`; an add that a removal released goes
+/// with that removal; a removal goes while its add stays held; an add of `fail_releasing` and one
+/// of `fail_unwritten` go. Each command and its row of `acme_records` go together. Breaks: a held
+/// add taken, and the row of ACME deleted after its command.
 #[test]
 fn each_acme_row_goes_by_its_own_rule() {
     let (_dir, store) = fresh();
@@ -142,11 +141,11 @@ fn each_acme_row_goes_by_its_own_rule() {
     assert_eq!(after, held, "the held adds are those before the prune");
 }
 
-/// A removal whose add went reads as before, and no reader follows `removes` to an error
-/// (review LPP-003): `acme_entry` and `acme_row` decode it, its repeat answers from its row, the
-/// trigger `acme_removal_settles` and `fail_releasing` find no add and change no row of another
-/// command, and `held_adds` is unchanged. The removal finishes a minute after the add is stamped,
-/// and the batch runs 30 s after the add can go.
+/// A removal whose add went reads as before, and no reader follows `removes` to an error:
+/// `acme_entry` and `acme_row` decode it, its repeat answers from its row, the trigger
+/// `acme_removal_settles` and `fail_releasing` find no add and change no row of another command,
+/// and `held_adds` is unchanged. The removal finishes a minute after the add is stamped, and the
+/// batch runs 30 s after the add can go.
 #[test]
 fn a_removal_whose_add_went_reads_as_before() {
     let (_dir, store) = fresh();

@@ -1,7 +1,6 @@
-//! The rows of the ledger batch that the matrix and the order of L1a1 held for the first prune
-//! (ADR-157, ADR-166; task L2d4d of `10-dynamic-updates-later.md`, reviews L2S-002 and L2SN-003):
-//! the kinds of row that stay or go together with their zones and places, held adds that hold
-//! back no delete, and the order of the delete.
+//! The rows of the ledger batch that the matrix and the order of the first prune held for it: the
+//! kinds of row that stay or go together with their zones and places, held adds that hold back no
+//! delete, and the order of the delete.
 
 #![allow(clippy::unwrap_used)]
 
@@ -20,10 +19,10 @@ fn count(store: &ControlStore, sql: &str, id: &str) -> i64 {
         .unwrap()
 }
 
-/// The kinds of row of the matrix of L1a1 that the batch had no test of, each stamped long before
-/// the cutoff, past the hold: a row at `staged`, rows of the origins `filesystem` and `cluster`,
-/// and a held add that failed stay; a removal goes with its zone, its place and its row of
-/// `acme_records`, as an update does. `journal_highest`, an old command of the audit of record
+/// The kinds of row of the matrix of the first prune that the batch had no test of, each stamped
+/// long before the cutoff, past the hold: a row at `staged`, rows of the origins `filesystem` and
+/// `cluster`, and a held add that failed stay; a removal goes with its zone, its place and its row
+/// of `acme_records`, as an update does. `journal_highest`, an old command of the audit of record
 /// changes and the count of that audit stay as they were. Break: a held add of `failed` taken.
 #[test]
 fn the_batch_keeps_the_rows_of_the_matrix_that_are_not_its_own() {
@@ -100,8 +99,8 @@ fn the_batch_keeps_the_rows_of_the_matrix_that_are_not_its_own() {
 }
 
 /// 100 held adds with the oldest stamps hold back no delete: one batch past the hold deletes the
-/// update stamped after them, alone, and says no more (review L2SN-003). Break: the held check
-/// after the limit, which fills the 100 deletes with held adds and deletes nothing, forever.
+/// update stamped after them, alone, and says no more. Break: the held check after the limit, which
+/// fills the 100 deletes with held adds and deletes nothing, forever.
 #[test]
 fn held_adds_hold_back_no_delete() {
     let (_dir, store) = fresh();
@@ -150,8 +149,8 @@ fn held_adds_hold_back_no_delete() {
 
 /// The delete takes the oldest stamp first, then the lower id, and no more than 100: of 150 rows
 /// that can go, two to a stamp, with the ids in the other order to the stamps, the batch deletes
-/// the 100 with the lowest stamp and id, and the next batch the other 50 (review L2S-002). Break:
-/// the delete in the order of the ids alone.
+/// the 100 with the lowest stamp and id, and the next batch the other 50. Break: the delete in the
+/// order of the ids alone.
 #[test]
 fn the_delete_takes_the_oldest_stamp_then_the_id() {
     let (_dir, store) = fresh();

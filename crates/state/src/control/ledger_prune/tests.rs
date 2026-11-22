@@ -97,8 +97,7 @@ pub(super) fn command(
 }
 
 /// Without either of its indexes, the ledger batch fails and writes nothing: `INDEXED BY` refuses a
-/// plan with no index rather than scan the ledger (review LPP-006). Break: a query with no
-/// `INDEXED BY`.
+/// plan with no index rather than scan the ledger. Break: a query with no `INDEXED BY`.
 #[test]
 fn without_its_indexes_the_batch_fails_and_writes_nothing() {
     for index in ["commands_ledger_kept", "commands_ledger_unstamped"] {
@@ -505,12 +504,11 @@ fn index_entry(name: &str, sql: &str) -> String {
     )
 }
 
-/// Migration 13 adds the index of the prune and changes no row of any table (reviews LPP-005,
-/// L1C-001, L1C-005). Taken back to version 12, the used ledger has the schema that migrations 1
-/// to 12 make on a new file, SQL and all. After migration 13, every table reads the same,
-/// `schema_version` gains 13 alone, and `sqlite_schema` gains one object: the index with the
-/// condition of the query. Breaks: a migration that deletes the record changes, and an index with
-/// no condition.
+/// Migration 13 adds the index of the prune and changes no row of any table. Taken back to version
+/// 12, the used ledger has the schema that migrations 1 to 12 make on a new file, SQL and all.
+/// After migration 13, every table reads the same, `schema_version` gains 13 alone, and
+/// `sqlite_schema` gains one object: the index with the condition of the query. Breaks: a migration
+/// that deletes the record changes, and an index with no condition.
 #[test]
 fn migration_13_adds_the_index_alone() {
     let dir = tempfile::tempdir().unwrap();
@@ -548,12 +546,11 @@ fn migration_13_adds_the_index_alone() {
 }
 
 /// Migration 14 adds the column `kept_from`, null on every row, and its two partial indexes, and
-/// changes nothing else (ADR-166, task L2d1). Taken back to version 13, the used ledger has the
-/// schema of migrations 1 to 13. After migration 14, every table but `commands` reads the same,
-/// each row of `commands` reads the same with a null `kept_from` after it, and `sqlite_schema`
-/// gains the two indexes with their literal SQL and the two triggers that hold the stamp to the
-/// state (review L2R-001). Breaks: an index with another condition, a column with a default, and a
-/// migration that stamps rows.
+/// changes nothing else. Taken back to version 13, the used ledger has the schema of migrations 1
+/// to 13. After migration 14, every table but `commands` reads the same, each row of `commands`
+/// reads the same with a null `kept_from` after it, and `sqlite_schema` gains the two indexes with
+/// their literal SQL and the two triggers that hold the stamp to the state. Breaks: an index with
+/// another condition, a column with a default, and a migration that stamps rows.
 #[test]
 fn migration_14_adds_the_stamp_alone() {
     let dir = tempfile::tempdir().unwrap();
@@ -640,10 +637,10 @@ fn migration_14_adds_the_stamp_alone() {
     assert_eq!(versions(&connection), (1..=14).collect::<Vec<i64>>());
 }
 
-/// Migration 15 drops the index of 13 and changes nothing else (task L2d4): taken back to version
-/// 14, the used ledger has the schema of migrations 1 to 14, and after migration 15 every table
-/// reads the same and `sqlite_schema` loses that index alone. Breaks: a migration 15 that drops
-/// another index, and one that keeps the index of 13.
+/// Migration 15 drops the index of 13 and changes nothing else: taken back to version 14, the used
+/// ledger has the schema of migrations 1 to 14, and after migration 15 every table reads the same
+/// and `sqlite_schema` loses that index alone. Breaks: a migration 15 that drops another index, and
+/// one that keeps the index of 13.
 #[test]
 fn migration_15_drops_the_index_of_13_alone() {
     let dir = tempfile::tempdir().unwrap();
@@ -675,10 +672,10 @@ fn migration_15_drops_the_index_of_13_alone() {
 }
 
 /// Migration 18 makes the two partial indexes of the prune again with the origin `witness`, and
-/// changes nothing else (R-W8-006): taken back to version 17, the used ledger has the schema of
-/// migrations 1 to 17, and after migration 18 every table reads the same and `sqlite_schema`
-/// changes the SQL of those two indexes alone, to the SQL written out here. Breaks: a migration
-/// that leaves out the origin, and one that drops another index.
+/// changes nothing else: taken back to version 17, the used ledger has the schema of migrations 1
+/// to 17, and after migration 18 every table reads the same and `sqlite_schema` changes the SQL of
+/// those two indexes alone, to the SQL written out here. Breaks: a migration that leaves out the
+/// origin, and one that drops another index.
 #[test]
 fn migration_18_adds_the_origin_witness_to_the_two_indexes_alone() {
     let dir = tempfile::tempdir().unwrap();
@@ -835,7 +832,7 @@ fn a_build_before_24_refuses_a_ledger_at_24_and_changes_nothing() {
 }
 
 /// A build that knows migration 13 alone refuses a ledger of this build, so no older binary
-/// misreads the column of the stamp (L2K-010).
+/// misreads the column of the stamp.
 #[test]
 fn a_build_before_14_refuses_a_ledger_of_this_build() {
     let dir = tempfile::tempdir().unwrap();
@@ -858,9 +855,8 @@ fn a_build_before_14_refuses_a_ledger_of_this_build() {
     );
 }
 
-/// The time of the migrations of the prune on a large ledger, and the disk and the memory they
-/// take for a while (reviews LPP-004, L1C-002, L1N-005, L2K-008). A measurement, run by hand in a
-/// release build, whose numbers go to `docs/99-reference/benchmarks.md`:
+/// The time of the migrations of the prune on a large ledger, and the disk and the memory they take
+/// for a while. A measurement, run by hand in a release build:
 ///
 /// `TADORU_LEDGER_ROWS=1000000 TADORU_LEDGER_FROM=13 SQLITE_TMPDIR=<an empty directory> cargo test
 /// --release -p state migrations_of_the_prune_on_a_large_ledger -- --ignored --nocapture`
@@ -1041,7 +1037,7 @@ fn migrations_of_the_prune_on_a_large_ledger() {
         device(dir.path()),
     );
     // One batch of 1,000 stamps of the backlog, then one of 100 deletes past the hold, with the
-    // size of the WAL after each (review L2K-005).
+    // size of the WAL after each.
     let store = ControlStore::open(dir.path()).unwrap();
     let start = std::time::Instant::now();
     let frame = super::LedgerFrame {

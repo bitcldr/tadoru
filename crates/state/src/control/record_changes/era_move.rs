@@ -1,5 +1,4 @@
-//! The era of record changes that a restore moves up (ADR-095 Decision 10, task 2c4a of
-//! `07-zone-types.md`).
+//! The era of record changes that a restore moves up.
 //!
 //! A restore puts the archive's `control.sqlite` in place, and then moves the era up by one, so
 //! every row of the archive answers no more. That closes the rows only where each holds an era
@@ -30,10 +29,10 @@ fn refused(problem: &str) -> StoreError {
     }
 }
 
-/// The current era of `connection`, where a move up closes every row of `record_changes`:
-/// exactly one row of `record_change_era`, with the id 1 and an integer era from 1 and below
-/// `i64::MAX`, and every row of `record_changes` of an integer era from 1 through it. Any other
-/// ledger is refused, so a restore never makes a row of a damaged era current.
+/// The current era of `connection`, where a move up closes every row of `record_changes`: exactly
+/// one row of `record_change_era`, with the id 1 and an integer era from 1 and below `i64::MAX`,
+/// and every row of `record_changes` of an integer era from 1 through it. Any other ledger is
+/// refused, so a restore never makes a row of a damaged era current.
 fn closable(connection: &Connection) -> Result<i64, StoreError> {
     let failed =
         |error: rusqlite::Error| StoreError::failed("reading the era of record changes", &error);
@@ -80,8 +79,8 @@ fn move_up(transaction: &Transaction<'_>, era: i64) -> Result<i64, StoreError> {
     let failed =
         |error: rusqlite::Error| StoreError::failed("moving the era of record changes", &error);
     let new = era + 1;
-    // Every row that the statement and its triggers change counts here. Review found a trigger
-    // that deleted the rows of `record_changes` beside the move (F4-002).
+    // Every row that the statement and its triggers change counts here. Review found a trigger that
+    // deleted the rows of `record_changes` beside the move.
     let before = transaction.total_changes();
     let changed = transaction
         .execute("UPDATE record_change_era SET era = ?1 WHERE id = 1", [new])
@@ -290,8 +289,8 @@ mod tests {
     /// A move of the era up by one closes every row of the ledger, of the first era and of each
     /// later one: before it, each key is held; after it, a start of the settled key goes, with
     /// another fingerprint too, and a start of the pending key and of the key that waits for the
-    /// repair is `RecoveryOwed`. The check before it writes nothing. Review found the rows of era
-    /// 2 and later untested through the start (E4C-003).
+    /// repair is `RecoveryOwed`. The check before it writes nothing. Review found the rows of era 2
+    /// and later untested through the start.
     #[test]
     fn a_move_of_the_era_closes_every_row() {
         for moved in 0..3 {
@@ -409,7 +408,7 @@ mod tests {
             "UPDATE record_changes SET era = NULL WHERE key_id = x'KEY'",
             "INSERT INTO record_change_era (id, era) VALUES (2, 1)",
             "UPDATE record_change_era SET era = 0",
-            // One row, of another id, which the update of the move would not reach (E4N-002).
+            // One row, of another id, which the update of the move would not reach.
             "UPDATE record_change_era SET id = 2",
         ];
         for damage in damages {
@@ -434,8 +433,8 @@ mod tests {
 
     /// A ledger whose own trigger keeps the move from closing its rows is refused by the check and
     /// by the move, with nothing written: one that aborts the update, one that ignores it, and one
-    /// that moves the rows of `record_changes` up with the era. Review found the check blind to
-    /// all three, and the move reporting a move that did not take (E4C-002).
+    /// that moves the rows of `record_changes` up with the era. Review found the check blind to all
+    /// three, and the move reporting a move that did not take.
     #[test]
     fn a_ledger_whose_trigger_keeps_the_move_from_taking_is_refused() {
         let triggers = [
@@ -448,7 +447,7 @@ mod tests {
              CREATE TRIGGER follow_here AFTER UPDATE ON record_change_era
              BEGIN UPDATE record_changes SET era = NEW.era; END;",
             // Writes beside the move, which leave the era and the rows of its eras as the move
-            // wants them (F4-002): a delete of the stored answers, and a change of a command.
+            // wants them: a delete of the stored answers, and a change of a command.
             "CREATE TRIGGER wipe_here AFTER UPDATE ON record_change_era
              BEGIN DELETE FROM record_changes WHERE result = 'unchanged'; END;",
             "CREATE TRIGGER touch_here AFTER UPDATE ON record_change_era

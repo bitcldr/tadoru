@@ -6,8 +6,7 @@ use tadoru_core::CommandId;
 
 use super::super::{JournalPlace, truncated};
 
-/// How long the key of a record change lasts after its row settles, in seconds (ADR-095 Decision
-/// 10).
+/// How long the key of a record change lasts after its row settles, in seconds.
 ///
 /// A settled row answers at a time `now` while `now` is before its settlement plus this window, by
 /// the wall clock, as the decision has it. A row whose settlement is past `now`, as after the
@@ -32,8 +31,7 @@ pub const MAX_RECORD_LINES: usize = 1000;
 /// The most octets of a stored answer.
 pub const MAX_ANSWER: usize = 16 * 1024;
 
-/// The key id of a record change: the first 16 octets of the hash of a caller and a key (ADR-095
-/// Decision 4).
+/// The key id of a record change: the first 16 octets of the hash of a caller and a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RecordKey([u8; 16]);
 
@@ -284,7 +282,7 @@ impl RecordOutcomes {
 }
 
 /// An excerpt of a refused line: the line cut at the last character boundary at or before
-/// [`MAX_EXCERPT`] octets, as ADR-095 Decision 2 cuts it, with no NUL.
+/// [`MAX_EXCERPT`] octets, with no NUL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Excerpt(String);
 

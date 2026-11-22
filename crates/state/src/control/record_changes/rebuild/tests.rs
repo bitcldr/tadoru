@@ -888,10 +888,10 @@ fn a_child_migrates_until_its_parent_kills_it() {
     );
 }
 
-/// A kill of the process at the commit of migration 23, after every statement of it and its
-/// version row, leaves the ledger at 22, whole, and the next open runs 23 again (review
-/// RC-P-004). The test binary runs itself as the child, with the variable for the child alone.
-/// Breaks: a child that commits before it waits, so the ledger is at 23 after the kill.
+/// A kill of the process at the commit of migration 23, after every statement of it and its version
+/// row, leaves the ledger at 22, whole, and the next open runs 23 again. The test binary runs
+/// itself as the child, with the variable for the child alone. Breaks: a child that commits before
+/// it waits, so the ledger is at 23 after the kill.
 #[test]
 fn a_kill_before_the_commit_leaves_22_whole() {
     let dir = tempfile::tempdir().unwrap();

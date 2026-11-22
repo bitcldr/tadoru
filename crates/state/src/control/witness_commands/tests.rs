@@ -203,9 +203,9 @@ fn a_row_out_of_its_form_does_not_read() {
 }
 
 /// A row of version 3 whose quarantine side holds no arc does not read, though its fingerprint is
-/// that of the intent as it was written: the check of the form refuses it, not the fingerprint
-/// (R-14B2-001). The control: the same intent with its arc reads. Break: let a side of version 3
-/// read with no arc, and the first case reads.
+/// that of the intent as it was written: the check of the form refuses it, not the fingerprint. The
+/// control: the same intent with its arc reads. Break: let a side of version 3 read with no arc,
+/// and the first case reads.
 #[test]
 fn a_row_of_version_3_with_no_arc_does_not_read() {
     let file = crate::WitnessFile {
@@ -242,8 +242,8 @@ fn a_row_of_version_3_with_no_arc_does_not_read() {
 }
 
 /// After migration 20, a build that knows migration 19 alone refuses the ledger as a newer schema,
-/// as after any migration (W13P-002), and so does one that knows migration 21 alone. The control:
-/// this build opens it.
+/// as after any migration, and so does one that knows migration 21 alone. The control: this build
+/// opens it.
 #[test]
 fn a_build_of_migration_19_refuses_a_ledger_of_this_build() {
     let dir = tempfile::tempdir().unwrap();

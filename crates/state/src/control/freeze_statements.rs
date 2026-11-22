@@ -88,8 +88,8 @@ impl StatedOn {
     }
 }
 
-/// A statement to write: what it states of `zone`, the journal that it binds, and the sequence
-/// that the lost rule of ADR-079 counts for that journal from then on.
+/// A statement to write: what it states of `zone`, the journal that it binds, and the sequence that
+/// the rule of a lost journal counts for that journal from then on.
 #[derive(Debug, Clone, Copy)]
 pub struct FreezeStating<'a> {
     /// The identifier of the command, new for each run.
@@ -241,8 +241,7 @@ impl ControlStore {
     }
 
     /// Whether the ledger holds any statement of zone `zone`, read from its own table alone: a
-    /// statement whose command row is gone, as a ledger damaged by hand can leave one, counts too
-    /// (review R-SN-002).
+    /// statement whose command row is gone, as a ledger damaged by hand can leave one, counts too.
     pub fn holds_freeze_statement(&self, zone: &str) -> Result<bool, StoreError> {
         self.lock()
             .query_row(

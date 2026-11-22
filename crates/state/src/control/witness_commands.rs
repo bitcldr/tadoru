@@ -67,8 +67,8 @@ pub(super) const MIGRATION_17: &str = "
         PRIMARY KEY (command, position)
     ) STRICT;
 
-    -- The mark that the serial witness exists: the time of the first start that made it. A
-    -- mark with no file of the witness is a lost witness (ADR-194 Decision 11).
+    -- The mark that the serial witness exists: the time of the first start that made it. A mark
+    -- with no file of the witness is a lost witness.
     CREATE TABLE witness_since (
         one INTEGER PRIMARY KEY CHECK (one = 1),
         at  INTEGER NOT NULL
@@ -179,9 +179,8 @@ impl ControlStore {
     ///
     /// [`StoreError::WitnessCommandTaken`] for an id that the ledger holds,
     /// [`StoreError::WitnessCommandOpen`] while another audit row is at `received`, which a writer
-    /// settles first (RVA-008), and [`StoreError::Refused`] for an actor past
-    /// [`crate::MAX_TEXT`], an intent of more rows than the witness holds, and an apex of no
-    /// wire form.
+    /// settles first, and [`StoreError::Refused`] for an actor past [`crate::MAX_TEXT`], an intent
+    /// of more rows than the witness holds, and an apex of no wire form.
     pub fn record_witness_command(
         &self,
         command: [u8; 16],

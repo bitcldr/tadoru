@@ -1,8 +1,6 @@
-//! Tests of the bounds of the audit in the start: the pinned commands of a zone and of the
-//! server, and the room of the audit, after the quotas (ADR-095 Decisions 5 and 10, task 2c3b of
-//! `07-zone-types.md`). Then the tests of the admission before a start, which gives what the start
-//! would meet with nothing written (task 2c3d), and of the commands that rows name (task
-//! 2c3e).
+//! Tests of the bounds of the audit in the start: the pinned commands of a zone and of the server,
+//! and the room of the audit, after the quotas. Then the tests of the admission before a start,
+//! which gives what the start would meet with nothing written, and of the commands that rows name.
 
 #![allow(clippy::unwrap_used)]
 
@@ -475,8 +473,8 @@ fn the_time_of_a_full_audit_is_when_enough_can_go() {
     );
 }
 
-/// The order of Decision 5: the quotas first, then the pinned rows, then the room of the audit.
-/// With all three past, the start is `OverQuota`; with the quotas in reach, `PinnedZone`; with the
+/// The order of the gates: the quotas first, then the pinned rows, then the room of the audit. With
+/// all three past, the start is `OverQuota`; with the quotas in reach, `PinnedZone`; with the
 /// pinned rows in reach too, `AuditFull`. None of them writes.
 #[test]
 fn the_quotas_come_before_the_bounds_of_the_audit() {
@@ -1001,9 +999,9 @@ fn the_admission_gives_the_bound_that_the_start_meets() {
     }
 }
 
-/// An admission that needs a prune of the audit makes it in its transaction and rolls it back:
-/// it admits, with every row and the count of the audit as they were, and the start then prunes
-/// the free command and writes its row. Review found the grid reaching no prune (LAN-001).
+/// An admission that needs a prune of the audit makes it in its transaction and rolls it back: it
+/// admits, with every row and the count of the audit as they were, and the start then prunes the
+/// free command and writes its row. Review found the grid reaching no prune.
 #[test]
 fn an_admission_that_prunes_the_audit_writes_nothing() {
     let (_dir, store) = admission_ledger();
@@ -1099,11 +1097,10 @@ fn the_admission_holds_a_held_key_and_refuses_an_owed_one() {
 busy_handler!(WAITED_AT_THE_ADMISSION, busy_at_the_admission);
 
 /// An admission on a second store waits for a start that holds the write lock on the first, and
-/// then reads what that start wrote: the pending row of the start makes the third pinned command
-/// of the zone, so the admission of key 10 finds `PinnedZone`, where it would have admitted
-/// before. It writes nothing, the delete of the expired row of key 10 included. Review found that
-/// a deferred transaction passed every test (LAC-001): it reads before the start commits, and
-/// then cannot write.
+/// then reads what that start wrote: the pending row of the start makes the third pinned command of
+/// the zone, so the admission of key 10 finds `PinnedZone`, where it would have admitted before. It
+/// writes nothing, the delete of the expired row of key 10 included. Review found that a deferred
+/// transaction passed every test: it reads before the start commits, and then cannot write.
 #[test]
 fn an_admission_waits_for_a_start_and_reads_what_it_wrote() {
     let (dir, first) = admission_ledger();
@@ -1189,7 +1186,7 @@ fn an_admission_waits_for_a_start_and_reads_what_it_wrote() {
 
 /// A failure of SQL in the step of the key names the operation that ran it: "admitting a record
 /// change" in the admission, and "starting a record change" in the start. Review found the
-/// admission naming a start (LAN-003), and no test of it (FA-002).
+/// admission naming a start, and no test of it.
 #[test]
 fn a_failure_in_the_step_of_the_key_names_its_operation() {
     let (_dir, store) = admission_ledger();

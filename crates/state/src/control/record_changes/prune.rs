@@ -70,8 +70,8 @@ impl ControlStore {
     ///
     /// A pending row of any era never goes, and nor does a row of `applied`, `failed` or `unknown`
     /// whose command stayed at `received`, because the repair of the next start finds it by its
-    /// key. The window is a rule of time, so the read and the quotas never wait for the prune.
-    /// The count comes back, so a caller calls again while a batch is full. Task 9 adds the calls.
+    /// key. The window is a rule of time, so the read and the quotas never wait for the prune. The
+    /// count comes back, so a caller calls again while a batch is full.
     pub fn prune_record_changes(&self, now: i64, limit: usize) -> Result<usize, StoreError> {
         self.prune_record_changes_between(now, limit, &mut || {})
     }

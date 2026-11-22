@@ -1,5 +1,5 @@
 //! Migration 23: the table `record_changes` built again, for the lists `replace`, `notes` and
-//! `file`, the kind of a row and the counts of an import (ADR-334 points 9 and 10).
+//! `file`, the kind of a row and the counts of an import.
 //!
 //! SQLite changes no `CHECK` in place, so the migration makes `record_changes_new`, copies each
 //! row into it, drops the old table and renames the new one, in the one transaction of the step.
@@ -13,9 +13,9 @@ use rusqlite::Connection;
 ///
 /// The new table holds every column of today, in the order of today, the two of migration 11
 /// included, which keep the text that their `ADD COLUMN` gave them. Then these:
-/// - `list` also takes `replace` and `notes`, the lists of a request that task 12 added, and
-///   `file`, the line of a zone file of an import. `line` stays 0 to 999 for a list of a request,
-///   and is 1 to 4294967295 for `file`. Only a row of an import names `file`.
+/// - `list` also takes `replace` and `notes`, two more lists of a request, and `file`, the line of
+///   a zone file of an import. `line` stays 0 to 999 for a list of a request, and is 1 to
+///   4294967295 for `file`. Only a row of an import names `file`.
 /// - `kind` is `change` or `import`. The default is `change`, so an insert that names no kind is a
 ///   change, as every insert of today is.
 /// - `added`, `removed`, `in_effect` and `skipped`, each in the range of a `u32`, which a row of an

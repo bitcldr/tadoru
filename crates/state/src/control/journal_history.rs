@@ -112,10 +112,10 @@ impl ControlStore {
             )
             .map_err(failed)?;
         // The zones of the commands of the last places of the journal, by the key, which is the
-        // whole history of most journals. A journal with more places is read whole, because a
-        // place past them can tie it to another zone (review SR-003, SR-R2-002). That look took 80
-        // ms on a debug build over 100,000 places, and only a journal that took no write since
-        // decision 190 needs it.
+        // whole history of most journals. A journal with more places is read whole, because a place
+        // past them can tie it to another zone. That look took 80 ms on a debug build over 100,000
+        // places, and only a journal that took no write since its first write records its row with
+        // the zone needs it.
         let mut placed = connection
             .prepare(
                 "SELECT DISTINCT z.zone
@@ -174,11 +174,10 @@ impl ControlStore {
 
     /// Record the row of the journal `journal` of zone `zone`, with the base and the checksum of
     /// its header and `remake` where its header names a remake, in place, where the ledger holds no
-    /// row of it, or a row from before migration 5 that names no zone (decision 190, ADR-332 point
-    /// 3). The writer of the zone calls it at its first write to such a journal, as a restore that
-    /// keeps a journal and puts back an older ledger leaves one, so the history that the next
-    /// writes leave is tied to the zone for good. A row that names a zone is left as it is.
-    /// Whether it wrote.
+    /// row of it, or a row from before migration 5 that names no zone. The writer of the zone calls
+    /// it at its first write to such a journal, as a restore that keeps a journal and puts back an
+    /// older ledger leaves one, so the history that the next writes leave is tied to the zone for
+    /// good. A row that names a zone is left as it is. Whether it wrote.
     pub fn record_found_journal(
         &self,
         journal: [u8; 16],
@@ -426,11 +425,11 @@ mod tests {
         );
     }
 
-    /// The bound of the places that the first look reads (review SR-003, SR-R2-002, SR-A-011): a
-    /// journal with one place of a command of this zone and then 64 places of a command of another
-    /// zone is read whole, so it is tied to both zones, and the same holds where its row names no
-    /// zone. With 64 places in all the first look reads it whole. Break: the first look alone,
-    /// which reads the 64 places of the other zone as the whole history.
+    /// The bound of the places that the first look reads: a journal with one place of a command of
+    /// this zone and then 64 places of a command of another zone is read whole, so it is tied to
+    /// both zones, and the same holds where its row names no zone. With 64 places in all the first
+    /// look reads it whole. Break: the first look alone, which reads the 64 places of the other
+    /// zone as the whole history.
     #[test]
     fn a_journal_with_more_places_than_the_first_look_is_read_whole() {
         for (legacy, count) in [(false, 65u8), (true, 65), (false, 64)] {
@@ -459,9 +458,9 @@ mod tests {
         }
     }
 
-    /// Decision 190: the first write to a journal with no row records its row with the zone, and a
-    /// row from before migration 5 takes the zone; a row that names a zone is left. The journal is
-    /// then no unmatched history. Break: an insert that ignores the row with no zone.
+    /// The first write to a journal with no row records its row with the zone, and a row from
+    /// before migration 5 takes the zone; a row that names a zone is left. The journal is then no
+    /// unmatched history. Break: an insert that ignores the row with no zone.
     #[test]
     fn the_first_write_records_the_row_of_a_journal_with_none() {
         let (_dir, store) = ledger();
@@ -521,8 +520,7 @@ mod tests {
 
     /// The cost of the look on a ledger of 100,000 places in 50 journals, all recorded, and of one
     /// journal with 100,000 places of commands with no zone, which the look reads to the end. Run
-    /// by hand, with `--ignored --nocapture`, and its time goes in the report of the task (C1 of
-    /// the plan of ADR-332).
+    /// by hand, with `--ignored --nocapture`.
     #[test]
     #[ignore = "a measure, run by hand"]
     fn measure_the_look_on_a_large_ledger() {

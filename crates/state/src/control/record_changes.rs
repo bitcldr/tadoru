@@ -68,7 +68,7 @@ pub use kinds::{
 /// another version cannot be stored. No answer is a `429` or a `503`, because those say "send it
 /// again" and record no row.
 ///
-/// The bounds are those of ADR-095, each counted in octets:
+/// The bounds, each counted in octets:
 /// - the precondition: the field lines of `If-Match` joined with `, `, 1 to 1,024 octets, the
 ///   visible ASCII of the tags with a space or a tab between them, and a visible octet first and
 ///   last. The route bounds the same joined value, so a request that passes the route fits.
@@ -165,8 +165,8 @@ pub(super) const MIGRATION_9: &str = "
 ///   No other place goes in for it, the place of an `applied` row stays, and no insert takes the
 ///   place of a row away by a replace.
 ///
-/// ADR-095 names three rules: the state, the settled result, and the insert. These triggers hold
-/// those and more: the command, its zone, its places, and the pending row.
+/// Three rules hold a row: the state, the settled result, and the insert. These triggers hold those
+/// and more: the command, its zone, its places, and the pending row.
 ///
 /// So a settled row is frozen. A settlement that comes again reads the row and compares it, and
 /// a restore closes the window of a row by a delete or by a mark outside the row.
@@ -291,10 +291,10 @@ pub(super) const MIGRATION_10: &str = "
     END;
 ";
 
-/// Migration 11: what the quotas of record changes count, the era of a restore, and the indexes
-/// of the counts, of the prune of the window and of the bound of the audit.
-/// Every statement of it is here, so no later change of the stack edits a migration that a ledger
-/// may have recorded; the queries that read the indexes come with tasks 2c1b, 2c2 and 2c3.
+/// Migration 11: what the quotas of record changes count, the era of a restore, and the indexes of
+/// the counts, of the prune of the window and of the bound of the audit. Every statement of it is
+/// here, so no later change of the stack edits a migration that a ledger may have recorded. The
+/// queries that read the indexes are in the modules of the quotas, the prune and the audit.
 ///
 /// - `counts_shared_quotas` says whether a row counts against the quotas of its zone and of the
 ///   server, as config decides at the start: a caller of the socket and an account with the role
@@ -303,8 +303,8 @@ pub(super) const MIGRATION_10: &str = "
 ///   of an earlier era never answers and is new to a start. A row from before is of era 1. The era
 ///   of a row never changes, the row starts in the current era, and the current era only moves up:
 ///   no update moves it down, no delete takes it, and no insert, `INSERT OR REPLACE` included,
-///   puts another row in, because a replace fires no trigger of a delete. Task 2c4 moves it up at a
-///   restore.
+///   puts another row in, because a replace fires no trigger of a delete. A restore moves it up
+///   (`era_move.rs`).
 /// - The indexes of the counts of the quotas: the rows of a caller, and the journal rows that
 ///   count against the shared quotas, whose index holds each of them, so the count of the server
 ///   reads no row of the table. A flag that is not the integer 0 counts, so a damaged one, a real
@@ -515,8 +515,8 @@ pub(super) mod tests {
     }
 
     /// Whether a row of `kind` and `result` with the columns of `has` is one that the table keeps,
-    /// by the table of Decision 6 of ADR-095 and by ADR-334 point 9, written out apart from the
-    /// `CHECK`s. An import holds its four counts where a change holds its outcomes.
+    /// by the table of the stored result and of an import, written out apart from the `CHECK`s. An
+    /// import holds its four counts where a change holds its outcomes.
     fn allowed_of(kind: &str, result: &str, has: impl Fn(&str) -> bool) -> bool {
         let wrote = matches!(result, "pending" | "applied" | "failed" | "unknown");
         let counted = counted(result);

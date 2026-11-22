@@ -4,10 +4,9 @@
 //!
 //! A new command of these origins draws a fresh id of 128 random bits, so no other command takes
 //! it. A retry of the same command repeats its id, as the ACME task does, and the 7 days cover
-//! those repeats. The row goes with its zones and its places, and its row of
-//! `acme_records` goes first. `journal_highest`, `journals` and `journal_links` stay, so the lost
-//! rule of ADR-079 reads them as before, and no writer takes a place that a pruned command freed.
-//! Tasks L1a and L2d of `docs/09-authoritative-zones/10-dynamic-updates-later.md`.
+//! those repeats. The row goes with its zones and its places, and its row of `acme_records` goes
+//! first. `journal_highest`, `journals` and `journal_links` stay, so the lost journal rule reads
+//! them as before, and no writer takes a place that a pruned command freed.
 
 use rusqlite::params;
 
@@ -17,13 +16,13 @@ use crate::error::StoreError;
 /// The time a finished command of the prune stays at least, in seconds.
 pub const LEDGER_KEEP_SECONDS: i64 = 7 * 24 * 60 * 60;
 
-/// The most command rows that one ledger batch caps, stamps and deletes, together (ADR-166 point
-/// 3, which replaced the batch of ADR-157 point 6).
+/// The most command rows that one ledger batch caps, stamps and deletes, together. It replaced the
+/// batch of the first prune.
 pub const LEDGER_BATCH: usize = 1_000;
 
-/// Migration 13: the partial index of the first prune, by the time of finish, which ADR-166
-/// replaced with the stamp. Migration 15 drops it. The task line of ADR-157 says migration
-/// 12; migration 12 went to the audit of record changes, which landed first.
+/// Migration 13: the partial index of the first prune, by the time of finish, which the stamp
+/// replaced. Migration 15 drops it. Migration 12 went to the audit of record changes, which landed
+/// first.
 pub(super) const MIGRATION_13: &str = "
     CREATE INDEX commands_ledger_prune ON commands (finished_at, id)
       WHERE revision IS NULL
@@ -31,13 +30,13 @@ pub(super) const MIGRATION_13: &str = "
         AND state IN ('activated', 'failed');
 ";
 
-/// Migration 14: the stamp of the prune. `kept_from` is the frame time of the batch that
-/// stamped the row after the commit of its terminal state. Only the ledger batch writes a stamp
-/// that is not null, and every write of a state clears it, which two triggers hold: a write of
-/// `state` that keeps a stamp, and a new row with a stamp, are refused (review L2R-001). One
-/// partial index holds the rows of the prune that have a stamp, by the stamp, and one those that
-/// have none. Both start small on a ledger at 13: the first empty, the second as large as the
-/// index of 13. Migration 15 drops the index of 13 once nothing reads it.
+/// Migration 14: the stamp of the prune. `kept_from` is the frame time of the batch that stamped
+/// the row after the commit of its terminal state. Only the ledger batch writes a stamp that is not
+/// null, and every write of a state clears it, which two triggers hold: a write of `state` that
+/// keeps a stamp, and a new row with a stamp, are refused. One partial index holds the rows of the
+/// prune that have a stamp, by the stamp, and one those that have none. Both start small on a
+/// ledger at 13: the first empty, the second as large as the index of 13. Migration 15 drops the
+/// index of 13 once nothing reads it.
 pub(super) const MIGRATION_14: &str = "
     ALTER TABLE commands ADD COLUMN kept_from INTEGER;
     CREATE INDEX commands_ledger_kept ON commands (kept_from, id)
@@ -64,15 +63,15 @@ pub(super) const MIGRATION_14: &str = "
     END;
 ";
 
-/// Migration 15: the index of migration 13 goes, since no query reads it (task L2d4f). Each delete
-/// of a command no longer updates it.
+/// Migration 15: the index of migration 13 goes, since no query reads it. Each delete of a command
+/// no longer updates it.
 pub(super) const MIGRATION_15: &str = "
     DROP INDEX commands_ledger_prune;
 ";
 
 /// Migration 18: the two partial indexes of migration 14 again, with the origin `witness` of a move
-/// of the serial witness beside the three of the prune, so a finished move goes as an update goes
-/// (ADR-157, ADR-194, R-W8-006). Migration 24 makes them again with a fifth origin.
+/// of the serial witness beside the three of the prune, so a finished move goes as an update goes.
+/// Migration 24 makes them again with a fifth origin.
 pub(super) const MIGRATION_18: &str = "
     DROP INDEX commands_ledger_kept;
     DROP INDEX commands_ledger_unstamped;
@@ -89,9 +88,8 @@ pub(super) const MIGRATION_18: &str = "
 ";
 
 /// Migration 24: the two partial indexes of migration 18 again, with the origin `expiry` of an
-/// expiry sweep beside the four of the prune, so a finished sweep goes as an update goes (ADR-157,
-/// ADR-334 point 7). Each query of the prune names the same five origins, so SQLite still reads
-/// these indexes for it.
+/// expiry sweep beside the four of the prune, so a finished sweep goes as an update goes. Each
+/// query of the prune names the same five origins, so SQLite still reads these indexes for it.
 pub(super) const MIGRATION_24: &str = "
     DROP INDEX commands_ledger_kept;
     DROP INDEX commands_ledger_unstamped;
@@ -166,7 +164,7 @@ pub struct LedgerCounts {
 /// The ids whose stamp is past the frame time `?1`, at most `?2`: stamps of an earlier process.
 /// Rows at `?1` are not taken. The cap trusts that one process runs batches at a time, the server
 /// under the owner lock of the state root: a second process with a frame behind would lower the
-/// stamps of the first, which could then delete rows young in real time (review L2SN-007).
+/// stamps of the first, which could then delete rows young in real time.
 pub(super) const LEDGER_CAP_IDS: &str = "
     SELECT c.id FROM commands AS c INDEXED BY commands_ledger_kept
      WHERE c.kept_from IS NOT NULL
@@ -201,9 +199,9 @@ pub(super) const LEDGER_KEPT_IDS: &str = "
      LIMIT ?2";
 
 impl ControlStore {
-    /// One ledger batch of ADR-166 point 3, in one IMMEDIATE transaction. `now` is read once the
-    /// writer lock of SQLite is held, so a row that another connection committed before the lock
-    /// was granted is stamped with a frame time after its commit. At the frame time F:
+    /// One ledger batch, in one IMMEDIATE transaction. `now` is read once the writer lock of
+    /// SQLite is held, so a row that another connection committed before the lock was granted is
+    /// stamped with a frame time after its commit. At the frame time F:
     /// 1. a stamp past F becomes F;
     /// 2. a terminal row of the prune with no stamp gets F;
     /// 3. past the start hold ([`LEDGER_HOLD`] of the monotonic clock since `frame.at`), a row

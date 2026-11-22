@@ -1,6 +1,6 @@
-//! The prune of the ledger where it fails, and beside another store of the same file (ADR-157,
-//! ADR-166, tasks L1b and L2d4d): a batch commits whole or not at all. The failures at each step
-//! and at the commit, and the order of the locks, are in `rewrites.rs`.
+//! The prune of the ledger where it fails, and beside another store of the same file: a batch
+//! commits whole or not at all. The failures at each step and at the commit, and the order of the
+//! locks, are in `rewrites.rs`.
 
 #![allow(clippy::unwrap_used)]
 
@@ -57,8 +57,8 @@ fn an_abort_at_any_delete_writes_nothing() {
 
 /// Two stores of one file run batches at once, with one frame: the two together delete each row
 /// once, and neither fails while the other holds the file. A row stamped after the cutoff stays.
-/// Only the server runs batches, under the owner lock of the state root, so two processes with
-/// two frames never do (review L2SN-007): the cap of one would lower the stamps of the other.
+/// Only the server runs batches, under the owner lock of the state root, so two processes with two
+/// frames never do: the cap of one would lower the stamps of the other.
 #[test]
 fn two_stores_of_one_file_prune_each_row_once() {
     let (dir, store) = fresh();

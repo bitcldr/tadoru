@@ -1,5 +1,4 @@
-//! Tests of the era of record changes and of migration 11 (ADR-095 Decision 10, task 2c1a of
-//! `07-zone-types.md`).
+//! Tests of the era of record changes and of migration 11.
 
 #![allow(clippy::unwrap_used)]
 

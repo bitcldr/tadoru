@@ -72,8 +72,8 @@ impl RecordStart {
     /// a line acts.
     pub(super) fn split(self, now: i64) -> Result<(RecordResult, Option<String>), &'static str> {
         // A change acts where a line acts. A merge is pending where the engine applied it, which
-        // its counts do not show: a note alone acts with nothing added (the plan of task 24,
-        // ZI2-P-005). An unchanged merge adds and removes nothing.
+        // its counts do not show: a note alone acts with nothing added. An unchanged merge adds and
+        // removes nothing.
         let acts = |outcomes: &RecordOutcomes| match outcomes.counts() {
             None => outcomes.lines().iter().any(|line| line.acted),
             Some(counts) => counts.added > 0 || counts.removed > 0,
@@ -257,13 +257,13 @@ impl ControlStore {
     /// After `start`, the start counts the quotas of `limits` in its transaction, which is the
     /// authority on them, and a start past one is [`RecordStarted::OverQuota`], with nothing
     /// written, the delete of an expired row of its key rolled back too. Then it holds the bounds
-    /// of the audit, after the quotas as ADR-095 Decision 5 orders them: a journal start whose
-    /// zone or server is at its bound of pinned commands, by `bases`, is
-    /// [`RecordStarted::PinnedZone`] or [`RecordStarted::PinnedServer`], and a start that finds
-    /// the audit at its bound prunes the room for its command, or is
-    /// [`RecordStarted::AuditFull`] where too few commands can go. `bases` must be the bases that
-    /// config took under the lock of the applier, of the revision that the request read, held to
-    /// the commit; bases of another revision are refused before the lock.
+    /// of the audit, after the quotas, in the order of the gates of the route: a journal start
+    /// whose zone or server is at its bound of pinned commands, by `bases`, is
+    /// [`RecordStarted::PinnedZone`] or [`RecordStarted::PinnedServer`], and a start that finds the
+    /// audit at its bound prunes the room for its command, or is [`RecordStarted::AuditFull`] where
+    /// too few commands can go. `bases` must be the bases that config took under the lock of the
+    /// applier, of the revision that the request read, held to the commit; bases of another
+    /// revision are refused before the lock.
     ///
     /// A row of the key of the current era that answers at `now` ([`answers_at`]) writes nothing
     /// and comes back as [`RecordStarted::Held`], and `start` is not called. A pending row of an
@@ -312,8 +312,8 @@ impl ControlStore {
     ///
     /// Config runs it under the lock of the applier, at the `now` and with the bases of its
     /// request, before it makes a journal for the change, so a change that the start would not
-    /// write makes none (ADR-095 Decision 5, step 12 before step 13). The start stays the
-    /// authority, because a writer outside that lock can go in between.
+    /// write makes none: the quotas come before the journal is made. The start stays the authority,
+    /// because a writer outside that lock can go in between.
     pub fn admit_record_change(
         &self,
         request: &RecordRequest<'_>,
@@ -621,9 +621,9 @@ fn clear_key(
     Ok(None)
 }
 
-/// The first bound of `limits` that a start of `request` of `class` in `era` at `now` meets, as
-/// ADR-095 Decision 5 orders them: a quota, then for a journal start the pinned commands of the
-/// zone and of the server by `bases`, then room in the audit, which a prune makes in `connection`'s
+/// The first bound of `limits` that a start of `request` of `class` in `era` at `now` meets, as the
+/// gates of the route order them: a quota, then for a journal start the pinned commands of the zone
+/// and of the server by `bases`, then room in the audit, which a prune makes in `connection`'s
 /// transaction, so a refusal, or a caller that rolls back, takes it back.
 fn first_bound(
     connection: &rusqlite::Connection,

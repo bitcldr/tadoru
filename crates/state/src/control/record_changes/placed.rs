@@ -1,7 +1,6 @@
 //! The rows of `record_changes` that name a place in a journal, in one read, for the recovery of a
-//! start (ADR-095 Decision 6, ADR-170, tasks 8a1a and 8a1b of
-//! `09-authoritative-zones/07-zone-types.md`). The start checks each settled row against the
-//! journal of its zone, and decides each pending row.
+//! start. The start checks each settled row against the journal of its zone, and decides each
+//! pending row.
 
 use rusqlite::OptionalExtension as _;
 use rusqlite::types::ValueRef;
