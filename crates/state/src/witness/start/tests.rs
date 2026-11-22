@@ -648,7 +648,7 @@ fn a_file_of_the_second_migration_opens_marked_with_the_last() {
     }
 }
 
-/// A file of the fifth migration opens at the sixth (ADR-322): each quarantine row holds every
+/// A file of the fifth migration opens at the sixth: each quarantine row holds every
 /// serial, because no write before it recorded the old serials, and the marks of the table
 /// `uncovered` stay. The control: a reset after the open of a covered row writes its own serials.
 /// Break: a default of one serial for the columns, and the row holds 1.
@@ -710,7 +710,7 @@ fn a_file_of_the_fifth_migration_holds_every_old_serial() {
     );
 }
 
-/// A file of the fourth migration opens at the fifth (ADR-322): each witness row that stood is
+/// A file of the fourth migration opens at the fifth: each witness row that stood is
 /// uncovered, because a build before it pruned quarantine rows at their deadline. The controls: an
 /// apex of a quarantine row with no witness row is not, and a row that a serve writes after the
 /// migration is not either. Break: fill the table from the quarantine rows, and the cases swap.
@@ -755,7 +755,7 @@ fn a_file_of_the_fourth_migration_opens_with_its_rows_uncovered() {
 }
 
 /// A quarantine of more rows than any write makes is damaged, as a witness of more rows is. Each
-/// table has its limit (ADR-177), so a full witness beside a full quarantine of other apexes reads.
+/// table has its limit, so a full witness beside a full quarantine of other apexes reads.
 /// The control: a quarantine at the limit beside that witness reads.
 #[test]
 fn a_quarantine_past_the_limit_of_rows_is_damaged() {

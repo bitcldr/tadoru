@@ -130,7 +130,7 @@ fn a_named_entry_that_is_wrong_in_another_way_says_so_on_a_socks5_route_alone() 
 
 /// The limit of 8 counts an entry of the named form after it is made: one entry of eight
 /// addresses and one named entry are nine upstreams, and seven and one are eight. Two encrypted
-/// entries, so the count of entries cannot refuse it first (review PS-P-002). Break: count an
+/// entries, so the count of entries cannot refuse it first. Break: count an
 /// entry of `Addresses::ByProxy` as none, or count before the named form is made.
 #[test]
 fn the_limit_of_eight_counts_the_named_form() {
@@ -248,7 +248,7 @@ fn a_refusal_of_a_route_holds_no_path() {
 
 // The readers of a set, each with its own test: each passes the routes of its `node.toml`, so
 // the named form is made under a SOCKS5 proxy, and refused without one. Each test fails where its
-// caller passes `Routes::direct()` in place of the routes of the node (review PS-P-002). The gate
+// caller passes `Routes::direct()` in place of the routes of the node. The gate
 // of the proxy is open on the thread of the test alone.
 
 const NODE_SOCKS: &str =
@@ -263,7 +263,7 @@ fn named_in(server: &Server) -> bool {
 }
 
 /// `check_set`, for the active generation and for one of the history, on the routes of the
-/// `node.toml` of the set. A history whose two files disagree is refused (review PS-P-004).
+/// `node.toml` of the set. A history whose two files disagree is refused.
 /// Break: pass `Routes::direct()` in `check_set_as`.
 #[test]
 fn check_set_routes_by_the_node_of_its_set() {
@@ -279,7 +279,7 @@ fn check_set_routes_by_the_node_of_its_set() {
         }
     }
     // A listed entry under onion: refused for the active generation, and passed for one of the
-    // history, which a build before this one took and a rollback refuses (review PS-A-001). The
+    // history, which a build before this one took and a rollback refuses. The
     // first version of this test refused it for both.
     let onion = [("server.toml", LISTED_ONION)];
     let error = crate::check_set(root, &onion).expect_err("a listed onion entry");
@@ -348,7 +348,7 @@ fn the_history_keeps_a_listed_entry_under_onion() {
 
 /// An entry with no list on a route that is not SOCKS5, where a SOCKS5 proxy covers the
 /// forwarders, keeps the words of today, whatever else it holds: its name in the bypass list, or
-/// on this machine, in `forwarders` and in a `to` (review PS-X-001). Break: make the named form
+/// on this machine, in `forwarders` and in a `to`. Break: make the named form
 /// before the route is selected.
 #[test]
 fn an_entry_with_no_list_on_a_direct_route_keeps_its_refusal_under_socks5() {
@@ -390,7 +390,7 @@ fn an_entry_with_no_list_on_a_direct_route_keeps_its_refusal_under_socks5() {
 
 /// The check that each list holds one kind and the count of its addresses run after the routes,
 /// so a file with one of those faults and a later one is refused for the later one, and a file
-/// with one fault for that fault (review PS-A-003). Break: move the two checks back into the read
+/// with one fault for that fault. Break: move the two checks back into the read
 /// of the file.
 #[test]
 fn the_kind_and_the_count_of_a_list_are_checked_after_the_other_keys() {
@@ -506,7 +506,7 @@ fn submit_and_snapshot_of_route_by_the_node_of_the_set() {
 /// A running generation that a build before task 14 left with a listed entry under onion still
 /// starts: `snapshot_of`, which a start runs, serves the entry and logs the warning with its way
 /// out. The next change that keeps the entry is refused, the change that takes it out passes, and
-/// a rollback to the generation that held it is refused (decision 773). Break: judge the running
+/// a rollback to the generation that held it is refused. Break: judge the running
 /// generation as a new one, drop the warning, or let a change keep the entry.
 #[test]
 fn a_running_generation_with_a_listed_onion_entry_starts_with_a_warning() {
@@ -656,8 +656,8 @@ fn the_check_of_one_file_defers_or_holds_the_routes() {
 }
 
 /// The routes of a `node.toml`: those of the defaults where the set holds none, those of its text,
-/// and an error where the text does not read or its check refuses it, never the direct routes
-/// (review PW-P-001). The error matters: the direct routes take the listed QUIC entry and the
+/// and an error where the text does not read or its check refuses it, never the direct routes.
+/// The error matters: the direct routes take the listed QUIC entry and the
 /// split above, which the routes of the node refuse. Break: answer `Routes::direct()` or the
 /// defaults for a text that does not read.
 #[test]
@@ -696,7 +696,7 @@ fn the_routes_of_a_node_are_an_error_where_its_text_does_not_read() {
 
 /// The value of a setting is read from a text that a write took, with its routes deferred: a
 /// named forwarder shows, and so does a listed one under `onion` that an older build took, with
-/// no refusal (review PW-P-007). Break: read the text with `Server::validate`.
+/// no refusal. Break: read the text with `Server::validate`.
 #[test]
 fn the_value_of_a_setting_shows_a_named_and_a_kept_entry() {
     for entry in ["tls://dns.example", "tls://resolver.onion (192.0.2.1)"] {

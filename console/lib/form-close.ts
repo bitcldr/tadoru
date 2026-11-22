@@ -168,7 +168,7 @@ export function reviewFooter(saving: boolean): { edited: false; sending: boolean
 
 // True when a form of flat inputs, such as the form of a source or of an
 // entry of a list of tables, holds something other than what it opened with,
-// so a close asks first (ADR-049). A change that the user takes back is no
+// so a close asks first. A change that the user takes back is no
 // change, and an input that the form did not open with counts as empty.
 export function inputsEdited(
   opened: Readonly<Record<string, string | boolean>>,

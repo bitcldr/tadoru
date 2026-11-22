@@ -70,7 +70,7 @@ enum Next {
     /// A stream signalled the close before it sent its last answer, and that stream still runs.
     Drain,
     /// The connection moved to a peer in the mapped form, which is a forged path on an IPv6 only
-    /// socket (`04-blocking-and-first-deploy/05-client-identity.md`).
+    /// socket.
     Forged,
 }
 
@@ -148,7 +148,7 @@ async fn serve_within(
                     received_at: std::time::Instant::now(),
                     client_address: None,
                     // A header in front of a QUIC packet breaks QUIC, so no PROXY header is read
-                    // here (`08-encrypted-transports/07-proxy-protocol.md`).
+                    // here.
                     relays: pipeline::Relays::Quic { http: None },
                     gate: None,
                 };
@@ -222,7 +222,7 @@ async fn answer(
         // The client reset the stream, or the connection went. Either way nobody waits.
         Ok(Err(quinn::ReadToEndError::Read(_))) => return Ended::Done,
         // No end after the query. The client can be slow rather than wrong, so the stream is reset
-        // and the connection stays (`03-doq.md`).
+        // and the connection stays.
         Err(_) => {
             counter!(telemetry::QUIC_PROTOCOL_ERRORS, "reason" => "fin").increment(1);
             let _ = recv.stop(PROTOCOL_ERROR);
@@ -307,7 +307,7 @@ mod tests {
 
     /// DNS over QUIC and HTTP/3 keep their own waits of 10 seconds. `serve` takes no `Waits`, so
     /// a `tcp_read_timeout_seconds` of 60 cannot reach a stream of DoQ, and this holds the value
-    /// it keeps (`11-console-parity/06-transport-settings.md`).
+    /// it keeps.
     #[test]
     fn quic_keeps_its_own_waits_of_ten_seconds() {
         assert_eq!(QUIC_READ_TIMEOUT, Duration::from_secs(10));
@@ -489,7 +489,7 @@ mod tests {
     }
 
     /// An answer over DoQ to a query with an OPT record is padded to a block of 468 octets, with
-    /// the padding option last in its OPT record (`08-encrypted-transports/05-padding.md`).
+    /// the padding option last in its OPT record.
     #[tokio::test]
     async fn an_answer_over_doq_is_padded() {
         let (address, root) = serving(service());
@@ -544,7 +544,7 @@ mod tests {
     /// The answer to a query with no OPT record carries no OPT record, so it cannot carry the
     /// padding option. quinn pads the datagram that carries it instead: every datagram of the
     /// server that starts with a short header, and so holds 1-RTT packets alone, is at least 1200
-    /// octets (`08-encrypted-transports/05-padding.md`).
+    /// octets.
     #[tokio::test]
     async fn an_answer_without_edns_goes_out_in_a_padded_datagram() {
         let (server, root) = serving(service());
@@ -725,7 +725,7 @@ mod tests {
                 long.resize(LARGEST_STREAM + 10, 0);
                 // The padded datagrams of this flood fill the congestion window, and quinn holds
                 // the CONNECTION_CLOSE until its close timer ends. The client then gets a
-                // stateless reset in place of the code (ADR-064). The counter below holds that the
+                // stateless reset in place of the code. The counter below holds that the
                 // server closed for the length.
                 let error = closed_by(&long).await;
                 assert!(
@@ -1170,7 +1170,7 @@ mod tests {
     }
 
     /// A DoQ client resumes its ticket 11 hours after the key that sealed it was made, and makes
-    /// a full handshake at 12, through quinn (ADR-305). The client counts the certificates it
+    /// a full handshake at 12, through quinn. The client counts the certificates it
     /// checks, and a resumed handshake sends none, so the count shows what the server decided.
     #[tokio::test]
     async fn a_doq_ticket_resumes_inside_12_hours_of_its_key_and_not_after() {
@@ -1219,7 +1219,7 @@ mod tests {
     /// its query after the handshake, and it is answered. Two settings close it: early data is
     /// off, and the session comes back in a ticket, which rustls never lets carry early data.
     /// 0-RTT data comes from an address that nothing proved, which is the reflection the
-    /// encrypted access list relies on the handshake to stop (`03-doq.md`).
+    /// encrypted access list relies on the handshake to stop.
     ///
     /// The client counts the certificates it checks, and a resumed handshake sends none, so the
     /// test knows the second connection resumed as the server decided it. The control is an
@@ -1458,7 +1458,7 @@ mod tests {
     }
 
     /// Each task of a stream holds the places of its connection, so they come back only once the
-    /// task has dropped its streams (review DQ-P-001): three streams whose queries wait for their
+    /// task has dropped its streams: three streams whose queries wait for their
     /// bodies are three holders, beside the one of the serving of the connection, and the place
     /// comes back after they end. Break: a stream task of `serve_within` spawned without
     /// `holding`: one holder.

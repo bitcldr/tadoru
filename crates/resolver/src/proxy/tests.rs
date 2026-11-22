@@ -54,7 +54,7 @@ fn a_set_moves_the_key_of_a_route_with_a_user_alone() {
 }
 
 /// Two handles made apart, each at the count 0 with a password of its own, make two keys on one
-/// route, and two clones of one handle make one key (review PR-P-001). A set through a clone
+/// route, and two clones of one handle make one key. A set through a clone
 /// reaches the other clone. Break: leave the handle out of the stamp (the first two keys match).
 #[test]
 fn each_handle_is_a_namespace_of_its_own() {

@@ -3,7 +3,7 @@ import type { ComponentProps } from "react"
 import { columnClasses, type ColumnCount } from "@/lib/columns"
 import { cn } from "@/lib/utils"
 
-// Fields in equal columns that stretch to the width of the form (ADR-085). Two columns start at
+// Fields in equal columns that stretch to the width of the form. Two columns start at
 // 56rem of the nearest container, three at 72rem and four at 80rem. Put it inside an element with
 // `@container`, such as the form, or inside a `FieldGroup`: the layout reads the width of that
 // element, not of the screen. Narrower, the fields stand in one column. The children fill the

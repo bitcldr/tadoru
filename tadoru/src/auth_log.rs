@@ -1,4 +1,4 @@
-//! The retry of the cut of the write-ahead log of `auth.sqlite` (ADR-328 point 2).
+//! The retry of the cut of the write-ahead log of `auth.sqlite`.
 //!
 //! Each call of the store that deletes a verifier or a session cuts the log after its commit, and
 //! a reader of the file makes that cut answer at once rather than wait. This task tries again: at
@@ -12,7 +12,7 @@ use std::time::Duration;
 pub(crate) const EVERY: Duration = Duration::from_secs(60);
 
 /// The line of a command whose own cut of the log of `store` did not end, with the reason of that
-/// cut, or `None` where it ended (ADR-328 point 3). The log can hold the change of the command, or
+/// cut, or `None` where it ended. The log can hold the change of the command, or
 /// only earlier writes, so the line says what did not happen, and no more.
 pub(crate) fn pending_line(store: &state::AuthStore) -> Option<String> {
     let reason = store.log_cut_pending()?;

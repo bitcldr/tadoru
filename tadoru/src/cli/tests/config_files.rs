@@ -1,6 +1,5 @@
 //! Tests of `config apply`, `config edit`, `config validate` and `config show` of `blocking.toml`
-//! and `clients.toml`, against a server on the socket and with the server stopped
-//! (`10-web-console/05-blocking-and-clients.md`, "The command line").
+//! and `clients.toml`, against a server on the socket and with the server stopped.
 
 use super::*;
 
@@ -145,7 +144,7 @@ fn an_apply_of_the_two_files_sends_the_file_whole() {
 type Answers = fn(&str) -> String;
 
 /// A read that the server refuses, or that names no revision, does not stop `apply`: it makes the
-/// file current whatever runs (ADR-025 point 5). The write goes, and its answer is reported
+/// file current whatever runs. The write goes, and its answer is reported
 /// without the comparison, so a revision the read would have named is not "unchanged" (CLI-C01).
 #[test]
 fn an_apply_whose_read_fails_still_sends_the_file() {
@@ -687,7 +686,7 @@ fn apply_and_edit_refuse_a_name_the_walk_skips_before_the_socket() {
 
 /// A `server.toml` that goes to a running server meets the routes of the forwarders there, under
 /// the lock of its write, and not in the command: the route can change between the read of the
-/// command and its write (`11-console-parity/08-outbound-proxy.md`, task 15, review PW-P-003). So
+/// command and its write. So
 /// an apply of a named forwarder is sent, and the answer of the server stands: a revision where
 /// its route is SOCKS5 now, and its refusal where it is not, with an edit that keeps the copy.
 /// Break: check the file against the routes of a `node.toml` that the command read, which refuse

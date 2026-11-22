@@ -35,7 +35,7 @@ import {
 // form reads blocking.toml as it opens, and "Add" saves the one name at
 // once, through the mutation of the Rules page: the same tag, key, conflict
 // and toasts. While the save runs, nothing closes the drawer. The page shows
-// the button only to a role that may write (ADR-007).
+// the button only to a role that may write.
 export function RuleButton({
   action,
   rowOpen,

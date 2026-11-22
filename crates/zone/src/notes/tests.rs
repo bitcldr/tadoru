@@ -289,7 +289,7 @@ fn the_notes_change_nothing_that_the_zone_serves() {
 /// On a line with a mark, a comment with a word that starts `;refreshed=` would read as a second
 /// mark. A record that a file gives such a comment with no mark, and that a change gives a time,
 /// exports with its time and its comment on its own line, each such word written as
-/// `; refreshed=`, so it reads back as text of the same comment (decision 269). A second export of
+/// `; refreshed=`, so it reads back as text of the same comment. A second export of
 /// that read writes the same text, and its read keeps the comment, so it stays the note of the
 /// record through every export. A word that only holds the text inside it stays as it is, and the
 /// bound holds the octet that each such word gains. With no time the comment goes out as it is.
@@ -588,7 +588,7 @@ fn the_fold_tracks_only_the_identities_with_notes() {
 /// A comment is taken as it stands where the reader of a file keeps the same text: not empty, with
 /// no space, tab or CR at either end, and no line feed, which would end the line of its record in
 /// the export. Blanks inside, a word `;refreshed=` and letters of several octets stay. Each comment
-/// that the reader keeps is taken again as it stands (ADR-334 point 4).
+/// that the reader keeps is taken again as it stands.
 #[test]
 fn a_comment_is_taken_as_it_stands_or_not_at_all() {
     for text in [

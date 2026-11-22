@@ -312,7 +312,7 @@ fn a_change_of_times_alone_judges_same() {
 }
 
 /// A change of notes alone keeps its serial, and judges `Same`: the digest leaves the notes out,
-/// so it serves no new content and writes no row (ADR-334 point 3). `example-test` takes a note
+/// so it serves no new content and writes no row. `example-test` takes a note
 /// of `ns` at serial 1, which the row holds, in a frame that `Transaction::change` writes from the
 /// change. The control: an update of the same zone that adds a record moves the serial to 2 and
 /// gives its row. Break: hash the comment of each record into `Zone::transferable`, and the
@@ -635,7 +635,7 @@ fn example_id() -> zone::ZoneId {
 /// nothing, its reason names the reset, and no journal is made. The control: a row at
 /// F + 2^31 - 2, and the update serves the last serial.
 ///
-/// The stop logs the line of a stop at the bound, with its fields (task 12a): the zone, the apex,
+/// The stop logs the line of a stop at the bound, with its fields: the zone, the apex,
 /// the first serial 1, the serial of the row 2^31, whose next serial passes the bound, and the
 /// reset as the way out. The control logs no such line.
 #[test]

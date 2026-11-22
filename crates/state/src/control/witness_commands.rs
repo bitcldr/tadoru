@@ -1,5 +1,5 @@
 //! The audit rows of the commands of the serial witness, and the mark `witness_since`, in
-//! `control.sqlite` (ADR-194 Decision 2 and Decision 11).
+//! `control.sqlite`.
 //!
 //! A table of their own, and no rows of `commands`. A row of `commands` at `received` is one that
 //! the recovery of a start discards, and an audit row at `received` settles by the id that
@@ -76,7 +76,7 @@ pub(super) const MIGRATION_17: &str = "
 ";
 
 /// Migration 20 of `control.sqlite`: an intent of version 2 holds, for each apex, the EXPIRE that
-/// the command states and the quarantine row that it writes, before and after (ADR-195). The table
+/// the command states and the quarantine row that it writes, before and after. The table
 /// of the commands is made again, because its check of `intent_version` takes 1 alone, with its
 /// index of the rows at `received`. The migration runs with foreign keys off, so the rows of
 /// `witness_command_rows` stay, and their key names the table again after the rename. A row of
@@ -118,7 +118,7 @@ pub(super) const MIGRATION_20: &str = "
 ";
 
 /// Migration 22 of `control.sqlite`: an intent of version 3 holds the arc of old serials of the
-/// quarantine row before and after, and the arc that the command states (ADR-322). The table of
+/// quarantine row before and after, and the arc that the command states. The table of
 /// the commands is made again for its check of `intent_version`, as migration 20 made it, with
 /// foreign keys off, so the rows of `witness_command_rows` stay. A row of version 1 or 2 holds
 /// NULL in the new columns.

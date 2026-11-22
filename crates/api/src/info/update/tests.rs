@@ -243,7 +243,7 @@ fn a_step_runs_only_for_the_epoch_of_now() {
 }
 
 /// The compare and the store of a publish are one step: the mutex is held between them, and the
-/// publish takes it once, so no stop and start can come between (reviews RC-P-005 and RC-X-001). A
+/// publish takes it once, so no stop and start can come between. A
 /// publish that let the lock go after the compare and took it again would take it twice. The
 /// control: the mutex is free once the publish returns.
 #[test]

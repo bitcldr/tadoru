@@ -1,4 +1,4 @@
-//! The frames of aging (ADR-156), as this build replays them (A1a1 and A1a3 of
+//! The frames of aging, as this build replays them (A1a1 and A1a3 of
 //! `09-authoritative-zones/10-dynamic-updates-later.md`).
 //!
 //! The writer of this build writes a time only where a change carries one (`Change.times`), which

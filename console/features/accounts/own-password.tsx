@@ -15,7 +15,7 @@ import { failed, saved } from "@/lib/feedback/toast"
 // and the new password again, in one column. The fields fill the tab up to
 // the width of a settings field (max-w-3xl). The passwords live in the state
 // of this form only, and go when the page closes or the server refuses them.
-// They go to no address, no log and no storage (ADR-003). The change is the
+// They go to no address, no log and no storage. The change is the
 // mutation ownPasswordChange, which leaves the cache as it settles, and the
 // reset drops its variables from the observer.
 export function OwnPassword({ id, user }: { id: string; user: string }) {

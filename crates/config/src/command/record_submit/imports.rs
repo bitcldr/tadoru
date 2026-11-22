@@ -1,4 +1,4 @@
-//! The merge of a zone file through the steps of a change of records (task 24): the counts that
+//! The merge of a zone file through the steps of a change of records: the counts that
 //! its row keeps in place of the outcomes, the line of the file of a refusal, the three ways the
 //! zone can move between the read of the file and the lock, the key across the two routes, and the
 //! recovery of a merge from its row.
@@ -189,7 +189,7 @@ fn a_merge_in_effect_is_stored_unchanged() {
 
 /// A merge that changes a note alone acts with nothing added and nothing removed: it is pending,
 /// then applied, the zone serves the comment, and its serial stays. A merge of 1,500 records, past
-/// the 1,000 lines that the outcomes of a row hold, lands with its counts (ZI2-P-005). Break: a
+/// the 1,000 lines that the outcomes of a row hold, lands with its counts. Break: a
 /// pending merge judged by its counts, or by the outcomes of its lines.
 #[test]
 fn a_note_alone_and_a_large_file_land() {
@@ -356,7 +356,7 @@ fn the_zone_that_moved_after_the_read_stores_nothing_or_not_held() {
 
 /// A key that a change of lines used is `key-reused` for a merge, and the other way, whatever the
 /// two say. A retry of a merge that the route could not read, of the same file, gets the stored
-/// answer: the settled row answers before any plan (ZI2-P-001). Break: the fingerprint of a merge
+/// answer: the settled row answers before any plan. Break: the fingerprint of a merge
 /// made with the prefix of a change.
 #[test]
 fn a_key_is_reused_across_the_two_routes() {

@@ -14,8 +14,7 @@ export type ListChange =
   | { kind: "add"; key: string; name: string }
   | { kind: "change"; key: string; name: string; members: string[] }
   // `from` is the place among the entries of the read that stay, and `to`
-  // the place among the sent entries that stay, both counted from 1
-  // (ADR-041).
+  // the place among the sent entries that stay, both counted from 1.
   | { kind: "move"; key: string; name: string; from: number; to: number }
   | { kind: "remove"; key: string; name: string }
 

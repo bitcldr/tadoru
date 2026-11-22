@@ -1,5 +1,5 @@
-//! The `h3://` form of an entry, which the reader reads by the rules of `https://`
-//! (`11-console-parity/05-resolver-and-forwarders.md`, tasks 16 and 17), and which the DNS client
+//! The `h3://` form of an entry, which the reader reads by the rules of `https://`,
+//! and which the DNS client
 //! refuses until task 21. Each case states its result in full, and the twin of `https://` is a
 //! further check on top.
 
@@ -117,7 +117,7 @@ fn an_h3_entry_reads_as_its_https_twin_on_http3() {
     }
 }
 
-/// The checks that a new variant could skip without a word name `h3` too (review H3-A-002): the
+/// The checks that a new variant could skip without a word name `h3` too: the
 /// written form keeps the port of 443 out and writes the path, an entry through a proxy refuses a
 /// path with `(`, and `path` gives it. Break: match `Encryption::Https` alone in `Display` or in
 /// `by_proxy`.
@@ -175,7 +175,7 @@ fn the_checks_of_a_path_name_h3() {
     );
 }
 
-/// The refusal of an unknown scheme names `h3` among the forms (task 17). Break: leave `h3` out of
+/// The refusal of an unknown scheme names `h3` among the forms. Break: leave `h3` out of
 /// the words of `BadScheme`.
 #[test]
 fn the_refusal_of_a_scheme_names_h3() {
@@ -191,7 +191,7 @@ fn the_refusal_of_a_scheme_names_h3() {
 /// Each rule of an `https://` entry refuses its `h3://` twin with the same refusal, in the order of
 /// the reader: the list and its addresses, a space or no name, the path, the port as text, the
 /// name, the port as a number, then the count and a repeat. The entries with two faults hold that
-/// order (review H3-P-006). Break: refuse `h3` before its list is read.
+/// order. Break: refuse `h3` before its list is read.
 #[test]
 fn an_h3_entry_keeps_the_refusals_of_https_in_their_order() {
     let nine = (1..=9)
@@ -300,7 +300,7 @@ fn an_h3_entry_keeps_the_refusals_of_https_in_their_order() {
 }
 
 /// Every other form keeps the result it had before `h3` was read, stated in full. The scheme is
-/// matched as written, with no trim and no fold of case (review H3-P-004).
+/// matched as written, with no trim and no fold of case.
 #[test]
 fn each_other_form_keeps_its_result() {
     let encrypted = |text: &str| match Forwarder::parse(text) {
@@ -388,11 +388,11 @@ fn same_parts(target: &ClientTarget) -> (u16, Option<String>, Vec<IpAddr>, Strin
 }
 
 /// The DNS client takes an `h3://` target in both forms, with no transport or `h3`, by every check
-/// of its `https://` twin, and asks it over HTTP/3 (11.05 task 21). Another transport disagrees
+/// of its `https://` twin, and asks it over HTTP/3. Another transport disagrees
 /// with the scheme. A port that does not read and port 0 keep the refusal of `https`, in both
-/// forms (review H3-P-001). A path with parentheses reads as a path, where a list that is wrong
-/// keeps the refusal of the list (review H3-P-002). An address where the name goes and a name under
-/// `onion` keep the refusals of `https` (review H3-C-001). Breaks: read `h3://` as its twin on
+/// forms. A path with parentheses reads as a path, where a list that is wrong
+/// keeps the refusal of the list. An address where the name goes and a name under
+/// `onion` keep the refusals of `https`. Breaks: read `h3://` as its twin on
 /// HTTP/2, or keep the scheme `https` in `AddressWithNoList`.
 #[test]
 fn the_dns_client_takes_an_h3_target_in_both_forms() {
@@ -565,7 +565,7 @@ fn the_dns_client_takes_an_h3_target_in_both_forms() {
 
 /// A refusal of an `h3://` target shows no part of it past its host. A path token of a target that a
 /// check refuses, in both forms, is in neither `Display` nor `Debug`. A user and a password stop
-/// the read earlier, at the port, and stay hidden there too (review H3-P-005).
+/// the read earlier, at the port, and stay hidden there too.
 #[test]
 fn a_refused_h3_target_shows_nothing_of_its_path() {
     let error = ClientTarget::parse("h3://dns.example:0/tok3n-a (192.0.2.1)", None).unwrap_err();
@@ -745,7 +745,7 @@ fn the_reader_of_an_h3_entry_follows_https_on_any_text() {
 
 /// A target that code builds by hand takes every transport with its name, port, path and
 /// addresses, HTTP/3 as `Transport::Http3`, since 11.05 task 21: `Encryption::transport` is total,
-/// and so is every map to a `Transport` (review H3-K-001). A bounded property over every transport,
+/// and so is every map to a `Transport`. A bounded property over every transport,
 /// a few names, ports and lists. Break: let `Encryption::transport` read `Http3` as `Https`.
 #[test]
 fn a_target_built_by_hand_keeps_its_transport() {

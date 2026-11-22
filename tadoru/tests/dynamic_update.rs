@@ -1,7 +1,6 @@
 //! An RFC 2136 update through the built binary: it is answered over TCP, the query path serves it
-//! at once, and the next start serves it again from the journal
-//! (`09-authoritative-zones/05-dynamic-updates.md`). A frozen zone refuses one
-//! (`09-authoritative-zones/06-freeze-thaw.md`).
+//! at once, and the next start serves it again from the journal.
+//! A frozen zone refuses one.
 
 // A test panics where a program would answer, and that is the point of `expect` here: the message
 // says which step of the setup failed.
@@ -276,7 +275,7 @@ fn unixtime_gives(serial: u32, old: u32, before: u32, after: u32) -> bool {
 }
 
 /// Under `[zones] serial = "unixtime"`, an update on the wire moves the serial to the time of the
-/// update (`09-authoritative-zones/08-zone-defaults.md`).
+/// update.
 #[test]
 fn an_update_moves_the_serial_by_the_scheme_of_server_toml() {
     let dir = std::env::temp_dir().join(format!("tadoru-update-scheme-{}", std::process::id()));

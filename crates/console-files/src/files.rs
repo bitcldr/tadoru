@@ -1,5 +1,4 @@
-//! The table of console files, and what a path of a request names in it
-//! (`docs/10-web-console/01-console-listener.md`, "Serving a console file").
+//! The table of console files, and what a path of a request names in it.
 
 use std::borrow::Cow;
 
@@ -98,7 +97,7 @@ impl Files {
 
     /// The digest of the embedded set, in 64 lower case hexadecimal digits
     /// (`check::Checked::digest`). The build prints its first 16. No code of the server reads it
-    /// yet, so a binary need not hold it (ADR-351).
+    /// yet, so a binary need not hold it.
     #[cfg(feature = "embed")]
     pub fn embedded_digest() -> &'static str {
         crate::embedded::DIGEST

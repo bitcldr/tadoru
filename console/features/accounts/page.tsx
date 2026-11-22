@@ -24,7 +24,7 @@ import { pagesLoaded } from "@/lib/older-pages"
 // the menu of each row with "Edit", "Set password" and "Remove". Under it
 // are the tokens of every account, with "Revoke", and the history of the
 // accounts. The design is a draft in docs/04-server/05-accounts.md. The page
-// does not poll (ADR-009). It reads the three lists on open, on "Read
+// does not poll. It reads the three lists on open, on "Read
 // again", and after each change. "Load older changes" adds the page below
 // the history.
 export function Accounts() {

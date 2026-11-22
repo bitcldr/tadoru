@@ -2,7 +2,7 @@
 //! while, because their signing is broken and their names still have to answer.
 //!
 //! A list of its own rather than a kind of `[[forward]]`. An NTA is what a validator does, not where
-//! a query goes, and its longest match is not the forward's (ADR-051). In `core` for the reason
+//! a query goes, and its longest match is not the forward's. In `core` for the reason
 //! `Forwards` is: `config` checks it and `pipeline` reads it, and neither depends on the other. See
 //! `docs/07-dnssec-validation/04-trust-anchors.md`.
 

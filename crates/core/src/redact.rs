@@ -27,7 +27,7 @@ pub fn shown(text: &str) -> String {
 ///
 /// The userinfo is dropped before the list is cut off, because a user or a password can hold a `(`
 /// or a space too: the authority runs to the first `/`, `?` or `#`, its place starts after its last
-/// `@`, and the place ends at its first space or `(` (review CC-A-001). So
+/// `@`, and the place ends at its first space or `(`. So
 /// `https://admin:12(34@dns.example/dns-query` is `https://dns.example`.
 #[must_use]
 pub fn shown_entry(text: &str) -> String {

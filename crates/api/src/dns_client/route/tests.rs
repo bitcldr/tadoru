@@ -1,7 +1,7 @@
 //! The route `POST /api/dns-client` through the real router and its guards, with a scripted task
 //! at the other end of the channel in place of the task of the binary: the roles and the proofs,
 //! the handler's own check after the body, the rules of a body, each refusal of the control, each
-//! outcome, the actor, and the document (11.03 task 16, reviews CR-P-001 to CR-P-007). Each wait
+//! outcome, the actor, and the document. Each wait
 //! ends on a signal of the code, at a paused clock, or at a bound of seconds that fails rather than
 //! hangs.
 
@@ -435,7 +435,7 @@ async fn a_token_on_the_socket_asks() {
     assert_eq!(script.asks(), 1);
 }
 
-/// The handler proves the caller again after the body (review CR-P-002). The guard proves an
+/// The handler proves the caller again after the body. The guard proves an
 /// operator and starts to read the body. While the body waits, the account becomes a viewer, and
 /// the answer is 403 with no ask. While another body waits, the token is revoked, and the answer is
 /// 401. Each time the budget of the bodies is whole again. Break: replace `auth::writer` with
@@ -574,8 +574,8 @@ async fn the_rules_of_a_body_hold() {
 }
 
 /// A body that does not arrive is 408 10 seconds after the head, though the proof of the caller
-/// took 4 of them (review CR-P-003). The pause takes the one request that carries its marker, so
-/// another test that asks this path cannot take it (review CR-A-005). Breaks: take the route out
+/// took 4 of them. The pause takes the one request that carries its marker, so
+/// another test that asks this path cannot take it. Breaks: take the route out
 /// of the match of `guard::body`; drop the hook of the marker from `guard::role`.
 #[tokio::test(start_paused = true)]
 async fn the_body_counts_its_seconds_from_the_head() {
@@ -926,7 +926,7 @@ async fn the_task_hears_who_asked() {
 }
 
 /// The forms `h3://` and `tcp://` with a host name reach the task with their transports, and an
-/// attempt over HTTP/3 answers with the word `h3` and its status (11.05 task 21). Break: drop the
+/// attempt over HTTP/3 answers with the word `h3` and its status. Break: drop the
 /// `rename` of `Http3`.
 #[tokio::test]
 async fn h3_and_a_named_tcp_server_reach_the_task() {

@@ -1,14 +1,14 @@
-//! The checkpoint of a zone by hand through the API (`09-authoritative-zones/05-dynamic-updates.md`):
+//! The checkpoint of a zone by hand through the API:
 //! `POST /api/zones/{id}/checkpoint`.
 //!
 //! It writes the updates of the journal of a zone into its `records.zone` as a revision of its own,
 //! and binds a zone that the configuration lists as unmarked to its files again
 //! ([`config::ConfigManager::checkpoint_named`]). The checkpoint runs at once under the lock of the
-//! applier. It does not give way to the updates that wait, as the tick does (ADR-098 point 5).
+//! applier. It does not give way to the updates that wait, as the tick does.
 //!
 //! The caller needs the role `operator` or `admin`. On the socket, the kernel's word proves an
-//! operator for the server's own uid and root, and a credential that arrives wins over it
-//! (ADR-087, ADR-098). A TCP door never carries the kernel's word, so there an account alone is a
+//! operator for the server's own uid and root, and a credential that arrives wins over it.
+//! A TCP door never carries the kernel's word, so there an account alone is a
 //! caller. The audit records the caller as the origin of the checkpoint.
 //!
 //! A request with an `Idempotency-Key` is one command under that key: a repeat gets what the
@@ -460,7 +460,7 @@ mod tests {
     }
 
     /// The kernel's word on the socket proves an operator, and the audit names the uid. A viewer is
-    /// a 403 and a request with no credential a 401, and neither writes anything (ADR-098).
+    /// a 403 and a request with no credential a 401, and neither writes anything.
     #[tokio::test]
     async fn the_socket_proves_an_operator_and_refuses_a_viewer_and_nobody() {
         let (_dir, state, manager) = four_zones_state(Role::Viewer);
@@ -492,7 +492,7 @@ mod tests {
 
     /// On a TCP door the kernel's word never counts: a request with no credential is a 401 there,
     /// whatever the connection carries, a viewer is a 403, and neither writes anything. An
-    /// operator's account checkpoints the zone, and the audit names the account (ADR-098 point 3).
+    /// operator's account checkpoints the zone, and the audit names the account.
     #[tokio::test]
     async fn a_tcp_door_takes_an_account_alone() {
         for door in [crate::Door::Api, crate::Door::Console] {

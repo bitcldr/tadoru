@@ -487,7 +487,7 @@ test("afterPass of a running answer or a failure reads the whole list again", ()
   assert.equal(afterPass(sources, { ok: false, problem: another }), null)
 })
 
-// The setting Blocking of blocking.toml (03-blocklists.md task 9). Only false
+// The setting Blocking of blocking.toml. Only false
 // turns blocking off. A server before 11.02 task 8 sends no key, and the
 // schema allows null, so both read as on.
 test("settingOffShown is true for enabled false alone", () => {

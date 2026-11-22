@@ -178,7 +178,7 @@ type EntryDialogProps = {
   onDone: (entry: Entry) => void
 }
 
-// One entry of a list of tables, in the form drawer (ADR-049). "Done" puts it
+// One entry of a list of tables, in the form drawer. "Done" puts it
 // in the list of the form, and the save of the form sends it.
 function EntryDialog({ open, table, entry, onClose, onDone }: EntryDialogProps) {
   const { t } = useTranslation()

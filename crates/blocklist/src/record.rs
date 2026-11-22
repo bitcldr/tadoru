@@ -1,7 +1,7 @@
 //! What a pass did to one source, as a record somebody reads later.
 //!
-//! Two halves, because they change at different times
-//! (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`). The content-bound half is
+//! Two halves, because they change at different times.
+//! The content-bound half is
 //! `artifact::Record` and it travels with the compiled set: the URL, the validators, the checksum
 //! of the body and the counts. This is the other half. A source checked every hour and refused
 //! every hour writes 24 of these a day, and rewriting 50 megabytes of compiled set for each of
@@ -92,7 +92,7 @@ impl State {
 ///
 /// What `attempts.toml` holds, and what the running server keeps in memory for the health line and
 /// the metrics. A type alias rather than a wrapper: it is a map, and everything that reads it wants
-/// map operations (`02-atomic-list-compilation.md`).
+/// map operations.
 pub type Records = std::collections::BTreeMap<SourceId, Attempt>;
 
 /// The attempt half of one source's record.
@@ -137,8 +137,7 @@ pub struct Attempt {
     /// The expiry the publisher declared, in minutes, where they declared one.
     ///
     /// It sits beside the interval in use, so the number an operator reads is both what the
-    /// publisher asked for and what this server does about it
-    /// (`02-atomic-list-compilation.md`).
+    /// publisher asked for and what this server does about it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declared_expiry: Option<u32>,
     /// How long until this source is read again, in minutes.
@@ -148,8 +147,7 @@ pub struct Attempt {
     ///
     /// Not the same as `succeeded_at`, which is when a pass over the source last worked. An origin
     /// that answers "your copy is current" for a year is checked every hour and its body is a year
-    /// old, and an operator reading a report needs both numbers
-    /// (`02-atomic-list-compilation.md`).
+    /// old, and an operator reading a report needs both numbers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_at: Option<i64>,
     /// Where this pass read from: the URL, or the path inside the config root.

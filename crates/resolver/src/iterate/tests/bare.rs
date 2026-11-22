@@ -44,7 +44,7 @@ fn question(qname: &str) -> Question<'static> {
 /// A signed zone that denies `nx.example` with its NSEC alone, with no SOA. The walk keeps the
 /// proof of the zone asked, so the denial is Secure, with the lifetime of the NSEC, and the reply
 /// carries the NSEC and its signature. What the cache keeps is a bare denial with that proof.
-/// Break: keep no evidence for a denial with no SOA in `Step::read` (review BT-P-002): the denial
+/// Break: keep no evidence for a denial with no SOA in `Step::read`: the denial
 /// is Bogus, for want of a proof.
 #[tokio::test]
 async fn a_signed_bare_denial_keeps_its_proof() {
@@ -114,8 +114,8 @@ async fn a_signed_bare_denial_keeps_its_proof() {
 /// A denial whose reply held an SOA that the reader refused, or a record that it left out, comes
 /// out of the walk with no SOA and nothing in its answer section. The walk says it was not sent
 /// bare, so what the cache keeps of it holds no denial. A denial sent bare is kept. Validation is
-/// off, so the shape alone decides. Break: mark each denial with no SOA bare in `Step::read`
-/// (review BT-P-001): each refused row keeps a bare denial.
+/// off, so the shape alone decides. Break: mark each denial with no SOA bare in `Step::read`:
+/// each refused row keeps a bare denial.
 #[tokio::test]
 async fn a_denial_that_was_not_sent_bare_keeps_nothing() {
     let mut chaos = soa("example");
@@ -203,7 +203,7 @@ fn singleton_nsec3(
 
 /// A name that spells the hash of an NSEC3 is denied with that NSEC3 at the name, signed, and no
 /// SOA. The proof holds, so the walk keeps the denial Secure with the life of the NSEC, and what
-/// the cache keeps is a bare denial with its proof (review BT-C-001). Break: read the NSEC3 at the
+/// the cache keeps is a bare denial with its proof. Break: read the NSEC3 at the
 /// name as a record that says the name exists in `cacheable::is_bare` (nothing is kept).
 #[tokio::test]
 async fn a_bare_denial_with_an_nsec3_at_its_name_is_kept() {
@@ -255,7 +255,7 @@ async fn a_bare_denial_with_an_nsec3_at_its_name_is_kept() {
 /// The walk from the root judges a denial with the zone asked as its speaker. So an unproved bare
 /// denial of an unsigned zone is Insecure, because the root proves that `example` has no DS set,
 /// and the cache keeps it. The question for the SOA of the name, and its SERVFAIL where the answer
-/// has no SOA either, is the forward's and the stub's alone (review BT-A-003).
+/// has no SOA either, is the forward's and the stub's alone.
 #[tokio::test]
 async fn an_unproved_bare_denial_of_an_unsigned_zone_is_kept_in_the_walk() {
     let root_zone = crate::chase::testing::Signed::around_now(".");

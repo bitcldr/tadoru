@@ -10,8 +10,6 @@
 //! file that opens and is wrong. That is the failure this exists to avoid, and it
 //! is why a database goes through SQLite's own backup interface rather than through
 //! a file copy.
-//!
-//! See `docs/03-config-store-and-api/14-backup-restore.md`.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -31,7 +29,7 @@ pub const MANIFEST: &str = "manifest.json";
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Manifest {
     /// The version of the server that wrote it. A newer one is refused, for the
-    /// reason a newer schema is refused (`08-state-stores.md`).
+    /// reason a newer schema is refused.
     pub version: String,
     /// The configuration revision that was running.
     pub revision: u64,
@@ -63,7 +61,7 @@ pub struct Encryption {
     pub cipher: String,
     /// The argon2id salt for the key, in hexadecimal.
     pub salt: String,
-    /// How the keys and the MAC were made (ADR-380). Absent in an archive written before them,
+    /// How the keys and the MAC were made. Absent in an archive written before them,
     /// and then left out when the manifest is written again, so the fingerprint of the mark of a
     /// restore of such an archive stays as it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -91,11 +89,10 @@ pub struct Backed {
     pub witness_left_out: Option<String>,
     /// Why the archive carries no query log where [`What::telemetry`] asked for it:
     /// `telemetry.place` names the runtime root, or does not read. A backup takes the query log only
-    /// in the state root (decision 720), and in memory mode the file there is an old copy.
+    /// in the state root, and in memory mode the file there is an old copy.
     pub telemetry_left_out: Option<String>,
     /// Each directory or file in `pki/` whose name is that of the store of the certificate that
-    /// the node makes in another case, and that is not the store. The archive does not carry it
-    /// (task 16a of `11-console-parity/07-web-service.md`).
+    /// the node makes in another case, and that is not the store. The archive does not carry it.
     pub self_signed_left_out: Vec<PathBuf>,
     /// The path of `pki/acme/current` where the archive holds a copy of the ACME store in which
     /// `current` names no certificate whose files the copy holds: the last try of the copy that
@@ -122,7 +119,7 @@ pub struct What {
     /// The version writing it.
     pub version: String,
     /// Carry the copy of the serial witness, `witness-copy/serials.sqlite`, made with the online
-    /// backup of SQLite after the generations (ADR-317 point 1). No file, no entry. `tadoru backup`
+    /// backup of SQLite after the generations. No file, no entry. `tadoru backup`
     /// turns it on.
     pub witness: bool,
 }
@@ -151,7 +148,7 @@ fn under_witness_copy(path: &Path) -> bool {
 /// carrying. Beside a running server nothing holds still: a generation can be half
 /// staged, and pruning can take an old one away mid-copy. So the caller names the
 /// revisions it checked, and the archive carries those and says the pointer names the
-/// one that was running (ADR-027).
+/// one that was running.
 #[derive(Debug, Clone)]
 pub enum Carry {
     /// Everything under `generations`, pointer included. For a stopped server.
@@ -182,8 +179,8 @@ pub const ARCHIVE_MODE: u32 = 0o600;
 
 /// The mode a restored file that is neither a secret nor a database is given.
 ///
-/// The same mode this server writes a configuration file with
-/// (`00-project/05-storage-layout.md`). A restore is not the place where a file's
+/// The same mode this server writes a configuration file with.
+/// A restore is not the place where a file's
 /// mode comes from the umask of whoever ran it.
 const RESTORED_FILE_MODE: u32 = 0o640;
 
@@ -202,7 +199,7 @@ fn in_secret_directory(path: &Path) -> bool {
 
 /// Whether this path is one of the SQLite databases. No database opens under `generations/`, whose
 /// files are those of the config root under any name a person gives them, so a file there is never
-/// one (review PB-A-002).
+/// one.
 fn is_database(path: &Path) -> bool {
     database_place(path)
         && path
@@ -212,12 +209,12 @@ fn is_database(path: &Path) -> bool {
 
 /// The ends that SQLite gives the side files of a database `<name>`: its write-ahead log, its
 /// shared memory and its rollback journal. One list for the backup, the restore and the dry run of
-/// the witness (review PB-A-006).
+/// the witness.
 pub const SIDE_FILES: [&str; 3] = ["-wal", "-shm", "-journal"];
 
 /// Whether `path`, a path of an archive, lies where a database of the archive can open or be put in
 /// place: anywhere but under `generations/`, whose files are the files of the config root, which a
-/// person names (review PB-A-002).
+/// person names.
 fn database_place(path: &Path) -> bool {
     path.components()
         .next()
@@ -247,7 +244,7 @@ const SECRET_DIRECTORIES: &[&str] = &["secrets", "pki", "cluster"];
 /// The cache snapshot, the compiled blocklists, the signed zone output and the
 /// secondary zone data are all left out, because the server rebuilds them.
 /// `record_times.sqlite` is left out too: the times are this node's, and a restore deletes the
-/// store, so every time after it is unknown rather than a time of another installation (ADR-307).
+/// store, so every time after it is unknown rather than a time of another installation.
 /// `trust-anchors.toml` is left out too, because each machine tracks the root's keys for
 /// itself, and a copy from before a revocation trusts the revoked key again.
 ///
@@ -298,7 +295,7 @@ fn witness_stands(path: &Path) -> Result<bool, StoreError> {
 
 /// Refuse an archive whose directory is in the state root. A file renamed into place there can
 /// take the name of a file that the server holds, such as `prune.lock`, whose lock holds its inode
-/// and not its name (ADR-151). Review found a backup to `prune.lock` replacing the lock it held.
+/// and not its name. Review found a backup to `prune.lock` replacing the lock it held.
 fn outside(state_root: &Path, archive: &Path) -> Result<(), StoreError> {
     let parent = match archive.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
@@ -342,7 +339,7 @@ pub fn write_reporting(
 ) -> Result<Backed, StoreError> {
     outside(&what.state_root, archive)?;
     // The lock of the prune, shared, from before the copy of `control.sqlite` to after the last
-    // copy into the staging directory (ADR-151). A prune that holds it finishes first, and a
+    // copy into the staging directory. A prune that holds it finishes first, and a
     // restore that holds it keeps this waiting. The archive carries no journal today, so the hold
     // only orders a backup against the prune. It is for the backup task of
     // `10-dynamic-updates-later.md`, which copies the journals after `control.sqlite`, so that
@@ -404,7 +401,7 @@ pub fn write_reporting(
     // taken from the copy: a file read twice, once to hash it and once to archive
     // it, is a file somebody can edit in between, and the archive would then fail
     // its own manifest. The owner lock holds this server still and not a person with
-    // an editor (ADR-014). Found by review.
+    // an editor. Found by review.
     let generations = what.state_root.join("generations");
     if generations.exists() {
         match &what.carry {
@@ -456,7 +453,7 @@ pub fn write_reporting(
     });
 
     // The copy of the serial witness, after the generations, so it holds a row at or past each
-    // serial that a carried generation serves (ADR-317 point 1). Through SQLite, as each database,
+    // serial that a carried generation serves. Through SQLite, as each database,
     // so a copy beside a running server is one state of the store. A link at its name is not
     // followed, and refuses the backup. The copy opens as a restore opens it, with the checks of a
     // start, before it goes in: one that the restore would refuse stays out, with why (C-002).
@@ -489,7 +486,7 @@ pub fn write_reporting(
 
     // The config root is not in here, and that is the change review asked for. The
     // generation is what the server runs and the config root is an editable checkout of
-    // it (ADR-013, ADR-022). An archive carrying both carries two answers: a checkout
+    // it. An archive carrying both carries two answers: a checkout
     // holding a hand edit nobody adopted would be restored and then adopted as a
     // revision, so a restore of a machine's authoritative history would quietly bring
     // that machine's unadopted edits with it. A restore projects the checkout from the
@@ -499,8 +496,8 @@ pub fn write_reporting(
     // store, into somebody's home directory.
     //
     // Every directory the storage layout marks as secret, not only `secrets/`: the
-    // node key and the ACME material are keys as much as a zone signing key is
-    // (`00-project/05-storage-layout.md`). The setup token is deliberately left out
+    // node key and the ACME material are keys as much as a zone signing key is.
+    // The setup token is deliberately left out
     // of the archive altogether: it lasts a day, it is spent once, and a restored
     // server with nobody who can log in writes a fresh one.
     let secret_roots: Vec<PathBuf> = SECRET_DIRECTORIES
@@ -512,7 +509,7 @@ pub fn write_reporting(
     let mut self_signed_left_out = Vec::new();
     let mut acme_unserved = None;
     // With a passphrase, one run of Argon2id makes the key that seals and the key of the MAC, also
-    // where nothing is sealed, so an archive with a passphrase always has its MAC (ADR-380).
+    // where nothing is sealed, so an archive with a passphrase always has its MAC.
     let sealing = what
         .passphrase
         .as_ref()
@@ -532,7 +529,7 @@ pub fn write_reporting(
         let key = &sealing.seal;
         // `pki/` is copied on its own, through descriptors, with the ACME store in tries
         // ([`acme::copy`]) and the store of the certificate that the node makes under its lock
-        // ([`self_signed::copy`]), so this walk by the path never enters it (review BL-X-003).
+        // ([`self_signed::copy`]), so this walk by the path never enters it.
         let pki = what.state_root.join("pki");
         let mut found = Vec::new();
         for root in secret_roots.iter().filter(|root| **root != pki) {
@@ -699,7 +696,7 @@ pub fn write_reporting(
     writing
         .append_data(&mut header, MANIFEST, &text[..])
         .map_err(|error| StoreError::failed("writing the manifest", &error))?;
-    // The MAC of those bytes, right after them (ADR-380).
+    // The MAC of those bytes, right after them.
     if let Some(signed) = sealing
         .as_ref()
         .and_then(|(_, sealing)| sealing.sign(&text))
@@ -756,7 +753,7 @@ pub fn write_reporting(
 ///
 /// A generation goes into the archive whole or not at all. A generation never changes
 /// after it is written, so the one thing that happens to one beside a running server is
-/// pruning (`03-generations.md`), and pruning deletes a directory file by file. A copy
+/// pruning, and pruning deletes a directory file by file. A copy
 /// that reads such a directory finds a subset, and every copy of what it found succeeds.
 /// The archive then holds a generation with a file missing. A restore checks each
 /// generation against its record and refuses the whole archive, so a race here becomes a
@@ -878,16 +875,16 @@ pub struct Staged {
     pub manifest: Manifest,
     /// The secrets that were left sealed, because no passphrase was given.
     pub sealed: Vec<PathBuf>,
-    /// What the restore checked of the archive: its MAC, or nothing, and why (ADR-380).
+    /// What the restore checked of the archive: its MAC, or nothing, and why.
     pub checked: Checked,
     /// The entries that the restore leaves in the archive by its own choice: the query log, where
-    /// [`plan_query_log`] leaves it out (task 18c).
+    /// [`plan_query_log`] leaves it out.
     held_back: Vec<PathBuf>,
 }
 
 impl Staged {
     /// Leave the query log of the archive in it: no put in place writes it, and no listing names it
-    /// as replaced (task 18c).
+    /// as replaced.
     pub fn hold_back_query_log(&mut self) {
         let file = PathBuf::from(crate::telemetry::FILE);
         if !self.held_back.contains(&file) {
@@ -989,7 +986,7 @@ pub fn stage(
 /// [`stage`], where `without_mac` says what a passphrase does with an archive that has no MAC.
 ///
 /// The MAC is checked, and an archive with no MAC refused, before the staging directory is made
-/// and before any entry is read past the head (ADR-380, AM-P-003). [`WithoutMac::Accept`] never
+/// and before any entry is read past the head. [`WithoutMac::Accept`] never
 /// passes a MAC that is there and does not match.
 pub fn stage_with(
     archive: &Path,
@@ -1014,7 +1011,7 @@ pub fn stage_with(
     }
 
     // The keys, once, and the MAC, before anything else is read. A refused setting runs no
-    // derivation (AM-P-005).
+    // derivation.
     let encryption = head.manifest.encryption.as_ref();
     let (sealing, checked) = match (passphrase, encryption, head.mac.as_ref()) {
         (Some(passphrase), Some(encryption), Some(mac)) => {
@@ -1054,7 +1051,7 @@ pub fn stage_with(
 
     // Owner-only from its make, whatever the umask: no other user enters the staged tree, whatever
     // modes the archive gives the directories in it, so nothing comes into it between the checks
-    // below and the opens of its databases (review PB-Y-002).
+    // below and the opens of its databases.
     let directory = {
         use std::os::unix::fs::PermissionsExt as _;
         tempfile::Builder::new()
@@ -1108,11 +1105,10 @@ pub fn stage_with(
     };
     // Entry by entry, so a kind that no backup writes is refused before `tar` writes it. The
     // bound above counts the bytes that the archive stores, and a sparse entry stores a few and
-    // unpacks to as many as its header says (AM-X-001). A backup writes plain files alone, so a
+    // unpacks to as many as its header says. A backup writes plain files alone, so a
     // link of either kind is refused here too: a hard link in place of one of two equal listed
     // files passes their sizes and checksums, a link that a later entry overwrites leaves no
-    // trace for the walk below, and a symbolic link can point out of the staging directory
-    // (AM-Y-001).
+    // trace for the walk below, and a symbolic link can point out of the staging directory.
     for entry in reading.entries().map_err(unpacking)? {
         let mut entry = entry.map_err(unpacking)?;
         let kind = entry.header().entry_type();
@@ -1303,11 +1299,11 @@ pub fn put_in_place(staged: &Staged, root: &PinnedRoot) -> Result<Vec<PathBuf>, 
     for entry in &staged.manifest.entries {
         // A secret nobody could open stays in the archive rather than being written
         // back as ciphertext, which would look like a key and not be one. A query log that the
-        // plan leaves out stays there too (task 18c).
+        // plan leaves out stays there too.
         if staged.left_in_archive(&entry.path) {
             continue;
         }
-        // The copy of the serial witness is merged, and never put in place (ADR-317 point 2).
+        // The copy of the serial witness is merged, and never put in place.
         if under_witness_copy(&entry.path) {
             continue;
         }
@@ -1365,7 +1361,7 @@ fn put_file(staged: &Staged, root: &PinnedRoot, entry: &Entry) -> Result<(), Sto
     let database = is_database(&entry.path);
     if database {
         // The rollback journal too: a hot journal of the store that was here would roll its pages
-        // back over the restored file at the next open (task 18a).
+        // back over the restored file at the next open.
         for beside in SIDE_FILES {
             let mut leftover = name.to_os_string();
             leftover.push(beside);
@@ -1646,7 +1642,7 @@ pub fn would_remove_directories(
 }
 
 /// The record of the lists that a pass of the watcher owes and its name before its rename, in the
-/// order a restore deletes them (task 10d).
+/// order a restore deletes them.
 const PENDING_LISTS_NAMES: [&str; 2] = [PENDING_LISTS, PENDING_LISTS_NEW];
 
 /// The record of the lists that a pass of the watcher owes and its new copy that stand under
@@ -1713,7 +1709,7 @@ pub fn remove_pending_lists(root: &PinnedRoot) -> Result<(), StoreError> {
 }
 
 /// The names of the store of the times of records and of its side files, in the order a restore
-/// deletes them (ADR-307 point 8): the store first, then its `-wal`, its `-shm` and its
+/// deletes them: the store first, then its `-wal`, its `-shm` and its
 /// `-journal`. The store is in WAL mode, so a `-journal` is what a switch of the journal mode that
 /// a crash cut short leaves, and SQLite replays it into a store that opens beside it. A crash
 /// between the deletes leaves side files with no store, which the next start moves aside before
@@ -1769,7 +1765,7 @@ pub fn record_times_blockers(root: &PinnedRoot) -> Result<Vec<PathBuf>, StoreErr
 
 /// Delete the store of the times of records, then its `-wal`, its `-shm` and its `-journal`, through the pinned
 /// state root, and flush the state root, under the mark of the restore and before any file is
-/// replaced (ADR-307 point 8). The times are this node's: an archive carries none, so after a
+/// replaced. The times are this node's: an archive carries none, so after a
 /// restore every time is unknown, and no row of the installation that was here stays beside the
 /// records of the archive. A name that is not there is passed over, so a run after a crash
 /// deletes what the run before left, and flushes the deletes that it made and did not flush.
@@ -2243,7 +2239,7 @@ pub mod stops {
 
     /// End the process at the step `step` of a restore, where `TADORU_TEST_RESTORE_ABORT` names
     /// it, as a crash there would: no unwind, and no close of a database. A line on standard error
-    /// says first that the step was reached, for the test that waits for it (task 18c).
+    /// says first that the step was reached, for the test that waits for it.
     pub fn abort_at(step: &str) {
         if std::env::var("TADORU_TEST_RESTORE_ABORT").is_ok_and(|named| named == step) {
             eprintln!("reached {step}");
@@ -2411,7 +2407,7 @@ fn check_path(path: &Path) -> Result<(), StoreError> {
     // (R-W17B-001). Every name that a restore treats in a special way is a first part: the locks,
     // the witness, the databases, the generations, the secret directories and `witness-copy`.
     // A part below it can be outside ASCII, as the name of a file of the configuration root in
-    // a generation (decision 89).
+    // a generation.
     let raw = path.as_os_str().as_encoded_bytes();
     let first_raw = raw.split(|byte| *byte == b'/').next().unwrap_or_default();
     if !first_raw.is_ascii() {
@@ -2454,12 +2450,12 @@ fn check_path(path: &Path) -> Result<(), StoreError> {
     }
 
     // Where a database can open or be put in place, so anywhere but under `generations/`: every
-    // part in ASCII, since a volume that folds Unicode takes `control.ſqlite-wal` as a side file
-    // (review PB-X-001), and no side file of a database, which no backup writes, since each
+    // part in ASCII, since a volume that folds Unicode takes `control.ſqlite-wal` as a side file,
+    // and no side file of a database, which no backup writes, since each
     // database goes in through the online backup of SQLite as one file. A planted log beside a
     // database that the restore opens is read over it, with rows of another store (task 18a of
     // `11-console-parity/04-logs-and-stats.md`). A file of the config root keeps any name below
-    // `generations/` (review PB-A-002).
+    // `generations/`.
     if database_place(path) {
         if !path.as_os_str().is_ascii() {
             return Err(refused(OUTSIDE_ASCII_REFUSAL));
@@ -2499,7 +2495,7 @@ const RECORD_TIMES_REFUSAL: &str = "is the store of the times of records of a no
 /// Why an archive that holds a side file of a database is refused, after the name.
 const SIDE_FILE_REFUSAL: &str = "is a side file of a database, which no backup writes";
 
-/// The refusal of an entry of an archive that its manifest does not list (AM-P-002).
+/// The refusal of an entry of an archive that its manifest does not list.
 const UNLISTED_REFUSAL: &str = "is in the archive and not in its manifest, which no backup writes";
 
 /// Why an archive with a name outside ASCII where a database can open is refused, after the name.
@@ -2518,10 +2514,10 @@ fn side_file(name: &str) -> bool {
 
 /// Why `first`, the first part of a path in an archive folded to lowercase, names a file or a
 /// directory of the node that no archive holds, or `None`. One rule for the paths of the manifest
-/// and for the entries that `tar` unpacked (review PB-P-009).
+/// and for the entries that `tar` unpacked.
 fn reserved(first: &str) -> Option<&'static str> {
     // The locks of the node: their holders hold an inode, and a file put back over one is another
-    // lock (ADR-151, ADR-176). No archive that this writes holds them. Compared case-blind: a
+    // lock. No archive that this writes holds them. Compared case-blind: a
     // volume that ignores case makes `OWNER.SQLITE` the lock itself (C-001).
     if [
         crate::prune_lock::FILE,
@@ -2535,24 +2531,24 @@ fn reserved(first: &str) -> Option<&'static str> {
     }
     // The serial witness of the node, under each of its names and below them: a restore merges
     // the copy that the archive holds under `witness-copy/` into it, and never puts a file in its
-    // place (ADR-194 Decision 13, ADR-317). No backup writes an entry at one of these names.
+    // place. No backup writes an entry at one of these names.
     if first.starts_with(crate::witness::FILE) {
         return Some(
             "is the serial witness of the node, which a restore merges and never replaces",
         );
     }
     // The file of the zone clock, under each of its names and below them: `aging.clock`, its `.new`
-    // and its `.damaged` copy. It belongs to the node, no backup writes it, and a restore keeps it
-    // (`05-storage-layout.md`). A planted entry could end a hold of the resume, or replace the copy
-    // that a person keeps (decision 517, review ZC2-A-008).
+    // and its `.damaged` copy. It belongs to the node, no backup writes it, and a restore keeps it.
+    // A planted entry could end a hold of the resume, or replace the copy
+    // that a person keeps.
     if first.starts_with(ZONE_CLOCK_FILE) {
         return Some(
             "is the file of the zone clock of the node, which no archive holds and a restore keeps",
         );
     }
     // The times of records, under each name of the store, its side files and the names that a
-    // start moves it to: they are this node's, no backup writes them, and a restore deletes them
-    // (ADR-307 point 8). A planted entry would put rows of another installation in place, as times
+    // start moves it to: they are this node's, no backup writes them, and a restore deletes them.
+    // A planted entry would put rows of another installation in place, as times
     // that no change of this node gave.
     if first.starts_with(crate::record_times::FILE) {
         return Some(RECORD_TIMES_REFUSAL);
@@ -2577,21 +2573,21 @@ fn reserved(first: &str) -> Option<&'static str> {
         );
     }
     // The place of the query log and its `.new`: an archive must not plant where the store of this
-    // node is (ADR-340 point 8, review LG-A-006).
+    // node is.
     if first.starts_with(crate::telemetry::place_file::PLACE_FILE) {
         return Some(
             "is the record of the place of the query log of the node, which no archive holds and a \
              restore leaves as it is",
         );
     }
-    // The log files of the node, which the prune of the logs counts (ADR-339).
+    // The log files of the node, which the prune of the logs counts.
     if first == LOGS {
         return Some(
             "is the directory of the log files of the node, which no archive holds and a restore \
              leaves as it is",
         );
     }
-    // The marker of a reset of the query log in memory (task 16e), and the directory of a store in
+    // The marker of a reset of the query log in memory, and the directory of a store in
     // memory. They live in the runtime root, and no backup writes either.
     if first.starts_with(crate::telemetry::reset::MARKER) || first.starts_with("telemetry-") {
         return Some("is a file of the query log in memory, which no archive holds");
@@ -2599,7 +2595,7 @@ fn reserved(first: &str) -> Option<&'static str> {
     None
 }
 
-/// The directory of the log files of a node, at the root of the state root (ADR-339).
+/// The directory of the log files of a node, at the root of the state root.
 const LOGS: &str = "logs";
 
 /// Refuse what `tar` unpacked beside the manifest, whether the manifest lists it or not, before any
@@ -2616,7 +2612,7 @@ const LOGS: &str = "logs";
 ///   manifest lists to another place, under any spelling on a volume that ignores case; and any
 ///   entry that `manifest` does not list, or a directory that holds none that it lists. A check of
 ///   the staged files reads them by the directory, so such an entry would change what it checks
-///   with no change to the MAC (ADR-380, AM-P-002).
+///   with no change to the MAC.
 ///
 /// Each refusal names the path inside the archive, never where a link points.
 fn unpacked_entries(staging: &Path, manifest: &Manifest, mac: bool) -> Result<(), StoreError> {
@@ -2754,7 +2750,7 @@ fn unpacked_entries(staging: &Path, manifest: &Manifest, mac: bool) -> Result<()
 /// The side files of each database that a restore puts in place, as they stand in the state root
 /// of `root`, where one is no file and no link: a directory, say, which the restore cannot remove
 /// before it renames the database in. Read before the mark, so such a name refuses the restore
-/// before anything is replaced, and the preview names it (review PB-A-004). A database that the
+/// before anything is replaced, and the preview names it. A database that the
 /// restore leaves sealed, and the copy of the witness, are not put in place, and are passed over.
 ///
 /// # Errors
@@ -2822,7 +2818,7 @@ pub const COPIES: &str = "overwritten";
 pub const PROJECTION: &str = "projected.toml";
 
 /// The record of the lists of a pass of the watcher that wait for their commands, at the root of
-/// the state root (task 10d of `11-console-parity/02-allow-and-block-lists.md`). `config` writes
+/// the state root. `config` writes
 /// it, and names it by this.
 pub const PENDING_LISTS: &str = "pending-lists.toml";
 
@@ -3374,7 +3370,7 @@ mod tests {
     /// A state root with a database, a generation and a secret in it.
     ///
     /// No config root: an archive carries the generation, which is what the server runs,
-    /// and a restore writes the config root from it (ADR-013).
+    /// and a restore writes the config root from it.
     pub(super) fn a_server() -> (tempfile::TempDir, What) {
         let dir = tempfile::tempdir().unwrap();
         let state_root = dir.path().join("state");
@@ -3830,7 +3826,7 @@ mod tests {
 
     /// The MAC entry of `text`, the bytes of `manifest`, signed with [`PASSPHRASE`] as a backup
     /// signs it, where the manifest names keys: the crafted archive of a test that knows the
-    /// passphrase, so each check after the MAC is still reached (ADR-380).
+    /// passphrase, so each check after the MAC is still reached.
     pub(super) fn signed(
         writing: &mut tar::Builder<impl std::io::Write>,
         manifest: &Manifest,
@@ -4005,7 +4001,7 @@ mod tests {
     }
 
     /// No archive unpacks the serial witness of the node, at any of its names or spellings, so a
-    /// restore never puts a file in its place (ADR-317). The control: the copy under
+    /// restore never puts a file in its place. The control: the copy under
     /// `witness-copy/` stages, and the witness of the node keeps its octets.
     #[test]
     fn no_archive_unpacks_the_serial_witness_of_the_node() {
@@ -4059,7 +4055,7 @@ mod tests {
     }
 
     /// No archive unpacks the file of the zone clock, at any of its names or spellings, so a
-    /// restore never puts a file in its place (decision 517). The control: a backup of a node
+    /// restore never puts a file in its place. The control: a backup of a node
     /// whose state root holds the file carries none of it, and its archive stages, and the file
     /// of the node keeps its octets.
     #[test]
@@ -4181,7 +4177,7 @@ mod tests {
     /// (Kelvin sign) as the lock of the accounts, which the ASCII fold misses (R-W17B-001). The
     /// live witness and the lock keep their octets and their inodes. The controls: the archive of
     /// ASCII names stages, and so does one with `generations/1/notes-é.md`, a file of the
-    /// configuration root that a generation can hold (decision 89). Breaks: the ASCII fold alone
+    /// configuration root that a generation can hold. Breaks: the ASCII fold alone
     /// stages both aliases, and a refusal of every path outside ASCII refuses the second control.
     #[test]
     fn a_first_part_outside_ascii_is_refused_before_any_other_check() {
@@ -4311,7 +4307,7 @@ mod tests {
         let checksum = manifest.entries[first].blake3.clone();
         manifest.entries[first].blake3 = manifest.entries[second].blake3.clone();
         manifest.entries[second].blake3 = checksum;
-        // The sizes too, which a restore checks before the checksums (AM-X-001).
+        // The sizes too, which a restore checks before the checksums.
         let bytes = manifest.entries[first].bytes;
         manifest.entries[first].bytes = manifest.entries[second].bytes;
         manifest.entries[second].bytes = bytes;
@@ -4868,7 +4864,7 @@ mod tests {
 
     /// The copies of overwritten edits belong to the machine and stay until the operator deletes
     /// them, so the archive does not carry `overwritten/` and a restore neither names, replaces nor
-    /// sweeps it (`03-config-store-and-api/05-file-watcher.md`).
+    /// sweeps it.
     #[test]
     fn the_archive_and_the_restore_leave_the_copies_of_overwritten_edits_alone() {
         let (dir, what) = a_server();
@@ -5025,7 +5021,7 @@ mod tests {
 
     /// An archive that names the store of the times of records, a side file of it, or a name that a
     /// start moves it to, in any case, is refused, so a crafted archive cannot put rows of another
-    /// installation in place after the restore deleted them (ADR-307 point 8). A backup carries
+    /// installation in place after the restore deleted them. A backup carries
     /// none of them, the query log asked for too. The control: the archive as written stages.
     /// Breaks: drop the refusal of the name, or list the store among the databases.
     #[test]
@@ -5101,7 +5097,7 @@ mod tests {
     }
 
     /// [`with_unlisted`] of the file `path` of the state root with `bytes` in it, which the
-    /// manifest lists too, signed: an entry that a restore takes (AM-P-002).
+    /// manifest lists too, signed: an entry that a restore takes.
     pub(super) fn with_listed(from: &Path, to: &Path, path: &str, bytes: &[u8]) {
         let mut manifest = manifest_of(from).unwrap();
         manifest.entries.push(Entry {
@@ -5179,7 +5175,7 @@ mod tests {
             let error = stage(&crafted, "0.1.0", what.passphrase.as_ref())
                 .expect_err(case)
                 .to_string();
-            // A hard link is refused as a link before it is unpacked (AM-Y-001).
+            // A hard link is refused as a link before it is unpacked.
             let words = match case {
                 "a hard link" => "record_times.sqlite is a hard link, which no backup writes",
                 _ => "times of records of a node",
@@ -5263,7 +5259,7 @@ mod tests {
         );
     }
 
-    /// An archive holds `auth.sqlite` as the backup's copy of it ended (ADR-328 point 5). Sessions
+    /// An archive holds `auth.sqlite` as the backup's copy of it ended. Sessions
     /// pruned before the backup leave nothing in it, not even in the pages that their prune freed,
     /// and sessions pruned after the copy of the databases and before the archive is written are in
     /// it. Break: `FAST` for `auth.sqlite`, and the freed pages of the copy keep the sessions
@@ -5823,7 +5819,7 @@ mod tests {
 
     /// A backup holds the lock of the prune while it copies: it waits for a prune that holds the
     /// lock, a prune that tries it after the copy of the databases gets nothing, and the lock is
-    /// free once the backup is done (ADR-151). Review found a test that passed with a hold let go
+    /// free once the backup is done. Review found a test that passed with a hold let go
     /// at once.
     #[test]
     fn a_backup_holds_the_lock_of_the_prune_while_it_copies() {
@@ -5895,7 +5891,7 @@ mod tests {
 
     /// No archive is written into the state root, where its rename could take the name of a lock
     /// that a process holds, and no archive unpacks a lock of the node, at any spelling of its
-    /// name. Review found both ways to replace `prune.lock` (ADR-151).
+    /// name. Review found both ways to replace `prune.lock`.
     #[test]
     fn no_archive_replaces_a_lock_of_the_node() {
         let (dir, what) = a_server();

@@ -2,8 +2,8 @@
 //! L2d4 of `09-authoritative-zones/10-dynamic-updates-later.md`).
 //!
 //! A row of the ledger answers a repeat of its id while it stands, and an ACME add retries with
-//! the same id, so a row must stay 7 days of real time after it finishes (ADR-157 point 5). The
-//! store keeps that guarantee with a stamp of its own (ADR-166): each batch stamps the rows that
+//! the same id, so a row must stay 7 days of real time after it finishes. The
+//! store keeps that guarantee with a stamp of its own: each batch stamps the rows that
 //! finished with the frame time of this process, and deletes a row once the frame time is 7 days
 //! and 1 hour past its stamp. The frame is the wall time and the instant of the first batch of
 //! the process. Every stamp and cutoff of one process holds the same wall time, so its error

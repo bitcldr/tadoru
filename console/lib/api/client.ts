@@ -53,7 +53,7 @@ client.setConfig({ baseUrl: BASE_URL, throwOnError: false })
 
 // Every call asks for JSON, unless it asks for another type. A change to the
 // origin of the console sends the forgery token of the store, which lives in
-// memory only (ADR-003). A call can name another base URL or a whole URL, and
+// memory only. A call can name another base URL or a whole URL, and
 // the token never goes there.
 client.interceptors.request.use((request, options) => {
   generations.set(options, session.generation())
@@ -87,7 +87,7 @@ type Answer<T> = { data?: T; error?: unknown; response?: Response }
 // - A body of a success that does not parse throws a SyntaxError in the
 //   client: a bad body.
 // - Any other throw, such as no answer, or an abort or a break in the middle
-//   of the body: a network problem (ADR-023). This holds for the body of an
+//   of the body: a network problem. This holds for the body of an
 //   answer that is not 2xx too, so a 503 cut by a deadline stays unknown.
 // - An answer that is not 2xx: the problem of its body. The client gives the
 //   body as a JSON value or a string, never as an Error.

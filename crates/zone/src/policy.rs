@@ -1,9 +1,8 @@
-//! The update policy of a zone: who can change which names and types of it with an RFC 2136 update
-//! (`docs/09-authoritative-zones/05-dynamic-updates.md`, ADR-071).
+//! The update policy of a zone: who can change which names and types of it with an RFC 2136 update.
 //!
 //! The policy lives here rather than in `config` because two places check it: `pipeline` before an
 //! update waits in the queue, and `config` under the lock of the zone. Neither depends on the
-//! other, and both reach `zone` (ADR-073). `config` reads it from `zone.toml`, and this module holds
+//! other, and both reach `zone`. `config` reads it from `zone.toml`, and this module holds
 //! what it read, and says whether it covers an update ([`Zone::allows`]).
 
 use std::collections::HashSet;
@@ -23,7 +22,7 @@ thread_local! {
 
 impl Zone {
     /// Whether the policy of the zone lets `sender` make `update`, which came over UDP where `udp`
-    /// says so (`09-authoritative-zones/05-dynamic-updates.md`, ADR-071).
+    /// says so.
     ///
     /// The rules whose `from` holds the sender, and which take UDP where the update came over it,
     /// are the rules of this update. Each record of both sections must be covered by one of them.
@@ -61,7 +60,7 @@ impl Zone {
 
     /// The rules of this zone of `sender`, over UDP where `udp` says so, the rules of an update of
     /// that sender as [`Zone::allows`] reads them: none for a zone without a policy. A refresh of
-    /// aging takes them once for its update (ADR-167). Review found a refresh that read every rule
+    /// aging takes them once for its update. Review found a refresh that read every rule
     /// for each record that it moved (A3F-001).
     pub(crate) fn rules_of(&self, sender: IpAddr, udp: bool) -> Vec<&UpdateRule> {
         self.policy
@@ -133,7 +132,7 @@ impl UpdatePolicy {
         (!rules.is_empty()).then_some(Self { rules, aging: None })
     }
 
-    /// The same policy with `aging`, or with none for `None` (ADR-156).
+    /// The same policy with `aging`, or with none for `None`.
     pub fn with_aging(self, aging: Option<Aging>) -> Self {
         Self { aging, ..self }
     }
@@ -181,7 +180,7 @@ impl UpdatePolicy {
 }
 
 /// `[update.aging]` of `zone.toml`: how long a record that an update added keeps its time before a
-/// refresh moves it, and how long after that the record goes where nobody refreshes it (ADR-156).
+/// refresh moves it, and how long after that the record goes where nobody refreshes it.
 /// [`Aging::new`] is the one way to make one, so each interval is within its bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Aging {
@@ -220,9 +219,9 @@ impl Aging {
     }
 }
 
-/// One reading of the clock of aging (ADR-156 point 9), for one update. The applier reads it once,
+/// One reading of the clock of aging, for one update. The applier reads it once,
 /// under its lock, for a client update of a zone with `[update.aging]`, and hands it to
-/// [`Zone::update_aged`]. The clock that gives it is A6a's (`10-dynamic-updates-later.md`).
+/// [`Zone::update_aged`]. The clock that gives it is A6a's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgingNow {
     /// The clock runs: a new record takes this time, and an open gate moves times to it.
@@ -275,7 +274,7 @@ impl UpdateRule {
     }
 
     /// Whether the rule takes an update over UDP, where a sender can forge its address. `false`
-    /// unless the rule says so (ADR-071).
+    /// unless the rule says so.
     pub fn udp(&self) -> bool {
         self.udp
     }
@@ -412,7 +411,7 @@ mod tests {
     }
 
     /// Each interval of aging is from 1 hour to 365 days, both ends taken, and a policy keeps the
-    /// aging that it is given (ADR-156).
+    /// aging that it is given.
     #[test]
     fn an_interval_of_aging_is_from_an_hour_to_a_year() {
         let hour = Duration::from_secs(3_600);

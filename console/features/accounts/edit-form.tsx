@@ -22,7 +22,7 @@ type EditProps = {
   onClose: () => void
 }
 
-// "Edit" in the form drawer (ADR-049): the name, the shown name and the role
+// "Edit" in the form drawer: the name, the shown name and the role
 // of an account. The form sends only the fields that changed. With no
 // change, it sends nothing.
 export function EditAccountDialog({ account, onClose }: EditProps) {

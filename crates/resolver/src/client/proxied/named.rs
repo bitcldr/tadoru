@@ -1,5 +1,5 @@
 //! The upstreams of the named form: an encrypted entry with no address, `Addresses::ByProxy`, which
-//! a SOCKS5 proxy reaches by its name (`11-console-parity/08-outbound-proxy.md`, task 12, ADR-346).
+//! a SOCKS5 proxy reaches by its name.
 //! Each name is under `.invalid`, so no resolver of this machine knows it, and
 //! [`a_named_upstream_looks_up_nothing_on_this_machine`] watches the lookups of the process.
 
@@ -71,7 +71,7 @@ async fn a_named_upstream_asks_through_socks5_with_its_name() {
     assert_eq!(doh.names.lock().unwrap().as_slice(), [PROXIED]);
 }
 
-/// TLS checks the name of a named upstream (review PF-P-003). The origin's certificate is trusted
+/// TLS checks the name of a named upstream. The origin's certificate is trusted
 /// by the client and holds another name, `other.proxied.invalid`, so the handshake fails with
 /// `Certificate`, "the name does not match", on a client of its own and so a pool of its own. The
 /// control, an upstream named `other.proxied.invalid` on a fresh client that trusts the same root,
@@ -155,15 +155,15 @@ const MARKER: &str = "TADORU_LOOKUP_MARKER";
 /// What the inner run writes to the marker.
 const PASSED: &str = "passed";
 
-/// A named upstream makes no lookup of this machine, on success and on a refusal of the proxy
-/// (review PF-P-001). A lookup of the system leaves no trace in the counters of this crate, so the
+/// A named upstream makes no lookup of this machine, on success and on a refusal of the proxy.
+/// A lookup of the system leaves no trace in the counters of this crate, so the
 /// test runs in a network namespace of its own ([`harness`]). There `/etc/resolv.conf` names a
 /// fake DNS server on loopback, `/etc/nsswitch.conf` reads `hosts: files dns`, and the sockets of
 /// nscd and of systemd-resolved are hidden. Every query to the fake counts. A control lookup first
 /// proves that the fake sees the lookups of the process. Then DoT and DoH succeed through the fake
 /// SOCKS5 proxy, and DoT fails at a refusal of the proxy, and the fake DNS server counts no query.
 /// The inner run writes a marker once its asserts passed, and the outer run reads it, so a run that
-/// ran no test fails (review PF-A-001).
+/// ran no test fails.
 ///
 /// It needs unprivileged user namespaces, `unshare` and `ip`, so `cargo test` leaves it out. The
 /// job `lookups` of `scheduled.yml` runs it on Sunday, with

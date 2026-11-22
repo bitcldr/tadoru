@@ -1,5 +1,4 @@
-//! The names of the files of a set that a command writes, held to one identity on every volume
-//! (`docs/12-zone-replication/01-serial-witness.md`, task 17a3, decision 106).
+//! The names of the files of a set that a command writes, held to one identity on every volume.
 //!
 //! A volume that folds Unicode case and normalization, such as APFS or HFS+, takes `ſ.md` (long s)
 //! for `s.md`, and a volume that ignores case takes `Notes.md` for `notes.md`. Two such names in

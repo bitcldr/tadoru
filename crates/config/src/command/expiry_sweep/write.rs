@@ -1,8 +1,8 @@
-//! The writes of an expiry sweep (task 20 of `11-console-parity/01-zone-editing.md`): the row of
+//! The writes of an expiry sweep: the row of
 //! the ledger, the first journal of a zone that has none, the row of the serial witness, the
 //! append, the publish and the finish of the ledger.
 //!
-//! The row of the witness is the last write before the append (ADR-194 Decision 5), as for every
+//! The row of the witness is the last write before the append, as for every
 //! writer of a journal that serves at once. A crash before the row of the ledger leaves nothing. A
 //! crash after it and before the append leaves the row at `received` with no frame, which the next
 //! start fails, and where the row of the witness is written, the zone behind it, which the serve
@@ -168,7 +168,7 @@ impl ConfigManager {
             return crashed();
         }
         // Every failure from here to the append sets the row `failed` with its reason, where the
-        // ledger takes it (review SW-P-003).
+        // ledger takes it.
         let settled = |reason: String| ExpiryOutcome::Failed {
             recorded: self.settle_failed(&command.id, &reason, now),
             reason,
@@ -181,7 +181,7 @@ impl ConfigManager {
                 Err(failure) => return settled(failure.to_string()),
             },
         };
-        // The row of the witness, the last write before the append (ADR-194 Decision 5). A
+        // The row of the witness, the last write before the append. A
         // failure writes no frame, and the reload of the witness says which row stands.
         if let Written::Row { row, .. } = written
             && let Err(error) = self.write_writer_row(id, row)
@@ -279,7 +279,7 @@ impl ConfigManager {
     }
 
     /// Set the row of sweep `id` `failed` with `reason`. `SweepRecorded::Received` where the ledger
-    /// does not say that it took (review SW-P-003).
+    /// does not say that it took.
     fn settle_failed(&self, id: &CommandId, reason: &str, now: i64) -> SweepRecorded {
         let settle = || {
             #[cfg(test)]

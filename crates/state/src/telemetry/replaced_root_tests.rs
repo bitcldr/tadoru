@@ -1,12 +1,12 @@
 //! A start in memory under a runtime root that replaced the one of its store, in one boot (task 17e
 //! of `11-console-parity/04-logs-and-stats.md`, decisions 815 and 825): the record keeps the store
 //! under the old root as its old copy, rather than write the new root over it. The record keeps one
-//! old copy only, and says so where it cannot keep another (review RE-P-002). Each test checks that
+//! old copy only, and says so where it cannot keep another. Each test checks that
 //! the old store keeps its bytes. The mount is a temporary directory with a fake of its kind and
 //! figures, as for the tests of task 16.
 //!
 //! The lines of a start come from [`placing::record`], which these tests call on their own thread,
-//! under a subscriber that keeps the log, with the same steps as the writer (review RE-P-003). The
+//! under a subscriber that keeps the log, with the same steps as the writer. The
 //! report of the health comes from a start of the writer after it.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -259,9 +259,9 @@ fn another_boot_or_one_not_known_keeps_no_old_copy() {
 /// The record keeps one old copy only. Here it keeps the copy on the disk that a change to memory
 /// left, and the runtime root is then replaced: the copy on the disk stays recorded and reported,
 /// and the line of an old copy that the record cannot keep comes once, with the name of the store
-/// under the old root, and no line that promises its report (review RE-P-006). A record that fails
+/// under the old root, and no line that promises its report. A record that fails
 /// before its rename leaves the file as found, says neither line, and the look before the open
-/// still holds the copy on the disk (review RE-P-005). Breaks: let the new evidence replace the
+/// still holds the copy on the disk. Breaks: let the new evidence replace the
 /// copy on the disk; say the line of a replaced root where the record cannot keep it.
 #[test]
 fn a_record_that_keeps_a_copy_on_the_disk_says_that_it_cannot_keep_another() {
@@ -370,7 +370,7 @@ fn a_change_to_the_disk_says_the_older_copy_that_it_drops() {
 /// with no line of a replaced root: the file does not keep the old store yet. A retry that writes
 /// it keeps the old store and says the line once. A rename whose sync of the state root fails keeps
 /// the log off, holds the new record, and watches it, so the old store is reported meanwhile; the
-/// next start writes nothing (review RE-P-005). The old store keeps its bytes. Breaks: say the line
+/// next start writes nothing. The old store keeps its bytes. Breaks: say the line
 /// before the write; run the log on a record that is not durable.
 #[test]
 fn a_record_of_a_replaced_root_that_fails_is_taken_again() {
@@ -442,7 +442,7 @@ fn a_reboot_ends_the_record_of_a_replaced_root() {
 /// The store that runs has the id of the old store, under the new root. A read that fails at its
 /// directory, before or after the store opens, never names that directory as an old copy: the
 /// report names one only where the look proved it the directory of the record, apart from the
-/// store that runs (review RE-P-001). The control: the old root back at its path, with the store
+/// store that runs. The control: the old root back at its path, with the store
 /// that runs elsewhere, names the old directory where a read of an entry in it fails. Break: name
 /// the directory at the name on any failure, as before task 17e.
 #[test]
@@ -515,7 +515,7 @@ fn a_read_that_fails_never_names_the_store_that_runs() {
 /// The rules of the pending record, each written by hand: the root, the found record and its
 /// pending record, the boot, the runtime root and the directory, with an older cleanup in memory,
 /// the old root back at its path, and an older copy of another id under the runtime root that holds
-/// the store, which its path does not hold (reviews RE-P-004 and RE-Y-101). Break: any rule left
+/// the store, which its path does not hold. Break: any rule left
 /// out changes a row; hold a cleanup by its runtime root alone, with no id, and the last changes.
 #[test]
 fn the_pending_record_follows_its_rules() {
@@ -719,7 +719,7 @@ fn the_pending_record_follows_its_rules() {
 /// the server stopped: the start makes its directory anew there, at the path of that old copy. The
 /// old copy is gone, so the record keeps the store of between as its old copy, says the line of a
 /// replaced root once, and no line of an old copy that it cannot keep. The look then keeps the
-/// record (review RE-A-101). Break: keep the old copy by its identity alone, and the record keeps
+/// record. Break: keep the old copy by its identity alone, and the record keeps
 /// it at the path of the store that runs, whose first look ends the record as an overlap, so the
 /// store of between is never reported.
 #[test]
@@ -783,7 +783,7 @@ fn an_older_copy_that_is_gone_is_not_said() {
 /// A copy in memory of another boot is gone, whatever stands at its name now, before any read: a
 /// directory at its name with the identity that the record keeps, as the system can give it again
 /// after a reboot, and a read in it that fails, never name that directory, at a start or in the
-/// look of a restore (review RE-X-101). Break: read the old place before the judgement of the boot,
+/// look of a restore. Break: read the old place before the judgement of the boot,
 /// and the failure names the directory of this boot as the old copy.
 #[test]
 fn a_copy_of_another_boot_is_gone_before_any_read() {

@@ -2,7 +2,7 @@
 //!
 //! In `core` beside [`crate::ClientTarget`], because the route of `api` and `tadoru dig` check one
 //! set of rules: `api` refuses a field with a `422`, and `tadoru dig` builds the query of `resolver`
-//! from the same types (`11-console-parity/03-dns-client.md`, "The request", ADR-338).
+//! from the same types.
 
 use std::time::Duration;
 

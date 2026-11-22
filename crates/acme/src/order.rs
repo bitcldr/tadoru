@@ -350,8 +350,8 @@ pub enum Step {
     Respond { challenge: Challenge, then: Request },
     /// Publish the record of each of these DNS-01 challenges and wait until the name servers hold
     /// them, then send the request that asks the authority to check the first. A name and its
-    /// wildcard share one record name, so every record of the order stands before any check starts
-    /// (`09-authoritative-zones/09-acme-dns01.md`). The machine then asks for each other check in
+    /// wildcard share one record name, so every record of the order stands before any check starts.
+    /// The machine then asks for each other check in
     /// turn, and polls the authorizations after the last.
     Publish {
         challenges: Vec<Challenge>,
@@ -792,7 +792,7 @@ impl<'a> Order<'a> {
                 match named.is_empty() {
                     true => String::from("the order names no identifiers"),
                     // The names of the order are text of the authority, so the problem names the
-                    // ones this server asked for alone (task 8s).
+                    // ones this server asked for alone.
                     false => format!(
                         "the order is for other names than this server asked for, which are {}",
                         planned.join(", ")
@@ -1221,7 +1221,7 @@ impl<'a> Order<'a> {
 fn read<T: for<'de> Deserialize<'de>>(body: &[u8], step: &'static str) -> Result<T, Problem> {
     serde_json::from_slice(body)
         // The place of the error alone: the message of `serde_json` can quote a value of the
-        // authority (task 8s).
+        // authority.
         .map_err(|error| {
             Problem::client(
                 step,
@@ -1447,7 +1447,7 @@ mod tests {
                 panic!("{says}: the order is refused");
             };
             assert!(problem.detail().contains(says), "{}", problem.detail());
-            // The names of the order are text of the authority (task 8s).
+            // The names of the order are text of the authority.
             assert!(
                 !problem.detail().contains("hunter2"),
                 "{}",

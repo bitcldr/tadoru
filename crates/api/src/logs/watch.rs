@@ -1,5 +1,5 @@
 //! The deadline of the delivery of a body that the server holds in memory, such as a page of the
-//! log (`11-console-parity/04-logs-and-stats.md`, task 8b, decisions 473, 474 and 521).
+//! log.
 //!
 //! A page of `GET /api/logs`, which task 8b2 adds, holds a permit of the reads and up to 1.38 MiB.
 //! A client that takes no byte of it, or a stream of HTTP/2 whose window stays shut, would hold
@@ -15,7 +15,7 @@
 //! GOAWAY on HTTP/2, so the streams in flight get up to the shutdown bound to finish, and the close
 //! after the answer on HTTP/1.1. At the bound the connection drops, and a stream that has not
 //! finished loses its answer. So a shared proxy of HTTP/2 keeps the answers of its other users
-//! where it gives their streams credit (decision 521). A client that holds back the credit of its
+//! where it gives their streams credit. A client that holds back the credit of its
 //! whole connection can keep a stream from finishing, and the server cannot override that.
 
 use std::pin::Pin;

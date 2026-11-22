@@ -24,9 +24,8 @@ const FORM: u8 = 6;
 pub(crate) struct AnswerIdentity {
     /// The upstreams, in the order the live rule compares them.
     upstreams: Vec<String>,
-    /// The bits of a client's address that go out (`05-recursive-resolver/08-ecs.md`), and the
-    /// networks that stand in for a client that sent no option, where the bits go out at all
-    /// (ADR-341 point 6, decision 306).
+    /// The bits of a client's address that go out, and the
+    /// networks that stand in for a client that sent no option, where the bits go out at all.
     send: Option<(SendBits, DeclaredNetwork)>,
     /// The walk: whether it serves the stub zones alone, the hints in written order, the
     /// minimisation mode, and the suffixes that never hear a client's subnet, sorted and
@@ -42,15 +41,15 @@ pub(crate) struct AnswerIdentity {
     /// Each stub zone that is on: its apex, where its servers come from, its `rebind_protection`
     /// and its `dnssec` word, sorted by apex. Another server, another rule, or a stub turned on or
     /// off moves the identity, so no answer, tailored answer, stale entry, failure hold or span of
-    /// the stub as it was answers for it as it is (`09-authoritative-zones/07-zone-types.md`).
+    /// the stub as it was answers for it as it is.
     stubs: Vec<(String, String, bool, &'static str)>,
     /// The rebinding switch, and the two lists that decide what it refuses.
     rebinding: bool,
     /// Whether answers are validated, and where they are, the `dnssec_sha1` word. An answer stored
     /// under one of the two is not an answer under the other: one carries signatures and a state,
-    /// and the other carries neither (`07-dnssec-validation/01-chain-of-trust.md`). The word decides
+    /// and the other carries neither. The word decides
     /// the state of a zone signed with SHA-1, so a Secure answer stored under `validate` is never
-    /// served under `insecure` (ADR-047).
+    /// served under `insecure`.
     dnssec: Option<&'static str>,
     inside: Vec<IpNet>,
     nat64: Vec<IpNet>,
@@ -76,7 +75,7 @@ pub(crate) struct AnswerIdentity {
 /// 15). A direct destination writes its text alone, the bytes of before, so the routes of the
 /// lists, of ACME and of the update check move no identity. `Route`'s `Debug` says whether a user
 /// is set and never the user: a user added or taken away moves the identity, and another user or
-/// another password does not (review PW-P-009). A destination that no route takes, which the check
+/// another password does not. A destination that no route takes, which the check
 /// of a revision refuses, writes its problem.
 fn destination(entry: &Forwarder, routes: &Routes) -> String {
     match routes.select(RequestKind::Forwarders, &Target::forwarder(entry)) {
@@ -94,15 +93,14 @@ impl AnswerIdentity {
     /// against the snapshot and the live rule drifting apart. The fields left out, and why:
     /// deadlines, lifetimes and limits change when an answer is fetched, not what it is; blocking,
     /// client groups and clients run on each answer as a query arrives, because the cache is
-    /// policy-neutral (ADR-015); local zones answer before the cache is read (ADR-004), and so do
+    /// policy-neutral; local zones answer before the cache is read, and so do
     /// `zone_query_from` and `built_in_zones`, which say who may ask them; and nothing stored
     /// depends on the log settings, on `recursion`, which says who may ask, or on
     /// `proxy_protocol_from`, which says who names the client. The designation is built into each
     /// answer at `_dns.resolver.arpa` as the query arrives, and the cache never holds it. The
     /// negative trust anchors are left out because the flushes do the work: each start, end and
     /// change of an entry flushes its tree, and the snapshot load drops that tree. Moving the
-    /// generation empties the whole cache for one name
-    /// (`07-dnssec-validation/04-trust-anchors.md`).
+    /// generation empties the whole cache for one name.
     pub(crate) fn of(settings: &Settings) -> Self {
         let Settings {
             deadline: _,
@@ -140,9 +138,9 @@ impl AnswerIdentity {
             stub_rules,
             zone_query_from: _,
             // Who may transfer a zone, as `zone_query_from` says who may ask it. No cached answer
-            // depends on it (`12-zone-replication/02-axfr.md`).
+            // depends on it.
             zone_transfer: _,
-            // How an IXFR is answered. A transfer is never cached (`12-zone-replication/03-ixfr.md`).
+            // How an IXFR is answered. A transfer is never cached.
             ixfr: _,
             built_in_zones: _,
             dnssec,
@@ -401,7 +399,7 @@ mod tests {
     /// The bytes of the settings of today, with the subnet off and with `ecs_send = "24/56"`,
     /// against the form as it is written: form 6, no upstream, the subnet slot, no walk, no
     /// forward, no stub, the rebinding switch on, no validation, two empty lists and no route
-    /// above. So a snapshot of the build before `ecs_network` reads back (decision 306). Break:
+    /// above. So a snapshot of the build before `ecs_network` reads back. Break:
     /// write the slot of a set network for an empty one.
     #[test]
     fn the_settings_of_today_keep_the_bytes_of_today() {
@@ -489,7 +487,7 @@ mod tests {
     /// The routes of the lists, of ACME and of the update check move no identity: their proxy
     /// carries no answer. The route of the forwarders does, for the ordinary list and for a
     /// `[[forward]]` alike, and so does a user set or taken away. Another user does not, and no
-    /// password is in the settings (review PW-P-009). A destination that the bypass list sends
+    /// password is in the settings. A destination that the bypass list sends
     /// direct writes the bytes of a direct one. Break: leave the route out of [`destination`], or
     /// write it for a direct destination.
     #[test]

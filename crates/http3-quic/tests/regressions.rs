@@ -1,7 +1,6 @@
 //! The seeds of the fuzz targets `frame_read` and `head_read`, written and held here, every input
 //! that ever failed them, replayed, and a sweep of streams made of pieces of frames, through the
-//! oracle of `tests/support/frame_read.rs` (ADR-367) and the rules of `tests/support/head_read.rs`
-//! (ADR-369).
+//! oracle of `tests/support/frame_read.rs` and the rules of `tests/support/head_read.rs`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

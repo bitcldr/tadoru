@@ -1,4 +1,4 @@
-//! The times of the records in the view of the zones (ADR-307 Decision 10, task 3): one shared map
+//! The times of the records in the view of the zones: one shared map
 //! per zone, published with the change that made it.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -133,7 +133,7 @@ fn a_map_of_another_version_gives_no_times() {
 
 /// The cost of a change of a zone of 99 990 records, near the most that one zone holds: the copy
 /// of its map, and an update with the store and without it. Not a gate; its numbers go into the
-/// report of the task (review RT3-P-007).
+/// report of the task.
 #[test]
 #[ignore = "a measurement, run by hand"]
 fn measure_the_copy_of_a_large_map() {

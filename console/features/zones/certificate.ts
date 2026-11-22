@@ -1,5 +1,5 @@
-// The data of a TLSA record from a certificate or a public key in PEM form
-// (03-record-fields.md, "A TLSA record from a certificate"). The PEM text
+// The data of a TLSA record from a certificate or a public key in PEM form.
+// The PEM text
 // never leaves the browser. Only the hex that these functions make goes in
 // the line of the record.
 import type { Phrase } from "../../lib/phrase.ts"

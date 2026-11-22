@@ -103,7 +103,7 @@ test("after saved, the form cannot save until the read again gives the tag of th
   const during = editDraft(request.draft, "resolution", "recurse")
   const after = afterSave("server", state(during), request.pending, { kind: "saved", revision: 42, stillStored: [] })
   // An edit made during the save waits: no tag of a read, so no save and no
-  // If-Match built from the revision of Applied (ADR-029).
+  // If-Match built from the revision of Applied.
   assert.equal(canSave(after.draft, changesOf(after.draft)), false)
   assert.equal(saveRequest(after.draft, []), null)
   // The read again of the saved revision gives its tag, keeps the edit, and
@@ -347,8 +347,7 @@ test("afterSave keeps a null picked during the save of another value", () => {
 
 // docs/07-parity/01-new-settings.md, "The access list": an edit of the
 // layout of the rows alone, which editDraft keeps while the user types, goes
-// with the save, because the saved value is the value that it gives
-// (CA-A-001).
+// with the save, because the saved value is the value that it gives.
 const ACCESS_BASE = { allow_recursion: ["10.0.0.0/8"] }
 
 function savedAccess(input: string) {

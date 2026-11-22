@@ -273,7 +273,7 @@ async fn a_list_of_sixteen_mebibytes_lands_and_one_byte_more_is_413() {
 
 /// The checks before the identity: an id that is not one is `404`, a query this route does not
 /// take is `400`, and a body that is not UTF-8 is `400 unreadable-body`. Nothing is recorded,
-/// with a key too, so the same key with a good request lands (review UR-P-006).
+/// with a key too, so the same key with a good request lands.
 #[tokio::test]
 async fn the_checks_before_the_identity_record_nothing() {
     let server = server("min_rules = 1\n", &[]);
@@ -527,7 +527,7 @@ async fn a_change_between_the_read_and_the_command_is_409() {
 }
 
 /// A keyed try of the same upload that lands while this one checks: this one answers the repeat,
-/// with the first `revision` and `command`, and lands nothing (review UR-P-005).
+/// with the first `revision` and `command`, and lands nothing.
 #[tokio::test]
 async fn a_keyed_try_that_lands_between_the_look_and_the_submit_is_a_repeat() {
     let server = server("min_rules = 1\n", &[]);
@@ -554,7 +554,7 @@ async fn a_keyed_try_that_lands_between_the_look_and_the_submit_is_a_repeat() {
 
 /// The same race where this try refuses: its snapshot has another source at the place, which a
 /// change takes out before the first try lands. The record of the refusal finds the key landed,
-/// and the answer is the repeat (review UR-P-005).
+/// and the answer is the repeat.
 #[tokio::test]
 async fn a_keyed_try_that_lands_between_the_look_and_the_refusal_is_a_repeat() {
     let server = server(B_SHARES, &[]);
@@ -596,7 +596,7 @@ async fn an_equal_upload_with_no_key_that_lands_first_is_409() {
 }
 
 /// A base that moves while a refusal waits is the `409` of the upload, with a key and without,
-/// and not the refusal of the old snapshot (review UR-P-005).
+/// and not the refusal of the old snapshot.
 #[tokio::test]
 async fn a_base_that_moves_during_a_refusal_is_409() {
     for key in [None, Some("moving-refusal")] {
@@ -626,8 +626,7 @@ async fn a_base_that_moves_during_a_refusal_is_409() {
 
 /// One deadline from the head of the request, before the proof of the caller: a proof held and a
 /// body that comes late use the time of the upload together, and past it the answer is
-/// `503 out-of-time` with nothing submitted. The control: the same body with no hold lands
-/// (review UR-P-001).
+/// `503 out-of-time` with nothing submitted. The control: the same body with no hold lands.
 #[tokio::test]
 async fn the_deadline_counts_from_the_head_before_the_proof() {
     let server = server("min_rules = 1\n", &[]);
@@ -645,7 +644,7 @@ async fn the_deadline_counts_from_the_head_before_the_proof() {
     assert_eq!(current(&server), base);
     assert!(server.state.bodies.large_free());
     // The control, under another id with the deadline of a change: the same proof held as long
-    // lands (review UR-A-006).
+    // lands.
     let pause = hooks::pause_proof("/blocking/sources/control/list");
     let router = server.router.clone();
     let control = tokio::spawn(async move { call(&router, put("control", "", &[], TWO)).await });
@@ -973,7 +972,7 @@ async fn the_body_of_an_upload_counts_its_ten_seconds_from_the_head() {
 
 /// A proof held past the 10 seconds, with a body that is in hand at once: `408`, though the place
 /// of the large bodies is free and the body reads at once, because a wait with a timer polls its
-/// work first. Nothing is written, and the place is free (review UR-F-001).
+/// work first. Nothing is written, and the place is free.
 #[tokio::test(start_paused = true)]
 async fn a_proof_past_the_ten_seconds_with_a_ready_body_is_408() {
     let server = server("min_rules = 1\n", &[]);
@@ -994,7 +993,7 @@ async fn a_proof_past_the_ten_seconds_with_a_ready_body_is_408() {
 }
 
 /// A thread of the write that panics: `500`, with the command and the words that its outcome is
-/// not known, and never the text of the panic (review UR-A-002).
+/// not known, and never the text of the panic.
 #[tokio::test]
 async fn a_write_that_panics_names_its_command_and_not_its_text() {
     use crate::list_upload::write::hooks as write_hooks;
@@ -1016,7 +1015,7 @@ async fn a_write_that_panics_names_its_command_and_not_its_text() {
 }
 
 /// The `422` of the route is a `ListUnusable` or a problem with no `gate`: `anyOf` the two, and the
-/// problem requires no `gate` (review UR-A-001).
+/// problem requires no `gate`.
 #[test]
 fn the_unprocessable_answer_admits_a_problem_with_no_gate() {
     use utoipa::OpenApi as _;
@@ -1054,7 +1053,7 @@ fn keeping_three_quarters(id: &str, extra: &str) -> String {
 
 /// A server whose source `id` serves the 100 names of its file, and must keep 75 percent of them.
 /// A test that sets a hook gives its source an id of its own, so tests that run at once do not
-/// meet in the hook (review UA2-A-001).
+/// meet in the hook.
 async fn serving_a_hundred(id: &str) -> Server {
     let server = server(
         &keeping_three_quarters(id, ""),
@@ -1069,7 +1068,7 @@ async fn serving_a_hundred(id: &str) -> Server {
 
 /// A list that keeps 74 of the 100 rules that serve, where the source asks for 75 percent, is
 /// `409 list-shrinks` with the numbers of the gate and the checksum of the list, and no revision.
-/// The control: 75 of them land (review UA-P-007).
+/// The control: 75 of them land.
 #[tokio::test]
 async fn a_list_that_keeps_less_than_its_share_is_409_list_shrinks() {
     let server = serving_a_hundred("ours").await;
@@ -1083,7 +1082,7 @@ async fn a_list_that_keeps_less_than_its_share_is_409_list_shrinks() {
     assert_eq!(body["retained"], 74, "{body}");
     assert_eq!(body["kept"], 74, "{body}");
     assert_eq!(body["share"], 75, "{body}");
-    // The blake3 of `names_up_to(74)`, which the blake3 crate gave once (review UA-A-008).
+    // The blake3 of `names_up_to(74)`, which the blake3 crate gave once.
     assert_eq!(
         body["checksum"], "c778f0fa217349400aef8108aefce5745758efef91de2157d1a6b020c9b3f33a",
         "{body}"
@@ -1148,7 +1147,7 @@ async fn a_revision_that_moves_before_the_accept_pass_publishes_nothing() {
 }
 
 /// The budget of a test goes as its guard drops, so a test that ends, or fails, leaves none for
-/// another (review UA2-A-001).
+/// another.
 #[test]
 fn a_shortened_budget_goes_with_its_guard() {
     let shortened = hooks::shorten("budget-goes", Duration::from_secs(2));
@@ -1310,8 +1309,7 @@ async fn a_keyed_repeat_with_accept_runs_no_pass() {
 async fn an_accept_of_another_checksum_is_422_and_one_that_is_none_400() {
     let server = serving_a_hundred("ours").await;
     let base = current(&server);
-    // The blake3 of `names_up_to(3)` and of `names_up_to(40)`, which the blake3 crate gave once
-    // (review UA-A-008).
+    // The blake3 of `names_up_to(3)` and of `names_up_to(40)`, which the blake3 crate gave once.
     let other = "28a0dd6ac4eda70e00cb98ef5baf40c9d6a6cdccd397d5e5cfddeff2c9825af1";
     let own = "4ecb437590b27a62adc11d466fa1bd40fe5b77d9365c7f4d93b44d8dc6733190";
     let smaller = names_up_to(40);
@@ -1412,7 +1410,7 @@ async fn with_nothing_serving_the_copy_on_disk_is_the_baseline() {
 
 /// `accept` lifts the continuity gate alone: a list under the floor of rules of its source is still
 /// `422 list-unusable`, `too_few`, with the right checksum, and makes no revision. The control with
-/// a floor of 1 is the test above that lands (review UA-A-006).
+/// a floor of 1 is the test above that lands.
 #[tokio::test]
 async fn accept_keeps_every_other_gate() {
     let server = server(

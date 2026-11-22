@@ -5,8 +5,6 @@
 //! their own names because that is where their records live. Asking only for
 //! the type at the name that was queried misses every aliased name, which is
 //! most of the popular internet.
-//!
-//! See `docs/02-forwarder-and-cache/02-l1-cache.md`.
 
 use std::time::{Instant, SystemTime};
 
@@ -36,21 +34,21 @@ pub struct CachedAnswer {
     /// negative reply to carry it, so a client can cache the denial too.
     pub authorities: Vec<Record<'static>>,
     /// `Stale` where any link of the chain was past its time to live, which only
-    /// [`assemble_stale`] builds (`06-advanced-cache/01-serve-stale.md`).
+    /// [`assemble_stale`] builds.
     pub freshness: Freshness,
     /// The answer that failed validation, where the entry read is the failure entry of one. Every
     /// reader takes this answer as a failure, and a client with CD set reads what it holds
     /// (RFC 4035 section 3.2.2, `07-dnssec-validation/01-chain-of-trust.md`).
     pub held: Option<Box<tadoru_core::BadAnswer>>,
     /// Whether this read claimed the one prefetch of a link's life, so the caller refreshes the
-    /// question (`06-advanced-cache/02-prefetch.md`). Only a read given a rule claims.
+    /// question. Only a read given a rule claims.
     pub claimed: bool,
     /// Whether the spans of proven denials made this answer, rather than an entry stored under the
     /// name (RFC 8198, `07-dnssec-validation/03-denial-of-existence.md`). The query log names such
     /// an answer apart, and it is not a hit of the answer cache.
     pub synthesized: bool,
     /// The weakest DNSSEC state of the links the answer is read from, folded the way `freshness`
-    /// is (`07-dnssec-validation/01-chain-of-trust.md`). A denial above the chain gives the state
+    /// is. A denial above the chain gives the state
     /// that its entry kept.
     pub validation: Validation,
 }
@@ -84,7 +82,7 @@ impl CachedAnswer {
 /// is one exchange rather than two.
 ///
 /// Where `prefetch` is given, the walk remembers the first link that is due and claims it where the
-/// whole answer turns out positive (`06-advanced-cache/02-prefetch.md`). A read on behalf of no
+/// whole answer turns out positive. A read on behalf of no
 /// client's question passes `None`.
 ///
 /// Where `aggressive` is given, a name the chain ends at can be answered from the spans of proven
@@ -139,7 +137,7 @@ pub fn assemble_reaching(
 }
 
 /// The same, where a link of the chain can be stale: past its time to live and inside the stale
-/// window (`06-advanced-cache/01-serve-stale.md`).
+/// window.
 ///
 /// It differs from [`assemble`] in three ways. It does not call `Cache::record`, because the fresh
 /// lookup of the same query already counted each name once, and a second count is the admission
@@ -165,7 +163,7 @@ pub fn assemble_stale(
 }
 
 /// What a read needs to answer a miss from the spans of proven denials, which is the aggressive use
-/// of RFC 8198 (`07-dnssec-validation/03-denial-of-existence.md`).
+/// of RFC 8198.
 ///
 /// Only a route that validates builds one, and only while the clock gate trusts the wall clock.
 #[derive(Debug, Clone, Copy)]
@@ -176,13 +174,13 @@ pub struct Aggressive<'a> {
     /// expiration of a signature over it answers nothing.
     pub wall: u32,
     /// The negative trust anchors that stand. No name at or below one synthesizes, because the
-    /// operator turned validation off there (`07-dnssec-validation/04-trust-anchors.md`).
+    /// operator turned validation off there.
     pub negative: &'a NegativeAnchors,
     /// The time an anchor's end is judged against.
     pub system_time: SystemTime,
 }
 
-/// What the prefetch rule sees in the chain a question reaches (`06-advanced-cache/02-prefetch.md`).
+/// What the prefetch rule sees in the chain a question reaches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Due {
     /// The earliest moment any link of the chain comes due, or `None` where no link is eligible.
@@ -272,8 +270,7 @@ enum Read<'a> {
         aggressive: Option<Aggressive<'a>>,
     },
     /// Live or stale data, counting nothing. `wall` is the time a signature is judged against, so
-    /// the window of a Secure set ends at its earliest Signature Expiration
-    /// (`07-dnssec-validation/01-chain-of-trust.md`).
+    /// the window of a Secure set ends at its earliest Signature Expiration.
     Stale { wall: u32 },
 }
 
@@ -286,7 +283,7 @@ fn lookup(
 ) -> Option<CachedAnswer> {
     let mut records: Vec<Record<'static>> = Vec::new();
     // The proof of each link that a wildcard made, for the authority section. A validator behind
-    // this server cannot judge such a link without it (`07-dnssec-validation/01-chain-of-trust.md`).
+    // this server cannot judge such a link without it.
     let mut proofs: Vec<Record<'static>> = Vec::new();
     let mut wanted = question.name.clone().into_owned();
     let mut freshness = Freshness::Fresh;
@@ -343,8 +340,7 @@ fn lookup(
                 Value::Positive(set) => {
                     records.extend(set.to_records(hit.ttl));
                     // The signatures over the set, which travel inside it. The writer takes them
-                    // out for a client with DO clear
-                    // (`07-dnssec-validation/01-chain-of-trust.md`).
+                    // out for a client with DO clear.
                     records.extend(set.signature_records(hit.ttl));
                     proofs.extend(set.proof_records(hit.ttl));
                     let claimed = due.is_some_and(|(key, rtype, expires_at)| {
@@ -392,8 +388,7 @@ fn lookup(
                 // records beside a SERVFAIL would claim more than is known.
                 // An answer that failed validation is a failure the same way to
                 // every client this reader serves. The one reader of the answer
-                // it holds is a query with CD set
-                // (`07-dnssec-validation/01-chain-of-trust.md`).
+                // it holds is a query with CD set.
                 Value::Failed => CachedAnswer {
                     rcode: Rcode::SERVFAIL,
                     records: Vec::new(),
@@ -672,7 +667,7 @@ fn from_spans(
 
 /// The authority section of a cached denial: its SOA, and the proof it arrived with. Every record
 /// carries the lifetime left of the entry, so a downstream cache keeps none of it longer than this
-/// one (`07-dnssec-validation/01-chain-of-trust.md`). A bare denial has no SOA, so its section holds
+/// one. A bare denial has no SOA, so its section holds
 /// the proof alone.
 fn proof_of(denial: &tadoru_core::Denial, ttl: Ttl) -> Vec<Record<'static>> {
     let mut records: Vec<Record<'static>> = denial
@@ -768,7 +763,7 @@ mod tests {
     /// `www CNAME back` sits in the part of a stub and in the shared part, and each part holds an
     /// address of its own for the target. Each route reads its own address, a target that its part
     /// lacks is a miss rather than the address of the other part, and the stale read takes the part
-    /// too (`09-authoritative-zones/07-zone-types.md`).
+    /// too.
     #[test]
     fn a_chain_is_read_in_the_part_of_its_route() {
         let now = Instant::now();
@@ -928,7 +923,7 @@ mod tests {
 
     /// The late counter's walk: a positive, eligible link past its time to live, asked for in its
     /// life, is a miss auto prefetch would have prevented. A live alias whose target expired counts,
-    /// and a name nobody asked for does not (`06-advanced-cache/02-prefetch.md`).
+    /// and a name nobody asked for does not.
     #[test]
     fn due_at_finds_an_expired_link_a_client_asked_for() {
         let rule = Prefetch::new(10, Ttl::new(10).unwrap()).unwrap();

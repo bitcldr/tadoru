@@ -1,4 +1,4 @@
-//! The prune of the ledger (ADR-157, ADR-166): the finished commands of dynamic updates, of ACME,
+//! The prune of the ledger: the finished commands of dynamic updates, of ACME,
 //! of aging, of the moves of the serial witness and of the expiry sweeps that made no revision go,
 //! at least 7 days after they finished.
 //!
@@ -14,7 +14,7 @@ use rusqlite::params;
 use super::ControlStore;
 use crate::error::StoreError;
 
-/// The time a finished command of the prune stays at least, in seconds (ADR-157 point 2).
+/// The time a finished command of the prune stays at least, in seconds.
 pub const LEDGER_KEEP_SECONDS: i64 = 7 * 24 * 60 * 60;
 
 /// The most command rows that one ledger batch caps, stamps and deletes, together (ADR-166 point
@@ -31,7 +31,7 @@ pub(super) const MIGRATION_13: &str = "
         AND state IN ('activated', 'failed');
 ";
 
-/// Migration 14: the stamp of the prune (ADR-166). `kept_from` is the frame time of the batch that
+/// Migration 14: the stamp of the prune. `kept_from` is the frame time of the batch that
 /// stamped the row after the commit of its terminal state. Only the ledger batch writes a stamp
 /// that is not null, and every write of a state clears it, which two triggers hold: a write of
 /// `state` that keeps a stamp, and a new row with a stamp, are refused (review L2R-001). One
@@ -107,23 +107,23 @@ pub(super) const MIGRATION_24: &str = "
         AND state IN ('activated', 'failed');
 ";
 
-/// The margin of frame time that the cutoff and the start hold add to the 7 days, in seconds
-/// (ADR-166 point 5): it covers a monotonic clock up to 500 ppm faster than real time.
+/// The margin of frame time that the cutoff and the start hold add to the 7 days, in seconds:
+/// it covers a monotonic clock up to 500 ppm faster than real time.
 pub const LEDGER_MARGIN_SECONDS: i64 = 3_600;
 
-/// The start hold of a process (ADR-166 point 4): no row goes before this much of the monotonic
+/// The start hold of a process: no row goes before this much of the monotonic
 /// clock passed since its frame began, 7 days and the margin.
 pub const LEDGER_HOLD: std::time::Duration = std::time::Duration::from_secs(
     LEDGER_KEEP_SECONDS.unsigned_abs() + LEDGER_MARGIN_SECONDS.unsigned_abs(),
 );
 
 /// The most rows that the delete of one ledger batch takes, inside the allowance of
-/// [`LEDGER_BATCH`] (ADR-166 point 3). A delete updates eight indexes of `commands` and those of its
+/// [`LEDGER_BATCH`]. A delete updates eight indexes of `commands` and those of its
 /// zones and places, so 1,000 of them held the lock of the applier for about a second on a ledger of
 /// 1,000,000 commands; the cap and the stamp keep the whole allowance.
 pub const LEDGER_DELETES: usize = 100;
 
-/// The clock of one process of the server for its ledger batches (ADR-166 point 2): the wall time
+/// The clock of one process of the server for its ledger batches: the wall time
 /// and the monotonic instant of its first batch. The frame time at an instant is `wall` plus the
 /// whole seconds since `at`. Config keeps it; the store reads the instant inside each batch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,18 +142,18 @@ impl LedgerFrame {
     }
 
     /// Whether the start hold is in force at `now`: less than [`LEDGER_HOLD`] of the monotonic
-    /// clock passed since the frame began (ADR-166 point 4). It reads no store, so config says it
+    /// clock passed since the frame began. It reads no store, so config says it
     /// for a batch that failed or panicked too.
     pub fn holds_at(&self, now: std::time::Instant) -> bool {
         now.saturating_duration_since(self.at) < LEDGER_HOLD
     }
 }
 
-/// What one ledger batch did (ADR-166 point 3): the rows whose stamp it capped, the rows it
+/// What one ledger batch did: the rows whose stamp it capped, the rows it
 /// stamped, and the rows it deleted, out of one allowance of [`LEDGER_BATCH`]. `full` says that
 /// the allowance is spent, or that the delete reached [`LEDGER_DELETES`], so more rows may wait.
 /// `held` says that the start hold of the frame was in force at the instant of the batch
-/// ([`LedgerFrame::holds_at`]), so it deleted nothing (ADR-166 point 4).
+/// ([`LedgerFrame::holds_at`]), so it deleted nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LedgerCounts {
     pub capped: usize,

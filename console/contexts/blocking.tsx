@@ -27,7 +27,7 @@ const BlockingContext = createContext<Blocking | null>(null)
 
 // Holds the state of the blocking switch for every page. It sits in the
 // dashboard layout, around the top bar and the page. It reads the state every
-// 15 seconds while the tab is visible (ADR-020). The poll has no pause and no
+// 15 seconds while the tab is visible. The poll has no pause and no
 // poll bar: the top bar has no room for one, and a paused switch shows a stale
 // state of a control that changes what the server blocks. The query and the
 // change, with the rules of each step, are in lib/blocking/state.ts.

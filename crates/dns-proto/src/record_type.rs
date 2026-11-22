@@ -63,7 +63,7 @@ impl RecordType {
     /// The payload reads into `RData::Dname` where it is one name, and stays opaque otherwise.
     /// Synthesizing the alias a DNAME implies is the work of the query path, not of this crate. A
     /// reader of an answer needs this type number alone to see that a name below the owner was
-    /// rewritten (`04-blocking-and-first-deploy/08-cname-cloaking.md`).
+    /// rewritten.
     pub const DNAME: Self = Self(39);
     /// EDNS pseudo-record (RFC 6891). Never stored in a zone.
     pub const OPT: Self = Self(41);
@@ -74,8 +74,7 @@ impl RecordType {
     /// [`RData::Ds`](crate::RData::Ds) holds the payload.
     ///
     /// A query for the DS record of a locally served name asks about a delegation in the global
-    /// tree, which a zone this build serves cannot answer
-    /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    /// tree, which a zone this build serves cannot answer.
     pub const DS: Self = Self(43);
     /// The fingerprint of an SSH host key ([RFC 4255](https://datatracker.ietf.org/doc/html/rfc4255)).
     pub const SSHFP: Self = Self(44);
@@ -165,7 +164,7 @@ impl RecordType {
     /// True for a type that a record of a zone can have. False for the reserved 0 and 65535, for
     /// OPT, and for the types 128 to 255, the question types and the metadata of a message such
     /// as TSIG (RFC 6895 section 3.1). The rule of a zone file, here for a reader of records that
-    /// come from the network (`12-zone-replication/02-axfr.md`).
+    /// come from the network.
     pub const fn is_data(self) -> bool {
         !matches!(self.0, 0 | u16::MAX | 128..=255) && !self.is_pseudo()
     }

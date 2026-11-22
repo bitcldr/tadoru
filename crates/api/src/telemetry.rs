@@ -1,6 +1,6 @@
 //! Metric names for the TCP doors of the API (`10-web-console/01-console-listener.md`, "Metrics
-//! and logs"), for the UDP doors of the console (`11-console-parity/07-web-service.md`, task 20),
-//! and for the reads of the accounts by the API (ADR-336). A UDP door counts its connections and
+//! and logs"), for the UDP doors of the console,
+//! and for the reads of the accounts by the API. A UDP door counts its connections and
 //! its failed handshakes in the counts of the door `console`, and the counts of QUIC are its own.
 //!
 //! Same rules as the other telemetry modules: a name reads `dns_<subsystem>_<name>_<unit>`, a
@@ -31,8 +31,8 @@ pub const BODIES_WAITING: &str = "dns_api_bodies_waiting_total";
 pub const AUTH_READS_LATE: &str = "dns_auth_reads_late_total";
 
 /// Connections of a door closed at the accept because the peer was an IPv4 address written as
-/// IPv6, labelled `door`. Every door is IPv6 only, so no real client arrives in that form
-/// (`04-blocking-and-first-deploy/05-client-identity.md`). The listeners of DNS count theirs in
+/// IPv6, labelled `door`. Every door is IPv6 only, so no real client arrives in that form.
+/// The listeners of DNS count theirs in
 /// `dns_forged_peers_total`.
 pub const FORGED_PEERS: &str = "dns_api_forged_peers_total";
 

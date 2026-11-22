@@ -20,7 +20,7 @@
 
 /// How many attempts in a row that heard nothing for a whole timeout make an upstream suspect. One
 /// lost datagram must not cost a probe, so one is not enough, and the walk rests a server of a zone
-/// after three as well (`05-recursive-resolver/05-ns-selection.md`).
+/// after three as well.
 pub(crate) const QUIET_LIMIT: u8 = 3;
 
 /// The first rest, in seconds.

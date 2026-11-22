@@ -37,8 +37,8 @@ pub mod udp;
 /// A socket of the family of the address of `entry`, bound to its device where it names one, and
 /// not bound to an address yet. An IPv6 socket is IPv6 only (`IPV6_V6ONLY`), so the kernel never
 /// hands it an IPv4 client in the mapped form `::ffff:192.0.2.1`, and it refuses a bind to a
-/// mapped address. Every listener of DNS opens its socket here
-/// (`04-blocking-and-first-deploy/05-client-identity.md`), and binds it with [`device::bind`].
+/// mapped address. Every listener of DNS opens its socket here,
+/// and binds it with [`device::bind`].
 ///
 /// The device comes first, before any other option and before the bind, so the kernel checks the
 /// address of the bind in the routing table of the device (`11-console-parity/06-transport-
@@ -60,7 +60,7 @@ pub(crate) fn listening_socket(
 /// The peer a socket of `transport` reported, or `None` where its address is in the IPv4-mapped
 /// form. No socket of [`listening_socket`] gives a real client in that form, so such a peer is a
 /// forged IPv6 source. The caller drops what it sent, and this counts it in
-/// [`pipeline::telemetry::FORGED_PEERS`] (`04-blocking-and-first-deploy/05-client-identity.md`).
+/// [`pipeline::telemetry::FORGED_PEERS`].
 pub(crate) fn peer_of(
     reported: std::net::SocketAddr,
     transport: &'static str,

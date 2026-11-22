@@ -1,5 +1,5 @@
 //! The checkpoint of a zone: a generation whose `records.zone` holds the zone at the head of its
-//! journal, so its base and its head are the same (ADR-070).
+//! journal, so its base and its head are the same.
 //!
 //! The command applier builds the file under its lock, with [`zone::Document::apply`], so the
 //! comments and the layout of the file stay. The zone it writes is the zone that this process
@@ -66,7 +66,7 @@ pub(super) enum Asked {
     Hand,
     Trigger,
     /// The checkpoint of a freeze, which never binds a listed zone to its files: the freeze
-    /// refuses such a zone first (`06-freeze-thaw.md`).
+    /// refuses such a zone first.
     Freeze,
 }
 
@@ -89,8 +89,8 @@ impl ConfigManager {
     /// Checkpoint zone `zone` at the last whole transaction of its journal, as a revision of its
     /// own, by hand: a person or a command asked for it, and `origin` names who, for the audit.
     ///
-    /// Under the lock of the applier, it first finishes what a writer of the journal left
-    /// (ADR-079), as the applier and the journal commands do. Where the running revision already
+    /// Under the lock of the applier, it first finishes what a writer of the journal left,
+    /// as the applier and the journal commands do. Where the running revision already
     /// marks the zone at that head as base and head, and lists it not, the checkpoint is done and
     /// nothing is written. Every refusal that does not depend on the ledger comes before the row:
     /// the files are built once to check, and the command stages that build. Each attempt
@@ -146,8 +146,8 @@ impl ConfigManager {
         origin: ChangeOrigin,
         now: i64,
     ) -> Result<HandCheckpoint, CommandError> {
-        // Every owed result is tried with the lock, as for every generation (task 7a4). A zone that
-        // still owes one is in the way, so the refusal is kept under no key (ADR-095 Decision 6). A
+        // Every owed result is tried with the lock, as for every generation. A zone that
+        // still owes one is in the way, so the refusal is kept under no key. A
         // zone that the try stopped goes on to the answer for a stopped zone.
         let mut tried = self.hold_applying_tried()?;
         self.owed_refusal(zone)?;
@@ -262,7 +262,7 @@ impl ConfigManager {
     /// It then serves the running revision into the live pointer as the next start would serve
     /// it, with nothing written ([`ConfigManager::serve_without_writes`]). So the checkpoint
     /// counts the room that the other zones leave, and keeps the layout of the file where it
-    /// fits (ADR-096). Where that serve fails, the live pointer stays empty, the room is none,
+    /// fits. Where that serve fails, the live pointer stays empty, the room is none,
     /// and a checkpoint that is made writes the export. The answer says so.
     pub fn checkpoint_with_server_stopped(
         &self,
@@ -425,7 +425,7 @@ impl ConfigManager {
     ) -> Result<(Checkpointed, bool), CommandError> {
         self.settled(zone)?;
         // A trigger never checkpoints a frozen zone, whatever path brought it here: the scans
-        // pass over it, and a reading that does not read reaches this (`06-freeze-thaw.md`).
+        // pass over it, and a reading that does not read reaches this.
         if asked == Asked::Trigger
             && self
                 .frozen
@@ -462,7 +462,7 @@ impl ConfigManager {
             })?;
         // A frozen zone takes no checkpoint, by hand or by a trigger: its files wait for the edit
         // and the thaw. The journal says whether a freeze stands, read after the finish, so a
-        // journal that a writer left in place of the current one is read too (`06-freeze-thaw.md`).
+        // journal that a writer left in place of the current one is read too.
         if let Ok(reading) = self.journal_outline(zone)
             && let Ok(zone::journal::Freezing::Frozen(frozen)) = reading.state()
         {
@@ -592,7 +592,7 @@ impl ConfigManager {
     }
 
     /// Refuse a zone that this process holds stopped, whose last update did not settle, or that
-    /// owes the result of a change of records (ADR-095 Decision 6).
+    /// owes the result of a change of records.
     fn settled(&self, zone: &zone::ZoneId) -> Result<(), CommandError> {
         if let Some((_, reason)) = self.owed_barrier(zone) {
             return Err(in_the_way(self, zone, &reason));
@@ -820,7 +820,7 @@ impl ConfigManager {
             .join(crate::zones::RECORDS);
         // The kept layout fits one master file and what the other zones with updates leave of
         // the whole configuration. Otherwise the export, which the bound of the zone holds, so the
-        // set that the writers counted still fits (ADR-094).
+        // set that the writers counted still fits.
         let room = match self.live.as_ref().map(|live| live.snapshot()) {
             Some(live) if live.revision == revision => {
                 self.checkpoint_room(zone, &live)
@@ -846,7 +846,7 @@ impl ConfigManager {
         // The bound of the zone at the head, kept under the files that this checkpoint writes, so
         // the next revision does not count it again. The text reads back as the zone at the head,
         // notes included, and the larger of the two bounds holds the zone that the next start
-        // reads (review CR-A-001).
+        // reads.
         let meta = std::path::Path::new(crate::zones::DIR)
             .join(zone.as_str())
             .join(crate::zones::META);
@@ -1031,11 +1031,11 @@ fn mark_of(reading: &zone::journal::Outline) -> JournalMark {
     }
 }
 
-/// A zone whose replay work past its base passes this is due for a checkpoint (ADR-081). The work
+/// A zone whose replay work past its base passes this is due for a checkpoint. The work
 /// is the size of the zone, in records, at each transaction after the base, summed. A replay folds
 /// the journal and builds the zone once (`zone::Zone::replay_all`), so the work bounds what a
 /// replay that is refused costs, the fold and then the replay one by one, about 28 s per zone at
-/// the 7 µs a record that a benchmark measured, and the rate of generations (ADR-097). It is
+/// the 7 µs a record that a benchmark measured, and the rate of generations. It is
 /// soft.
 pub const CHECKPOINT_REPLAY: u64 = 4_000_000;
 
@@ -1172,7 +1172,7 @@ fn last_change(reading: &zone::journal::Outline, base: u64) -> Option<&zone::jou
 }
 
 /// The point that the replay of a zone starts from, which the triggers count from: the floor of
-/// its chain where it has an anchor (ADR-079), the base of its marks, or else the header base.
+/// its chain where it has an anchor, the base of its marks, or else the header base.
 pub(super) fn base_of(
     chain: Option<&crate::journal::chain::Chain>,
     marks: Option<&crate::generation::ZoneMarks>,
@@ -1199,7 +1199,7 @@ impl ConfigManager {
         self.note_due_for(zone, place, at, Why::Limit);
     }
 
-    /// Note that zone `zone` is due for a checkpoint because the room of the set is full (ADR-094).
+    /// Note that zone `zone` is due for a checkpoint because the room of the set is full.
     /// The tick checkpoints such a zone whatever its limits say, because its checkpoint gives back
     /// the room past its file. It still gives way to waiting updates as any due zone does.
     pub(super) fn note_room(&self, zone: &zone::ZoneId, place: state::JournalPlace, at: Instant) {
@@ -1237,8 +1237,8 @@ impl ConfigManager {
     ///
     /// A generation that takes away the policy of a zone with change transactions past its base
     /// notes it, and so does a start. The other producers call it when they land: an API change of
-    /// a record (`07-zone-types.md`), the removal of an ACME challenge record (`09-acme-dns01.md`),
-    /// a rollback transaction, and a thaw (`06-freeze-thaw.md`).
+    /// a record, the removal of an ACME challenge record,
+    /// a rollback transaction, and a thaw.
     pub(super) fn note_quiet(
         &self,
         zone: &zone::ZoneId,
@@ -1316,7 +1316,7 @@ impl ConfigManager {
     }
 
     /// A build without debug assertions holds no hook above. A twin of its name makes such a build
-    /// fail to compile where the gate is lost (`04-command-write-path.md`).
+    /// fail to compile where the gate is lost.
     #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
     #[allow(dead_code)]
     fn note_due_for_tests(&self) {}
@@ -1402,7 +1402,7 @@ impl ConfigManager {
     }
 
     /// The wall clock of the checkpoints, in seconds since 1970, which a test can set. The try of
-    /// an owed result reads it under the lock of a writer (task 7a3), so it is never read while
+    /// an owed result reads it under the lock of a writer, so it is never read while
     /// the state of the checkpoints is held.
     pub(in crate::command) fn wall_now(&self) -> i64 {
         self.clocks().0
@@ -1448,7 +1448,7 @@ impl ConfigManager {
     }
 
     /// A build without debug assertions holds no hook above. A twin of its name makes such a build
-    /// fail to compile where the gate is lost (`04-command-write-path.md`).
+    /// fail to compile where the gate is lost.
     #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
     #[allow(dead_code)]
     fn set_checkpoint_limits_for_tests(&self) {}
@@ -1586,7 +1586,7 @@ impl ConfigManager {
         policy: bool,
     ) -> Trigger {
         // A frozen zone takes no checkpoint from a trigger, which would write `records.zone` over
-        // an edit in progress (`06-freeze-thaw.md`).
+        // an edit in progress.
         if self
             .frozen
             .lock()
@@ -1862,10 +1862,10 @@ impl ConfigManager {
     /// the place that the journal holds, or else the place that was noted, and the revision that
     /// the tick read, and is warned once for that place. A panic of the checkpoint puts the zone
     /// back as due. Right after its lock, the tick tries every result that a zone owes, as every
-    /// generation does (task 7a4). A zone that still owes one is taken before any read of it, and
-    /// refused at once (ADR-095 Decision 6): its failure is kept with the place that was noted,
+    /// generation does. A zone that still owes one is taken before any read of it, and
+    /// refused at once: its failure is kept with the place that was noted,
     /// and nothing of its state or its journal is read. A zone that waits for the serial witness
-    /// is passed over: its entry goes back one retry wait ahead, and no failure is kept (task 10f).
+    /// is passed over: its entry goes back one retry wait ahead, and no failure is kept.
     pub fn run_one_due_checkpoint(
         &self,
         now: i64,
@@ -1874,7 +1874,7 @@ impl ConfigManager {
     ) -> Option<(zone::ZoneId, Result<Checkpointed, CommandError>)> {
         // A closed applier takes no checkpoint. The next start finds the due zones again from the
         // journals. The tick makes a generation, so every owed result is tried with the lock and
-        // before any read, as for every generation (ADR-095 Decision 6, task 7a4).
+        // before any read, as for every generation.
         let Ok(mut tried) = self.hold_applying_tried() else {
             return None;
         };
@@ -1886,7 +1886,7 @@ impl ConfigManager {
         }
         // A due zone that still owes the result of a change of records is chosen from the queue
         // alone, the one due longest first, and refused before anything is read: the generation,
-        // the policy, the snapshot or the journal (ADR-095 Decision 6).
+        // the policy, the snapshot or the journal.
         if let Some(refused) = self.refuse_owed_due(at) {
             return Some(refused);
         }
@@ -2382,9 +2382,9 @@ pub(super) struct Checkpoints {
     pub(super) gauge: std::collections::HashMap<zone::ZoneId, GaugeEntry>,
     /// [`GAUGE_SETTLE`], or another bound for a test.
     gauge_settle: std::time::Duration,
-    /// The bound of the text of each zone at its head, carried the same way (ADR-094).
+    /// The bound of the text of each zone at its head, carried the same way.
     pub(super) texts: std::collections::HashMap<zone::ZoneId, super::room::TextBound>,
-    /// The caps that the room of every zone is held to (ADR-094).
+    /// The caps that the room of every zone is held to.
     pub(super) caps: super::room::Caps,
     limits: Limits,
     wall: fn() -> i64,
@@ -2444,8 +2444,8 @@ pub(super) enum Why {
     /// Quiet: it has no update policy, and its moment is five minutes after its last change. A
     /// newer change moves it.
     Quiet,
-    /// The room of the set is full, and its checkpoint gives back the room past its file
-    /// (ADR-094). It is checkpointed whatever its limits say, and a newer change does not move it.
+    /// The room of the set is full, and its checkpoint gives back the room past its file.
+    /// It is checkpointed whatever its limits say, and a newer change does not move it.
     Room,
 }
 

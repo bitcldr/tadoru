@@ -1,5 +1,4 @@
-//! `GET /api/blocking/catalog`: the known blocklists that the console offers in "Add a known list"
-//! (`11-console-parity/02-allow-and-block-lists.md`, "The catalog").
+//! `GET /api/blocking/catalog`: the known blocklists that the console offers in "Add a known list".
 //!
 //! The table is built into the server, in [`config::catalog::BLOCKLISTS`], so the route fetches
 //! nothing and reads no file. The one thing it reads at the request is the running snapshot, to

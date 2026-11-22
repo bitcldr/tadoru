@@ -1,5 +1,5 @@
 //! The MAC over the manifest of an archive with a passphrase, its keys, and the policy for an
-//! archive without one (ADR-380, task 44 of `11-console-parity/10-audit-fixes.md`).
+//! archive without one.
 
 use super::mac::{ARGON2_RUNS, Cost, Sealing, WRITE_COST, split};
 use super::tests::{PASSPHRASE, a_server};
@@ -378,7 +378,7 @@ fn the_head_of_an_archive_has_one_shape() {
 
 /// The head is read within [`HEAD_LIMIT`] bytes of the decompressed stream, whatever its headers
 /// say: a GNU long name of 9 MiB before the manifest, a PAX header of 9 MiB before it, and one
-/// between the manifest and its MAC, each refused with no read past the limit (AM-A-003). Break:
+/// between the manifest and its MAC, each refused with no read past the limit. Break:
 /// read the head with no bound.
 #[test]
 fn the_head_is_read_within_its_limit() {
@@ -1040,7 +1040,7 @@ fn seeds_for_the_head() {
 /// A GNU sparse entry in place of a listed file, under a genuine manifest and its MAC, is refused
 /// before it is unpacked: it stores a few bytes, which the bound of the unpack counts, and
 /// unpacks to as many as its header says, which a checksum would read whole. No file is read for
-/// its checksum (AM-X-001). Break: unpack every kind of entry.
+/// its checksum. Break: unpack every kind of entry.
 #[test]
 fn a_sparse_entry_is_refused_before_it_is_unpacked() {
     let (dir, _what, archive, _backed) = written_at(CHEAP);
@@ -1111,7 +1111,7 @@ fn a_file_of_another_length_is_refused_before_its_checksum() {
 }
 
 /// An archive that a backup wrote with no passphrase, restored with one, is refused, and the
-/// refusal names that cause first (AM-A-001). Break: drop the words.
+/// refusal names that cause first. Break: drop the words.
 #[test]
 fn a_plain_archive_restored_with_a_passphrase_names_its_cause() {
     let (dir, mut what) = a_server();
@@ -1129,7 +1129,7 @@ fn a_plain_archive_restored_with_a_passphrase_names_its_cause() {
 
 /// The MAC is checked before anything past the head is needed: with the MAC of the old manifest,
 /// sizes that no number can sum get the refusal of the MAC, and so does a stream cut right after
-/// the MAC (AM-A-004). Break: compute the bound of the unpack, or read past the head, first.
+/// the MAC. Break: compute the bound of the unpack, or read past the head, first.
 #[test]
 fn the_mac_is_checked_before_anything_past_the_head() {
     let (dir, _what, archive, backed) = written_at(CHEAP);
@@ -1198,7 +1198,7 @@ fn repacked(
 /// Under its genuine manifest and MAC, an archive with a link is refused before `tar` writes it:
 /// a hard link in place of one of two equal listed files, which passes their sizes and their
 /// checksums; a symbolic link that points out of the staging directory; and a symbolic link at a
-/// listed name that a later entry overwrites, which leaves no trace once unpacked (AM-Y-001).
+/// listed name that a later entry overwrites, which leaves no trace once unpacked.
 /// Breaks: let a hard link through, or a symbolic link.
 #[test]
 fn a_link_is_refused_before_it_is_unpacked() {

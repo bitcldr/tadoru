@@ -523,7 +523,7 @@ fn a_zone_keeps_no_time_on_the_soa_or_on_a_record_it_does_not_serve() {
 
 /// The bound of a zone of each kind of line, counted by hand from the master line of each record
 /// (`owner lifetime class type data`) and the slack of ADR-094, with 32 octets for the mark of the
-/// one timed record (ADR-156 point 5):
+/// one timed record:
 ///
 /// - the head: `home.arpa.` 10, and 25: 35
 /// - the SOA: `home.arpa. 300 IN SOA ns.home.arpa. admin.home.arpa. 1 3600 600 604800 300` 74,
@@ -591,7 +591,7 @@ fn edited(zone: &Zone, lists: Lists) -> Applied {
 }
 
 /// The bound after a change is the bound of the zone after, and moves by the octets of its lines
-/// and marks, written out for each kind of change of `marked` (ADR-094, ADR-156 point 5). The
+/// and marks, written out for each kind of change of `marked`. The
 /// serial goes from 1 to 2, so the SOA keeps its length. `www` at 60 takes 97 octets and 32 for its
 /// mark, and `mail` 99 with no mark:
 ///
@@ -777,7 +777,7 @@ alias    ANAME www
 }
 
 /// A bound that holds less than a time change takes away drifted from its zone, as one that holds
-/// less than the records that a change removes (ADR-094 point 5): a clear of the mark of `www`
+/// less than the records that a change removes: a clear of the mark of `www`
 /// needs 32 octets. Break: saturate the mark of a time change in `Change::text_bound_after`.
 #[test]
 fn a_bound_below_the_mark_that_a_clear_takes_drifted() {

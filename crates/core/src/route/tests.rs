@@ -972,8 +972,7 @@ fn the_target_of_a_named_text_is_that_of_its_entry() {
             "{text}"
         );
     }
-    // The path is not read: it is checked where the entry is made, on a SOCKS5 route alone
-    // (review PS-Y-001).
+    // The path is not read: it is checked where the entry is made, on a SOCKS5 route alone.
     assert_eq!(
         Target::of_named("tls://dns.example/path"),
         Ok(of_host("dns.example", 853))

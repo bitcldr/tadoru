@@ -1,8 +1,8 @@
 //! What the transport tests answer with.
 //!
 //! A transport test needs one name that answers without a socket to anywhere else. This server
-//! holds no name until a zone gives it one, so the zone is here rather than in the pipeline
-//! (`04-blocking-and-first-deploy/10-local-zone-lite.md`). The tests ask for `example.test`,
+//! holds no name until a zone gives it one, so the zone is here rather than in the pipeline.
+//! The tests ask for `example.test`,
 //! which is reserved for exactly this by RFC 6761.
 
 #![allow(clippy::expect_used)]

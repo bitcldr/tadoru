@@ -409,7 +409,7 @@ mod tests {
 
     /// A plain entry of the catalog is the form that the server shows for it, and a list that the
     /// server shows (`9.9.9.9:53`) or that a file writes bare (`9.9.9.9`) is in use alike, so the
-    /// console does not add a service twice (decision 654). Break: write a catalog entry bare.
+    /// console does not add a service twice. Break: write a catalog entry bare.
     #[tokio::test]
     async fn a_plain_entry_is_the_shown_form_and_in_use_either_way() {
         let (_dir, state, manager, token) = crate::testing::served();

@@ -1,4 +1,4 @@
-//! `GET /api/info`: what runs, and since when (`docs/10-web-console/02-session-and-node.md`).
+//! `GET /api/info`: what runs, and since when.
 //!
 //! The binary hands the API what only the binary knows, as one [`Process`] at the start. The
 //! version is read there, because `CARGO_PKG_VERSION` here is the version of this library.
@@ -55,8 +55,7 @@ pub struct Process {
     /// The host name of the machine, read once at the start, where it fits the rule of `name` in
     /// `node.toml` ([`config::node::is_node_name`]).
     pub host_name: Option<String>,
-    /// The slot that the update check of the binary writes, and `None` where nothing runs one
-    /// (`11-console-parity/09-update-check.md`).
+    /// The slot that the update check of the binary writes, and `None` where nothing runs one.
     pub update: Option<Arc<UpdateSlot>>,
 }
 
@@ -68,7 +67,7 @@ impl Process {
     /// `update` follows `update_check` of that `node`, and then what the slot holds now. The reader
     /// loads the snapshot first and the slot second. A commit that turns the check off clears the
     /// slot before the pointer of the snapshot moves, so a reader between the two shows `waiting`
-    /// for that moment, and never a report of a check that is off (review RC-P-003).
+    /// for that moment, and never a report of a check that is off.
     pub fn info(&self, now: Instant, node: &config::Node, waits_for_restart: Vec<String>) -> Info {
         Info {
             version: self.version.to_string(),
@@ -165,7 +164,7 @@ pub(crate) async fn read(
     #[cfg(test)]
     tests::at(tests::Point::BeforeSnapshot);
     // The running snapshot at each read, so a new `name` applies with no restart. The snapshot
-    // first, and the slot of the update check after it, in `Process::info` (review RC-P-003).
+    // first, and the slot of the update check after it, in `Process::info`.
     let snapshot = state.live.snapshot();
     #[cfg(test)]
     tests::at(tests::Point::AfterSnapshot);

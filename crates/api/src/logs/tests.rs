@@ -1,5 +1,5 @@
-//! The ring, its writer, the protocol of a line, the close and the repair after a panic
-//! (`11-console-parity/04-logs-and-stats.md`, task 7a). Each test names the break that it catches.
+//! The ring, its writer, the protocol of a line, the close and the repair after a panic.
+//! Each test names the break that it catches.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::*;
@@ -227,7 +227,7 @@ fn a_held_ring_keeps_its_backlog_within_its_octets() {
     }
 }
 
-/// The room of the backlog is free only after the writer drained it (review LR-A-003). The first
+/// The room of the backlog is free only after the writer drained it. The first
 /// reader holds the ring while 64 lines of 65,536 fill the 4 MiB, and lets go. A second reader takes
 /// the ring before any push, so a line of 2 octets is lost, with 64 lines in the backlog of 256.
 /// Once the second lets go, a push drains the backlog. Break B8: a backlog that checks the lines
@@ -255,7 +255,7 @@ fn steps_after(reader: &Reader, skip: usize) -> Vec<Seen> {
     reader.seen().into_iter().skip(skip).collect()
 }
 
-/// No copy exists before its octets are reserved (LR-P-001). The ring holds 60 cut lines and the
+/// No copy exists before its octets are reserved. The ring holds 60 cut lines and the
 /// backlog 4, which is the whole 4 MiB. A line of 7 MiB under the held ring is lost, and no copy is
 /// made for it. Once the reader lets go, a line of 7 MiB drains the backlog and evicts first: at
 /// the moment of its copy, the copies alive are the 60 of the ring and its own, 3,932,160 octets,
@@ -369,7 +369,7 @@ fn a_line_larger_than_an_empty_ring_is_refused() {
 }
 
 /// A reader that panics while it holds the ring poisons the lock. The writer takes it back,
-/// clears the poison and goes on (review LG-A-008). Break: a poisoned lock taken as held, and the
+/// clears the poison and goes on. Break: a poisoned lock taken as held, and the
 /// line waits in the backlog.
 #[test]
 fn a_reader_that_panics_under_the_lock_leaves_the_ring_working() {
@@ -388,7 +388,7 @@ fn a_reader_that_panics_under_the_lock_leaves_the_ring_working() {
     assert_eq!(seqs(&reader), [1, 2]);
 }
 
-/// The writer stopped by a panic at each boundary of a mutation (LR-P-005). After the thread ends,
+/// The writer stopped by a panic at each boundary of a mutation. After the thread ends,
 /// the lock is no longer poisoned, the octets equal the costs of the entries, each seq is in the
 /// ring once and in order, the ring says that it stopped, and each line sent is in the ring or
 /// counted, but the one that the panic stopped, which the binary counts. Breaks: no repair in the
@@ -449,7 +449,7 @@ fn a_writer_panic_at_each_boundary_leaves_a_whole_ring() {
     }
 }
 
-/// The close accounts for the backlog (LR-P-004). With the ring held, its 10 lines are discarded
+/// The close accounts for the backlog. With the ring held, its 10 lines are discarded
 /// and counted. With the ring free, they move in. With no panic the ring does not say that it
 /// stopped, and a writer that ends in a panic says so. Breaks: a backlog dropped with no count;
 /// `stopped` set at every close.
@@ -832,7 +832,7 @@ fn wide() -> Room {
 }
 
 /// A replay gives the lines from `from` and below `before`, oldest first, and counts the seqs of
-/// that range that the ring no longer holds (11.04 task 11). Break: a range that takes `before`
+/// that range that the ring no longer holds. Break: a range that takes `before`
 /// itself.
 #[test]
 fn a_replay_gives_its_range_oldest_first() {

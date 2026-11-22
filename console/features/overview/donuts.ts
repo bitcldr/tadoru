@@ -12,7 +12,7 @@ export type DonutInput<Key extends string = string> = { key: Key; count: number 
 export type DonutPart<Key extends string = string> = DonutInput<Key> & { percent: number }
 
 // Every part, in the order given. A part of 0 is left out. A donut of categories, such as the
-// record types, keeps one order, so each part keeps its place on the ring and its color (ADR-058).
+// record types, keeps one order, so each part keeps its place on the ring and its color.
 export function fixedParts<Key extends string>(parts: readonly DonutInput<Key>[]): DonutPart<Key>[] {
   return withPercents(parts.filter((part) => part.count > 0))
 }
@@ -51,7 +51,7 @@ export type PartLook = {
 
 const phrase = (key: string): Phrase => ({ key, values: {} })
 
-// The parts of "How answered" take the words and the colors of their parts of the chart (ADR-018).
+// The parts of "How answered" take the words and the colors of their parts of the chart.
 export const ANSWER_LOOKS = Object.fromEntries(
   SERIES.map((series) => [
     series.key,
@@ -59,16 +59,16 @@ export const ANSWER_LOOKS = Object.fromEntries(
   ]),
 ) as Record<SeriesKey, PartLook>
 
-// The parts of "How answered" by source, in their order on the ring (decision 140, ADR-059). Each
+// The parts of "How answered" by source, in their order on the ring. Each
 // query has one source, so the parts add up to the queries.
 export type SourceKey = "cached" | "authoritative" | "written" | "blocked" | "forwarded" | "resolved"
 
 // Cached and Blocked keep the words and the colors of their parts of the chart. Cached holds the
 // answers past their time to live and those made from proven denials too, so it says so. The other
-// parts take neutral category shades (ADR-060). Each part keeps its shade and place on the ring.
+// parts take neutral category shades. Each part keeps its shade and place on the ring.
 // The words and counts of the legend name each part even where neighboring shades are close.
 // Each part by source has its facts in its popover, from the words of the server for its count:
-// what the part means in plain words, then an example of when it happens (decision 241). Cached
+// what the part means in plain words, then an example of when it happens. Cached
 // also says what its kinds of answer are. Forwarded and Resolved say that an answer that fails the
 // DNSSEC check counts in them. Written by this server has a line for each of three of its codes,
 // each with its example.
@@ -171,8 +171,8 @@ export type TypeKey = "A" | "AAAA" | "HTTPS" | "PTR" | "TXT" | "other"
 
 const TYPE_KEYS: readonly TypeKey[] = ["A", "AAAA", "HTTPS", "PTR", "TXT"]
 
-// The neutral category shades, in their fixed order on the ring (ADR-060), with Other last. Only
-// the transports have six parts besides Other, so only they take the sixth shade (ADR-078).
+// The neutral category shades, in their fixed order on the ring, with Other last. Only
+// the transports have six parts besides Other, so only they take the sixth shade.
 // Tailwind finds a class name only when it is written in full, so each swatch is written out.
 const CATEGORY = {
   1: { color: "var(--category-1)", swatch: "bg-category-1" },
@@ -185,7 +185,7 @@ const CATEGORY = {
 } as const
 
 // A record type is a code, shown as it is, with its plain description of the query log beside it.
-// Its popover says what a record of the type holds, then when a device asks for it (decision 241).
+// Its popover says what a record of the type holds, then when a device asks for it.
 const typeLook = (code: string, category: { color: string; swatch: string }): PartLook => ({
   label: code,
   meaning: phrase(`queries.path.typeInfo.${code}`),
@@ -250,7 +250,7 @@ const CODE_KEYS: readonly CodeKey[] = ["NOERROR", "NXDOMAIN", "SERVFAIL", "REFUS
 
 // A response code is a code, shown as it is, with its plain description of the query log beside
 // it. Its popover says what it means on this server, then when it comes, with the example of the
-// query log where it has one (decision 241).
+// query log where it has one.
 const codeLook = (code: string, category: { color: string; swatch: string }, facts: readonly Phrase[]): PartLook => ({
   label: code,
   meaning: phrase(`queries.path.rcodeInfo.${code}`),
@@ -311,7 +311,7 @@ export const TRANSPORT_LISTENERS: Readonly<Record<TransportKey, readonly { setti
 }
 
 // A transport has a short name, such as DoT, a meaning that says what it is, and the facts of its
-// popover: how it works in plain words, an example of a device that uses it (decision 241), then
+// popover: how it works in plain words, an example of a device that uses it, then
 // its settings and their ports. DNS over HTTPS has one fact for each of its two settings, and a
 // last one that says that an hour of an older release holds its queries over HTTP/3 too.
 const TRANSPORT_FACTS: Readonly<Partial<Record<TransportKey, readonly string[]>>> = {
@@ -482,7 +482,7 @@ export function partDetail(part: DonutPart, look: PartLook, lang: string): PartD
   return { key: part.key, label, meaning, swatch, count: formatCount(part.count, lang), share, facts }
 }
 
-// The part whose popover is open after a row asks to open or to close (decision 216). A row that
+// The part whose popover is open after a row asks to open or to close. A row that
 // opens takes the place of another. A row that closes clears only itself, so the close of the old
 // popover, which can come after the open of the new one, keeps the new one.
 export function openedAfter(now: string | null, key: string, open: boolean): string | null {

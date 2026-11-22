@@ -136,11 +136,11 @@ fn expire_words(expire: Option<u32>) -> String {
     expire.map_or_else(|| String::from("unknown"), |expire| expire.to_string())
 }
 
-/// The line of the whole-zone time of one apex (ADR-195, ADR-322): the deadline that the
+/// The line of the whole-zone time of one apex: the deadline that the
 /// quarantine row records, and the serials that the zone must serve past its arc of old serials.
 /// An arc that no serial passes names `raise` with `--old-serials` (IX14B-P-003). It says nothing
 /// that holds only while zone transfers are open, since the binary can open the witness while
-/// transfers stay shut (decision 91).
+/// transfers stay shut.
 fn quarantine_line(row: &QuarantineRow) -> String {
     let past = match (row.old.ahead(), row.old.is_every()) {
         (Some(ahead), _) if ahead.span() == 0 => format!(
@@ -219,7 +219,7 @@ impl WitnessListing {
     /// The lines that `tadoru zone witness list` prints: what stands of the witness, and for a store
     /// that reads, its store row, each row with its first and last serial, whether it has a digest,
     /// its state, its zone, its time and its largest EXPIRE, each row past the bound with its way
-    /// out, and the end of the whole-zone time of each apex that has a quarantine row (ADR-195).
+    /// out, and the end of the whole-zone time of each apex that has a quarantine row.
     pub fn lines(&self) -> Vec<String> {
         let (file, rows) = match self {
             Self::NotMade => {
@@ -316,8 +316,8 @@ impl WitnessListing {
 
 impl WitnessCommandDone {
     /// The lines that `accept`, `raise` or `reset` prints once its rows landed: what its open
-    /// found and settled, each row before and after, the end of the whole-zone time of each apex
-    /// (ADR-195), what a secondary needs after a reset, and a settle or a read after step 3 that
+    /// found and settled, each row before and after, the end of the whole-zone time of each apex,
+    /// what a secondary needs after a reset, and a settle or a read after step 3 that
     /// failed.
     pub fn lines(&self) -> Vec<String> {
         let mut lines = opened_lines(&self.found, &self.settled);

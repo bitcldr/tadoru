@@ -1,6 +1,5 @@
 // Which setting of a settings form takes the focus. After a save, a field that the server refused
-// opens its tab and takes the focus. After a merge, the first setting in conflict does the same
-// (docs/04-server/01-forms.md).
+// opens its tab and takes the focus. After a merge, the first setting in conflict does the same.
 
 import type { Refusal } from "../../lib/drafts/outcome.ts"
 

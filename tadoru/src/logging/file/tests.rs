@@ -1,5 +1,5 @@
 //! The file sink over a directory of the test. Each wait has a bound, and each change of the day
-//! sits between two barriers, so the worker took every line of the day before (task 9).
+//! sits between two barriers, so the worker took every line of the day before.
 
 use std::collections::VecDeque;
 use std::num::NonZeroU32;
@@ -54,7 +54,7 @@ pub(super) struct Hooks {
     refusals: Mutex<Vec<Refused>>,
     /// Sent when the worker ends, also in a panic.
     ended: Mutex<Option<mpsc::Sender<()>>>,
-    /// The free room that each query reads, plenty where none is set (task 10).
+    /// The free room that each query reads, plenty where none is set.
     space: Mutex<Option<rustix::io::Result<room::Space>>>,
     space_queries: AtomicU64,
     unlink_fails: Mutex<Option<Errno>>,
@@ -763,7 +763,7 @@ fn a_name_that_moves_between_the_opens_is_refused() {
 }
 
 /// A failure is kept across a new day: a failed line, a new day, a written line, and the barrier
-/// still says that a line was lost. The next barrier is clean (review LF9-P-002). Break: the
+/// still says that a line was lost. The next barrier is clean. Break: the
 /// failures of a day's writer lost when the day changes.
 #[test]
 fn failures_are_kept_across_a_new_day() {
@@ -810,7 +810,7 @@ fn a_refused_day_fails_its_barrier() {
 }
 
 /// The clock jumps forward, steps back, meets a refused day and goes back to the first day: each
-/// file holds its own lines, in their order (review LF9-P-008). Break: the file of the day before
+/// file holds its own lines, in their order. Break: the file of the day before
 /// kept after a change of day.
 #[test]
 fn the_clock_steps_forward_and_back() {
@@ -959,7 +959,7 @@ fn a_panic_drops_the_file_and_the_queued_lines() {
     assert_eq!(panics.read(19_000), "warm\n");
 }
 
-/// A spawn that fails gives its error, and the receiver goes with it (review LF9-P-004). Break: a
+/// A spawn that fails gives its error, and the receiver goes with it. Break: a
 /// panic on a failed spawn.
 #[test]
 fn a_failed_spawn_returns_its_error() {
@@ -1012,7 +1012,7 @@ fn the_spawn_of_production_writes_to_the_file_of_today() {
 }
 
 /// A directory that cannot be used is opened again at each new day, so a short failure does not
-/// turn the file off for the process, and its warning names `logs` (review LF9-A-001). Break: the
+/// turn the file off for the process, and its warning names `logs`. Break: the
 /// directory opened once, at the start.
 #[test]
 fn the_directory_is_opened_again_at_a_new_day() {
@@ -1037,7 +1037,7 @@ fn the_directory_is_opened_again_at_a_new_day() {
 }
 
 /// A file whose second open fails for a reason of its own, such as a file that its owner may write
-/// and not read, is refused with that reason, and not as a name that moved (review LF9-A-002).
+/// and not read, is refused with that reason, and not as a name that moved.
 /// Break: every error of the second open read as a moved name.
 #[test]
 fn the_second_open_names_its_own_error() {
@@ -1063,7 +1063,7 @@ fn the_second_open_names_its_own_error() {
 }
 
 /// A narrowing of the mode that fails refuses the directory or the file, and leaves its mode as it
-/// was (decision 531, review LF9-A-006). Break: a failed narrowing that goes on.
+/// was. Break: a failed narrowing that goes on.
 #[test]
 fn a_failed_narrowing_is_refused() {
     let hooks = Hooks::default();
@@ -1102,7 +1102,7 @@ fn a_failed_narrowing_is_refused() {
 }
 
 /// A directory or a file of another owner is refused on the disk, with the uid of the server that
-/// the checks take set by the test (review LF9-A-006). Break: no check of the owner.
+/// the checks take set by the test. Break: no check of the owner.
 #[test]
 fn another_owner_is_refused_on_disk() {
     let me = rustix::process::geteuid().as_raw();

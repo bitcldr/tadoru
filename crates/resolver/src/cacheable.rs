@@ -13,8 +13,6 @@
 //! the address that answers the question lives under `cdn.other`, outside the
 //! queried name. What works is to follow the chain the upstream itself
 //! returned, and to accept nothing the chain did not reach.
-//!
-//! See `docs/02-forwarder-and-cache/02-l1-cache.md`.
 
 use dns_proto::{Class, Message, Name, Question, RData, Rcode, Record, RecordType, Ttl};
 use tadoru_core::{Denial, NegativeAnswer, RecordSet};
@@ -58,8 +56,7 @@ pub fn cacheable(reply: &Message<'_>, question: &Question<'_>) -> Cacheable {
     // A question for the RRSIG type is the same case in a smaller form. It asks for the signatures
     // over every type at a name, and an upstream can answer with some of them. Each signature is
     // kept inside the set it covers (`signed` below), so a set of the RRSIG type would be a second
-    // copy of them that can disagree with the first
-    // (`07-dnssec-validation/01-chain-of-trust.md`).
+    // copy of them that can disagree with the first.
     if question.qtype == RecordType::RRSIG {
         return Cacheable::default();
     }
@@ -114,7 +111,7 @@ pub fn cacheable(reply: &Message<'_>, question: &Question<'_>) -> Cacheable {
         // first decides which. Keeping the direct records would drop the alias,
         // so the next query for this name would be answered out of the cache
         // with no chain in it, and blocking would never see the target the first
-        // answer carried (`04-blocking-and-first-deploy/08-cname-cloaking.md`).
+        // answer carried.
         // Nothing from such a reply is kept. Review found it.
         //
         // DNSSEC is the exception: a signature and a denial record sit beside a
@@ -213,7 +210,7 @@ pub fn cacheable(reply: &Message<'_>, question: &Question<'_>) -> Cacheable {
 /// A negative answer with no SOA is a bare denial where [`is_bare`] holds. RFC 2308 section 5
 /// advises against keeping one, because nothing says how long it is good for. So it carries no
 /// lifetime here (`ttl` is zero), and the cache keeps it for the time an operator sets, or not at
-/// all (`11-console-parity/05-resolver-and-forwarders.md`, "A bare denial"). Its proof is the NSEC
+/// all. Its proof is the NSEC
 /// and NSEC3 sets of the authority section, which the chase judges for a denial with no SOA too.
 /// Any other negative answer with no usable SOA keeps no denial.
 fn denied(
@@ -259,7 +256,7 @@ fn denied(
     };
 
     // The records that can prove the denial, owned inside the zone of its SOA, with the signatures
-    // over that SOA. None of it is trusted here (`07-dnssec-validation/03-denial-of-existence.md`).
+    // over that SOA. None of it is trusted here.
     let zone = soa.name.clone();
     let evidence = crate::evidence::denial_evidence(reply, &zone, Some(&zone)).unwrap_or_default();
     let unproved = Denial::new(soa);
@@ -319,7 +316,7 @@ fn authority_soa(
 }
 
 /// Whether `reply`, a NOERROR or an NXDOMAIN for `denied` with nothing of the type asked, is a bare
-/// denial that the cache can keep (ADR-341 point 5, `11-console-parity/05-resolver-and-forwarders.md`).
+/// denial that the cache can keep.
 ///
 /// - The answer section is empty. An alias chain with nothing at its end denies nothing, and ADR-179
 ///   chases its target on the route of the target.
@@ -329,13 +326,12 @@ fn authority_soa(
 /// - An NXDOMAIN can hold the NS set of a zone above the name, which is the answer of type 4 of RFC
 ///   2308 section 2.1. Each NS record is owned by a name strictly above `denied`, and, where `zone`
 ///   names the zone asked, at or above it: the NS set of a cut below the zone asked is a
-///   delegation, not the servers of the zone that denied the name (review BT-A-004). The forward
+///   delegation, not the servers of the zone that denied the name. The forward
 ///   knows no zone, so it passes `None`.
 /// - An NXDOMAIN holds no other record owned at or below `denied`: such a record says the name
 ///   exists, so the reply contradicts itself. An NSEC3 record and a signature over one are the
 ///   exception, because the owner of an NSEC3 is a hash and says nothing of a name that exists
-///   (RFC 5155 section 7.2.8). A name can spell that hash, and its denial carries the NSEC3 at it
-///   (review BT-C-001).
+///   (RFC 5155 section 7.2.8). A name can spell that hash, and its denial carries the NSEC3 at it.
 ///
 /// The question is not read here. A forward checks the question of the reply before it reaches
 /// this (`case::read_reply`), and the walk checks it in `Step::read`. So `denied` is the name the
@@ -391,7 +387,7 @@ fn collect(
 }
 
 /// The set with the RRSIG records over it from the answer section: at its owner, in its class, and
-/// covering its type (`07-dnssec-validation/01-chain-of-trust.md`).
+/// covering its type.
 ///
 /// A signature over a set nobody kept is left behind, as `collect` leaves a record behind. What a
 /// signature proves is not asked here. The validator asks that.
@@ -793,8 +789,8 @@ mod tests {
     /// The shape is malformed, and keeping the direct records would drop the
     /// alias. The upstream answer carries the chain, so blocking sees the target
     /// and can refuse it; a cached answer with no chain in it has nothing for
-    /// blocking to read, and the same name then passes on the second query
-    /// (`04-blocking-and-first-deploy/08-cname-cloaking.md`). Review found the
+    /// blocking to read, and the same name then passes on the second query.
+    /// Review found the
     /// bypass. The second reply puts the shape one hop along the chain, where the
     /// walk arrives at a name rather than starting there.
     #[test]

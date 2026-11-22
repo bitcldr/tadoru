@@ -1,4 +1,4 @@
-//! Tests of the reader of an answer (11.07 task 9, review SK-Y-001): each closed word read in
+//! Tests of the reader of an answer: each closed word read in
 //! place, and a fixed refusal of a word that this command does not know, of an escape, and of a
 //! value of the wrong type, in each field.
 //!

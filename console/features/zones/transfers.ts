@@ -207,7 +207,7 @@ export function transfersInputs(replication: ReplicationRow): TransfersInputs {
   }
 }
 
-// The limits of the schema (ADR-031): the rules of a zone, the networks of a
+// The limits of the schema: the rules of a zone, the networks of a
 // rule, and the servers to notify. zone.toml takes the limits of [zones], so
 // the limits of the rules and of the servers are those of ServerPatch, as
 // the DNS page reads them (ADR-031.1). The limit of the networks of one rule
@@ -307,7 +307,7 @@ export type TransfersChange = { old: TransfersLine; new: TransfersLine }
 
 // The changes of the review, in the order of the drawer. `rows` are the rows
 // that the drawer shows. The old value comes from the read, so after a 409
-// it is the value of the other change (ADR-051).
+// it is the value of the other change.
 export function transfersReview(
   rows: readonly TransfersRow[],
   read: ReplicationRow,
@@ -347,8 +347,7 @@ export function transfersSaveBody(
 // setting that the user did not change against the read that the form
 // opened from takes the value of the new read, so a save never sends back an
 // old value over the change of another user. A setting that the user changed
-// keeps the inputs, and the review shows the new read as its old value
-// (ADR-051).
+// keeps the inputs, and the review shows the new read as its old value.
 export function transfersRebase(
   opened: ReplicationRow,
   read: ReplicationRow,

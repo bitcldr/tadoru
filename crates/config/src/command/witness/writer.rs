@@ -17,7 +17,7 @@ use super::gate::{BoundLine, served_row};
 use super::thaw::{ThawCause, ThawJudged};
 use super::{STOP_WAITS, apex_of};
 
-/// The step of an update after which a test makes the process crash (task 11d).
+/// The step of an update after which a test makes the process crash.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::command) enum WriterCrash {
@@ -104,7 +104,7 @@ impl ConfigManager {
         }
         let id = before.id();
         let from = before.soa().serial;
-        // The replay takes an equal serial only for a change of times alone (ADR-156 point 3),
+        // The replay takes an equal serial only for a change of times alone,
         // which the digest leaves out: the content served stays (W11-001).
         if applied.zone.soa().serial == from {
             if applied.zone.digest() == before.digest() {
@@ -187,7 +187,7 @@ impl ConfigManager {
     /// ([`ConfigManager::witness_spent_of`]).
     ///
     /// First it writes the mark of a spent history into the store at `now`, so the next start
-    /// stops the apex too (ADR-308, task 11g2). The mark comes before the publish of the stop: a
+    /// stops the apex too. The mark comes before the publish of the stop: a
     /// crash between the two leaves a mark, and the next start stops the zone. A write that fails
     /// can be on the disk all the same, so the rows read back from the store. The stop of this
     /// process stands either way: it never waits for the disk. Where the rows do not read back

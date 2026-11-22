@@ -22,7 +22,7 @@ import { reviewFooter, takesDone } from "@/lib/form-close"
 
 // The parts that the pages share which edit lists of tables, such as the
 // sources of the Blocklists page and the names of the Rules page: the menu
-// of a row, the line of a conflict, and the review with its save (ADR-040).
+// of a row, the line of a conflict, and the review with its save.
 
 export type MenuItem = { label: string; onClick: () => void; destructive?: boolean }
 
@@ -91,14 +91,14 @@ const TONES: Record<CheckTone, { icon: RemixiconComponentType; color: string }> 
   ochre: { icon: RiTimeFill, color: "text-ochre" },
 }
 
-// "Review and save" and its review in the form drawer (ADR-049): one line for
+// "Review and save" and its review in the form drawer: one line for
 // each change of each list, by entry, and the line about the comments of the
 // file (ADR-040.3). "Save changes" sends the list. A refusal at a place shows
 // the words of the server under the line of its entry, and any other one
 // above the list, with the file and the setting that it names. As it opens,
 // the review sends the dry run and shows its answer above the list, and a
 // refusal of the check marks the line of its entry the same way. The answer
-// never locks "Save changes" (ADR-036). The review opens from the save bar,
+// never locks "Save changes". The review opens from the save bar,
 // not from a form, so "Back" closes the drawer and the draft stays on the
 // page. The review holds no change of its own, so each close is at once.
 // While the save sends, nothing closes the drawer, and "Back" is off. The
@@ -209,7 +209,7 @@ type ConflictProps = {
 }
 
 // The line above a list that waits for a pick after a newer read came over
-// its edits (ADR-043): "Keep your list" or "Take the list of revision N".
+// its edits: "Keep your list" or "Take the list of revision N".
 // The three list pages use it, each with the words of its own file.
 export function ConflictLine({ message, revision, onPick }: ConflictProps) {
   const { t } = useTranslation()

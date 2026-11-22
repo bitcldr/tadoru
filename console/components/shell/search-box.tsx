@@ -50,8 +50,7 @@ const KIND_ICONS = {
 // box is a dialog with an inline combobox, which shows the groups of
 // searchPlaces and does no filter of its own. A choice closes the box, and the move to the
 // place starts once it is closed, so the focus of the box does not fight the
-// focus of the page. The design is in docs/01-foundation/09-search.md
-// (ADR-064).
+// focus of the page. The design is in docs/01-foundation/09-search.md.
 export function SearchBox() {
   const { t } = useTranslation()
   const session = useSession()

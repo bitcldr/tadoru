@@ -1,4 +1,4 @@
-//! Whether the current journal of a zone is lost (ADR-079).
+//! Whether the current journal of a zone is lost.
 //!
 //! The function reads no file and no database. Its caller gives it the chain of the zone, how the
 //! file of the zone reads, and the pairs that the ledger, the marks and the heads of this process
@@ -11,7 +11,7 @@ use super::chain::Chain;
 
 /// How the file of a zone reads, for the lost rule. A file that does not read for another reason
 /// (it cannot be opened, it is damaged, or its header names another zone) is no `FileReading`:
-/// the caller stops the zone for that reason (ADR-078) before it asks this module.
+/// the caller stops the zone for that reason before it asks this module.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileReading<'a> {
     /// No file is there, and `zones/` and the directory of the zone are each a directory or absent.
@@ -74,7 +74,7 @@ pub struct Known {
     pub waiting: bool,
 }
 
-/// Whether the current journal of `chain` is lost, and why (ADR-079).
+/// Whether the current journal of `chain` is lost, and why.
 ///
 /// `pairs` are the pairs of a journal id and a sequence that the reader knows: the places and the
 /// highest sequences of the ledger, the marks of the running revision, and a head of this process.
@@ -121,7 +121,7 @@ pub fn lost(
 /// Whether the journal of a zone is lost where the ledger cannot be read, so no chain is known. A
 /// missing file is, where something says that the zone had a journal (`had_one`): the running
 /// revision marks or lists it, a head of this process names it, or the directory of the zone is
-/// there, which only the create of a journal makes (ADR-080). Any other file is not lost by this
+/// there, which only the create of a journal makes. Any other file is not lost by this
 /// rule.
 pub fn lost_without_ledger(file: FileReading<'_>, had_one: bool) -> Option<Lost> {
     (file == FileReading::Missing && had_one).then_some(Lost::MissingWithNoLedger)

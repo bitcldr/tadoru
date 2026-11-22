@@ -4,7 +4,7 @@
 //! `cargo build --release --all-targets`, because the dev-dependencies of `api`, `pipeline` and
 //! `tadoru` turn them on. A hook behind the feature alone is then in a release binary. A hook
 //! behind `debug_assertions` too is not, and each carries a twin of its name that fails a release
-//! build where the gate is lost (`03-config-store-and-api/04-command-write-path.md`). The twin
+//! build where the gate is lost. The twin
 //! guards the hooks that exist. This test guards the next one: it reads every Rust file of
 //! `crates/` and `tadoru/` and refuses a `cfg` whose predicate names one of the features without
 //! `debug_assertions` anywhere in it. A twin or a fallback names `debug_assertions` as well, and

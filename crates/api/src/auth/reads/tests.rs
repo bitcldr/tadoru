@@ -823,7 +823,7 @@ fn of(answers: &[u16], status: u16) -> usize {
 }
 
 /// Forty wrong tries at one identifier at once, on the socket, against a held store: all forty read,
-/// because the key of the identifier is reserved after the read (decision 223), and ten are judged,
+/// because the key of the identifier is reserved after the read, and ten are judged,
 /// the limit of the identifier. The thirty others answer 429 after their read, which is the cost
 /// of the choice: a read each. The places all come back. Break: no reservation of the key of the
 /// identifier after the read. Then every try is judged.
@@ -842,7 +842,7 @@ async fn a_burst_at_one_identifier_judges_ten() {
 
 /// Fifty wrong tries at distinct identifiers from one IPv4 address at once, against a held store:
 /// the keys of the address are reserved before the read, so thirty read and twenty answer 429 with
-/// no read. The thirty are judged as failures of the address (decision 234). Break: the keys of the
+/// no read. The thirty are judged as failures of the address. Break: the keys of the
 /// address reserved after the read, with the key of the identifier. Then all fifty read.
 #[cfg(debug_assertions)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -117,7 +117,7 @@ test("the count of changes holds each edit, also one that does not parse", () =>
 
 // An empty row or a space changes the layout of an access list alone, so it
 // counts no change. A typed ! does not parse, and a leave would lose it, so
-// it counts (CA-A-002).
+// it counts.
 test("the count of changes leaves out an access edit of the layout alone, and counts a typed !", () => {
   const draft = newDraft({ allow_recursion: ["10.0.0.0/8"] }, serverTag(41))
   const rows = (entry: string) => `[{"deny":false,"entry":"10.0.0.0/8"},{"deny":true,"entry":"${entry}"}]`

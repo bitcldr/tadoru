@@ -1,4 +1,4 @@
-// A login, a setup and a log out run as mutations of TanStack Query (ADR-046), through
+// A login, a setup and a log out run as mutations of TanStack Query, through
 // logInChange, setUpChange and logOutChange of lib/api/session.ts. This test reads the source, so
 // no page can call logIn, setUp or logOut itself.
 import assert from "node:assert/strict"

@@ -8,7 +8,7 @@
 //!
 //! A mark comes only from silence: a datagram of plain DNS with an OPT record that offered more
 //! than 1232 bytes, whose wait ran its whole timeout with no reply. A wait that the deadline of the
-//! question cut short says nothing about the path, so it marks nothing (decision 433). A mark
+//! question cut short says nothing about the path, so it marks nothing. A mark
 //! lowers what that server is offered to 1232 for [`MARK_LIFE`]. A mark mostly ends by its minute
 //! or by a change of `edns_upstream_payload`. A reply from it over UDP that one packet of 1500 bytes
 //! cannot carry proves that the path carried fragments, and forgets the mark at once (decision
@@ -103,7 +103,7 @@ impl PayloadMarks {
     /// end: only a datagram sent before the mark can lose large again, and it says nothing new. A
     /// loss under another size than the one the table follows makes no mark: a query still in
     /// flight under the old size of `edns_upstream_payload` ends after `follow` cleared the table,
-    /// and its mark would outlive the change (review EM-A-001).
+    /// and its mark would outlive the change.
     pub fn mark(&self, address: SocketAddr, now: Instant, size: u16) -> bool {
         let mut held = self.lock();
         if held.setting.is_some_and(|setting| setting != size)
@@ -130,7 +130,7 @@ impl PayloadMarks {
 
     /// Whether a reply of `length` bytes over UDP from `address` is larger than one packet of 1500
     /// bytes carries, so its path carried fragments: more than 1472 bytes from an IPv4 server and
-    /// more than 1452 from an IPv6 one (decision 436).
+    /// more than 1452 from an IPv6 one.
     pub fn proves_fragments(address: SocketAddr, length: usize) -> bool {
         let one_packet = match address.ip().to_canonical() {
             IpAddr::V4(_) => ONE_PACKET_V4,
@@ -250,7 +250,7 @@ mod tests {
     /// A loss of a query that went out under the old size, and ends after a change of the setting,
     /// makes no mark: the table follows 1400, and a loss of a client of 4096 leaves it empty. A
     /// loss under 1400 marks. Break: drop the check of the size in `mark`, and the late loss of
-    /// 4096 outlives the change (review EM-A-001).
+    /// 4096 outlives the change.
     #[test]
     fn a_loss_under_an_old_setting_makes_no_mark() {
         let marks = PayloadMarks::default();
@@ -266,7 +266,7 @@ mod tests {
     /// One packet of 1500 bytes carries 1472 bytes of UDP payload from an IPv4 server and 1452 from
     /// an IPv6 one, so only a longer reply proves that the path carries fragments. An IPv4 server
     /// written as an IPv6 address counts as IPv4. Break: compare with 1232, and a reply of 1300
-    /// bytes proves fragments (decision 436).
+    /// bytes proves fragments.
     #[test]
     fn only_a_reply_longer_than_one_packet_proves_fragments() {
         let v4 = server(1, 53);

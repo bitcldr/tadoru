@@ -1,5 +1,4 @@
-//! The plain HTTP listener of an address of `http_listen`, of `acme_http_listen`, or of both
-//! (`11-console-parity/07-web-service.md`, "One port for plain DoH and HTTP-01").
+//! The plain HTTP listener of an address of `http_listen`, of `acme_http_listen`, or of both.
 //!
 //! One socket serves the address in each of three modes, which the table of the revision gives
 //! ([`super::Http::with_modes`]). The accept reads the mode and the trust of the peer from one
@@ -128,7 +127,7 @@ pub fn asked(mode: Option<Mode>, path: &str) -> Asked {
 /// How many connections of a shared address wait at once for their PROXY header. A load
 /// balancer of `proxy_protocol_from` sends its header at once, so a place is held for a moment.
 /// The places are apart from those of the responder, so strangers that hold the responder never
-/// close the header of a load balancer that relays a proxy (review SH-A-001).
+/// close the header of a load balancer that relays a proxy.
 pub(crate) const HEADERS: usize = 64;
 
 /// The places of the responder of one address, the places of the connections that wait for
@@ -264,7 +263,7 @@ pub(crate) async fn serve_plain_within(
             };
             // A connection of the responder takes a place among its 64 before a byte is read. One
             // whose PROXY header may name a stranger of the shared mode waits for its header in
-            // a place of its own (SH-P-002, SH-A-001).
+            // a place of its own.
             let pool = match intake {
                 Intake::Now(Way::Responder(_)) => Some((&slots, "the responder")),
                 Intake::AfterHeader(Mode::Shared) => Some((&headers, "the PROXY headers")),

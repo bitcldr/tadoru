@@ -1,4 +1,4 @@
-//! The words of `expiry` from a report, a zone and the snapshot of the zone clock (task 22).
+//! The words of `expiry` from a report, a zone and the snapshot of the zone clock.
 
 use std::collections::BTreeMap;
 use std::time::SystemTime;
@@ -141,7 +141,7 @@ fn a_task_that_ended_holds_only_the_zones_past_their_time() {
 }
 
 /// The health report names the zone clock and the gate once, and lists the refused and failed
-/// zones alone (decision 545); a zone held by a state or the outage is not listed. A failed write
+/// zones alone; a zone held by a state or the outage is not listed. A failed write
 /// of `aging.clock` gives its step and the way out in the words of this server, with no text of the
 /// system (ZC-A-008, review ES22-P-002). Nothing to say gives no `expiry`.
 #[test]

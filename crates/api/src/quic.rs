@@ -1,27 +1,27 @@
 //! The UDP doors of `console_listen`: the console and the API over HTTP/3, where `console_http3` is
-//! on (`11-console-parity/07-web-service.md`, "HTTP/3 for the console", task 20, ADR-345).
+//! on.
 //!
 //! It follows the accept loop of `server::quic` where the two face the same problem, and shares no
-//! code with it, because `api` never depends on `server` (ADR-088 point 9). A QUIC attempt arrives
+//! code with it, because `api` never depends on `server`. A QUIC attempt arrives
 //! before anything proves its source address, so the checks run in this order:
 //!
 //! 0. A peer in the IPv4-mapped form is ignored and counted, before anything else reads it.
 //!    Then, where an accept ever started a connection whose driver took no places, every attempt
-//!    is refused, as the paragraph after this list says (reviews DB-P-006, DB-A-106).
+//!    is refused, as the paragraph after this list says.
 //! 1. A full budget of connections, on every UDP door, refuses the attempt. The attempt takes its
 //!    place here, in one count of every door, so two doors that admit at once cannot pass it
-//!    together (review HD-Y-101).
+//!    together.
 //! 2. An address that nothing proved gets a Retry where its peer is at its cap, or where the
 //!    attempts that press on the threshold of a Retry reach it. Those are the handshakes in flight,
 //!    and the attempts from an address that nothing proved that took no seat, until quinn drops
-//!    them (reviews DB-P-001, DB-P-008). So forged sources whose handshakes fail at once hold no
+//!    them. So forged sources whose handshakes fail at once hold no
 //!    more than the threshold of places, and a Retry costs this server no state.
 //! 3. A proven address at its cap is refused, so it costs no handshake.
 //! 4. The handshake runs under the deadline of a handshake of a TCP door. So the places bound the
 //!    handshakes too: the threshold of a Retry is no bound of its own, because a proven address
-//!    skips it (review HD-P-005).
+//!    skips it.
 //! 5. A proven address takes the seat of its peer before its handshake, so one client cannot fill
-//!    the places with handshakes (review HD-A-101). An address that nothing proved takes it after
+//!    the places with handshakes. An address that nothing proved takes it after
 //!    the handshake, so a forged source cannot spend the cap of the address that it names. A peer
 //!    of `api_trust` has no cap of its own.
 //!
@@ -29,7 +29,7 @@
 //! connection, three probe timeouts after its close, and its task ended. quinn says nowhere when
 //! one connection drained, so the endpoint runs on a runtime of [`http3_quic::tracking`], which
 //! ties them to the driver of the connection, and each request of the connection holds them too,
-//! so they come back only once the last request dropped (review DB-X-101). A closed connection, a handshake
+//! so they come back only once the last request dropped. A closed connection, a handshake
 //! that failed and a door that stopped still count until then (reviews HD-X-102, HD-Y-102,
 //! HD-Y-103). Where an accept starts a connection whose driver took none of them, the doors latch:
 //! they close it, refuse every later attempt before its accept, and log one `ERROR` line.
@@ -67,7 +67,7 @@ pub const RETRY_AT: usize = 64;
 pub const REQUESTS: usize = 1024;
 
 /// The requests of one peer at once on every UDP door: its share of [`REQUESTS`] at the cap of a
-/// peer, so 16 peers can hold every place, and no fewer (review HD-A-102).
+/// peer, so 16 peers can hold every place, and no fewer.
 pub const PEER_REQUESTS: usize = REQUESTS / crate::tcp::PER_PEER;
 
 /// The request streams of one connection at once, which the flow control of QUIC holds.
@@ -84,7 +84,7 @@ const STREAM_WINDOW: u32 = 64 * 1024;
 const CONNECTION_WINDOW: u32 = 256 * 1024;
 
 /// What a connection holds of its answers that the peer has not acknowledged yet. quinn holds 10
-/// MB by default, outside every budget of the doors (review H3-A-202).
+/// MB by default, outside every budget of the doors.
 const SEND_WINDOW: u64 = 256 * 1024;
 
 /// The idle timeout of QUIC. It counts packets; the idle of the application is [`Limits::idle`].
@@ -142,25 +142,25 @@ impl Default for Limits {
 #[derive(Debug, Clone)]
 pub struct Places {
     /// The connections that hold a place: open, in their handshake, and closed but not yet dropped
-    /// by quinn. Its gauge is set under the same lock (review DB-P-009).
+    /// by quinn. Its gauge is set under the same lock.
     held: Arc<Mutex<usize>>,
     /// The attempts that press on the threshold of a Retry: the handshakes in flight, and the
     /// attempts from an address that nothing proved that took no seat yet.
     pressing: Arc<Mutex<usize>>,
     /// The handshakes in flight. Its gauge is set under the same lock, so two handshakes that end
-    /// at once cannot leave a stale value (review HD-A-103).
+    /// at once cannot leave a stale value.
     handshaking: Arc<Mutex<usize>>,
     peers: crate::tcp::Peers,
     requests: Arc<Semaphore>,
     peer_requests: crate::tcp::Peers,
     doors: Arc<Mutex<Doors>>,
     /// Set once an accept started a connection whose driver took no places, after which every
-    /// attempt is refused before its accept (review DB-P-006).
+    /// attempt is refused before its accept.
     untracked: Arc<AtomicBool>,
     /// The stops of a door that aborted connections past their deadline, for a test.
     #[cfg(test)]
     forced: Arc<std::sync::atomic::AtomicUsize>,
-    /// The doors that the TCP doors of the console name in `Alt-Svc` (task 21).
+    /// The doors that the TCP doors of the console name in `Alt-Svc`.
     alternatives: crate::alt_svc::Alternatives,
     limits: Limits,
 }
@@ -246,7 +246,7 @@ impl Places {
     /// A count among the attempts that press on the threshold of a Retry, for an attempt from an
     /// address that nothing proved, or `None` where they reach the threshold. The look and the
     /// take are one, under the lock of the count, so two doors that admit at once cannot both pass
-    /// it (review DB-X-102).
+    /// it.
     fn reserve_unproven(&self) -> Option<Counted> {
         Counted::take(&self.pressing, self.limits.retry_at, None)
     }
@@ -265,7 +265,7 @@ impl Places {
 
     /// Close every door that runs or drains with `H3_NO_ERROR` at once, at the stop of the
     /// process, a door that a revision removed and that still drains among them (review
-    /// HD-X-103). A door whose loop starts after this closes at once (review AS-Y-101). The future
+    /// HD-X-103). A door whose loop starts after this closes at once. The future
     /// resolves once each endpoint is idle, which the caller bounds.
     pub fn close(&self) -> impl Future<Output = ()> + Send + use<> {
         let endpoints: Vec<quinn::Endpoint> = {
@@ -292,7 +292,7 @@ impl Default for Places {
 
 /// The quinn configuration of a UDP door: the TLS of `crypto` ([`crate::tls::quic_config`]) and
 /// the bounds of the feature file. Connection migration is off, so the address of a connection
-/// stays the one that its handshake proved (ADR-345 point 3). Datagrams are off: HTTP/3 takes
+/// stays the one that its handshake proved. Datagrams are off: HTTP/3 takes
 /// none, and quinn would keep about 1.25 MB of them for each connection.
 pub fn server_config(crypto: Arc<QuicServerConfig>) -> quinn::ServerConfig {
     let mut transport = quinn::TransportConfig::default();
@@ -368,7 +368,7 @@ pub struct Live {
     config: Option<quinn::ServerConfig>,
     /// The runtime of the endpoint, which ties the places of a connection to its driver.
     tracking: Arc<Tracking<Arc<Kept>>>,
-    /// The name of the door in `Alt-Svc`, which ends when this drops (task 21).
+    /// The name of the door in `Alt-Svc`, which ends when this drops.
     named: Option<crate::alt_svc::Naming>,
 }
 
@@ -390,7 +390,7 @@ impl Live {
     }
 
     /// [`Live::start`], with the drivers that hold places counted in `drivers`, which a test can
-    /// share between doors to read them at one instant (review DB-X-104).
+    /// share between doors to read them at one instant.
     pub(crate) fn start_counting(
         bound: Bound,
         crypto: Option<Arc<QuicServerConfig>>,
@@ -443,7 +443,7 @@ impl Live {
     /// wait, so a caller can hold a lock across it.
     pub fn install(&mut self, crypto: Option<Arc<QuicServerConfig>>) {
         let Some(crypto) = crypto else {
-            // The name goes first, so no TCP door names a door that refuses (review AS-X-102).
+            // The name goes first, so no TCP door names a door that refuses.
             if let Some(named) = &self.named {
                 named.certify(false);
             }
@@ -484,7 +484,7 @@ struct Counted {
 impl Counted {
     /// One more in `count`, where it holds fewer than `most`, with `gauge` set to it under the
     /// same lock, as `telemetry::move_open` does, so two that move at once cannot leave a stale
-    /// value (reviews HD-A-103, DB-P-009).
+    /// value.
     fn take(count: &Arc<Mutex<usize>>, most: usize, gauge: Option<&'static str>) -> Option<Self> {
         let mut now = lock(count);
         if *now >= most {
@@ -618,7 +618,7 @@ pub(crate) async fn serve_app(
     drop(named);
     endpoint.set_server_config(None);
     // One deadline for the door and each connection, so each connection closes itself with
-    // `H3_NO_ERROR` by then, and the abort meets only a task that overran it (review HD-Y-104).
+    // `H3_NO_ERROR` by then, and the abort meets only a task that overran it.
     let deadline = Instant::now() + limits.drain;
     let _ = closing.send(Some(deadline));
     let bound = deadline + OVERRUN;
@@ -853,9 +853,9 @@ async fn connected(
 
 /// A connection whose handshake ended, which closes with `H3_NO_ERROR` when this drops, where
 /// nothing closed it before. It holds a handle, so the last handle cannot drop before it, and an
-/// abort or a panic of its task never lets quinn close it with code 0 (review HD-Y-104). A
+/// abort or a panic of its task never lets quinn close it with code 0. A
 /// connection still in its handshake has no `Closer`, so a handshake that its deadline or an abort
-/// cuts can still close with code 0 (review DB-A-102). A second close is a no-op on the wire, so a
+/// cuts can still close with code 0. A second close is a no-op on the wire, so a
 /// connection keeps the code that it closed with.
 struct Closer(quinn::Connection);
 

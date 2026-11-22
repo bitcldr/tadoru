@@ -1,6 +1,4 @@
 //! The time a signature is judged against, from the verdict of the clock gate.
-//!
-//! See `docs/07-dnssec-validation/05-clock-sanity-gate.md` (ADR-053).
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

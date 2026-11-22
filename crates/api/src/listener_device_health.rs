@@ -1,6 +1,6 @@
 //! The field `listener_devices` of the full health: each served listener whose sockets do not all
 //! hold the index of the device of the name of their entry, as the watch of the devices last read
-//! them (`11-console-parity/06-transport-settings.md`, task 18b, decision 824).
+//! them.
 //!
 //! It lists the faults that a read saw, not every listener. Each fact is what the kernel showed at
 //! the read, not a history of the device. Beside what `listen` shows, it gives the index of the

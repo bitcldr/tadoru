@@ -1,6 +1,6 @@
 // The secrets of the node: which are set, and the write and the clear of one. A secret is a
-// password in a file of the node, not a setting of node.toml, and no route returns its value
-// (docs/07-parity/01-new-settings.md, "The secret"). The read takes an operator or an admin, and the
+// password in a file of the node, not a setting of node.toml, and no route returns its value.
+// The read takes an operator or an admin, and the
 // write and the clear an admin. Tests give their own fetch as the last parameter.
 import { call, type Result } from "./client.ts"
 import { clearNodeSecret, readNodeSecrets as readNodeSecretsRoute, writeNodeSecret } from "./gen/sdk.gen.ts"

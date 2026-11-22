@@ -1,4 +1,4 @@
-//! `tadoru zone journal settle-freeze` (ADR-194 Decision 10, ADR-315) runs with the server stopped.
+//! `tadoru zone journal settle-freeze` runs with the server stopped.
 //! This module decides whether a zone whose freeze state is not certain takes a statement of the
 //! operator, what the statement binds, and how it is written.
 //!
@@ -28,7 +28,7 @@ enum Write {
     Activate,
 }
 
-/// A statement of the freeze state of a zone, decided before any of its steps (ADR-315).
+/// A statement of the freeze state of a zone, decided before any of its steps.
 ///
 /// Only [`ConfigManager::decide_statement`] makes one, and its fields are read through its
 /// methods, so the steps keep exactly what was decided.
@@ -97,7 +97,7 @@ pub enum StatementDecision {
 
 impl ConfigManager {
     /// Decide a statement `stated` of the freeze state of zone `id` at `now`, with the server
-    /// stopped and its root claimed (ADR-194 Decision 10, ADR-315).
+    /// stopped and its root claimed.
     ///
     /// It reads the zone through [`ConfigManager::prepare_journal_command`], which finishes what an
     /// earlier writer of the journal left and refuses what every journal command refuses, and then
@@ -182,7 +182,7 @@ impl ConfigManager {
             .unwrap_or_else(|| read.served.soa().serial);
         let last = outline.as_ref().map(zone::journal::Outline::sequence);
         // A statement over a journal that is gone says so, and only such a statement lifts the
-        // doubt of a gone journal (ADR-315).
+        // doubt of a gone journal.
         let on = match one.journal_gone() {
             true => state::StatedOn::Gone,
             false => state::StatedOn::Read,
@@ -205,7 +205,7 @@ impl ConfigManager {
                 if let Some(frozen) = one.frozen() {
                     // --frozen-at at that serial is always taken, so the way out never points back
                     // here. Where no thaw frame from the freeze passes the serial that the zone
-                    // served, the thaw runs with the server stopped (ADR-312).
+                    // served, the thaw runs with the server stopped.
                     let thaw = match self.served_serial(&read.served) {
                         Some(witness) if !zone::thaw_reaches(frozen.serial, witness) => format!(
                             "then thaw it with the server stopped, `tadoru zone thaw {id} \
@@ -453,7 +453,7 @@ impl ConfigManager {
     }
 }
 
-/// What a statement did, and what the next start does with its zone (ADR-315).
+/// What a statement did, and what the next start does with its zone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatementMade {
     /// The zone.
@@ -478,7 +478,7 @@ pub struct StatementMade {
 impl StatementMade {
     /// The lines that `tadoru zone journal settle-freeze` prints once the statement is made: the
     /// statement, the journal that it binds with the serial at its head, what the next start does
-    /// with the zone, and an edit that waits in the configuration root (task 15e).
+    /// with the zone, and an edit that waits in the configuration root.
     pub fn lines(&self) -> Vec<String> {
         let id = &self.zone;
         let mut lines = vec![format!(
@@ -551,7 +551,7 @@ pub fn statement_finished_line(id: &zone::ZoneId, command: &CommandId, stated: S
 ///
 /// # Errors
 ///
-/// The message of the command for neither flag and for both (ADR-315).
+/// The message of the command for neither flag and for both.
 pub fn stated_from_flags(not_frozen: bool, frozen_at: Option<u32>) -> Result<Stated, String> {
     match (not_frozen, frozen_at) {
         (true, None) => Ok(Stated::NotFrozen),
@@ -626,7 +626,7 @@ fn stopped(point: StatementStop) -> JournalCommandError {
 
 impl ConfigManager {
     /// Make the statement that [`ConfigManager::decide_statement`] decided, as `command` by
-    /// `actor` at `now` (ADR-315).
+    /// `actor` at `now`.
     ///
     /// A statement that appends records its command at `received` with the statement, appends one
     /// freeze frame with the digest of the id of `command` and syncs it, then settles the command
@@ -817,7 +817,7 @@ impl ConfigManager {
 
     /// What the next start does with zone `id` of `revision` after a statement `stated` at `now`,
     /// from the replay with the server stopped and the serial witness as it reads now, with
-    /// nothing written (ADR-315). A stop of the replay, such as a check across the files that the
+    /// nothing written. A stop of the replay, such as a check across the files that the
     /// replayed zone breaks, comes first, as the start stops the zone for it before any judgment.
     /// Each reason is the text that the start gives the same stop.
     fn next_start(&self, id: &zone::ZoneId, revision: u64, stated: Stated, now: i64) -> NextStart {
@@ -837,7 +837,7 @@ impl ConfigManager {
         let apex = zone.apex().wire().to_ascii_lowercase();
         let look = state::SerialWitness::look(&self.roots.state.path);
         // The mark of a spent history stops the zone at the start whatever its candidate, as a row
-        // past the bound does (ADR-308, task 11g2). Beside a stop of the replay, the start gives
+        // past the bound does. Beside a stop of the replay, the start gives
         // both, composed as it composes them (R-SP-002).
         let spent = match &look {
             Ok(state::WitnessLook::Store { rows, .. }) => rows

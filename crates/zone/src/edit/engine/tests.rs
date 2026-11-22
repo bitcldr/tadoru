@@ -691,7 +691,7 @@ fn sent(acts: &[Act]) -> Steps {
 
 /// Every order of one drawn request gives one change, the same zone after, set by set in order,
 /// with the same records turned off in order, or the same refusal. A change that holds anything
-/// replays onto the zone before to the zone after, and moves the serial once (ADR-095 Decision 3).
+/// replays onto the zone before to the zone after, and moves the serial once.
 #[test]
 fn every_order_of_one_request_gives_one_change_that_replays() {
     let ids =

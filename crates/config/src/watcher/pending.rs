@@ -1,5 +1,5 @@
 //! The record of the lists of bytes that a pass of the watcher owes, `pending-lists.toml` in the
-//! state root (task 10d of `11-console-parity/02-allow-and-block-lists.md`, decision 644).
+//! state root.
 //!
 //! It holds the path and the SHA-256 of each list, and the place in the history of the
 //! configuration where it was written: a revision, and the id of the command of that revision in

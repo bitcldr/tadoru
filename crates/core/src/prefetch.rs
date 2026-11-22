@@ -1,4 +1,4 @@
-//! When a cached answer is refreshed before it expires (`06-advanced-cache/02-prefetch.md`).
+//! When a cached answer is refreshed before it expires.
 //!
 //! In `core`, because `config` builds the rule and `pipeline` and `cache` read it, and neither of
 //! those two may depend on `config`.

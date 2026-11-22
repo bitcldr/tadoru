@@ -121,7 +121,7 @@ fn each_part_of_the_request_is_another_command() {
 }
 
 /// Every request of four ids, four texts, three actions and three accepts names its own command,
-/// and the same request again names the same one (review UP-P-005).
+/// and the same request again names the same one.
 #[test]
 fn distinct_requests_name_distinct_commands() {
     let actions = [None, Some(Action::Block), Some(Action::Allow)];

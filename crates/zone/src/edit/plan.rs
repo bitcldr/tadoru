@@ -1,5 +1,5 @@
 //! The planner of a record change: which lines act, and with which lifetime, judged against the
-//! zone before the request (ADR-095 Decision 3), and `Zone::edit`, which plans and then applies.
+//! zone before the request, and `Zone::edit`, which plans and then applies.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -42,8 +42,8 @@ impl Outcomes {
             .all(|(_, outcome)| *outcome == Outcome::InEffect)
     }
 
-    /// How many served records the replace items take, which no line of the request names
-    /// (ADR-334 point 8). The count `removed` of the merge of a file. A retime takes none, and
+    /// How many served records the replace items take, which no line of the request names.
+    /// The count `removed` of the merge of a file. A retime takes none, and
     /// neither does the SOA that the serial moves, so the removals of the change are no count of
     /// it.
     pub fn taken(&self) -> usize {
@@ -57,8 +57,8 @@ pub enum Edited {
     /// Every line was in effect already: nothing to journal, and the serial stays.
     Unchanged { outcomes: Outcomes, serial: u32 },
     /// One line at least acted: the zone after, and the change for the journal, which moves the
-    /// serial once. A change of notes alone keeps the serial, as a frame of notes alone does
-    /// (ADR-334 point 3). Boxed, because a zone is large beside the outcomes alone.
+    /// serial once. A change of notes alone keeps the serial, as a frame of notes alone does.
+    /// Boxed, because a zone is large beside the outcomes alone.
     Applied {
         applied: Box<Applied>,
         outcomes: Outcomes,
@@ -125,7 +125,7 @@ impl<'z> Before<'z> {
 }
 
 /// Whether the NS records that the apex serves as the request leaves them, by their identity,
-/// hold one with no expiry time (ADR-334 point 5): those served before, less the removals and the
+/// hold one with no expiry time: those served before, less the removals and the
 /// turns off that act and the records that a replace takes (`taken`), with the adds and the turns
 /// on that act. Each is judged with its expiry time after the request: that of its note in
 /// `expiry`, else its own. An add is of an identity that the zone does not hold, so it has no
@@ -230,13 +230,13 @@ fn names_a_record(line: EditLine) -> bool {
 /// time (`apex-ns-expiry`, ADR-334 point 5). The rules of the engine, a CNAME beside data, the
 /// zone after and the size of the change, come after them.
 ///
-/// A replace (ADR-334 point 8) takes each served record of its set that no line of `add`,
+/// A replace takes each served record of its set that no line of `add`,
 /// `remove`, `turn_off` or `turn_on` names, with the other removals. Its records turned off stay
 /// off. The lifetime of a replaced set is its `set_ttl` item, else the lifetime that its adds
 /// state, else the lifetime that the zone served it with, else the default of its type: a turn on
 /// states none there. Where a served record of a replaced set stays and the set takes another
-/// lifetime than the zone served it with, and no `set_ttl` item names it, the replace retimes it
-/// (decision 479). A replace acts where it takes a record or retimes its set, and is in effect
+/// lifetime than the zone served it with, and no `set_ttl` item names it, the replace retimes it.
+/// A replace acts where it takes a record or retimes its set, and is in effect
 /// otherwise.
 pub(crate) fn plan(
     zone: &Zone,
@@ -253,7 +253,7 @@ pub(crate) fn plan(
     let before = Before::of(zone, edit);
     let key = |line: EditLine| edit.item(line).map(Item::key);
 
-    // The table of each list (ADR-095 Decision 3).
+    // The table of each list.
     let mut acts: HashMap<EditLine, bool> = HashMap::new();
     for line in &ranked {
         let line = *line;
@@ -283,7 +283,7 @@ pub(crate) fn plan(
     }
 
     // The served records that each replace takes: those of its set that no record line names,
-    // whether that line acts or not (ADR-334 point 8).
+    // whether that line acts or not.
     let named_records: HashSet<RecordKey> = edit
         .each()
         .filter(|line| names_a_record(*line))
@@ -308,7 +308,7 @@ pub(crate) fn plan(
     let taken_keys: HashSet<RecordKey> =
         taken.iter().map(|(_, record)| record_key(record)).collect();
     // The records that each replace takes, grouped once, so the outcome and the steps of a replace
-    // read its own records and not every record taken (review ZI-P-003).
+    // read its own records and not every record taken.
     let mut taken_by: HashMap<EditLine, Vec<&Record<'static>>> = HashMap::new();
     for (line, record) in &taken {
         taken_by.entry(*line).or_default().push(*record);
@@ -367,7 +367,7 @@ pub(crate) fn plan(
     // with, else the lifetimes of its adds and turns on, which must agree, else the default of
     // its type (ADR-095 Decision 3, rules 1 to 4, and ADR-334 point 9 for the type NS). A
     // replaced set takes a set_ttl item, else the lifetime of its adds that state one, which the
-    // request alone made agree, else the lifetime served, else the default (ADR-334 point 8).
+    // request alone made agree, else the lifetime served, else the default.
     let given = |line: EditLine| -> Option<Ttl> {
         match line.list() {
             EditList::Add => edit
@@ -435,7 +435,7 @@ pub(crate) fn plan(
         .collect();
 
     // The retime of a replaced set whose served record stays, at another lifetime than the zone
-    // served it with, where no set_ttl item names it (decision 479). Then each outcome of a
+    // served it with, where no set_ttl item names it. Then each outcome of a
     // replace: it acts where it takes a record or retimes its set.
     let mut retimed: HashSet<EditLine> = HashSet::new();
     for (set, line) in &replaced {
@@ -464,14 +464,13 @@ pub(crate) fn plan(
 
     // An add or a turn on of a CNAME, a DNAME or a WKS record that replaces a record that the zone
     // serves and that the request does not remove, turn off or take by a replace (ADR-095
-    // Decision 3). Two lines of the request that replace each other are refused alone (ADR-158).
+    // Decision 3). Two lines of the request that replace each other are refused alone.
     let replacing = |line: &&EditLine| {
         matches!(line.list(), EditList::Add | EditList::TurnOn) && acts.get(*line) == Some(&true)
     };
     // The data of the WKS records that stay in each set that such a line names, by the address and
     // protocol of each, read once for the plan. A set holds one CNAME and one DNAME at most, but a
-    // set of WKS records can hold many, and a walk of the set for each add of it was quadratic
-    // (review ZI-A-001).
+    // set of WKS records can hold many, and a walk of the set for each add of it was quadratic.
     let wks_sets: HashSet<SetKey> = ranked
         .iter()
         .filter(replacing)
@@ -524,9 +523,9 @@ pub(crate) fn plan(
         }
     }
 
-    // The notes (ADR-334 point 8), each rule over every note in rank order: a record that the
+    // The notes, each rule over every note in rank order: a record that the
     // request does not leave, served or off; a time in a zone without `record_expiry`; and a time
-    // that the note changes to one at or before `now` (decision 480).
+    // that the note changes to one at or before `now`.
     let added: HashSet<RecordKey> = ranked
         .iter()
         .filter(|line| line.list() == EditList::Add)
@@ -597,7 +596,7 @@ pub(crate) fn plan(
     }
     if let Some(left) = untimed_apex_ns(zone, edit, (&before, &acts), &taken_keys, &expiry_after) {
         // The note of the lowest rank that gives a time to an NS that the apex serves after the
-        // request and that had none, where one does (reviews ZR-P-001 and ZR-A-001). A note that
+        // request and that had none, where one does. A note that
         // keeps or moves a time takes no NS without a time away.
         let line = notes.iter().copied().find(|line| {
             first_timed.contains(line) && key(*line).is_some_and(|key| left.contains(&key))
@@ -675,7 +674,7 @@ pub(crate) fn plan(
         .collect();
     let turned_off: HashSet<RecordKey> = acting_keys(&acts, edit, EditList::TurnOff);
     // Each served record at the names of the request by its identity, built once, so a note finds
-    // its record without a walk of its set (review ZI-P-003).
+    // its record without a walk of its set.
     let served_by_key: HashMap<RecordKey, &Record<'static>> = before
         .records
         .values()
@@ -755,13 +754,13 @@ fn acting_keys(acts: &HashMap<EditLine, bool>, edit: &Edit, list: EditList) -> H
 }
 
 impl Zone {
-    /// Apply a record change of the API to this zone (ADR-095).
+    /// Apply a record change of the API to this zone.
     ///
     /// Each line acts where the zone is not yet as it says, and is in effect where it already
     /// is. Where every line is in effect, the result is [`Edited::Unchanged`], and the serial
     /// stays. Otherwise the lines that act apply together, in the six steps of the engine, and the
     /// serial moves once by `scheme` at `now`. A change whose only lines that act are notes keeps
-    /// the serial, as a frame of notes alone does (ADR-334 point 3). `now` is also the time that
+    /// the serial, as a frame of notes alone does. `now` is also the time that
     /// an expiry time of a note must pass. An add with no lifetime and a turn on take the
     /// lifetime of their set as the request leaves it, and a new set that no line gives one takes
     /// the lifetime of its type in `lifetimes`, from `zone.toml` or `[zones]`.

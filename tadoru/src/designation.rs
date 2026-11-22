@@ -1,5 +1,5 @@
 //! The encrypted endpoints this node names at `_dns.resolver.arpa`, built from `node.toml` once
-//! per revision (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
+//! per revision.
 //!
 //! `pipeline` builds the records from what each plain address has. This module reads which
 //! encrypted listener sits on which plain address, because the listener lists belong to the
@@ -35,7 +35,7 @@ pub(crate) fn built_of(
     zones: &zone::Zones,
 ) -> (Option<Designation>, DiscoveryReport) {
     // A name with no encrypted DNS listener is there for the doors of the console and of the API
-    // and for the help page of DoH (`11-console-parity/07-web-service.md`, decision 324). It has
+    // and for the help page of DoH. It has
     // nothing to advertise, so its report holds no problem either.
     let Some(target) = node
         .tls_server_name()

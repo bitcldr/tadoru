@@ -11,8 +11,6 @@
 //! `vim` writes beside the file and renames over it, some truncate and rewrite
 //! in place, some write twice, network filesystems reorder. So an event means
 //! "look at this again", and what decides is what is on disk when we look.
-//!
-//! See `docs/03-config-store-and-api/05-file-watcher.md`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -50,7 +48,7 @@ const POLL: Duration = Duration::from_millis(20);
 pub const RECONCILE_EVERY: Duration = Duration::from_secs(30);
 
 /// How many refused attempts of one edit, at any pass, the reconcile at a start still judges again
-/// past (ADR-200). A start judges a refused edit once more, because the refusal can have come from
+/// past. A start judges a refused edit once more, because the refusal can have come from
 /// the machine, the build or a stop of the last run rather than from the file. Once the edit was
 /// refused this many times, by a start, a pass of the watcher or a write-off of the recovery, a
 /// start answers with its newest refusal, so an edit that stays refused leaves this many failed rows
@@ -85,7 +83,7 @@ pub struct Reconciled {
     /// per revision with the way out.
     pub damaged: Vec<PathBuf>,
     /// The frozen zones whose files differ from what is running. No command comes from them: they
-    /// wait for the thaw of the zone, which reads them (`09-authoritative-zones/06-freeze-thaw.md`).
+    /// wait for the thaw of the zone, which reads them.
     /// A zone whose journal does not say before the replay of the start waits too. The first pass
     /// of the process that sees a freeze logs it, and the later ones report it here only.
     pub waiting: Vec<ZoneId>,
@@ -107,7 +105,7 @@ impl Reconciled {
 ///
 /// The record of what this server last wrote into the config root is what tells
 /// a file somebody edited from a file this server wrote and did not finish
-/// writing (`03-generations.md`). Without it the two are the same bytes on disk
+/// writing. Without it the two are the same bytes on disk
 /// with opposite meanings, and the pass makes no commands rather than guess.
 ///
 /// Guessing was the first version, and it guessed "everything is somebody's
@@ -124,7 +122,7 @@ pub enum Unjudged {
     /// so that [`Reconciled`] can be compared in a test. The error is logged
     /// where it is read, with the file and the line it has.
     RecordUnusable(String),
-    /// The record of the lists of bytes that a pass owes (task 10d) is there and does not read,
+    /// The record of the lists of bytes that a pass owes is there and does not read,
     /// so no pass judges a file until `tadoru config recover-pending` sets it aside. Applying an
     /// edit could write over a list that it owes.
     PendingUnusable(String),
@@ -240,7 +238,7 @@ impl Reconciler {
 
     /// [`Reconciler::reconcile`] for the pass of a start, before anything reads the
     /// configuration. An edit whose newest attempt was refused is judged again as a new attempt,
-    /// while fewer than [`START_ATTEMPTS`] of its attempts were refused (ADR-200). Its refusal can
+    /// while fewer than [`START_ATTEMPTS`] of its attempts were refused. Its refusal can
     /// have come from the machine, the build or a stop of the last run, which a start can have
     /// changed. Every later pass answers with the newest refusal, so no pass records a row of its
     /// own for an edit that stays refused.
@@ -268,7 +266,7 @@ impl Reconciler {
             }
             match held {
                 // A stub takes no thaw: its files wait for the start, and a stub takes no hand edit
-                // after it either (ADR-332, review SR-A-004).
+                // after it either.
                 Held::Frozen(frozen) if self.manager.runs_as_stub_now(zone) => tracing::info!(
                     %zone,
                     serial = frozen.serial,
@@ -412,7 +410,7 @@ impl Reconciler {
                 CommandOutcome::Unchanged(_) => continue,
                 CommandOutcome::Refused(id, reason, logged) => (id, reason, Some(logged)),
                 // The ledger keeps the text of the refusal alone, which can quote a value, so
-                // its line names the command and no reason (task 8s).
+                // its line names the command and no reason.
                 CommandOutcome::RefusedBefore(id, reason) => (id, reason, None),
             };
             let answered = logged.is_none();
@@ -497,7 +495,7 @@ fn files_of(
 }
 
 /// The entry of the command of `id` in a map of the pass. An attempt of a command that was refused
-/// before has a name of its own (ADR-200), and the pass knows the command by the name it made.
+/// before has a name of its own, and the pass knows the command by the name it made.
 fn of_command<'m, T>(
     map: &'m std::collections::HashMap<CommandId, T>,
     id: &CommandId,
@@ -547,10 +545,10 @@ fn decide(
     // one file of the config root at a time, and the text of the files a person changed, rather
     // than the running set and the set on disk whole. Applying the commands it makes is another
     // matter: each one still reads the running set to build the next, and holds the edits beside
-    // it (`09-authoritative-zones/04-zone-files.md`).
+    // it.
     let running = manager.recorded_digests(revision)?;
 
-    // The lists of bytes that a pass before a stop owes (task 10d). A record that does not read
+    // The lists of bytes that a pass before a stop owes. A record that does not read
     // holds every file: an applied edit writes the generation over the root, and over a list that
     // it owes with it. A read that fails now starts no command, and the next pass reads again.
     let state = &manager.roots().state.path;
@@ -588,7 +586,7 @@ fn decide(
                 root,
                 &running,
                 // The summary, which names the file and the line: the text of the parser can
-                // quote a value of the record (review LS1-A-001).
+                // quote a value of the record.
                 Unjudged::RecordUnusable(error.logged().to_string()),
             );
         }
@@ -663,7 +661,7 @@ fn decide(
 
 /// Whether the configuration root holds an edit of a file of zone `zone` that the pass of the next
 /// start takes in against `revision`, by the comparison of [`decide`], with nothing written: the
-/// answer of a statement that a zone is not frozen says so (ADR-315). `None` where no record of
+/// answer of a statement that a zone is not frozen says so. `None` where no record of
 /// the projection is kept, so the pass judges nothing.
 pub(crate) fn edit_waits(
     manager: &ConfigManager,
@@ -784,7 +782,7 @@ struct Changes {
     /// Files this server wrote and did not finish writing.
     stale: Vec<PathBuf>,
     /// The lists that the record still owes: those whose file holds the bytes of the record, that
-    /// are not the bytes of the running revision, and that this process did not judge (task 10d).
+    /// are not the bytes of the running revision, and that this process did not judge.
     owed: pending::Pending,
     /// The lists of `owed` that no source names, which enter from the record alone.
     entered: Vec<PathBuf>,
@@ -919,9 +917,9 @@ fn changes(
             && running.get(path) != Some(digest)
             && !spent(path, digest)
     });
-    // A file that is not text enters a revision where a `path` source names it as its list
-    // (decision 419): a source of the running `blocking.toml`, or of the one that this walk found
-    // changed, whether its check takes it or not (decision 423). Both, so a refused `blocking.toml`
+    // A file that is not text enters a revision where a `path` source names it as its list:
+    // a source of the running `blocking.toml`, or of the one that this walk found
+    // changed, whether its check takes it or not. Both, so a refused `blocking.toml`
     // does not hide a list that the running source still reads. No other read of `blocking.toml`.
     let named = match not_text.is_empty() {
         true => std::collections::BTreeSet::new(),
@@ -933,10 +931,9 @@ fn changes(
                 named.extend(crate::blocking::list_paths_in(text.as_bytes()));
             }
             // A source can name a file of a zone or a settings file, which takes no bytes: it
-            // keeps the warning, and a refused change of it holds back no other change of the pass
-            // (review LY-A-001).
+            // keeps the warning, and a refused change of it holds back no other change of the pass.
             named.retain(|path| !crate::command::read_as_text(path));
-            // A list that a pass before a stop owes, which no source may name now (task 10d).
+            // A list that a pass before a stop owes, which no source may name now.
             for (path, _) in still.lists() {
                 if !named.contains(&path) && !crate::command::read_as_text(&path) {
                     from_record.insert(path.clone());
@@ -1021,7 +1018,7 @@ fn changes(
 enum Change {
     Edited(PathBuf, String),
     Added(PathBuf, String),
-    /// A list file that is not text, edited, where a `path` source names it (decision 419).
+    /// A list file that is not text, edited, where a `path` source names it.
     EditedBytes(PathBuf, Vec<u8>),
     /// The same file, added.
     AddedBytes(PathBuf, Vec<u8>),
@@ -1053,8 +1050,8 @@ impl Change {
 /// One command per file, except that every zone change of one pass makes one command, and so does
 /// each rename of the pass that changes the case of a name alone.
 ///
-/// A zone is `zone.toml` with `records.zone`, and half a zone is a refused revision
-/// (`04-blocking-and-first-deploy/10-local-zone-lite.md`). A person who adds a zone by hand
+/// A zone is `zone.toml` with `records.zone`, and half a zone is a refused revision.
+/// A person who adds a zone by hand
 /// creates both files, so one pass sees both changes. As two commands they refuse each other:
 /// the first carries a name with no records and the second records with no name, and neither
 /// ever applies. As one `Batch` the zone arrives whole, which is what that payload says it is
@@ -1075,7 +1072,7 @@ impl Change {
 ///
 /// A rename by hand that changes the case of a name alone is the same story. It is one removal
 /// and one addition whose paths differ in ASCII case alone, and the write path refuses two such
-/// paths in one set (task 17a3 of `12-zone-replication/01-serial-witness.md`). As two commands
+/// paths in one set. As two commands
 /// the addition, which sorts first, meets the old name and is refused. So the removal and the
 /// addition make one command. A rename is known by the first entry whose spelling changes, so a
 /// directory renamed with all its files is one command, and a rename below it joins it. Two
@@ -1242,8 +1239,8 @@ impl std::fmt::Display for Skipped {
 /// files editors leave and the temporary names this server's own atomic write uses.
 pub(crate) fn skipped(path: &Path) -> Option<Skipped> {
     // `bootstrap.toml` says where everything lives and nothing else. It is
-    // root-owned and read-only to the service account
-    // (`00-project/05-storage-layout.md`), so it is not a file this server writes:
+    // root-owned and read-only to the service account,
+    // so it is not a file this server writes:
     // outside the generation model, no revision carries it, and a rollback or a
     // restore cannot move the roots underneath a running server. Found by review.
     // The first component, and not the whole path: the walk skips a top-level entry of that
@@ -1428,10 +1425,10 @@ mod tests {
     use crate::roots::{Decided, Roots, Source};
     use tadoru_core::CommandState;
 
-    /// The files of one pass, each left for its own command (task 10c).
+    /// The files of one pass, each left for its own command.
     mod pass;
 
-    /// A list of bytes whose source the save takes away survives a stop (task 10d).
+    /// A list of bytes whose source the save takes away survives a stop.
     mod owed;
 
     fn setup() -> (tempfile::TempDir, Arc<ConfigManager>, Reconciler) {
@@ -1905,7 +1902,7 @@ mod tests {
 
         // Fixed, and it goes through. The refused attempt spent a revision
         // number, so this is 3 rather than 2: numbers are identifiers, not a
-        // count of what is running (`04-command-write-path.md`).
+        // count of what is running.
         std::fs::write(&target, "# fixed\n").unwrap();
         let done = reconciler.reconcile(400).unwrap();
         assert_eq!(done.applied.len(), 1, "{done:?}");
@@ -3279,8 +3276,8 @@ mod tests {
     /// and a source URL with a user, a password, a path and a query, each with its own sentinel.
     /// In both forms of the log the line of the refusal is there and names the file, and no
     /// sentinel is in the log. The reason that the pass gives back quotes the level and the string,
-    /// so a line that logged it would show them; the reason of the URL quotes none of its parts
-    /// (decision 478). Break: the reason logged in place of the summary.
+    /// so a line that logged it would show them; the reason of the URL quotes none of its parts.
+    /// Break: the reason logged in place of the summary.
     #[test]
     fn a_refused_edit_logs_no_value_of_the_file() {
         let edits = [
@@ -3329,7 +3326,7 @@ mod tests {
                     "{json} {file}: {said}"
                 );
                 assert!(said.contains(file), "{json} {file}: {said}");
-                // The summary itself, in both forms (review LS1-A-006).
+                // The summary itself, in both forms.
                 assert!(said.contains(summary), "{json} {file}: {said}");
                 assert!(!said.contains("hunter2"), "{json} {file}: {said}");
             }
@@ -3536,7 +3533,7 @@ mod tests {
             assert!(pass.applied.is_empty(), "{pass:?}");
         });
         // The line names the refusal, and not the problem of the hook, which can quote a value of
-        // a file that the server read (task 8s). The pass gives the problem back.
+        // a file that the server read. The pass gives the problem back.
         assert!(refused.contains("an edit was refused"), "{refused}");
         assert!(!refused.contains("refused for a test"), "{refused}");
         assert!(!refused.contains("serial did not move"), "{refused}");
@@ -4502,7 +4499,7 @@ mod tests {
 
     /// A record whose value is of the wrong type is named by its file and its line in the
     /// lines of the pass, in both forms of the log, and the value stays out, though the
-    /// message of the parser quotes it (review LS1-A-001). Break: the text of the error kept
+    /// message of the parser quotes it. Break: the text of the error kept
     /// in `Unjudged::RecordUnusable`.
     #[test]
     fn an_unusable_record_is_logged_with_no_value_of_it() {
@@ -4898,7 +4895,7 @@ mod tests {
 
     /// A list added by hand after the first revision, with a byte that is not UTF-8, enters a
     /// revision where the running source names it, byte for byte, with its digest. An edit of it
-    /// enters too, and the next pass finds nothing (decision 419).
+    /// enters too, and the next pass finds nothing.
     #[test]
     fn a_list_that_is_not_text_enters_a_revision_where_a_source_names_it() {
         let (dir, manager, reconciler) = reading(&source("blocklists/latin.txt"));
@@ -5000,7 +4997,7 @@ mod tests {
 
     /// The running source names `blocklists/p.txt`. One pass edits the list with bytes that are
     /// not UTF-8, and replaces `blocking.toml` with TOML that its check refuses and that names `p`
-    /// no longer. The list still enters (decision 423). So does it where the `blocking.toml` of the
+    /// no longer. The list still enters. So does it where the `blocking.toml` of the
     /// checkout does not read as TOML at all.
     #[test]
     fn a_refused_blocking_toml_does_not_hide_a_list_that_the_running_source_reads() {
@@ -5023,7 +5020,7 @@ mod tests {
                 running_file(&manager, "blocking.toml").unwrap(),
                 source("blocklists/p.txt").as_bytes()
             );
-            // The refused text stays for the person to fix (task 10c).
+            // The refused text stays for the person to fix.
             assert_eq!(
                 std::fs::read_to_string(config(&dir).join("blocking.toml")).unwrap(),
                 refused
@@ -5035,7 +5032,7 @@ mod tests {
     /// A rename of a list that changes its case alone, with its source, in one pass, cannot
     /// complete: each of its two commands meets the other spelling and is refused as a name in
     /// another case. Neither spelling is lost: the revision keeps the old one, and the config root
-    /// the new one (review LY-P-004).
+    /// the new one.
     #[test]
     fn a_rename_of_a_list_in_case_alone_with_its_source_is_refused_whole() {
         let (dir, manager, reconciler) = reading(&source("blocklists/latin.txt"));
@@ -5068,7 +5065,7 @@ mod tests {
     /// The running source names a file of a zone, which takes no bytes. One pass writes it with a
     /// byte that is not UTF-8 and makes a good edit of a second zone: the second edit applies, the
     /// file of the first zone stays as it runs, and the log keeps the warning of a file read as
-    /// text (review LY-A-001).
+    /// text.
     #[test]
     fn a_source_that_names_a_zone_file_holds_back_no_edit_of_another_zone() {
         let (dir, manager, reconciler) = reading(&source("zones/home-arpa/records.zone"));
@@ -5099,7 +5096,7 @@ mod tests {
 
     /// One save with a source whose path is `blocklists/Latin.txt` and the file
     /// `blocklists/latin.txt`, not text: the exact match stays, so the file is left alone, and the
-    /// log says that a source names it in another case, with both spellings (review LY-A-002).
+    /// log says that a source names it in another case, with both spellings.
     #[test]
     fn a_list_that_a_source_names_in_another_case_is_said_on_its_own() {
         let (dir, manager, reconciler) = reading("");

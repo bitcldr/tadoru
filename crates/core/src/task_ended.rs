@@ -3,7 +3,7 @@
 //!
 //! The `Display` and the `Debug` of tokio's `JoinError` hold the message of a panic, and that
 //! message is any text that the code or a library put in it, such as a value that a request
-//! carried. The panic hook already writes the message to standard error (ADR-327). So an error, a
+//! carried. The panic hook already writes the message to standard error. So an error, a
 //! log line or a `500` names a task that ended by its id and by whether it panicked or was
 //! cancelled, and never by its message. A caller builds it from `error.is_panic()` and the number
 //! of `error.id()`, with [`TaskEnded::panicked`] or [`TaskEnded::cancelled`]. The id is a number,

@@ -1,4 +1,4 @@
-//! The terminal of `tadoru secret set` (reviews SS-P-002, SS-P-003 and SS-X-002): the echo off before
+//! The terminal of `tadoru secret set`: the echo off before
 //! the prompt shows, the signals at the prompt, a new read after a suspend, and the mode put back.
 
 use std::os::fd::{AsFd as _, BorrowedFd};
@@ -198,7 +198,7 @@ fn asked(
                 #[cfg(test)]
                 SUSPENDED.store(true, Ordering::Release);
                 // The receiver goes first, with a value that a read that was done sent to it, so
-                // no value lives on past this round (review SS-Y-001). Then the read ends within
+                // no value lives on past this round. Then the read ends within
                 // its poll, and what it holds is wiped when it drops: a send to the dropped
                 // receiver gives the value back to the thread, which drops it.
                 drop(read);
@@ -235,7 +235,7 @@ fn asked(
                             format!("tadoru secret: {ECHO_KEPT_OFF}\n").as_bytes(),
                         );
                     }
-                    // A resume that came before this suspend is no resume of it (review SS-Y-002).
+                    // A resume that came before this suspend is no resume of it.
                     while matches!(
                         tokio::time::timeout(std::time::Duration::ZERO, resume.recv()).await,
                         Ok(Some(()))
@@ -327,7 +327,7 @@ fn read_line(
 
 /// Show the prompt, unbuffered and in full: the sign that the echo is off.
 fn ask(prompt: BorrowedFd<'_>, secret: NodeSecret) -> Result<(), Unread> {
-    // A test reads the mode here, at the moment of the prompt (review SS-A-001).
+    // A test reads the mode here, at the moment of the prompt.
     #[cfg(test)]
     super::hook(&super::PROMPTED);
     write_all(

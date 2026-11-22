@@ -6,8 +6,6 @@
 //! The decision is three answers rather than an `Option`. A per-source loop that returns a
 //! block on the first hit cannot honor an allow rule in a later source, and a loop that
 //! returns nothing cannot tell "allowed here" from "not listed here".
-//!
-//! See `docs/04-blocking-and-first-deploy/01-blocklist-engine.md`.
 
 use crate::line::{Line, Reading};
 use crate::name::{Key, text_of};
@@ -16,7 +14,7 @@ use crate::{Action, BlocklistError, Name};
 
 /// Why some text is not a source id.
 ///
-/// A detail enum, not the crate error, which is `BlocklistError` (`06-rust-style.md`).
+/// A detail enum, not the crate error, which is `BlocklistError`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IdProblem {
     Empty,
@@ -46,8 +44,8 @@ impl core::fmt::Display for IdProblem {
 /// rather than kept as a string. Without the check a source called `../../etc` decides
 /// where a file is written.
 ///
-/// No word is reserved. A blocked row says in its own column what kind of rule matched
-/// (`06-client-groups.md`), so a source called `manual` or `regex` is a source like any
+/// No word is reserved. A blocked row says in its own column what kind of rule matched,
+/// so a source called `manual` or `regex` is a source like any
 /// other.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SourceId(String);
@@ -142,8 +140,8 @@ pub struct Counts {
     /// made the invalid share a number over a smaller number, and a hosts line with one bad
     /// name in it read as 200 percent invalid. Found by review, twice.
     ///
-    /// It is the denominator of the invalid share
-    /// (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`), and it counts before
+    /// It is the denominator of the invalid share,
+    /// and it counts before
     /// de-duplication, so it is not `rules` plus the rest.
     pub candidates: u32,
     /// Comments, blank lines, real hosts mappings, and the machine's own names.
@@ -156,7 +154,7 @@ pub struct Counts {
     ///
     /// The same total as `unsupported`, broken down. A source of Adblock rules and a source of
     /// element-hiding rules both read as "unsupported" without this, and one of them is a list this
-    /// server can never use (`03-abp-syntax.md`).
+    /// server can never use.
     pub unread: crate::line::UnreadCounts,
     /// Rules a `$badfilter` line took out of this source.
     ///
@@ -167,14 +165,14 @@ pub struct Counts {
     /// Cancellations that matched no rule in this source.
     ///
     /// A publisher cancelling a rule they took out already, or a rule in another list. It is counted
-    /// rather than refused: the list is still a list (`03-abp-syntax.md`).
+    /// rather than refused: the list is still a list.
     pub cancels_unmatched: u32,
 }
 
 /// Where the rule that answered came from.
 ///
-/// It is the `block_origin` column of a blocked query's log row
-/// (`04-blocking-and-first-deploy/06-client-groups.md`). A typed value rather than a source id
+/// It is the `block_origin` column of a blocked query's log row.
+/// A typed value rather than a source id
 /// and a word in one field: a source called `baseline` collides with a word, and two sets of an
 /// operator's own entries are the same type in two places. The sets cannot say which of the two
 /// they are, so whoever puts a set in a tier says it.
@@ -276,7 +274,7 @@ pub enum Effect {
 
 impl Effect {
     /// The word of the blocking search for this effect: `decides`, `cancelled`, `cancels` or
-    /// `unused` (`10-web-console/05-blocking-and-clients.md`).
+    /// `unused`.
     ///
     /// Here, as [`crate::Action::word`] is, so that every reader spells an effect the same way.
     #[must_use]
@@ -378,7 +376,7 @@ impl Rules {
     ///
     /// Set by set, because a rule is its shape and its name together: the same name as an exact
     /// rule here and a subtree rule there is not the same rule. A count comparison misses that,
-    /// and so does one that ignores the shape (`02-atomic-list-compilation.md`).
+    /// and so does one that ignores the shape.
     pub fn overlap(&self, other: &Self) -> usize {
         self.block_exact.overlap(&other.block_exact)
             + self.block_subtree.overlap(&other.block_subtree)
@@ -389,8 +387,7 @@ impl Rules {
     /// How many block rules there are, over the exact set and the subtree set.
     ///
     /// The floor gate counts these rather than every rule. A source of nothing but allow rules
-    /// blocks nothing, and counting them let it pass
-    /// (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+    /// blocks nothing, and counting them let it pass.
     pub fn block_rules(&self) -> usize {
         self.block_exact.len() + self.block_subtree.len()
     }
@@ -404,7 +401,7 @@ impl Rules {
     ///
     /// What the floor gate counts, with the action of the source. A block source is held to its
     /// block rules, as before. An allow source has no block rule, so it is held to its allow
-    /// rules (`11-console-parity/02-allow-and-block-lists.md`).
+    /// rules.
     pub fn rules_of(&self, action: Action) -> usize {
         match action {
             Action::Block => self.block_rules(),
@@ -436,7 +433,7 @@ impl Rules {
     ///
     /// The caller says what a hit here is called, because these four sets do not know. The same
     /// type holds a source's rules, the baseline entries and one group's entries, and the log
-    /// row has to tell the three apart (`04-blocking-and-first-deploy/06-client-groups.md`).
+    /// row has to tell the three apart.
     pub fn decide<'a>(&'a self, origin: Origin<'a>, key: &Key) -> Decision<'a> {
         if let Some(hit) = self.allows(origin, key) {
             return Decision::Allowed(hit);
@@ -493,11 +490,11 @@ fn found<'a>(
 /// What this build's reader and encoding are, for the fingerprint of a compiled set.
 ///
 /// Bump it when the reader, the name rules or the encoding change. A set compiled by an older
-/// reader is a set built under rules nobody is running, and the fingerprint is what says so
-/// (`02-atomic-list-compilation.md`). `config` puts this in the hash, because `config` is what
+/// reader is a set built under rules nobody is running, and the fingerprint is what says so.
+/// `config` puts this in the hash, because `config` is what
 /// hashes the rest of the inputs.
-/// Version 2 reads the Adblock Plus forms, which version 1 counted as unsupported
-/// (`03-abp-syntax.md`). A body compiled by version 1 holds none of those rules, so a set from it is
+/// Version 2 reads the Adblock Plus forms, which version 1 counted as unsupported.
+/// A body compiled by version 1 holds none of those rules, so a set from it is
 /// not the set this build would make of the same bytes. Found by review.
 pub const READER_VERSION: u32 = 2;
 
@@ -508,7 +505,7 @@ pub const READER_VERSION: u32 = 2;
 /// the body came from: an operator who corrects a typo in an address must keep serving what
 /// that source last held, and a fingerprint over the address empties it instead. A request
 /// compares the one on a compiled set with the one its own revision names, so it never reads a
-/// set built for settings nobody is running (`02-atomic-list-compilation.md`).
+/// set built for settings nobody is running.
 ///
 /// The bytes come from the caller. Hashing them is `config`'s job, because `config` is what
 /// knows the settings.
@@ -626,8 +623,8 @@ impl Compiled {
 ///
 /// The id **and** the fingerprint. Keying by the id alone serves a set compiled under settings
 /// nobody is running: a pass that finishes between a revision landing and a request arriving
-/// would replace the entry that request was going to read
-/// (`02-atomic-list-compilation.md`). With both in the key, the two sets sit side by side for
+/// would replace the entry that request was going to read.
+/// With both in the key, the two sets sit side by side for
 /// the moment a change takes, and each request finds the one its own revision asked for.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SourceKey {
@@ -653,8 +650,7 @@ impl SourceKey {
 ///
 /// The refresh task owns one of these behind a swap, and a request reads it once. Nothing
 /// merges the sets per group: a merged set per group holds the big list once per group, and a
-/// house with a kids group and a trusted group then pays for it twice
-/// (`01-blocklist-engine.md`).
+/// house with a kids group and a trusted group then pays for it twice.
 ///
 /// Written by copying: a pass that finishes one source builds the next map from this one and
 /// the new entry. A map of a few `Arc` values is cheap to copy, and copying is what lets a
@@ -686,8 +682,8 @@ impl Sources {
     /// This map with nothing but the sets these keys name.
     ///
     /// What a pass calls at its end, so a source the configuration no longer names stops
-    /// answering, and so does a set compiled under settings a revision moved away from
-    /// (`02-atomic-list-compilation.md`). At the end rather than at the start: narrowing first
+    /// answering, and so does a set compiled under settings a revision moved away from.
+    /// At the end rather than at the start: narrowing first
     /// takes the old set away before the new one exists.
     #[must_use]
     pub fn only(&self, named: &[SourceKey]) -> Self {
@@ -738,7 +734,7 @@ pub struct Compiler {
     ///
     /// A cancellation is not a rule and not a line to ignore, so it cannot go into a set and be
     /// removed later: the sets are sorted arenas. It waits here, and `finish` builds each set without
-    /// the names it names (`03-abp-syntax.md`).
+    /// the names it names.
     cancels: Vec<(Name, bool, bool)>,
 }
 
@@ -813,8 +809,8 @@ impl Compiler {
     /// What the counts hold so far.
     ///
     /// Before `finish`, so a gate that needs only the counts runs before the sort does. An
-    /// HTML error page is refused without being compiled
-    /// (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`). `rules` and
+    /// HTML error page is refused without being compiled.
+    /// `rules` and
     /// `duplicates` are zero until `finish` knows them.
     pub fn counts(&self) -> Counts {
         self.counts
@@ -823,7 +819,7 @@ impl Compiler {
     /// Add a line somebody else read.
     ///
     /// This is how an operator's own entries and another dialect's reader
-    /// (`03-abp-syntax.md`) reach the sets. It counts the answer and not the line, because
+    /// reach the sets. It counts the answer and not the line, because
     /// an entry in a configuration file is not a line of a body.
     ///
     /// The action of the reading decides the side of each rule, as for a line of a body.
@@ -842,7 +838,7 @@ impl Compiler {
             Line::Unsupported(shape) => {
                 self.counts.unsupported = self.counts.unsupported.saturating_add(1);
                 // And which shape it was, because "nine modifier rules and 22 regular expressions"
-                // is the answer an operator needs (`03-abp-syntax.md`).
+                // is the answer an operator needs.
                 self.counts.unread.saw(shape);
                 Ok(())
             }
@@ -875,7 +871,7 @@ impl Compiler {
     /// de-duplication happens when the sets are sorted.
     pub fn finish(self) -> (Rules, Counts) {
         // The cancellations, as two sorted sets to look a name up in. A `$badfilter` cancels a block
-        // inside its own source, which is the scope the modifier has (`03-abp-syntax.md`).
+        // inside its own source, which is the scope the modifier has.
         let block_exact_cancels = sorted_names(&self.cancels, false, false);
         let block_subtree_cancels = sorted_names(&self.cancels, true, false);
         let allow_exact_cancels = sorted_names(&self.cancels, false, true);
@@ -929,8 +925,7 @@ impl Compiler {
     ///
     /// A block compile keeps the side of the line, as every compile did before a source could
     /// allow. An allow compile puts every rule on the allow side: a plain name, a hosts line,
-    /// `||name^` and `@@||name^` alike, so its two block sets stay empty
-    /// (`11-console-parity/02-allow-and-block-lists.md`).
+    /// `||name^` and `@@||name^` alike, so its two block sets stay empty.
     fn side(&self, written: Action) -> Action {
         match self.reading.action {
             Action::Block => written,
@@ -1056,8 +1051,7 @@ mod tests {
     /// A `$badfilter` line takes the rule it names out of this source.
     ///
     /// The publisher wrote both lines. Reading the cancellation as a block would turn it into the
-    /// thing it was cancelling, and ignoring it would leave the rule they meant to remove
-    /// (`03-abp-syntax.md`).
+    /// thing it was cancelling, and ignoring it would leave the rule they meant to remove.
     #[test]
     fn a_cancellation_removes_the_rule_it_names() {
         let body = "\

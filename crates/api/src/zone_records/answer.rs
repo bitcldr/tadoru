@@ -1,4 +1,4 @@
-//! The answers of a change of records, as the route sends them (ADR-095 Decisions 2, 5, 6 and 10).
+//! The answers of a change of records, as the route sends them.
 //!
 //! A stored answer goes out as its row keeps it: its status, its `ETag` and its octets, so a
 //! repeat of the key gets the first answer byte for byte. Every other answer is a

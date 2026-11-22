@@ -2,7 +2,7 @@
 //! (`11-console-parity/02-allow-and-block-lists.md`, "The list file of a source: read and delete",
 //! review LD-002). A name of the list blocks before `DELETE /api/blocking/sources/{id}/list`, and
 //! gets the answer of the upstream at once after it, while the sweep is held and the compiled set of
-//! the list is still in memory (review LD-F-002). It blocks again after a rollback and the pass that
+//! the list is still in memory. It blocks again after a rollback and the pass that
 //! compiles the file again.
 
 #![allow(clippy::expect_used)]
@@ -307,7 +307,7 @@ fn a_deleted_list_stops_blocking_at_once_and_a_rollback_brings_it_back() {
     // The sweep waits from here, so the compiled set of the list stays in memory through the delete
     // and the queries after it. A run of the sweep that started before the hold could still narrow
     // the sets after the delete, so the test makes a revision that wakes the sweep, and waits until
-    // the sweep says that it waits at the hold: no run is in progress then (review LD-G-004).
+    // the sweep says that it waits at the hold: no run is in progress then.
     std::fs::write(&hold, b"").expect("the hold of the sweep");
     let said = dir.path().join("hold-the-sweep.held");
     let (status, head, body) = request(

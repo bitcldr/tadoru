@@ -51,7 +51,7 @@ type SourceDialogProps = {
   version?: boolean
 }
 
-// One source of blocking.toml in the form drawer (ADR-049). "Done" puts it
+// One source of blocking.toml in the form drawer. "Done" puts it
 // in the draft, and "Save changes" sends it. The id of a source of the read
 // does not change (ADR-040.5), so only a new source has "Name". The line
 // under the title follows what the list does, so the dialog keeps the action

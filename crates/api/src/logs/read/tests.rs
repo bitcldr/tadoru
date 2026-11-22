@@ -1,4 +1,4 @@
-//! The read of the ring: its filters, its cursors and their range, and its bounds (task 7b). Each
+//! The read of the ring: its filters, its cursors and their range, and its bounds. Each
 //! test names the break that it catches.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -59,7 +59,7 @@ fn seqs(snapshot: &Snapshot) -> Vec<u64> {
         .collect()
 }
 
-/// Cursors at the edges read with no overflow and no special case (review LR-P-003): seq 0 and
+/// Cursors at the edges read with no overflow and no special case: seq 0 and
 /// `u64::MAX`, a cursor past the newest, and an empty ring. Break: `c.seq + 1` before the check of
 /// the range, and `After(u64::MAX)` panics in a debug build.
 #[test]
@@ -167,7 +167,7 @@ fn a_cursor_that_left_the_ring_counts_its_gap() {
 }
 
 /// A poll filtered by its level names the newest line that it looked at, so the next poll starts
-/// past the lines that it did not take (review LG-A-002). Break: `newest` as the last line that
+/// past the lines that it did not take. Break: `newest` as the last line that
 /// matched, which is 5.
 #[test]
 fn a_filtered_poll_names_the_newest_it_looked_at() {

@@ -4,8 +4,6 @@
 //! holding data the machine manages. The split is what makes the rest of the
 //! rules statable, because "do not hand-edit the state root" is a sentence an
 //! operator can follow and "do not hand-edit some of these files" is not.
-//!
-//! See `docs/03-config-store-and-api/01-storage-roots.md`.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -182,8 +180,7 @@ impl Roots {
     /// running the binary from a checkout does not need root to try it.
     ///
     /// Public because a command that reads no configuration still has to be
-    /// given roots, and the platform's are the honest ones to give it
-    /// (`06-config-cli.md`).
+    /// given roots, and the platform's are the honest ones to give it.
     pub fn platform_defaults() -> Self {
         let (config, state, runtime) = if cfg!(target_os = "linux") {
             ("/etc/tadoru", "/var/lib/tadoru", "/run/tadoru")

@@ -149,8 +149,8 @@ function RecordLines({ entry }: { entry: CacheEntry }) {
 
 type RecordListProps = { lines: readonly string[]; muted?: boolean; stale?: boolean }
 
-// Master file lines, one record each, with a label on each part
-// (03-design-system.md, "Words"). The cache names no zone, so each name stays
+// Master file lines, one record each, with a label on each part.
+// The cache names no zone, so each name stays
 // whole. The TTL of a line is the time to live that is left. A stale value
 // goes out with the TTL of a stale answer, so its lines carry that TTL, and
 // the tip says so.

@@ -113,8 +113,8 @@ fn events(given: &[(PruneKind, usize)]) -> Vec<PruneEvent> {
 
 /// With a backlog of 600 rows of the window, 200 commands of the audit and 450 stamped updates
 /// past the hold, a tick runs window, audit, ledger, then window and ledger in turn, for ten
-/// batches: the ledger takes four of 100 rows, the window five of 100, and the audit its one
-/// (ADR-163, ADR-166 point 3). Break: a delete of the ledger past 100 rows.
+/// batches: the ledger takes four of 100 rows, the window five of 100, and the audit its one.
+/// Break: a delete of the ledger past 100 rows.
 #[cfg(debug_assertions)]
 #[test]
 fn the_ledger_takes_its_share_of_a_tick() {

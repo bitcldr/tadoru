@@ -131,7 +131,7 @@ mod rules {
         );
     }
 
-    /// A rule holds 1 to 64 networks, and a list at most 16 rules (ADR-190 point 2).
+    /// A rule holds 1 to 64 networks, and a list at most 16 rules.
     #[test]
     fn a_rule_takes_one_to_sixty_four_networks_and_a_list_sixteen_rules() {
         let networks = |count: u8| -> Vec<IpNet> {

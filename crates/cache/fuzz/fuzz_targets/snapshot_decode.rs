@@ -87,7 +87,7 @@ fuzz_target!(|data: &[u8]| {
                 RecordType::MX,
             ] {
                 // The wall clock a signature is judged against, which no entry of this format
-                // carries a signature for (`07-dnssec-validation/01-chain-of-trust.md`).
+                // carries a signature for.
                 let wall = 1_790_000_000;
                 if let Some(hit) = cache.get_or_stale(&key, rtype, std::time::Instant::now(), wall)
                 {

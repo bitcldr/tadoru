@@ -127,8 +127,7 @@ pub fn not_an_address(file: &Path, setting: &str, text: &str, default_port: u16)
 ///
 /// Review found the first reason: a socket that took the mapped form reported every client in it,
 /// and no IPv4 range of the access list held one. The choice was to refuse the spelling rather
-/// than to unmap each client. Since then the server reads no peer in the mapped form at all
-/// (`04-blocking-and-first-deploy/05-client-identity.md`).
+/// than to unmap each client. Since then the server reads no peer in the mapped form at all.
 pub fn not_mapped_ipv4(file: &Path, setting: &str, address: SocketAddr) -> Result<(), ConfigError> {
     let IpAddr::V6(ip) = address.ip() else {
         return Ok(());
@@ -406,7 +405,7 @@ mod tests {
     ///
     /// `::ffff:0.0.0.0` is the third spelling, and it is the one review found walking through.
     /// It binds every IPv4 address, so a revision holding it is the open listener the rule
-    /// exists to stop (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    /// exists to stop.
     #[test]
     fn a_wildcard_is_refused_in_every_spelling() {
         for wildcard in [

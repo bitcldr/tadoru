@@ -257,7 +257,7 @@ test("the first error is the first field of the form on the screen", () => {
   assert.equal(check.ok ? null : firstError(check.errors), "name")
 })
 
-// Task 8h: the options stand in three groups, each in the order of the screen (ADR-086): the
+// Task 8h: the options stand in three groups, each in the order of the screen: the
 // switches of the question, then "Class"; "Send EDNS", then the DO bit and the payload size under
 // it; the switch of TCP, then the time of one attempt.
 test("the order of the form follows the groups of Options", () => {
@@ -277,7 +277,7 @@ test("the order of the form holds each field once", () => {
   assert.deepEqual([...FORM_ORDER].sort(), Object.keys(NEW_FIELDS).sort())
 })
 
-// Task 8f: "Transport" follows the scheme at the start of "Server" (ADR-084). The server reads five
+// Task 8f: "Transport" follows the scheme at the start of "Server". The server reads five
 // schemes, in lower case alone (Forwarder::parse of crates/core/src/forwarder.rs).
 const SCHEMES = [
   ["tcp://1.1.1.1", "tcp"],
@@ -409,8 +409,8 @@ test("the choice survives a pick of an entry with a scheme, and shows again afte
 })
 
 // Task 8h: while EDNS is off, the DO bit and the payload size stay on the screen, disabled, in
-// place of a hide, so no field moves when EDNS changes (ADR-086). "Transport" is locked by a
-// scheme of "Server" (ADR-084). The form sends no locked field.
+// place of a hide, so no field moves when EDNS changes. "Transport" is locked by a
+// scheme of "Server". The form sends no locked field.
 test("lockedFields gives the DO bit and the payload size while EDNS is off, and Transport under a scheme", () => {
   assert.deepEqual([...lockedFields(fields())], [])
   assert.deepEqual([...lockedFields(fields({ edns: false }))].sort(), ["dnssec", "payloadSize"])

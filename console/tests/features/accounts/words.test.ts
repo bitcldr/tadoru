@@ -132,7 +132,7 @@ test("the tokens of Your account use the keys of the table", () => {
   }
 })
 
-// A new token is shown once, and goes to no storage and no log (ADR-003).
+// A new token is shown once, and goes to no storage and no log.
 test("the new token goes to no storage and no log", () => {
   const source = TOKEN_SOURCES.map(readSource).join("\n")
   for (const word of ["localStorage", "sessionStorage", "indexedDB", "document.cookie", "console."]) {

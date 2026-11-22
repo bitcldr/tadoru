@@ -4,7 +4,7 @@
 //! The command is named by what the request asks for, not by the state that it meets, as the zone
 //! import names its own (`zone_import::identity_of`). So a creation and a replacement of one text
 //! are one command, and a key sent again with another text, another action or another accept is
-//! another command (ADR-337 point 9).
+//! another command.
 
 use std::path::PathBuf;
 use std::sync::Arc;

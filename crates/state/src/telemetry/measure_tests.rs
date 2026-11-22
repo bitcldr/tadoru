@@ -354,7 +354,7 @@ fn time_a_recount(log: &super::live_tests::Log, how: &str) {
     );
 }
 
-/// The measure of the lists up to the top of `retention_mib` (ADR-323): the first measure after
+/// The measure of the lists up to the top of `retention_mib`: the first measure after
 /// the upgrade from migration 16, on a snapshot of its own, warm and cold, with the folds of the
 /// writer meanwhile; the step of a pass with a known count; and one pass of the cut. `dbstat` on
 /// the writer, as the pass did before, once for comparison.

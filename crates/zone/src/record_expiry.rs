@@ -33,7 +33,7 @@ pub struct ExpirySweep {
 }
 
 /// A group of records that one sweep removes whole, or not at all: the timed records of one
-/// delegation, or one record alone (decision 496).
+/// delegation, or one record alone.
 #[derive(Debug)]
 struct Due {
     /// The latest expiry time of its members, at or before the limit.
@@ -101,7 +101,7 @@ impl Zone {
     /// The caller gives now, or the last time of the zone clock while the outage rule holds the
     /// records after it.
     ///
-    /// The records go in groups, and a group goes whole or waits (decision 496). The timed records
+    /// The records go in groups, and a group goes whole or waits. The timed records
     /// of one delegation are one group: the NS and DS records of its cuts and their glue
     /// ([`Zone::delegations`]). The group is due at the latest expiry time of its members, so the
     /// glue of a cut that expires before its NS waits for it. Every other record is a group alone.
@@ -118,7 +118,7 @@ impl Zone {
     /// so the longest shorter prefix of the groups that passes goes in its place (decisions 503 and
     /// 507), and `left` counts the groups that it gives back. Where no prefix passes, or where
     /// every due group fits, the sweep removes nothing ([`SweepOutcome::Refused`]), with the change
-    /// and the error of the whole prefix. The check across files is the writer's (task 20).
+    /// and the error of the whole prefix. The check across files is the writer's.
     pub fn remove_expired(
         &self,
         limit: Expiry,
@@ -203,7 +203,7 @@ impl Zone {
             // and 507). The sweep scans the shorter prefixes of its groups, the longest first, and
             // takes the first that passes every rule of a zone in the rebuild. Whether a prefix
             // passes is not monotone in its length, so a search that skips a prefix can miss every
-            // one that passes (review ZE-F-001). The scan costs up to 999 rebuilds more, once per
+            // one that passes. The scan costs up to 999 rebuilds more, once per
             // try, and only where the bound left groups and the whole prefix breaks a rule.
             Err(error) => {
                 let mut found = None;
@@ -239,8 +239,8 @@ impl Zone {
 
     /// The earliest time at which a group of this zone is due, by the groups of
     /// [`Zone::remove_expired`]: a record alone at its expiry time, and the timed records of a
-    /// delegation at the latest of their times (decision 496). So the scheduler of the sweep and
-    /// the read of `next_at` wake for a sweep that removes something (review ZE-A-002). `None`
+    /// delegation at the latest of their times. So the scheduler of the sweep and
+    /// the read of `next_at` wake for a sweep that removes something. `None`
     /// where no record has an expiry time, and in a zone without `record_expiry`, which no sweep
     /// takes. The other states of a zone that no sweep takes are the caller's.
     pub fn next_expiry(&self) -> Option<Expiry> {
@@ -360,7 +360,7 @@ impl Zone {
     /// and each glue record. Two cuts are one delegation where one glue record ties them: their NS
     /// records name it, or it sits below the one and the NS records of the other name it. So a
     /// sweep that takes a delegation whole keeps the rules of a cut that tie it by its records:
-    /// `DsPlace`, `BelowCut` and `NoGlue` (decision 496). Cuts whose servers sit below each other
+    /// `DsPlace`, `BelowCut` and `NoGlue`. Cuts whose servers sit below each other
     /// with no glue are not tied here, and neither is the target of an MX: the shrink of decision
     /// 503 meets those (reviews ZE-001 and ZE-A-001). A delegation is named by the least key of its
     /// cuts, so the names do not depend on the order of a map.

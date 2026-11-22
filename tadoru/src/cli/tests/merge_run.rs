@@ -1,4 +1,4 @@
-//! Tests of `tadoru zone import --merge` (11.01 task 26b): the arguments, the refusal with the
+//! Tests of `tadoru zone import --merge`: the arguments, the refusal with the
 //! server stopped, the request of a run against a server on the socket, the words of a refusal at
 //! a line of the file, and the report of the counts.
 

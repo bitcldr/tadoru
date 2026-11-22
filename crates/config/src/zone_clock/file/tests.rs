@@ -172,7 +172,7 @@ fn a_file_that_is_not_version_1_is_refused() {
     );
     let long = format!("{RUNS}{}", "#".repeat(64 * 1024));
     assert_eq!(damaged(&long), "it is longer than 64 KiB");
-    // A later version is named as one, whatever its size and its form (review ZC-A-004).
+    // A later version is named as one, whatever its size and its form.
     let later = format!(
         "{}{}",
         RUNS.replace("version = 1", "version = 2"),
@@ -197,7 +197,7 @@ fn a_file_that_is_not_version_1_is_refused() {
 
 /// A file cut at any byte reads as a state or is refused, and never panics. A held file, of a
 /// running server or of a stop, never reads as a clock that is not held: `held` names the hold
-/// before its table comes (review ZC-A-002).
+/// before its table comes.
 #[test]
 fn every_prefix_of_a_file_reads_or_is_refused() {
     let stopped = HELD.replace("running = true", "running = false");
@@ -295,7 +295,7 @@ fn a_crash_leaves_the_files_by_its_step() {
 }
 
 /// The file is 0644 whatever the umask is. The check runs in a child process under umask 077,
-/// where the open alone gives 0600, so it holds the mode that the handle sets (review ZC-A-003).
+/// where the open alone gives 0600, so it holds the mode that the handle sets.
 /// The child writes a mark, so a child that ran no test fails the parent.
 #[cfg(unix)]
 #[test]
@@ -327,7 +327,7 @@ fn the_file_has_its_mode_under_any_umask() {
 }
 
 /// A failed sync of the directory says that the file is written, so the operator knows that the
-/// mount refuses the sync and not the write (review ZC-A-008).
+/// mount refuses the sync and not the write.
 #[test]
 fn a_failed_sync_of_the_directory_says_so() {
     let dir = tempfile::tempdir().unwrap();
@@ -342,7 +342,7 @@ fn a_failed_sync_of_the_directory_says_so() {
 }
 
 /// The restore of `state` refuses the file of the zone clock under its own copy of the name, since
-/// `state` cannot depend on `config` (decision 517).
+/// `state` cannot depend on `config`.
 #[test]
 fn the_restore_knows_the_name_of_the_file() {
     assert_eq!(state::backup::ZONE_CLOCK_FILE, FILE);

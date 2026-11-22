@@ -1,7 +1,7 @@
-//! The ticket keys of DoQ and DoH3, each with a bounded life (ADR-305).
+//! The ticket keys of DoQ and DoH3, each with a bounded life.
 //!
 //! DoQ and DoH3 put a session in a ticket that the client holds, sealed with a key of the server,
-//! so rustls never takes early data on them (`08-encrypted-transports/03-doq.md`, "0-RTT"). The
+//! so rustls never takes early data on them. The
 //! ring ticketer of rustls changes its key only when a ticket is sealed or opened, and only one
 //! step at a time. So after a quiet stretch of any length its old key still opened a ticket, and
 //! RFC 9325 section 3.4 asks that old ticket keys are destroyed.
@@ -84,7 +84,7 @@ impl Generation {
 }
 
 /// The ticketer of the QUIC endpoints of one certificate, which DoQ and DoH3 share, so the two
-/// hold two generations of keys in all (ADR-305). It starts with none, and the first ticket it
+/// hold two generations of keys in all. It starts with none, and the first ticket it
 /// seals makes the first.
 pub(crate) struct Tickets {
     /// Oldest first, [`LIVE`] at most.

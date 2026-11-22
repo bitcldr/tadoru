@@ -103,7 +103,7 @@ fn design_file(word: &str) -> bool {
         })
         .collect();
     // The trailing stop of the sentence the citation ends, before the suffix is looked for. A
-    // version of this that did not trim it let `(`02-atomic-list-compilation.md`).` through, and
+    // version of this that did not trim it let `.` through, and
     // the generated page carried a design file name for a while. Found by review of that page.
     let Some(stem) = trimmed.trim_end_matches('.').strip_suffix(".md") else {
         return false;
@@ -160,7 +160,7 @@ fn metric_names() -> Vec<String> {
         .expect("the workspace root is one directory up")
         .join("crates");
     let mut names = Vec::new();
-    // The telemetry module of each crate, and the stores of the accounts (ADR-328) and of the
+    // The telemetry module of each crate, and the stores of the accounts and of the
     // serial witness, whose names live beside them.
     let files = std::fs::read_dir(&crates)
         .expect("crates/ is there")

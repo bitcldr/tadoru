@@ -1,5 +1,5 @@
 // The walk of the pages of a list that the server gives newest first, with
-// the cursor `before` (ADR-053). The console keeps the cursors that it saw,
+// the cursor `before`. The console keeps the cursors that it saw,
 // from the newest page to the page that shows. A cursor is opaque text of the
 // server.
 

@@ -1,5 +1,4 @@
-//! The servers of a static stub zone, read from its `records.zone`
-//! (`09-authoritative-zones/07-zone-types.md`, ADR-072).
+//! The servers of a static stub zone, read from its `records.zone`.
 //!
 //! A static stub holds the NS set of its apex and the addresses of its servers, and nothing else.
 //! It is no [`crate::Zone`]: it holds no SOA, answers nothing with the AA bit, and is the start of
@@ -65,7 +64,7 @@ pub enum StubWarning {
         apex: Name<'static>,
         server: Name<'static>,
     },
-    /// The file of the stub ends in a backslash that escapes nothing, on line `line` (ADR-173):
+    /// The file of the stub ends in a backslash that escapes nothing, on line `line`:
     /// `records.zone` of a static stub, or `stub.zone` of a stub that learns its servers. The
     /// reader drops it, as every build did, so the stub keeps loading.
     /// [`crate::Zone::check_new_text`] refuses a new text of `records.zone` that ends so, and a
@@ -81,7 +80,7 @@ pub enum StubWarning {
         line: usize,
     },
     /// The file of the stub has a backslash right before a CRLF line end on `lines` lines, the
-    /// first of them `line` (ADR-174): `records.zone` of a static stub, or `stub.zone` of a stub
+    /// first of them `line`: `records.zone` of a static stub, or `stub.zone` of a stub
     /// that learns its servers. The backslash escapes the CR, and the word keeps it, as in every
     /// build, so the stub keeps loading. [`crate::Zone::check_new_text`] refuses a new text of
     /// `records.zone` that keeps it, and a refresh writes `stub.zone` again with `\013` for the CR.
@@ -135,8 +134,8 @@ fn fix_of(file: &str) -> &'static str {
 
 /// Why a text is no static stub.
 ///
-/// A detail enum beside the crate error, [`crate::ZoneError`], as [`crate::ReplayError`] is
-/// (`06-rust-style.md`). Each refusal about one record names the line where the record starts. A
+/// A detail enum beside the crate error, [`crate::ZoneError`], as [`crate::ReplayError`] is.
+/// Each refusal about one record names the line where the record starts. A
 /// line that does not read, [`StubError::Line`], names the line where the reader failed instead,
 /// which can be inside an entry that parentheses join.
 /// [`StubError::NoServers`] and [`StubError::Unreachable`] are about the file as a whole, and
@@ -158,7 +157,7 @@ pub enum StubError {
     /// An ANAME, which a stub does not hold.
     Aname { line: usize, name: Name<'static> },
     /// A `;refreshed=` mark, at the line of its record where the reader names one. A stub is no
-    /// primary, so its records never age (ADR-156).
+    /// primary, so its records never age.
     Refreshed { line: Option<usize> },
     /// A record that is neither of the NS set of the apex nor an address of one of its servers.
     Other {
@@ -296,7 +295,7 @@ impl fmt::Display for StubError {
 
 impl std::error::Error for StubError {}
 
-/// The refusal of the marks of `marks`, where there is one (ADR-156). A mark gives a record a
+/// The refusal of the marks of `marks`, where there is one. A mark gives a record a
 /// time, and a stub is no primary. One file holds every record, so the place of a mark among the
 /// records is its place among the `entries` that hold one, and its line is theirs. A place that
 /// names no entry is refused too, with no line, so no mark ever passes.
@@ -589,7 +588,7 @@ mod tests {
 
     /// The `records.zone` of a static stub with a backslash right before a CRLF line end reads as
     /// before, with the CR in the name of the server, and a warning that names the line and the
-    /// file (ADR-174). The same text with `\013` for the CR gives no warning and the same server.
+    /// file. The same text with `\013` for the CR gives no warning and the same server.
     #[test]
     fn a_backslash_before_a_crlf_line_end_of_a_static_stub_is_a_warning() {
         let text = "$TTL 300\r\n@ IN NS ns\\\r\nns\\013 IN A 10.0.0.53\r\n";
@@ -633,7 +632,7 @@ mod tests {
     }
 
     /// The `records.zone` of a static stub that ends in a backslash that escapes nothing reads as
-    /// before, with a warning that names the line (ADR-173). The same text with a line end at the
+    /// before, with a warning that names the line. The same text with a line end at the
     /// end gives no warning.
     #[test]
     fn a_backslash_at_the_end_of_a_static_stub_is_a_warning() {
@@ -752,7 +751,7 @@ mod tests {
     }
 
     /// A `;refreshed=` mark on any record of a stub is refused at the line of that record,
-    /// because a stub is no primary and its records never age (ADR-156). A comment that is no mark
+    /// because a stub is no primary and its records never age. A comment that is no mark
     /// reads.
     #[test]
     fn a_mark_in_a_stub_is_refused() {

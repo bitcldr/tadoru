@@ -118,7 +118,7 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
   })
 
   // The panel keeps the answer, not the problems. The status icon builds
-  // them at each render, with the switch of the top bar (ADR-020). The query
+  // them at each render, with the switch of the top bar. The query
   // of the info keeps its last answer after a failed read, so a short failure
   // does not hide a restart that still waits.
   const health: Panel<HealthRead> = panelOf({
@@ -165,7 +165,7 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
 
   return (
     <>
-      {/* The status icon of the health sits beside the title (ADR-056). */}
+      {/* The status icon of the health sits beside the title. */}
       <div className="flex items-center gap-2">
         <h1 className="text-2xl font-semibold">{t("nav.overview")}</h1>
         <HealthStatus panel={health} retry={retry} />

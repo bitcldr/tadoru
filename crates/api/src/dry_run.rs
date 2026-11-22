@@ -1,7 +1,6 @@
-//! The dry run of a change of `server.toml`, `node.toml`, `blocking.toml` or `clients.toml`
-//! (`10-web-console/03-settings-forms.md`, "A dry run"): `POST /api/server/check`,
-//! `POST /api/node/check`, `POST /api/blocking/check` and `POST /api/clients/check`
-//! (`05-blocking-and-clients.md`).
+//! The dry run of a change of `server.toml`, `node.toml`, `blocking.toml` or `clients.toml`:
+//! `POST /api/server/check`,
+//! `POST /api/node/check`, `POST /api/blocking/check` and `POST /api/clients/check`.
 //!
 //! A dry run checks a change the way the save of the same request checks it, and records nothing
 //! ([`config::ConfigManager::check`]). The body is the body of the `PATCH` as JSON, or the whole
@@ -204,11 +203,11 @@ pub(crate) async fn check_file(
     let config = std::sync::Arc::clone(&state.config);
     let now = now_seconds();
     // The command copies the body, so the check keeps its charge until it ends, also past a `503
-    // still-checking` (review IR-K-001).
+    // still-checking`.
     let checking = tokio::task::spawn_blocking(move || {
         let _place = place;
         let _keep = keep;
-        // Without a key, as the save: a repeat of a refused change is checked again (ADR-200).
+        // Without a key, as the save: a repeat of a refused change is checked again.
         match keyed {
             true => config.check(&command, false, now),
             false => config.check_without_key(&command, now),
@@ -388,7 +387,7 @@ pub(crate) async fn check_node(
 
 /// Check a change of `blocking.toml` as its save would check it, and change nothing.
 ///
-/// Role: `operator` or `admin`. On the socket, the server's own uid or root needs none (ADR-093).
+/// Role: `operator` or `admin`. On the socket, the server's own uid or root needs none.
 #[utoipa::path(
     post,
     path = "/api/blocking/check",
@@ -444,7 +443,7 @@ pub(crate) async fn check_blocking(
 
 /// Check a change of `clients.toml` as its save would check it, and change nothing.
 ///
-/// Role: `operator` or `admin`. On the socket, the server's own uid or root needs none (ADR-093).
+/// Role: `operator` or `admin`. On the socket, the server's own uid or root needs none.
 #[utoipa::path(
     post,
     path = "/api/clients/check",

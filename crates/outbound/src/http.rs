@@ -150,7 +150,7 @@ fn authority(destination: &Destination) -> String {
 }
 
 /// The base64 of `user:password` (RFC 7617 section 2), in a [`Secret`] at each step. The user and
-/// the password leave their types by `expose` alone, and no step formats them (review OC-P-006).
+/// the password leave their types by `expose` alone, and no step formats them.
 fn basic(login: Login<'_>) -> Result<Secret, Problem> {
     if login.user.contains(':') || login.user.chars().any(char::is_control) {
         return Err(Problem::BasicUser);
@@ -242,7 +242,7 @@ pub fn read(input: &[u8]) -> Result<Read, Problem> {
 /// A line is checked as far as it goes. Once the CR at its end has come, the rules of the whole
 /// line run, and refuse at that CR. A CR inside a line refuses at the byte after it, and a bare LF
 /// at the LF. So each refusal names the first byte after which no valid head can follow, and the
-/// bytes up to it give the same refusal (review OH-A-001).
+/// bytes up to it give the same refusal.
 fn head(input: &[u8], start: usize) -> Result<Option<(usize, Status)>, Problem> {
     let mut at = start;
     let mut status = None;

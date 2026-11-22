@@ -93,8 +93,8 @@ function whoOf(revision: Revision): Phrase | string {
   return { key: "revisions.origin.other", values: { origin: revision.origin } }
 }
 
-// The revision that runs is the row that the server marks `running`
-// (ADR-034). With no such row in the rows loaded, nothing is known to run.
+// The revision that runs is the row that the server marks `running`.
+// With no such row in the rows loaded, nothing is known to run.
 // An older server of contract 2 sends no `running` on any row. Then the
 // newest `activated` row runs, as ADR-026 guessed: a newer row can be
 // refused or interrupted, and then the older one still runs.
@@ -111,13 +111,13 @@ export function runningRevision(revisions: readonly Revision[]): Revision | null
 
 // Whether the server marks the running row: some row carries `running`.
 // The type says that the field is always there, but an older server of
-// contract 2 leaves it out. That server has no pages either (ADR-034).
+// contract 2 leaves it out. That server has no pages either.
 export function marksRunning(revisions: readonly Revision[]): boolean {
   return revisions.some((revision) => typeof (revision.running as unknown) === "boolean")
 }
 
 // The tag that a rollback sends in If-Match: the `tag` of the running row,
-// as the server gave it (ADR-029, ADR-034). With no running row, or a
+// as the server gave it. With no running row, or a
 // running row with no tag, it is null, and no row offers a rollback.
 export function rollBackTag(revisions: readonly Revision[]): string | null {
   const tag = runningRevision(revisions)?.tag
@@ -126,14 +126,14 @@ export function rollBackTag(revisions: readonly Revision[]): string | null {
 
 // Whether the server says which rows a rollback can reach: some row carries
 // `restorable`. The type says that the field is always there, but an older
-// server of contract 2 leaves it out (ADR-035).
+// server of contract 2 leaves it out.
 export function marksRestorable(revisions: readonly Revision[]): boolean {
   return revisions.some((revision) => typeof (revision.restorable as unknown) === "boolean")
 }
 
 // "Roll back to this" is for an `operator` or an `admin`, on a row that the
-// server marks `restorable` (ADR-035). A running row with no tag leaves the
-// rollback nothing to send in If-Match, so no row offers it (ADR-029).
+// server marks `restorable`. A running row with no tag leaves the
+// rollback nothing to send in If-Match, so no row offers it.
 // An older server sends no `restorable` on any row. Then the offer keeps the
 // guess of ADR-026: one of the 10 newest `activated` rows below the running
 // revision, because the server keeps only those generations. Either way, a
@@ -170,7 +170,7 @@ export function stalePhrase(): Phrase {
 }
 
 // The rollback that waits for its outcome: its key, with the revision as its
-// body. The key follows the rule of the form (ADR-023): keyFor of
+// body. The key follows the rule of the form: keyFor of
 // lib/drafts/key.ts keeps it until the outcome is known, so a second "Roll
 // back" of the same revision sends the same key, and the server answers with
 // the first outcome.

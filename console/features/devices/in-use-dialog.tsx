@@ -21,7 +21,7 @@ type InUseProps = {
 
 // The dialog of "Remove" on a group that devices of the draft are in. It
 // offers no removal, because the server refuses a device whose group is
-// gone (decision 155). It names the devices to move first.
+// gone. It names the devices to move first.
 export function InUseDialog({ group, onClose, finalFocus }: InUseProps) {
   const { t, i18n } = useTranslation()
   // The dialog keeps its last words while it closes.

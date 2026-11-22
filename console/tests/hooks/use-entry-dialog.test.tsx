@@ -1,5 +1,5 @@
 // useEntryDialog of hooks/use-entry-dialog.ts: the form of an entry of a list of the draft, its
-// drawer while it slides out, and the question before a removal with its focus return (UI-2).
+// drawer while it slides out, and the question before a removal with its focus return.
 // The draft comes from the pure functions of lib/drafts/lists-draft.ts.
 import assert from "node:assert/strict"
 

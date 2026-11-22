@@ -1,5 +1,4 @@
-//! The admission of the DNS client and the channel to the task of the binary that asks
-//! (`11-console-parity/03-dns-client.md`, "Admission, time and size", ADR-338 point 3).
+//! The admission of the DNS client and the channel to the task of the binary that asks.
 //!
 //! One query runs at a time, and 60 run in any 60 seconds, for the whole server: every account,
 //! every token and every listener of the API shares one [`DnsClientControl`], whose clones share
@@ -112,8 +111,7 @@ pub struct Admitted {
 }
 
 /// The one permit of a query that the task accepted and charged. The handler and the cleanup task
-/// of the query share it in an `Arc`, and it goes back when the later of the two drops it
-/// (`11-console-parity/03-dns-client.md`, "The path of the permit").
+/// of the query share it in an `Arc`, and it goes back when the later of the two drops it.
 #[derive(Debug)]
 pub struct Charged {
     _permit: OwnedSemaphorePermit,
@@ -184,7 +182,7 @@ pub struct DnsClientAsk {
 /// takes it to decide, and the handler takes it when it stops waiting for the decision. Whoever
 /// takes it first owns it, so the task cannot accept a query that the handler answered
 /// `NotAccepted`, and a task that never reads its asks holds no permit past the wait of the
-/// handler (reviews CC-A-002 and CC-A-003). The claim also holds the end of that wait, which
+/// handler. The claim also holds the end of that wait, which
 /// `accept` reads under the lock, so an ask that is overdue is never charged, even where the
 /// handler has not yet run its own timer (review CC-C-001, Zeus decision 585).
 #[derive(Debug)]

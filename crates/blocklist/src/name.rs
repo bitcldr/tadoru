@@ -13,15 +13,12 @@
 //! labels `a` and `b`. Joining labels with dots makes those two the same bytes. With the
 //! length in front they differ at the first byte, so a byte comparison is a label
 //! comparison.
-//!
-//! See `docs/04-blocking-and-first-deploy/01-blocklist-engine.md`.
 
 /// Why some text is not a name this server can look up.
 ///
 /// A detail enum, not the crate error: the crate has one error type (`BlocklistError`),
 /// which wraps this. A reader turns it into a count, and the command line turns it into a
-/// message about one line of a file, so it carries the numbers and a `Display`
-/// (`06-rust-style.md`).
+/// message about one line of a file, so it carries the numbers and a `Display`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NameProblem {
     /// Nothing, or nothing but a trailing dot.
@@ -332,7 +329,7 @@ impl Key {
     /// The text a pattern rule is matched against: outermost label first, lower case, escaped.
     ///
     /// The key rather than the wire name, because the key holds the name in lower case already
-    /// and a pattern is matched against the lower case form (`07-regex-rules.md`). It allocates,
+    /// and a pattern is matched against the lower case form. It allocates,
     /// so the caller builds it only where a group holds a pattern.
     ///
     /// [`escaped_text_of`] says what the escaping is for.

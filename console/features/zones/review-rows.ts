@@ -66,7 +66,7 @@ function shownNotes(edit: RecordEdit, read: RecordsRead | null): ReviewRow["note
   // New data that another served record has: that record keeps its notes.
   if (editOnto(edit, read?.lines ?? [])) return undefined
   // An edit of data with no notes gives the new line none, so a comment of
-  // the old record shows as cleared (review RN4-A-001).
+  // the old record shows as cleared.
   const old = notesOfLine(read?.lines.find((line) => line.record === edit.old))
   const now = notesAfter(old, notes, true)
   const shown: ReviewRow["notes"] = {}
@@ -84,7 +84,7 @@ function notesShown(notes: NoteChange): NonNullable<ReviewRow["notes"]> {
 
 // The key of the help of the review. A draft of changes of comments and
 // expiry times alone keeps the serial, so its help does not say that the
-// serial moves (review RN4-A-004).
+// serial moves.
 export function reviewHelpKey(draft: RecordsDraft): string {
   const notesAlone =
     draft.edits.length > 0 &&
@@ -102,7 +102,7 @@ export function shownSet(set: { owner: string; type: string }, apex: string): Re
 // One row for each change of a record, then one row for the new TTL of each
 // set, then one row for each replace of a set, as the body sends them.
 // `read` is the latest read of the records, for the records that a replace
-// removes (docs/06-serve/05-replace-and-notes.md).
+// removes.
 export function reviewRows(draft: RecordsDraft, apex: string, read: RecordsRead | null = null): ReviewRow[] {
   const records = draft.edits.map((edit): ReviewRow => {
     const verb = edit.kind === "notes" ? notesVerb(edit.notes) : VERBS[edit.kind]

@@ -235,11 +235,11 @@ fn the_judgement_of_each_case() {
     }
 }
 
-/// Each case of a record of version 2, which keeps the runtime root that held the copy (task 17d).
+/// Each case of a record of version 2, which keeps the runtime root that held the copy.
 /// In the same boot, a root that is another directory keeps the record whatever is at the name,
-/// before an overlap of what is there (review PI-P-001), while the directory of the record is
+/// before an overlap of what is there, while the directory of the record is
 /// judged where it is found. The same root, or two names of it, judge as before, and a boot that is
-/// not known on either side compares no root (review PI-P-004). Break: drop the check of the root,
+/// not known on either side compares no root. Break: drop the check of the root,
 /// so the first case ends the record; judge the overlap first, so the overlap of another directory
 /// ends it; or judge the root first, so the directory of the record moved by hand is not reported.
 #[test]
@@ -341,7 +341,7 @@ fn the_judgement_with_the_runtime_root_of_the_copy() {
 }
 
 /// The report names the directory as an absolute path, so it names the same directory from any
-/// working directory, also for a root given as a relative path (reviews PC-X-002 and PC-A-006).
+/// working directory, also for a root given as a relative path.
 /// Break: report the path as given.
 #[test]
 fn the_report_names_an_absolute_directory() {
@@ -482,7 +482,7 @@ fn a_name_that_does_not_read_keeps_the_record() {
 }
 
 /// An old directory in memory that holds the state root, and one that sits inside it: the look
-/// reports neither, the record ends, and every file stays (reviews PC-X-001 and PC-A-005). Break:
+/// reports neither, the record ends, and every file stays. Break:
 /// compare only the identities of the two directories.
 #[test]
 fn an_old_place_around_or_inside_the_state_root_is_never_reported() {
@@ -564,7 +564,7 @@ fn a_new_place_that_fails_reports_nothing_and_keeps_the_record() {
     );
 }
 
-/// One directory for both places, after a real open (review PC-P-008): the state root is
+/// One directory for both places, after a real open: the state root is
 /// `RUNTIME_ROOT/telemetry-<id>` itself, so after a change to the disk the old place is the
 /// directory that runs. No report, the record ends, and every row stays. Break: drop the check of
 /// the directory that runs.
@@ -583,7 +583,7 @@ fn the_directory_that_runs_is_never_reported() {
 }
 
 /// A runtime root that is missing in the same boot keeps the record: the copy can still be at the
-/// old path, which the server no longer finds (review PC-A-008). Break: take a missing runtime
+/// old path, which the server no longer finds. Break: take a missing runtime
 /// root as a copy that is gone.
 ///
 /// Then a new runtime root on the same mount, at the path of the one that was renamed aside, in one
@@ -626,7 +626,7 @@ fn a_missing_runtime_root_keeps_the_record() {
 /// A state root that holds the directory of the store that runs: the runtime root sits inside the
 /// state root, and the store moves from the disk to memory. The old place is the state root, which
 /// holds the store in memory, so the look reports nothing there, the record ends, and the old
-/// files stay byte for byte (review PC-Y-001). Break: compare only the identities of the state
+/// files stay byte for byte. Break: compare only the identities of the state
 /// root and of the directory that runs.
 #[test]
 fn a_state_root_that_holds_the_store_that_runs_is_never_reported() {
@@ -647,7 +647,7 @@ fn a_state_root_that_holds_the_store_that_runs_is_never_reported() {
 }
 
 /// A boot that is not known, at two starts in a row: the copy is reported with the caveat, the
-/// record keeps its unknown boot, and a deletion by hand then ends it (review PC-P-006). Break:
+/// record keeps its unknown boot, and a deletion by hand then ends it. Break:
 /// write the boot of the start into the record.
 #[test]
 fn a_boot_that_is_not_known_is_reported_with_its_caveat() {
@@ -701,7 +701,7 @@ fn a_link_or_another_directory_at_the_old_name_is_no_old_copy() {
 }
 
 /// A step 5 that fails before its rename: the log is off at that start, since the file does not
-/// name the store that opened (task 18b, review PB-R-001), the file keeps the old record, and the
+/// name the store that opened, the file keeps the old record, and the
 /// next start takes the same change and reports the copy. A sync of step 5 that fails: the log is
 /// off too, the file holds the new record, this start reports the copy already, and the next start
 /// reads it, reports the copy before its open, and runs. Breaks: end the record from a write that
@@ -729,7 +729,7 @@ fn a_step_five_that_fails_keeps_the_log_off_and_the_next_start_reports_the_copy(
             true => assert_eq!(recorded(&roots).place.root(), Root::Runtime),
         }
         // Where the rename took, the file holds the pending record of the disk, and this start,
-        // with its log off, still reports the copy there, before any restart (review PB-X-102).
+        // with its log off, still reports the copy there, before any restart.
         // Where it did not, the file is as it was, and records no change to report.
         assert_eq!(
             matches!(telemetry.store.old_copy(), Some(OldCopy::Left(_))),
@@ -753,8 +753,8 @@ fn a_step_five_that_fails_keeps_the_log_off_and_the_next_start_reports_the_copy(
 }
 
 /// A step 7 that fails, before its rename and after it: the copy is gone, so the report is too,
-/// and the end is owed. The next look, with no restart, ends the record and makes it durable
-/// (reviews PC-X-005 and PC-A-004). Break: drop the watch once the copy is gone.
+/// and the end is owed. The next look, with no restart, ends the record and makes it durable.
+/// Break: drop the watch once the copy is gone.
 #[test]
 fn a_step_seven_that_fails_is_tried_again_while_the_server_runs() {
     for step in [Step::BeforeRename, Step::SyncDirectory] {
@@ -828,7 +828,7 @@ fn a_start_whose_store_does_not_open_still_reports_the_copy() {
     assert_eq!(recorded(&roots), before);
     assert_eq!(store_bytes(&roots.state), kept);
 
-    // While the log is off, the look goes on once a minute (review PC-X-006).
+    // While the log is off, the look goes on once a minute.
     let telemetry = started(asked(&roots, Storage::Memory));
     assert_eq!(telemetry.store.lifecycle(), Lifecycle::Failed);
     assert_eq!(telemetry.store.old_copy(), report);
@@ -849,8 +849,8 @@ fn a_start_whose_store_does_not_open_still_reports_the_copy() {
 /// A store that moved from the disk to memory keeps the disk copy as its pending record. After a
 /// reboot, the record of the new boot of the store in memory fails before its rename: the log is
 /// off with `PlaceUnrecorded`, the file is as it was, and the report of the disk copy that the look
-/// before the open took stays, as does its watch: a look while the log is off still reports it
-/// (review PB-Y-001). Break: clear the report where a failed record brings no watch.
+/// before the open took stays, as does its watch: a look while the log is off still reports it.
+/// Break: clear the report where a failed record brings no watch.
 #[test]
 fn a_record_that_fails_before_its_rename_keeps_the_report_of_the_copy() {
     let roots = roots();

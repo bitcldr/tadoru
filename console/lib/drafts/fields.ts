@@ -1,6 +1,6 @@
 // The table of the settings that the forms show: one entry for each setting
-// of server.toml and node.toml, and each single setting of blocking.toml
-// (ADR-022). An entry gives the place and the
+// of server.toml and node.toml, and each single setting of blocking.toml.
+// An entry gives the place and the
 // kind of a field. The limits, the default, the closed words and the restart
 // mark come from the schema of the server at run time (rules.ts, ADR-031). A
 // test holds the names and the kinds to the schemas ServerPatch, NodePatch
@@ -14,7 +14,7 @@ import { formatBytes } from "../format.ts"
 import type { Phrase } from "../phrase.ts"
 
 // The four lists of blocking.toml are no fields: the Blocklists page and the
-// Rules page change them (ADR-040).
+// Rules page change them.
 export type SettingsFile = "server" | "node" | "blocking"
 
 // `whole` is a whole number. `list` is a list of text, one entry on each
@@ -59,7 +59,7 @@ export type Field = {
   // A switch whose on is the default of the server. Turning it on sends
   // null, which takes the key out of the file, so the file names the
   // setting only while it is off. The switch is then the way back to the
-  // default, and the field has no "Use the default" (decision 410).
+  // default, and the field has no "Use the default".
   onIsDefault?: true
   // A large size in bytes that also shows its size in words, such as
   // "67.1 MB", after its unit (sizeInWords). A small size, such as 1232
@@ -71,7 +71,7 @@ type Entry = Pick<Field, "key" | "kind" | "unit" | "inherits" | "onIsDefault" | 
 
 // One tab of a settings page: its id in ?tab=, the key of its label in
 // common.json, and its sections in the order of the page. The maintainer
-// chose the groups on 2026-10-18 (ADR-024). The order of the tabs and of
+// chose the groups on 2026-10-18. The order of the tabs and of
 // their sections is the order of the page.
 export type TabGroup = { id: string; label: string; sections: readonly string[] }
 
@@ -157,7 +157,7 @@ export const FIELDS: readonly Field[] = [
     // file leaves these two out, and GET /api/server then gives null.
     { ...whole("forwarder_timeout_ms", "milliseconds"), inherits: "upstream_timeout_ms" },
     { ...whole("forwarder_retries"), inherits: "max_retries" },
-    // A count, 1 or 2 today, not a switch (decision 363): the range comes
+    // A count, 1 or 2 today, not a switch: the range comes
     // from the schema, so a server that allows 3 needs no change here.
     whole("forwarder_concurrency"),
     list("root_hints"),
@@ -179,7 +179,7 @@ export const FIELDS: readonly Field[] = [
     whole("lame_interval_minutes", "minutes"),
   ]),
   // The largest message over UDP: the answer to a client, and the answer
-  // that a query upstream asks for (docs/07-parity/01-new-settings.md).
+  // that a query upstream asks for.
   ...section("server", "payload", [whole("edns_answer_payload", "bytes"), whole("edns_upstream_payload", "bytes")]),
   ...section("server", "forwarding", [table("forward")]),
   ...section("server", "cache", [
@@ -269,7 +269,7 @@ export const FIELDS: readonly Field[] = [
   // each DNS listener. A new wait holds from the next connection that the
   // server accepts, and a revision applies the backlog and the buffers to the
   // sockets that run. A buffer that the file leaves out keeps the size that
-  // the kernel gives (docs/07-parity/01-new-settings.md).
+  // the kernel gives.
   ...section("node", "sockets", [
     whole("tcp_idle_timeout_seconds", "seconds"),
     whole("tcp_read_timeout_seconds", "seconds"),
@@ -373,8 +373,7 @@ export const FIELDS: readonly Field[] = [
   // (server 11.09 task 7). Both are off by default, and a change applies at once.
   ...section("node", "updates", [flag("update_check"), flag("update_prereleases")]),
   // Off turns blocking off for every device, as a revision that a restart
-  // keeps. The switch of the top bar is the other state, in memory
-  // (docs/07-parity/03-blocklists.md, "The setting Blocking and the top bar").
+  // keeps. The switch of the top bar is the other state, in memory.
   // On takes the key out, because a server older than the key refuses a
   // file that names it.
   ...section("blocking", "enabled", [{ ...flag("enabled"), onIsDefault: true }]),
@@ -407,7 +406,7 @@ export const FIELDS: readonly Field[] = [
 // A secret of the node: a password in a file of the node, not a setting of node.toml. No route
 // returns its value, so it is no field of the draft, and the draft, the review, the save bar and
 // the leave guard never see it. The row of the form shows whether it is set, and a drawer of its
-// own writes it (docs/07-parity/01-new-settings.md, "The secret"). `after` is the field of the
+// own writes it. `after` is the field of the
 // same section that it follows. Its words are settingsFields.node.<name>.label, .short and .help,
 // as for a field. A test holds each name to the closed set of the secret routes.
 export type Secret = { name: SecretName; file: "node"; section: string; after: string }
@@ -418,7 +417,7 @@ export const SECRETS: readonly Secret[] = [
 ]
 
 // The fields of one file, in the order of the page. A scope keeps only the
-// fields of its keys, for a page that shows a part of a file (ADR-040).
+// fields of its keys, for a page that shows a part of a file.
 export function fieldsOf(file: SettingsFile, scope?: readonly string[]): Field[] {
   return FIELDS.filter((field) => field.file === file && (scope === undefined || scope.includes(field.key)))
 }

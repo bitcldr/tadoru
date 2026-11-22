@@ -311,7 +311,7 @@ test("spanText gives the time left in the words of the screen", async () => {
 })
 
 // The breadcrumb is the way up, so it gives the names above the name. The
-// heading under it names the name itself (decision 502).
+// heading under it names the name itself.
 test("crumbsAbove gives the names above the name, from the root down", () => {
   assert.deepEqual(crumbsAbove("www.example.com."), [
     { label: ".", name: "." },
@@ -326,8 +326,7 @@ test("crumbsAbove of the root gives nothing, so the page shows no breadcrumb", (
 })
 
 // "Flush all" sits beside the title. At the root, "Flush with below" would
-// flush the whole cache too, so only "Flush this name" shows there
-// (decision 504).
+// flush the whole cache too, so only "Flush this name" shows there.
 test("nameFlushes gives both flushes of a name, and only Flush this name at the root", () => {
   assert.deepEqual(nameFlushes("."), ["name"])
   assert.deepEqual(nameFlushes("com."), ["name", "below"])
@@ -400,8 +399,8 @@ test("serverName refuses a name that the text form refuses", () => {
   }
 })
 
-// The page counts a name in the octets of the wire form, as the server does
-// (decision 555). A name of escapes is longer in characters than in octets,
+// The page counts a name in the octets of the wire form, as the server does.
+// A name of escapes is longer in characters than in octets,
 // so the server can write one of more than 253 characters.
 test("serverName counts a name of escapes in the octets of the wire form", () => {
   // 127 labels of one escaped dot: 1 + 127 * 2 = 255 octets, in 381

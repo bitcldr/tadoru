@@ -1,12 +1,12 @@
 //! Fuzz the writer of a change into a zone file: any text and any change in, and the text that
-//! `Document::apply` gives reads as the changed zone (`09-authoritative-zones/04-zone-files.md`).
+//! `Document::apply` gives reads as the changed zone.
 //!
 //! The input is the text of `records.zone`, a NUL byte, and then the change, three bytes to a
 //! step: what the step does, which record it takes, and a value. A step removes a record, adds a
 //! TXT record at the owner of a record with the value as its lifetime, gives the set of a record a
 //! new lifetime, or moves the serial on by the value. It also turns a record off, turns a record
-//! that is off on, adds a TXT record off at the owner of a record, or deletes a record that is off
-//! (`07-zone-types.md`). Every change moves the serial on by one at least, as an update does. A
+//! that is off on, adds a TXT record off at the owner of a record, or deletes a record that is off.
+//! Every change moves the serial on by one at least, as an update does. A
 //! text that does not read into a zone, or that passes 64 KiB, tests nothing.
 //!
 //! A step of kind 8 of 16 changes nothing. It writes the transaction of the change so far, gives
@@ -75,7 +75,7 @@
 //! clears or sets its comment (bits 0 and 1), from a list of hard comments that the fourth byte
 //! chooses or as a text of the step, and keeps, clears or sets its expiry time (bits 2 and 3),
 //! from the fourth and the third bytes. The text is read with the key, and so is the text that
-//! `apply` writes (review EX-A-004). The target keeps a model of the notes of its own: a step sets
+//! `apply` writes. The target keeps a model of the notes of its own: a step sets
 //! the notes of its record, a removal drops them, and a new lifetime, a turn off and a turn on
 //! keep them, by the identity of the record. The change states the notes of each record whose
 //! model differs from the zone, as a frame does, and it then holds:
@@ -196,7 +196,7 @@ fn with_notes(change: Change, zone: &Zone, held: &[Record<'static>], model: &Mod
         .expect("one note per record, none of the SOA")
 }
 
-/// The last moment that a `;refreshed=` mark can hold, 9999-12-31T23:59:59Z (ADR-156 point 5).
+/// The last moment that a `;refreshed=` mark can hold, 9999-12-31T23:59:59Z.
 const LAST_TIME: u64 = 253_402_300_799;
 
 /// The time that the third and fourth bytes of a step of time choose: inside the range of a mark,
@@ -370,7 +370,7 @@ fn kept_times(times: &Times, records: &[Record<'static>]) -> Vec<(Key, u64)> {
 
 /// `change`, from the records of `zone` to `after`, with the times of `times`: each added record
 /// with its time where the model gives one, and the add alone of each record that both serve as
-/// written whose time the model changed, a set with its time, a clear with none (ADR-156). The
+/// written whose time the model changed, a set with its time, a clear with none. The
 /// times go through `Change::with_times`, which refuses a time on the SOA.
 fn with_times(
     mut change: Change,
@@ -690,7 +690,7 @@ fuzz_target!(|data: &[u8]| {
             let Some(&chosen) = served.get(usize::from(step[1]) % served.len().max(1)) else {
                 continue;
             };
-            // A record that the change turns on takes no time in the same frame (ADR-156 point 1),
+            // A record that the change turns on takes no time in the same frame,
             // so a step of time on it changes nothing.
             if base_off.iter().any(|record| key(record) == key(chosen)) {
                 continue;
@@ -919,7 +919,7 @@ fuzz_target!(|data: &[u8]| {
         times_in(&after),
         "the text does not hold the times of the changed zone: {result:?}"
     );
-    // And the notes, read back with the key of the zone (review EX-A-004), and the comment of the
+    // And the notes, read back with the key of the zone, and the comment of the
     // SOA, which the zone carries apart (review NW-002).
     assert_eq!(
         notes_in(&read),

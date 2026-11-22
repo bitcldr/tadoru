@@ -1,6 +1,6 @@
 // ConflictLine of components/forms/list-parts.tsx: the line above a list that waits for a pick
-// after a newer read came over its edits (ADR-043). The three list pages draw it with the words
-// of their own file and one pair of buttons, lists.keepMine and lists.takeTheirs (UI-2).
+// after a newer read came over its edits. The three list pages draw it with the words
+// of their own file and one pair of buttons, lists.keepMine and lists.takeTheirs.
 import assert from "node:assert/strict"
 
 import { render, screen } from "@testing-library/react"

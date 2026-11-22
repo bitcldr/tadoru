@@ -37,7 +37,7 @@ async fn a_step_done_at_the_deadline_is_late() {
 }
 
 /// At the connect of a stream, a port in use and an address that this machine does not hold are a
-/// failed bind, and the rest is the mapping of every other step (review DT-A-007).
+/// failed bind, and the rest is the mapping of every other step.
 #[test]
 fn a_connect_that_cannot_bind_is_a_failed_bind() {
     let heard = Heard::default();

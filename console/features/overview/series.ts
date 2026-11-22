@@ -75,7 +75,7 @@ export function chartBehind(
 
 // The parts of a bar, from the bottom up, with the key of their words, of
 // the line that says what the part means, and their color. The colors are
-// tokens of app/globals.css (ADR-018): two steps of gray for the normal mass,
+// tokens of app/globals.css: two steps of gray for the normal mass,
 // and two steps of crimson for blocked and failed. `color` fills the chart.
 // `swatch` is the class of the same color, for the legend and the tip.
 // Tailwind finds a class name only when it is written in full.

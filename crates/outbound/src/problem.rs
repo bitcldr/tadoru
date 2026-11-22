@@ -3,7 +3,7 @@
 //!
 //! No value here holds a byte or a length of the user or the password. A refusal names the proxy by
 //! its scheme, address and port, and the destination by its host and port, so it holds no path, no
-//! query and no user part (decision 478). An error of the socket keeps its kind and its code of the
+//! query and no user part. An error of the socket keeps its kind and its code of the
 //! system alone: its text and its sources can come from anywhere, and they drop at once (review
 //! OC-P-001).
 

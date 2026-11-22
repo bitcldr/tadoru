@@ -1,4 +1,4 @@
-//! Byte-exact responses for a matrix of queries (`07-request-pipeline.md`).
+//! Byte-exact responses for a matrix of queries.
 //!
 //! Each case holds a query and the response the server must put on the wire, both written out as
 //! hex, with the meaning of each group beside it. The expected bytes are worked out group by

@@ -73,7 +73,7 @@ pub async fn export_entries(
         ExportList::Block => Which::Block,
     };
     // One snapshot, so the text and the tag name its revision, whatever lands while the tag is
-    // read (review IR-P-005).
+    // read.
     let snapshot = state.live.snapshot();
     let text = list_import::exported(&snapshot.blocking, which);
     let revision = snapshot.revision;

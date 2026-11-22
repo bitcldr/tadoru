@@ -187,7 +187,7 @@ export function oneLabel(name: string, apex: string): string | null {
 
 // True where the page says to turn the zone on to change its records: a
 // zone that is off and could change them once on. The page shows no edit
-// control there (ADR-007).
+// control there.
 export function turnOnToEdit(zone: Pick<ZoneRow, "kind" | "state" | "enabled">, role: Role | null): boolean {
   return role !== null && canChangeZone(zone, role) && !zone.enabled
 }
@@ -225,7 +225,7 @@ export function recordMenu(line: RecordLine, apex: string): RecordMenuItem[] {
   const { type } = splitRecord(line.record, apex)
   if (type === "" || FIXED_TYPES.has(type.toUpperCase())) return []
   // An edit of a record that is off would turn it on, so it has no "Edit".
-  // "Edit comment" changes its comment alone (ADR-074 point 6).
+  // "Edit comment" changes its comment alone.
   return line.off ? ["turnOn", "comment", "remove"] : ["edit", "turnOff", "remove"]
 }
 
@@ -260,7 +260,7 @@ export function zoneMenu(zone: Pick<ZoneRow, "kind" | "state" | "enabled">, role
 }
 
 // The link target of the page of one zone, /zones/<id>/. The id of a zone
-// holds no ".", so it can be in the path (ADR-047).
+// holds no ".", so it can be in the path.
 export function zoneHref(id: string) {
   return { to: "/zones/$id/", params: { id } } as const
 }

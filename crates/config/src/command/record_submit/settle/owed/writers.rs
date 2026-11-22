@@ -1,5 +1,5 @@
-//! Each writer of a journal tries what its zone owes right after it takes the lock of the applier
-//! (task 7a3 of `07-zone-types.md`): a result that the ledger takes then lets the writer go on, one
+//! Each writer of a journal tries what its zone owes right after it takes the lock of the applier:
+//! a result that the ledger takes then lets the writer go on, one
 //! that the ledger does not take refuses the writer as the barrier did, and one that the ledger
 //! disagrees with stops the zone, and the writer answers as for a stopped zone.
 
@@ -455,7 +455,7 @@ fn a_stop_at_the_try_is_answered_as_a_stop() {
     }
 }
 
-/// A run of each way to a generation (task 7a4): `submit`, `submit_on` on the revision that runs,
+/// A run of each way to a generation: `submit`, `submit_on` on the revision that runs,
 /// `submit_if_changed` and `apply_all`, with a note at `path`.
 const GENERATIONS: [&str; 4] = ["submit", "submit_on", "submit_if_changed", "apply_all"];
 
@@ -491,7 +491,7 @@ fn generation(manager: &ConfigManager, way: &str, path: &str) {
     }
 }
 
-/// Each way to a generation tries every owed result with its lock (task 7a4). One that the ledger
+/// Each way to a generation tries every owed result with its lock. One that the ledger
 /// takes settles at the wall clock before the generation reads anything, with the head back, as
 /// the revision is still the one of the row.
 #[test]
@@ -664,7 +664,7 @@ fn due_for_room(manager: &ConfigManager, id: &zone::ZoneId) {
 }
 
 /// The tick of the checkpoints tries every owed result right after its lock, as every generation
-/// does (task 7a4): another zone that owes a result and is due too settles at the wall clock and
+/// does: another zone that owes a result and is due too settles at the wall clock and
 /// is not refused, and the zone due longest takes its checkpoint in the same tick. Review found
 /// the try after the reads of the tick, and that zone refused there.
 #[test]

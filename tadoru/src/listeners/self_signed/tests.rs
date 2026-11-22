@@ -2,12 +2,12 @@
 //! the health, with real handshakes that verify it as their root.
 //!
 //! The floor of the gates is 30 days before the start of the run, so a certificate from the floor
-//! is valid at the time of the handshake, whenever the tests run (review SR-X-105). A process that
+//! is valid at the time of the handshake, whenever the tests run. A process that
 //! another test forks holds every open file of this one until its exec, the lock of a store among
 //! them, so the try of a commit can find the flock held for that moment: a revision that a test
-//! expects to serve at its commit is followed by a run of the task where its generation waits
-//! (review SR-A-106). A test that checks that a commit does not wait sets the bound of a wait past
-//! [`AT_MOST`], so a commit that waited would miss its deadline (review SR-A-105).
+//! expects to serve at its commit is followed by a run of the task where its generation waits.
+//! A test that checks that a commit does not wait sets the bound of a wait past
+//! [`AT_MOST`], so a commit that waited would miss its deadline.
 
 use std::net::SocketAddr;
 use std::sync::mpsc;
@@ -264,7 +264,7 @@ fn first_line(root: &std::path::Path) -> String {
 /// A first start with a clock that the gate does not trust serves a certificate from the floor,
 /// with its mark, and its fingerprints are those of the leaf of the handshake and of its key. Once
 /// the gate trusts the clock, a run of the task makes it again with the dates of the clock, the
-/// same key and no mark, and a later run makes no other (ADR-344 point 3, review SR-P-003). Break:
+/// same key and no mark, and a later run makes no other. Break:
 /// the wall clock in `Dates::at`, no `Clock` reason, or a reason that comes back.
 #[tokio::test]
 async fn a_first_start_serves_the_floor_and_then_the_clock() {
@@ -330,7 +330,7 @@ async fn a_first_start_serves_the_floor_and_then_the_clock() {
 
 /// A revision with new names serves a new certificate at its commit, before any run of the task,
 /// with the same key. A client verifies it by its DNS name, by `127.0.0.1` and by `::1`, and
-/// refuses it for a name that it does not hold (review SR-P-009). Break: `Keep` whatever the
+/// refuses it for a name that it does not hold. Break: `Keep` whatever the
 /// names, or the addresses left out of the certificate.
 #[tokio::test]
 async fn a_revision_with_new_names_serves_them_at_its_commit() {
@@ -409,7 +409,7 @@ async fn a_renewal_30_days_before_the_end_keeps_the_key() {
 
 /// With a clock that the gate does not trust, a certificate from the floor near its end is not
 /// made again with the same dates, at any run: the health says why, and reads `expired` once it
-/// ended (review SR-P-004). Break: `End` with no check that the end moves.
+/// ended. Break: `End` with no check that the end moves.
 #[tokio::test]
 async fn a_renewal_that_cannot_end_later_waits_for_the_clock() {
     let root = tempfile::tempdir().unwrap();
@@ -453,8 +453,8 @@ async fn a_renewal_that_cannot_end_later_waits_for_the_clock() {
     );
 }
 
-/// The rename of `current` in the commit of a revision runs under the slots of the listeners
-/// (review SS-P-007). Where the try of a commit met the flock that a forked process of another
+/// The rename of `current` in the commit of a revision runs under the slots of the listeners.
+/// Where the try of a commit met the flock that a forked process of another
 /// test held for a moment, its generation waits and it writes no `current`: the next revision,
 /// with other names, tries again, up to five times. Break: a commit of the store outside
 /// `publish`.
@@ -509,7 +509,7 @@ async fn the_commit_renames_current_under_the_slots() {
 /// A renewal of the task made under the names of revision 1 waits after its write, holding the
 /// flock. Revision 2, whose bind half wrote first, commits meanwhile: its try finds the flock held,
 /// so its generation waits, and the source generation moves. The renewal goes on, and the slots
-/// refuse it. The next run commits the generation of revision 2 (review SR-P-005). Break: no
+/// refuse it. The next run commits the generation of revision 2. Break: no
 /// check of the source generation in the task, or a commit that waits for the flock.
 #[tokio::test]
 async fn a_renewal_of_old_names_loses_to_a_revision_that_waited() {
@@ -563,7 +563,7 @@ async fn a_renewal_of_old_names_loses_to_a_revision_that_waited() {
 }
 
 /// A renewal waits after its write while the source goes off and comes back with the same names:
-/// no newer stamp hides it, and the source generation alone refuses it (review SR-P-005). Break:
+/// no newer stamp hides it, and the source generation alone refuses it. Break:
 /// no check of the source generation in the task.
 #[tokio::test]
 async fn a_source_that_goes_and_returns_refuses_an_old_renewal() {
@@ -596,7 +596,7 @@ async fn a_source_that_goes_and_returns_refuses_an_old_renewal() {
 
 /// A preflight that keeps the generation that serves, then a renewal of the task between that
 /// preflight and its commit: the commit serves the renewed one, which `current` names, and never
-/// the older one that it read (review SR-P-001). Break: install the prepared `Keep` with no check
+/// the older one that it read. Break: install the prepared `Keep` with no check
 /// against the store.
 #[tokio::test]
 async fn a_kept_certificate_never_rolls_back_a_renewal() {
@@ -622,7 +622,7 @@ async fn a_kept_certificate_never_rolls_back_a_renewal() {
 /// waits within its bound and is refused, and the slots stay free meanwhile; a commit whose
 /// generation was written before the hold returns at once and the old certificate serves; a
 /// dropped candidate returns at once. After the hold, a run of the task commits what waits and
-/// sweeps the rest (reviews BL-P-003 and BL-A-001). Break: a blocking flock in the commit, or
+/// sweeps the rest. Break: a blocking flock in the commit, or
 /// work on the tree in the drop of a pending generation.
 #[tokio::test]
 async fn a_backup_hold_holds_no_lock_of_the_listeners() {
@@ -716,7 +716,7 @@ async fn a_backup_hold_holds_no_lock_of_the_listeners() {
 }
 
 /// A second revision that waits takes the place of the first, and a revision of another source
-/// drops what waits (review SR-P-008). Break: keep the first, or keep a generation that waits
+/// drops what waits. Break: keep the first, or keep a generation that waits
 /// past a change of source.
 #[tokio::test]
 async fn a_newer_revision_or_another_source_drops_what_waits() {
@@ -854,7 +854,7 @@ async fn a_dry_run_leaves_the_store_as_it_was() {
 
 /// The commit of a revision that leaves its generation waiting wakes the task before the snapshot
 /// of the revision is in place. A run at that moment, with `live` still at the revision before,
-/// decides by the slots, which the commit moved: it commits what waits (review SR-X-101). The test
+/// decides by the slots, which the commit moved: it commits what waits. The test
 /// makes that moment by publishing nothing, with no thread and no timing. Break: decide by the
 /// source of the snapshot of `live`, which then drops what waits for a source that looks over.
 #[tokio::test]
@@ -897,7 +897,7 @@ async fn a_run_before_the_swap_commits_what_waits() {
 /// A run of the task whose commit stalls on the disk holds the slots, as ADR-344 point 4 chose:
 /// a revision published through `publish_after` with the commit of the listeners waits for the
 /// slots, and commits once the write of the task ends. Meanwhile and after, what serves is what
-/// the store names (decision 823, review SR-Z-001). Break: a commit of the task that leaves the
+/// the store names. Break: a commit of the task that leaves the
 /// slots before its write ends, which the check of the slots at the pause catches.
 #[tokio::test]
 async fn a_stalled_commit_of_the_task_delays_a_revision_until_its_write_ends() {
@@ -959,7 +959,7 @@ async fn a_stalled_commit_of_the_task_delays_a_revision_until_its_write_ends() {
 
 /// The open of the store and the hold of its write share one deadline: an open that waits most
 /// of the bound for a backup leaves the write the rest, so the bind half refuses within about one
-/// bound in all, never two (review SR-Z-002). The hooks hold the flock across the open and again
+/// bound in all, never two. The hooks hold the flock across the open and again
 /// before the write. Break: a fresh bound for the write, which then waits about two bounds.
 #[tokio::test]
 async fn the_open_and_the_write_share_one_deadline() {
@@ -1010,7 +1010,7 @@ async fn the_open_and_the_write_share_one_deadline() {
 }
 
 /// After a revision moves the source to the PEM files, a run of the task that finds the store
-/// busy notes nothing, so the health keeps the report of the files (review SR-Y-002). Break: note
+/// busy notes nothing, so the health keeps the report of the files. Break: note
 /// the problem of the lock for any source.
 #[tokio::test]
 async fn a_busy_store_after_a_switch_to_files_leaves_the_report_of_the_files() {
@@ -1070,7 +1070,7 @@ async fn a_failed_call_at_the_open_keeps_the_store_and_a_retry_serves() {
 }
 
 /// Names A serve, a revision with names B waits, and a revision with names A again keeps what
-/// serves: what waits goes, and so does its problem (review SR-X-102). Break: keep what waits, or
+/// serves: what waits goes, and so does its problem. Break: keep what waits, or
 /// its problem, at a `Keep`.
 #[tokio::test]
 async fn a_revision_back_to_the_names_that_serve_drops_what_waits() {
@@ -1099,7 +1099,7 @@ async fn a_revision_back_to_the_names_that_serve_drops_what_waits() {
 }
 
 /// A store that a backup holds at its first open refuses the revision as busy, with no advice to
-/// remove the store, and the revision applies once the hold ends (review SR-A-103). Break: the
+/// remove the store, and the revision applies once the hold ends. Break: the
 /// words of a store that does not read for every error of the open.
 #[tokio::test]
 async fn a_busy_store_at_its_open_is_busy_and_not_damaged() {

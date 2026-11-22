@@ -24,7 +24,7 @@ pub struct Rule {
     pub required: bool,
     /// Whether a block that a `PATCH` writes leaves the key out at its default even where the block
     /// of the file wrote it. Only `action` of a `[[source]]`, so a file written back never carries
-    /// `action = "block"`, which an older build refuses (`11-console-parity/02-allow-and-block-lists.md`).
+    /// `action = "block"`, which an older build refuses.
     pub left_out_at_default: bool,
 }
 
@@ -111,7 +111,7 @@ impl Rule {
 
 /// One array of tables of a file, such as `[[forward]]` of `server.toml`: the setting, whose rule
 /// is [`Limit::Tables`], the rules of the keys of one entry, in the order that a `PATCH` writes
-/// them in each block, and how two lists of it compare after the check (ADR-092).
+/// them in each block, and how two lists of it compare after the check.
 #[derive(Debug, Clone, Copy)]
 pub struct ArrayOfTables {
     /// The setting as the file spells it, such as `forward`.
@@ -130,11 +130,11 @@ pub struct ArrayOfTables {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Emptied {
     /// Both take the blocks out and leave the rest of the file, the table that holds the array
-    /// included (ADR-092 point 5).
+    /// included.
     BlocksGo,
     /// The table that holds the array means something with no entry in it, as `[transfer]` of
     /// `zone.toml` closes a zone. So an empty list keeps that table, and writes it where the file
-    /// holds no header of it, and an `Unset` takes the table out with its header (ADR-310).
+    /// holds no header of it, and an `Unset` takes the table out with its header.
     KeepsTable,
 }
 
@@ -305,8 +305,8 @@ pub fn array_named(path: &std::path::Path, setting: &str) -> Option<&'static Arr
 /// The array of tables inside the table that `setting` names in the file at `path`, read as
 /// [`array_named`] reads it: `transfer` of `zone.toml` holds `transfer.allow`, and
 /// `zones.transfer` of `server.toml` holds `zones.transfer.allow`. A `PATCH` sends such an array
-/// by its own name, so the API refuses the table that holds it and names the array
-/// (`12-zone-replication/02-axfr.md`). `[zones]` itself holds no array of its own, so `zones`
+/// by its own name, so the API refuses the table that holds it and names the array.
+/// `[zones]` itself holds no array of its own, so `zones`
 /// names none.
 pub fn array_inside(path: &std::path::Path, setting: &str) -> Option<&'static ArrayOfTables> {
     let keys = toml_edit::Key::parse(setting).ok()?;

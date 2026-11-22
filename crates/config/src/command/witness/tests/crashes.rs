@@ -1,4 +1,4 @@
-//! The crashes and the interactions of a move (task 8e of `01-serial-witness.md`, ADR-198).
+//! The crashes and the interactions of a move.
 
 // The tests of the seams build with debug assertions alone, and their helpers with them.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
@@ -135,7 +135,7 @@ fn lab_row(dir: &tempfile::TempDir) -> (u32, u32) {
 
 /// A crash at each point of a move of two steps from C = 2^31 + 1000, and of three steps from
 /// C = K + 1, and then a restart: each ends with the zone serving N, its row at N and its first
-/// serial kept, so no reset of the witness is needed and no serial is spent past N (ADR-198).
+/// serial kept, so no reset of the witness is needed and no serial is spent past N.
 /// Before the append the restart moves the zone again. After the append and before the row, it
 /// finds the zone ahead of the row before the move and writes the row. After the row, it judges
 /// `Same`. The serials are written by hand. The control is the move of each case with no crash,
@@ -175,7 +175,7 @@ fn a_crash_at_each_point_of_a_move_ends_in_a_zone_that_serves() {
 
 /// A move whose one write a crash cuts at each octet of its group, and then a restart, for two
 /// steps and for three: each restart reaches a zone that serves with its first serial kept, with
-/// no reset of the witness and no serial past N (ADR-198). Each cut reads as its whole frames and
+/// no reset of the witness and no serial past N. Each cut reads as its whole frames and
 /// a short tail after them, never as damage, so the start meets one of a few states: for each
 /// count of whole frames, with a short tail or none. Each such state restarts for real. Two steps:
 /// a cut before the whole first frame serves C to the judgment, and one whole frame serves 999,
@@ -248,7 +248,7 @@ fn a_cut_at_each_octet_of_a_group_ends_in_a_zone_that_serves() {
     }
 }
 
-/// A stop of every zone at the start (ADR-170 point 6) holds the move: the gate judges no zone,
+/// A stop of every zone at the start holds the move: the gate judges no zone,
 /// so no wait, no row and no frame. The control: the same start with no such stop waits.
 #[test]
 fn a_stop_of_every_zone_holds_the_move() {
@@ -285,7 +285,7 @@ fn a_stop_of_every_zone_holds_the_move() {
 /// A damaged tail stops the zone for its journal. A cut of the journal to its base, and a remake,
 /// with the server stopped, each bring the zone back to its files, behind its row. Neither read
 /// what the damage hid, so the next two starts stop the zone with `freeze-uncertain`, and neither
-/// moves it nor writes a frame or a row (task 12e, ADR-309): no `SerialMove` and no cut lifts the
+/// moves it nor writes a frame or a row: no `SerialMove` and no cut lifts the
 /// doubt. Task 16 brings back the move of task 8e, after a statement of the freeze state. The
 /// control is the start before the damage, which judges `Same`.
 #[test]
@@ -355,7 +355,7 @@ fn a_cut_and_a_remake_before_the_start_each_stop_the_zone_freeze_uncertain() {
     }
 }
 
-/// The move of task 8e after a statement (task 16b, ADR-315): a damaged tail, then a cut of the
+/// The move of task 8e after a statement: a damaged tail, then a cut of the
 /// journal to its base or a remake, with the server stopped, then `--not-frozen`. The next start
 /// moves the zone past its row once, and a second start moves nothing. The control is the test
 /// above: with no statement, each start stops the zone with `freeze-uncertain`.
@@ -428,7 +428,7 @@ fn a_cut_and_a_remake_each_followed_by_a_statement_lead_to_one_move() {
 /// stays stopped at each point, so no answer comes from its candidate before the move. Once a try
 /// settles the result, the move wakes and lands, also where a generation came between, which
 /// gave the wait its own candidate and revision (R-W8-003), and left the head of the zone
-/// unsettled, which comes back from the replay of that generation (ADR-300). The control: the same
+/// unsettled, which comes back from the replay of that generation. The control: the same
 /// move with no owed result lands at the first run.
 #[test]
 fn an_owed_result_holds_the_move_until_it_settles() {
@@ -520,7 +520,7 @@ fn owing_example_cut(cut: bool) -> (tempfile::TempDir, ConfigManager, Arc<Live>,
         // A checkpoint by hand with the server stopped: the files then hold every transaction of
         // the journal, which holds no frame past them. A cut to the base left the same journal
         // until task 12e, which reads a cut that did not read what it dropped as a doubt of the
-        // freeze state of the zone (ADR-309), so the start would stop the zone.
+        // freeze state of the zone, so the start would stop the zone.
         let manager = ConfigManager::open(&roots_of(&dir))
             .unwrap()
             .with_live(Arc::new(Live::starting()));
@@ -723,7 +723,7 @@ fn example_journal(dir: &tempfile::TempDir) -> std::path::PathBuf {
 
 /// After the wake of an owed move, the repair of a missing journal reads the published stop of the
 /// move as its own, and makes the journal again (R-W9A-010, R-W92-004), and the move lands in it:
-/// the remake moves the head that the wake gave back to the new journal (task 11f). The zone is one
+/// the remake moves the head that the wake gave back to the new journal. The zone is one
 /// whose journal a cut left with no frame, so a missing journal of it is not lost: a zone whose
 /// journal holds a frame past its files reads as lost, and nothing is made again. The control: a
 /// zone that a test stops for another reason gets no journal made again, and does not move.
@@ -754,7 +754,7 @@ fn a_woken_move_makes_its_missing_journal_again() {
                 assert_eq!(served(&live, "example-test").0, moved_to);
                 assert!(!frames_of_example(&dir).is_empty());
                 // This process read the zone with no doubt at its start, so the journal that the
-                // move makes again records `held` (ADR-309).
+                // move makes again records `held`.
                 let made = manager
                     .control
                     .journals_of("example-test", &[])

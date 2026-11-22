@@ -315,7 +315,7 @@ fn flipping_router(
 
 /// A request whose peer is direct when it arrives, trusted when the guard reads it, and direct
 /// again when it is answered gets no `Alt-Svc`: the guard took it for a proxy, so its answer goes
-/// back through one (review AS-P-001). The 400 `proxy-header` shows that the guard of the binary
+/// back through one. The 400 `proxy-header` shows that the guard of the binary
 /// saw the trust. The control publishes nothing and gets the header. Break: the rule of plan v1,
 /// which read the trust before the router and after it, and gave the header here.
 #[tokio::test]
@@ -414,7 +414,7 @@ async fn an_unnamed_door_and_a_door_of_api_listen_get_none() {
 
 /// Each answer of a router carries it: a problem document of the API, a file of the console and
 /// the 503 of a timeout. An answer that the door makes itself, the 503 to a proxy that left
-/// `api_trust`, does not (review AS-P-005). The timeout is the layer of the binary's router with a
+/// `api_trust`, does not. The timeout is the layer of the binary's router with a
 /// limit of a test, because the binary's limit is 30 seconds. Break: the insert limited to an answer
 /// of 2xx, or the insert on the answer of the door.
 #[tokio::test]
@@ -583,7 +583,7 @@ async fn the_name_follows_the_certificate_of_the_udp_door() {
 
 /// No door is named on a UDP port that a DNS listener holds, on any address, and the name comes
 /// back once the port is free again. A port of DNS that is not the door's changes nothing: the
-/// control (decision 848). Break: `named` that ignores the ports of DNS.
+/// control. Break: `named` that ignores the ports of DNS.
 #[test]
 fn no_door_is_named_on_a_udp_port_of_dns() {
     let alternatives = Alternatives::default();
@@ -607,7 +607,7 @@ fn no_door_is_named_on_a_udp_port_of_dns() {
 }
 
 /// A preflight whose bind is refused drops the ports of its candidate at once, and keeps those
-/// of the revision that runs (review AS-A-103). A later preflight replaces the ports of an earlier
+/// of the revision that runs. A later preflight replaces the ports of an earlier
 /// one that no commit served. Break: a candidate that keeps its ports when it drops.
 #[test]
 fn a_refused_preflight_drops_the_ports_of_its_candidate() {
@@ -681,7 +681,7 @@ fn an_old_name_does_not_certify_a_newer_one() {
 }
 
 /// While the latch of the UDP doors holds, every attempt over HTTP/3 is refused, so a TCP door
-/// names its UDP door no longer, and sends no `clear` either (review AS-X-101). The control is the
+/// names its UDP door no longer, and sends no `clear` either. The control is the
 /// answer before the latch, on the same connection. Break: `named` that does not read the latch, or
 /// a table of `Places` with a latch of its own.
 #[tokio::test]
@@ -712,7 +712,7 @@ async fn the_latch_of_the_udp_doors_ends_every_name() {
     );
 }
 
-/// The close of the process ends every name, and a name after it names nothing (review AS-A-102).
+/// The close of the process ends every name, and a name after it names nothing.
 /// Break: `close` that keeps the names, or `name` that ignores it.
 #[test]
 fn a_closed_table_names_nothing() {
@@ -769,7 +769,7 @@ async fn h3_client(
 }
 
 /// An answer over HTTP/3 never names a UDP door, through the router of the binary, while the TCP
-/// door of the same address names it: the control (review AS-P-005). Break: the insert moved out of
+/// door of the same address names it: the control. Break: the insert moved out of
 /// the TCP door into the router, as a layer.
 #[tokio::test]
 async fn an_answer_over_http3_carries_no_alt_svc() {

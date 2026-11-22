@@ -1,4 +1,4 @@
-//! The settlement of a pending record change (ADR-095, Decision 6), and the reads of the rows
+//! The settlement of a pending record change, and the reads of the rows
 //! that the recovery of a start makes: the rows owed a result, and the commands that rows name.
 
 use std::collections::HashSet;
@@ -14,7 +14,7 @@ use super::stored::raw_record_change;
 use crate::error::StoreError;
 
 /// What the problem of an `unknown` command starts with, so the audit does not say that the change
-/// failed (ADR-095 Decision 6).
+/// failed.
 const NOT_KNOWN: &str = "the outcome is not known: ";
 
 /// The problem of a command that the repair of the start moves on: the ledger settled the change
@@ -50,7 +50,7 @@ pub enum SettledRecordChange {
     Already(RecordChange),
     /// The row settled otherwise: another result, another answer, or its command at another state
     /// or problem. The ledger and the caller disagree, so nothing is written, and the caller logs
-    /// both (ADR-095 Decision 6). This is the row as it reads.
+    /// both. This is the row as it reads.
     Otherwise(RecordChange),
     /// The key holds no row of the command: no row, or the row of a later command, which a start
     /// put in after the row of this one left its window. Nothing is written, and the builder is

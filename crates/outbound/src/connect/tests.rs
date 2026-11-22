@@ -61,7 +61,7 @@ fn shortly() -> Instant {
 }
 
 /// A deadline for a stall test, with time for the steps of a handshake before the stall on a busy
-/// machine (review OC-A-005).
+/// machine.
 fn later() -> Instant {
     Instant::now() + Duration::from_millis(2500)
 }
@@ -377,7 +377,7 @@ async fn a_refused_offer_and_a_method_not_offered_are_refused() {
 }
 
 /// A proxy that reads the login and refuses it: the refusal names the status and nothing of the
-/// login (review OC-A-003).
+/// login.
 #[tokio::test]
 async fn a_refused_login_names_its_status_and_nothing_of_the_login() {
     let (proxy, seen) = fake(|mut socket| async move {
@@ -397,7 +397,7 @@ async fn a_refused_login_names_its_status_and_nothing_of_the_login() {
     assert_eq!(within_bound(seen).await, LOGIN);
 }
 
-/// The text of a cut reply counts its bytes in words (review OC-A-004).
+/// The text of a cut reply counts its bytes in words.
 #[test]
 fn a_cut_reply_counts_its_bytes_in_words() {
     let cases = [
@@ -677,7 +677,7 @@ async fn a_credential_that_basic_cannot_carry_is_refused_before_any_socket_opens
         let (result, calls) = attempt(&name(), &route, credential.as_ref(), soon()).await;
         let refusal = result.unwrap_err();
         assert_clean(&refusal);
-        // The values of these cases hold "MARKER" with other bytes around it (review OT-A-007).
+        // The values of these cases hold "MARKER" with other bytes around it.
         let outputs = [
             refusal.to_string(),
             format!("{refusal:?}"),
@@ -694,7 +694,7 @@ async fn a_credential_that_basic_cannot_carry_is_refused_before_any_socket_opens
 }
 
 /// With no user, the credential is never read: an unreadable one, and a password that Basic
-/// could not carry, each open the tunnel and send no `Proxy-Authorization` (review OT-A-006).
+/// could not carry, each open the tunnel and send no `Proxy-Authorization`.
 #[tokio::test]
 async fn with_no_user_an_http_proxy_never_reads_the_credential() {
     let cases = [
@@ -716,7 +716,7 @@ async fn with_no_user_an_http_proxy_never_reads_the_credential() {
 }
 
 /// A head that comes in pieces, with a pause between them, opens the tunnel: the reader reads
-/// every byte that came, not the last read alone (review OT-A-004). The same for an interim head
+/// every byte that came, not the last read alone. The same for an interim head
 /// in one write and the final 204 in the next.
 #[tokio::test]
 async fn a_head_that_comes_in_pieces_opens_the_tunnel() {

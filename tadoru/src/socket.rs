@@ -1,9 +1,9 @@
 //! Talking to a running server over its own socket.
 //!
 //! `tadoru config apply` cannot take the state root's lock while a server holds it, so
-//! it asks that server instead. The socket is the only way in: the API is not on a port
-//! (ADR-018), and the kernel tells the server which uid connected, which is what proves
-//! this command (ADR-025).
+//! it asks that server instead. The socket is the only way in: the API is not on a port,
+//! and the kernel tells the server which uid connected, which is what proves
+//! this command.
 //!
 //! What lives here is the client and nothing else. Which command uses it, and what it
 //! sends, is `cli.rs`. See `docs/03-config-store-and-api/06-config-cli.md`.
@@ -35,7 +35,7 @@ const DEADLINE: std::time::Duration = std::time::Duration::from_secs(40);
 ///
 /// A connect to a socket on this machine ends at once, with a listener or without one. A command
 /// that waits for ever on a probe never reaches the deadline of its requests, so a probe that does
-/// not end in this time is one that cannot tell whether a server answers (review IC-P-003).
+/// not end in this time is one that cannot tell whether a server answers.
 const PROBE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Where a caller's request went and what came back.
@@ -43,7 +43,7 @@ const PROBE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
 pub struct Answer {
     pub status: u16,
     /// The entity tag of the read, as the `ETag` header gave it, quotes and all, where it carried
-    /// one. It goes back in `If-Match` as it came (ADR-099).
+    /// one. It goes back in `If-Match` as it came.
     pub tag: Option<String>,
     /// The seconds that `Retry-After` asked for, where it gave a whole number. A date is not read.
     pub retry_after: Option<u64>,
@@ -139,7 +139,7 @@ impl Running {
     }
 
     /// [`Running::on`] for the socket at `path`, with `connect` as the connect to it, which has
-    /// `deadline` to end. A test gives a connect that never ends (review IC-A-003).
+    /// `deadline` to end. A test gives a connect that never ends.
     pub(crate) async fn on_within(
         path: &Path,
         deadline: std::time::Duration,
@@ -181,7 +181,7 @@ impl Running {
     ///
     /// `against` is the entity tag of the read that the change was written against, as the read
     /// gave it, which becomes `If-Match`. Sending none means "whatever is current", which is what
-    /// `tadoru config apply` means by design (`06-config-cli.md`).
+    /// `tadoru config apply` means by design.
     ///
     /// No `Idempotency-Key` goes with it, and that is deliberate. A key derived from the
     /// change has no time in it, so a change back to something the file said before
@@ -189,8 +189,8 @@ impl Running {
     /// without applying anything: set A, set B, set A again, and the third one silently
     /// does nothing. Without a key the server derives the identifier from the change and
     /// the revision that is running, which is the same rule and has the time in it. A
-    /// bare retry against an unmoved revision is still one command
-    /// (`09-http-api.md`). Found by review, after the first version sent a key. A command
+    /// bare retry against an unmoved revision is still one command.
+    /// Found by review, after the first version sent a key. A command
     /// that sends its change again in the same run, such as `config rollback`, uses
     /// [`Running::change_keyed`] with a key of that run instead.
     pub async fn change(
@@ -235,7 +235,7 @@ impl Running {
     /// and nothing converts them on the way.
     ///
     /// An answer that does not come within the deadline is said in plain words, the time alone,
-    /// because the caller says what to read and what to run next (review IC-X-002).
+    /// because the caller says what to read and what to run next.
     pub async fn change_keyed_bytes(
         &self,
         method: &str,
@@ -447,15 +447,15 @@ mod tests {
         assert!(no_answer(path, Waited::Read).contains("because this only read"));
         assert!(no_answer(path, Waited::Change).contains("`tadoru config show`"));
         // The import says what to read and run next itself, so its words name no other command
-        // and claim no read that settles the outcome (review IC-X-002).
+        // and claim no read that settles the outcome.
         assert_eq!(
             no_answer(path, Waited::Plain),
             "/run/tadoru/api.sock: no answer in 40 seconds"
         );
     }
 
-    /// A probe whose connect never ends is a refusal at its deadline, under a paused clock
-    /// (review IC-A-003). Break: drop the timeout of `on_within`, and the probe never ends.
+    /// A probe whose connect never ends is a refusal at its deadline, under a paused clock.
+    /// Break: drop the timeout of `on_within`, and the probe never ends.
     #[tokio::test(start_paused = true)]
     async fn a_probe_whose_connect_never_ends_refuses_at_its_deadline() {
         let path = Path::new("/run/tadoru/api.sock");

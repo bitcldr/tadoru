@@ -579,7 +579,7 @@ mod tests {
         assert_eq!(sources, [IpAddr::from([127, 0, 0, 2])]);
     }
 
-    /// The probe offers `edns_upstream_payload` (review EU-C-001). At 512, a TXT answer of more
+    /// The probe offers `edns_upstream_payload`. At 512, a TXT answer of more
     /// than 512 bytes, cut over UDP by a server that keeps to the size offered, comes whole over
     /// TCP, and the probe passes. At 4096 the same answer comes whole over UDP.
     #[tokio::test]

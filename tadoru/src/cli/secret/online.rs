@@ -4,7 +4,7 @@
 //! The command sends no credential: the kernel's word on the socket proves it. Before anything goes
 //! out, the kernel names the process that answers. Its user must be the owner of the state root,
 //! and it must be the process that holds the lock of that state root, so a server of another state
-//! root on the same socket gets nothing (reviews SK-P-002 and SK-A-001). Every request after goes
+//! root on the same socket gets nothing. Every request after goes
 //! over that one connection, so a process that takes the name of the socket later gets none.
 //!
 //! No text here holds a byte of an answer. An answer is read for closed words alone, by `reply`:
@@ -411,8 +411,7 @@ fn reason_words(reason: Option<Failure>) -> &'static str {
     }
 }
 
-/// The words of a change whose result is not known, and what a list can and cannot say about it
-/// (review SK-P-005).
+/// The words of a change whose result is not known, and what a list can and cannot say about it.
 fn not_known(secret: NodeSecret, change: Change, why: &str) -> String {
     let again = match change {
         Change::Set => {

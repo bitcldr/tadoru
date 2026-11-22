@@ -71,7 +71,7 @@ type Opened = Place & { entry?: Entry }
 // active tab in the browser. The page reads the file on open and keeps the
 // draft of the three lists, with one save and one review (ADR-040,
 // ADR-043). Only an operator and an admin see the add buttons, the menu of a
-// row and the save bar (ADR-007). The design is in docs/03-filter/04-rules.md.
+// row and the save bar. The design is in docs/03-filter/04-rules.md.
 export function Rules() {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -88,7 +88,7 @@ export function Rules() {
   const [shownImport, setShownImport] = useState<Shown<RuleList>>(null)
   const nextImport = nextShown(shownImport, importOpen)
   if (nextImport !== shownImport) setShownImport(nextImport)
-  // The rows give their elements to the focus targets of the page (UI-9).
+  // The rows give their elements to the focus targets of the page.
   const focus = useFocusTarget()
   // The dialog of a name or of a pattern, with its list and the key of its
   // row or "new", and the question before a removal.

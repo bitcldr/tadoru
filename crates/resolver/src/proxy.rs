@@ -1,5 +1,4 @@
-//! The password of the outbound proxy, and how the connections of one attempt go
-//! (`11-console-parity/08-outbound-proxy.md`, "The pools keep each route apart").
+//! The password of the outbound proxy, and how the connections of one attempt go.
 //!
 //! A connection through a proxy with a user is the user and the password of the moment it opened:
 //! the proxy took them at the open of the tunnel. So the key of such a connection holds a

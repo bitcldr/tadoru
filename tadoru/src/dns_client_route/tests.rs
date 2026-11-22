@@ -1,6 +1,6 @@
 //! The task of the DNS client: the rule, the acceptance, the cleanup of the permit, the drain and
 //! the supervisor. Only the network part is given by a test, and the decision, the acceptance, the
-//! cleanup and the register of the sockets are those of production (review CT-P-003). Each wait has
+//! cleanup and the register of the sockets are those of production. Each wait has
 //! a bound: a paused clock that only `advance` or an idle runtime moves, or five seconds that fail
 //! rather than hang.
 
@@ -326,8 +326,7 @@ async fn the_permit_outlives_a_panic_while_a_socket_is_open() {
 
 /// A handler that goes away after the acceptance leaves the query to the task, which ends it and
 /// writes its line. The permit stays taken while a socket of the query is open, and comes back once
-/// it closes. Break: the same as above, or write the line only where the handler still waits
-/// (review CT-A-005).
+/// it closes. Break: the same as above, or write the line only where the handler still waits.
 #[cfg(debug_assertions)]
 #[tokio::test]
 async fn the_permit_outlives_a_handler_that_goes_away() {
@@ -735,7 +734,7 @@ async fn the_real_ask_over_quic_never_runs_out_of_its_one_socket() {
 /// Over HTTP/3, through the task of the binary, against a resolver of `h3` on loopback that the
 /// rule passes as a listener of `h3` of this server: the attempt answers with the status 200 and
 /// the transport `h3`, and on a budget of one socket each query finds the socket of the one before
-/// closed (11.05 task 21). Break: the status of an answer for `Https` alone.
+/// closed. Break: the status of an answer for `Https` alone.
 #[tokio::test]
 async fn the_real_ask_over_http3_answers_with_its_status() {
     let peer = resolver::testing::Peer::over_http3(|query| {
@@ -841,7 +840,7 @@ fn live_with(store_names: bool) -> config::Snapshot {
 }
 
 /// No sentinel reaches a line, with `store_names` on or off, and the answer of the route keeps the
-/// reason whole. Break: write the `Display` of each outcome in the line (review CT-P-001).
+/// reason whole. Break: write the `Display` of each outcome in the line.
 #[tokio::test]
 async fn no_text_from_outside_reaches_a_line() {
     for store_names in [true, false] {

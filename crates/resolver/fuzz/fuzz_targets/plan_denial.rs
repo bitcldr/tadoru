@@ -4,8 +4,7 @@
 //! answer, and 3 is an unsigned cut. The rest of the byte says how many labels above the name the
 //! wildcard's encloser sits, one at the least. The rest is a reply. Its question names
 //! the claim's name and type, and its authority section is the evidence. `plan` never panics,
-//! never spends past the hash bound, and never names more than three sets
-//! (`docs/07-dnssec-validation/03-denial-of-existence.md`).
+//! never spends past the hash bound, and never names more than three sets.
 
 #![no_main]
 

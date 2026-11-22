@@ -79,8 +79,7 @@ pub struct KnownTimes {
 impl KnownTimes {
     /// The time of the last change of the record `identity`, with lifetime `ttl` and off where
     /// `off` says so, in seconds since 1970. `None` where it has no row, or where its row holds
-    /// another lifetime or another off flag, so a row that drifted from its record gives no time
-    /// (ADR-307 Decision 10).
+    /// another lifetime or another off flag, so a row that drifted from its record gives no time.
     pub fn modified_at(
         &self,
         identity: zone::RecordIdentity,
@@ -103,7 +102,7 @@ pub(super) enum Known {
     Unrepaired,
 }
 
-/// Where the store of this process stands (`07-zone-types.md`, task 3).
+/// Where the store of this process stands.
 #[derive(Debug, Default)]
 pub(super) enum Mode {
     /// No store: the command line, and a start before its open, where an adoption and a reconcile
@@ -258,7 +257,7 @@ fn moved_alone(stored: &TimesPoint, now: &TimesPoint) -> bool {
     stored.version == now.version && stored.files == now.files && stored.head == now.head
 }
 
-/// The warning of a zone whose times this process stops knowing (review RT3-P-009).
+/// The warning of a zone whose times this process stops knowing.
 fn warn_unrepaired(id: &zone::ZoneId, cause: &str) {
     tracing::warn!(
         zone = %id,
@@ -290,7 +289,7 @@ thread_local! {
     /// The deletions of a zone from the store, for a test (review R-RT3-005).
     pub(super) static DELETES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Seconds that the applier adds to `finished_at` of a generation, so a test tells it from
-    /// `received_at` (review RT3-P-005).
+    /// `received_at`.
     pub(super) static FINISHED_LATER: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
     /// `serve_append` queues nothing, as a writer that forgot its queue, for a test.
     pub(super) static SKIP_QUEUE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -322,7 +321,7 @@ impl ConfigManager {
     }
 
     /// Queue the rows of the frames that zone `id` took, from `before`, the zone before them, to
-    /// `after`. One frame gives its own rows (ADR-307 Decision 5). A run of steps that share one
+    /// `after`. One frame gives its own rows. A run of steps that share one
     /// time, as the serial move writes, gives the diff of its ends at that time: each step names
     /// the SOA alone, and its serial moves ahead at each step, so the ends hold every change. A
     /// stopped zone holds none of its records, so a frame from one gives no rows, and the zone is
@@ -443,7 +442,7 @@ impl ConfigManager {
     }
 
     /// Stop the times of the process: a writer panicked under the lock of the applier, before or
-    /// after the commit of its change, so what it changed is not known (review RT3-P-003).
+    /// after the commit of its change, so what it changed is not known.
     pub(super) fn times_after_panic(&self) {
         let mut times = self
             .times
@@ -459,7 +458,7 @@ impl ConfigManager {
     }
 
     /// Write what this lock changed into the store, as the lock goes and before the view is
-    /// published (ADR-307 Decision 4). Where nothing changed since the last view, it reads nothing
+    /// published. Where nothing changed since the last view, it reads nothing
     /// and changes nothing, so the view stays (review A-RT3-002). The point of each known zone may
     /// move alone, as a generation that keeps its records moves it, which one statement writes for
     /// every such zone. Any other move of a point is a change that wrote no time, and the zone is
@@ -575,7 +574,7 @@ impl ConfigManager {
     }
 
     /// Open the store of the times of the records and judge each point against the zones that the
-    /// start serves (ADR-307 Decisions 7 and 9). The server calls it once, after the replay of the
+    /// start serves. The server calls it once, after the replay of the
     /// start published the zones, under the lock of the applier, so its judgment and the first
     /// view with times are one writer. A store that does not open leaves no time in this process.
     ///

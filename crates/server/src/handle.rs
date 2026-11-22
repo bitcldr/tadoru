@@ -80,7 +80,7 @@ pub enum Given {
     Capped { asked: usize, given: usize },
     /// A reset that gave back the raw size of the bind.
     Restored(usize),
-    /// A reset that could not give back the raw size of the bind (decision 425).
+    /// A reset that could not give back the raw size of the bind.
     Unrestored(Reset),
 }
 
@@ -817,8 +817,8 @@ mod tests {
 
     /// A reset that gives the raw size of the bind back says nothing, and one that cannot writes
     /// both sizes in the terms of the setting with the raw ones beside them. It names the sysctl
-    /// only where half the raw default is above the cap, and not for an odd default under it
-    /// (review SO-A-004). The host keeps its sysctls, so the outcomes are built by hand.
+    /// only where half the raw default is above the cap, and not for an odd default under it.
+    /// The host keeps its sysctls, so the outcomes are built by hand.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_reset_that_does_not_restore_warns_with_both_sizes() {

@@ -44,10 +44,10 @@ const NO_ASK: FocusAsk = { refusal: null, merged: [] }
 
 // A settings form: the header with the name of the file and "Read again",
 // the tabs with their sections, and the save bar. The form keeps one draft
-// for all its tabs (ADR-024). The DNS page and the This node page are this
+// for all its tabs. The DNS page and the This node page are this
 // form with another file. The design is in docs/04-server/01-forms.md, under
 // "The form". A viewer sees each value as text, with no input and no save
-// bar (ADR-007).
+// bar.
 export function SettingsForm({ file, scope }: { file: SettingsFile; scope?: readonly string[] }) {
   const { t } = useTranslation()
   const session = useSession()
@@ -85,7 +85,7 @@ export function SettingsForm({ file, scope }: { file: SettingsFile; scope?: read
   } else {
     body = (
       // The container of the fields: a field has two columns when the form
-      // is 56rem wide or more (ADR-025).
+      // is 56rem wide or more.
       <div className="@container flex min-w-0 flex-col gap-6">
         <StaleProblem problem={panel.problem} />
         {/* Without the rules of the server, no field shows its limits, and
@@ -190,7 +190,7 @@ function FormTabs(props: FormTabsProps) {
   const tabs = tabsOf(file, others.length > 0)
   const active = useAddressTab((value) => parseTab(file, value, others.length > 0))
   const openTab = useOpenTab()
-  // A setting that the search box opens (docs/01-foundation/09-search.md).
+  // A setting that the search box opens.
   useFind(file, active)
   const errors = Object.keys(changes.errors)
   if (refusal?.field) errors.push(refusal.field)
@@ -243,7 +243,7 @@ function FormTabs(props: FormTabsProps) {
                   .map((field) => {
                     const value = draft.base[field.key]
                     const edited = draft.edits[field.key]
-                    // Each secret shows right after the field that it follows (docs/07-parity/01-new-settings.md).
+                    // Each secret shows right after the field that it follows.
                     const secrets = SECRETS.filter((secret) => secret.file === file && secret.after === field.key)
                     return (
                       <Fragment key={field.key}>

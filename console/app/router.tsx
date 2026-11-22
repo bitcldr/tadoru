@@ -32,7 +32,7 @@ import { BLOCKING_SCOPE } from "@/features/settings/blocking"
 
 import { CrashPage, FramedCrashPage, rootRoute } from "./root"
 
-// The route table of the console (docs/01-foundation/06-single-page-app.md). Two layout routes have
+// The route table of the console. Two layout routes have
 // no path of their own: auth holds login and setup, and dashboard holds every other page in its
 // frame. Each page is a component of components/.
 
@@ -62,7 +62,7 @@ const dashboard = createRoute({
 // the frame, so the sidebar stays.
 const inFrame = { getParentRoute: () => dashboard, errorComponent: FramedCrashPage } as const
 const tabSearch = (search: Record<string, unknown>) => textKeys(search, ["tab"])
-// A settings page also reads the setting that the search box opens (ADR-064).
+// A settings page also reads the setting that the search box opens.
 const settingsSearch = (search: Record<string, unknown>) => textKeys(search, ["tab", "setting"])
 
 const login = createRoute({
@@ -104,12 +104,11 @@ const searchLists = createRoute({
   validateSearch: searchParams,
   component: SearchLists,
 })
-// The DNS client keeps nothing in the address, because the text of a server can hold a token
-// (ADR-079).
+// The DNS client keeps nothing in the address, because the text of a server can hold a token.
 const dnsClient = createRoute({ ...inFrame, path: "tools/dns-client", component: DnsClientPage })
 
 // The page of one zone. A saved link of the old form, /zones/zone/?id=<id>, opens /zones/<id>/ in its
-// place, and Back does not return to it (ADR-047). The route declares id for that link only.
+// place, and Back does not return to it. The route declares id for that link only.
 const zone = createRoute({
   ...inFrame,
   path: "zones/$id",
@@ -133,7 +132,7 @@ const node = createRoute({
   validateSearch: settingsSearch,
   component: () => <SettingsForm file="node" />,
 })
-// The single settings of blocking.toml. The Blocklists and Rules pages change its four lists (ADR-040).
+// The single settings of blocking.toml. The Blocklists and Rules pages change its four lists.
 const blocking = createRoute({
   ...inFrame,
   path: "settings/blocking",

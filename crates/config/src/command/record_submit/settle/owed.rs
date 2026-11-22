@@ -24,7 +24,7 @@ pub(in crate::command) enum Tried {
     /// The ledger and this process disagree, so the zone is stopped.
     Stopped { reason: String },
     /// A result that this try does not decide: a row that a start left, a command that the start
-    /// could not tell, the hold of every zone, or an append that did not settle (task 7b). The
+    /// could not tell, the hold of every zone, or an append that did not settle. The
     /// command is not known where the row of the key does not read.
     Held {
         command: Option<CommandId>,
@@ -126,7 +126,7 @@ enum Found {
 
 impl ConfigManager {
     /// Try the result that zone `id` owes, under the lock of the applier, right after the lock and
-    /// before any read of the zone (ADR-095 Decision 6). A settlement that this process decided
+    /// before any read of the zone. A settlement that this process decided
     /// is written again: `clock` gives its time, sampled once and only here. Where the ledger
     /// takes it, the head goes back to the change where it is still the head that the failure
     /// left under the revision that runs, and the entry goes last. Where the ledger disagrees, the
@@ -230,7 +230,7 @@ impl ConfigManager {
     }
 
     /// The barrier of a writer of the journal of zone `id`, right after it takes the lock of the
-    /// applier and before any read (task 7a3): the try of what the zone owes, with `clock` read
+    /// applier and before any read: the try of what the zone owes, with `clock` read
     /// only where a settlement is tried.
     pub(in crate::command) fn tried_barrier(
         &self,
@@ -276,7 +276,7 @@ impl ConfigManager {
                 if !gone {
                     self.put_back(id, result);
                     // A move that waits on this result takes its head back from the replay of a
-                    // generation that ran since, where everything agrees (ADR-300).
+                    // generation that ran since, where everything agrees.
                     self.reconcile_waiting_head(id, &result.command, result.restore());
                 }
                 #[cfg(test)]
@@ -408,7 +408,7 @@ impl ConfigManager {
     }
 
     /// What the answer `settled` of the ledger to the settlement of `result` says. A key with no
-    /// row of the command is a settlement that the audit took (ADR-161) where the command row is
+    /// row of the command is a settlement that the audit took where the command row is
     /// gone too, or where it holds the end of the result: `activated` with the place of the
     /// change as its one place, or `failed` with the problem of the refusal as the ledger keeps
     /// it. Anything else disagrees. A read that fails is unsure.
@@ -471,7 +471,7 @@ impl ConfigManager {
     /// Put the head of zone `id` back at what the settled `result` restores: the change of an
     /// `applied`, or the journal before a refused append. It goes back where the head is still the
     /// one that the owed result left, or that a hold made of it (`Unsettled` at that place, or that
-    /// head itself), and the revision that runs is the revision of the row (ADR-095 Decision 6).
+    /// head itself), and the revision that runs is the revision of the row.
     /// Otherwise the head stays, and a start reads the zone again.
     fn put_back(&self, id: &zone::ZoneId, result: &OwedResult) {
         let restore = result.restore();
@@ -505,7 +505,7 @@ impl ConfigManager {
     /// Drop the head of each zone that owes a decided result or a change with no version known
     /// and that a generation names served at its files (`at_files`): the generation replayed no
     /// journal of it, and this process holds it not stopped, as after a rollback, or a delete
-    /// and a create of the zone in one generation (ADR-079). The zone then holds no head of the
+    /// and a create of the zone in one generation. The zone then holds no head of the
     /// journal of the result, so its try settles the ledger alone, and no `Unsettled` head is
     /// left behind (task 7a2a). A zone held stopped keeps its head, and so does an append that did
     /// not settle, for task 7b. A zone that the generation no longer holds lost its head already.
@@ -685,7 +685,7 @@ mod tests {
     }
 
     /// Run `payload` as a generation while the zone still owes its result: the try of the
-    /// generation (task 7a4) finds a ledger that fails, so the generation goes on with the zone
+    /// generation finds a ledger that fails, so the generation goes on with the zone
     /// held.
     pub(super) fn held_generation(
         manager: &ConfigManager,
@@ -880,7 +880,7 @@ mod tests {
     }
 
     /// A zone that a generation serves at its files no longer holds the journal of the result:
-    /// a rollback that lists it unmarked (ADR-079), and a delete and a create of its files in one
+    /// a rollback that lists it unmarked, and a delete and a create of its files in one
     /// generation. The generation drops its head, so the try settles the ledger alone and leaves
     /// no `Unsettled` head behind (task 7a2a). For each kind of a decided result.
     #[test]
@@ -968,7 +968,7 @@ mod tests {
 
     /// A result of a zone that a generation deleted settles the ledger alone: no head goes back,
     /// no zone stops, and the entry goes (task 7a2a). The restore is bound to the journal of the
-    /// zone, which is its lineage (ADR-079). A zone made again over the journal that the
+    /// zone, which is its lineage. A zone made again over the journal that the
     /// generation kept is of that lineage, but the generation lists it unmarked at its files, so
     /// it holds no head of the journal, and the try puts none back: the zone stays at its files,
     /// as ADR-079 has it. A zone made again with another journal is another lineage, so the
@@ -1209,7 +1209,7 @@ mod tests {
         }
     }
 
-    /// The row of an owed settlement that the audit took (ADR-161). With its command gone too, or
+    /// The row of an owed settlement that the audit took. With its command gone too, or
     /// with its command ended as the result owes, the try settles. With its command at
     /// `received`, ended another way, at another place, at no place or at one place more, or
     /// failed with a problem that is only a start of the owed one, the zone stops. A problem
@@ -1364,7 +1364,7 @@ mod tests {
     }
 
     /// An owed settlement whose row the prune of the window took, in the rounds of the prunes that
-    /// the tick runs (task 9), settles at a try with no disagreement. The audit keeps its command.
+    /// the tick runs, settles at a try with no disagreement. The audit keeps its command.
     #[test]
     fn a_try_after_the_prunes_took_the_row() {
         let (row, _) = owing(Kind::Witnessed);

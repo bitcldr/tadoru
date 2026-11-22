@@ -95,7 +95,7 @@ export function hidesNote(table: TableKey, inputs: EntryInputs): boolean {
 }
 
 // True when the entry form holds a change that "Done" puts in the entry, so
-// a close asks first (ADR-049). A note that the form hides does not count:
+// a close asks first. A note that the form hides does not count:
 // "Done" does not send it.
 export function entryEdited(table: TableKey, opened: EntryInputs, inputs: EntryInputs): boolean {
   return inputsEdited(opened, hidesNote(table, inputs) ? { ...inputs, note: opened.note ?? "" } : inputs)

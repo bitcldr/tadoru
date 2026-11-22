@@ -60,7 +60,7 @@ fn a_dotted_key_over_a_broken_value_is_refused_by_the_strict_reader() {
 /// A `Set` writes the document out again, and `toml_edit` 0.23.10 writes that inline table as
 /// `{\n\n  a = 1}`: the same value, with the comma gone and a line end moved. It did so before the
 /// strict read as well, because the document is the same. The bytes are held here, so the move of
-/// `toml_edit` (`04-command-write-path.md`) sees what it changes.
+/// `toml_edit` sees what it changes.
 #[test]
 fn a_text_of_toml_one_point_one_is_edited_to_the_same_bytes() {
     let rest = "escape = \"\\e[0m\"\nat = 07:32\n";

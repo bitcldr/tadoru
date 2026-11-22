@@ -270,7 +270,7 @@ fn keyed_then_off(manager: &ConfigManager, marked: &str) -> u64 {
 }
 
 /// A rollback to a revision with the key, after a revision without it, is a revision that turns
-/// the key on, and meets the same refusal over a mark that has passed by then (review ZE-A-002).
+/// the key on, and meets the same refusal over a mark that has passed by then.
 /// A second before the time, the rollback is taken. Break: take `Payload::Rollback` out of the
 /// turns in `expiry_turns`, and the first rollback passes.
 #[test]
@@ -337,7 +337,7 @@ fn a_turn_off_over_a_time_of_the_journal_leaves_no_time_in_a_zone_without_the_ke
     assert_eq!(www_in(&live).0, Some(1_900_000_000), "after a restart");
 }
 
-/// The checkpoint of a zone with the key reads its text back with the key (task 10), so it writes
+/// The checkpoint of a zone with the key reads its text back with the key, so it writes
 /// the expiry time that a frame of the journal gave `www` as a mark in place, and keeps the rest of
 /// the file. A restart serves the time from the file, and the prune then takes the frame. In a zone
 /// without the key the same checkpoint is refused, which `notes_chains` holds. Break: read the text
@@ -392,7 +392,7 @@ fn a_checkpoint_of_a_zone_with_the_key_writes_the_expiry_time_of_the_journal() {
 
 /// A key-off zone whose journal gives `www` an expiry time before now, by a frame written with
 /// `Transaction::change`: the replay keeps the time whatever the key, so the turn on is refused
-/// over the head, though the files hold no mark (RE-A-007). The control: a frame with a later
+/// over the head, though the files hold no mark. The control: a frame with a later
 /// time, and the turn on is taken with it. Break: judge the turn on over the zone at its files.
 #[cfg(debug_assertions)]
 #[test]
@@ -453,7 +453,7 @@ fn a_turn_on_over_a_zone_stopped_for_its_journal_is_refused() {
 
 /// While the clock gate does not trust the clock, a turn on is refused, a rollback to a revision
 /// with the key included, because a clock far behind would take a mark that has passed for one to
-/// come (decision 388). Once a time client sets the clock, the same turn is taken. Break: take
+/// come. Once a time client sets the clock, the same turn is taken. Break: take
 /// no verdict of the clock in `judge_expiry_turns`.
 #[test]
 fn a_turn_on_waits_for_a_clock_that_the_gate_trusts() {
@@ -485,7 +485,7 @@ fn a_turn_on_waits_for_a_clock_that_the_gate_trusts() {
 
 /// A frame of the journal that gives `www` an expiry time, written by `Transaction::change`, then
 /// the `PATCH` that turns the key off: refused with `expiry-held`, because the check reads the head
-/// and not the files, which hold no mark (review ZE-A-001). The control: a frame that gives `www` a
+/// and not the files, which hold no mark. The control: a frame that gives `www` a
 /// comment alone, and the key turns off. Break: judge the files read with the key alone in
 /// `judge_expiry_turns`, with no replay of the journal, and the first turn passes.
 #[cfg(debug_assertions)]
@@ -607,7 +607,7 @@ fn a_turn_of_the_key_over_a_zone_stopped_for_its_journal_is_refused() {
 /// A rollback to a revision without the key, after a revision that turned it on and a frame of
 /// the journal that gave `www` an expiry time, is taken, and clears every expiry time: the zone
 /// takes the notes of the files that it puts back, where the old mark is the text of a comment
-/// again (review ZE-A-002). A restart serves the same. Breaks: judge a rollback as any turn off in
+/// again. A restart serves the same. Breaks: judge a rollback as any turn off in
 /// `expiry_turns`, and the rollback is refused over the comment that reads as a mark with the key;
 /// read every zone with the key in `read_entry`, and the zone keeps the time of its files.
 #[cfg(debug_assertions)]
@@ -662,7 +662,7 @@ fn a_rollback_that_turns_the_key_off_clears_every_expiry_time() {
 
 /// A note of the journal that clears the time of a mark and gives the record, as its comment, the
 /// very text that the files give it without the key: `expires=2030-01-01T00:00:00Z the web`. The
-/// head holds no time, so the turn off is taken (RE-C-002). The control: the journal notes another
+/// head holds no time, so the turn off is taken. The control: the journal notes another
 /// record and leaves the marked one as the files give it, and the turn off is refused. Break:
 /// judge a record whose notes equal those of the files read without the key by its mark, as v1
 /// did.
@@ -699,7 +699,7 @@ fn the_key_turned_off_after_a_note_that_reads_as_the_old_mark_is_taken() {
 }
 
 /// One hand edit that turns the key off and adds a `;expires=` mark that does not read with the
-/// key is refused, because nothing says which expiry times the files hold (RE-A-007). Break: take
+/// key is refused, because nothing says which expiry times the files hold. Break: take
 /// the files with no read with the key in `expiry_turns`.
 #[test]
 fn the_key_turned_off_over_a_mark_that_does_not_read_with_the_key_is_refused() {
@@ -791,7 +791,7 @@ fn rooms() -> (u64, u64) {
 }
 
 /// The room of a generation that turns `record_expiry` on counts the head of the zone as read
-/// with the key, though the journal still replays over it (RE-C-001). The rooms differ by 29
+/// with the key, though the journal still replays over it. The rooms differ by 29
 /// octets, as `ten_marks` says. With the cap one octet under that room, the turn is refused, and
 /// at the room it is taken: the journal replays, and the records take their expiry times. Break:
 /// take the digest of `zone.toml` from the parent for an unchanged zone in `generation_set`, and
@@ -823,7 +823,7 @@ fn the_room_of_a_turn_of_the_key_counts_the_head_with_the_key() {
 /// The same turn by a process with no live snapshot and no bound that it keeps, as a command of
 /// the command line with the server stopped: the lower bound of the running revision leaves the
 /// zone out, because the turn changes how its records read, so the growth is not taken for a
-/// set that does not grow (RE-C-001). Break: count the zone in `parent_floor` for an unchanged
+/// set that does not grow. Break: count the zone in `parent_floor` for an unchanged
 /// zone whatever its `zone.toml`, and the turn passes a cap that it does not fit.
 #[cfg(debug_assertions)]
 #[test]
@@ -850,7 +850,7 @@ fn the_room_of_a_turn_of_the_key_with_no_bound_kept_leaves_the_zone_out_of_the_f
 }
 
 /// The note of `www` at 60 through the change of records of config, under the key `key`, with
-/// `expires_at`, and the comment kept (task 14).
+/// `expires_at`, and the comment kept.
 fn www_note(
     key: &str,
     expires_at: zone::NoteField<u64>,
@@ -906,7 +906,7 @@ fn keyed_zone() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
 
 /// A note of the route that gives `www` an expiry time lands, and then the `PATCH` that turns the
 /// key off is refused with `expiry-held` and the setting `record_expiry`, and the zone keeps the
-/// key and the time (task 14). The control: the same with no note, and the key turns off.
+/// key and the time. The control: the same with no note, and the key turns off.
 #[test]
 fn a_note_of_the_route_holds_the_key_on() {
     let (_dir, manager, live) = keyed_zone();
@@ -1027,7 +1027,7 @@ fn a_note_with_a_time_that_has_passed_is_a_stored_expiry_time() {
 }
 
 /// A note that gives the one NS record of the apex an expiry time is the stored `apex-ns-expiry`,
-/// with the list `notes` and the index of that note (task 14).
+/// with the list `notes` and the index of that note.
 #[test]
 fn a_note_that_times_every_apex_ns_is_apex_ns_expiry() {
     let (_dir, manager, live) = keyed_zone();
@@ -1070,8 +1070,8 @@ fn a_note_that_times_every_apex_ns_is_apex_ns_expiry() {
 }
 
 /// A merge with `replace` that gives the one NS record of the apex an expiry time is the stored
-/// `422` `apex-ns-expiry`, which names the line of the file of its note and quotes that line
-/// (task 24). Break: the line of a refusal of a merge taken from the edit in place of the file.
+/// `422` `apex-ns-expiry`, which names the line of the file of its note and quotes that line.
+/// Break: the line of a refusal of a merge taken from the edit in place of the file.
 #[test]
 fn a_merge_that_times_the_last_apex_ns_is_apex_ns_expiry() {
     use crate::command::record_change::{CallerId, IdempotencyKey, QuotaScope, RecordSubmission};

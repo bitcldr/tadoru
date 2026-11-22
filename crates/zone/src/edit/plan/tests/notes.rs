@@ -300,7 +300,7 @@ fn keyed_plain() -> Zone {
 
 /// A note that leaves no NS of the apex without an expiry time is `apex-ns-expiry`, and names the
 /// note of the lowest rank among those that set a time on an NS that the apex serves after, in
-/// each order sent (review ZR-P-001). A note that clears a time mends a removal. Break: name the
+/// each order sent. A note that clears a time mends a removal. Break: name the
 /// first note sent.
 #[test]
 fn a_note_that_times_the_last_ns_of_the_apex_is_named() {
@@ -359,7 +359,7 @@ fn a_note_that_times_the_last_ns_of_the_apex_is_named() {
 }
 
 /// The record of a note is the record as the zone after holds it: a record of a set that a replace
-/// retimes goes into the frame at the new lifetime (review ZR-P-003). Break: take the lifetime that
+/// retimes goes into the frame at the new lifetime. Break: take the lifetime that
 /// the zone before served.
 #[test]
 fn a_note_holds_its_record_at_the_lifetime_of_the_zone_after() {

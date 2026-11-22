@@ -140,7 +140,7 @@ function useReadLasted(reading: boolean, lastReadAt: number | null): boolean {
 // motion, the arc does not show, and the text alone counts down.
 function Ring({ nextReadAt, intervalMs }: { nextReadAt: number | null; intervalMs: number }) {
   // The content security policy refuses a style attribute, but a script may
-  // set a style through the DOM (ADR-017). So the timing goes through a ref.
+  // set a style through the DOM. So the timing goes through a ref.
   const timed = useCallback(
     (element: SVGCircleElement | null) => {
       if (element === null || nextReadAt === null) return

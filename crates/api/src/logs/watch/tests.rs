@@ -88,7 +88,7 @@ async fn a_watch_names_the_earliest_body_that_waits() {
     assert!(!watch.overdue(start + Duration::from_secs(60)));
 }
 
-/// `register` gives a body the deadline of 30 seconds from now (review LB1-A-003). Break: another
+/// `register` gives a body the deadline of 30 seconds from now. Break: another
 /// deadline.
 #[tokio::test(start_paused = true)]
 async fn a_body_has_thirty_seconds() {

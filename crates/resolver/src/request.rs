@@ -18,7 +18,7 @@ use dns_proto::{ClientSubnet, Edns, Message, Opcode, Question};
 ///
 /// A forwarder asks a resolver to resolve, so RD travels with the query. A walk asks a name server
 /// what it holds, and RD has no meaning in that question. Some authoritative servers refuse a query
-/// that carries it (`05-recursive-resolver/01-iterative-resolution.md`).
+/// that carries it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Recursion {
     /// RD set. The server is a resolver, and it is being asked to resolve.
@@ -55,11 +55,11 @@ pub struct Request<'a> {
     /// The part of the client's address this query tells the server that answers, or `None`
     /// where it tells nothing (RFC 7871). Part of the coalescing key, so two clients in two
     /// networks do not share one outgoing query. Where no option is sent, which is the default,
-    /// the key is what it was (`05-recursive-resolver/08-ecs.md`).
+    /// the key is what it was.
     pub client_subnet: Option<ClientSubnet>,
     /// Whether the log may name the question. The pipeline sets it from `store_names` of the policy
-    /// that took the query, and a line about this request names the question only where it is true
-    /// (`03-config-store-and-api/12-privacy-levels.md`). It is part of the coalescing key, so a
+    /// that took the query, and a line about this request names the question only where it is true.
+    /// It is part of the coalescing key, so a
     /// query with names off never joins a flight whose log names the question.
     pub store_names: bool,
 }

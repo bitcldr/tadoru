@@ -147,7 +147,7 @@ fn the_batch_takes_exactly_the_rows_that_adr_166_names() {
 }
 
 /// The margin: a row stamped at K stays while F is K + 7 days + 3,600 s, and goes at one second
-/// more (ADR-166 point 5). Break: a cutoff of 7 days alone.
+/// more. Break: a cutoff of 7 days alone.
 #[test]
 fn the_cutoff_keeps_the_margin_of_an_hour() {
     let (_dir, store) = fresh();
@@ -420,8 +420,8 @@ fn a_finished_move_of_the_witness_is_audited_and_then_pruned() {
     assert_eq!(audited(&store), ["witness:at"]);
 }
 
-/// The prune takes the finished expiry sweeps through its three steps, as it takes an update
-/// (ADR-157, ADR-334 point 7, task 20 of `11-console-parity/01-zone-editing.md`). At the frame time
+/// The prune takes the finished expiry sweeps through its three steps, as it takes an update.
+/// At the frame time
 /// F of the batch: a sweep stamped ahead of F is capped to F, a finished sweep with no stamp gets F,
 /// and a finished sweep stamped before the cutoff goes, `activated` or `failed`. A sweep stamped at
 /// the cutoff stays, and so do a sweep at `received` and a sweep with a revision, whatever their
@@ -484,7 +484,7 @@ fn the_prune_takes_a_finished_expiry_sweep_through_its_three_steps() {
 }
 
 /// A statement of a freeze state is a row of origin `api`, which the prune keeps whatever its
-/// stamp, while an update stamped as long ago goes (ADR-157, ADR-315). Break: `api` among the
+/// stamp, while an update stamped as long ago goes. Break: `api` among the
 /// origins of the prune.
 #[test]
 fn the_prune_keeps_a_statement_of_a_freeze_state() {

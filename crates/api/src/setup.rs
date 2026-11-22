@@ -1,4 +1,4 @@
-//! The one-time token that creates the first administrator (ADR-008).
+//! The one-time token that creates the first administrator.
 //!
 //! A server with a default password is a server with a well-known password. A
 //! server that refuses to start until somebody sets one cannot be installed by a
@@ -10,8 +10,6 @@
 //! kept, which is usually for ever, and it is readable by anybody who can read
 //! logs rather than only by somebody who can read a mode-0600 file. In a container
 //! the operator reads it with `docker exec tadoru cat /data/state/setup-token`.
-//!
-//! See `docs/03-config-store-and-api/10-auth-tokens.md`.
 
 use std::path::{Path, PathBuf};
 
@@ -69,7 +67,7 @@ pub enum Setup {
 /// The question is whether an **administrator** can log in, and it takes both
 /// halves to answer: the role, and a password. Asking only whether any account
 /// exists left a server whose last administrator was demoted with no way back in.
-/// Found by review. Both halves are one row now (ADR-021), so the store answers it
+/// Found by review. Both halves are one row now, so the store answers it
 /// in one query rather than this walking two sources.
 pub fn ensure(state_root: &Path, auth: &AuthStore, now: i64) -> Result<Setup, SetupError> {
     if auth.administrator_can_log_in()? {
@@ -206,7 +204,7 @@ fn write_new(state_root: &Path, auth: &AuthStore, now: i64) -> Result<Secret, Se
 /// configuration no longer carried. There is nothing to reconcile now. An account is
 /// one row, so removing it takes its verifier, its tokens and its sessions with it
 /// in one transaction, and the pass that chased the difference between two stores is
-/// gone with the difference (ADR-021).
+/// gone with the difference.
 ///
 /// Nothing here fails the change that caused it. A store that cannot be read is a
 /// broken database rather than a bad change, so it says so in the log and the next
@@ -515,7 +513,7 @@ mod tests {
 
     /// A second boot with an administrator who can log in writes no token, and
     /// takes away one that was left behind. Both halves have to be there: the role,
-    /// and a password. They are one row now (ADR-021), so this is one question.
+    /// and a password. They are one row now, so this is one question.
     #[test]
     fn a_token_goes_when_an_administrator_can_log_in() {
         let (dir, auth) = store();

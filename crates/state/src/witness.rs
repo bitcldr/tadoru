@@ -15,7 +15,7 @@
 //! lowercased name fails the read of the whole file, because it can hide the row of a name.
 //!
 //! The table `quarantine` holds the deadline of each apex after a new history, before IXFR sends
-//! differences of it again (ADR-195). Each audited command writes it in the transaction of its
+//! differences of it again. Each audited command writes it in the transaction of its
 //! rows.
 //!
 //! One writer. `synchronous=FULL`, because a lost write here is a serial that can go back.
@@ -41,8 +41,8 @@ mod restore;
 mod start;
 mod uncovered;
 
-/// The names of the metrics of this store, `serials.sqlite`
-/// (`docs/12-zone-replication/01-serial-witness.md`, "What an operator sees"). They follow the rule
+/// The names of the metrics of this store, `serials.sqlite`.
+/// They follow the rule
 /// that `pipeline::telemetry` sets, and `telemetry_tests.rs` holds them to it.
 pub mod names {
     /// Each write of the serial witness that failed: a batch of a writer or of an audited command
@@ -90,12 +90,11 @@ pub const FILE: &str = "serials.sqlite";
 
 /// How many rows the witness holds. A row stays after its zone goes, so a zone made again at the
 /// apex counts from it. A row is about 120 octets. The quarantine has a limit of its own
-/// ([`MAX_QUARANTINE_ROWS`]), so a reset of an apex with no zone frees a place here at once
-/// (ADR-177).
+/// ([`MAX_QUARANTINE_ROWS`]), so a reset of an apex with no zone frees a place here at once.
 pub const MAX_WITNESS_ROWS: usize = 100_000;
 
-/// The time that a mark of a spent history reads as where its column does not read as an integer
-/// (ADR-308). The mark stands, so the zone stops, and the row reads, so no other apex loses its
+/// The time that a mark of a spent history reads as where its column does not read as an integer.
+/// The mark stands, so the zone stops, and the row reads, so no other apex loses its
 /// history. No write uses this time: a writer marks at the time of its process.
 pub const UNREAD_SPENT_AT: i64 = 0;
 
@@ -139,17 +138,17 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
             VALUES (1, unixepoch(), randomblob(16), NULL);
     ",
     },
-    // The entries of the audited commands (ADR-194 Decision 2).
+    // The entries of the audited commands.
     Migration {
         version: 2,
         statements: applied::MIGRATION_2,
     },
-    // The largest EXPIRE served, and the deadline of an apex after a new history (ADR-195).
+    // The largest EXPIRE served, and the deadline of an apex after a new history.
     Migration {
         version: 3,
         statements: quarantine::MIGRATION_3,
     },
-    // The mark of a history that a journal writer found spent (ADR-308).
+    // The mark of a history that a journal writer found spent.
     Migration {
         version: 4,
         statements: "
@@ -158,12 +157,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         ALTER TABLE witness ADD COLUMN spent_at INTEGER CHECK (spent_at IS NULL OR spent_at >= 0);
     ",
     },
-    // The apexes whose old serials no quarantine row holds (ADR-322).
+    // The apexes whose old serials no quarantine row holds.
     Migration {
         version: 5,
         statements: uncovered::MIGRATION_5,
     },
-    // The old serials of each quarantine row (ADR-322).
+    // The old serials of each quarantine row.
     Migration {
         version: 6,
         statements: quarantine::MIGRATION_6,
@@ -201,7 +200,7 @@ impl WitnessState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WitnessOpened {
     /// The open made the store: no file was there, or an empty one, or a database with no schema.
-    /// The caller tells a first start from a lost witness by its own mark (task 7).
+    /// The caller tells a first start from a lost witness by its own mark.
     New,
     /// The open found a store that an earlier open made.
     Existing,
@@ -229,10 +228,10 @@ pub struct WitnessRow {
     /// The largest SOA EXPIRE that the apex served, in seconds, or `None` for a row from before
     /// migration 3 that no serve raised since. No write lowers it: the store keeps the larger of
     /// the stored value and the value of a write. A serve carries the EXPIRE of the SOA that it
-    /// serves (ADR-195).
+    /// serves.
     pub max_expire: Option<u32>,
     /// When a journal writer found the history of the apex spent, in seconds since 1970: no
-    /// serial lies one step past W inside the bound (ADR-308). The store keeps it: a write of
+    /// serial lies one step past W inside the bound. The store keeps it: a write of
     /// `serve`, `accept` or `raise` keeps the stored mark where W stays and drops it where W
     /// moves, whatever the row of the write says. Only a [`WitnessWrite::Spend`] sets it, a
     /// [`WitnessWrite::Import`] carries it with its W, and a reset clears it. A row with a mark
@@ -257,10 +256,10 @@ pub struct WitnessRows {
     pub rows: Vec<WitnessRow>,
     pub past_bound: Vec<PastBoundRow>,
     /// The deadline of each apex before IXFR sends differences again, with or without a row of
-    /// the witness (ADR-195).
+    /// the witness.
     pub quarantine: Vec<QuarantineRow>,
-    /// Each apex whose old serials no quarantine row holds, in order: the table `uncovered`
-    /// (ADR-322). A restore merges them, and a reset of such an apex counts every serial.
+    /// Each apex whose old serials no quarantine row holds, in order: the table `uncovered`.
+    /// A restore merges them, and a reset of such an apex counts every serial.
     pub uncovered: Vec<Vec<u8>>,
 }
 
@@ -281,11 +280,11 @@ pub enum WitnessWrite {
     /// A writer, or a start, serves the row: a new row with F and W at its serial, or W ahead of
     /// the old W inside the bound, or W equal with an equal digest of the same version. Its
     /// `max_expire` is the EXPIRE of the SOA that it serves, and the row keeps the larger of that
-    /// and the one stored (ADR-195).
+    /// and the one stored.
     Serve(WitnessRow),
     /// The first start of the witness serves the row of a zone that served before the witness
     /// existed, by the rules of [`WitnessWrite::Serve`], and marks its apex uncovered: the zone
-    /// served serials before it that no row holds (decision 122).
+    /// served serials before it that no row holds.
     Seed(WitnessRow),
     /// A restore merges the row ([`SerialWitness::merge`] computes it). F never changes, W never
     /// goes back, a `Fenced` row stays `Fenced`, and at an equal W the digest and its version
@@ -298,7 +297,7 @@ pub enum WitnessWrite {
     /// the freeze of the zone: frozen at H, W stays less than 2^31 - 1 ahead of H, and a new row
     /// takes H itself. `stated_expire` is the largest EXPIRE that a secondary can hold, as the
     /// operator states it with `--max-expire`: the quarantine row holds it, and its deadline counts
-    /// it (ADR-195). The row keeps the largest EXPIRE that it served, so `row.max_expire` is
+    /// it. The row keeps the largest EXPIRE that it served, so `row.max_expire` is
     /// `None`, which keeps it, or the stored one, and a row that holds none needs a stated EXPIRE.
     /// An audited command writes it ([`SerialWitness::record_command`]).
     Accept {
@@ -311,7 +310,7 @@ pub enum WitnessWrite {
     /// never changes, and the row becomes `Served`. `head`, `stated_expire` and `row.max_expire`
     /// are as for `accept`. `stated_old` is the arc of every serial that a secondary of the apex
     /// can still hold, as the operator states it with `--old-serials`: the quarantine row holds it
-    /// in place of its arc, and `None` writes every serial (ADR-322 point 2). An audited command
+    /// in place of its arc, and `None` writes every serial. An audited command
     /// writes it.
     Raise {
         row: WitnessRow,
@@ -326,7 +325,7 @@ pub enum WitnessWrite {
     /// stays, so a zone made again at the apex still waits for the deadline (IXC-001, ADR-177). An
     /// audited command writes it.
     Forget { apex: Vec<u8> },
-    /// A journal writer found no serial one step past W inside the bound, at `at` (ADR-308): the
+    /// A journal writer found no serial one step past W inside the bound, at `at`: the
     /// mark of a spent history. Only a row whose W plus 1 passes the bound takes it, and a mark
     /// that stands keeps its first time.
     Spend { apex: Vec<u8>, at: i64 },
@@ -380,8 +379,8 @@ impl WitnessWrite {
     }
 
     /// How the command writes the old serials of the quarantine row of its apex, where `old` is the
-    /// row before it and `covered` says whether the apex is out of the table `uncovered`
-    /// (ADR-322 point 2). A reset of a covered `Served` row takes its first and its last serial
+    /// row before it and `covered` says whether the apex is out of the table `uncovered`.
+    /// A reset of a covered `Served` row takes its first and its last serial
     /// with the arc that stands, and of any other row every serial. `accept`, and `raise` with no
     /// statement, write every serial: their row lifts a fence or a lost history, whose old serials
     /// this node does not know. A statement writes its arc.
@@ -455,7 +454,7 @@ pub struct SerialWitness {
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     fail_after_commit: std::sync::atomic::AtomicBool,
     /// The seam of a read that fails: the next [`SerialWitness::read_all`] fails, so a test of
-    /// `config` meets a failed write whose rows do not read back after it (task 11d).
+    /// `config` meets a failed write whose rows do not read back after it.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     fail_read: std::sync::atomic::AtomicBool,
 }
@@ -602,7 +601,7 @@ impl SerialWitness {
     /// command settles the entry later ([`SerialWitness::settle_applied`]).
     ///
     /// Each apex whose row a write adds, changes or deletes gets its quarantine row in the same
-    /// transaction (ADR-195): no difference before `now` plus the largest of the EXPIRE of the
+    /// transaction: no difference before `now` plus the largest of the EXPIRE of the
     /// row, the stated EXPIRE of the write and the EXPIRE of a quarantine row that stands, or plus
     /// [`UNKNOWN_EXPIRE`] where none holds one. A quarantine row that stands keeps the later
     /// deadline and the larger EXPIRE. The intent is of version 2, so its fingerprint covers the
@@ -722,8 +721,7 @@ impl SerialWitness {
                 let old_serials = write.old_serials(old.as_ref(), covered);
                 let (old, new) =
                     quarantine::write(&transaction, write.apex(), counted, old_serials, id, now)?;
-                // The quarantine row holds what lies before the first serial of the apex now
-                // (ADR-322 point 2).
+                // The quarantine row holds what lies before the first serial of the apex now.
                 uncovered::cover(&transaction, write.apex())?;
                 written = Some(IntendedQuarantine { old, new });
             }
@@ -808,7 +806,7 @@ impl SerialWitness {
     }
 
     /// A build without debug assertions holds no hook above. A twin of its name makes such a build
-    /// fail to compile where the gate is lost (`04-command-write-path.md`).
+    /// fail to compile where the gate is lost.
     #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
     #[allow(dead_code)]
     fn fail_next_write(&self) {}
@@ -948,7 +946,7 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<WitnessRow, Stor
                 .map(u32::try_from)
                 .transpose()
                 .map_err(|_| unreadable("an EXPIRE out of range"))?,
-            // A mark that does not read is still a mark (ADR-308).
+            // A mark that does not read is still a mark.
             spent_at: row.get(10).unwrap_or(Some(UNREAD_SPENT_AT)),
             apex: apex.clone(),
         })
@@ -1073,7 +1071,7 @@ fn apply(
                 _ => import_allows(old.as_ref(), new, lost),
             };
             allowed.map_err(refused)?;
-            // No write lowers the largest EXPIRE served (ADR-195). `None` is below every value.
+            // No write lowers the largest EXPIRE served. `None` is below every value.
             let max_expire = old
                 .as_ref()
                 .and_then(|old| old.max_expire)
@@ -1108,7 +1106,7 @@ fn apply(
                     )?;
                     // A row that an import adds or changes brings a history of another store, and
                     // a seed one that served before the witness: no quarantine row here holds the
-                    // serials before its first serial (ADR-322, decision 122).
+                    // serials before its first serial.
                     if matches!(write, WitnessWrite::Import(_) | WitnessWrite::Seed(_)) {
                         uncovered::uncover(transaction, &new.apex)?;
                     }
@@ -1163,12 +1161,12 @@ fn apply(
     }
 }
 
-/// Whether W plus 1 of `row` passes the bound from its F, so no next serial is left (ADR-308).
+/// Whether W plus 1 of `row` passes the bound from its F, so no next serial is left.
 fn is_spent(row: &WitnessRow) -> bool {
     !is_inside_bound(row.serial.wrapping_add(1), row.first)
 }
 
-/// The mark of a spent history that a write of `new` over `old` leaves (ADR-308). A write of a
+/// The mark of a spent history that a write of `new` over `old` leaves. A write of a
 /// writer or a command keeps the stored mark where W stays, and drops it where W moves: only a
 /// row with room moves. An import never changes a mark that the store holds, and takes the mark
 /// of the copy only where the row has none and W is the last serial from the F of the row
@@ -1183,7 +1181,7 @@ fn spent_mark(old: Option<&WitnessRow>, new: &WitnessRow, write: &WitnessWrite) 
 }
 
 /// The mark of the row `merged` that a restore writes, where the local row holds `local` and the
-/// copy `copy` (ADR-308). The local mark stays as it is, whatever W
+/// copy `copy`. The local mark stays as it is, whatever W
 /// wins: a merge never changes it. The mark of the copy comes only where the local row has none,
 /// and the W of `merged` is the last serial inside the bound from the F of `merged`. The same
 /// rule holds for a new apex, one F or two, an equal W, and a copy ahead.
@@ -1264,7 +1262,7 @@ fn head_allows(serial: u32, head: FreezeHead) -> Result<(), &'static str> {
 }
 
 /// The rule of the largest EXPIRE for an `accept` or a `raise` of `new` over `old`, with the stated
-/// EXPIRE `stated` (ADR-195). The row keeps the EXPIRE that it served, so `new` carries `None`,
+/// EXPIRE `stated`. The row keeps the EXPIRE that it served, so `new` carries `None`,
 /// which keeps it, or the stored one (R5A-001). The deadline of the quarantine row needs an
 /// EXPIRE, so a row with none needs a stated one: only a reset of an older row meets the fallback
 /// of 2^32 - 1 (R5A-002).
@@ -1359,7 +1357,7 @@ fn raise_allows(
 }
 
 /// The rule of the arc of old serials that a `raise` states, over the row `old` and the arc
-/// `standing` of the quarantine row of its apex (ADR-322 point 2): it spans fewer than 2^31 - 1
+/// `standing` of the quarantine row of its apex: it spans fewer than 2^31 - 1
 /// steps, since no serial is ahead of a longer one; it holds the last serial of a row that stands,
 /// which a node served; and it holds both ends of a standing arc that some serial passes, which is
 /// known, so a statement never drops a serial of it (A-14B-005). A standing arc that no serial

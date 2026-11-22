@@ -57,8 +57,8 @@ test("fileValues rounds up only the size of a file over the bound", () => {
 })
 
 // The words of FileField, copied from the table of words of the design page "Feedback" of the
-// console: a key of common.json and its English text. The tests read no page of the design
-// (decision 918). The field shows them in tests/components/forms/file-field.test.tsx.
+// console: a key of common.json and its English text. The tests read no page of the design.
+// The field shows them in tests/components/forms/file-field.test.tsx.
 const FILE_WORDS: readonly (readonly [string, string])[] = [
   ["forms.file.choose", "Choose a file"],
   ["forms.file.chosen", "{{file}}, {{size}}"],

@@ -157,7 +157,7 @@ export type Entry = {
 export type FormState = { fields: RecordFields; entry: Entry["entry"] }
 
 // True when the form holds something other than what it opened with, so a
-// close asks first (ADR-049). A button counts as a field: "Add a string",
+// close asks first. A button counts as a field: "Add a string",
 // "Split into strings", a removed row, or the switch to the text. A change
 // that the user takes back is no change.
 export function formEdited(opened: FormState, now: FormState): boolean {

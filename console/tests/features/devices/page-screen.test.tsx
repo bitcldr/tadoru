@@ -1,6 +1,6 @@
 // The devices page of features/devices/page.tsx, rendered: the words of its screen, the forms of a
 // device and of a group, the link of an address to its queries, and the edits that go to the
-// server as one PATCH of clients.toml (ADR-008). The words of each key are in common.json, which
+// server as one PATCH of clients.toml. The words of each key are in common.json, which
 // words.test.ts holds to the table of docs/03-filter/03-devices.md. The server is a stub of fetch.
 import assert from "node:assert/strict"
 

@@ -1,5 +1,5 @@
-// The save and the dry run of the lists of a file, blocking.toml or clients.toml, as mutations
-// (07-server-state.md). The hook of the Blocklists, Rules and devices pages runs them. They follow
+// The save and the dry run of the lists of a file, blocking.toml or clients.toml, as mutations.
+// The hook of the Blocklists, Rules and devices pages runs them. They follow
 // the save of a settings form in features/settings/reads.ts: the resends of ADR-023, the session of
 // the start, and the step of the page first. Tests give their own fetch as the last parameter.
 import type { MutationFunctionContext, QueryFunctionContext, QueryKey } from "@tanstack/query-core"
@@ -19,7 +19,7 @@ import {
 import type { ListsBody, ListsFileName } from "./lists-draft.ts"
 import { type SaveOutcome, sendGuarded } from "./save.ts"
 
-// A file whose lists of tables a draft of lists edits (ADR-040, ADR-062): its name, the query of its
+// A file whose lists of tables a draft of lists edits: its name, the query of its
 // read with the tag, the place of the lists in the settings of that read, and its change and its
 // dry run.
 export type ListsFile = {
@@ -93,7 +93,7 @@ export function listsSave({ file, change }: ListsFile, send?: typeof fetch) {
 // One dry run: the body and the guard that the save would send.
 export type ListsDryRun = { body: ListsBody; guard: Guard }
 
-// The dry run of the review (ADR-036). It changes nothing, so it has no action.
+// The dry run of the review. It changes nothing, so it has no action.
 export function listsCheck({ check }: ListsFile, send?: typeof fetch) {
   return { mutationFn: ({ body, guard }: ListsDryRun) => check(body, guard, send) }
 }

@@ -60,8 +60,7 @@ use resolver::{Resolution, RetryPolicy, Upstream, UpstreamClient};
 use state::telemetry::Retention;
 
 /// The cap of a UDP answer that each listener passes, the largest datagram that a socket of this
-/// server reads. Each query lowers it to `edns_answer_payload` of the revision that answers it
-/// (`11-console-parity/06-transport-settings.md`).
+/// server reads. Each query lowers it to `edns_answer_payload` of the revision that answers it.
 const MAX_UDP_PAYLOAD: u16 = server::udp::MAX_DATAGRAM;
 
 /// What the whole query gets on top of the resolution it is waiting for.
@@ -85,8 +84,8 @@ const ANSWER_ALLOWANCE: Duration = Duration::from_millis(500);
 const STOPPING: Duration = Duration::from_secs(5);
 
 /// Stop the runtime: its tasks, and its blocking threads for `STOPPING` at most. A read of
-/// `auth.sqlite` that a held store keeps on its blocking thread does not hold the stop past that
-/// (ADR-336). Dropping the runtime instead waits for every blocking thread, for ever.
+/// `auth.sqlite` that a held store keeps on its blocking thread does not hold the stop past that.
+/// Dropping the runtime instead waits for every blocking thread, for ever.
 fn stop_runtime(runtime: tokio::runtime::Runtime) {
     runtime.shutdown_timeout(STOPPING);
 }
@@ -153,8 +152,8 @@ fn process(
 
 /// The update check of this run: the feed `feed`, on the way of `updates` of `ways`, which each
 /// commit gives the routes of its revision and the secret task each password, and the version that
-/// this build names (ADR-358 point 8). The start passes the feed of the project, and only a test
-/// another one (`11-console-parity/09-update-check.md`).
+/// this build names. The start passes the feed of the project, and only a test
+/// another one.
 fn release_check(
     runtime: tokio::runtime::Handle,
     feed: release_check::Feed,
@@ -164,7 +163,7 @@ fn release_check(
 }
 
 /// Where Linux gives the host name. A plain read needs no new dependency, where the `uname` of
-/// `rustix` needs a feature that ADR-030 does not cover (`10-web-console/02-session-and-node.md`).
+/// `rustix` needs a feature that ADR-030 does not cover.
 const HOST_NAME_FILE: &str = "/proc/sys/kernel/hostname";
 
 /// The host name in the file at `path`. None where it cannot be read, as on macOS.
@@ -226,11 +225,11 @@ enum Command {
     },
     /// Read and change who has an account, from a shell.
     ///
-    /// An account is not configuration (ADR-021), so these are their own commands
+    /// An account is not configuration, so these are their own commands
     /// rather than settings in a file. All of them work while the server runs, because
-    /// the database orders the writers rather than a lock on the state root (ADR-026).
+    /// the database orders the writers rather than a lock on the state root.
     /// They refuse while a restore runs, which can replace the accounts, and after a restore that
-    /// stopped half-way, until the same archive runs again (ADR-176).
+    /// stopped half-way, until the same archive runs again.
     Accounts {
         #[command(subcommand)]
         what: accounts::AccountCommand,
@@ -400,11 +399,11 @@ impl Args {
 /// A restore that started and did not finish leaves a mixture: configuration from the archive
 /// beside credentials from the installation that was here, or the other way round. That mixture
 /// starts and looks like a working server, which is worse than not starting. Running the same
-/// archive again finishes the job (`14-backup-restore.md`). Found by review.
+/// archive again finishes the job. Found by review.
 ///
 /// One process owns the state root. Two would each allocate revisions and stage generations
 /// without seeing the other, and the command line finds out this way whether it can apply a change
-/// directly (`06-config-cli.md`). Held until the process ends, by the operating system rather than
+/// directly. Held until the process ends, by the operating system rather than
 /// by anything this code remembers to do.
 ///
 /// The mark is read before the claim, for a clear refusal, and again after it. A restore can claim
@@ -518,8 +517,7 @@ fn main() -> std::process::ExitCode {
         return cli::run(what, &roots);
     }
 
-    // The accounts, which are a store operation rather than a configuration change
-    // (ADR-021).
+    // The accounts, which are a store operation rather than a configuration change.
     if let Some(Command::Accounts { what }) = args.command.clone() {
         let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
             Ok(bootstrap) => bootstrap,
@@ -533,7 +531,7 @@ fn main() -> std::process::ExitCode {
     }
 
     // The manual blocklist entries, in and out as a file of names. It is a configuration
-    // change like any other, so it goes through the write path (ADR-005).
+    // change like any other, so it goes through the write path.
     if let Some(Command::Blocklist { what }) = args.command.clone() {
         let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
             Ok(bootstrap) => bootstrap,
@@ -547,7 +545,7 @@ fn main() -> std::process::ExitCode {
     }
 
     // The disable switch, which is runtime state a running server holds and nothing else
-    // does, so there is no offline path to fall back to (`04-blocking-responses.md`).
+    // does, so there is no offline path to fall back to.
     if let Some(Command::Blocking { what }) = args.command.clone() {
         let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
             Ok(bootstrap) => bootstrap,
@@ -561,7 +559,7 @@ fn main() -> std::process::ExitCode {
     }
 
     // The cache, which a running server holds in memory. `flush --all` with none running deletes
-    // the snapshot on disk under the state root's lock (`06-advanced-cache/04-cache-api.md`).
+    // the snapshot on disk under the state root's lock.
     if let Some(Command::Cache { what }) = args.command.clone() {
         let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
             Ok(bootstrap) => bootstrap,
@@ -575,7 +573,7 @@ fn main() -> std::process::ExitCode {
     }
 
     // The ACME account, which the renewal task of a running server writes, so the command takes
-    // the state root's lock (`08-encrypted-transports/06-acme.md`).
+    // the state root's lock.
     if let Some(Command::Acme { what }) = args.command.clone() {
         let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
             Ok(bootstrap) => bootstrap,
@@ -589,7 +587,7 @@ fn main() -> std::process::ExitCode {
     }
 
     // A secret of the node: over the socket while the server runs, and written under the state
-    // root's lock with it stopped (`11-console-parity/07-web-service.md`, ADR-343).
+    // root's lock with it stopped.
     if let Some(Command::Secret { what }) = args.command.clone() {
         let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
             Ok(bootstrap) => bootstrap,
@@ -614,8 +612,7 @@ fn main() -> std::process::ExitCode {
     }
 
     // What a pattern matches. The first form reads no root at all, and the second reads
-    // the active generation the way `config show` does, so neither takes the lock
-    // (`07-regex-rules.md`).
+    // the active generation the way `config show` does, so neither takes the lock.
     if let Some(Command::RegexTest {
         words,
         running,
@@ -642,7 +639,7 @@ fn main() -> std::process::ExitCode {
 
     // The health check, which reads the socket and nothing else. Before the archive commands
     // and before the start, because it opens no store: a supervisor runs it while the server
-    // holds the lock (`13-packaging-basics.md`).
+    // holds the lock.
     if let Some(Command::Health { json }) = args.command.clone() {
         // A damaged `bootstrap.toml` does not stop the check. A supervisor runs this
         // against a server that is already answering, so refusing here turns an edit to
@@ -678,7 +675,7 @@ fn main() -> std::process::ExitCode {
         return cli::dig(dig, &args.roots());
     }
 
-    // The rewrite of the state stores, with the server stopped (ADR-330).
+    // The rewrite of the state stores, with the server stopped.
     if let Some(Command::Rewrite { only }) = args.command.clone() {
         let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
             Ok(bootstrap) => bootstrap,
@@ -692,7 +689,7 @@ fn main() -> std::process::ExitCode {
     }
 
     // A backup or a restore, which are the other two things this binary does
-    // besides serving and reading the configuration (`14-backup-restore.md`).
+    // besides serving and reading the configuration.
     if let Some(command) = args.command.clone()
         && let Some(what) = archive_command(command)
     {
@@ -709,7 +706,7 @@ fn main() -> std::process::ExitCode {
 
     // A panic message and the last line of a start that fails go to standard error through a
     // thread of their own, and wait for it 1 second at most, so a reader of standard error that
-    // stops reading holds neither a thread that panics nor the exit (ADR-327). A writer that cannot
+    // stops reading holds neither a thread that panics nor the exit. A writer that cannot
     // start ends the start with status 1 and says nothing, because the one way left to say it
     // can wait for good.
     let Ok(errors) = logging::Errors::start() else {
@@ -721,7 +718,7 @@ fn main() -> std::process::ExitCode {
     let started = api::info::Started::now();
     match start(&args, started) {
         // A second signal ended the stop, and the stop ended before the exit of that signal did,
-        // so the status is the one of a forced stop (review LS-C-002).
+        // so the status is the one of a forced stop.
         Ok(()) if Stops::forced() => std::process::ExitCode::FAILURE,
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
@@ -779,7 +776,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     let roots = Roots::resolve(&root_args, &bootstrap);
 
     // The log comes up next, in the form that `node.toml` asks for, so the first line is already
-    // in it. Reading the file writes nothing, and nothing above logs (ADR-085).
+    // in it. Reading the file writes nothing, and nothing above logs.
     let (level, level_warning) =
         logging::env_filter(std::env::var(logging::LEVEL_ENV).ok().as_deref());
     let (format, format_warning) =
@@ -789,7 +786,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         std::env::var_os(logging::LEVEL_ENV).is_none() && std::env::var_os("RUST_LOG").is_some();
     let warned = level_warning.is_some() || format_warning.is_some() || old_name;
     // Each line goes through a bounded queue to standard output, so a reader that stops reading
-    // holds no thread of the server (ADR-326). A queue that cannot start fails the start here,
+    // holds no thread of the server. A queue that cannot start fails the start here,
     // before anything binds or writes.
     let pipe = logging::Pipe::start()
         .map_err(|error| format!("the log cannot start its writer: {error}"))?;
@@ -850,7 +847,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
 
     let _owner = owned_and_whole(&roots)?;
     // A copy that a rewrite left when it stopped, before any store opens: a copy of `auth.sqlite`
-    // holds verifiers, and no store reads it (ADR-330). A failure is said and the start goes on.
+    // holds verifiers, and no store reads it. A failure is said and the start goes on.
     // A publication that a rewrite left unresolved stops the start before any store opens, so no
     // server writes a store whose other version waits aside (RW-R3-001). A copy that does not
     // delete is said, and the start goes on.
@@ -894,10 +891,10 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         .into());
     }
     // The lock of the prune of a journal, made by the server alone, as its own user, so a backup
-    // and a restore find it with its mode whatever their umask (ADR-151).
+    // and a restore find it with its mode whatever their umask.
     state::prune_lock::PruneLock::make(&roots.state.path)?;
     // The secrets of the node, read under the owner lock and before the first revision applies,
-    // with each temporary file of a stopped write removed (`07-web-service.md`, ADR-343). An
+    // with each temporary file of a stopped write removed. An
     // unreadable secret is a warning and an entry of the health, never a stop. The listeners and
     // the secret task share the one book: a PKCS #12 file reads its password from it, and the
     // first revision reads what this start read.
@@ -905,7 +902,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     let secret_book = Arc::new(secrets::SecretBook::new(secrets::open(&secret_files)));
     // The handles of the outbound proxy for the run, with the password that this start read, before
     // the first revision applies. Each commit writes the routes of its revision into them, and the
-    // secret task each change of the password (`11-console-parity/08-outbound-proxy.md`, task 15).
+    // secret task each change of the password.
     let proxy_ways = outbound_ways::Ways::new(
         &secret_book
             .load()
@@ -913,7 +910,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
             .held,
     );
 
-    // What proves a caller (`10-auth-tokens.md`). Opened here because two things
+    // What proves a caller. Opened here because two things
     // need it: the API, and the setup token this start may have to write.
     let auth = Arc::new(state::AuthStore::open(&roots.state.path)?);
 
@@ -922,8 +919,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    // The cut of the write-ahead log of `auth.sqlite` at the start, and its retry every minute
-    // (ADR-328 point 2).
+    // The cut of the write-ahead log of `auth.sqlite` at the start, and its retry every minute.
     runtime.spawn(auth_log::watch(Arc::downgrade(&auth), auth_log::EVERY));
 
     // The query log. Its writer thread waits for its place, which the running revision gives
@@ -931,7 +927,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // upgrade holds DNS. Until the open ends, rows wait in its queue and the routes of the log
     // answer 503 `query-log-starting`. A place or a database that will not do leaves the server
     // answering and the log off, which `08-state-stores.md` asks for: losing the log is not worth
-    // losing DNS (`10-web-console/06-query-log.md`, `11-console-parity/04-logs-and-stats.md`).
+    // losing DNS.
     let mut telemetry = state::TelemetryStore::start_unplaced(Retention::default());
     let queries = Some(Arc::new(telemetry.store.clone()));
 
@@ -944,17 +940,14 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         cache::Cache::DEFAULT_BYTES,
     ));
     // The compiled blocklists, written by the refresh task and read by every query. Empty
-    // until a source is fetched, and a server with no source reads it and blocks nothing
-    // (`02-atomic-list-compilation.md`).
+    // until a source is fetched, and a server with no source reads it and blocks nothing.
     let compiled = Arc::new(arc_swap::ArcSwap::from_pointee(blocklist::Sources::empty()));
     // Whether blocking is on, read by every query and written by `/api/blocking/state`. On by
-    // default, and a restart always starts here (`04-blocking-responses.md`).
+    // default, and a restart always starts here.
     let switch = Arc::new(arc_swap::ArcSwap::from_pointee(tadoru_core::Switch::On));
-    // The channel of RFC 2136 updates, whose other end the binary answers
-    // (`09-authoritative-zones/05-dynamic-updates.md`).
+    // The channel of RFC 2136 updates, whose other end the binary answers.
     let (update_channel, update_requests) = tokio::sync::mpsc::unbounded_channel();
-    // The servers that the stub zones that learn them learned, which the refresh task writes
-    // (`09-authoritative-zones/07-zone-types.md`).
+    // The servers that the stub zones that learn them learned, which the refresh task writes.
     let learned_stubs = Arc::new(pipeline::LearnedStubs::default());
     let service = DnsService::new()
         .with_cache(Arc::clone(&cache))
@@ -965,28 +958,27 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         .with_query_log(telemetry.log.clone());
 
     // Where the running configuration is published, what binds a listener before
-    // a generation becomes current, and what starts serving it afterwards
-    // (`07-hot-reload.md`). All three are installed before the manager applies
+    // a generation becomes current, and what starts serving it afterwards.
+    // All three are installed before the manager applies
     // anything, because the first command of this start has to go through them
     // like any other.
     let live = Arc::new(config::Live::starting());
     // The clock gate, built before the first generation is applied, because the first answer is
     // validated against it. The window starts at the longest a revision may ask for, and the first
     // revision shortens it to its own value: `shorten` only moves the deadline earlier, so a
-    // shorter start would put a longer window out of reach
-    // (`07-dnssec-validation/05-clock-sanity-gate.md`). It is measured from the start of the
+    // shorter start would put a longer window out of reach.
+    // It is measured from the start of the
     // process either way.
     let clock = clock::gate(config::Node::LONGEST_GRACE);
     // What the probe of each reload found about the signatures of each forwarding route. The commit
-    // path writes it and the health endpoint reads it
-    // (`07-dnssec-validation/01-chain-of-trust.md`).
+    // path writes it and the health endpoint reads it.
     let signatures: Arc<tadoru_core::Signatures> = Arc::default();
     // The active negative trust anchors. The NTA task is the one writer, and every validator reads
-    // it (`07-dnssec-validation/04-trust-anchors.md`).
+    // it.
     let negative: Arc<arc_swap::ArcSwap<tadoru_core::NegativeAnchors>> = Arc::default();
     // The RFC 5011 state of the root, from `trust-anchors.toml` merged with the keys of this build.
     // The owner lock is held, so this process is the file's one writer. The floored clock is the
-    // one the built-in keys are judged by (`07-dnssec-validation/04-trust-anchors.md`).
+    // one the built-in keys are judged by.
     let floored_now = clock::floored(std::time::SystemTime::now());
     let root_keys = anchors::open(&roots.state.path, floored_now);
     // What every validator reads. The anchor task is the one writer.
@@ -996,7 +988,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         &root_keys,
     )));
     // Where each ANAME owner stands, which the flattening task writes and `GET /api/zones/{id}`
-    // reads (`09-authoritative-zones/03-aname.md`).
+    // reads.
     let (aname_report, aname_read) = aname_handles();
     // The entries a probe lifted. The NTA task is the one writer, and the health report reads it.
     let lifted: Arc<arc_swap::ArcSwap<HashSet<tadoru_core::NegativeAnchor>>> = Arc::default();
@@ -1037,8 +1029,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     listeners.serve_self_signed(&roots.state.path, Arc::clone(&clock));
     let trust = trust_store::TrustStore::load();
     // One line for each file of the store that was refused or did not read, with or without a
-    // root left. The read bounds their count and adds one line for the rest
-    // (`08-encrypted-transports/04-encrypted-forwarders.md`, "The trust store").
+    // root left. The read bounds their count and adds one line for the rest.
     for error in trust.errors() {
         tracing::warn!(reason = %error, "a part of the trust store of this machine is not used");
     }
@@ -1106,7 +1097,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
             Box::new(move |zones: &Arc<zone::Zones>| reload.commit_zones(&live, zones))
         })
         // The queue of updates that the query path let in, which a freeze waits for, at most until
-        // the latest deadline of an update in it (`06-freeze-thaw.md`).
+        // the latest deadline of an update in it.
         .with_updates_waiting(updates::waiting_on(
             service.update_queue().unwrap_or_default(),
             ANSWER_ALLOWANCE,
@@ -1120,8 +1111,8 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
 
     // The serial witness, before the recovery and before anything publishes a zone: it is made at
     // the first start of this build, made again with the mark of a lost history where it is lost,
-    // and each command of `tadoru zone witness` that the last run did not finish is settled
-    // (task 7 of `12-zone-replication/01-serial-witness.md`). A file that cannot be read for
+    // and each command of `tadoru zone witness` that the last run did not finish is settled.
+    // A file that cannot be read for
     // another cause than damage refuses the start, and nothing moves. The error names the stage
     // that failed and what the start left.
     let witness = manager.open_witness(unix_time())?;
@@ -1147,7 +1138,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         // listed, is damage or not known to be a first boot. Treating it as one writes
         // the defaults and adopts them as a new revision, which leaves
         // the history that is still there with nothing pointing into it. The pointer is
-        // the one authoritative marker (ADR-022 rule 1), so losing it is a restore or a
+        // the one authoritative marker, so losing it is a restore or a
         // deliberate fresh start and not something to guess past. Found by review.
         // A first start that stopped between the stage of its first revision and the flip left
         // a directory and no pointer. The recovery below settles it, so it is no lost pointer.
@@ -1199,14 +1190,14 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
 
     // A file that the running revision records under a name that the walk skips, which an older
     // build could write: said once, before the adoption and the pass below read by the walk and
-    // leave it out (`04-command-write-path.md`).
+    // leave it out.
     cli::skipped_names_at_start(&manager);
 
     // The configuration files as they stand become the first generation, if
     // there is not one already. Everything after this compares against a
     // generation, and on a first boot there is none to compare against.
     // A refusal is judged again at the next start, so the message says so: the cause can be the
-    // build or the machine rather than the files (ADR-199).
+    // build or the machine rather than the files.
     if let Some(revision) = manager
         .adopt(unix_time())
         .map_err(|error| refuse_adoption(&error))?
@@ -1228,7 +1219,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     let manager = Arc::new(manager);
     let reconciler = config::watcher::Reconciler::new(Arc::clone(&manager));
     // An edit that a refusal left is judged again here, once for each start, because the refusal
-    // can have come from the machine, the build or a stop of the last run (ADR-200).
+    // can have come from the machine, the build or a stop of the last run.
     match reconciler.reconcile_at_start(unix_time()) {
         // The pass judged nothing, so an edit made while the server was stopped
         // is not a revision, and what `load` reads below is whatever the config
@@ -1245,7 +1236,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
             }
         }
         Err(error) => {
-            // The summary, which quotes no value of a file (review LS1-A-010).
+            // The summary, which quotes no value of a file.
             tracing::error!(
                 error = %error.logged(),
                 "could not read the configuration files at startup"
@@ -1267,7 +1258,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
 
     // What the server runs, read from the **generation** rather than from the
     // config root. The generation is the truth and the config root is a copy of
-    // it (`03-generations.md`), so a half-finished projection or an edit the
+    // it, so a half-finished projection or an edit the
     // pass above could not judge changes what an operator reads and not what
     // the server answers with.
     //
@@ -1279,7 +1270,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // Checked against the record, not only pointed at. A generation that does not
     // match what was recorded for it stops the start, and the error says so: serving an
     // older one instead left the pointer naming one revision while the server ran
-    // another (`03-generations.md`).
+    // another.
     let Some(revision) = manager.verified_current()? else {
         return Err(
             "this state root has adopted no configuration, so there is nothing to \
@@ -1290,8 +1281,8 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // The blocklists this server already has, before anything is bound. A listener that starts
     // first answers the first queries of every restart with no blocklists at all, which is a
     // window of a house being unprotected after every upgrade. This is not a fetch: it reads what
-    // is in the state root, and the refresh task fetches afterwards
-    // (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`). Found by review. The
+    // is in the state root, and the refresh task fetches afterwards.
+    // Found by review. The
     // rules of the records of the zones run in `replay_and_publish` below, so a start that they
     // refuse reads the blocklists first. That load writes nothing to the disk.
     let held = manager.snapshot_of(revision)?;
@@ -1304,7 +1295,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     reload.serve_telemetry(telemetry_place::served(&asked));
     telemetry.writer.place(asked);
     // And when the body behind each of them arrived, which a report needs and the record of the
-    // last pass cannot say after a restart (`02-atomic-list-compilation.md`).
+    // last pass cannot say after a restart.
     // A signal cuts it, since it writes nothing.
     let loaded = runtime.block_on(async {
         tokio::select! {
@@ -1324,7 +1315,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
 
     // The journal of each zone, replayed onto the zone of the generation, and the result published:
     // an update is answered once its transaction is in the journal, so a zone served without it
-    // loses that update at every restart (`09-authoritative-zones/05-dynamic-updates.md`). A zone
+    // loses that update at every restart. A zone
     // whose files are known to be behind its journal is stopped and answers SERVFAIL, and a zone
     // that nothing places against its journal serves its files and takes no update. The replay logs
     // why. The publish runs where the revision is not live yet, or where a zone was replayed or
@@ -1336,7 +1327,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     let replayed = manager.replay_and_publish(held, |snapshot| {
         // The snapshot read above rather than a second read of the same revision. Validating a
         // revision compiles every group's pattern rules, so a second read paid for that twice at
-        // every start (`04-blocking-and-first-deploy/07-regex-rules.md`). Found by review.
+        // every start. Found by review.
         reload.bind_for(&snapshot).map_err(|problem| {
             format!("the configuration that is running cannot be served: {problem}")
         })?;
@@ -1364,7 +1355,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     start_step("published");
     // The change times of the records: the store opens, and each point is judged against the zones
     // that the replay published, before any writer of this process changes a zone. The adoption and
-    // the reconcile above ran before it, and the judgment covers them (ADR-307, task 3).
+    // the reconcile above ran before it, and the judgment covers them.
     manager.start_record_times();
     // The moves of the serial witness, right after the publish, each under its own hold of the
     // lock of the applier: a zone whose serial must move past the serial that it served waits for
@@ -1401,8 +1392,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // The refresh of the stub zones that learn their servers, once the start published its
     // revision. Each commit of the start loaded what the stubs kept in `stub.zone`, so a restart
     // does not wait for a primary, and the task follows from the last of them. It gets the client
-    // of the walk, with the case marks and the sockets of the run
-    // (`09-authoritative-zones/07-zone-types.md`).
+    // of the walk, with the case marks and the sockets of the run.
     {
         let (marks, sockets) = {
             let walking = reload
@@ -1451,19 +1441,16 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     report_journals(runtime.handle(), Arc::clone(&manager));
 
     // certbot renews the certificate without telling anybody, so a watch reads the metadata of the
-    // files every 30 seconds, and their content where it moved and every hour
-    // (`11-console-parity/07-web-service.md`).
+    // files every 30 seconds, and their content where it moved and every hour.
     listeners::watch_certificates(runtime.handle(), Arc::clone(&listeners), Arc::clone(&live));
     listeners::watch_self_signed(runtime.handle(), Arc::clone(&listeners), Arc::clone(&live));
 
     // A socket keeps the index of the device of its bind, so a device made again under its name
-    // leaves the listener on the old one. The watch reads each socket every 10 seconds, and warns
-    // (`11-console-parity/06-transport-settings.md`, task 18).
+    // leaves the listener on the old one. The watch reads each socket every 10 seconds, and warns.
     listeners::watch_devices(runtime.handle(), Arc::clone(&listeners));
 
     // The ACME task, after the first commit, which served what `pki/acme/` holds. It orders while
-    // the source is ACME and no certificate serves, and renews before the end of the one that does
-    // (`08-encrypted-transports/06-acme.md`).
+    // the source is ACME and no certificate serves, and renews before the end of the one that does.
     // The probes of the wait of dns-01 count against the sockets of the run, and share the case
     // marks, as every other client does.
     let shared = {
@@ -1486,7 +1473,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     );
 
     // The cache snapshot, loaded after the first commit and beside live queries, and written on its
-    // own clock (`06-advanced-cache/03-persistent-cache.md`). A load that held the listeners back
+    // own clock. A load that held the listeners back
     // would put the size of the file on the time to the first answer.
     let snapshots = snapshots::Snapshots::start(
         runtime.handle(),
@@ -1506,7 +1493,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // below rather than returning past it (review R-NTB2-002).
 
     // The one-time token that creates the first administrator, when there is
-    // nobody who can log in (ADR-008). Written to a file at mode 0600 and printed
+    // nobody who can log in. Written to a file at mode 0600 and printed
     // only when this is a terminal: a secret on standard output lives in
     // `journalctl` and in `docker logs` for as long as those are kept. A token that cannot be
     // written fails the start through the stop below.
@@ -1577,7 +1564,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     };
     let begin = || {
         // The task of NOTIFY, after the last step of the start that can fail, so a start that
-        // fails sends no datagram (`12-zone-replication/04-notify.md`, ADR-313 point 8). The
+        // fails sends no datagram. The
         // witness moved its serials and the prune ran, so its first read names the serials that
         // the start serves, and plain TCP already streams the transfer that a NOTIFY leads to.
         // Every publish after this call wakes it, the updates below included.
@@ -1601,19 +1588,18 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     };
 
     // The two cache routes, answered on the query path. The flush has the snapshot task delete the
-    // file, so it goes through that task's handle (`06-advanced-cache/04-cache-api.md`).
+    // file, so it goes through that task's handle.
     let (cache_control, cache_asks) = api::cache::CacheControl::channel();
     runtime.spawn(cache_routes::answer(
         service.clone(),
         snapshots.deleter(),
         cache_asks,
     ));
-    // The blocking search, answered by the functions of the query path
-    // (`10-web-console/05-blocking-and-clients.md`).
+    // The blocking search, answered by the functions of the query path.
     let (search_control, search_asks) = api::search::SearchControl::channel();
     runtime.spawn(search_route::answer(service.clone(), search_asks));
     // The DNS client, whose task asks a server with the socket budget of the run and the TLS
-    // clients of the forwarders, after the rule of the target (`11-console-parity/03-dns-client.md`).
+    // clients of the forwarders, after the rule of the target.
     let (dns_client_control, dns_client_asks) = api::dns_client::DnsClientControl::channel();
     {
         let sockets = reload
@@ -1700,7 +1686,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     stops.begin_stop();
     // The update check for good, as the stop of `run` closed it already where `run` chose its stop:
     // a run that ended before that, and the commit of a writer that the stop waits for below,
-    // start no check (review UC-P-003). An early stop needs no such step, because it stops the
+    // start no check. An early stop needs no such step, because it stops the
     // runtime at once, and with it the task of the check.
     reload.close_release_check();
     held_for_tests("TADORU_TEST_HOLD_IN_STOP");
@@ -1724,8 +1710,8 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // The order here is what makes a stop clean, and it is the reverse of the order
     // things were started in.
     //
-    // The cache snapshot before all of it, while the listeners still answer, with its own deadline
-    // (`06-advanced-cache/03-persistent-cache.md`). A write that misses it keeps the previous file.
+    // The cache snapshot before all of it, while the listeners still answer, with its own deadline.
+    // A write that misses it keeps the previous file.
     snapshots.stop(&runtime);
     // The secret task before the runtime and the owner lock: it refuses what waits, and the file
     // work of the change in progress ends, so none outlives the lock.
@@ -1865,7 +1851,7 @@ fn report_log_loss(runtime: &tokio::runtime::Handle, pipe: logging::Pipe) {
 }
 
 /// Print the setup token `token` of the file `file` for a person at the terminal, through the
-/// queue of the log and outside the log itself (ADR-326). A paused terminal then holds the thread
+/// queue of the log and outside the log itself. A paused terminal then holds the thread
 /// of the log alone, and the token never enters a line of the log.
 fn printed_token(pipe: &logging::Pipe, token: &tadoru_core::Secret, file: &std::path::Path) {
     pipe.print(&format!(
@@ -1885,7 +1871,7 @@ fn printed_token(pipe: &logging::Pipe, token: &tadoru_core::Secret, file: &std::
 ///
 /// This reads the switch and does not write it. Normalizing an expired `OffUntil` back to `On`
 /// stays with the request that notices, so the log line that says blocking is back keeps one
-/// writer (`04-blocking-responses.md`).
+/// writer.
 fn report_switch(switch: Arc<arc_swap::ArcSwap<tadoru_core::Switch>>) {
     tokio::spawn(async move {
         let mut every = tokio::time::interval(std::time::Duration::from_secs(10));
@@ -1906,8 +1892,8 @@ fn sample_switch(switch: &arc_swap::ArcSwap<tadoru_core::Switch>) {
 /// ran before it, or `None` at a start.
 ///
 /// A start with the setting false warns, and so does each revision that turns it off, because a
-/// server that comes up with blocking off is a server that nobody notices
-/// (`11-console-parity/02-allow-and-block-lists.md`). A revision that turns it on again says so.
+/// server that comes up with blocking off is a server that nobody notices.
+/// A revision that turns it on again says so.
 /// A revision that keeps it says nothing, so a change of another file adds no line.
 fn warn_setting(before: Option<bool>, enabled: bool, revision: u64) {
     match (before, enabled) {
@@ -2054,8 +2040,8 @@ fn report_blocklists(
 /// block source, and the allow rules of an allow source. The series of the other action gets 0 at
 /// each sample, from the action that the configuration names, whether or not a set is held under
 /// the key of the source. The exporter never drops a series, so a source whose action changed would
-/// otherwise keep the count of its old action beside the new one until its first pass
-/// (`11-console-parity/02-allow-and-block-lists.md`). The series of its own action, and the bytes,
+/// otherwise keep the count of its old action beside the new one until its first pass.
+/// The series of its own action, and the bytes,
 /// are written only where its set is held, so a source whose set is not held under its key now
 /// keeps its last count there. So does a source that the revision removed, until the process ends.
 fn sample_sets(sources: &[config::blocking::Source], sets: &blocklist::Sources) {
@@ -2086,7 +2072,7 @@ fn sample_sets(sources: &[config::blocking::Source], sets: &blocklist::Sources) 
 /// `forwarder_retries`, which fall back to `upstream_timeout_ms` and `max_retries` where the file
 /// names none. The pipeline gives this `Resolution` to the ordinary list and to each `[[forward]]`,
 /// and `forwarder_concurrency` to both alike. The walk keeps `upstream_timeout_ms`, through
-/// [`outbound_client`] (`11-console-parity/05-resolver-and-forwarders.md`).
+/// [`outbound_client`].
 fn build_forwarding(
     settings: &config::Server,
     node: &config::Node,
@@ -2094,10 +2080,10 @@ fn build_forwarding(
 ) -> Forwarding {
     // One upstream per address rather than one holding them all. Plain entries are separate
     // operators as far as this server knows. The addresses of one encrypted entry are separate
-    // machines, so the latency choice works on each, and a fast secondary wins the first attempt
-    // (`08-encrypted-transports/04-encrypted-forwarders.md`). Each entry takes the route of its
+    // machines, so the latency choice works on each, and a fast secondary wins the first attempt.
+    // Each entry takes the route of its
     // whole entry, by the routes of the revision, and a tunnel through the proxy reads the password
-    // of the run at its open (`11-console-parity/08-outbound-proxy.md`, task 15).
+    // of the run at its open.
     let routes = node.routes().clone();
     let upstreams: Vec<Upstream> = settings
         .forwarders()
@@ -2111,10 +2097,9 @@ fn build_forwarding(
         ..RetryPolicy::default()
     };
     // The case of each query's name and the source ports it may use are both RFC 5452's
-    // protection against a forged answer, and a forwarder copies the question back like any server
-    // (`05-recursive-resolver/04-case-randomization.md`).
+    // protection against a forged answer, and a forwarder copies the question back like any server.
     // The size that each query offers in its OPT record, `edns_upstream_payload`, as the walk
-    // offers it (`11-console-parity/06-transport-settings.md`).
+    // offers it.
     let client = randomising(
         UpstreamClient::new()
             .with_timeout(settings.forwarder_timeout())
@@ -2139,7 +2124,7 @@ fn build_forwarding(
         resolution: Resolution::new(client, policy),
         latency_alpha: settings.latency_alpha(),
         // Two at once for a question that a client waits for, where the file asks for it. The
-        // pipeline keeps background work at one (`11-console-parity/05-resolver-and-forwarders.md`).
+        // pipeline keeps background work at one.
         concurrency: match settings.forwarder_concurrency() {
             config::server::Concurrency::One => pipeline::Concurrency::One,
             config::server::Concurrency::Two => pipeline::Concurrency::Two,
@@ -2153,13 +2138,13 @@ fn build_forwarding(
 /// One store of zone cuts for the whole run, passed in rather than built here, so a reload keeps
 /// what the walk learned. The rest is per generation: the hints, the per-server timeout and the
 /// failure time each come from `server.toml`, and a new `Iteration` starts with a priming state of
-/// its own (`05-recursive-resolver/02-root-priming.md`). It keeps what the walk before it measured
+/// its own. It keeps what the walk before it measured
 /// of the servers, in either mode, because that is about the machines. Review found the walk for
 /// the stubs forgetting it at each reload.
 ///
 /// The walk for the stub zones alone has no root hints, and it never primes, because every walk
-/// made from it starts at the servers of a stub and never goes above the apex
-/// (`09-authoritative-zones/07-zone-types.md`). It is built for every revision in forward mode,
+/// made from it starts at the servers of a stub and never goes above the apex.
+/// It is built for every revision in forward mode,
 /// with a stub zone or without one, and the walk costs nothing until a stub is bound to it: its
 /// store is the store of the run, which a walk bound to a stub replaces with one of its own.
 fn build_walk_base(
@@ -2240,7 +2225,7 @@ fn outbound_client(
 }
 
 /// `client`, writing each name in a random case where `server.toml` says so, with the marks both
-/// modes share (`05-recursive-resolver/04-case-randomization.md`).
+/// modes share.
 fn randomising(
     client: UpstreamClient,
     settings: &config::Server,
@@ -2271,16 +2256,15 @@ struct Walking {
     hints: Vec<std::net::IpAddr>,
     previous: Option<pipeline::WalkBase>,
     case_marks: Arc<resolver::CaseMarks>,
-    /// The links the chases of the ordinary route proved, and the trust point they hang under
-    /// (`07-dnssec-validation/01-chain-of-trust.md`). A generation that moves the cache generation
+    /// The links the chases of the ordinary route proved, and the trust point they hang under.
+    /// A generation that moves the cache generation
     /// gets a new store, because a link is an answer like any other.
     chain: Arc<resolver::Chain>,
     anchors: Arc<resolver::Anchors>,
     /// The active negative trust anchors, which the NTA task publishes. One list for the life of
-    /// the process (`07-dnssec-validation/04-trust-anchors.md`).
+    /// the process.
     negative: Arc<arc_swap::ArcSwap<tadoru_core::NegativeAnchors>>,
-    /// How far the wall clock is trusted, which one gate answers for the life of the process
-    /// (`07-dnssec-validation/05-clock-sanity-gate.md`).
+    /// How far the wall clock is trusted, which one gate answers for the life of the process.
     clock: Option<Arc<tadoru_core::ClockGate>>,
     /// The connections of the encrypted forwarders, or `None` where the trust store gave no root.
     /// A revision with an encrypted entry is refused then, so no client needs them.
@@ -2290,7 +2274,7 @@ struct Walking {
     /// allowance on top of the connections of the one before.
     sockets: resolver::SocketBudget,
     /// The password of the outbound proxy for the run, which the client of the forwarders of each
-    /// revision holds, and which the secret task sets (`08-outbound-proxy.md`, task 15).
+    /// revision holds, and which the secret task sets.
     proxy_password: resolver::ProxyPassword,
 }
 
@@ -2324,7 +2308,7 @@ impl Default for Walking {
 /// Whether a generation needs a new store of zone cuts: another budget, other hints, or a walk that
 /// starts again after a generation that forwarded.
 ///
-/// The last one is for a flush (`06-advanced-cache/04-cache-api.md`). The forwarding mode has no
+/// The last one is for a flush. The forwarding mode has no
 /// walk, so a flush then cannot reach the store kept for a later switch back, and a cut from before
 /// the flush would come back with it. A new, empty store costs one priming and a few referrals, on
 /// a change an operator makes rarely.
@@ -2343,14 +2327,13 @@ fn needs_new_store(
 ///
 /// The keys are built here because this is the one place that reads both files:
 /// `clients.toml` names source ids, and `blocking.toml` defines each source with the
-/// settings that fingerprint its key
-/// (`04-blocking-and-first-deploy/06-client-groups.md`). `sources = "all"` becomes every
+/// settings that fingerprint its key.
+/// `sources = "all"` becomes every
 /// source of this revision, which is a resolved list rather than a promise: a source added
 /// tomorrow is another revision, and another call to this.
 ///
 /// A group naming a source `blocking.toml` does not define is a refused revision, so the
-/// missing case here cannot reach a running server
-/// (`04-blocking-and-first-deploy/06-client-groups.md`).
+/// missing case here cannot reach a running server.
 fn build_groups(snapshot: &config::Snapshot) -> pipeline::Groups {
     let (blocking, clients) = (&snapshot.blocking, &snapshot.clients);
     let keys: Vec<(&blocklist::SourceId, blocklist::SourceKey)> = blocking
@@ -2382,7 +2365,7 @@ fn build_groups(snapshot: &config::Snapshot) -> pipeline::Groups {
         blocking: group.blocking,
         entries: std::sync::Arc::clone(&group.entries),
         // The sets this revision compiled for this group, found by the group's name rather than by
-        // its position (`04-blocking-and-first-deploy/07-regex-rules.md`). `config::patterns::of`
+        // its position. `config::patterns::of`
         // owns what an absent name means, and says so in the log.
         patterns: config::patterns::of(&snapshot.patterns, &group.name, snapshot.revision),
         // The group's own answer where it wrote one, and the `blocking.toml` answer where it
@@ -2390,13 +2373,12 @@ fn build_groups(snapshot: &config::Snapshot) -> pipeline::Groups {
         // resolve it.
         blocked: group.blocked.unwrap_or_else(|| blocking.blocked()),
         // And the same for whether the names inside an answer are tested, which a group can turn
-        // off without giving up its lists (`04-blocking-and-first-deploy/08-cname-cloaking.md`).
+        // off without giving up its lists.
         cname_blocking: group
             .cname_blocking
             .unwrap_or_else(|| blocking.cname_blocking()),
         // The two built-in answers resolve the same way. A group writes its own only to keep
-        // Firefox or Private Relay working for the machines in it
-        // (`04-blocking-and-first-deploy/09-bypass-prevention.md`).
+        // Firefox or Private Relay working for the machines in it.
         canary: group.canary.unwrap_or_else(|| blocking.canary()),
         private_relay_blocked: group
             .private_relay_blocked
@@ -2412,9 +2394,9 @@ fn build_groups(snapshot: &config::Snapshot) -> pipeline::Groups {
 }
 
 /// How this server answers an IXFR. Every server of this build is one node, so it sends the
-/// differences that it published (`12-zone-replication/03-ixfr.md`, "One node", ADR-195 point 7).
+/// differences that it published.
 /// A cluster keeps `Whole` and keeps no list until phase 14 carries the apex, the serial and the
-/// digest of each change, and the whole-zone time with the witness (`14-clustering/00-phase.md`).
+/// digest of each change, and the whole-zone time with the witness.
 const IXFR: pipeline::Ixfr = pipeline::Ixfr::Incremental;
 
 /// The lists of differences that the gate `ixfr` reads: kept where it answers with them, so a
@@ -2434,12 +2416,10 @@ const fn lists_of(ixfr: pipeline::Ixfr) -> config::DifferenceLists {
 fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::Settings {
     let (settings, blocking, clients) = (&snapshot.server, &snapshot.blocking, &snapshot.clients);
     // From `node.toml` rather than from the shared file, because it is about the networks this
-    // machine is plugged into. A cluster does not share it
-    // (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    // machine is plugged into. A cluster does not share it.
     let recursion = snapshot.node.recursion().clone();
     // What answers are validated with, where the switch is on. One clock gate and one trust point
-    // for the life of the process, and a chain store per generation of the cache
-    // (`07-dnssec-validation/01-chain-of-trust.md`).
+    // for the life of the process, and a chain store per generation of the cache.
     let dnssec = walking
         .clock
         .as_ref()
@@ -2459,9 +2439,9 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
     pipeline::Settings {
         dnssec,
         // Every entry of the file, for the snapshot load. The validator reads the active entries,
-        // which the NTA task publishes (`07-dnssec-validation/04-trust-anchors.md`).
+        // which the NTA task publishes.
         negative_anchors: settings.negative_anchors().clone(),
-        // Serve-stale (`06-advanced-cache/01-serve-stale.md`). The window and the stale answer time
+        // Serve-stale. The window and the stale answer time
         // to live go to the cache instead, in `cache_policy`, because the sweep reads them there.
         stale_wait: settings.stale_max_wait(),
         stale_reset_ttl: Ttl::new(settings.stale_reset_ttl())
@@ -2469,11 +2449,9 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         prefetch: settings.prefetch(),
         // What this revision blocks. The operator's own entries travel here compiled, and the
         // sources are named with the fingerprint of the settings they were named under, so a
-        // request never reads a set built for settings nobody is running
-        // (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+        // request never reads a set built for settings nobody is running.
         blocking: pipeline::Blocking {
-            // The setting `enabled` of `blocking.toml`, which the query path reads with the switch
-            // (`11-console-parity/02-allow-and-block-lists.md`).
+            // The setting `enabled` of `blocking.toml`, which the query path reads with the switch.
             enabled: blocking.enabled(),
             // `blocking.toml` bounds `answer_ttl_seconds` to a day, which is inside what `Ttl::new`
             // accepts, so the default is never used.
@@ -2483,21 +2461,18 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
             entries: std::sync::Arc::new(blocking.entries().clone()),
         },
         recursion,
-        // The list of the encrypted transports, from `node.toml` for the same reason
-        // (`08-encrypted-transports/01-dot.md`).
+        // The list of the encrypted transports, from `node.toml` for the same reason.
         encrypted_recursion: snapshot.node.encrypted_recursion().clone(),
         // Whether a listener reads that list, which the lookup of an ANAME behind a forward
-        // checks (`09-authoritative-zones/03-aname.md`).
+        // checks.
         encrypted_listener: snapshot.node.encrypted_listener(),
         // From `server.toml`, unlike the list above it, because it is about answers rather than
-        // about the networks this machine is plugged into. A cluster shares it
-        // (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+        // about the networks this machine is plugged into. A cluster shares it.
         rebinding: settings.rebinding().clone(),
-        // Who gets answers from a zone, from `[zones]` of `server.toml` for the same reason
-        // (`09-authoritative-zones/08-zone-defaults.md`).
+        // Who gets answers from a zone, from `[zones]` of `server.toml` for the same reason.
         zone_query_from: settings.zone_defaults().query_from().to_vec(),
         // Who can transfer a zone whose `zone.toml` names no rules of its own, from
-        // `[[zones.transfer.allow]]` of `server.toml` (`12-zone-replication/02-axfr.md`, ADR-190).
+        // `[[zones.transfer.allow]]` of `server.toml`.
         // No rule by default, so no client can, loopback included. The listener of plain TCP
         // streams a transfer that these rules or those of the zone allow.
         zone_transfer: settings.zone_defaults().transfer().clone(),
@@ -2508,30 +2483,25 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         built_in_zones: std::sync::Arc::new(
             zone::Zones::new(Vec::new(), settings.local_zones()).unwrap_or_default(),
         ),
-        // What each group blocks, with the source ids it named turned into keys
-        // (`04-blocking-and-first-deploy/06-client-groups.md`).
+        // What each group blocks, with the source ids it named turned into keys.
         groups: std::sync::Arc::new(build_groups(snapshot)),
         // Who each query is, from `clients.toml` as this generation checked it. Copied into
         // an `Arc` here, once per revision, the same way the operator's own blocking entries
-        // are above. A query then reads the table and copies nothing
-        // (`04-blocking-and-first-deploy/05-client-identity.md`).
+        // are above. A query then reads the table and copies nothing.
         //
         // The table alone. The group each client is in travels inside it, and what a group
-        // blocks stays in the snapshot until the code that acts on a group reads it
-        // (`04-blocking-and-first-deploy/06-client-groups.md`).
+        // blocks stays in the snapshot until the code that acts on a group reads it.
         clients: std::sync::Arc::new(clients.clients().clone()),
-        // Applied where the row is made, so what is not written cannot leak
-        // (`12-privacy-levels.md`).
+        // Applied where the row is made, so what is not written cannot leak.
         store_names: settings.store_names(),
         store_clients: settings.store_clients(),
-        // The names this server answers for itself, compiled where the revision was checked
-        // (`04-blocking-and-first-deploy/10-local-zone-lite.md`). The snapshot's own pointer,
+        // The names this server answers for itself, compiled where the revision was checked.
+        // The snapshot's own pointer,
         // cloned rather than the zones behind it, so building settings for a revision copies no
         // zone. The revision built the table once, where it was checked.
         zones: std::sync::Arc::clone(&snapshot.zones),
         // The stub zones of the revision and the rules of their routes, checked where the revision
-        // was, against its zones and its forwards. The pointer is cloned, not the stubs behind it
-        // (`09-authoritative-zones/07-zone-types.md`).
+        // was, against its zones and its forwards. The pointer is cloned, not the stubs behind it.
         stubs: std::sync::Arc::clone(&snapshot.stubs),
         stub_rules: snapshot.stub_rules.clone(),
         // Derived, not configured. The resolution is the long part and this is
@@ -2541,11 +2511,10 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         forwarding: build_forwarding(settings, &snapshot.node, walking),
         walk: Some(build_walk_base(settings, &snapshot.node, walking)),
         // The suffixes that go somewhere of the operator's choosing, checked where the revision
-        // was (`04-blocking-and-first-deploy/12-reverse-forwarding.md`). The pipeline builds one
+        // was. The pipeline builds one
         // client per entry, so the timeout and the retry policy of the list above apply to each.
         forwards: settings.forwards().clone(),
-        // The limits from `server.toml` and the clients exempt from them from `node.toml`
-        // (`05-recursive-resolver/07-rate-limiting.md`).
+        // The limits from `server.toml` and the clients exempt from them from `node.toml`.
         rates: tadoru_core::RateLimits::new(
             settings.rate_queries_per_minute(),
             snapshot.node.rate_bypass().to_vec(),
@@ -2556,23 +2525,22 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         )
         .with_connections(settings.rate_connections())
         // The bar of a query over plain UDP, on the same count, which is the bar above where the
-        // file names none (`11-console-parity/06-transport-settings.md`, decision 313).
+        // file names none.
         .with_udp_queries(settings.rate_udp_queries_per_minute()),
-        // The window those limits count over, which `config` held to 1 to 60 minutes
-        // (`11-console-parity/06-transport-settings.md`).
+        // The window those limits count over, which `config` held to 1 to 60 minutes.
         rate_window: pipeline::rate::Window::of_minutes(settings.rate_window_minutes()),
         // The grouping of the clients of those limits, whose lengths `config` held to 8 to 32 and
-        // 32 to 128 (`11-console-parity/06-transport-settings.md`, "The prefix").
+        // 32 to 128.
         rate_prefix: pipeline::rate::Grouping::of_lengths(
             settings.rate_prefix().v4(),
             settings.rate_prefix().v6(),
         ),
         // The largest answer over UDP, and the size that each answer offers, which `handle` takes
-        // under the cap of the listener (`11-console-parity/06-transport-settings.md`).
+        // under the cap of the listener.
         edns_answer_payload: settings.edns_answer_payload(),
         // Both directions of the client subnet option: the bits sent and whether a trusted
-        // sender's option is honoured from `server.toml`, and who is trusted from `node.toml`
-        // (`05-recursive-resolver/08-ecs.md`). The declared network from `server.toml` too.
+        // sender's option is honoured from `server.toml`, and who is trusted from `node.toml`.
+        // The declared network from `server.toml` too.
         max_resolutions: usize::try_from(settings.max_concurrent_resolutions()).unwrap_or(256),
         subnets: tadoru_core::SubnetPolicy::new(
             settings.ecs_send(),
@@ -2581,15 +2549,13 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         )
         .with_network(settings.ecs_network()),
         // The load balancers that must send a PROXY protocol header, from `node.toml`, because
-        // they are neighbours of this machine (`08-encrypted-transports/07-proxy-protocol.md`).
+        // they are neighbours of this machine.
         proxy_protocol_from: snapshot.node.proxy_protocol_from().to_vec(),
         // The proxies whose HTTP header names the client, and the header. The listeners read them
-        // to decide, and `handle` checks each decision against the policy that admits the query
-        // (`08-encrypted-transports/07-proxy-protocol.md`).
+        // to decide, and `handle` checks each decision against the policy that admits the query.
         http_trust: snapshot.node.http_trust().clone(),
         http_client_header: Box::from(snapshot.node.http_client_header()),
-        // The encrypted endpoints this node names at `_dns.resolver.arpa`, from its listeners
-        // (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
+        // The encrypted endpoints this node names at `_dns.resolver.arpa`, from its listeners.
         designation: designation::of(snapshot),
         // The reload adds the flag of the listener set, which this function cannot reach.
         certificate_serves: None,
@@ -2597,7 +2563,7 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
 }
 
 /// How long the query log keeps a row and its hourly counts, and how much room it takes, from what
-/// a generation says (`11-query-log.md`, ADR-320).
+/// a generation says.
 fn retention(settings: &config::Server) -> Retention {
     const DAY: u64 = 24 * 60 * 60;
     Retention {
@@ -2608,7 +2574,7 @@ fn retention(settings: &config::Server) -> Retention {
 }
 
 /// The choice of the update check that `node` asks for: `None` while `update_check` is off, so an
-/// off check has no choice (decision 666), and else whether pre-releases count.
+/// off check has no choice, and else whether pre-releases count.
 fn update_choice(node: &config::Node) -> Option<tadoru_core::Prereleases> {
     node.update_check()
         .then(|| match node.update_prereleases() {
@@ -2631,8 +2597,7 @@ fn cache_policy(settings: &config::Server) -> (TtlLimits, cache::StaleLimits, us
             minimum: Ttl::new(settings.minimum_ttl()).unwrap_or(Ttl::ZERO),
             maximum: Ttl::new(settings.maximum_ttl()).unwrap_or(Ttl::ZERO),
             // The cache reads it under the lock of each shard, and `Cache::reload` at the commit of
-            // a revision drops each bare denial when it lowers the limit
-            // (`11-console-parity/05-resolver-and-forwarders.md`).
+            // a revision drops each bare denial when it lowers the limit.
             denial_without_soa: Ttl::new(settings.denial_without_soa_ttl()).unwrap_or(Ttl::ZERO),
         },
         stale,
@@ -2643,27 +2608,27 @@ fn cache_policy(settings: &config::Server) -> (TtlLimits, cache::StaleLimits, us
 /// Everything one generation changes about a running server.
 ///
 /// The write path calls [`Reload::bind_for`] before it publishes and
-/// [`Reload::commit`] after, both with its lock held (`07-hot-reload.md`). So
+/// [`Reload::commit`] after, both with its lock held. So
 /// the two never interleave with another command, and what is bound is what is
 /// served a moment later.
 /// The refusals that belong to this node rather than to a generation.
 ///
 /// Each reads a node-local setting. A build without the feature `console` refuses an address of
-/// `console_listen`, because it holds no console file (`10-web-console/01-console-listener.md`). A
+/// `console_listen`, because it holds no console file. A
 /// build with it serves the console there. An address of `api_listen` passes, and so does one of
 /// `console_listen` in a build with the feature, because its door carries TLS, and validation
-/// already asks it for a certificate source (ADR-018).
+/// already asks it for a certificate source.
 /// And a `[[forward]]` whose destination is one of this
 /// machine's own listeners is refused, because a query for that suffix would come back here and
-/// wait for itself (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+/// wait for itself.
 ///
 /// Neither can refuse a generation. `server.toml` is shared and every node runs the same copy, while
-/// `listen` and `api_listen` are node-local (`00-project/05-storage-layout.md`). So the next node's
+/// `listen` and `api_listen` are node-local. So the next node's
 /// answer to both questions is a different answer, and this runs in the preflight instead: after the
 /// generation is validated, before it becomes current here.
 ///
 /// The pair of `node.toml` and the zones for `acme_challenge = "dns-01"` is checked here too, on the
-/// zones of the snapshot, for the same reason (`09-authoritative-zones/09-acme-dns01.md`).
+/// zones of the snapshot, for the same reason.
 ///
 /// A free function rather than a method, so a test can call it with checked values instead of a
 /// whole snapshot and a bound listener. `cli` calls it as well: the command line activates a
@@ -2680,8 +2645,7 @@ pub(crate) fn node_refusals(
         return Err(api::refuse_console_not_served(*address));
     }
     // Each name of dns-01 must have a place for its record that the authority can read, so an
-    // order never spends a limit of the authority on a record that cannot stand
-    // (`09-authoritative-zones/09-acme-dns01.md`).
+    // order never spends a limit of the authority on a record that cannot stand.
     config::cross_file::acme_dns01(config_root, server, node, zones)
         .map_err(|refused| refused.to_string())?;
     not_held(node.outbound_addresses())?;
@@ -2689,7 +2653,7 @@ pub(crate) fn node_refusals(
         .map_err(|refused| refused.to_string())
 }
 
-/// Refuse a source address this machine does not hold (`05-recursive-resolver/09-outbound-network.md`).
+/// Refuse a source address this machine does not hold.
 ///
 /// A trial bind on a port the system picks, which is the question every query would ask. A reader
 /// that took such an address would fail every query from it, and the outage would start at a
@@ -2719,7 +2683,7 @@ fn nothing_served(clock: &tadoru_core::ClockGate) -> Arc<arc_swap::ArcSwap<tador
 }
 
 /// The warning for `setting` of `node`, which waits for a restart against `serving`. One line for
-/// each of the changes that wait (`10-web-console/03-settings-forms.md`).
+/// each of the changes that wait.
 fn warn_restart(setting: &str, node: &config::Node, serving: &tadoru_core::Serving) {
     let workers = node.udp_workers().count();
     if let Some(list) = tadoru_core::ListenList::ALL
@@ -2785,7 +2749,7 @@ fn warn_restart(setting: &str, node: &config::Node, serving: &tadoru_core::Servi
 
 struct Reload {
     /// What the stub zones that learn their servers kept in `stub.zone`, which each commit of the
-    /// start loads before the pipeline reloads (`09-authoritative-zones/07-zone-types.md`).
+    /// start loads before the pipeline reloads.
     learned: learned::Start,
     /// The trust store of this machine, read once at start, for the encrypted forwarders.
     trust: trust_store::TrustStore,
@@ -2806,10 +2770,10 @@ struct Reload {
     /// the tree again in a few queries.
     walking: std::sync::Mutex<Walking>,
     /// How far the wall clock is trusted, which one gate answers for the life of the process. Each
-    /// revision shortens its window (`07-dnssec-validation/05-clock-sanity-gate.md`).
+    /// revision shortens its window.
     clock: Arc<tadoru_core::ClockGate>,
     /// Which routes answer without the DNSSEC signatures, which the probe of each reload writes and
-    /// the health endpoint reads (`07-dnssec-validation/01-chain-of-trust.md`).
+    /// the health endpoint reads.
     signatures: Arc<tadoru_core::Signatures>,
     /// Where the probe of the routes runs.
     ///
@@ -2830,25 +2794,24 @@ struct Reload {
     /// The log file, which each commit turns on or off with the settings of `node.toml`.
     file: logging::FileSwitch,
     /// What the process serves that only a restart moves, which each commit writes and the API
-    /// reads for `waits_for_restart` (`10-web-console/03-settings-forms.md`).
+    /// reads for `waits_for_restart`.
     serving: Arc<arc_swap::ArcSwap<tadoru_core::Serving>>,
     /// The place of the query log that the start asked for, set once after the reconcile of the
     /// start. Each commit serves it as it is, so a revision that changes the place waits for a
-    /// restart (`11-console-parity/04-logs-and-stats.md`, task 19d, review QP-P-004).
+    /// restart.
     telemetry: std::sync::OnceLock<tadoru_core::TelemetryServed>,
     /// The store of the accounts, whose gauge of the cut of its log is set again once the recorder
-    /// of metrics is installed (ADR-328 point 3). `None` in the tests that build no store.
+    /// of metrics is installed. `None` in the tests that build no store.
     auth: Option<Arc<state::AuthStore>>,
     /// The handles of the outbound proxy of the run, which each commit gives the routes of its
-    /// revision (`11-console-parity/08-outbound-proxy.md`, task 15).
+    /// revision.
     ways: outbound_ways::Ways,
-    /// The update check, which each commit turns on or off by `update_check`, and the stop closes
-    /// (`11-console-parity/09-update-check.md`). `None` in the tests that build no check.
+    /// The update check, which each commit turns on or off by `update_check`, and the stop closes.
+    /// `None` in the tests that build no check.
     release_check: Option<release_check::ReleaseCheck>,
 }
 
-/// What the check half of the preflight built, for the bind half of the same snapshot
-/// (`10-web-console/03-settings-forms.md`).
+/// What the check half of the preflight built, for the bind half of the same snapshot.
 struct Checked {
     /// The certificate of the TLS listeners, built once.
     certificate: listeners::Built,
@@ -2883,7 +2846,7 @@ impl Reload {
     }
 
     /// Close the update check for the stop, so a revision that commits during the stop starts no
-    /// check (review UC-P-003).
+    /// check.
     fn close_release_check(&self) {
         if let Some(release_check) = &self.release_check {
             release_check.close();
@@ -2919,10 +2882,10 @@ impl Reload {
         // Beside the bind rather than in `node_refusals`, because the owner rule asks which account
         // runs the server. The command line runs as whoever typed it, and it binds nothing either.
         // The files are judged whenever they are named, so a bad file is a refused revision rather
-        // than a failed handshake (`08-encrypted-transports/01-dot.md`).
+        // than a failed handshake.
         let certificate = self.listeners.certificate_for(snapshot)?;
         // Each device that the binds of now do not hold, on port 0 and closed at once, so a dry
-        // run probes it too (`11-console-parity/06-transport-settings.md`).
+        // run probes it too.
         self.listeners.probe_devices(&snapshot.node)?;
         Ok(Checked { certificate })
     }
@@ -2937,7 +2900,7 @@ impl Reload {
     /// hints are the same, and the walk remembered for the next generation.
     fn settings_for(&self, snapshot: &config::Snapshot) -> pipeline::Settings {
         // The grace window of this revision. It only moves earlier, so a verdict never goes back
-        // from `Assumed` to `Unconfirmed` (`07-dnssec-validation/05-clock-sanity-gate.md`).
+        // from `Assumed` to `Unconfirmed`.
         self.clock.shorten(snapshot.node.clock_grace());
         let mut walking = match self.walking.lock() {
             Ok(walking) => walking,
@@ -2953,7 +2916,7 @@ impl Reload {
         let settings = self.with_certificate(build_settings(snapshot, &walking));
         // A link is an answer, so it lives as long as the answers of its generation. A reload that
         // moves the cache generation gets a new store, and one that does not keeps the links it
-        // proved (`07-dnssec-validation/01-chain-of-trust.md`). Asked with the settings built, and
+        // proved. Asked with the settings built, and
         // the store it names is replaced before they are put in force.
         if self.service.moves_cache_generation(&settings) {
             walking.chain = Arc::new(resolver::Chain::default());
@@ -2997,8 +2960,8 @@ impl Reload {
         self.metrics.get().is_some()
     }
 
-    /// Put in force the zones that an update published, and keep every other part of the revision
-    /// (`09-authoritative-zones/05-dynamic-updates.md`). The query path takes the zones and the
+    /// Put in force the zones that an update published, and keep every other part of the revision.
+    /// The query path takes the zones and the
     /// designation through [`DnsService::reload_zones`], which keeps the forwarders, the questions
     /// in flight and the flattened sets. The discovery part of the health report follows too. Both
     /// read the address of `tls_server_name` from a zone, so an update of that name moves them.
@@ -3031,11 +2994,11 @@ impl Reload {
         // The routes of the outbound proxy, for ACME, the update check and the try of the next
         // change of its password. Before the publish of the revision, which wakes the task of ACME,
         // so no request of the revision goes on the routes of the one before. The forwarders take
-        // theirs with the settings of the pipeline below (`08-outbound-proxy.md`, task 15).
+        // theirs with the settings of the pipeline below.
         //
         // The update check around them: a revision that turns it off stops it before the routes
         // change, so a page of the check never starts on the routes of a revision that has it off,
-        // and a revision that turns it on starts it after, on its own routes (review UC-P-002).
+        // and a revision that turns it on starts it after, on its own routes.
         let check = update_choice(&snapshot.node);
         if check.is_none() {
             self.apply_release_check(None);
@@ -3052,8 +3015,8 @@ impl Reload {
         // The log's privacy first, before anything else reads the new generation. A query
         // that started under the old policy carries what that policy allowed, and it can
         // finish at any moment during this function. The writer is the last thing before the
-        // disk, so tightening it first is what stops that query's name reaching a row
-        // (`11-query-log.md`, `12-privacy-levels.md`). The other order left a window that
+        // disk, so tightening it first is what stops that query's name reaching a row.
+        // The other order left a window that
         // wrote a name after `store_names` went false. Found by review.
         if let Some(queries) = &self.queries {
             queries.reload(
@@ -3137,7 +3100,7 @@ impl Reload {
                 // And the gauges of the lists of differences of the zones in force.
                 self.service.note_differences();
                 // And the state of the cut of the log of the accounts, which the start set
-                // before the recorder ran (AZ-A-008).
+                // before the recorder ran.
                 if let Some(auth) = &self.auth {
                     auth.publish_log_cut();
                 }
@@ -3167,7 +3130,7 @@ impl Reload {
 
         // The probe of each route, after the pipeline took this generation's upstreams. It asks the
         // network, so it runs in a task of its own: this function holds the write lock, and a slow
-        // upstream must not hold it (`07-dnssec-validation/01-chain-of-trust.md`).
+        // upstream must not hold it.
         {
             let service = self.service.clone();
             let found = Arc::clone(&self.signatures);
@@ -3191,8 +3154,8 @@ impl Reload {
 /// Serve until a listener stops.
 ///
 /// Reloading is not here: it happens inside the write path, under its lock, so
-/// that a change is one ordered step rather than a task waking up later
-/// (`07-hot-reload.md`). What is left for this to do is report the failure that
+/// that a change is one ordered step rather than a task waking up later.
+/// What is left for this to do is report the failure that
 /// ends the process.
 /// The shared parts of one running server.
 ///
@@ -3211,8 +3174,7 @@ struct Parts<'a> {
     /// When the body behind each set that loaded from disk arrived.
     ///
     /// From the artifacts themselves rather than from the record of the last pass, which after a
-    /// restart can be about a body that never reached the disk
-    /// (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+    /// restart can be about a body that never reached the disk.
     loaded: std::collections::BTreeMap<blocklist::SourceId, i64>,
     /// The API's end of the channel the cache routes travel over.
     cache: api::cache::CacheControl,
@@ -3248,10 +3210,10 @@ struct Parts<'a> {
     serving: Arc<arc_swap::ArcSwap<tadoru_core::Serving>>,
     /// The reader of the ring of recent lines of the log, for `GET /api/logs`.
     logs: api::logs::Reader,
-    /// The queue of updates of the query path, which a due expiry sweep gives way to (ADR-081).
+    /// The queue of updates of the query path, which a due expiry sweep gives way to.
     updates: pipeline::UpdateQueue,
     /// The password of the outbound proxy that the fetches of the lists read, which the secret task
-    /// sets (`11-console-parity/08-outbound-proxy.md`, task 15).
+    /// sets.
     lists_password: blocklist_sources::Password,
 }
 
@@ -3263,8 +3225,8 @@ type ZoneHandles = (
 );
 
 /// The handles of the zone routes of the API over what `service` publishes with each policy that
-/// it puts in force, and `anames`, the reading end of [`aname_handles`]
-/// (`09-authoritative-zones/07-zone-types.md`). Built in one place, so a test holds the wiring.
+/// it puts in force, and `anames`, the reading end of [`aname_handles`].
+/// Built in one place, so a test holds the wiring.
 /// Review found that nothing held it.
 fn zone_handles(
     service: &DnsService,
@@ -3324,10 +3286,10 @@ async fn run(
     held_for_tests("TADORU_TEST_HOLD_IN_RUN");
     // The management API, on a socket in the runtime directory. Not a port: an
     // interface that can change what a network resolves has no business being
-    // reachable from that network by default (`09-http-api.md`).
+    // reachable from that network by default.
     // The blocklist sources, fetched on their own timer. It is not a listener: a source that
     // cannot be fetched is a warning and the server keeps answering, so this task is spawned
-    // and never awaited (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+    // and never awaited.
     // A machine with no usable certificate store fetches nothing over HTTPS, and it can still
     // read a file source in its own config root. So the fetcher is optional rather than a gate
     // on the whole task. Found by review.
@@ -3340,13 +3302,12 @@ async fn run(
     };
 
     // What the last pass over each source did, in memory. The refresh task publishes it, and both
-    // the health line and the gauges read it without a lock and without a file
-    // (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+    // the health line and the gauges read it without a lock and without a file.
     let records: Arc<arc_swap::ArcSwap<blocklist::record::Records>> = Arc::new(
         arc_swap::ArcSwap::from_pointee(blocklist::record::Records::new()),
     );
     // One pass over the sources at a time. The refresh task holds it for a sweep, and a refresh
-    // somebody asks for is refused while it does (`02-atomic-list-compilation.md`).
+    // somebody asks for is refused while it does.
     let passing = Arc::new(blocklist_sources::Passing::new());
     // Whether that task is still running. A report of numbers nobody keeps current reads exactly
     // like a report of numbers somebody does, so the route that answers them asks this first. Found
@@ -3354,8 +3315,7 @@ async fn run(
     let refreshing = Arc::new(std::sync::atomic::AtomicBool::new(true));
 
     // What one pass over one source needs, held by the refresh task and by the API. A refresh
-    // somebody asks for is the same pass with the same publishing rules, so it is the same handle
-    // (`02-atomic-list-compilation.md`).
+    // somebody asks for is the same pass with the same publishing rules, so it is the same handle.
     let refresher = Arc::new(blocklist_sources::Refresher::new(
         Arc::clone(live),
         Arc::clone(manager),
@@ -3363,16 +3323,14 @@ async fn run(
         Arc::clone(compiled),
         Arc::clone(&records),
         Arc::clone(&passing),
-        // Each pass takes the routes of its revision, and each hop the password of now
-        // (`11-console-parity/08-outbound-proxy.md`, task 15).
+        // Each pass takes the routes of its revision, and each hop the password of now.
         lists_password,
     ));
 
-    // What the expiry sweep last knew of each zone, which its task publishes and the API reads
-    // (task 22).
+    // What the expiry sweep last knew of each zone, which its task publishes and the API reads.
     let expiry_report: Arc<arc_swap::ArcSwap<tadoru_core::ExpiryReport>> = Arc::default();
     // The zone clock of this run, started once on the active generation, and its tick once a
-    // minute (task 18 of `11-console-parity/01-zone-editing.md`). The expiry sweep reads it.
+    // minute. The expiry sweep reads it.
     let zone_clock = zone_clock::start(
         &manager.roots().state.path,
         &live.snapshot().zones,
@@ -3432,7 +3390,7 @@ async fn run(
     // waits on the socket gets no answer and changes nothing (review R-NTB2-001). Nothing from
     // this look to the serve below waits, so a later signal is one that came while the server ran
     // (review R-NTS-001): `begin` and the reports spawn tasks; the snapshot is a pointer; a log
-    // line goes into the queue of the log, which never waits (ADR-326); `serve_doors` swaps one
+    // line goes into the queue of the log, which never waits; `serve_doors` swaps one
     // pointer under the write lock of its channel, which a door holds for the copy of a pointer
     // alone; and the socket of the API is spawned, not served here.
     if let Some(signal) = stops.pending() {
@@ -3442,7 +3400,7 @@ async fn run(
     }
     begin();
     // The expiry sweep, on the zone clock of this run, after the updates and the timer of the
-    // checkpoints began (task 21 of `11-console-parity/01-zone-editing.md`). It stops before the
+    // checkpoints began. It stops before the
     // clock does.
     let sweeping = expiry_sweep::start(expiry_sweep::Sweeper::new(
         Arc::clone(manager),
@@ -3535,7 +3493,7 @@ async fn run(
     // from here on (review SC21-P-005). Then the zone clock, before the process ends. A resume that
     // comes after it is refused, so no write of the zone clock follows its stop. No test drives
     // `run`, so this call of `wind_down` is held by review alone; the tests of `wind_down` hold
-    // what it does (review UC-Y-102).
+    // what it does.
     wind_down(update_check, async {
         stops.begin_stop();
         sweeping.stop().await;
@@ -3548,7 +3506,7 @@ async fn run(
 /// The stop of a run once it is chosen: the update check closes for good, and then `waits` runs,
 /// the waits of the stop. A writer that one of them waits for can commit a revision that turns
 /// the check on, and that revision starts no check, so nothing of the check goes out while the
-/// stop waits (reviews UC-X-101 and UC-A-102).
+/// stop waits.
 async fn wind_down(
     check: Option<&release_check::ReleaseCheck>,
     waits: impl std::future::Future<Output = ()>,
@@ -3809,7 +3767,7 @@ fn collected(collector: &Collector, log: &logging::Pipe, ready: std::sync::mpsc:
     drop(ready);
     let signal = runtime.block_on(async {
         // A test holds the collector here, before its first read, so a look of the start reads
-        // the first signal and the stop begins on it while the collector waits (task 6c). The
+        // the first signal and the stop begins on it while the collector waits. The
         // hold waits on the runtime, whose driver marks the streams all the while, as it does
         // when the runtime of the server stopped.
         held_for_tests_async("TADORU_TEST_HOLD_COLLECTOR").await;
@@ -4104,7 +4062,7 @@ fn install_metrics(address: SocketAddr) -> Result<(), Box<dyn std::error::Error>
 /// What a start says when it cannot adopt the configuration files as its first revision.
 ///
 /// The next start judges the files again, so a cause outside them, such as a build without the
-/// console or a port in use, ends once it is put right (ADR-199).
+/// console or a port in use, ends once it is put right.
 fn refuse_adoption(error: &config::CommandError) -> String {
     format!(
         "the configuration files were not adopted, so nothing was started: {error}. Put it right \
@@ -4160,15 +4118,15 @@ mod tests {
     /// The update check through the commit of a revision and the start (`09-update-check.md`,
     /// task 7).
     pub(crate) mod update_check;
-    /// `recursion_parallel` through the binary (11.05 task 10). The routes of the walk need debug
+    /// `recursion_parallel` through the binary. The routes of the walk need debug
     /// assertions.
     #[cfg(debug_assertions)]
     mod walk_groups;
 
     /// A task that panics is named by its id and how it ended, in the text form and the JSON form
     /// of the real log, and the message of the panic, with a sentinel, stays out (task 8s, kind
-    /// K5). The panic is real, from a task of tokio, and the line comes from the sink of the stop
-    /// (review LS3-F-002). Break: the `JoinError` logged in `did_not_stop`.
+    /// K5). The panic is real, from a task of tokio, and the line comes from the sink of the stop.
+    /// Break: the `JoinError` logged in `did_not_stop`.
     #[tokio::test(flavor = "current_thread")]
     async fn a_task_that_panics_is_logged_by_its_id_alone() {
         #[allow(clippy::panic)]
@@ -4417,7 +4375,7 @@ mod tests {
     }
 
     /// A refused adoption says that the files were not adopted, gives the reason, and says that the
-    /// next start judges them again (ADR-199).
+    /// next start judges them again.
     #[test]
     fn a_refused_adoption_says_what_was_not_done() {
         let refused = config::CommandError::Stopping;
@@ -5031,7 +4989,7 @@ mod tests {
     /// The forwarders take the routes of the `node.toml` of their revision: with a proxy and the
     /// kinds of the defaults they go direct, and with `forwarders` added to `outbound_proxy_for`
     /// each entry goes through the proxy, a plain one over TCP, and the routes of the pipeline are
-    /// those of the node (task 15 of `08-outbound-proxy.md`, decision 337). Break: build the
+    /// those of the node. Break: build the
     /// forwarders with `Routes::direct()`.
     #[test]
     fn the_forwarders_take_the_routes_of_the_node() {
@@ -5211,8 +5169,7 @@ mod tests {
     }
 
     /// The OPT record of a forwarded query and of a query of the walk offers
-    /// `edns_upstream_payload`, 1232 where the file names none
-    /// (`11-console-parity/06-transport-settings.md`).
+    /// `edns_upstream_payload`, 1232 where the file names none.
     #[tokio::test]
     async fn each_upstream_query_offers_the_setting() {
         for (text, size) in [
@@ -5438,7 +5395,7 @@ mod tests {
         }
     }
 
-    /// A large answer arrives whole (review EU-C-003). At 4096, an answer of 240 addresses, near
+    /// A large answer arrives whole. At 4096, an answer of 240 addresses, near
     /// 4 KB, comes over UDP and is read whole, with no query over TCP. At 1232 the server cuts the
     /// same answer with TC, and the client reads it whole over TCP.
     #[tokio::test]
@@ -5883,8 +5840,8 @@ mod tests {
     /// sources it named, in that order, and the answer it did not write.
     ///
     /// `config` checks one file at a time, so this function is the only place where a group
-    /// of `clients.toml` meets the sources of `blocking.toml`
-    /// (`docs/04-blocking-and-first-deploy/06-client-groups.md`). Found by review: nothing
+    /// of `clients.toml` meets the sources of `blocking.toml`.
+    /// Found by review: nothing
     /// tested it, and a group resolving to the wrong list blocks the wrong machines.
     #[test]
     fn each_group_gets_the_keys_of_the_sources_it_named() {
@@ -5976,15 +5933,14 @@ mod tests {
         assert_eq!(kids.sources[0].inputs, named.inputs());
 
         // The pattern rule named one group, so that group carries it and no other does. The
-        // lookup is by name, which is what stops a rule landing on the wrong group
-        // (`04-blocking-and-first-deploy/07-regex-rules.md`).
+        // lookup is by name, which is what stops a rule landing on the wrong group.
         assert!(!kids.patterns.is_empty(), "the group's rule went missing");
         assert!(default.patterns.is_empty(), "a rule reached another group");
         assert!(guest.patterns.is_empty(), "a rule reached another group");
     }
 
     /// The query path learns whether a listener of `node.toml` reads `encrypted_allow_recursion`,
-    /// which the lookup of an ANAME behind a forward checks (`09-authoritative-zones/03-aname.md`).
+    /// which the lookup of an ANAME behind a forward checks.
     #[test]
     fn the_query_path_learns_whether_an_encrypted_listener_answers() {
         let settings = |text: &str| {
@@ -6007,8 +5963,7 @@ mod tests {
 
     /// `dnssec_validation` gives the query path a validator, with the gate this process built,
     /// the grace names of `node.toml`, and the `dnssec_sha1` and `aggressive_nsec` of
-    /// `server.toml`. Off leaves it without one, and the server works as phase 06 did
-    /// (`07-dnssec-validation/01-chain-of-trust.md`).
+    /// `server.toml`. Off leaves it without one, and the server works as phase 06 did.
     #[test]
     fn the_dnssec_switch_gives_the_query_path_a_validator() {
         let snapshot = |text: &str| {
@@ -6066,7 +6021,7 @@ mod tests {
 
     /// `edns_answer_payload` of `server.toml` reaches the policy of each revision, and the cap that
     /// the listeners pass holds its largest value, so the setting alone decides the size of an
-    /// answer over UDP (`11-console-parity/06-transport-settings.md`).
+    /// answer over UDP.
     #[test]
     fn the_answer_size_reaches_the_policy_under_the_cap() {
         let settings = |text: &str| {
@@ -6179,7 +6134,7 @@ mod tests {
 
     /// A server of one node answers IXFR with the differences that it published, and keeps the
     /// lists that those answers read; a server that sends whole zones keeps none, so the gate and
-    /// the lists never disagree (`12-zone-replication/03-ixfr.md`, task 15b). Break: the gate
+    /// the lists never disagree. Break: the gate
     /// `Whole` in `build_settings`, or the lists of `Whole` kept.
     #[test]
     fn a_server_of_one_node_answers_ixfr_with_its_differences() {
@@ -6296,8 +6251,7 @@ mod tests {
     /// takes a value the code does not fall back to by accident. One group then overrides each
     /// setting the other way. Found by Codex review, which found the resolution in
     /// `build_groups` tested nowhere: the pipeline tests build a `Group` by hand, and the
-    /// config tests stop at `GroupConfig`
-    /// (`docs/04-blocking-and-first-deploy/09-bypass-prevention.md`).
+    /// config tests stop at `GroupConfig`.
     #[test]
     fn a_group_inherits_or_overrides_the_two_built_in_answers() {
         let blocking = {
@@ -6973,8 +6927,7 @@ mod tests {
 
     /// A commit that gives a served address another device warns once, with each address that is
     /// served with another device and the device it keeps, and `Serving` keeps the device of the
-    /// bind. A commit that gives back the device that runs warns no more
-    /// (`11-console-parity/06-transport-settings.md`, task 14b).
+    /// bind. A commit that gives back the device that runs warns no more.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_commit_warns_for_a_new_device_of_a_served_address() {
@@ -7229,8 +7182,8 @@ mod tests {
         assert!(held(saved), "a refused check gave back what the save bound");
     }
 
-    /// The dry run of a change runs the check half of the preflight and not its bind half
-    /// (`10-web-console/03-settings-forms.md`). A certificate file that does not read is refused by
+    /// The dry run of a change runs the check half of the preflight and not its bind half.
+    /// A certificate file that does not read is refused by
     /// the dry run and by the save in the same words. A new listener on a port that the test holds
     /// passes the dry run, and the port stays the test's, while the save of it is refused.
     #[test]
@@ -7516,8 +7469,7 @@ mod tests {
     }
 
     /// The settings of a revision carry its stub zones and the rules of their routes, the same
-    /// stubs rather than a copy, so a request routes to the stubs that the revision checked
-    /// (`09-authoritative-zones/07-zone-types.md`).
+    /// stubs rather than a copy, so a request routes to the stubs that the revision checked.
     #[test]
     fn the_settings_carry_the_stubs_of_the_revision() {
         let apex = dns_proto::Name::from_text("lab.example").unwrap();
@@ -7560,8 +7512,8 @@ mod tests {
     }
 
     /// A server in forward mode gets a walk for its stub zones alone, with no root hints, and a
-    /// recursive server gets none, because its walk from the root is the one the stubs take
-    /// (`09-authoritative-zones/07-zone-types.md`). A walk bound to a stub from that base walks
+    /// recursive server gets none, because its walk from the root is the one the stubs take.
+    /// A walk bound to a stub from that base walks
     /// nothing outside the stub.
     #[tokio::test]
     async fn a_forwarding_revision_gets_a_walk_for_its_stubs_alone() {

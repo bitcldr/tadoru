@@ -1,5 +1,5 @@
 //! The schedule of the expiry sweep, pure, and its task on paused time with a fake host clock and a
-//! real manager (task 21 of `11-console-parity/01-zone-editing.md`).
+//! real manager.
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -305,7 +305,7 @@ fn an_outcome_that_waits_ends_at_a_publish_or_a_clock_event() {
     }
 }
 
-/// One warning of a key a day at most (decision 545), each key apart, and the time of the last
+/// One warning of a key a day at most, each key apart, and the time of the last
 /// warning of a key is kept whatever comes between, so reasons that alternate do not repeat a
 /// warning within the day (review ES22-P-010).
 #[test]

@@ -13,7 +13,7 @@ type SwitchFieldProps = {
   onCheckedChange: (on: boolean) => void
 }
 
-// A switch with its label and its help beside it (03-design-system.md, "Layout", ADR-086). The
+// A switch with its label and its help beside it. The
 // switch sits in the middle of a box as high as the first line of its label, 1.25rem, so the switch
 // and the label share that line, also where the label wraps. The help starts under the label, not
 // under the switch.

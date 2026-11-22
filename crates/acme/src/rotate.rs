@@ -1,6 +1,5 @@
 //! The rotation of the account key through `keyChange` (RFC 8555 section 7.3.5), which
-//! `tadoru acme rotate-account-key` runs while the server is stopped
-//! (`08-encrypted-transports/06-acme.md`).
+//! `tadoru acme rotate-account-key` runs while the server is stopped.
 //!
 //! The new key goes to `key.next.pem` before the authority is asked. So a key that the authority
 //! takes is always on the disk. A rotation that stops in the middle leaves that file, and the next

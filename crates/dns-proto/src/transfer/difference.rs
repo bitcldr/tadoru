@@ -1,5 +1,5 @@
 //! [`Difference`]: one difference sequence of an IXFR answer (RFC 1995 section 4), and the checks
-//! that make one (`docs/12-zone-replication/03-ixfr.md`, "The differences of a zone").
+//! that make one.
 
 use std::collections::HashSet;
 
@@ -188,7 +188,7 @@ impl Difference {
     /// undercount, as [`Record::heap_bound`] gives one: each block at its capacity, rounded the way
     /// an allocator rounds it. Like [`Record::heap_bound`], it leaves out the value itself, which
     /// sits where its holder keeps it. A holder of a `Vec<Arc<Difference>>` charges the slots of
-    /// its vector and the block of each `Arc` apart (`03-ixfr.md`, task 13).
+    /// its vector and the block of each `Arc` apart.
     pub fn heap_bound(&self) -> usize {
         let list = |list: &Vec<Record<'static>>| {
             sum([

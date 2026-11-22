@@ -85,7 +85,7 @@ pub struct Written {
 pub enum Untaken {
     /// The list would pass its bound: `total` is what it would hold, `bound` what one revision
     /// carries. For names, the import stops at the first name past the bound, so `total` is
-    /// `bound + 1`, the least that it would hold (review IR-A-002). For patterns it is the whole
+    /// `bound + 1`, the least that it would hold. For patterns it is the whole
     /// count.
     TooMany {
         /// How many entries the list would hold after the import, at least.
@@ -95,7 +95,7 @@ pub enum Untaken {
     },
     /// A `;reply=IP` rule where `blocking.toml` names no `block_v4` or `block_v6`, so no address
     /// answers it. `line` is the line of the file that holds the rule, counted as the reader
-    /// counts them, comments and blank lines included (review IR-P-003).
+    /// counts them, comments and blank lines included.
     NoAddress {
         /// The line of the file, counting from one.
         line: usize,
@@ -146,8 +146,7 @@ fn no_address(line: usize) -> String {
 /// What an export writes: the manual entries of one list, one name per line, sorted.
 ///
 /// The entries only. The names inside a source belong to the source, and writing two million
-/// of them makes a copy of somebody else's list with the provenance stripped off
-/// (`04-blocking-and-first-deploy/01-blocklist-engine.md`).
+/// of them makes a copy of somebody else's list with the provenance stripped off.
 ///
 /// A function of the entries and nothing else, so a test reads the text rather than capturing
 /// standard output.
@@ -304,7 +303,7 @@ pub struct Names {
 }
 
 /// The names a file of names holds, each once, or the first line that is not one: [`names_in`]
-/// with a bound on what it keeps, for `POST /api/blocking/import` (review IR-A-002).
+/// with a bound on what it keeps, for `POST /api/blocking/import`.
 ///
 /// A repeated name is counted rather than kept. The read stops at the name past
 /// [`blocking::MAX_ENTRIES`] different names, because no list can take that file, whatever it
@@ -390,7 +389,7 @@ fn listed(
         }
         adding.push(text);
         // Refused at the first name past the bound, rather than after every name of the file is
-        // compared and copied (review IR-A-002).
+        // compared and copied.
         let total = held.len() + adding.len();
         if total > blocking::MAX_ENTRIES {
             return Err(Untaken::TooMany {
@@ -450,8 +449,7 @@ pub struct Pattern {
     /// Whether the line asked for an address answer.
     ///
     /// A common blocker's `;reply=IP` means the address that server answers with, and a rule here names
-    /// its own address. So the line says it wants one and the file says which
-    /// (`04-blocking-and-first-deploy/07-regex-rules.md`).
+    /// its own address. So the line says it wants one and the file says which.
     pub address: bool,
 }
 
@@ -535,7 +533,7 @@ pub fn rules_in(body: &[u8]) -> Result<Vec<Pattern>, Refused> {
                     said_reply = true;
                     // The three blocker answers this server has a mode for. `NODATA` is not
                     // `zero`: `zero` answers the null address for A and AAAA, and NODATA
-                    // answers no records at all (`04-blocking-responses.md`).
+                    // answers no records at all.
                     if value.eq_ignore_ascii_case("NXDOMAIN") {
                         rule.mode = Some(tadoru_core::Blocked::NxDomain);
                     } else if value.eq_ignore_ascii_case("NODATA") {
@@ -588,7 +586,7 @@ pub fn rules_in(body: &[u8]) -> Result<Vec<Pattern>, Refused> {
         // Every check `blocklist` can make on one rule, which includes compiling the pattern.
         // So a blocker pattern using a construct this engine has none of, such as a
         // backreference, names its own line here rather than failing the whole file later
-        // with no line number (`07-regex-rules.md`).
+        // with no line number.
         rule.check()
             .map_err(|error| unread(at, format!("is not a rule this server can use: {error}")))?;
         rules.push(Pattern { at, rule, address });
@@ -606,7 +604,7 @@ pub fn rules_in(body: &[u8]) -> Result<Vec<Pattern>, Refused> {
 ///
 /// A negated type, which a common blocker writes as `!A`, is refused rather than approximated. There is
 /// no field here for "every type but this one", and reading it as "this one" inverts what the
-/// rule did (`07-regex-rules.md`).
+/// rule did.
 fn types_in(value: &str, at: usize) -> Result<Vec<blocklist::RecordType>, Refused> {
     if value.trim().is_empty() {
         return Err(unread(at, "names `querytype` with no type after it"));
@@ -1114,8 +1112,8 @@ mod tests {
     }
 
     /// The bound of the names is met at the first name past it, and the read of a route keeps each
-    /// name once and stops at the name past the bound, before a later line it would refuse
-    /// (review IR-A-002). Its repeats count as there already, as `with_names` counts them.
+    /// name once and stops at the name past the bound, before a later line it would refuse.
+    /// Its repeats count as there already, as `with_names` counts them.
     #[test]
     fn the_read_of_a_route_stops_at_the_bound() {
         let max = blocking::MAX_ENTRIES;

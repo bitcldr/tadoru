@@ -1,5 +1,5 @@
 // The walk of the pages of a list that the server gives newest first, with
-// the cursor `before` (ADR-053).
+// the cursor `before`.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 

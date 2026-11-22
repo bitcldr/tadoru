@@ -1,4 +1,4 @@
-//! The times of aging (ADR-156) through the applier: a time carried through a replacement over a
+//! The times of aging through the applier: a time carried through a replacement over a
 //! crash and a restart, and a checkpoint after a carry (A1a4 of `10-dynamic-updates-later.md`).
 //! The kept layout and the whole export both write the time of each record of the head, since
 //! A2b-4 and A2b-3.
@@ -265,7 +265,7 @@ fn served(live: &Live) -> zone::Zone {
 }
 
 /// A change of times alone that does not grow the bound of the text passes the room of a zone past
-/// a cap by its bound, where its export after still fits (ADR-156 point 3, ADR-094). The marked
+/// a cap by its bound, where its export after still fits. The marked
 /// zone is at a cap of one master file set to its export, below its bound. A new time of `www` and
 /// a clear of it pass, and carry the bound before, or the bound less 32. A set on the static `ns`
 /// grows the bound by 32 and is refused, and so is an update that keeps the length of the export.

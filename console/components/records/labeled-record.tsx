@@ -14,7 +14,7 @@ type LabeledRecordProps = {
 
 // A record as a line of a zone file, with the label of each part before it:
 // Name, TTL with its tip, Type with the tip of the type, and Data for the whole
-// data (03-design-system.md, "Words"). labeledParts leaves out a part that
+// data. labeledParts leaves out a part that
 // the line does not have. The labels use the interface face in
 // muted-foreground, and the values the mono face. The parts wrap, and each
 // value wraps anywhere, so the line fits 360 px.

@@ -38,7 +38,7 @@ export type Form = {
   refusal: Refusal | null
   // The last save gave no outcome, and its key waits on the draft.
   unknown: boolean
-  // The run of the dry run of the review (ADR-036).
+  // The run of the dry run of the review.
   run: CheckRun
 }
 

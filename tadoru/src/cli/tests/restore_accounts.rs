@@ -1,5 +1,5 @@
 //! Tests of a restore against the commands that can run beside it: a start, a run of the same
-//! archive, and the account commands (ADR-176). Each runs the other command at a named point of
+//! archive, and the account commands. Each runs the other command at a named point of
 //! the first, on its thread or on another one that it waits for, so the interleaving is the same
 //! at each run.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]

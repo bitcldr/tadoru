@@ -179,7 +179,7 @@ fn stop_at_start(dir: &tempfile::TempDir, now: i64) -> Option<String> {
 
 /// What a statement reports of the next start, from the row of the apex as the serial witness holds
 /// it: a row ahead of the zone moves it past the row; a fenced row, a row past the bound, a row
-/// with the mark of a spent history (task 11g2) and a lost history with no row each name their stop
+/// with the mark of a spent history and a lost history with no row each name their stop
 /// and its way out; and a frozen zone behind its row names the thaw with `--serial-bump`. Each stop
 /// is the text that the next start publishes, word for word, since both come from the same
 /// functions (A-002). The controls are the rows at the head of the earlier tests, which serve.
@@ -209,7 +209,7 @@ fn a_statement_reports_each_stop_that_remains() {
             "DELETE FROM witness; UPDATE store SET history_lost = 1",
             STOP_HISTORY_LOST,
         ),
-        // The mark of a spent history, on a row with room as a hand edit leaves it (task 11g2).
+        // The mark of a spent history, on a row with room as a hand edit leaves it.
         ("UPDATE witness SET spent_at = 100", STOP_BOUND),
     ] {
         let dir = in_doubt();

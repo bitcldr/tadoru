@@ -44,8 +44,7 @@ pub const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The most of the interval that jitter adds, as a fraction.
 ///
-/// Every Tadoru fetching one list at midnight is a bill somebody else pays
-/// (`01-blocklist-engine.md`).
+/// Every Tadoru fetching one list at midnight is a bill somebody else pays.
 const JITTER: u32 = 10;
 
 /// How long one fetch may take.
@@ -57,8 +56,7 @@ pub enum Outcome {
     /// The body was read and compiled, and this is what it held.
     ///
     /// The checksum is the body's, so a pass can see two sources holding one list. Two names for
-    /// one list counts its names twice in every report, which is a mistake and not a hazard
-    /// (`02-atomic-list-compilation.md`).
+    /// one list counts its names twice in every report, which is a mistake and not a hazard.
     Read {
         counts: Counts,
         body: blocklist::Checksum,
@@ -77,7 +75,7 @@ pub enum Outcome {
         /// The expiry the publisher declared in the body's own header, in minutes.
         ///
         /// What shortens this source's interval, where the publisher asks for less than the
-        /// configuration does (`02-atomic-list-compilation.md`).
+        /// configuration does.
         expires: Option<u32>,
         /// When the body this compiled arrived, in seconds since the epoch.
         ///
@@ -101,16 +99,15 @@ pub enum Outcome {
     /// The body arrived and is not a list this server will use.
     ///
     /// The gate's own value rather than its message. The attempt record and the API both carry the
-    /// numbers, and turning them into a sentence here would leave nothing to carry
-    /// (`02-atomic-list-compilation.md`). Found by review.
+    /// numbers, and turning them into a sentence here would leave nothing to carry.
+    /// Found by review.
     Refused {
         why: gate::Refusal,
         /// The body a gate refused, where this server read one whole.
         ///
         /// It is what `tadoru blocklist accept` names, and what makes a source publishing the same
         /// refused body every hour one line in a record rather than a mystery. `None` where the
-        /// refusal happened before a whole body arrived, which is the size gate
-        /// (`02-atomic-list-compilation.md`).
+        /// refusal happened before a whole body arrived, which is the size gate.
         body: Option<blocklist::Checksum>,
         /// The expiry the publisher declared in the body this refused, in minutes.
         ///
@@ -123,7 +120,7 @@ pub enum Outcome {
     /// The source could not be reached at all.
     Unreachable(String),
     /// The list file of a source with a `path` is not in the revision that runs, or does not read
-    /// as the revision recorded it (review LA-A-006).
+    /// as the revision recorded it.
     ///
     /// A revision is immutable, so a file that it does not hold is not there half a minute later
     /// either, and a damaged generation stays damaged until somebody restores it. So this waits the
@@ -140,8 +137,8 @@ pub enum Outcome {
 
 /// How long until this source is read again.
 ///
-/// Three numbers, and the order between them is the rule
-/// (`02-atomic-list-compilation.md`). A number on the source itself wins over everything: that is
+/// Three numbers, and the order between them is the rule.
+/// A number on the source itself wins over everything: that is
 /// an operator naming a cadence for one list. Otherwise the file's own number is the interval, and
 /// an expiry the publisher declares shortens it where the publisher asks for less. A longer expiry
 /// changes nothing, because the file is what this machine can afford.
@@ -196,8 +193,7 @@ pub enum NotTheFile {
     #[error("the stored set was compiled from another file than {path} of revision {revision}")]
     Other { revision: u64, path: PathBuf },
     /// Another revision went in force before the fetch of a pass of `revision` started, so the
-    /// pass fetches nothing, and the revision that runs reads the source again
-    /// (`08-outbound-proxy.md`, task 15, review PW-Z-002).
+    /// pass fetches nothing, and the revision that runs reads the source again.
     #[error(
         "revision {revision} no longer runs, so the source is read again under the one that runs"
     )]
@@ -251,7 +247,7 @@ fn judged(
 /// generation against before a start loads. Where the body is not in memory, or the record does not
 /// read, the file is read with [`config::ConfigManager::file_of`] and its blake3 is compared with
 /// the `record.body` of the artifact. Each path is read once, so sources that share a file cost one
-/// read (review LS2-C-001), and each source compares its own body.
+/// read, and each source compares its own body.
 ///
 /// It reads files of up to the bound of a list file, so a caller on a runtime runs it on a blocking
 /// thread.
@@ -324,7 +320,7 @@ impl RevisionFiles {
     }
 
     /// Whether the checkout holds another file at `path` than the revision: an edit, a creation or
-    /// a deletion made by hand that the next start judges, by its reconcile (decision 428).
+    /// a deletion made by hand that the next start judges, by its reconcile.
     ///
     /// It says that the two differ, and nothing of what the start makes of it: the reconcile can
     /// take the edit or refuse it, for a reason of this file or of another. The checkout is
@@ -384,8 +380,8 @@ fn checkout_file(root: &std::path::Path, path: &std::path::Path) -> InCheckout {
 ///
 /// Only a pair whose fingerprint is the one this revision names. A set compiled under other
 /// settings is not the set this revision asked for, so it waits for the pass to compile the body
-/// again (`02-atomic-list-compilation.md`). And for a source with a `path`, only a pair compiled
-/// from the list file that `revision` holds (review AB-P-002, decisions 427 and 429).
+/// again. And for a source with a `path`, only a pair compiled
+/// from the list file that `revision` holds.
 ///
 /// `revision` is the one that [`config::ConfigManager::verified_current`] answered, and `blocking`
 /// its `blocking.toml`, from [`config::ConfigManager::snapshot_of`]. A source with nothing usable is
@@ -462,7 +458,7 @@ pub async fn load(
             );
             continue;
         }
-        // The list file of the running revision (review AB-P-002). A crash between an upload and
+        // The list file of the running revision. A crash between an upload and
         // its pass, a rollback to an older file, and a hand edit that the watcher refused each leave
         // a stored set of another file.
         if source.list_path().is_some() {
@@ -513,7 +509,7 @@ pub async fn load(
 ///
 /// Three doors and not two. A stored body is the case a 304 answer opens after a change to the
 /// reader: the body on disk is current, and the compiled set beside it was made under settings
-/// this build is no longer running (`02-atomic-list-compilation.md`).
+/// this build is no longer running.
 enum Arrived {
     /// A body that arrived over the network, with what the origin said about it.
     Body {
@@ -538,7 +534,7 @@ enum Arrived {
 /// whether this machine can fetch it.
 /// Whoever is passing over the sources, so two passes never run at once.
 ///
-/// One pass at a time and the sources inside it in order (`02-atomic-list-compilation.md`). The
+/// One pass at a time and the sources inside it in order. The
 /// reason is not correctness of the map: a pass publishes one source at a time and the gates hold
 /// each body to what is serving. It is the machine. A sweep is a fetch and a sort per source, and two
 /// sweeps at once on a homelab is a refresh an operator notices in their answers.
@@ -639,30 +635,29 @@ impl Passing {
 ///
 /// The refresh task holds it and so does the API: a refresh somebody asks for is the same pass on the
 /// same source with the same publishing rules, and two copies of that would be two places to forget a
-/// rule (`02-atomic-list-compilation.md`).
+/// rule.
 pub struct Refresher {
     /// The configuration, and the lock that keeps a revision still while a set is published.
     live: Arc<Live>,
-    /// The generations, which a pass reads a list file from, and the roots
-    /// (`11-console-parity/02-allow-and-block-lists.md`, "The read from the generation").
+    /// The generations, which a pass reads a list file from, and the roots.
     manager: Arc<config::ConfigManager>,
     /// The HTTPS client, where this machine has a certificate store this build can read.
     fetcher: Option<Fetcher>,
     /// The password of the proxy, which each hop of a fetch reads before its tunnel. The routes
     /// come from the snapshot of each pass, the revision whose list file it reads, so a pass never
-    /// takes the routes of another revision (`11-console-parity/08-outbound-proxy.md`, task 15).
+    /// takes the routes of another revision.
     password: Password,
     /// The compiled sets the query path reads.
     held: Arc<ArcSwap<Sources>>,
     /// What the last pass over each source did, in memory.
     reported: Arc<ArcSwap<record::Records>>,
-    /// When the timer reads each source next, as the sweep sets each deadline (review AB-P-014).
+    /// When the timer reads each source next, as the sweep sets each deadline.
     /// Only the sweep writes it, so a refresh somebody asks for moves no time in it.
     next_reads: ArcSwap<NextReads>,
     /// One pass at a time.
     passing: Arc<Passing>,
     /// What the log last said of a list file that the revision lacks or holds damaged, by source,
-    /// so it says it once rather than at each pass (review LA-A-006).
+    /// so it says it once rather than at each pass.
     warned: Warned,
     /// The source whose pass panics, which is how a test reaches the answer a panic gives.
     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
@@ -671,7 +666,7 @@ pub struct Refresher {
     /// waits for. How a test holds a run in the middle.
     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     wait_at: std::sync::OnceLock<Waiting>,
-    /// The same for a pass of the sweep, which a test holds before its read (review LA-C-001). No
+    /// The same for a pass of the sweep, which a test holds before its read. No
     /// pass that somebody asked for waits on it.
     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     sweep_waits_at: std::sync::OnceLock<Waiting>,
@@ -695,8 +690,7 @@ pub enum Refreshed {
     /// A pass is already running, so this one was not started.
     ///
     /// Refused rather than queued. A caller who waited would hold a request open for as long as a
-    /// sweep takes, and the honest answer is that a pass is running and it is doing what they asked
-    /// (`02-atomic-list-compilation.md`).
+    /// sweep takes, and the honest answer is that a pass is running and it is doing what they asked.
     Busy,
     /// The source names a body to accept and the record names none.
     ///
@@ -724,7 +718,7 @@ pub enum Refreshed {
 #[derive(Debug)]
 pub enum Accepting {
     /// The guard of the pass was not free by the deadline, so no pass started, and none starts
-    /// for this accept (review UA-P-004).
+    /// for this accept.
     NotStarted,
     /// The pass started, in a task of its own that holds the guard, and runs to its end whether
     /// or not anybody waits for it.
@@ -891,7 +885,7 @@ impl Refresher {
     }
 
     /// A build without debug assertions holds none of the hooks above. Twins of their names make such a
-    /// build fail to compile where the gate is lost (`04-command-write-path.md`).
+    /// build fail to compile where the gate is lost.
     #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
     #[allow(dead_code)]
     fn panic_at(&self) {}
@@ -935,15 +929,15 @@ impl Refresher {
     ///
     /// It waits for the guard of the pass by `deadline`, where [`Refresher::one`] refuses at once,
     /// and reads the clock before the wait and once it holds the guard, because a wait with a timer
-    /// takes a free guard after the deadline too (review UA-P-005). With no guard by the deadline it
+    /// takes a free guard after the deadline too. With no guard by the deadline it
     /// is [`Accepting::NotStarted`], and nothing runs. With the guard, the pass runs in a task of its
     /// own, and its end comes through [`AcceptPass::finished`].
     ///
     /// It does not look for a refusal of `checksum` in the record, as an accept of `one` does: the
-    /// check of the upload was that refusal (review AB-A-004). It publishes nothing and records
+    /// check of the upload was that refusal. It publishes nothing and records
     /// nothing where another revision runs, where the file does not hash to `checksum`, or where the
     /// revision moves during the pass, and then answers `Superseded`. Its disk output replaces the
-    /// pair on disk only when its set is published (review UA-P-002).
+    /// pair on disk only when its set is published.
     pub async fn accept_after(
         self: &Arc<Self>,
         id: &blocklist::SourceId,
@@ -1174,7 +1168,7 @@ impl Refresher {
     /// `pin` is the revision that an accept of an upload is held to
     /// ([`Refresher::accept_after`]): the publish keeps the set only where that revision still
     /// runs, its disk output replaces the pair on disk only then, and a body that does not hash to
-    /// the checksum it accepts is no change of the record (reviews UA-P-001, UA-P-002, UA-P-006).
+    /// the checksum it accepts is no change of the record.
     #[allow(clippy::too_many_arguments)]
     async fn pass_named(
         &self,
@@ -1216,7 +1210,7 @@ impl Refresher {
         )
         .await;
         // A list file that did not read under a revision that no longer runs: the caller is told
-        // that the configuration moved, as after a change of its keys (decision 259).
+        // that the configuration moved, as after a change of its keys.
         let Some((outcome, mut compiled)) = kept(&self.live, revision, passed) else {
             tracing::debug!(
                 source = id.as_str(),
@@ -1226,7 +1220,7 @@ impl Refresher {
             return Passed::Superseded;
         };
         // A pinned accept whose file does not hash to the checksum it accepts: the body is not the
-        // one the upload checked, so nothing of it is kept, not even a record (review UA-P-006).
+        // one the upload checked, so nothing of it is kept, not even a record.
         if pin.is_some()
             && matches!(
                 &outcome,
@@ -1242,7 +1236,7 @@ impl Refresher {
         let publishing = matches!(&outcome, Outcome::Read { .. } | Outcome::Unchanged { .. });
         let (still_wanted, replaced) = self.live.while_current(|snapshot| {
             // Pinned, the revision itself: a change of any file during the pass, the same list and
-            // settings included, is another revision, whose own pass judges it (review UA-P-001).
+            // settings included, is another revision, whose own pass judges it.
             let wanted = names_as_read(snapshot, source, limits)
                 && pin.is_none_or(|pinned| snapshot.revision == pinned);
             let mut replaced = None;
@@ -1393,7 +1387,7 @@ pub(crate) mod hooks {
 ///
 /// The settings travel with the time because a deadline is only good for the source it was set for.
 /// A URL edit, or a change to a setting the compiled bytes depend on, makes the source due now: the
-/// old deadline was for the old address (`02-atomic-list-compilation.md`). Found by review, which
+/// old deadline was for the old address. Found by review, which
 /// pointed out that fixing a typo in a URL waited a day.
 /// The numbers the gates hold the source to are in it for the same reason. An operator who lowers a
 /// floor is fixing a refusal they just read, and a version of this that kept the deadline made them
@@ -1401,7 +1395,7 @@ pub(crate) mod hooks {
 #[derive(Debug, Clone)]
 struct NextRead {
     /// When the source is next read, on the monotonic clock. A route turns it into a wall time
-    /// when it reads it (decision 438).
+    /// when it reads it.
     at: tokio::time::Instant,
     /// The fingerprint of the compile settings it was set under.
     inputs: blocklist::Checksum,
@@ -1410,13 +1404,12 @@ struct NextRead {
     /// The numbers a body of this source has to pass.
     limits: gate::Limits,
     /// The digest of the list file of the revision it was set under. A revision with another file
-    /// makes the source due now, so an upload is read by the pass that its revision wakes
-    /// (`11-console-parity/02-allow-and-block-lists.md`, "The deadline").
+    /// makes the source due now, so an upload is read by the pass that its revision wakes.
     list_digest: Option<[u8; 32]>,
     /// The revision whose list file did not read, where the deadline was set after a pass that found
     /// it missing or damaged ([`Outcome::NoFile`]). Such a deadline stands for that revision alone,
     /// so another revision, a rollback that brings the same bytes back among them, makes the source
-    /// due at once (review RW-A-002).
+    /// due at once.
     unread_in: Option<u64>,
 }
 
@@ -1443,11 +1436,11 @@ impl NextReads {
     ///
     /// `None` before the first pass of the sweep over the source, where it is due now, and at once
     /// after a revision changes its place, its list file, its compile settings or the limits of its
-    /// gate: the old deadline was for the source as it used to be read (review AB-P-014).
+    /// gate: the old deadline was for the source as it used to be read.
     ///
     /// The wall time is the clock now plus what is left of the deadline, rounded up to the next
     /// second, so it follows a step of the wall clock and is never in the past while the deadline
-    /// is ahead (decision 438).
+    /// is ahead.
     #[must_use]
     pub fn next_at(&self, source: &Source, blocking: &config::blocking::Blocking) -> Option<i64> {
         let next = self.0.get(source.id())?;
@@ -1490,7 +1483,7 @@ pub async fn keep_current(
     let roots = manager.roots();
     // What is on disk was loaded before the listeners were bound, by the caller. Doing it here
     // would be a window: this task starts after the listeners, so the first queries of every
-    // restart would meet no blocklists (`02-atomic-list-compilation.md`). Found by review.
+    // restart would meet no blocklists. Found by review.
 
     // A change to the configuration wakes this, so a source somebody just named is fetched now
     // rather than at the next interval. Without it, naming a list and watching nothing happen
@@ -1498,8 +1491,8 @@ pub async fn keep_current(
     let mut changed = live.changed();
     let mut ran_for = live.revision();
     // When each source is next due. A source's interval is its own, because a publisher who says
-    // their file changes every hour is read hourly while one that changes daily is read daily
-    // (`02-atomic-list-compilation.md`). A source with no entry here is due now, which is every
+    // their file changes every hour is read hourly while one that changes daily is read daily.
+    // A source with no entry here is due now, which is every
     // source of a first pass and every source somebody just named.
     // Each change of it is published to `next_reads`, so a route says when the next read is.
     let mut due: std::collections::BTreeMap<blocklist::SourceId, NextRead> =
@@ -1512,7 +1505,7 @@ pub async fn keep_current(
     let mut first_sweep = true;
     loop {
         // One pass at a time. Held for the whole sweep, so a refresh somebody asks for while this
-        // runs is refused rather than run beside it (`02-atomic-list-compilation.md`).
+        // runs is refused rather than run beside it.
         //
         // Taken before the revision and the sources are read. A sweep that waited through a refresh
         // of every source read them first, then swept a list from minutes before: it fetched a
@@ -1547,17 +1540,16 @@ pub async fn keep_current(
         // The revision this pass is for, read before the pass rather than after it. Reading it
         // afterwards marked a revision that landed while the pass ran as one this had already
         // done, and its change then waited a day. Found by review. It is the revision of the
-        // snapshot, whose generation each list file is read from (review AB-A-001).
+        // snapshot, whose generation each list file is read from.
         let running = snapshot.revision;
         let blocking = snapshot.blocking.clone();
         // How the fetches of the sweep leave this machine: the routes of the same revision, with
-        // the password of now, which each hop reads again (`08-outbound-proxy.md`, task 15).
+        // the password of now, which each hop reads again.
         let way = Way::new(snapshot.node.routes().clone(), password.clone());
         drop(snapshot);
         let sources: Vec<Source> = blocking.sources().to_vec();
         // A deadline set after a list file that did not read stands for its revision alone, so
-        // under another one the route no longer shows it, and the loop below reads the source
-        // (review RW-A-002).
+        // under another one the route no longer shows it, and the loop below reads the source.
         if due
             .values()
             .any(|next| next.unread_in.is_some_and(|unread| unread != running))
@@ -1571,7 +1563,7 @@ pub async fn keep_current(
 
         // What the last pass over each source did, so a pass that fails keeps the time an earlier
         // one worked. Staleness is measured from that, and one failure would otherwise make every
-        // source look as though it never worked (`02-atomic-list-compilation.md`).
+        // source look as though it never worked.
         let state = roots.state.path.clone();
         let stored: record::Records =
             match tokio::task::spawn_blocking(move || store::attempts(&state)).await {
@@ -1612,8 +1604,8 @@ pub async fn keep_current(
         reported.store(Arc::new(records.clone()));
 
         // One list under two names counts its names twice in every report an operator reads. It is
-        // a mistake rather than a hazard, so it is a warning and the pass carries on
-        // (`02-atomic-list-compilation.md`). The comparison is over the sources of one pass,
+        // a mistake rather than a hazard, so it is a warning and the pass carries on.
+        // The comparison is over the sources of one pass,
         // because that is when every checksum is fresh.
         let mut bodies = Bodies::new();
         let mut restart = false;
@@ -1626,7 +1618,7 @@ pub async fn keep_current(
             // A deadline belongs to the settings it was set under. Where the URL or the compile
             // settings changed, the source is due now, because the old deadline was for the old
             // address. Waiting a day to fetch a URL somebody just fixed is the bug review found
-            // here (`02-atomic-list-compilation.md`).
+            // here.
             let limits = blocking.limits_for(source);
             if let Some(deadline) = due.get(source.id())
                 && deadline.at > tokio::time::Instant::now()
@@ -1649,8 +1641,8 @@ pub async fn keep_current(
             // numbers. The way of a sweep is that of one revision, and `pass_over` looks at the
             // revision once more at the admission of each fetch: the last look before the fetch
             // starts. A revision that goes in force after that look, and a fetch that started
-            // before it, keep the routes of the old one for that fetch and its hops
-            // (`08-outbound-proxy.md`, task 15, decision 807, reviews PW-Z-002 and PW-V-005). The
+            // before it, keep the routes of the old one for that fetch and its hops.
+            // The
             // sources that this sweep did not reach are read by the next one.
             if live.revision() != running {
                 restart = true;
@@ -1678,7 +1670,7 @@ pub async fn keep_current(
             // A pass that a revision overtook at the admission of its fetch fetched nothing. The
             // source waits the delay of a retry, as one that did not arrive does, and is not read
             // again at once: revisions that keep coming would otherwise read its artifact again at
-            // each one, and never let its download start (review PW-V-002).
+            // each one, and never let its download start.
             if matches!(
                 &passed,
                 Err(Unread {
@@ -1706,7 +1698,7 @@ pub async fn keep_current(
                 continue;
             }
             // A list file that did not read under a revision that no longer runs. The source keeps
-            // no deadline, so the sweep of the revision that runs reads it again (decision 259).
+            // no deadline, so the sweep of the revision that runs reads it again.
             let Some((outcome, mut compiled)) = kept(live, running, passed) else {
                 tracing::debug!(
                     source = source.id().as_str(),
@@ -1722,7 +1714,7 @@ pub async fn keep_current(
             // When this source is next due, and how long that leaves before the next wake-up. A
             // source that did not arrive is tried again soon rather than tomorrow: the first pass
             // of a boot often runs before the network is up, and waiting a day for that is a
-            // server that blocks nothing all day (`02-atomic-list-compilation.md`).
+            // server that blocks nothing all day.
             // The half minute is for a host that did not answer, and for that only. A body that
             // arrived and was refused is a body the publisher has to change, and asking them for it
             // twice a minute for ever is a bill they pay for this server's opinion: a refused
@@ -1730,7 +1722,7 @@ pub async fn keep_current(
             // The first version gave every failure the half minute, so a publisher shipping one
             // refused body could hold this server at 30-second requests. Found by review. A list
             // file that the revision lacks or holds damaged waits the interval too: the revision
-            // does not change in half a minute (review LA-A-006).
+            // does not change in half a minute.
             let every = match matches!(outcome, Outcome::Unreachable(_)) {
                 true => RETRY,
                 false => interval_for(source, &blocking, declared_expiry(&outcome)),
@@ -1759,8 +1751,7 @@ pub async fn keep_current(
             // address and these numbers, and the publish that follows from it. Both inside
             // `while_current`, so no revision lands between the answer and the store: one that did
             // made a set current under a revision that never asked for it, and the next pass over
-            // that source was a day away. That is the serialization point the design asks for
-            // (`02-atomic-list-compilation.md`).
+            // that source was a day away. That is the serialization point the design asks for.
             //
             // A pass that started before a change publishes nothing, and it writes no record
             // either: a record saying a source was read is a record about the settings that read it.
@@ -1827,10 +1818,10 @@ pub async fn keep_current(
             // Narrowed to the sources this revision names, the same way the content map is. A
             // record for a source nobody configured is a file somebody has to explain later.
             // Nothing here is disabled: this build has no switch for that, and the task that adds
-            // one keeps a disabled source's files (`02-atomic-list-compilation.md`).
+            // one keeps a disabled source's files.
             records.retain(|id, _| sources.iter().any(|source| source.id() == id));
             // And in memory, for the health line and the gauges. Reading the file per request would
-            // put a file read on an endpoint anybody can call (`02-atomic-list-compilation.md`).
+            // put a file read on an endpoint anybody can call.
             reported.store(Arc::new(records.clone()));
             let state = roots.state.path.clone();
             let writing = records.clone();
@@ -1852,14 +1843,14 @@ pub async fn keep_current(
         }
         // Now that the pass is done, a set nobody asks for any more stops answering: a source
         // the configuration dropped, and a set compiled under settings a revision moved away
-        // from (`02-atomic-list-compilation.md`).
+        // from.
         //
         // At the end rather than at the start. Narrowing first took the old set away before the
         // new one existed, so a request under the revision that named the old one found nothing
         // and forwarded a name it was told to block. Found by review.
         // Under the same lock as a publish, so a revision cannot land between reading which keys it
         // names and narrowing the map to them. One that did dropped the set of a source the new
-        // revision names, and the next pass fetched it again (`02-atomic-list-compilation.md`).
+        // revision names, and the next pass fetched it again.
         // The ids come out of the same closure, so the narrowing of the map and the list of what to
         // keep on disk are the same revision's answer.
         let (named, replaced): (Vec<blocklist::SourceId>, _) = live.while_current(|snapshot| {
@@ -1918,7 +1909,7 @@ pub async fn keep_current(
         due.retain(|id, _| named.contains(id));
         publish(&due);
         // Here, beside the deadlines, so a source that left is forgotten also in a sweep where no
-        // source was due (review RW-A-005).
+        // source was due.
         warned.retain(&named);
 
         // The record of a source that left goes with its files. Narrowing happens inside the loop
@@ -1965,7 +1956,7 @@ pub async fn keep_current(
 
         // Whichever comes first: the interval, or a revision this has not read yet. The
         // channel can skip values, so the revision number is what decides rather than the
-        // wake-up itself (`07-hot-reload.md`).
+        // wake-up itself.
         loop {
             let waited = tokio::select! {
                 _ = tokio::time::sleep(waiting) => break,
@@ -2057,14 +2048,14 @@ fn attempt_of(
     .after(before);
     attempt.duplicate_of = duplicate_of;
     // What the publisher asked for beside what this server does about it, so the number an operator
-    // reads is both (`02-atomic-list-compilation.md`).
+    // reads is both.
     attempt.declared_expiry = declared_expiry(outcome);
     attempt.interval_minutes = u32::try_from(every.as_secs() / 60)
         .ok()
         .filter(|every| *every > 0);
     // Which settings and which address this pass was under. A reader comparing them with what the
     // source names now can tell a record about this configuration from one about the configuration
-    // before it (`02-atomic-list-compilation.md`). Found by review.
+    // before it. Found by review.
     attempt.inputs = Some(source.inputs());
     attempt.origin = Some(named_origin(source));
     // And how old the body it serves is, which is a different question from when a pass last worked.
@@ -2101,7 +2092,7 @@ fn keys(sources: &[Source]) -> Vec<blocklist::SourceKey> {
 }
 
 /// The revision whose generation a pass reads a list file from: the revision of the snapshot that
-/// named the source, among the generations of `manager` (review AB-A-001).
+/// named the source, among the generations of `manager`.
 #[derive(Clone, Copy)]
 pub(crate) struct Revision<'a> {
     pub(crate) manager: &'a Arc<config::ConfigManager>,
@@ -2116,7 +2107,7 @@ pub(crate) struct Revision<'a> {
 /// restore changes it: bytes other than the recorded ones, a file the manifest does not name, a
 /// revision with no record, a file past its bound, a link. A busy store, an error of the system
 /// such as too many open files, and a read that did not finish are not, and a pass tries them again
-/// in half a minute (review RW-A-001).
+/// in half a minute.
 #[derive(Debug)]
 pub(crate) struct Unread {
     why: NotTheFile,
@@ -2138,10 +2129,10 @@ fn lasting(error: &config::CommandError) -> bool {
 
 /// What a pass keeps of `passed` under `revision`. A list file that did not read under a revision
 /// that still runs is [`Outcome::NoFile`] where the error is lasting, and is tried again at the
-/// interval of the source (review LA-A-006), and is [`Outcome::Unreachable`] otherwise, tried
-/// again in half a minute (review RW-A-001). Under a
+/// interval of the source, and is [`Outcome::Unreachable`] otherwise, tried
+/// again in half a minute. Under a
 /// revision that no longer runs the generation can be one that a prune deleted, so the pass keeps
-/// nothing: `None`, with no publish, no record and no deadline (decision 259, review AB-C-001).
+/// nothing: `None`, with no publish, no record and no deadline.
 /// The guard of a publish alone does not see this, because the digest of the source can stay the
 /// same across the prune.
 fn kept(
@@ -2165,7 +2156,7 @@ fn kept(
 ///
 /// The numbers, because a pass that gated a body against the numbers of an older revision publishes
 /// content this one may refuse. Found by review. The list file, because a pass can read file A
-/// under one revision while the next brings file B (review AB-P-001). Such a pass publishes
+/// under one revision while the next brings file B. Such a pass publishes
 /// nothing and writes no record, and the set of A serves until B is compiled: the digest is not in
 /// the fingerprint.
 fn names_as_read(snapshot: &config::Snapshot, source: &Source, limits: gate::Limits) -> bool {
@@ -2185,7 +2176,7 @@ fn names_as_read(snapshot: &config::Snapshot, source: &Source, limits: gate::Lim
 /// something it never touches. Found by review.
 ///
 /// A list file is read from the generation of `revision`, never from the checkout, so the bytes are
-/// the bytes of the revision whatever the projection did (review AB-A-001). `Err` where that read
+/// the bytes of the revision whatever the projection did. `Err` where that read
 /// fails, which only the caller can judge ([`kept`]).
 ///
 /// `way` is how a fetch leaves this machine: each hop takes its route of it.
@@ -2321,8 +2312,8 @@ pub(crate) async fn pass_over(
             // the last look at the revision before the fetch starts. A revision that went in force
             // meanwhile can carry other routes, so the pass fetches nothing under the way of its
             // own revision, and the caller reads the source again later (reviews PW-Z-002 and
-            // PW-V-002). One that goes in force after this look is not seen by this fetch
-            // (PW-V-005). A pass with no `Live`, as with the server stopped, has one revision only.
+            // PW-V-002). One that goes in force after this look is not seen by this fetch.
+            // A pass with no `Live`, as with the server stopped, has one revision only.
             if revision
                 .manager
                 .live()
@@ -2415,7 +2406,7 @@ pub(crate) async fn pass_over(
                     let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
                     // A file larger than the source may be is refused rather than reported as one
                     // that could not be reached. The whole file was read, so its size is known
-                    // exactly: `TooLarge`, not the answer of a read that stopped (review LA-C-002).
+                    // exactly: `TooLarge`, not the answer of a read that stopped.
                     if size > limits.bytes {
                         return Ok((
                             Outcome::Refused {
@@ -2432,7 +2423,7 @@ pub(crate) async fn pass_over(
                     Arrived::File { bytes }
                 }
                 // Tried again at the interval of the source: the revision does not change, so the
-                // file is not there half a minute later either (review LA-A-006).
+                // file is not there half a minute later either.
                 Ok(Ok(None)) => {
                     let absent = NotTheFile::Absent {
                         revision: number,
@@ -2483,7 +2474,7 @@ pub(crate) async fn pass_over(
 ///
 /// A file in the config root differs from a published list in one number: the floor. Three names
 /// somebody typed are three names they meant, and a published body of three names is a body that
-/// arrived broken (`02-atomic-list-compilation.md`).
+/// arrived broken.
 /// Read a body, gate it, compile it, and write the pair.
 ///
 /// The second half of a pass, and its own function because two doors reach it: a body that
@@ -2548,7 +2539,7 @@ async fn read_and_publish(
     // reach a sort. Running it after `finish` paid for the compile of every body that was
     // never going to be used. Found by review.
     // What the publisher says about their own file. It goes in the record an operator reads, and
-    // the count is a gate (`02-atomic-list-compilation.md`).
+    // the count is a gate.
     let declared = blocklist::header::read(&body);
     record.declared = declared.declared;
     record.expires = declared.expires;
@@ -2648,7 +2639,7 @@ async fn read_and_publish(
         scope: source.scope(),
         counts,
         // The settings this set was compiled under, so a request can tell whether it is the
-        // set its own revision asked for (`02-atomic-list-compilation.md`).
+        // set its own revision asked for.
         inputs: source.inputs(),
     };
     // The breakdown of what the reader did not read, so a report after a restart says the same
@@ -2680,8 +2671,7 @@ async fn read_and_publish(
     }
 
     // The body first and the artifact second, both durable, and only after the gates passed. The
-    // artifact is the commit point, so a crash between them leaves the old artifact serving
-    // (`02-atomic-list-compilation.md`).
+    // artifact is the commit point, so a crash between them leaves the old artifact serving.
     //
     // A write that fails does not stop the set becoming current in memory. Review argued the
     // other way: that returning the error and then publishing anyway contradicts the reason for
@@ -2695,7 +2685,7 @@ async fn read_and_publish(
     // says about the age of the content, beside when a pass last worked.
     let fetched = record.fetched;
     // A pass that its caller may still not keep prepares the pair, and the caller names it under its
-    // condition (review UA-P-002). Every other pass writes it now.
+    // condition. Every other pass writes it now.
     let written = tokio::task::spawn_blocking(move || match stage {
         true => store::prepare(&state, &stored, &record, &body).map(Some),
         false => store::publish(&state, &stored, &record, &body).map(|_| None),
@@ -2754,9 +2744,9 @@ fn unix_time() -> i64 {
 
 /// One file of the checkout, read from inside the config root, for the offline status, which
 /// compares the checkout with the revision ([`RevisionFiles::edit_waits`]). A pass reads a list
-/// file from the generation instead (`11-console-parity/02-allow-and-block-lists.md`).
+/// file from the generation instead.
 ///
-/// A symbolic link can arrive in the checkout at any time (`01-blocklist-engine.md`). So this
+/// A symbolic link can arrive in the checkout at any time. So this
 /// opens every step as it reads, rather than trusting an earlier check.
 ///
 /// One component at a time, each with `O_NOFOLLOW`, and each relative to the directory the last
@@ -2765,7 +2755,7 @@ fn unix_time() -> i64 {
 /// link to arrive in. The version before this one looked at each step with `lstat` and then
 /// opened the whole path, which a directory swapped in the meantime got past: the `lstat` and the
 /// open both resolved through the new link, so they agreed with each other. Review found that,
-/// and `openat` is what the design asked for (ADR-030).
+/// and `openat` is what the design asked for.
 ///
 /// Three limits, stated because a reader deserves them as well as the guard.
 ///
@@ -2970,8 +2960,7 @@ fn ended(error: &tokio::task::JoinError) -> tadoru_core::TaskEnded {
     }
 }
 
-/// The words of the last warning of a list file that the revision lacks or holds damaged, by source
-/// (review LA-A-006).
+/// The words of the last warning of a list file that the revision lacks or holds damaged, by source.
 ///
 /// A pass over such a file finds the same thing until a revision or a restore changes it, and a line
 /// at each pass says nothing new. So the log says it once, and again only where the words change,
@@ -3030,8 +3019,8 @@ fn say(source: &Source, outcome: &Outcome, warned: &Warned) {
         Outcome::Unchanged { .. } => {
             tracing::debug!(source = id, "the source has not changed");
         }
-        // "keeps what it had" is what this says once a compiled set is kept
-        // (`02-atomic-list-compilation.md`). Nothing is kept yet, so the message does not
+        // "keeps what it had" is what this says once a compiled set is kept.
+        // Nothing is kept yet, so the message does not
         // claim it. Found by review.
         Outcome::Refused { why, .. } => tracing::warn!(
             source = id,
@@ -3199,7 +3188,7 @@ mod tests {
 
     /// A source whose publisher answers with outside text cannot be reached, and the line that
     /// says so shows a URL by its scheme and its host alone and names no word of the publisher, in
-    /// the text form and the JSON form (decision 478, task 8s). Each case has its own sentinels: a
+    /// the text form and the JSON form. Each case has its own sentinels: a
     /// redirect to `ftp` with a user, a password, a path and a query; a redirect to `https` with
     /// a user and a password; an encoding of its own name; and a loop of redirects to a path and a
     /// query. The line is there, so the capture reads it. Breaks: the URL of the redirect quoted
@@ -3936,7 +3925,7 @@ mod tests {
     }
 
     /// A start serves the stored set of a list file only where it was compiled from the file of the
-    /// running revision (review AB-P-002). Three ways to a stored set of another file: a crash
+    /// running revision. Three ways to a stored set of another file: a crash
     /// between the revision of an upload and its pass, a rollback to an older file after a pass
     /// over a newer one, and a pass over a hand edit of the checkout that no revision took. None
     /// serves, and the stored set of the file of the revision does. A revision that holds no file at
@@ -4096,7 +4085,7 @@ mod tests {
         assert_eq!(served(&manager, 1, &later).await, Vec::<String>::new());
     }
 
-    /// A list file with a byte that is not UTF-8, taken as bytes (task 10b): the stored set of the
+    /// A list file with a byte that is not UTF-8, taken as bytes: the stored set of the
     /// same bytes serves, by the digest with the stored body in memory and by the read of the file
     /// without it, and a revision with other bytes serves neither. Break: compare a lossy text of
     /// the file, or the digest of another file.
@@ -4146,7 +4135,7 @@ mod tests {
 
     /// Two sources that read one list file, with stored sets of two bodies of it: only the set of
     /// the file of the revision serves, with the stored bodies in memory and without them, where the
-    /// start reads the file once for both (review LS2-C-001). Break: keep what the first source
+    /// start reads the file once for both. Break: keep what the first source
     /// judged for the path in place of the file, or compare the body of the first source.
     #[tokio::test]
     async fn sources_that_share_a_list_file_are_judged_each_against_it() {
@@ -4193,7 +4182,7 @@ mod tests {
         assert_eq!(served(&manager, 1, &first).await, ["one"]);
     }
 
-    /// The same bytes are not the same set (review AB-P-003). A stored set of the file of the
+    /// The same bytes are not the same set. A stored set of the file of the
     /// revision does not serve under another `action`, `subtree` or `format`, which change the
     /// compile, nor under a `min_rules` that it does not reach, which changes its judgment. The
     /// pass then compiles the file again, or refuses it. A change of `refresh_hours` alone keeps the
@@ -4791,7 +4780,7 @@ mod tests {
     /// One pass at a time: a second one is refused rather than run beside the first.
     ///
     /// A refresh somebody asks for during a sweep gets the refusal, and the honest reason is that a
-    /// pass is running and it is doing what they asked (`02-atomic-list-compilation.md`).
+    /// pass is running and it is doing what they asked.
     #[tokio::test]
     async fn a_second_pass_is_refused_while_one_runs() {
         let passing = Arc::new(Passing::new());
@@ -5295,7 +5284,7 @@ mod tests {
         sweeping.abort();
     }
 
-    /// An upload whose projection is late (review AB-A-001). One revision replaces the file of `a`
+    /// An upload whose projection is late. One revision replaces the file of `a`
     /// and adds `up` with its file, and the checkout keeps the old file of `a` and lacks the file of
     /// `up`, as before the projection runs. The pass that the revision wakes serves the new names
     /// of both, with no `unreachable`: it reads the generation, and the deadline of `a` stands for
@@ -5356,7 +5345,7 @@ mod tests {
         assert!(!bench.blocks("a", "f7.example.com"), "the hand edit served");
     }
 
-    /// A pass held in the middle while a revision changes the list file alone (review AB-P-001):
+    /// A pass held in the middle while a revision changes the list file alone:
     /// it read the file of its revision, so it publishes nothing and writes no record, and its
     /// caller hears that the configuration moved. The sweep holds to the same rule, which is one
     /// function. Break: leave `list_digest` out of `names_as_read`.
@@ -5429,7 +5418,7 @@ mod tests {
     }
 
     /// A list file of the revision past `max_source_bytes`, read whole: `TooLarge` with its exact
-    /// size, nothing served and no pair written (review LA-C-002). Break: answer `TooLargeToRead`,
+    /// size, nothing served and no pair written. Break: answer `TooLargeToRead`,
     /// or publish it.
     #[tokio::test]
     async fn a_list_file_past_the_bytes_of_its_source_is_refused_with_its_size() {
@@ -5621,7 +5610,7 @@ mod tests {
     }
 
     /// A deadline that is behind the clock gives no time, and one ahead of it gives the wall clock
-    /// now plus what is left, rounded up (decision 438). Break: drop the check of the monotonic
+    /// now plus what is left, rounded up. Break: drop the check of the monotonic
     /// clock in `NextReads::next_at`, or take the wall time from anything but the clock now.
     #[test]
     fn a_next_read_that_is_due_gives_no_time() {
@@ -5695,7 +5684,7 @@ mod tests {
     /// `next_at` after the pass of `a`, while the sweep is held before `down`: the interval of the
     /// record from the wall clock, a tenth longer at most by the jitter. Then `down`, whose host
     /// refuses the connection, shows the half minute of the retry. Before the first pass there is
-    /// none (review AB-P-014). Break: publish no deadline as the sweep sets it, or give the retry
+    /// none. Break: publish no deadline as the sweep sets it, or give the retry
     /// the interval.
     #[tokio::test]
     async fn the_next_read_is_the_deadline_of_the_sweep() {
@@ -5792,7 +5781,7 @@ mod tests {
     /// A revision that goes in force while a pass reads the artifact of its source, after the
     /// check of the sweep and before the fetch, stops the fetch at its admission: the pass of the
     /// old revision fetches nothing, neither direct nor through a proxy, and the next pass goes
-    /// through the proxy that the new revision names (review PW-Z-002). Break: fetch with no
+    /// through the proxy that the new revision names. Break: fetch with no
     /// check of the revision at the admission (the fixture is asked for the name, direct).
     #[tokio::test]
     async fn a_revision_during_the_read_of_the_artifact_stops_the_fetch() {
@@ -5862,8 +5851,8 @@ mod tests {
 
     /// Revisions that keep overtaking the pass over a source: the sweep reads its artifact once,
     /// the source waits the delay of a retry rather than being read again at each revision, no
-    /// download starts, and the sweep, which does not spin, ends within a deadline at its stop
-    /// (review PW-V-002). Break: give an overtaken source no deadline (it is read again at each
+    /// download starts, and the sweep, which does not spin, ends within a deadline at its stop.
+    /// Break: give an overtaken source no deadline (it is read again at each
     /// revision).
     #[tokio::test]
     async fn revisions_that_keep_overtaking_a_pass_do_not_spin_the_sweep() {
@@ -5916,8 +5905,8 @@ mod tests {
 
     /// A sweep that a revision overtakes ends at its next source and starts again under the new
     /// snapshot: the sweep is held before its second source, `ours`, a revision adds the proxy,
-    /// and `ours` then goes through the proxy, by its name, and this machine looks up nothing
-    /// (decision 807, reviews PW-X-104 and PW-A-102). Break: keep the way of the sweep for the
+    /// and `ours` then goes through the proxy, by its name, and this machine looks up nothing.
+    /// Break: keep the way of the sweep for the
     /// sources after a revision (`ours` goes direct, and the fixture is asked for its name).
     #[tokio::test]
     async fn a_sweep_that_a_revision_overtakes_starts_again_under_its_routes() {
@@ -5981,8 +5970,8 @@ mod tests {
     /// With a proxy in `node.toml` and the kinds of the defaults, a pass reads its list over HTTPS
     /// through the proxy, which is asked for the name and port of the list with the stored
     /// password, and this machine looks up nothing and opens no socket but the one to the proxy.
-    /// The routes are those of the revision of the pass, which the switch reads from its snapshot
-    /// (task 15 of `08-outbound-proxy.md`, reviews PW-P-004 and PW-P-005). Break: build the way of
+    /// The routes are those of the revision of the pass, which the switch reads from its snapshot.
+    /// Break: build the way of
     /// a pass with `Routes::direct()` (the fixture is asked for `list.invalid`, which it does not
     /// know).
     #[tokio::test]
@@ -6445,7 +6434,7 @@ mod tests {
     }
 
     /// An accept pass before any pass of the timer publishes the list, with no refusal in the
-    /// record to look for (review AB-A-004).
+    /// record to look for.
     #[tokio::test]
     async fn an_accept_before_any_pass_of_the_timer_publishes_the_list() {
         let bench = accepts(40);
@@ -6467,7 +6456,7 @@ mod tests {
     }
 
     /// After the timer refused an older body of the list, an accept of the new one publishes it and
-    /// clears the refusal of the record (review AB-A-004).
+    /// clears the refusal of the record.
     #[tokio::test]
     async fn an_accept_after_the_refusal_of_an_older_body_publishes_the_new_one() {
         let bench = accepts(100);
@@ -6494,8 +6483,8 @@ mod tests {
     }
 
     /// A revision that moves during the accept pass, with the same list and the same settings of
-    /// the source, publishes nothing, writes no record, and leaves the pair on disk as it was
-    /// (reviews UA-P-001, UA-P-002). After a restart, an ordinary pass over a list that keeps 75
+    /// the source, publishes nothing, writes no record, and leaves the pair on disk as it was.
+    /// After a restart, an ordinary pass over a list that keeps 75
     /// percent of the list that was not accepted, and 30 percent of the one on disk, is refused.
     #[tokio::test]
     async fn a_revision_that_moves_during_an_accept_keeps_memory_and_disk_as_they_were() {
@@ -6552,8 +6541,7 @@ mod tests {
     }
 
     /// A guard that a pass holds past the deadline starts nothing, and so does a free guard with a
-    /// deadline that passed. The control: a free guard with a deadline ahead starts the pass
-    /// (reviews UA-P-004, UA-P-005).
+    /// deadline that passed. The control: a free guard with a deadline ahead starts the pass.
     #[tokio::test]
     async fn an_accept_with_no_guard_by_its_deadline_starts_nothing() {
         let bench = accepts(40);
@@ -6597,7 +6585,7 @@ mod tests {
 
     /// A guard that comes free before the deadline, to a wait that runs again only after it, starts
     /// nothing and gives the guard back: the wait with a timer takes the free guard, and the clock
-    /// read after it refuses (review UA2-A-004).
+    /// read after it refuses.
     #[tokio::test(start_paused = true)]
     async fn a_guard_taken_after_the_deadline_starts_nothing() {
         let bench = accepts(40);
@@ -6627,7 +6615,7 @@ mod tests {
     }
 
     /// The pass of an accept runs on in its own task with the guard while its caller waits, and
-    /// publishes once it is let go. Nothing else passes meanwhile (review UA-P-004).
+    /// publishes once it is let go. Nothing else passes meanwhile.
     #[tokio::test]
     async fn an_accept_pass_runs_on_with_its_guard_and_publishes() {
         let bench = accepts(40);
@@ -6704,7 +6692,7 @@ mod tests {
     }
 
     /// A checksum that the file of the pinned revision does not hash to publishes nothing and
-    /// writes no record (review UA-P-006).
+    /// writes no record.
     #[tokio::test]
     async fn an_accept_of_another_checksum_is_superseded_with_no_record() {
         let bench = accepts(40);
@@ -6767,7 +6755,7 @@ mod tests {
         .await;
     }
 
-    /// The words of the warning of a list file that does not read (review LA-A-006).
+    /// The words of the warning of a list file that does not read.
     const NO_FILE: &str = "the list file of a blocklist source did not read";
 
     /// A sweep over source `id` of `bench`, until its record, and the published time of its next
@@ -6775,7 +6763,7 @@ mod tests {
     /// interval is longer than the half minute of a host that did not answer. The sweep runs on,
     /// waiting for its next deadline or a revision, and holds no guard of the passes meanwhile.
     ///
-    /// Held by signals, not by time (task 30 of `02-allow-and-block-lists.md`): the sweep waits at
+    /// Held by signals, not by time: the sweep waits at
     /// a gate in its pass over `id`, which holds the guard of the passes, and the test then waits
     /// for that guard, which the sweep gives back once the pass has logged its line. Each wait ends
     /// at ten seconds. Later passes of the sweep go through the gate, which stays open.
@@ -6842,7 +6830,7 @@ mod tests {
     }
 
     /// A list file that the revision does not hold is read again at the interval of the source, not
-    /// after the half minute, and the log says so once over three passes (review LA-A-006). A
+    /// after the half minute, and the log says so once over three passes. A
     /// revision that brings the file is read at once. Breaks: give `NoFile` the half minute, or warn
     /// at each pass.
     #[tokio::test]
@@ -6877,7 +6865,7 @@ mod tests {
     }
 
     /// A list file of the running generation that does not read as its record says waits the
-    /// interval of the source too, and warns once (review LA-A-006). Break: keep the half minute for
+    /// interval of the source too, and warns once. Break: keep the half minute for
     /// a file that did not read.
     #[tokio::test]
     async fn a_damaged_list_file_waits_its_interval_and_warns_once() {
@@ -6907,7 +6895,7 @@ mod tests {
     }
 
     /// The warning comes again only where its words change, or where the source did something else
-    /// in between (review LA-A-006). Break: forget nothing on another outcome.
+    /// in between. Break: forget nothing on another outcome.
     #[tokio::test]
     async fn the_warning_of_a_list_file_comes_again_only_after_a_change() {
         let bench = Bench::new(&path_source("words"), None);
@@ -6945,8 +6933,8 @@ mod tests {
     }
 
     /// A file of the generation that the system refuses to open, as for too many open files, is no
-    /// fact of the generation: the record is `unreachable`, and the next read is in half a minute
-    /// (review RW-A-001). Break: map every error of the read to `NoFile`.
+    /// fact of the generation: the record is `unreachable`, and the next read is in half a minute.
+    /// Break: map every error of the read to `NoFile`.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_list_file_that_the_system_does_not_open_is_tried_again_in_half_a_minute() {
@@ -6983,7 +6971,7 @@ mod tests {
         );
     }
 
-    /// Which errors of a read of a list file are facts of the generation (review RW-A-001).
+    /// Which errors of a read of a list file are facts of the generation.
     #[test]
     fn only_a_fact_of_the_generation_is_lasting() {
         let file = std::path::Path::new("blocklists/x.txt");
@@ -7040,7 +7028,7 @@ mod tests {
     }
 
     /// A source that leaves the configuration leaves no words of a warning, also where no other
-    /// source is due in that sweep (review RW-A-005).
+    /// source is due in that sweep.
     #[tokio::test]
     async fn a_source_that_leaves_is_forgotten_by_the_warnings() {
         let text = format!("{}{}", path_source("leaving"), path_source("staying"));

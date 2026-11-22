@@ -41,8 +41,8 @@ const ITEM =
   "data-highlighted:bg-accent data-highlighted:text-accent-foreground relative flex w-full cursor-default flex-col items-start gap-0.5 rounded-md px-1.5 py-1 text-sm outline-hidden select-none"
 const NOTE = "text-muted-foreground px-2 py-2 text-sm"
 
-// The field "Server" of the DNS client: free text, with a list of known servers under it
-// (docs/07-parity/04-tools.md, "The known servers", ADR-081). The Combobox of components/ui/ takes
+// The field "Server" of the DNS client: free text, with a list of known servers under it.
+// The Combobox of components/ui/ takes
 // no free text, so the field is built from the parts of the Autocomplete of Base UI, with the
 // classes of that file. The root has no name, so no hidden input of the form holds the text. The
 // list never takes in what the user typed.

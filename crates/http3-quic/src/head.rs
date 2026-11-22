@@ -45,7 +45,7 @@ const fn static_name(index: u64) -> Option<Name> {
         1 => Name::Request(Pseudo::Path),
         15..=21 => Name::Request(Pseudo::Method),
         22 | 23 => Name::Request(Pseudo::Scheme),
-        // `:status` is at 24 to 28 and at 63 to 71 (review H3-Y-201).
+        // `:status` is at 24 to 28 and at 63 to 71.
         24..=28 | 63..=71 => Name::Refused,
         2..=14 | 29..=62 | 72..=STATIC_LAST => Name::Regular,
         _ => return None,
@@ -421,7 +421,7 @@ mod tests {
             );
         }
         // Every entry of `:status` in the static table, indexed and as a name with a value, and
-        // the entries beside each range, which are regular (review H3-Y-201).
+        // the entries beside each range, which are regular.
         let indexed = |index: u8| match index {
             0..=62 => vec![0xc0 | index],
             _ => vec![0xff, index - 63],

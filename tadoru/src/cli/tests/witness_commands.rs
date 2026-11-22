@@ -226,7 +226,7 @@ fn settle_freeze_takes_one_flag_before_it_reads_a_root() {
 
 /// 15e: a cut of a damaged journal says that the freeze state of the zone is not certain, and
 /// names the statement. `settle-freeze --not-frozen` then records the statement with the actor
-/// `uid:<n>`, the real uid of the process, and no name of the environment (ADR-312 point 5). Its
+/// `uid:<n>`, the real uid of the process, and no name of the environment. Its
 /// lines name what the next start does. Break: take the actor from `$USER`.
 #[cfg(debug_assertions)]
 #[test]
@@ -275,7 +275,7 @@ fn a_statement_after_a_cut_records_the_uid_of_the_process() {
 }
 
 /// 14b9: `raise --old-serials A..B` reaches the quarantine row of the apex, which holds the stated
-/// arc, and the audit row of the command, whose intent names it (ADR-322 point 2). The control: a
+/// arc, and the audit row of the command, whose intent names it. The control: a
 /// raise with no statement writes every serial. Break: drop the flag on its way to `config`, and
 /// the row holds every serial.
 #[test]

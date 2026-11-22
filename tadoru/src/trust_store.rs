@@ -3,7 +3,7 @@
 //!
 //! The binary reads it with `config::trust_store`, the bounded read that the blocklist fetch
 //! makes too, and builds the three TLS clients of `resolver::TlsClients` from it. The resolver
-//! reads no file (`08-encrypted-transports/04-encrypted-forwarders.md`).
+//! reads no file.
 
 use resolver::TlsClients;
 use rustls::pki_types::CertificateDer;
@@ -219,7 +219,7 @@ mod tests {
 
     /// A private key named by mistake, whose begin line holds its body, never reaches the words
     /// of the store: not its errors, which the start logs as they are, one warning each, and not
-    /// the refusal of an encrypted revision (review TB-Y-002). Break: let the error of the PEM
+    /// the refusal of an encrypted revision. Break: let the error of the PEM
     /// parser into the words of `config::trust_store`.
     #[test]
     fn a_private_key_in_the_store_never_reaches_its_words() {

@@ -178,7 +178,7 @@ const SEEDS: [Seed; 51] = [
     // to the file as `[]`.
     seed("empty-list", SERVER, r#"{"forward": []}"#, None),
     // The rules of transfers go by the name of their list, `[]` and `null` as `forward` takes them.
-    // The table that holds the list is refused by its own name, whatever its value (ZRP-P-004).
+    // The table that holds the list is refused by its own name, whatever its value.
     seed(
         "deferred-empty-list",
         SERVER,
@@ -347,7 +347,7 @@ fn seeds_are_written_and_hold() {
 /// The seeds `recursion-deny`, `api-trust-deny` and `http-trust-deny` send the lists that take
 /// deny entries, each with an allow entry, a deny entry and a narrower allow entry. The `PATCH`
 /// writes each string as sent, with its `!` and in its order, the written `node.toml` reads back
-/// as the same entries (ADR-342 point 6), and it is a `node.toml` that the server reads. A list of
+/// as the same entries, and it is a `node.toml` that the server reads. A list of
 /// proxies does not believe a peer that its deny entry holds, and believes one that the narrower
 /// allow entry gives back.
 #[test]
@@ -433,7 +433,7 @@ fn a_patch_of_deny_entries_keeps_every_sign() {
 }
 
 /// The model names a held table in any spelling of its key path, on its own file alone. The list
-/// inside it, a sibling table and a sibling key are not held tables (ZRP-P-004).
+/// inside it, a sibling table and a sibling key are not held tables.
 #[test]
 fn the_model_names_the_held_tables_alone() {
     for (file, name) in [

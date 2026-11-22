@@ -187,7 +187,7 @@ fn a_frame_whose_notes_mend_its_removal_replays() {
 /// Frame A gives `ns2` its time and frame B clears it. A alone is refused, one by one and folded.
 /// The whole run folds to the zone that its end holds, as every rule of a zone runs on the zone at
 /// the end of a fold, with the notes and the records exact. A run whose last frame breaks the rule
-/// names that frame, and a run that breaks it at A and never mends it names A (review NE-P-003).
+/// names that frame, and a run that breaks it at A and never mends it names A.
 /// Breaks: check the rule inside each step of the fold, and the run of A and B is refused; skip
 /// the check in the fold, and the run of A and a frame of an address folds.
 #[test]

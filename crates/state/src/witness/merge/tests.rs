@@ -392,7 +392,7 @@ fn a_lost_history_fences_each_row_that_the_merge_adds_or_changes() {
 }
 
 /// A copy with a lost history carries its mark into a witness that has none, in the transaction of
-/// the rows and before them (ADR-197). So a row that the copy adds or changes comes in fenced, and
+/// the rows and before them. So a row that the copy adds or changes comes in fenced, and
 /// no writer seeds a row of an apex that has none. The preview leaves the mark as it was. A
 /// witness with a mark of its own keeps it. The control: a copy with its history merges served and
 /// sets no mark.

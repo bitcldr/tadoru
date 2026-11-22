@@ -114,7 +114,7 @@ async fn real_wait(done: impl Fn() -> bool, what: &str) {
 }
 
 /// Join `other` once it ended, yielding to the runtime until then, within [`BOUND`] of the real
-/// clock (review RC-A-003). A count of yields is no bound of time on a loaded machine.
+/// clock. A count of yields is no bound of time on a loaded machine.
 async fn joined(other: thread::JoinHandle<()>) {
     let end = std::time::Instant::now() + BOUND;
     while !other.is_finished() {
@@ -169,7 +169,7 @@ async fn a_task_past_its_last_yield_cannot_publish_after_a_stop() {
 }
 
 /// A drop of the check while its task waits before its publish: the drop moves the epoch before it
-/// aborts, so the publish is refused, and a holder of the slot sees nothing of it (review RC-P-002).
+/// aborts, so the publish is refused, and a holder of the slot sees nothing of it.
 /// Break: abort without the stop, and `9.9.9` shows.
 #[tokio::test(start_paused = true)]
 async fn a_drop_refuses_the_publish_of_its_task() {
@@ -344,7 +344,7 @@ async fn failures_keep_the_good_result_and_back_off() {
 }
 
 /// A warning for each kind of failure in a row, and an info line for each newer version, once
-/// until another one is named: A, A, B, A names A, B and A (review RC-P-009).
+/// until another one is named: A, A, B, A names A, B and A.
 #[tokio::test(start_paused = true)]
 async fn the_log_names_each_kind_of_failure_and_each_new_version_once() {
     let kept = Kept::default();
@@ -397,7 +397,7 @@ async fn apply_runs_on_a_thread_outside_the_runtime() {
         let _ = done.send(());
     });
     // A bound on the real clock: an `apply` that waited for its task would wait here for good,
-    // because the task runs on this thread (review RC-X-002).
+    // because the task runs on this thread.
     returned.recv_timeout(BOUND).expect("apply did not return");
     other.join().unwrap();
     rig.probe.wait(1).await;
@@ -426,7 +426,7 @@ async fn the_same_choice_twice_is_no_work() {
 }
 
 /// A task that panicked, already ended when the next revision looks, is started again with a new
-/// epoch, and the report keeps the last good result under the new choice (review RC-P-004).
+/// epoch, and the report keeps the last good result under the new choice.
 /// Break: start it again with `UpdateSlot::start`, and the report is `waiting`.
 #[tokio::test(start_paused = true)]
 async fn a_task_that_panicked_starts_again_and_keeps_the_report() {
@@ -478,7 +478,7 @@ async fn a_version_that_does_not_read_runs_no_check() {
 }
 
 /// The version that this build names reads, so the start, which passes it, never meets the report
-/// of `version` (ADR-358).
+/// of `version`.
 #[test]
 fn the_version_of_this_build_reads() {
     assert!(Version::parse(crate::RELEASE_VERSION).is_ok());
@@ -497,7 +497,7 @@ async fn started(feed: Feed, way: Way) -> Rig {
 }
 
 /// What a cancel leaves: the task is gone, so its socket with it. Nothing was published before the
-/// cancel, so the report says nothing more here (review RC-A-004): the publish after a stop is the
+/// cancel, so the report says nothing more here: the publish after a stop is the
 /// test of the race and of the drop.
 async fn assert_stopped(rig: &Rig) {
     real_wait(|| rig.holders() == 2, "the end of the task").await;
@@ -591,7 +591,7 @@ async fn a_cancel_in_the_lookup_reads_nothing_of_it() {
     assert_eq!(fake.accepted(), 0);
 }
 
-/// Once `apply(None)` returns, no request goes to hyper (decision 666, review RC-P-001). The task
+/// Once `apply(None)` returns, no request goes to hyper. The task
 /// stops in a pause after TLS and before the hand-off. A thread outside the runtime turns the check
 /// off, and then releases the pause. The feed reads no request. Break: take the gate off the
 /// hand-off, and the feed reads one.
@@ -629,8 +629,8 @@ async fn no_request_goes_to_hyper_once_the_check_is_off() {
     assert!(fake.asked().is_empty(), "{:?}", fake.pages());
 }
 
-/// A stop before the first tunnel write leaves a proxy of either kind with no byte of the tunnel
-/// (review RC-A-001). The task stops in a pause after the socket to the proxy opens, and before
+/// A stop before the first tunnel write leaves a proxy of either kind with no byte of the tunnel.
+/// The task stops in a pause after the socket to the proxy opens, and before
 /// the tunnel request. A thread outside the runtime turns the check off, and then releases the
 /// pause. The proxy reads no byte, and the control shows that the socket did open. The bytes of
 /// each kind are gathered before the assert, so a failure names each kind that leaked. Break: take
@@ -683,7 +683,7 @@ async fn a_stop_before_the_first_tunnel_write_leaves_the_proxy_with_no_tunnel_by
 }
 
 /// A `Retry-After` date of a 429 reads against the wall clock of the task, and then lives on the
-/// monotonic clock: a jump of the wall clock after it moves no deadline (review RC-P-007). Break:
+/// monotonic clock: a jump of the wall clock after it moves no deadline. Break:
 /// give the feed the clock of the system, and the date is in the past, so the wait is the back-off
 /// of 1 hour.
 #[tokio::test]
@@ -738,7 +738,7 @@ async fn the_check_of_the_project_starts_off() {
     drop(check);
 }
 
-/// The stop closes the check for good (review UC-P-003). A good check first, so the close has a
+/// The stop closes the check for good. A good check first, so the close has a
 /// report to drop. After the close, a revision that a writer commits while the stop waits for it
 /// starts no task, arms no wait and asks nothing, past a day. Break: take the latch out of `close`,
 /// and the commit starts the check again; or take the stop of the slot out of it, and `9.9.9`

@@ -40,7 +40,7 @@ fn a_record_of_the_log_crate_reaches_the_log() {
         .try_init()
         .expect("installs once");
     log::warn!("a note from a library");
-    // A cap of the quiet libraries (ADR-348) holds against a `log` record too: rustls writes
+    // A cap of the quiet libraries holds against a `log` record too: rustls writes
     // through `log`, and its record at `debug` is dropped where another target's is kept.
     log::debug!(target: "rustls::client::hs", "a rustls detail");
     log::debug!(target: "notify", "a notify detail");

@@ -56,8 +56,7 @@ pub enum StoreError {
 
     /// A migration of the query log that rewrites its rows found too little free space for it,
     /// and did not begin: the copy of migration 10, or the fold of the names of migration 11.
-    /// Nothing of the step is written, and the query log stays at the version before it
-    /// (`10-web-console/06-query-log.md`).
+    /// Nothing of the step is written, and the query log stays at the version before it.
     #[error(
         "{path}: the upgrade of the query log rewrites it, and needs {needed} bytes free on its \
          file system, where {free} are free. Free some space and start the server again, or move \
@@ -70,7 +69,7 @@ pub enum StoreError {
     },
 
     /// A redaction of the query log found too little free space on the file system of the log for
-    /// what it can write, and wrote nothing (ADR-333).
+    /// what it can write, and wrote nothing.
     #[error(
         "{path}: a redaction of {column} can write up to {needed} bytes on the disk of the query \
          log, where {free} are free. Nothing was cleared. Free some space on that disk, and ask \
@@ -142,13 +141,12 @@ pub enum StoreError {
     /// The key of a record change has a row that waits for the recovery of the next start: a
     /// pending row of an earlier era, from before a restore, whose result that recovery settles,
     /// or a row past its window, settled with a journal, whose command stayed at `received`. The
-    /// route answers 503 `recovery-owed` for it (ADR-095 Decision 10).
+    /// route answers 503 `recovery-owed` for it.
     #[error("an earlier change with the key {key} waits for the server to start again")]
     RecoveryOwed { key: String },
 
     /// The query log is still opening its database, which takes a while after an upgrade. A
-    /// read and a piece of work answer this rather than wait behind the migration
-    /// (`10-web-console/06-query-log.md`).
+    /// read and a piece of work answer this rather than wait behind the migration.
     #[error("the query log is opening its database. It takes a while after an upgrade")]
     Starting,
 
@@ -159,15 +157,15 @@ pub enum StoreError {
     /// A redaction of `client` came before the first reload of the privacy switches, and wrote
     /// nothing. It keeps the counts of each hour from the rows that wait first, and that fold
     /// needs the switches. The route answers 503 `privacy-not-read` for it. The server reloads the
-    /// switches before it serves the API, so this is a guard (`10-web-console/06-query-log.md`).
+    /// switches before it serves the API, so this is a guard.
     #[error(
         "the query log has not read the privacy settings yet, and a redaction of client folds \
          the rows that wait with them first. Nothing was cleared"
     )]
     PrivacyNotRead,
 
-    /// A row of the serial witness holds a last serial at or past 2^31 from its first serial
-    /// (ADR-194). No write makes such a row, so the file is damaged. It never reads as a row that
+    /// A row of the serial witness holds a last serial at or past 2^31 from its first serial.
+    /// No write makes such a row, so the file is damaged. It never reads as a row that
     /// is absent, which would let the apex start a new history. A read gives such a row apart, and
     /// a write over it fails with this.
     #[error(
@@ -230,7 +228,7 @@ pub enum StoreError {
     WitnessFull { rows: usize, limit: usize },
 
     /// An audited command needs a new quarantine row for `apex` while the quarantine of the serial
-    /// witness holds its limit of apexes (ADR-177). The command writes nothing.
+    /// witness holds its limit of apexes. The command writes nothing.
     #[error(
         "the quarantine of the serial witness holds {limit} apexes, its limit, so {apex} cannot \
          get the deadline of a new history, and the command writes nothing. A quarantine row of an \
@@ -239,11 +237,11 @@ pub enum StoreError {
     QuarantineFull { apex: String, limit: usize },
 
     /// A merge of a restore whose union of the quarantine rows of the copy and of this node would
-    /// pass the limit of the quarantine (ADR-177). A row that the prune deletes counts on neither
+    /// pass the limit of the quarantine. A row that the prune deletes counts on neither
     /// side. The merge writes nothing, because a row left out would drop the deadline of an apex.
     /// `earliest` is the earliest deadline of a row of the union whose apex has no witness row, in
     /// seconds since 1970: a place frees then. A row with a witness row stays until a command
-    /// replaces it (ADR-322), and the witness holds at most as many rows as the quarantine, so a
+    /// replaces it, and the witness holds at most as many rows as the quarantine, so a
     /// union past the limit holds a row with none.
     #[error(
         "a restore would leave {rows} apexes in the quarantine of the serial witness, past its \

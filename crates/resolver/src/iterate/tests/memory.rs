@@ -82,7 +82,7 @@ async fn the_next_question_asks_a_marked_server_at_1232_at_once() {
     }
 }
 
-/// A dead zone of one address (decision 432). The first question waits its whole 300 ms at 4096,
+/// A dead zone of one address. The first question waits its whole 300 ms at 4096,
 /// marks the server, and its retry at 1232 is cut by a deadline of 450 ms: DeadlineSpent, the zone
 /// unmarked. A second question under a deadline of 200 ms asks the marked server at 1232, and the
 /// deadline cuts that wait too: DeadlineSpent, the zone still unmarked. A third question with time
@@ -155,7 +155,7 @@ async fn a_walk_whose_deadline_cut_the_wait_marks_no_server() {
 /// A hedge whose second half starts with less than one timeout left before the deadline of the
 /// walk. Both servers of the zone are silent. The lead, measured at 50 ms, waits its whole 300 ms
 /// at 4096 and is marked. The second, asked 150 ms later, has its wait cut by the deadline of
-/// 380 ms, so it is not marked (decision 433, review EM-A-003). Break: give the second half `uncut`
+/// 380 ms, so it is not marked. Break: give the second half `uncut`
 /// whatever is left, and the second server is marked too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_second_half_of_a_hedge_that_the_deadline_cuts_marks_no_server() {

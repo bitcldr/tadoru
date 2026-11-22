@@ -3,7 +3,7 @@
 // adds the state around them: the keys that the draft made, the check that the review shows, and
 // whether the review is open. useListsEdit of hooks/use-lists-edit.ts keeps the state with
 // useReducer, and runs the requests and the toasts. A step makes no random value and reads no
-// clock, so the same step on the same state always gives the same state (ADR-040, ADR-062).
+// clock, so the same step on the same state always gives the same state.
 
 import type { Result } from "../api/client.ts"
 import type { CheckedChange } from "../api/settings.ts"

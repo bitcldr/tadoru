@@ -1,4 +1,4 @@
-//! The transport of the glue under the real server of `h3`, against raw peers of quinn (ADR-367):
+//! The transport of the glue under the real server of `h3`, against raw peers of quinn:
 //! the bounds of a frame, a breach that ends both halves, a frame cut by FIN, the budget of a
 //! connection, the yield of a stream, and the buffers that a stream keeps.
 
@@ -173,7 +173,7 @@ async fn a_frame_past_its_bound_ends_its_stream_and_grows_no_memory() {
 }
 
 /// A breach while the handler routes, before it reads the body: it reads the breach then, and no
-/// answer goes out (review H3-A-114).
+/// answer goes out.
 #[tokio::test]
 async fn a_breach_while_the_handler_routes_ends_the_stream() {
     let mut served = server();
@@ -193,7 +193,7 @@ async fn a_breach_while_the_handler_routes_ends_the_stream() {
 }
 
 /// A breach wakes a write that waits for the credit of the peer: its send fails at once, and the
-/// stream is reset with 0x107 though the peer never gave credit (review H3-X-104).
+/// stream is reset with 0x107 though the peer never gave credit.
 #[tokio::test]
 async fn a_breach_wakes_a_write_that_waits_for_credit() {
     let mut served = server();
@@ -224,7 +224,7 @@ async fn a_frame_past_16_kib_on_the_control_stream_closes_the_connection() {
 }
 
 /// A flood of small control frames: while it comes, the connection gathers at most one frame of
-/// room and one buffer of its size, and it serves (review H3-A-113).
+/// room and one buffer of its size, and it serves.
 #[tokio::test]
 async fn a_flood_of_small_control_frames_holds_one_frame_at_most() {
     let served = server();
@@ -274,7 +274,7 @@ async fn a_frame_that_cannot_be_read_closes_the_connection_with_a_frame_error() 
 
 /// A DATA frame that FIN cuts, with none or part of its payload, closes the connection with
 /// `H3_FRAME_ERROR` and never panics: `h3` would reach an assert of `FrameStream::poll_next` from
-/// the read of the trailers (review H3-X-101). Its room goes back, and the server answers a new
+/// the read of the trailers. Its room goes back, and the server answers a new
 /// connection.
 #[tokio::test]
 async fn a_data_frame_cut_by_fin_closes_the_connection_and_never_panics() {
@@ -315,7 +315,7 @@ async fn a_stop_while_a_read_waits_answers_and_never_panics() {
 }
 
 /// A whole answer, and then the drop of a request whose body never ended: its receive side stops
-/// with `H3_NO_ERROR`, not with a cancel (review H3-A-111).
+/// with `H3_NO_ERROR`, not with a cancel.
 #[tokio::test]
 async fn a_drop_after_a_whole_answer_stops_with_no_error() {
     let served = server();
@@ -377,8 +377,7 @@ async fn a_connection_at_its_budget_waits_and_goes_on_once_there_is_room() {
     until(|| streams.held() == 0 && streams.waiting() == 0).await;
 }
 
-/// A stream that waits for room and then ends, as its head passes its deadline, leaves no waker
-/// (review H3-X-103).
+/// A stream that waits for room and then ends, as its head passes its deadline, leaves no waker.
 #[tokio::test]
 async fn a_stream_that_waits_and_ends_leaves_no_waker() {
     let limits = Limits {
@@ -401,7 +400,7 @@ async fn a_stream_that_waits_and_ends_leaves_no_waker() {
 }
 
 /// Trailers keep their room until the end of their stream, because `h3` can keep them while it
-/// waits for the end: the budget counts them (ADR-367 point 6, review H3-A-004).
+/// waits for the end: the budget counts them.
 #[tokio::test]
 async fn trailers_keep_their_room_until_the_stream_ends() {
     let served = server();
@@ -424,7 +423,7 @@ async fn trailers_keep_their_room_until_the_stream_ends() {
 }
 
 /// A stream keeps no buffer while it waits: not the part of DATA that never came, and not the
-/// buffer of a frame that went to `h3` (reviews H3-X-102 and H3-A-103).
+/// buffer of a frame that went to `h3`.
 #[tokio::test]
 async fn a_stream_keeps_no_buffer_while_it_waits() {
     let mut served = server();
@@ -459,7 +458,7 @@ async fn a_stream_keeps_no_buffer_while_it_waits() {
 
 /// Floods of tiny frames that never pause still let the task go, so the deadlines of the caller
 /// fire: unknown frames in a body under the wait of a handler, unknown frames before a head under
-/// the deadline of the head, and MAX_PUSH_ID on the control stream (review H3-A-102). The flood of
+/// the deadline of the head, and MAX_PUSH_ID on the control stream. The flood of
 /// empty DATA frames is in `tests/requests.rs`, which reads bodies with `DataReader`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn floods_of_tiny_frames_let_the_deadlines_fire() {

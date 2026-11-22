@@ -1,5 +1,5 @@
 // Writes out/csp-hashes.json after `vite build`. The server adds these hashes
-// to its content security policy (05-release.md, ADR-017, ADR-045):
+// to its content security policy:
 // - "script-src": always empty. An inline script, an event handler attribute
 //   or a javascript: address in an .html file of out/ stops the build, so the
 //   policy never grows with a page.

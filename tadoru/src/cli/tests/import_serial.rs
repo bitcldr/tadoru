@@ -1,4 +1,4 @@
-//! Tests of `tadoru zone import --name --serial` (11.01 task 26, decision 220): the scheme of a new
+//! Tests of `tadoru zone import --name --serial`: the scheme of a new
 //! zone, offline into its `zone.toml` and online as the query `serial` of the import route.
 
 use super::*;

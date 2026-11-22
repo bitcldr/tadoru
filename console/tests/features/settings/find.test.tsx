@@ -1,8 +1,8 @@
-// ?setting= of a settings page, which the search box writes, rendered (ADR-088): the form runs
+// ?setting= of a settings page, which the search box writes, rendered: the form runs
 // useFind of features/settings/use-find.ts, which opens the tab of the setting, focuses its input
 // and marks its row, as settingStep of features/settings/find.ts says. The three settings routes of
 // app/router.tsx keep tab and setting in the address. The pure rules are in find.test.ts. Each
-// assert compares a text or a boolean, never an element (06-typescript-style.md, "Tests").
+// assert compares a text or a boolean, never an element.
 import assert from "node:assert/strict"
 
 import { act, screen, waitFor } from "@testing-library/react"

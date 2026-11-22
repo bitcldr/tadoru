@@ -20,7 +20,7 @@ impl ConfigManager {
     ///    where it is no row from before migration 5. The header of a journal file of the state
     ///    root ties a journal to its zone too.
     ///
-    /// A look that fails is a trace, so the check fails safe (decision 14).
+    /// A look that fails is a trace, so the check fails safe.
     pub(super) fn journal_trace(&self, id: &zone::ZoneId) -> Option<String> {
         match self.files_held(id) {
             Held::Free => {}
@@ -55,7 +55,7 @@ impl ConfigManager {
     }
 
     /// The fifth source of [`ConfigManager::journal_trace`]: history of a journal that the ledger
-    /// holds with no row that names its zone (ADR-332 point 2). A journal tied to this zone is a
+    /// holds with no row that names its zone. A journal tied to this zone is a
     /// trace. One tied to another zone alone is not, so a statement over a journal that a restore
     /// kept with an older ledger refuses no other stub. A journal with many places is read whole,
     /// so a tie past its last places counts (review SR-003, SR-R2-002). One that no row ties is
@@ -63,7 +63,7 @@ impl ConfigManager {
     /// before migration 5, so a header that names this zone is a trace and one that names another
     /// zone is none (review SR-004). One that nothing ties counts for every stub, unless its row is
     /// one from before migration 5, which counts for none: a known gap of ADR-332, which the first
-    /// write to the journal closes (decision 190).
+    /// write to the journal closes.
     fn unmatched_trace(&self, id: &zone::ZoneId) -> Option<String> {
         let unmatched = match self.control.unmatched_journals(id.as_str()) {
             Ok(unmatched) => unmatched,
@@ -113,7 +113,7 @@ impl ConfigManager {
 
     /// The zone of each journal file of the state root, by the id in its header, read through held
     /// directories: no link is followed, a pipe is not waited on, and only a regular file is read,
-    /// its header alone (review SR-A-008). A file that is not one, or whose header does not read,
+    /// its header alone. A file that is not one, or whose header does not read,
     /// names nothing. A directory of zones that is not there holds none.
     fn journal_headers(
         &self,
@@ -143,7 +143,7 @@ impl ConfigManager {
 }
 
 /// The words of the refusal of a change of the stub `id`, which holds `trace` of a journal of a
-/// primary zone under its id (decision 14). A thaw takes no stub, so the way out is its deletion,
+/// primary zone under its id. A thaw takes no stub, so the way out is its deletion,
 /// which keeps the journal, and the zone made again.
 pub(super) fn stub_with_journal(id: &zone::ZoneId, trace: &str) -> String {
     format!(
@@ -153,7 +153,7 @@ pub(super) fn stub_with_journal(id: &zone::ZoneId, trace: &str) -> String {
     )
 }
 
-/// What a stub made again under the id of a journal takes (decision 137).
+/// What a stub made again under the id of a journal takes.
 pub(super) fn made_again() -> &'static str {
     "A stub made again under this id holds the same journal, so it takes its settings when it is \
      made and no change of them after, until that journal is deleted, which this build cannot do \

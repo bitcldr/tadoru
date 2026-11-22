@@ -307,7 +307,7 @@ fn the_words_of_full_unmeasured_and_emptied() {
 
 /// The three states of `old_copy`: not known with its reason, left with its directory, its count
 /// of files, their octets and an unknown boot, and an old place that does not read, with its
-/// directory or, where the runtime root is not the one that held the copy, with none (task 17d).
+/// directory or, where the runtime root is not the one that held the copy, with none.
 /// The names of the files stay in the log. Break: list each file in the health, or give an empty
 /// directory for none.
 #[test]

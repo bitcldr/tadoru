@@ -1,5 +1,4 @@
-//! The bands of time of an hour: how many of its questions were answered in each span of time
-//! (ADR-329, `03-config-store-and-api/13-stats.md`, "The bands of time").
+//! The bands of time of an hour: how many of its questions were answered in each span of time.
 //!
 //! The exact percentiles of an hour do not add across hours. Counts do, so each bucket also keeps
 //! its questions in [`BANDS`] bands, and a range of hours adds them. The band that holds the

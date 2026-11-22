@@ -7,8 +7,6 @@
 //! Each message is framed by a two-byte length prefix (RFC 1035 section 4.2.2).
 //! One connection carries many queries, and answers leave in whatever order they
 //! finish (RFC 7766 section 7), so one slow query does not hold up the rest.
-//!
-//! See `docs/01-wire-format-and-transports/06-tcp-transport.md`.
 
 use std::future::Future;
 use std::io;
@@ -28,8 +26,7 @@ use tracing::{Instrument, debug, trace_span, warn};
 /// The three waits of a plain TCP or DNS over TLS connection, which `node.toml` sets
 /// (`tcp_idle_timeout_seconds`, `tcp_read_timeout_seconds` and `tcp_write_timeout_seconds`). A
 /// connection reads them once, at its accept, from the revision that runs, so a revision applies
-/// to each new connection, and a connection that runs keeps the waits it started with
-/// (`11-console-parity/06-transport-settings.md`).
+/// to each new connection, and a connection that runs keeps the waits it started with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Waits {
     /// How long a plain TCP connection can sit with no query before it closes, the wait before
@@ -86,13 +83,13 @@ pub const MAX_CONNECTIONS: usize = 1000;
 const MAX_IN_FLIGHT: usize = 100;
 
 /// How long a half-closed connection waits at most for the answers it admitted, from its end of
-/// file: the 10 minutes of a zone transfer (`12-zone-replication/02-axfr.md`). A transfer that
+/// file: the 10 minutes of a zone transfer. A transfer that
 /// started later extends the wait to its own deadline. The write of the last answer adds the write
 /// wait of the connection ([`Waits::write`]).
 const HALF_CLOSED: Duration = Duration::from_secs(600);
 
-/// How often a connection checks the trust in its relay while a zone transfer streams on it
-/// (`12-zone-replication/02-axfr.md`). A transfer runs for minutes with no query to carry that
+/// How often a connection checks the trust in its relay while a zone transfer streams on it.
+/// A transfer runs for minutes with no query to carry that
 /// check, so a revision that withdraws the trust ends it within this time.
 const TRUST_CHECK: Duration = Duration::from_secs(1);
 
@@ -104,7 +101,7 @@ struct Outgoing {
     /// The last answer the connection sends: the writer closes after it.
     last: bool,
     /// The zone transfer the message belongs to, or `None` for an ordinary answer and for the
-    /// terminator of a transfer (`12-zone-replication/02-axfr.md`).
+    /// terminator of a transfer.
     transfer: Option<transfer::Queued>,
 }
 
@@ -169,8 +166,7 @@ impl Timeout {
 /// What one transport changes in the connection loop.
 ///
 /// Plain TCP and DNS over TLS run the same loop. They differ in the transport that every query
-/// names, in how long an idle connection stays open, and in how a connection closes
-/// (`08-encrypted-transports/01-dot.md`).
+/// names, in how long an idle connection stays open, and in how a connection closes.
 pub(crate) struct Profile<C> {
     /// The transport that the query log and every metric label name.
     pub(crate) transport: Transport,
@@ -186,7 +182,7 @@ pub(crate) struct Profile<C> {
 }
 
 /// Whether the queries of a connection reach the stream entry of the pipeline, which can answer
-/// with a zone transfer (`12-zone-replication/02-axfr.md`).
+/// with a zone transfer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Transfers {
     /// Every query goes through `DnsService::handle`, which refuses each transfer at its check of
@@ -195,7 +191,7 @@ pub(crate) enum Transfers {
     Refused,
     /// Every query goes through `DnsService::handle_stream`, and a transfer streams. The listener
     /// of plain TCP that [`serve_bound`] runs takes this: the binary opens the serial witness
-    /// before it serves, so each zone that a transfer sends holds its serials (ADR-191).
+    /// before it serves, so each zone that a transfer sends holds its serials.
     Streamed,
 }
 
@@ -263,7 +259,7 @@ impl Admission {
 
     /// Mark the connection as admitted for a trusted reverse proxy, which no client cap counts. The
     /// connection then serves that proxy alone: a revision that withdraws the trust closes it, so
-    /// the sender comes back on a connection that is charged (`08-encrypted-transports/02-doh.md`).
+    /// the sender comes back on a connection that is charged.
     pub(crate) const fn exempt(&mut self) {
         self.exempt = true;
     }
@@ -275,7 +271,7 @@ impl Admission {
 
     /// Hold `client` as the client's place, in place of the one taken at the accept. A connection
     /// from a load balancer is charged to the client its PROXY header named, once the header is
-    /// read (`08-encrypted-transports/07-proxy-protocol.md`).
+    /// read.
     pub(crate) fn charge(&mut self, client: pipeline::rate::Permit) {
         self._client = client;
     }
@@ -291,13 +287,13 @@ pub(crate) struct Relayed {
 }
 
 /// How long a load balancer has to send its PROXY header: the 10 seconds of the TLS handshake, which
-/// the header shares on a TLS listener (`08-encrypted-transports/01-dot.md`). One that sends
+/// the header shares on a TLS listener. One that sends
 /// nothing holds a slot for that long at most, the same as a client that sends nothing.
 pub(crate) const PROXY_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Read the PROXY header at the start of `stream` before `deadline`, octet run by octet run as
 /// the reader asks, so the first octet after it stays in the stream. Counts what it read, and
-/// says why it refused under the `reason` label (`08-encrypted-transports/07-proxy-protocol.md`).
+/// says why it refused under the `reason` label.
 pub(crate) async fn read_proxy_header<S: AsyncRead + Unpin>(
     stream: &mut S,
     deadline: tokio::time::Instant,
@@ -344,7 +340,7 @@ pub(crate) async fn read_proxy_header<S: AsyncRead + Unpin>(
 
 /// Whether a connection from a source outside `proxy_protocol_from` starts as plain DNS rather than
 /// with a PROXY header, read with `peek` so the octets stay in the socket for the DNS reader. A
-/// header is counted under `untrusted` (`08-encrypted-transports/07-proxy-protocol.md`).
+/// header is counted under `untrusted`.
 ///
 /// No DNS message starts with those octets, so the check stops only a load balancer that is
 /// missing from the list, which would otherwise get a FORMERR, and the count tells the operator
@@ -447,7 +443,7 @@ pub async fn serve(
 /// A listener bound to one address, not yet accepting.
 ///
 /// The pair of this and [`serve_bound`] is what lets a configuration change bind
-/// before it publishes anything (`07-hot-reload.md`).
+/// before it publishes anything.
 #[derive(Debug)]
 pub struct Bound {
     address: SocketAddr,
@@ -462,8 +458,7 @@ impl Bound {
         self.address
     }
 
-    /// The handle on the listening socket, which sets its backlog again
-    /// (`11-console-parity/06-transport-settings.md`).
+    /// The handle on the listening socket, which sets its backlog again.
     pub fn handle(&self) -> &crate::handle::Tcp {
         &self.handle
     }
@@ -510,8 +505,7 @@ pub fn bind(address: SocketAddr) -> io::Result<Bound> {
 pub const BACKLOG: u32 = 128;
 
 /// [`bind`] for `entry`, bound to its device where it names one, with `backlog` connections that
-/// wait for the accept. The kernel cuts the backlog at `net.core.somaxconn` with no word
-/// (`11-console-parity/06-transport-settings.md`).
+/// wait for the accept. The kernel cuts the backlog at `net.core.somaxconn` with no word.
 pub fn bind_with(entry: &tadoru_core::ListenEntry, backlog: u32) -> io::Result<Bound> {
     // What `std::net::TcpListener::bind` does on Unix, with the IPv6 only option and the device
     // before the bind.
@@ -597,7 +591,7 @@ pub async fn serve_bound(
 /// Plain TCP serves the stream at once. DNS over TLS runs a handshake on it first, and both
 /// transports take the admission before that handshake, so a refused client costs no handshake.
 /// The checks before the handshake, their order and the connection budget are therefore one
-/// implementation (`08-encrypted-transports/01-dot.md`).
+/// implementation.
 pub(crate) async fn accept_loop<F, Fut, E>(
     bound: Bound,
     transport: &'static str,
@@ -618,14 +612,14 @@ where
             // The client's own cap, before the listener's: a client over its connection limit is
             // closed before anything is read. Before, so an accept the full listener refuses still
             // counts against the client's minute. Found by review. The permit is held for the
-            // life of the connection (`05-recursive-resolver/07-rate-limiting.md`).
+            // life of the connection.
             // A sender `exempt` names, a trusted reverse proxy, carries the connections of many
-            // clients, so it is held to the listener's cap alone (`08-encrypted-transports/02-doh.md`).
+            // clients, so it is held to the listener's cap alone.
             //
             // A source in `proxy_protocol_from` is a load balancer, on a listener that reads the
             // PROXY header. Its own address is never charged, because it carries the connections
             // of many clients: the listener's cap comes first, and the connection task charges the
-            // client the header names (`08-encrypted-transports/07-proxy-protocol.md`).
+            // client the header names.
             let listed = headers && service.expects_proxy_header(client.ip());
             let exempted = !listed && exempt(client.ip());
             let permit = match listed || exempted {
@@ -662,7 +656,7 @@ pub(crate) struct Admitted<T> {
 /// each accept, before the listener's cap.
 ///
 /// `admit` runs in the accept loop itself, once for each connection, before its task starts, so
-/// what it reads is what the connection keeps (`11-console-parity/07-web-service.md`). `None`
+/// what it reads is what the connection keeps. `None`
 /// closes the connection with nothing read. [`accept_loop`] is the `admit` of the DNS listeners.
 pub(crate) async fn accept_with<A, T, F, Fut>(
     bound: Bound,
@@ -712,8 +706,7 @@ where
         };
 
         // A peer in the mapped form is a forged IPv6 source, which this IPv6 only socket cannot
-        // have from a real IPv4 client. It is closed before the caps count it
-        // (`04-blocking-and-first-deploy/05-client-identity.md`).
+        // have from a real IPv4 client. It is closed before the caps count it.
         let Some(client) = crate::peer_of(client, transport) else {
             continue;
         };
@@ -721,8 +714,8 @@ where
         // The connection's own local address, not the listener's. They differ for
         // a listener bound to a wildcard address: the listener has no address to
         // name and the accepted connection has the one the client reached. A
-        // client policy about a listening address needs the second one
-        // (`05-client-identity.md`). The listener's address is the fallback,
+        // client policy about a listening address needs the second one.
+        // The listener's address is the fallback,
         // because a socket this server is already reading from has one.
         let arrived_on = stream.local_addr().unwrap_or(address);
 
@@ -770,7 +763,7 @@ struct Counted {
     _permit: OwnedSemaphorePermit,
     /// The `transport` label of the gauge, `tcp` or `tls`. The name of the gauge stays
     /// `dns_tcp_connections_open` for both, because a dashboard reads it, and a DoT connection is
-    /// a TCP connection (`08-encrypted-transports/01-dot.md`).
+    /// a TCP connection.
     transport: &'static str,
 }
 
@@ -872,7 +865,7 @@ async fn serve_connection<S, C, F>(
 
     // The one point of admission for the queries of this connection. `handle` admits each query
     // through it, and closes it on a claim the policy no longer trusts or on an answer that ends
-    // the connection (`08-encrypted-transports/07-proxy-protocol.md`).
+    // the connection.
     // Once it is closed, by `handle` or by the check before a read, the loop drains rather than
     // cancels: the queries the gate admitted finish, inside a hard bound. The gate decides, rather
     // than a flag of the query that closed it, so the reader cannot leave on the closed gate before
@@ -922,8 +915,7 @@ async fn serve_connection<S, C, F>(
         // that `handle` would refuse, and it guarantees nothing: `handle` decides. A peer the list
         // names must have sent a PROXY header, and a peer outside it must not have, so the rest of
         // the stream is never read as plain DNS from a relay this server no longer trusts. The
-        // first pass runs after the header read and before the first query
-        // (`08-encrypted-transports/07-proxy-protocol.md`).
+        // first pass runs after the header read and before the first query.
         if gate.is_draining() {
             break;
         }
@@ -934,7 +926,7 @@ async fn serve_connection<S, C, F>(
         }
 
         // A connection with nothing to say is closed rather than held open, unless a zone
-        // transfer streams on it (`12-zone-replication/02-axfr.md`). The read is one future
+        // transfer streams on it. The read is one future
         // across every wake, so an octet of a length that arrived before a wake is never lost.
         idle.as_mut()
             .reset(tokio::time::Instant::now() + idle_timeout);
@@ -1059,7 +1051,7 @@ async fn serve_connection<S, C, F>(
             let outcome = match outcome {
                 Streamed::Once(outcome) => outcome,
                 // A zone transfer streams in this task, its first message in the slot of its
-                // query (`12-zone-replication/02-axfr.md`).
+                // query.
                 Streamed::Transfer(started) => {
                     transfer::stream(started, slot, streams).await;
                     return;
@@ -1070,8 +1062,7 @@ async fn serve_connection<S, C, F>(
                     slot.send(Outgoing::answer(answer, false));
                 }
                 // The refusal goes out as the last answer, and the reader stops. The writer sends
-                // what was queued before it and closes the socket
-                // (`05-recursive-resolver/07-rate-limiting.md`).
+                // what was queued before it and closes the socket.
                 Response::AnsweredThenClose => {
                     streams.end_as(CutReason::Drain);
                     slot.send(Outgoing::answer(answer, true));
@@ -1081,7 +1072,7 @@ async fn serve_connection<S, C, F>(
                 // silence means here.
                 Response::Drop => {}
                 // A claim the running policy no longer trusts, or a gate that drains: no answer,
-                // and the reader stops (`08-encrypted-transports/07-proxy-protocol.md`).
+                // and the reader stops.
                 Response::Close => {
                     streams.end_as(CutReason::Drain);
                     closing.notify_one();
@@ -1095,7 +1086,7 @@ async fn serve_connection<S, C, F>(
     }
 
     // A half-closed connection reads no query again, and drains every answer it admitted, each
-    // query and each zone transfer within its own deadline (ADR-193 point 7). The gate stays
+    // query and each zone transfer within its own deadline. The gate stays
     // open: a query read just before the end of file may not have reached its admission yet. A
     // failed write, or an answer that ends the connection, still wakes this wait.
     let half_closed = match half_closed {
@@ -1107,7 +1098,7 @@ async fn serve_connection<S, C, F>(
     // that `admit` gave it, and its answer then goes out under the write wait. So the drain ends
     // at the hard bound: the write wait after the later of now and the latest admitted deadline.
     // No query enters after the close, so nothing moves the bound. At the bound the connection is
-    // dropped, and its permit returns (`08-encrypted-transports/07-proxy-protocol.md`).
+    // dropped, and its permit returns.
     //
     // An answer that ends the connection for a rate limit closes the gate too. It is the last
     // answer: the writer ends after it, and the drain ends with the writer, so the queries behind
@@ -1163,7 +1154,7 @@ async fn serve_connection<S, C, F>(
     // and the close one write wait from now, in all. Each answer of the queue had a write wait of
     // its own before, so a client that queued large answers, stopped its next message part way
     // and read just fast enough held the connection, its permits and the answers for one write
-    // wait per answer (review TW-C-001). The bound keeps the answers that can leave in that time,
+    // wait per answer. The bound keeps the answers that can leave in that time,
     // which a cancel of the queue would drop for a client that reads in time. At the bound the
     // set drops the writer and the connection.
     let Some(bound) = half_closed else {
@@ -1234,7 +1225,7 @@ async fn drain_half_closed(
 /// Check the trust in the relay of a connection each [`TRUST_CHECK`] while a zone transfer
 /// streams on it: the check that the reader runs before each read. Where the running policy no
 /// longer trusts the claim the connection was opened under, the connection drains, and every
-/// transfer of it ends (ADR-190 point 7, ADR-193 point 5). No query has to arrive for it.
+/// transfer of it ends. No query has to arrive for it.
 async fn watch_trust(
     service: DnsService,
     client: PeerAddress,
@@ -1315,7 +1306,7 @@ async fn write_answers<W: AsyncWrite + Unpin>(
         // ciphertext behind when the socket is full. Nothing drives that buffer out until the
         // next write, so without the flush an answer waits for the next query, or for the
         // close 30 seconds later. Review found it. A plain socket flushes nothing, so the
-        // call costs it a return (`08-encrypted-transports/01-dot.md`).
+        // call costs it a return.
         let sent = tokio::time::timeout(write, async {
             writer.write_all(&framed).await?;
             writer.flush().await
@@ -1370,7 +1361,7 @@ pub(crate) fn frame(message: &[u8]) -> Option<Vec<u8>> {
 /// For the tests of this crate alone. It reads `client` as the accept loop reads a peer of an IPv6
 /// only socket, so a client in the mapped form is refused as forged. A stream from a socket of both
 /// families, where a real IPv4 client arrives in that form, cannot come here, because no caller
-/// outside the crate can call it (`04-blocking-and-first-deploy/05-client-identity.md`).
+/// outside the crate can call it.
 #[cfg(test)]
 pub(crate) async fn serve_stream<S>(
     stream: S,
@@ -1450,7 +1441,7 @@ mod tests {
     }
 
     /// Whether this host lets a backlog of 8 hold the connections of these tests. A cap of
-    /// `net.core.somaxconn` under 8 cuts it, and the test then says so and skips (review SO-C-006).
+    /// `net.core.somaxconn` under 8 cuts it, and the test then says so and skips.
     #[cfg(target_os = "linux")]
     fn backlog_of_8_fits() -> bool {
         let fits = crate::handle::somaxconn().is_none_or(|cap| cap >= 8);
@@ -1497,7 +1488,7 @@ mod tests {
     /// socket. No one accepts while the clients connect, so the queue fills. At a backlog of 1,
     /// Linux holds two connections and drops the handshakes after them, so one to three of four
     /// reach the queue. Raised to 8 through the handle, the same socket queues six of six. The
-    /// handle says what it asked last (`11-console-parity/06-transport-settings.md`).
+    /// handle says what it asked last.
     #[cfg(target_os = "linux")]
     #[test]
     fn the_handle_sets_the_backlog_of_the_socket_that_listens() {
@@ -1669,8 +1660,7 @@ mod tests {
 
     /// A revision that names a peer with a plain connection open in `proxy_protocol_from` closes
     /// the connection at its next query, with no answer. The transport read no header from the
-    /// peer, and the running policy now says it must send one
-    /// (`08-encrypted-transports/07-proxy-protocol.md`).
+    /// peer, and the running policy now says it must send one.
     #[tokio::test]
     async fn a_revision_that_lists_the_peer_closes_its_plain_connection() {
         let (mut client, server) = tokio::io::duplex(64 * 1024);
@@ -1759,7 +1749,7 @@ mod tests {
 
     /// Two pipelined queries on one connection: A waits on a slow upstream, and B arrives after a
     /// revision lists the peer. B gets no answer, A gets its answer, and the connection then
-    /// closes (`08-encrypted-transports/07-proxy-protocol.md`).
+    /// closes.
     #[tokio::test]
     async fn a_close_lets_the_admitted_query_answer() {
         let upstream = crate::testing::slow_upstream(Duration::from_millis(600)).await;
@@ -1828,7 +1818,7 @@ mod tests {
     }
 
     /// A client over its query limit gets a REFUSED on a stream, and the connection closes
-    /// after it (`05-recursive-resolver/07-rate-limiting.md`). Silence there protects nothing.
+    /// after it. Silence there protects nothing.
     #[tokio::test]
     async fn a_client_past_its_rate_limit_is_refused_and_closed() {
         let (mut client, server) = tokio::io::duplex(64 * 1024);
@@ -1880,7 +1870,7 @@ mod tests {
     }
 
     /// A client at its cap on open connections has the next one closed before it is read, and
-    /// a connection it closes gives its place back (`05-recursive-resolver/07-rate-limiting.md`).
+    /// a connection it closes gives its place back.
     #[tokio::test]
     async fn a_client_past_its_connection_cap_is_closed() {
         let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
@@ -2782,8 +2772,8 @@ mod tests {
     }
 
     /// The waits of `tcp_idle_timeout_seconds`, `tcp_read_timeout_seconds` and
-    /// `tcp_write_timeout_seconds`, read at each accept from the live value of the listener
-    /// (`11-console-parity/06-transport-settings.md`). Real time and real sockets, with waits of
+    /// `tcp_write_timeout_seconds`, read at each accept from the live value of the listener.
+    /// Real time and real sockets, with waits of
     /// a fraction of a second, so the accept, the check before the first query and the kernel
     /// buffers are the ones of the server.
     mod waits {
@@ -2974,7 +2964,7 @@ mod tests {
     }
 
     /// A load balancer on loopback in front of the TCP listener, which names the client of each
-    /// connection in a PROXY header (`08-encrypted-transports/07-proxy-protocol.md`).
+    /// connection in a PROXY header.
     mod behind_a_load_balancer {
         use super::*;
         use crate::proxy::{Carrier, Header};
@@ -3032,7 +3022,7 @@ mod tests {
 
         /// The PROXY header keeps its own wait, `PROXY_HEADER_TIMEOUT`: under an idle wait of
         /// 300 ms, a listed source that sends its header after 800 ms is still read, and its query
-        /// answered (`11-console-parity/06-transport-settings.md`).
+        /// answered.
         #[tokio::test]
         async fn the_proxy_header_keeps_its_wait_under_a_short_idle_wait() {
             let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();

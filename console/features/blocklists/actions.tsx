@@ -23,7 +23,7 @@ type RefreshAllProps = {
   onRunning: (running: boolean) => void
 }
 
-// "Refresh all": one request that reads every source on the server (ADR-044).
+// "Refresh all": one request that reads every source on the server.
 // A run that goes on after 20 seconds gives a toast, and the page reads the
 // list every 5 seconds until each source shows a newer pass. The button then
 // counts the run, such as "Refreshing 2 of 3". Each list that the run reads

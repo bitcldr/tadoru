@@ -1,4 +1,4 @@
-//! The incremental form of an IXFR answer (`docs/12-zone-replication/03-ixfr.md`, "The reader").
+//! The incremental form of an IXFR answer.
 
 use super::*;
 use crate::transfer::Difference;

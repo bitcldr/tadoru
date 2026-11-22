@@ -3,8 +3,7 @@
 //! The order task writes a token into [`Http01Tokens`] before it asks the authority to check, and
 //! takes it away when the order ends. The plain HTTP listener of `server` answers the check on an
 //! address of `acme_http_listen`, with a lookup over this table that the binary hands it. That
-//! listener holds the path, the form of a token and the bounds of a connection
-//! (`11-console-parity/07-web-service.md`, "One port for plain DoH and HTTP-01").
+//! listener holds the path, the form of a token and the bounds of a connection.
 
 use std::collections::HashMap;
 use std::sync::Arc;

@@ -1,7 +1,7 @@
 //! The serial witness holds its rules twice: `zone::Witnessed::judge` judges a serial, and
 //! `state::SerialWitness` refuses a row that breaks the table of transitions. Both read RFC 1982
 //! order from `dns_proto::is_ahead`, but each crate keeps its own copy of the bound of 2^31,
-//! because `state` cannot name `zone` (`docs/12-zone-replication/01-serial-witness.md`). `config`
+//! because `state` cannot name `zone`. `config`
 //! depends on both, so this test holds the two to one answer at the edges of the circle (RS-005).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -100,7 +100,7 @@ fn the_store_and_the_judgment_agree_at_the_edges_of_the_circle() {
 }
 
 /// The store takes the mark of a spent history exactly where a journal writer finds no next
-/// serial: `Witnessed::thaw_to` gives `ThawStop::Exhausted` (ADR-308). For F at each edge and W at
+/// serial: `Witnessed::thaw_to` gives `ThawStop::Exhausted`. For F at each edge and W at
 /// F plus each edge inside the bound, and at the last serial from F. The control: some rows take
 /// the mark and some refuse it.
 #[test]

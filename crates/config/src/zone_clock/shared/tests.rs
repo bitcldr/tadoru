@@ -165,7 +165,7 @@ fn a_resume_samples_after_it_gets_the_lock() {
 }
 
 /// A panic under the lock breaks the clock: a tick, a resume and the stop each say so, and none
-/// writes (review ZC3-A-002).
+/// writes.
 #[test]
 fn a_poisoned_lock_is_a_broken_clock() {
     let dir = tempfile::tempdir().unwrap();
@@ -201,7 +201,7 @@ fn a_poisoned_lock_is_a_broken_clock() {
     );
 }
 
-/// No write follows the stop (review ZC3-P-001). A tick holds the lock while a resume, a second
+/// No write follows the stop. A tick holds the lock while a resume, a second
 /// tick and the stop wait for it. Whatever order they take the lock in, the file ends with the
 /// running mark clear, and a call after the stop does nothing.
 #[test]
@@ -262,7 +262,7 @@ fn no_write_follows_the_stop() {
 }
 
 /// The gauge follows the hold at each tick, so a recorder that comes after the hold began reads
-/// it at the next tick with no change of the hold (review ZC3-P-005). An open outage alone gives
+/// it at the next tick with no change of the hold. An open outage alone gives
 /// 0.
 #[test]
 fn the_gauge_reads_the_hold_at_each_tick() {
@@ -360,7 +360,7 @@ fn the_stopped_resume_writes_a_missing_or_damaged_file() {
 }
 
 /// A crash after each step of each of the three writes of the resume with the server stopped: the
-/// mark, the end of the hold, and the clear of the mark (review ZC3-P-003). Until the end of the
+/// mark, the end of the hold, and the clear of the mark. Until the end of the
 /// hold is renamed, the next start keeps the hold. After it and before the clear, it holds for a
 /// quiet hour. After the clear, it runs.
 #[test]
@@ -398,7 +398,7 @@ fn a_crash_inside_the_stopped_resume_holds_until_its_end_is_written() {
 }
 
 /// A crash inside the stopped resume over a missing file and over a damaged one, restarted where
-/// a zone relies on the clock (review ZC3-A-001). The missing file starts with a hold of the
+/// a zone relies on the clock. The missing file starts with a hold of the
 /// resume, so a crash before the end of the hold is renamed keeps that hold. The damaged file goes
 /// aside first, so a crash before the new file is renamed finds no file, which holds until the
 /// resume.
@@ -535,8 +535,7 @@ fn the_stopped_resume_tells_a_failed_end_from_a_failed_clear() {
     assert_eq!((file.hold(), file.running()), (None, true));
 }
 
-/// The hook of a state root fails a write on another thread, and no write of another root
-/// (review ZC3-P-006).
+/// The hook of a state root fails a write on another thread, and no write of another root.
 #[test]
 fn the_hook_of_a_state_root_fails_a_write_on_another_thread() {
     let (mine, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());

@@ -1,6 +1,6 @@
 //! The refusals of the preflight at a start of the binary. The check half of the preflight runs the
-//! refusals that bind nothing, and the start runs it before the bind half, as a save does
-//! (`10-web-console/03-settings-forms.md`). Each case starts the binary once with the refused
+//! refusals that bind nothing, and the start runs it before the bind half, as a save does.
+//! Each case starts the binary once with the refused
 //! setting and once with the same files put right.
 
 #![allow(clippy::expect_used)]
@@ -128,7 +128,7 @@ fn a_start_with_console_listen_set_refuses_in_a_build_without_the_console() {
         common::port()
     );
     // Twice on one data directory: the second start judges the files again and gives the reason,
-    // rather than the answer of the first (ADR-199).
+    // rather than the answer of the first.
     for _ in 0..2 {
         match start(&asked, &dir.path().join("console")) {
             Start::Refused(stderr) => {
@@ -268,8 +268,7 @@ fn a_first_start_that_stopped_before_its_flip_starts_again() {
 
 /// A first start that a fact outside the files refused, here a certificate file that is not there
 /// yet, starts on the same data directory once the file is in place, with no edit of a file. The
-/// adoption was named by the files alone, so the second start answered "already refused" for ever
-/// (ADR-199).
+/// adoption was named by the files alone, so the second start answered "already refused" for ever.
 #[test]
 fn a_start_refused_for_a_missing_certificate_starts_once_it_is_there() {
     let dir = tempfile::tempdir().expect("a temporary directory");

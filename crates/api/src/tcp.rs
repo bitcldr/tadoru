@@ -33,7 +33,7 @@ pub const PER_PEER: usize = 16;
 
 /// How long a connection lives with nothing in flight, and how long a head may take to arrive.
 /// The console polls 15 seconds after each read, so it keeps one connection. hyper starts the
-/// timer of the head while it waits on a kept connection, so the two are one value (`02-doh.md`).
+/// timer of the head while it waits on a kept connection, so the two are one value.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The longest head of a request, as a header list of HTTP/2 and as the buffer of HTTP/1.1.
@@ -110,7 +110,7 @@ pub fn bind(address: SocketAddr) -> io::Result<Bound> {
     // What `std::net::TcpListener::bind` does on Unix, with the IPv6 only option before the bind,
     // so an IPv6 socket takes no IPv4 client in the form `::ffff:192.0.2.1`. The listeners of DNS
     // do the same in `server::listening_socket`. This crate cannot depend on `server`, and the
-    // few lines do not earn a crate of their own (`04-blocking-and-first-deploy/05-client-identity.md`).
+    // few lines do not earn a crate of their own.
     let socket = socket2::Socket::new(
         socket2::Domain::for_address(address),
         socket2::Type::STREAM,
@@ -238,8 +238,7 @@ pub(crate) async fn serve_app(
                 failures.cleared();
                 // A peer in the mapped form is a forged IPv6 source, which this IPv6 only socket
                 // cannot have from a real IPv4 client. It is closed before the places, the cap of
-                // a peer and `api_trust` read it, so `::ffff:<a proxy>` is no proxy
-                // (`04-blocking-and-first-deploy/05-client-identity.md`).
+                // a peer and `api_trust` read it, so `::ffff:<a proxy>` is no proxy.
                 let Some(peer) = tadoru_core::PeerAddress::new(reported) else {
                     crate::telemetry::forged(door);
                     tracing::debug!(peer = %reported, "a door closed a peer in the IPv4-mapped form");
@@ -349,7 +348,7 @@ async fn connection(
         }
     };
     let activity = Arc::new(Activity::new(limits.idle));
-    // The deadline of each page of the log that this connection serves (task 8b).
+    // The deadline of each page of the log that this connection serves.
     let watch = crate::logs::Watch::new();
     let handler = handler(
         app,
@@ -391,15 +390,15 @@ async fn connection(
             // up to the shutdown bound to finish, and a close after the answer on HTTP/1.1. At the
             // bound the arm of the sleep drops the connection, and a stream that has not finished
             // loses its answer. A shared proxy of `api_trust` keeps the answers of its other users
-            // where it gives their streams credit (decisions 473, 474 and 521). A client that
+            // where it gives their streams credit. A client that
             // holds back the credit of its whole connection can keep a stream from finishing, and
-            // the server cannot override that (review LB1-G-001).
+            // the server cannot override that.
             //
             // The arm stays live while the connection closes, so a body due later, or one due
             // during the drain of a proxy that left `api_trust`, still loses its bytes at its own
             // deadline. A close that runs already keeps its end where that comes first, and ends
             // no later than the bound of this expiry: an expiry shortens a close and never
-            // lengthens it (review LB1-F-001).
+            // lengthens it.
             () = watch.expired() => {
                 let now = Instant::now();
                 let dropped = watch.drop_overdue(now);
@@ -455,7 +454,7 @@ async fn connection(
                 // A body that the watch holds and that is not sent yet is activity too, until it
                 // is sent or its deadline drops it: the handler of a large answer returns before
                 // its body goes out, and the idle close and the shutdown bound cut a slow download
-                // of a list file of 16 MiB at about 40 seconds (decision 520, review LD-A-001).
+                // of a list file of 16 MiB at about 40 seconds.
                 if activity.in_flight.load(Ordering::SeqCst) == 0 && watch.due().is_none() {
                     ends = Some(Instant::now() + limits.shutdown);
                     served.as_mut().graceful_shutdown();
@@ -746,8 +745,8 @@ pub(crate) fn is_peer_error(error: &io::Error) -> bool {
 }
 
 /// The failures of an accept loop since its last success: the rule of `Failures::absorb` in
-/// `crates/server/src/lib.rs`, copied for the doors and for the socket, which `api` cannot call
-/// (`01-wire-format-and-transports/06-tcp-transport.md`). No accept error ends a loop. An error
+/// `crates/server/src/lib.rs`, copied for the doors and for the socket, which `api` cannot call.
+/// No accept error ends a loop. An error
 /// about one peer is a line at `debug`. A run of other errors logs at `warn` at its start and at
 /// every 10000th failure, and after its first few failures it waits a moment between accepts.
 #[derive(Debug, Default)]
@@ -1050,7 +1049,7 @@ pub(crate) mod tests {
 
     /// A body that a stream of HTTP/2 does not take within its deadline loses its bytes at the
     /// deadline, and its connection closes gracefully, so a stream of it that is still in flight
-    /// gets its answer (task 8b, decisions 473, 474 and 521, review LB-P-003). The client keeps its
+    /// gets its answer. The client keeps its
     /// stream window at 64 KiB and reads no byte of the page of 8 MiB, so the server is held back
     /// on that stream, and its connection window of 16 MiB lets the other streams through. A
     /// second stream of the same connection waits on a route that answers only when the test lets
@@ -1114,7 +1113,7 @@ pub(crate) mod tests {
             panic!("the stream in flight lost its answer at the close: {held:?}");
         };
         assert_eq!(held.status(), hyper::StatusCode::OK);
-        // The whole answer, not its head alone (review LB1-F-002).
+        // The whole answer, not its head alone.
         let body =
             tokio::time::timeout(AT_MOST, http_body_util::BodyExt::collect(held.into_body())).await;
         let Ok(Ok(body)) = body else {
@@ -1136,7 +1135,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// A client that holds back the credit of its whole connection (review LB1-G-001): with a
+    /// A client that holds back the credit of its whole connection: with a
     /// connection window of 64 KiB, the stalled page takes all of it, so a sibling stream in
     /// flight cannot send its body, and the server cannot override that. The bytes of the page
     /// still go at its deadline, and the close still ends within the shutdown bound of 4 s. The
@@ -1186,7 +1185,7 @@ pub(crate) mod tests {
         drop(answer);
     }
 
-    /// The control (review LB1-A-002): a page that a stream of HTTP/2 reads whole leaves its
+    /// The control: a page that a stream of HTTP/2 reads whole leaves its
     /// connection open past the deadline, and the next request on it answers. Break: a close at
     /// the deadline whether or not the body went out.
     #[tokio::test]
@@ -1229,7 +1228,7 @@ pub(crate) mod tests {
         assert_eq!(ok.status(), hyper::StatusCode::OK);
     }
 
-    /// A close keeps expiry live (review LB1-F-001): on one connection of HTTP/2, a stalled page
+    /// A close keeps expiry live: on one connection of HTTP/2, a stalled page
     /// due at 2 s starts the close, with its end at 2 s plus the shutdown bound of 10 s, and a
     /// second stalled page due at 4 s still loses its bytes at 4 s, well before that end, and the
     /// close still ends at 12 s. Breaks: no expiry while the connection closes, and the second
@@ -1278,7 +1277,7 @@ pub(crate) mod tests {
         drop((first, second));
     }
 
-    /// An expiry during the drain of a proxy that left `api_trust` (review LB1-F-001): the drain
+    /// An expiry during the drain of a proxy that left `api_trust`: the drain
     /// gives the streams in flight the time of a request, 35 s, and a stalled page due during it
     /// still loses its bytes at its deadline, and the end of the close moves to the deadline plus
     /// the shutdown bound of 4 s. Breaks: no expiry while the connection closes (the bytes stay to
@@ -1951,7 +1950,7 @@ pub(crate) mod tests {
     }
 
     /// A list of 1 MiB or less reads at the door while the place of the large bodies is taken, as
-    /// by an upload (review LD-A-003).
+    /// by an upload.
     #[tokio::test]
     async fn a_small_list_reads_at_the_door_while_the_place_is_taken() {
         let server = list_server("small-door", 100);

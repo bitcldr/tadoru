@@ -168,8 +168,7 @@ fn the_extended_code_of_the_opt_record_is_joined_into_rcode() {
     }
 }
 
-/// Representative records against the lines of the export of a zone, written by hand
-/// (`09-authoritative-zones/04-zone-files.md`, review CR-P-005).
+/// Representative records against the lines of the export of a zone, written by hand.
 #[test]
 fn representative_records_have_the_lines_of_the_export() {
     // The preference 10, then `mail` and a pointer to `example.`.
@@ -365,7 +364,7 @@ fn small(text: &[u8]) -> Vec<u8> {
     )
 }
 
-/// The text of an Extended DNS Error is spent from the budget too, as JSON writes it (CR-P-003).
+/// The text of an Extended DNS Error is spent from the budget too, as JSON writes it.
 #[test]
 fn an_extended_error_that_passes_the_text_bound_makes_the_reply_too_large() {
     // 34 and "xyz".
@@ -536,7 +535,7 @@ fn a_parse_that_fails_late_is_late() {
 }
 
 /// RFC 2181 section 8: a TTL with its top bit set reads as 0. The record shows the 0, its zone
-/// line holds the 0, and `wire_ttl` holds the value of the wire (review CR-A-002). A TTL of 0
+/// line holds the 0, and `wire_ttl` holds the value of the wire. A TTL of 0
 /// and one of 2^31 - 1 have no `wire_ttl`.
 #[test]
 fn a_ttl_with_its_top_bit_set_shows_the_value_of_the_wire() {

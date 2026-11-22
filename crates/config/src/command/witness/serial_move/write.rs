@@ -1,4 +1,4 @@
-//! The write of a `SerialMove` (task 8d of `01-serial-witness.md`, ADR-198): the plan, the row of
+//! The write of a `SerialMove`: the plan, the row of
 //! the ledger, the first journal of a zone that has none, the encode of the group, its append, the
 //! row of the witness, the publish, and the finish of the ledger.
 //!
@@ -15,7 +15,7 @@ use super::super::super::{Command, ConfigManager, Payload};
 use super::super::gate::{count_move, reason_word, served_row};
 use super::MoveOutcome;
 
-/// The step of a move after which a test makes the process crash (task 8e).
+/// The step of a move after which a test makes the process crash.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::command) enum MoveCrash {
@@ -163,7 +163,7 @@ impl ConfigManager {
             }
         };
         // The list of the zone starts empty at N, so no difference starts at, ends at or crosses
-        // a middle serial. Every other zone keeps its list (`03-ixfr.md`, ADR-316).
+        // a middle serial. Every other zone keeps its list.
         let fresh = super::super::super::lists::PublishedAs::Fresh {
             id,
             fresh: zone::Fresh::Move,
@@ -194,8 +194,7 @@ impl ConfigManager {
                 return self.refused(id, &failure.to_string());
             }
         };
-        // The source first, then the row of the witness, with the zone stopped through both
-        // (ADR-198).
+        // The source first, then the row of the witness, with the zone stopped through both.
         let (places, history) = match journal.append_steps(&transactions, encoded) {
             Ok(appended) => appended,
             Err(Append::Io { reason, .. }) => {
@@ -221,7 +220,7 @@ impl ConfigManager {
         }
         // A row that fails now leaves the source ahead of the row. The zone stops until the
         // process ends, with its head at the append, and the next start covers it before it
-        // serves (ADR-198). The command stays at `received`, and the recovery of that start takes
+        // serves. The command stays at `received`, and the recovery of that start takes
         // it from the journal.
         let written = served_row(&moved, row, at);
         if let Err(error) = self.write_row(&written) {

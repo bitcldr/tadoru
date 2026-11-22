@@ -1,6 +1,6 @@
-// The blocklists page, features/blocklists/page.tsx, as the route /blocklists/ draws it
-// (docs/03-filter/02-blocklists.md, docs/07-parity/03-blocklists.md). No part of the page asks the
-// OpenAPI document whether its route or its field is there (ADR-089). So "Add a known list", the
+// The blocklists page, features/blocklists/page.tsx, as the route /blocklists/ draws it.
+// No part of the page asks the
+// OpenAPI document whether its route or its field is there. So "Add a known list", the
 // column "Next read", the items of an uploaded list file, "What the list does" and "A file from
 // this computer" show with the document of the fixture, while the document loads, and after its read
 // failed.
@@ -23,7 +23,7 @@ import {
   serve,
 } from "../../render-page.tsx"
 
-// Each assert compares a text or a number, never an element (06-typescript-style.md, "Tests").
+// Each assert compares a text or a number, never an element.
 
 const words = (key: string, values: Record<string, string> = {}) =>
   Object.entries(values).reduce((text, [name, value]) => text.replace(`{{${name}}}`, value), String(english(key)))

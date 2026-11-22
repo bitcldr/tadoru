@@ -422,7 +422,7 @@ async fn a_client_with_no_place_left_costs_no_read_of_the_list() {
 /// The delegation of `lab.example.test`, with its glue.
 const CUT: &str = "lab IN NS ns.lab\nns.lab IN A 192.0.2.54\n";
 
-/// (ADR-303) Under the gate, a hosted zone below the zone keeps its secrets from an IXFR as from
+/// Under the gate, a hosted zone below the zone keeps its secrets from an IXFR as from
 /// an AXFR, at a cut of the zone, below a cut and with no cut: a client outside its `query_from`
 /// gets REFUSED with the text of the descendant, and no list is read for it. The control: a client
 /// that the hosted zone allows gets the run, which applies strictly. Break: the check of the
@@ -503,7 +503,7 @@ async fn a_cut_that_only_the_differences_hold_is_a_descendant_too() {
     }
 }
 
-/// The second guard alone (ADR-303): a hosted zone at an owner of an NS record of the run that
+/// The second guard alone: a hosted zone at an owner of an NS record of the run that
 /// refuses the client gives `child`, from the run that adds the cut and from the one that removes
 /// it. The control: the same zone that allows the client, and a run whose cut has no hosted zone,
 /// give nothing. No test through the decision reaches it, since the descendants refuse such a
@@ -604,7 +604,7 @@ async fn inside_the_whole_zone_time_every_ixfr_gets_the_whole_zone() {
     assert_eq!(run.kind(), TransferKind::IxfrIncremental);
 }
 
-// IXFR over UDP (task 14).
+// IXFR over UDP.
 mod udp;
-// What an operator sees of an answer: its counts, its lines and the gauges (tasks 15a1 and 15a2).
+// What an operator sees of an answer: its counts, its lines and the gauges.
 mod answers;

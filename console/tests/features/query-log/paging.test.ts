@@ -1,5 +1,5 @@
 // The read of each page of the query log, and what a refused cursor does to
-// the walk (ADR-053). tests/lib/page-walk.test.ts holds the walk itself.
+// the walk. tests/lib/page-walk.test.ts holds the walk itself.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 

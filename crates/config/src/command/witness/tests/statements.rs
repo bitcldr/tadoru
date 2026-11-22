@@ -67,7 +67,7 @@ fn a_freeze_at_another_serial_is_refused_with_the_head_serial() {
 
 /// `--frozen-at H` is refused where no thaw frame from H passes the serial W that the zone served:
 /// W - H of 2^31 - 1, 2^31 and 2^31 + 1, modulo 2^32. The controls: W - H of 2^31 - 2, and W one
-/// behind H, as a crash of a `SerialMove` leaves it (ADR-198), are each taken. Break: the rule of
+/// behind H, as a crash of a `SerialMove` leaves it, are each taken. Break: the rule of
 /// the store for `accept` and `raise`, W - H < 2^31 - 1, which refuses a W behind H.
 #[test]
 fn a_freeze_that_no_thaw_frame_passes_the_served_serial_is_refused() {
@@ -191,7 +191,7 @@ fn a_freeze_over_updates_past_the_files_is_refused() {
 
 /// A journal that is gone takes `--not-frozen` alone, bound to the journal of the zone that the
 /// ledger records last, at the floor. `--frozen-at` is refused, and names `--not-frozen` and a
-/// restore (ADR-315).
+/// restore.
 #[test]
 fn a_gone_journal_takes_a_statement_that_it_is_not_frozen_alone() {
     let dir = seeded_pair();

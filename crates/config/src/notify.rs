@@ -1,5 +1,4 @@
-//! `notify`: the secondaries that a zone notifies when its serial changes, read and checked
-//! (`docs/12-zone-replication/04-notify.md`, ADR-313).
+//! `notify`: the secondaries that a zone notifies when its serial changes, read and checked.
 //!
 //! The list stands in `[zones]` of `server.toml` for every zone that names none, and in
 //! `zone.toml` of a primary, which replaces the list of `[zones]` whole. One reader checks both, so
@@ -21,7 +20,7 @@ const PORT: u16 = 53;
 
 /// The list that `zone` notifies: its own, where its `zone.toml` names one, and else the list of
 /// `[zones]`, whole in either case. `notify = []` in `zone.toml` notifies nobody, whatever
-/// `[zones]` names (ADR-313).
+/// `[zones]` names.
 pub fn targets_of<'z>(zone: &'z zone::Zone, defaults: &'z ZoneDefaults) -> &'z NotifyTargets {
     zone.overrides().notify().unwrap_or(defaults.notify())
 }
@@ -106,7 +105,7 @@ pub(crate) fn kept(file: &Path, path: &Path, setting: &str, text: &str, changed:
         if named(crate::server::FILE, &["zones", "notify"]) {
             let raw = toml::from_str::<crate::raw::Server>(text).ok()?;
             // The routes of the forwarders are left to the check of the set: no route changes a
-            // notify list (`11-console-parity/08-outbound-proxy.md`, task 15).
+            // notify list.
             let server =
                 crate::Server::validate_deferred(raw, file, crate::cross_file::Judged::New).ok()?;
             return Some(Some(server.zone_defaults().notify().clone()));
@@ -129,7 +128,7 @@ pub(crate) fn kept(file: &Path, path: &Path, setting: &str, text: &str, changed:
 /// ([`NotifyTargets::canonical`]).
 fn target_of(file: &Path, place: &str, text: &str) -> Result<SocketAddr, ConfigError> {
     // A NOTIFY goes over plain DNS on UDP (RFC 1996 section 3.4), so a scheme names no target.
-    // A URL can carry a credential, so it is shown by its scheme and host alone (decision 478).
+    // A URL can carry a credential, so it is shown by its scheme and host alone.
     if text.contains("://") {
         return Err(ConfigError::invalid(
             file,
@@ -235,8 +234,8 @@ fn written(text: &str) -> Option<SocketAddr> {
 /// The most targets that one warning names, before it counts the rest.
 pub const TARGETS_IN_A_WARNING: usize = 8;
 
-/// Something about the NOTIFY of a zone that a revision passes and an operator wants to know
-/// (`04-notify.md`, "The warnings of a revision"). Nothing here refuses a revision (ADR-313
+/// Something about the NOTIFY of a zone that a revision passes and an operator wants to know.
+/// Nothing here refuses a revision (ADR-313
 /// point 7): a secondary can transfer from another address than the one it listens on, and a node
 /// can gain an address later.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -252,7 +251,7 @@ pub enum NotifyWarning {
         id: ZoneId,
         targets: Listed<SocketAddr>,
     },
-    /// The zone holds an ANAME, so no transfer carries it (ADR-068), and it sends no NOTIFY.
+    /// The zone holds an ANAME, so no transfer carries it, and it sends no NOTIFY.
     #[error("zone {id} holds an ANAME, which no transfer carries, so it sends no NOTIFY")]
     Aname { id: ZoneId },
     /// Targets of a family that `outbound_addresses` of `node.toml` does not name, where it names
@@ -276,7 +275,7 @@ pub enum NotifyWarning {
 ///
 /// A zone counts where an operator wrote it, it is turned on, and its list names a target. A zone
 /// with an ANAME sends nothing, so it gets that warning alone. The zones below a zone are left to
-/// the warning of its transfer rules, which names them (ADR-303). The work is one probe of the
+/// the warning of its transfer rules, which names them. The work is one probe of the
 /// rules and of `query_from` for each target: 200 zones of 16 targets at most.
 ///
 /// `node` is the `node.toml` of this node, so two nodes can warn apart. An empty

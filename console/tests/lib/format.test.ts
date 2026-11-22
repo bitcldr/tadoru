@@ -154,7 +154,7 @@ test("formatAgo of a time after now gives now", () => {
   assert.equal(formatAgo(AT + 5_000, AT, "en"), "now")
 })
 
-// A time left in seconds, in its two largest units (decision 502). The page
+// A time left in seconds, in its two largest units. The page
 // shows "23 h 56 min", not "86,200 s". The parts round down, because a time
 // left must not say more than is left.
 test("spanParts gives the two largest units of a time in seconds", () => {

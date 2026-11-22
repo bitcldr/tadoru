@@ -1,5 +1,5 @@
 //! A dynamic update applied to a zone: the prerequisites of RFC 2136 section 3.2, the changes of
-//! section 3.4, and the rules of this server (`09-authoritative-zones/05-dynamic-updates.md`).
+//! section 3.4, and the rules of this server.
 //!
 //! Pure: [`Zone::update`] takes a zone and an update and gives the zone after it and the change for
 //! the journal, or the reason it does not apply. Nothing here writes, waits or reads a policy. A
@@ -54,12 +54,12 @@ pub struct Applied {
 /// record that the zone serves as written, in canonical DNS order ([`Zone::update_aged`]).
 ///
 /// `off_removed` and `off_added` are the records that leave and join the list of records turned
-/// off, each an `;off` line (ADR-069, `07-zone-types.md`), counted the same way. A record in
+/// off, each an `;off` line, counted the same way. A record in
 /// `removed` and in `off_added` is turned off, and one in `off_removed` and in `added` is turned
 /// on. An update never turns a record off or on, so both lists of its change are empty.
 ///
 /// [`Change::times`] holds the time of each added record that carries one, as the record is
-/// written in `added` (ADR-156), one per record in canonical DNS order ([`Times`]). Outside this
+/// written in `added`, one per record in canonical DNS order ([`Times`]). Outside this
 /// crate [`Change::with_times`] is the one way to set them, and it refuses a time for a record that
 /// the change does not add, and a time on the SOA. A record that the change removes and adds again
 /// with the same identity, at a new lifetime or in another case of its owner or of a name in its
@@ -69,7 +69,7 @@ pub struct Applied {
 /// it would drop.
 ///
 /// [`Change::notes`] holds the notes that the change gives records, each the whole notes of its
-/// record after the change, or none for a clear, as a frame states them (ADR-334 point 4). A record
+/// record after the change, or none for a clear, as a frame states them. A record
 /// that no note names keeps the notes that it had, by its identity. Outside this crate
 /// [`Change::with_notes`] is the one way to set them. `journal::Transaction::change` writes them as
 /// the notes of its frame, and `Document::apply` writes them into the lines of their records.
@@ -86,7 +86,7 @@ pub struct Change {
     pub(crate) notes: Vec<Noted>,
 }
 
-/// The times that a change gives the records that it adds as new (ADR-156 point 2): one time per
+/// The times that a change gives the records that it adds as new: one time per
 /// record, by its [`RecordKey`], in canonical DNS order, the order of [`Zone::times`]. Built by
 /// [`Times::new`], which refuses a record twice, so the order of a list never decides which time a
 /// frame writes. Review found two entries of one record writing whichever came last (A1BP-004).
@@ -164,7 +164,7 @@ pub enum TimeChangeError {
         name: Name<'static>,
         rtype: RecordType,
     },
-    /// The SOA never ages (ADR-156 point 1).
+    /// The SOA never ages.
     #[error("the SOA never ages, so it takes no time")]
     Soa,
     /// The change names one record twice, by its identity.
@@ -204,7 +204,7 @@ pub enum TimesError {
         name: Name<'static>,
         rtype: RecordType,
     },
-    /// The list gives a time to the SOA, which never ages (ADR-156 point 1). The replay refuses
+    /// The list gives a time to the SOA, which never ages. The replay refuses
     /// such a frame (`ReplayError::TimedSoa`). Review found it let through (B3C-002).
     #[error("the SOA never ages, so it takes no time")]
     Soa,
@@ -240,7 +240,7 @@ impl Change {
     }
 
     /// This change with `notes` as its notes, each the whole notes of its record after the change
-    /// by its identity, or none for a clear (ADR-334 point 4). Refused as the replay refuses them:
+    /// by its identity, or none for a clear. Refused as the replay refuses them:
     /// one identity twice, and a note of the SOA. This check does not see the zone, so the replay
     /// refuses a note of a record that the zone does not hold after the change (`NotedNotHeld`).
     pub fn with_notes(mut self, notes: Vec<Noted>) -> Result<Self, NotesError> {
@@ -265,7 +265,7 @@ impl Change {
 
     /// Carry the time of each record of `before` that this change replaces with a record of the
     /// same identity, its [`RecordKey`]: a new lifetime, or another case of the owner or of a name
-    /// in the data (ADR-156 point 1). A turn on gives no time, and neither does an add of a record
+    /// in the data. A turn on gives no time, and neither does an add of a record
     /// that the change does not also remove. Review found a replacement that lost its time
     /// (A1P-001, A1P-002).
     pub(crate) fn carry_times(&mut self, before: &Zone) {
@@ -326,8 +326,7 @@ impl Change {
     /// them: the names of `removed`, `added`, `off_removed` and `off_added`, in that order, each as
     /// it is written, a name more than once where several records hold it. A record turned on or
     /// off changes what a transfer sends at its owner, so the records turned off count too.
-    /// `Zone::difference` with `Owners::Of` of these owners is exact for the change
-    /// (`docs/12-zone-replication/03-ixfr.md`, "The difference of two versions").
+    /// `Zone::difference` with `Owners::Of` of these owners is exact for the change.
     pub fn owners(&self) -> Vec<Name<'static>> {
         self.removed
             .iter()
@@ -340,7 +339,7 @@ impl Change {
 
     /// [`Zone::text_bound`] of the zone after this change, from `zone`, the zone before it, and
     /// `before`, its bound. The zone after is the change replayed onto the zone before, so the
-    /// bound is judged as the replay judges, the removals first (ADR-156 point 2):
+    /// bound is judged as the replay judges, the removals first:
     ///
     /// - each record that leaves, served or turned off, takes its line away, with its mark where
     ///   the zone before gives it a time;
@@ -352,7 +351,7 @@ impl Change {
     ///   A record turned on has none.
     ///
     /// Each line that leaves or joins carries the comment of its record in the zone before, which
-    /// the zone after keeps where it holds the record (ADR-334 point 5). The comment of the SOA
+    /// the zone after keeps where it holds the record. The comment of the SOA
     /// stays with the SOA. A note of the change takes the place of the notes that its record had,
     /// on a line that stays or joins.
     ///
@@ -426,7 +425,7 @@ impl Change {
 /// Why an update does not apply. Each says the code of its answer through [`UpdateError::rcode`].
 ///
 /// A detail enum beside the crate error, [`ZoneError`], which it wraps where the zone after an
-/// update breaks a rule (`06-rust-style.md`). It carries what `ZoneError` does not: the response
+/// update breaks a rule. It carries what `ZoneError` does not: the response
 /// code of each refusal of RFC 2136.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum UpdateError {
@@ -472,7 +471,7 @@ pub enum UpdateError {
     /// More records than one update holds.
     #[error("the update holds {records} records, and an update holds {limit} at most")]
     TooManyRecords { records: usize, limit: usize },
-    /// An add of a type that a signer makes, which a zone file never holds (ADR-066).
+    /// An add of a type that a signer makes, which a zone file never holds.
     #[error("{rtype} records come from signing a zone, and an update cannot add one at {name}")]
     SignedType {
         name: Name<'static>,
@@ -528,7 +527,7 @@ pub enum Ignored {
     #[error("the last NS record of the apex stays")]
     LastApexNs,
     /// A deletion of the last NS record of the apex with no expiry time, in a zone whose other NS
-    /// records of the apex have one, so no sweep takes the last name server (ADR-334 point 5).
+    /// records of the apex have one, so no sweep takes the last name server.
     /// RFC 2136 section 3.4.2.4 keeps the last NS record alone, so this is a rule of this server.
     #[error("the last NS record of the apex with no expiry time stays")]
     LastApexNsWithoutExpiry,
@@ -601,14 +600,14 @@ impl Zone {
     /// has `[update.aging]`, each record that the update adds new, and that the zone before did not
     /// serve by its identity, takes the time of `reading`: the time of [`AgingNow::Running`] or
     /// [`AgingNow::Held`], and none for [`AgingNow::Unavailable`], where the record stays static
-    /// and the update still applies (ADR-165).
+    /// and the update still applies.
     ///
     /// A refresh is the group of a record that the update adds and still serves after it, a repeat
     /// add, a delete and an add, or a new member: the A, AAAA, PTR and DHCID records of its name,
     /// or the record alone for another type. Where the reading runs, and the newest time of the
     /// timed members of the group, after the removals and before the adds, is out of the
     /// no-refresh interval, or the group has no timed member, each timed member of the group that a
-    /// rule of the sender covers at that name, by its type, moves to the reading (ADR-167). Where
+    /// rule of the sender covers at that name, by its type, moves to the reading. Where
     /// it moves the time of a record that the change does not add, the record joins `added` as the
     /// zone serves it, a time change after the record adds, so an update that changes no record
     /// gives a change of times alone at the serial of the zone. An add that a rule ignores adds
@@ -692,18 +691,17 @@ impl Zone {
     ///
     /// A refresh is a record in the trace that the zone serves before and after the update, by its
     /// identity: a repeat add, a delete and an add, or an add at a new lifetime. A refresh, static
-    /// or timed, and a new member trigger the group of the record (ADR-156 point 7): the A, AAAA,
+    /// or timed, and a new member trigger the group of the record: the A, AAAA,
     /// PTR and DHCID records of one name, or a record of another type alone. Where the clock runs
     /// and the newest time of the timed members of the group, after the removals and before the
     /// adds, is out of the no-refresh interval of `aging`, as seconds with checked arithmetic, or
     /// the group has no timed member, each timed member of the group that a rule of the sender
     /// covers at that name, by its type, over the transport of the update, moves to the reading,
-    /// and no other (ADR-167). A time in the future and a time whose interval overflows keep the
+    /// and no other. A time in the future and a time whose interval overflows keep the
     /// gate closed. A static record
     /// stays static. A held clock and a clock with no time move nothing. A record whose time moves
     /// and that the change does not add joins the change as the zone serves it, a time change, so
-    /// an update that changes no record is a change of times alone at the serial of the zone
-    /// (ADR-156 point 3).
+    /// an update that changes no record is a change of times alone at the serial of the zone.
     fn age(&self, working: &Working, change: &mut Change, client: Client, aging: &Aging) {
         let (stamp, running) = match client.reading {
             AgingNow::Running(time) => (time, true),
@@ -788,8 +786,8 @@ impl Zone {
                         .is_some_and(|due| stamp.get() >= due),
                 };
                 // Each member that a rule of the sender covers at its name, by its type, and no
-                // other: a refresh by one client moves no time of a set that it may not change
-                // (ADR-167). Review found a refresh of the A that kept a DHCID of another policy
+                // other: a refresh by one client moves no time of a set that it may not change.
+                // Review found a refresh of the A that kept a DHCID of another policy
                 // alive (A3R-001). The answer is kept by owner and type, so a group of RFC 4703
                 // asks the rules four times at the most (A3F-001).
                 if open {
@@ -891,7 +889,7 @@ impl Zone {
             }
         }
         // An add of a record that the zone holds turned off changes nothing: the operator turned
-        // it off, and only turning it on brings it back (`07-zone-types.md`, ADR-069).
+        // it off, and only turning it on brings it back.
         let off = self.turned_off_among(update.updates());
         for (at, change) in update.updates().iter().enumerate() {
             let ignored = match off.contains(&at) {
@@ -927,7 +925,7 @@ impl Zone {
         // An add of a record that the zone serves as written after the removals is a time change,
         // as the replay reads it, where the change gives it a time, which the loop below sets. No
         // writer of an update clears a time, so such an add without one is a defect. The SOA is
-        // never one (ADR-156 point 2). Review found such an add read as a clear (A3N-002).
+        // never one. Review found such an add read as a clear (A3N-002).
         let timed: HashSet<Identity> = change
             .times
             .iter()
@@ -989,7 +987,7 @@ impl Zone {
     /// as it is.
     ///
     /// `times` are the times of the records after the change, which [`Replaying`] kept: the times
-    /// before, less the time of each record that the change removed or turned off (ADR-156).
+    /// before, less the time of each record that the change removed or turned off.
     pub(crate) fn with_records(
         &self,
         records: Vec<Record<'static>>,
@@ -1078,7 +1076,7 @@ impl Zone {
 
     /// The same, with `notes` as what the change states of the notes after those carried. Every
     /// rule of a zone runs on the zone after, and the rule of the NS of the apex with no expiry
-    /// time runs on its notes as they end (ADR-334 point 5).
+    /// time runs on its notes as they end.
     pub(crate) fn with_records_off_and_notes(
         &self,
         records: Vec<Record<'static>>,
@@ -1126,8 +1124,7 @@ impl Zone {
         zone.keep_times(times);
         // The notes follow the identity of their record: a new lifetime, a turn off, a turn on,
         // and a removal and an add of one record in one change keep them, and a record that
-        // leaves the zone loses them. The comment of the SOA follows the SOA to its new serial
-        // (ADR-334 point 1).
+        // leaves the zone loses them. The comment of the SOA follows the SOA to its new serial.
         zone.keep_notes(self.notes.clone(), self.soa_comment.clone());
         match notes {
             NotesAfter::Carried => {}
@@ -1250,14 +1247,14 @@ pub(crate) struct Working {
     before: BTreeMap<Vec<u8>, Vec<Record<'static>>>,
     /// The adds that took effect, or that changed nothing because the set held the record with
     /// the lifetime of the add, by their [`RecordKey`], each with the record of its first add: the
-    /// trace that aging reads (ADR-156 point 7). A repeat add is a refresh. An add that a rule of
+    /// trace that aging reads. A repeat add is a refresh. An add that a rule of
     /// [`Working::add`] ignores is not here, nor one that the update decides is held off before it
     /// reaches the add, nor a SOA, which never ages.
     trace: HashMap<RecordKey, Record<'static>>,
     /// The canonical data of each NS record of the apex that the zone before serves with an expiry
     /// time. The notes follow the identity of a record, so a delete and an add of one of them in
     /// an update keeps its time, and the set does not move while the update runs. Empty for the
-    /// working sets of a record change, whose planner owns the rule (ADR-334 point 5).
+    /// working sets of a record change, whose planner owns the rule.
     timed_apex_ns: HashSet<Vec<u8>>,
 }
 
@@ -1403,7 +1400,7 @@ impl Working {
     }
 
     /// These working sets, with `timed` as the canonical data of each NS record of the apex that
-    /// has an expiry time, which a deletion of the last one without keeps (ADR-334 point 5).
+    /// has an expiry time, which a deletion of the last one without keeps.
     pub(crate) fn with_timed_apex_ns(mut self, timed: HashSet<Vec<u8>>) -> Self {
         self.timed_apex_ns = timed;
         self
@@ -1566,7 +1563,7 @@ impl Working {
     }
 
     /// Whether `data` is the last NS record of the apex with no expiry time in the working sets,
-    /// in a zone whose other NS records of the apex have one (ADR-334 point 5). A zone with no
+    /// in a zone whose other NS records of the apex have one. A zone with no
     /// timed NS record of the apex has no such record, so the rule of RFC 2136 alone holds there.
     fn last_untimed(&self, apex: &Name<'_>, data: &[u8]) -> bool {
         let timed = &self.timed_apex_ns;
@@ -1698,7 +1695,7 @@ impl Working {
 
     /// Whether an add of `record` would take a record of its set away: a CNAME or a DNAME of
     /// other data at its name, or a WKS record of its address and protocol and other data (RFC
-    /// 2136 section 3.4.2.2). A record change never lets one go so (ADR-095 Decision 3).
+    /// 2136 section 3.4.2.2). A record change never lets one go so.
     pub(crate) fn replaces(&self, record: &Record<'_>) -> bool {
         let rtype = record.record_type();
         let data = data_of(record);
@@ -1749,7 +1746,7 @@ impl Working {
 /// its owners only through [`Working::owner_mut`].
 pub(crate) struct Replaying {
     owners: BTreeMap<Vec<u8>, BTreeMap<u16, Set>>,
-    /// The time of each record that has one, by its [`RecordKey`] (ADR-156). A removal drops the
+    /// The time of each record that has one, by its [`RecordKey`]. A removal drops the
     /// time of its record, and so does a turn off, which removes the record from its set.
     times: HashMap<RecordKey, Refreshed>,
 }
@@ -1801,7 +1798,7 @@ impl Replaying {
         if sets.is_empty() {
             self.owners.remove(&owner);
         }
-        // A record that leaves its set loses its time (ADR-156 point 1).
+        // A record that leaves its set loses its time.
         self.times.remove(&record_key(record));
         true
     }
@@ -1830,7 +1827,7 @@ impl Replaying {
 
     /// Give `record`, which the sets hold, the time `time`, or clear its time for `None`. A
     /// `Refreshed` is in the range of a mark, so no zone holds a time that its file and its export
-    /// cannot write (ADR-156 point 5), and the setter cannot fail.
+    /// cannot write, and the setter cannot fail.
     pub(crate) fn set_time(&mut self, record: &Record<'static>, time: Option<Refreshed>) {
         let key = record_key(record);
         match time {
@@ -1894,7 +1891,7 @@ impl Replaying {
 }
 
 /// The client of an aged update: the reading of the clock of aging, and the sender and transport
-/// whose rules a refresh of a group is held to (ADR-167).
+/// whose rules a refresh of a group is held to.
 #[derive(Debug, Clone, Copy)]
 struct Client {
     reading: AgingNow,
@@ -2428,7 +2425,7 @@ a.b.deep A     192.0.2.60
             }),
             ReplayError::OffSoa { sequence: 1 }
         );
-        // A time on the SOA is refused, because the SOA never ages (ADR-156).
+        // A time on the SOA is refused, because the SOA never ages.
         assert_eq!(
             refused(&|t| {
                 let at = soa(&t.added.iter().map(|a| a.record.clone()).collect::<Vec<_>>());
@@ -2499,7 +2496,7 @@ a.b.deep A     192.0.2.60
             );
         }
         // An added record that the zone holds at another lifetime. One that it holds as written is
-        // a change of its time (ADR-156 point 2), which `replay/tests/aging.rs` holds.
+        // a change of its time, which `replay/tests/aging.rs` holds.
         assert_eq!(
             refused(&|t| t.added.push(added(Record::new(
                 at("ns"),
@@ -2900,7 +2897,7 @@ a.b.deep A     192.0.2.60
 
     /// The bound of the text of a zone after an update is the bound before, carried by the change:
     /// an add, a new lifetime of a set, a deletion, a replacement of an alias, and an update that
-    /// changes nothing, each with the move of the serial (ADR-094).
+    /// changes nothing, each with the move of the serial.
     #[test]
     fn the_change_carries_the_text_bound() {
         let before = zone().text_bound();
@@ -3287,8 +3284,8 @@ a.b.deep A     192.0.2.60
         assert_eq!(refused.rcode(), Rcode::REFUSED);
     }
 
-    /// A warning about a file that no include reads, one about a backslash at the end of a file
-    /// (ADR-173), and one about a backslash before a CRLF line end (ADR-174) stay after an update,
+    /// A warning about a file that no include reads, one about a backslash at the end of a file,
+    /// and one about a backslash before a CRLF line end stay after an update,
     /// which changes records and not files.
     #[test]
     fn a_warning_about_the_files_outlives_an_update() {
@@ -3555,7 +3552,7 @@ a.b.deep A     192.0.2.60
     }
 
     /// An add of a record that the zone holds turned off changes nothing, whatever the case of its
-    /// owner and its lifetime: only turning it on brings it back (`07-zone-types.md`). An add of
+    /// owner and its lifetime: only turning it on brings it back. An add of
     /// other data at the owner, and the other adds of the update, apply.
     #[test]
     fn an_add_of_a_record_turned_off_changes_nothing() {
@@ -4034,7 +4031,7 @@ a.b.deep A     192.0.2.60
             ),
         ]);
         // The zone with `record_expiry`, its NS `ns` with an expiry time, so the deletion of `ns2`
-        // is the deletion of the last NS of the apex without one (ADR-334 point 5).
+        // is the deletion of the last NS of the apex without one.
         let timed = |updates: &[Vec<u8>]| {
             let text = ZONE.replacen(
                 "@        NS    ns\n",

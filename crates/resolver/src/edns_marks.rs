@@ -10,7 +10,7 @@
 //!
 //! The key is the peer and the transport, not the configured upstream. The peer is the address and
 //! port that the upstream was built with, or the name and port of one that a proxy reaches by its
-//! name, so two such names have marks of their own (`11-console-parity/08-outbound-proxy.md`).
+//! name, so two such names have marks of their own.
 //! The address is never put in a canonical form, so the key of an upstream of today stays its
 //! socket address. A datagram and the
 //! stream after it are two transports, and a server can refuse the record over one alone. The

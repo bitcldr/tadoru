@@ -1,5 +1,5 @@
 //! The revision of a restore over the merged rows of the serial witness, and the judgments of its
-//! preview (task 17c of `01-serial-witness.md`, ADR-194 Decision 13, ADR-317).
+//! preview.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::path::Path;
@@ -394,7 +394,7 @@ fn forget_by_hand(dir: &tempfile::TempDir, apex: &str) {
 /// The rows after a restore never lower a row of this node: for a seeded sample of rows here and
 /// rows of a copy of the same lineage, the row that the preflight gives for the revision holds a W
 /// at or ahead of the W here, and at an equal W the digest here. The judgment of a candidate
-/// against such a row never serves behind W or at W with other records (task 2). Break: give the
+/// against such a row never serves behind W or at W with other records. Break: give the
 /// row of the copy in place of the merged row, and the cases with W here ahead fail.
 #[test]
 fn the_rows_of_a_restore_never_lower_a_row_of_this_node() {
@@ -534,7 +534,7 @@ fn a_zone_made_again_at_a_fenced_apex_stays_stopped_until_accept() {
 }
 
 /// An archive with a quarantine row restores it, and a quarantine row here with a later deadline
-/// stays (ADR-195). The control: a node with no quarantine row of the apex takes the row of the
+/// stays. The control: a node with no quarantine row of the apex takes the row of the
 /// archive.
 #[test]
 fn a_restore_keeps_the_later_whole_zone_time_of_each_apex() {
@@ -571,7 +571,7 @@ fn a_restore_keeps_the_later_whole_zone_time_of_each_apex() {
 
 /// A row with the mark of a spent history: the preview says that the zone stops with
 /// `witness-bound` and names the reset, and the start after the restore stops it with the same
-/// reason (ADR-308, task 11g2). The control: the same row with no mark gives no line, and the zone
+/// reason. The control: the same row with no mark gives no line, and the zone
 /// serves. Break: give the mark a note and no stop, as before task 11g2, and the preview says that
 /// the zone serves while the start stops it.
 #[test]

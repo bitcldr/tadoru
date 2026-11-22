@@ -1,5 +1,5 @@
-// The rules of each setting, from the OpenAPI document of the server
-// (ADR-031). A property of the body schema, ServerPatch or NodePatch, gives
+// The rules of each setting, from the OpenAPI document of the server.
+// A property of the body schema, ServerPatch or NodePatch, gives
 // the limits, the closed words and x-restart. A property of the read
 // schema, Server or Node, gives the default. A setting of [zones] goes by
 // its dotted name in the body, and its default is in the schema that the

@@ -16,7 +16,7 @@ import {
 
 // One choice of a box: the value that the form keeps, and the words that the
 // user reads. A choice that is a name, a key or a record type takes the
-// monospace font, on the button and in the list (03-design-system.md, "Type").
+// monospace font, on the button and in the list.
 export type Choice = { value: string; label: string; mono?: boolean }
 
 type ChoiceBoxProps = {
@@ -39,7 +39,7 @@ type ChoiceBoxProps = {
   "data-record-field"?: string
 }
 
-// The box of a closed list of choices, in place of a native select (ADR-076).
+// The box of a closed list of choices, in place of a native select.
 // It is the shadcn Combobox with its search box inside the popup: a button
 // shows the choice, and a click, Enter, Space or an arrow key opens the list,
 // whose search box takes the focus. A text in the search box narrows the

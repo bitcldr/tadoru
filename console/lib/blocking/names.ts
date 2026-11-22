@@ -2,7 +2,7 @@
 // inputs, the entry that the dialog gives back, and the line about the other
 // list. The Rules page and the path panel of the query log both use the
 // dialog (components/forms/name-dialog.tsx, ADR-048). The design is in
-// docs/03-filter/04-rules.md (ADR-040).
+// docs/03-filter/04-rules.md.
 
 import type { Entry } from "../drafts/list-changes.ts"
 import type { Phrase } from "../phrase.ts"
@@ -22,7 +22,7 @@ export function nameOpened(entry: Entry | undefined, start?: string): NameInputs
 }
 
 // True when the form of a name holds something other than what it opened
-// with, so a close asks first (ADR-049). A change that the user takes back
+// with, so a close asks first. A change that the user takes back
 // is no change.
 export function nameEdited(opened: NameInputs, now: NameInputs): boolean {
   return opened.name !== now.name || opened.note !== now.note

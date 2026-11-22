@@ -1,5 +1,4 @@
-//! The line of a record for a zone, and the types that the change of records takes
-//! (`11-console-parity/03-dns-client.md`, "The line for a zone", review DC-P-011).
+//! The line of a record for a zone, and the types that the change of records takes.
 //!
 //! A record that came from somewhere else, such as a reply of the DNS client, goes into a zone as
 //! one line of `add` of the change of records. The line is the line of the export
@@ -13,7 +12,7 @@ use crate::master::{Line, made_by_a_signer, not_record_data, read_line};
 
 /// Why a record does not go into a zone as a line of the change of records.
 ///
-/// A detail enum, not the crate error (`06-rust-style.md`). [`addable`] judges the type alone, so
+/// A detail enum, not the crate error. [`addable`] judges the type alone, so
 /// it gives `Soa`, `SignerType`, `Opt` and `NotData`, and never `Class` or `Data`. [`record_line`]
 /// gives every reason.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -32,7 +31,7 @@ pub enum NotAddable {
     NotData,
     /// Data that does not read back as its type in a zone: data that stays opaque for a type with a
     /// variant, such as a HINFO that holds one string, or data that breaks a rule of its type, such
-    /// as a TLSA with a hash of the wrong length (ADR-066).
+    /// as a TLSA with a hash of the wrong length.
     #[error("the data does not read as its type in a zone, or breaks a rule of its type")]
     Data,
 }

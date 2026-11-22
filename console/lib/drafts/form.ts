@@ -73,7 +73,7 @@ const OTHER_PAGES: Partial<Record<SettingsFile, readonly string[]>> = {
 // The settings of the flat answer that no field of the file holds, in the
 // order of the answer. A newer server can add a setting. The form shows each
 // one read-only, in "Other settings". The four lists of blocking.toml are
-// known too: the Blocklists page and the Rules page change them (ADR-040).
+// known too: the Blocklists page and the Rules page change them.
 export function otherSettings(flat: Readonly<Record<string, unknown>>, file: SettingsFile): OtherSetting[] {
   const known = new Set([...fieldsOf(file).map((field) => field.key), ...(OTHER_PAGES[file] ?? [])])
   return Object.entries(flat)
@@ -84,7 +84,7 @@ export function otherSettings(flat: Readonly<Record<string, unknown>>, file: Set
 // "Review and save" and "Save changes" wait for a draft that can save: a
 // tag of a read for If-Match, at least one change, and no field that does
 // not parse. A draft with no tag cannot save: a read with no ETag, and a
-// draft after a save until its read again answers (ADR-029).
+// draft after a save until its read again answers.
 export function canSave(draft: Draft, changes: Changes): boolean {
   return draft.etag !== undefined && changes.changes.length > 0 && Object.keys(changes.errors).length === 0
 }

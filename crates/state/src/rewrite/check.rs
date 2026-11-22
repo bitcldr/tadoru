@@ -220,7 +220,7 @@ fn tree_order(connection: &Connection, table: &str) -> Result<(String, String), 
 }
 
 /// Compare every row of `table` in the source and the copy, each with its rowid or its key, in the
-/// order of the b-tree, two rows at a time (RW-P-003). An entry whose values moved to another
+/// order of the b-tree, two rows at a time. An entry whose values moved to another
 /// rowid differs.
 fn same_rows(connection: &Connection, table: &str) -> Result<(), String> {
     let (columns, order) = tree_order(connection, table)?;

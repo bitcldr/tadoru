@@ -4,8 +4,6 @@
 //! module accepts a TCP connection, runs the TLS handshake of `tls.rs`, and serves HTTP/1.1 or
 //! HTTP/2 on it with hyper, whichever the client picked by ALPN. The checks of one request are in
 //! [`request`], a pure function a fuzz target reaches, and no DNS logic lives here.
-//!
-//! See `docs/08-encrypted-transports/02-doh.md`.
 
 pub mod challenge;
 pub mod help;
@@ -48,7 +46,7 @@ use request::{LARGEST, MEDIA_TYPE, Refusal, Wanted};
 const ALPN: [&[u8]; 2] = [b"h2", b"http/1.1"];
 
 /// How long a connection sits with no request in flight before it closes, the value of DoT for
-/// the same phone (`01-dot.md`).
+/// the same phone.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long a client has to send the body of a POST, the 10 seconds a plain TCP client has for a
@@ -113,7 +111,7 @@ impl Http {
     }
 
     /// The same settings, with what each plain HTTP address serves and the lookup of the tokens
-    /// of ACME (`11-console-parity/07-web-service.md`, "One port for plain DoH and HTTP-01").
+    /// of ACME.
     #[must_use]
     pub fn with_modes(
         mut self,
@@ -140,8 +138,7 @@ impl Http {
         self.tokens.as_ref()
     }
 
-    /// The same settings, with the help pages of the revision
-    /// (`11-console-parity/07-web-service.md`, "The help page of DoH").
+    /// The same settings, with the help pages of the revision.
     #[must_use]
     pub fn with_help(mut self, pages: help::Pages) -> Self {
         self.help = Some(pages);
@@ -173,8 +170,7 @@ impl Http {
     }
 
     /// The HTTP claim of a request from `sender`, as `handle` checks it: the name of the header
-    /// where the sender is trusted and its header is read, and none where it is not
-    /// (`08-encrypted-transports/07-proxy-protocol.md`).
+    /// where the sender is trusted and its header is read, and none where it is not.
     pub(crate) fn claim(&self, sender: std::net::IpAddr, trusted: bool) -> pipeline::HttpClaim {
         pipeline::HttpClaim {
             sender,
@@ -184,7 +180,7 @@ impl Http {
 
     /// Whether `peer` is a proxy in `http_trust`: [`tadoru_core::AccessList::allows`], so the
     /// entry with the longest prefix that holds it decides, and a deny entry takes it out of a
-    /// wider entry (ADR-342). The list holds IPv4 entries in the IPv4 form, and `allows` reads
+    /// wider entry. The list holds IPv4 entries in the IPv4 form, and `allows` reads
     /// the peer in its canonical form, as `handle` reads it. So `::ffff:192.0.2.1` meets the IPv4
     /// entries and their deny entries. Found by review.
     pub(crate) fn trusts(&self, peer: std::net::IpAddr) -> bool {
@@ -256,7 +252,7 @@ pub async fn serve_bound(
                         Some(relay)
                     }
                 };
-                // The sessions count against the sender the header gave, as on DoT (ADR-305).
+                // The sessions count against the sender the header gave, as on DoT.
                 let holder = relay.as_ref().map_or(client.ip(), |relay| relay.sender);
                 let Some(stream) = crate::tls::accept_tls(
                     stream,
@@ -514,7 +510,7 @@ struct Peer {
     /// connect, so whoever connected is the proxy.
     on_socket: bool,
     /// What the PROXY header in front of the connection said, where the peer is a load balancer
-    /// in `proxy_protocol_from` (`08-encrypted-transports/07-proxy-protocol.md`).
+    /// in `proxy_protocol_from`.
     relay: Option<Relay>,
     /// The connection was admitted for a trusted reverse proxy, so no client cap counts it, and it
     /// serves that proxy alone. Set from the admission when the connection starts.
@@ -543,7 +539,7 @@ struct Relay {
 }
 
 /// Read the PROXY header of a DoH connection from the load balancer at `peer`, before `deadline`,
-/// and charge the connection to the HTTP sender it gives (`08-encrypted-transports/07-proxy-protocol.md`).
+/// and charge the connection to the HTTP sender it gives.
 ///
 /// A sender in `http_trust` is a reverse proxy behind the load balancer, which carries the
 /// connections of many clients, so it is not charged; the cap of the listener still holds. Any
@@ -570,7 +566,7 @@ async fn relay<S: AsyncRead + Unpin>(
 }
 
 /// [`relay`], with `trusts` saying whether a sender is in `http_trust`. The plain listener judges
-/// by the table that its accept read (`11-console-parity/07-web-service.md`).
+/// by the table that its accept read.
 async fn relay_judged<S: AsyncRead + Unpin>(
     stream: &mut S,
     admission: &mut Admission,
@@ -610,8 +606,7 @@ struct Activity {
     closing: Notify,
     /// The gate of the connection, which `handle` admits each request through. A shutdown closes
     /// it, and a request that has not reached the pipeline by then gets a reset rather than an
-    /// answer, so a peer that withholds the PING acknowledgment cannot keep asking on new streams
-    /// (`08-encrypted-transports/07-proxy-protocol.md`).
+    /// answer, so a peer that withholds the PING acknowledgment cannot keep asking on new streams.
     gate: Arc<pipeline::ConnectionGate>,
 }
 
@@ -756,7 +751,7 @@ async fn serve_http<S>(
 /// Close `gate`, and return the hard bound of the drain that follows: `SHUTDOWN_BOUND` after the
 /// later of now and the latest deadline the gate admitted. Each admitted request ends at its own
 /// deadline and then writes its answer, so none outlives the bound, and no request enters after
-/// the close to move it (`08-encrypted-transports/07-proxy-protocol.md`). A fixed time after the
+/// the close to move it. A fixed time after the
 /// shutdown cut off a request that its policy still let run.
 fn drain_bound(gate: &pipeline::ConnectionGate) -> Instant {
     let now = tokio::time::Instant::now();
@@ -881,7 +876,7 @@ async fn answer(
         client_address: None,
         // What `handle` checks against its own policy: the header name on `doh.sock`, and on an IP
         // socket the sender with the header decision. No PROXY header is read on this listener
-        // yet (`08-encrypted-transports/07-proxy-protocol.md`).
+        // yet.
         relays: match peer.on_socket {
             true => pipeline::Relays::UnixSocket {
                 header: Box::from(http.client_header.as_str()),
@@ -896,7 +891,7 @@ async fn answer(
     // The client: the one a trusted sender named in its HTTP header, or, behind a load balancer,
     // the source the PROXY header named where that source is not in `http_trust`. That source is
     // the client, and `https_listen` ignores an HTTP header it sends, so a forged
-    // `X-Forwarded-For` through the load balancer names nobody (`07-proxy-protocol.md`).
+    // `X-Forwarded-For` through the load balancer names nobody.
     let claimed = match &wanted {
         Wanted::Query(query) => query.client,
         Wanted::Page(_) => None,
@@ -964,7 +959,7 @@ async fn answer(
             // A claim the running policy no longer trusts, or a gate that drains. The request gets
             // no answer: a reset over HTTP/2, and the end of the connection over HTTP/1.1, which
             // serves one request at a time. The connection shuts down, and the requests it
-            // admitted before finish (`08-encrypted-transports/07-proxy-protocol.md`).
+            // admitted before finish.
             pipeline::Response::Close => {
                 activity.closing.notify_one();
                 return Err(Closed::new());
@@ -1136,7 +1131,7 @@ mod tests {
     }
 
     /// `service` with `trust` in its policy as well, as the binary builds both from one revision.
-    /// `handle` checks every HTTP claim against the policy (`07-proxy-protocol.md`).
+    /// `handle` checks every HTTP claim against the policy.
     fn trusting(service: DnsService, trust: &tadoru_core::AccessList) -> DnsService {
         let running = service.settings();
         service.reload(
@@ -1202,7 +1197,7 @@ mod tests {
     }
 
     /// A deny entry takes a sender out of a wider entry of `http_trust`, in either form of its
-    /// address, and the longest prefix decides (ADR-342). The accept, `relay` and HTTP/3 all ask
+    /// address, and the longest prefix decides. The accept, `relay` and HTTP/3 all ask
     /// this one question.
     #[test]
     fn a_denied_sender_is_not_trusted_in_either_form() {
@@ -1330,7 +1325,7 @@ mod tests {
     }
 
     /// An answer over DoH to a query with an OPT record is padded to a block of 468 octets, with
-    /// the padding option last in its OPT record (`08-encrypted-transports/05-padding.md`).
+    /// the padding option last in its OPT record.
     #[tokio::test]
     async fn an_answer_over_https_is_padded() {
         let address = listening();
@@ -2015,8 +2010,7 @@ mod tests {
 
     /// A paused POST from a sender that the listener does not trust, then a revision adds the
     /// sender to `http_trust`. The transport answered it as the sender's own and read no header,
-    /// so the policy refuses the request with a reset, without a header and with one
-    /// (`08-encrypted-transports/07-proxy-protocol.md`).
+    /// so the policy refuses the request with a reset, without a header and with one.
     #[tokio::test]
     async fn a_sender_trusted_after_its_request_started_gets_a_reset() {
         for extra in [&[][..], &[("x-forwarded-for", "192.0.2.9")][..]] {
@@ -2122,8 +2116,7 @@ mod tests {
 
     /// One HTTP/2 connection holds stream A, admitted and waiting on an upstream, and stream B,
     /// paused in its body. A revision removes the sender from `http_trust`. B gets a reset, A
-    /// gets its answer, and the connection then closes
-    /// (`08-encrypted-transports/07-proxy-protocol.md`).
+    /// gets its answer, and the connection then closes.
     #[tokio::test]
     async fn a_close_over_http2_lets_the_admitted_stream_answer() {
         let upstream = crate::testing::slow_upstream(Duration::from_millis(600)).await;
@@ -2468,7 +2461,7 @@ mod tests {
         assert_eq!(answer, FORBIDDEN);
     }
 
-    /// A proxy inside a denied range is a stranger at the accept and at the request (ADR-342).
+    /// A proxy inside a denied range is a stranger at the accept and at the request.
     /// The plain listener gives it 403 before it sends a byte. The HTTPS listener reads no
     /// header from it, so a request with no client header is answered as its own, where a
     /// trusted proxy with none gets 400. A deny entry of a neighbour leaves it a proxy on both.
@@ -2537,7 +2530,7 @@ mod tests {
             sender
         };
 
-        // A deny entry that does not reach the proxy leaves it exempt (ADR-342).
+        // A deny entry that does not reach the proxy leaves it exempt.
         for list in [&["127.0.0.1"][..], &["127.0.0.0/8", "!127.0.0.2"][..]] {
             let trusted = listening_trusting(capped(), list);
             let mut first = open(trusted).await;
@@ -2751,7 +2744,7 @@ mod tests {
     }
 
     /// A query over DoH on this listener counts under the transport `https`, and none under `h3`,
-    /// which DoH on HTTP/3 takes since 11.05 task 21 (decision 678). The control of the test of
+    /// which DoH on HTTP/3 takes since 11.05 task 21. The control of the test of
     /// HTTP/3 in `http3.rs`. Break: the context of a query here with `Transport::Http3`.
     #[test]
     fn a_query_over_doh_here_counts_under_https() {
@@ -2969,7 +2962,7 @@ mod tests {
 
     /// A resumption through the DoH listener, which runs the callback and the step after the
     /// handshake, leaves one entry in the store, in the resumed part, and its ticket keeps the
-    /// chain of the full handshake (ADR-305).
+    /// chain of the full handshake.
     #[tokio::test]
     async fn a_resumption_through_the_listener_keeps_the_chain_of_the_full_handshake() {
         let certificate: Live = Arc::new(arc_swap::ArcSwapOption::from_pointee(
@@ -3034,7 +3027,7 @@ mod tests {
     }
 
     /// A load balancer on loopback in front of the DoH listener, with a PROXY header in front of
-    /// each connection (`08-encrypted-transports/07-proxy-protocol.md`).
+    /// each connection.
     mod behind_a_load_balancer {
         use super::*;
         use crate::proxy::{Carrier, Header};
@@ -3153,7 +3146,7 @@ mod tests {
         }
 
         /// The session of a DoH connection behind a load balancer counts against the source its
-        /// PROXY header names, not against the load balancer (ADR-305).
+        /// PROXY header names, not against the load balancer.
         #[tokio::test]
         async fn a_relayed_connection_stores_its_session_under_the_named_source() {
             let certificate: Live = Arc::new(arc_swap::ArcSwapOption::from_pointee(
@@ -3241,7 +3234,7 @@ mod tests {
         }
     }
 
-    /// The help page of DoH on each door (`11-console-parity/07-web-service.md`, task 4).
+    /// The help page of DoH on each door.
     mod help_page {
         use super::*;
         use help::{Door, Pages, Site};

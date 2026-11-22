@@ -21,7 +21,7 @@ const NO_FIELDS: ReadonlySet<AskField> = new Set()
 //
 // `locked` holds the fields that are locked as the problem lands (lockedFields of ask.ts). A
 // refusal of such a field cannot show under it, because the field is disabled and shows no error,
-// so it shows under the form (ADR-086).
+// so it shows under the form.
 export function placeOf(problem: Problem | null, locked: ReadonlySet<AskField> = NO_FIELDS): Place {
   if (problem === null) return { at: "result" }
   const field = fieldOf(problem)

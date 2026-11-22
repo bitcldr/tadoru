@@ -159,7 +159,7 @@ export function ownTokens(tokens: readonly TokenRow[], me: string): TokenRow[] {
   return tokens.filter((token) => token.account === me)
 }
 
-// True when a close of "New token" asks first (ADR-049, ADR-054): the label
+// True when a close of "New token" asks first: the label
 // holds text, or the token shows and "Copy" has not put it on the clipboard.
 // The server shows a token once, so a close by mistake must not lose it. Once
 // "Copy" worked, the user has the token, and a close needs no second click.

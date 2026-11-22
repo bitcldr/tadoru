@@ -3,7 +3,7 @@
 //!
 //! It does no IO. A driver, the walk or the forwarder, asks each question the machine names, with
 //! DO and CD set, and hands the reply back. So every rule is a test with hand-written messages. See
-//! `docs/07-dnssec-validation/01-chain-of-trust.md` (ADR-044).
+//! `docs/07-dnssec-validation/01-chain-of-trust.md`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -60,25 +60,24 @@ pub enum Chased {
 
 /// What the machine reads beside the reply.
 pub struct Trust<'a> {
-    /// The root's trust point (`04-trust-anchors.md`).
+    /// The root's trust point.
     pub anchors: &'a TrustAnchors,
     /// The store of the route that holds a zone.
     pub chains: &'a dyn Fn(&Name<'_>) -> &'a Chain,
     /// The walk's cuts, with the DS evidence of each. `None` in the forwarding mode.
     pub cuts: Option<&'a Delegations>,
-    /// The time signatures are judged against (`05-clock-sanity-gate.md`).
+    /// The time signatures are judged against.
     pub wall: Wall,
     /// The negative trust anchors that stand.
     pub negative: &'a NegativeAnchors,
     /// The system time `wall` was read at, which the negative anchors end by.
     pub system_time: SystemTime,
-    /// What this server takes as supported (`02-signature-validation.md`).
+    /// What this server takes as supported.
     pub support: Support,
     /// How long a Bogus link lives, 1 to 300 seconds.
     pub failure_ttl: Duration,
     /// The count of flushes this resolution started under, where the driver lends one. A link this
-    /// chase proves is not stored where a flush ran since, the rule every other store keeps
-    /// (`06-advanced-cache/04-cache-api.md`).
+    /// chase proves is not stored where a flush ran since, the rule every other store keeps.
     pub seen: Option<(Seen, &'a tadoru_core::Flushes)>,
 }
 
@@ -86,23 +85,22 @@ pub struct Trust<'a> {
 /// route, with a chain store of its own.
 #[derive(Debug, Clone)]
 pub struct Validator {
-    /// The root's trust point, which the anchor task replaces (`04-trust-anchors.md`).
+    /// The root's trust point, which the anchor task replaces.
     pub anchors: Arc<Anchors>,
     /// The links that the chases of this route proved.
     pub chain: Arc<Chain>,
-    /// How far the wall clock is trusted (`05-clock-sanity-gate.md`).
+    /// How far the wall clock is trusted.
     pub clock: Arc<ClockGate>,
     /// The names that answer while the clock is unconfirmed, `clock_grace_names`.
     pub grace_names: Vec<Name<'static>>,
     /// The negative trust anchors that stand, which the NTA task of the binary publishes at each
-    /// start, end and reload of an entry. One list for the life of the process, like `anchors`
-    /// (`04-trust-anchors.md`).
+    /// start, end and reload of an entry. One list for the life of the process, like `anchors`.
     pub negative: Arc<ArcSwap<NegativeAnchors>>,
     pub support: Support,
     /// How long a Bogus link lives, 1 to 300 seconds.
     pub failure_ttl: Duration,
     /// Whether the sets of a proven denial fill the span store and answer the other names they
-    /// cover, `aggressive_nsec` (`03-denial-of-existence.md`). No answer in the cache depends on
+    /// cover, `aggressive_nsec`. No answer in the cache depends on
     /// it, so it moves no cache generation.
     pub aggressive: bool,
 }
@@ -116,8 +114,8 @@ impl Validator {
     }
 
     /// The same validator, with a list of negative trust anchors of its own that stays empty. The
-    /// probe of an entry judges with it, because the entry it probes must not decide the probe
-    /// (`04-trust-anchors.md`). The chain store is the same one, because the forwarding mode reads
+    /// probe of an entry judges with it, because the entry it probes must not decide the probe.
+    /// The chain store is the same one, because the forwarding mode reads
     /// the chain store of each route in any case. So the probe drops the links under the entry
     /// before it asks, and the failure of an earlier probe does not decide it.
     pub fn ignoring_negative_anchors(&self) -> Self {
@@ -150,7 +148,7 @@ impl Verdict {
     }
 
     /// Each negative trust anchor that took a set of the reply out of validation, once, in the order
-    /// of the sets. Code 33 names each one (`06-extended-dns-errors.md`).
+    /// of the sets. Code 33 names each one.
     pub fn passed(&self) -> Vec<&NegativeAnchor> {
         let mut passed: Vec<&NegativeAnchor> = Vec::new();
         for entry in self
@@ -193,7 +191,7 @@ pub struct Judged {
 
 /// The sets a `Proven` or `OptOut` denial used, with their signatures, for `cache::Spans`. Only a
 /// proof checked against a clock that the gate trusts has them, because each span's end comes
-/// from that clock (`05-clock-sanity-gate.md`). The lifetime is the `ttl` of its [`Judged`].
+/// from that clock. The lifetime is the `ttl` of its [`Judged`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DenialSets {
     /// The zone whose keys checked the proof.
@@ -207,7 +205,7 @@ pub struct DenialSets {
 }
 
 /// The chain questions spent and the crypto budget that the chases of one client question share,
-/// where its aliases cross routes (ADR-179). A driver lends it to each chase in turn, with
+/// where its aliases cross routes. A driver lends it to each chase in turn, with
 /// [`Chase::with_asked`] and [`Chase::with_budget`], and takes it back after.
 #[derive(Debug, Default)]
 pub struct Share {
@@ -312,11 +310,11 @@ impl Kept {
 /// epochs of the stores whose evidence it was read or proved from.
 #[derive(Debug, Clone, Default)]
 struct Basis {
-    /// When the proof ends. A zone proved from this state lives no longer (11.05 task 4e). `None`
+    /// When the proof ends. A zone proved from this state lives no longer. `None`
     /// where nothing bounds it.
     ends: Option<Instant>,
     /// The epochs of the evidence, each read before that evidence was read. A zone proved from
-    /// this state is not stored where a flush of one of those stores came since (11.05 task 4g).
+    /// this state is not stored where a flush of one of those stores came since.
     fence: Fence,
 }
 
@@ -378,7 +376,7 @@ enum Need {
     Ask(Question<'static>),
     Unresolvable,
     /// The question went to a zone that this server holds as primary, which takes the place of a
-    /// signed parent (`09-authoritative-zones/01-zone-lookup.md`). The zone it is about reads
+    /// signed parent. The zone it is about reads
     /// Insecure, as an operator's choice.
     Local,
 }
@@ -458,7 +456,7 @@ impl Chase {
     /// A chase of the aliases in the answer section of `reply`, whose end another route answers:
     /// its sets, with the NSEC and NSEC3 sets of the authority section to prove a wildcard among
     /// them. No denial is judged, because the name at the end is not this reply's to deny. That is
-    /// a chain that leaves the stub whose walk gave `reply` (`09-authoritative-zones/07-zone-types.md`).
+    /// a chain that leaves the stub whose walk gave `reply`.
     pub fn aliases(reply: &Message<'_>, speaker: Speaker) -> Self {
         let evidence = denial_evidence(reply, &Name::root(), None).unwrap_or_default();
         Self::sets(&reply.answers, evidence, speaker)
@@ -494,7 +492,7 @@ impl Chase {
 
     /// The same chase, with `asked` chain questions of [`MOST_QUESTIONS`] already spent by the
     /// resolution it is part of. A client question whose aliases cross routes judges one answer
-    /// on each route, and all of them share one count (ADR-179).
+    /// on each route, and all of them share one count.
     #[must_use]
     pub fn with_asked(self, asked: usize) -> Self {
         Self {
@@ -525,7 +523,7 @@ impl Chase {
     }
 
     /// `step`, which calls [`Chase::next`], on the blocking pool of tokio, with the chase moved in
-    /// and back (`02-signature-validation.md`).
+    /// and back.
     ///
     /// A step makes the signature checks, and eight 4096-bit RSA checks hold a thread for some
     /// milliseconds on a small machine. On a worker that thread would stop the tasks that read the
@@ -572,7 +570,7 @@ impl Chase {
     /// A chain question whose route is a zone that this server holds as primary, which answers no
     /// chain question. The zone it is about reads Insecure rather than unresolvable: the zones of
     /// this server are unsigned until phase 13, and the operator's zone takes the place of a signed
-    /// parent (`09-authoritative-zones/01-zone-lookup.md`).
+    /// parent.
     pub fn hear_local(&mut self, asked: &Question<'_>) {
         let key = (asked.name.clone().into_owned(), asked.qtype);
         if self
@@ -758,8 +756,7 @@ impl Chase {
         let mut ttl = verified.ttl;
         let mut proof = Evidence::default();
         if let Expansion::Wildcard { closest_encloser } = &verified.expansion {
-            // A wildcard made the set, so the reply must prove that no closer name exists
-            // (`03-denial-of-existence.md`).
+            // A wildcard made the set, so the reply must prove that no closer name exists.
             let claim = Claim::Wildcard {
                 name: set.name(),
                 closest_encloser,
@@ -1110,7 +1107,7 @@ impl Chase {
 
     /// The fence of what knows a zone cut at `name`, where something does: the walk's cuts, which
     /// the count of the server fences alone, a zone this chase keeps, or the link of a store, read
-    /// in the epoch of that store (11.05 task 4g).
+    /// in the epoch of that store.
     fn cut_at(&self, name: &Name<'static>, trust: &Trust<'_>, now: Instant) -> Option<Fence> {
         if trust.cuts.is_some_and(|cuts| cuts.is_cut(name)) {
             return Some(Fence::default());
@@ -1132,8 +1129,7 @@ impl Chase {
         now: Instant,
     ) -> Result<(Name<'static>, Kept), Need> {
         let mut at = name.clone();
-        // The fences of the `Inside` states followed on the way, which the state found rests on too
-        // (review CE-A-001).
+        // The fences of the `Inside` states followed on the way, which the state found rests on too.
         let mut followed = Fence::default();
         loop {
             let mut kept = self.establish_kept(&at, trust, now)?;
@@ -1217,7 +1213,7 @@ impl Chase {
             }),
             Zone::Insecure(reason) => Some(Link::Insecure(*reason)),
             // A spent budget is this resolution's, not the zone's: the budget is shared by every
-            // set of the resolution (ADR-048). So the store keeps nothing of it.
+            // set of the resolution. So the store keeps nothing of it.
             Zone::Bogus(Fault::Budget(_)) | Zone::Indeterminate(_) => None,
             Zone::Bogus(fault) => Some(Link::Bogus(*fault)),
             Zone::Inside(apex) => Some(Link::Inside { apex: apex.clone() }),
@@ -1226,7 +1222,7 @@ impl Chase {
             Zone::Bogus(_) => trust.failure_ttl,
             _ => lives.unwrap_or(trust.failure_ttl),
         };
-        // A proof judged by a clock nobody confirmed is judged again soon (ADR-053).
+        // A proof judged by a clock nobody confirmed is judged again soon.
         let lives = match trust.wall {
             Wall::Unconfirmed(_) => lives.min(INDETERMINATE_TTL),
             Wall::Checked(_) | Wall::Implausible => lives,
@@ -1249,7 +1245,7 @@ impl Chase {
             (_, state) => (state, lives),
         };
         // What rests on a parent state lives no longer than the proof of that state, which the
-        // chase used, whatever parent link the store holds at the write (11.05 task 4e).
+        // chase used, whatever parent link the store holds at the write.
         let lives = rests
             .ends
             .map_or(lives, |end| lives.min(end.saturating_duration_since(now)));
@@ -1266,8 +1262,8 @@ impl Chase {
         // such a resolution. The answer still goes to the clients that asked. So does a flush of
         // the store of a reply the link rests on, since its leader began to ask: the probe of a
         // negative trust anchor flushes the links below its name that way. The store checks both
-        // under the lock of its write (11.05 task 4f), the link under an anchor included.
-        // The epochs of its own replies, and of what the state above it rests on (11.05 task 4g).
+        // under the lock of its write, the link under an anchor included.
+        // The epochs of its own replies, and of what the state above it rests on.
         let mut fence = rests.fence;
         for bound in self.evidence(zone) {
             fence.add(bound.epoch());
@@ -1486,7 +1482,7 @@ impl Chase {
         let keys = match above {
             Zone::Secure { keys, .. } => keys,
             // No child hangs under a name that is no zone, but the Bogus rests on the state that
-            // says so (review CE-C-001).
+            // says so.
             Zone::Inside(_) => return Ok(Established::across(basis.fence)),
             other => return Ok(Established::under(other, None, parent, basis)),
         };
@@ -1567,7 +1563,7 @@ impl Chase {
         let keys = match above {
             Zone::Secure { keys, .. } => keys,
             // No child hangs under a name that is no zone, but the Bogus rests on the state that
-            // says so (review CE-C-001).
+            // says so.
             Zone::Inside(_) => return Ok(Established::across(basis.fence)),
             other => return Ok(Established::under(other, None, parent, basis)),
         };
@@ -1808,7 +1804,7 @@ fn zone_fault(unverified: Unverified, wall: Wall) -> Zone {
 }
 
 /// A failed signature check, as the state of a set. Under an unconfirmed clock, a failure on the
-/// times alone is the clock's, not the zone's (ADR-053).
+/// times alone is the clock's, not the zone's.
 fn fault_state(unverified: Unverified, wall: Wall) -> Validation {
     let on_the_times = matches!(unverified, Unverified::Expired | Unverified::NotYetValid);
     if on_the_times && matches!(wall, Wall::Unconfirmed(_)) {
@@ -2352,7 +2348,7 @@ mod tests {
     }
 
     /// A link lives no longer than the TTL of the replies it rests on, counted from their receipt,
-    /// however late the step that proves it runs (11.05 task 4c). The key sets of the test world
+    /// however late the step that proves it runs. The key sets of the test world
     /// give a link of 3600 seconds. Heard to run out 5 seconds after the step, both links end then.
     /// Heard to have run out before the step, or with a TTL of 0 (run out at the step itself),
     /// neither link is stored. The verdict is Secure in every case: the chase uses what it heard.
@@ -2393,7 +2389,7 @@ mod tests {
 
     /// A link is not stored where the store of a reply it rests on was flushed since the reply's
     /// leader began to ask, as the probe of a negative trust anchor flushes the links below its
-    /// name (11.05 task 4c, CR-A-001). The verdict is Secure: the chase uses what it heard.
+    /// name. The verdict is Secure: the chase uses what it heard.
     /// Control: no flush, and both links are stored. Break: drop the check of the epoch at the
     /// write in `establish`, and the links are stored after the flush.
     #[test]
@@ -2711,8 +2707,8 @@ mod tests {
     }
 
     /// A Bogus child of a parent that the chase kept as `Inside` is not stored where a flush came
-    /// between the read of the parent and the write, though the evidence of the child is fresh
-    /// (11.05 task 4g, review CE-C-001). The DS set of `x.sub.example` is signed by `sub.example`,
+    /// between the read of the parent and the write, though the evidence of the child is fresh.
+    /// The DS set of `x.sub.example` is signed by `sub.example`,
     /// which the chase read from the store as no zone, so `by_ds` makes the child Bogus. Control: no
     /// flush, and the Bogus link is stored. Break: give that Bogus no fence (`Established::alone`
     /// in the `Inside` arm of `by_ds`), and it is stored after the flush.
@@ -2728,7 +2724,7 @@ mod tests {
     }
 
     /// The same for a denial: the NSEC proof of no DS at `x.sub.example` is signed by `sub.example`,
-    /// so `by_denial` makes the child Bogus (review CE-C-001). Control: no flush, and the Bogus
+    /// so `by_denial` makes the child Bogus. Control: no flush, and the Bogus
     /// link is stored. Break: `Established::alone` in the `Inside` arm of `by_denial`.
     #[test]
     fn a_bogus_child_by_denial_of_a_kept_inside_parent_is_not_stored_after_a_flush() {
@@ -2742,7 +2738,7 @@ mod tests {
     }
 
     /// A child judged under the zone that `establish_apex` reaches through a kept `Inside` state
-    /// rests on that state too (11.05 task 4g, review CE-A-001). The DS reply of `x.sub.example`
+    /// rests on that state too. The DS reply of `x.sub.example`
     /// holds no proof, so the chase judges it under the zone above, `sub.example`, which it kept as
     /// `Inside` `example`, and reads `example` from the store after the flush: Secure, so the child
     /// is Bogus. Control: no flush, and the Bogus link is stored. Break: drop the join of the fences
@@ -2763,7 +2759,7 @@ mod tests {
     }
 
     /// A child ends by the parent proof that the chase used, whatever parent link the store holds
-    /// when the chase writes the child (11.05 task 4e, CR-C-001).
+    /// when the chase writes the child.
     ///
     /// Case a, Secure by DS. The reply to `. DNSKEY` runs out in 60 seconds (T1), and every other in
     /// an hour. At the question for the keys of `example`, the root is stored and `example` is not
@@ -2877,8 +2873,8 @@ mod tests {
     }
 
     /// A Secure state that the store refused ends with the lifetime the chase gave it, after every
-    /// cap, so the state that judges the answers ends with the link that the chase would store
-    /// (11.05 task 4e, CE-P-004). The store is flushed after the replies were heard, so it refuses
+    /// cap, so the state that judges the answers ends with the link that the chase would store.
+    /// The store is flushed after the replies were heard, so it refuses
     /// every link. On a clock nobody confirmed, `example` then ends in `INDETERMINATE_TTL`, 30
     /// seconds. Control: on a checked clock it ends in an hour, the TTL of its replies. Break: drop
     /// the last cap of the Secure end in `establish_kept`, and the unconfirmed case ends in an hour.
@@ -4338,7 +4334,7 @@ mod tests {
     }
 
     /// A chase that takes the count of an earlier one asks only what is left of the one budget, and
-    /// gives back the count it reached (ADR-179).
+    /// gives back the count it reached.
     #[test]
     fn a_chase_spends_what_is_left_of_the_count() {
         let mut world = World::new();

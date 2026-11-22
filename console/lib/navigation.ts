@@ -38,8 +38,7 @@ export const navigation = [
       { label: "nav.overview", path: "/" },
       { label: "nav.queries", path: "/queries/" },
       { label: "nav.cache", path: "/cache/" },
-      // A line can name an account, the address of a device and the path of a file
-      // (docs/07-parity/05-server-log.md).
+      // A line can name an account, the address of a device and the path of a file.
       { label: "nav.serverLog", path: SERVER_LOG_PATH, roles: ["operator", "admin"] },
     ],
   },
@@ -59,7 +58,7 @@ export const navigation = [
     label: "nav.tools",
     items: [
       { label: "nav.searchLists", path: "/tools/search-lists/" },
-      // The route takes an operator and an administrator alone (docs/07-parity/04-tools.md).
+      // The route takes an operator and an administrator alone.
       { label: "nav.dnsClient", path: DNS_CLIENT_PATH, roles: ["operator", "admin"] },
     ],
   },
@@ -136,8 +135,8 @@ export function isCurrentItem(item: NavigationItem, pathname: string): boolean {
 }
 
 // The id of the zone of an old address of a zone, /zones/zone/?id=<id>, or
-// null. The page of a zone was there before it took the id from its path
-// (ADR-047). The route of a zone then opens /zones/<id>/ in its place. A
+// null. The page of a zone was there before it took the id from its path.
+// The route of a zone then opens /zones/<id>/ in its place. A
 // zone whose id is "zone" has no ?id= at /zones/zone/, so it opens there.
 export function oldZoneAddress(params: { id: string }, search: { id?: string }): string | null {
   return params.id === "zone" && search.id !== undefined && search.id !== "" ? search.id : null
@@ -201,7 +200,7 @@ export function topCrumbs(pathname: string, given: PageName | null): TopCrumb[] 
   return [group, parent, { kind: "name", name: given.name }]
 }
 
-// The keys of the address of Search lists (docs/07-parity/04-tools.md): the name, an address as
+// The keys of the address of Search lists: the name, an address as
 // `device` or a device of clients.toml as `client`, and the record type.
 export type SearchTarget = { name?: string; device?: string; client?: string; type?: string }
 

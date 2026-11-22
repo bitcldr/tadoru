@@ -84,7 +84,7 @@ pub(super) enum Stop {
 }
 
 /// Why one line stays out: a stop of the file, or a line too large for the room above the floor,
-/// which is no stop, because the next line can fit (decision 540).
+/// which is no stop, because the next line can fit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kept {
     Stopped(Stop),
@@ -116,8 +116,8 @@ impl Space {
         })
     }
 
-    /// The free room above the floor, a twentieth of the file system and at most 256 MiB
-    /// (LG-A-019). Figures that overflow or are zero are `Query`, a disk under the floor `Floor`.
+    /// The free room above the floor, a twentieth of the file system and at most 256 MiB.
+    /// Figures that overflow or are zero are `Query`, a disk under the floor `Floor`.
     pub(super) fn above_floor(self) -> Result<u64, Stop> {
         if self.frsize == 0 || self.blocks == 0 {
             return Err(Stop::Query);
@@ -142,7 +142,7 @@ pub(super) struct Room {
     paused: Option<(Duration, Stop)>,
     /// Each day to whose file this run appended an octet, with the time of its last write by the
     /// monotonic clock. The prune by days keeps such a file until `days` times 24 hours passed
-    /// since that write (decision 542).
+    /// since that write.
     written_by_run: BTreeMap<Day, Duration>,
     /// The names that the last inventory left out, each warned once.
     excluded: BTreeSet<String>,
@@ -395,7 +395,7 @@ impl Worker {
     /// Delete the oldest managed files other than the file of `day` and the file of the clock's
     /// day until `needed` more octets fit the cap, or say why they cannot. The order of age is the
     /// order of the names. Where the kept files and `needed` alone are past the cap, nothing is
-    /// deleted, because no deletion would make room (decision 540). The clock's day is kept too,
+    /// deleted, because no deletion would make room. The clock's day is kept too,
     /// for new limits after the clock stepped back (review LC10-002), and so is the day in UTC
     /// where the files follow a zone (`log_local_time`).
     fn make_room(&mut self, day: Day, needed: u64) -> Option<Stop> {

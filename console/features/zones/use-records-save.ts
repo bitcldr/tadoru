@@ -40,7 +40,7 @@ type Options = {
 }
 
 // The records draft of the page of a zone and its save: one request with the
-// key of the draft and the version of the records in If-Match (ADR-038). The
+// key of the draft and the version of the records in If-Match. The
 // rules are the pure functions of features/zones/records-save.ts. This hook keeps
 // their state and runs their effects. The save is the mutation of
 // recordsChange, which reads the zone and its records again where the outcome

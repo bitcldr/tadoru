@@ -1,5 +1,5 @@
 //! The commands of `tadoru zone witness` with the server stopped: `list`, `accept`, `raise` and
-//! `reset` (ADR-194 Decision 12, ADR-312, `docs/12-zone-replication/01-serial-witness.md`, task 13).
+//! `reset`.
 //!
 //! The command line holds the lock of the state root, so no server runs. `list` reads the store
 //! and writes nothing ([`witness_list`]). `accept`, `raise` and `reset` need the mark
@@ -7,7 +7,7 @@
 //! lost store is made again with the mark of a lost history, and the audit rows that the last run
 //! left at `received` settle first. Each of them then writes its rows through the three steps of
 //! the audit. This process never holds the witness of a start, so every other command of the
-//! command line stays judged by the next start alone (ADR-312 Decision 1).
+//! command line stays judged by the next start alone.
 
 use state::{
     AppliedState, AuditState, ControlStore, IntendedRow, QuarantineRow, SerialWitness,
@@ -184,7 +184,7 @@ pub fn stop_next_witness_command_for_tests(stop: WitnessCommandStop) {
 }
 
 /// A build without debug assertions holds no hook above. A twin of its name makes such a build
-/// fail to compile where the gate is lost (`04-command-write-path.md`).
+/// fail to compile where the gate is lost.
 #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
 #[allow(dead_code)]
 fn stop_next_witness_command_for_tests() {}
@@ -225,7 +225,7 @@ pub(in crate::command) struct ZoneAtHead {
 }
 
 /// What `accept` did: the rows that it wrote, and each zone that it left out with its reason and
-/// its way out (ADR-312 Decisions 3 and 4).
+/// its way out.
 #[derive(Debug)]
 pub struct WitnessAccepted {
     /// What the open found: `Marked`, or `Lost` or `Damaged` where it made the store again.
@@ -768,8 +768,8 @@ impl ConfigManager {
 
     /// `accept` at `now` by `actor`: the row of each zone of the running revision that the witness
     /// stops with `witness-fenced` or `witness-history-lost`, from its serial and its digest now,
-    /// with `max_expire` as the largest EXPIRE that a secondary can hold, or the EXPIRE of its SOA
-    /// (ADR-312 Decision 3). A zone with a served row is left to the start. On a zone that is
+    /// with `max_expire` as the largest EXPIRE that a secondary can hold, or the EXPIRE of its SOA.
+    /// A zone with a served row is left to the start. On a zone that is
     /// frozen or `freeze-uncertain`, the serial is H. A zone that cannot be written is left out
     /// with its reason, and the rest land in one audited command.
     ///
@@ -855,7 +855,7 @@ impl ConfigManager {
 
     /// The three steps of the audit of the command `kind` that writes `writes` at `now` by
     /// `actor`, into the store that `opened` holds: the intent, step 1 in the ledger, step 2 in the
-    /// store, then step 3, the settle of both (ADR-194 Decision 2).
+    /// store, then step 3, the settle of both.
     fn audited(
         &self,
         opened: OpenedWitness,

@@ -7,8 +7,8 @@
 //! nonce and the `badNonce` retry live in the machine, because the machine signs.
 //!
 //! Each request takes the route of the host of its own URL, direct or through the proxy of the
-//! outbound settings, by [`Routes::select`] with the kind `acme`
-//! (`11-console-parity/08-outbound-proxy.md`). So a certificate URL on another host than the
+//! outbound settings, by [`Routes::select`] with the kind `acme`.
+//! So a certificate URL on another host than the
 //! directory takes the route of its own host. Through the proxy, the name goes to the proxy, and
 //! this machine looks up nothing for it. A request that the proxy cannot carry fails, and never
 //! goes direct. The client follows no redirect.
@@ -46,7 +46,7 @@ const MAX_ANSWER: usize = 1024 * 1024;
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ClientError {
     /// A URL that is not `https://`, or that does not read, by its scheme and its host alone: an
-    /// endpoint of the authority can hold a path and a query of its own (decision 478).
+    /// endpoint of the authority can hold a path and a query of its own.
     #[error("{0} is not an https URL this client can ask")]
     Url(String),
     /// The host of the URL has no route: a name under `onion` that would go direct, or through an
@@ -259,7 +259,7 @@ impl Leg {
 /// is refused where the routes send ACME through a proxy, and it goes direct, as before the proxy,
 /// where they do not. A host under `onion` is refused where its route is direct, in every form and
 /// before any lookup (RFC 7686), and where its route is an HTTP proxy, because `CONNECT` to it can
-/// make the proxy ask the public DNS for it (decision 581). A SOCKS5 proxy takes it as a name.
+/// make the proxy ask the public DNS for it. A SOCKS5 proxy takes it as a name.
 fn leg(routes: &Routes, target: &Target) -> Result<Leg, ClientError> {
     let Some(peer) = PeerName::parse(&target.host) else {
         if routes.proxy().is_some() && routes.kinds().contains(&RequestKind::Acme) {
@@ -358,7 +358,7 @@ impl Target {
         Ok(Self { host, port, path })
     }
 
-    /// This target by its scheme and its host alone, as an error shows it (decision 478).
+    /// This target by its scheme and its host alone, as an error shows it.
     fn shown(&self) -> String {
         config::url::shown(&format!("https://{}", self.authority()))
     }
@@ -700,7 +700,7 @@ mod tests {
                 Err(ClientError::Url(config::url::shown(url))),
                 "{url}"
             );
-            // A URL shows its scheme and its host alone (decision 478, task 8s).
+            // A URL shows its scheme and its host alone.
             let said = refused.unwrap_err().to_string();
             assert!(
                 !said.contains("hunter2") && !said.contains("user"),

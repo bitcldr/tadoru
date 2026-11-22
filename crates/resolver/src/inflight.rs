@@ -12,8 +12,6 @@
 //! waiting clients is a way for a client to make this server allocate, so what
 //! grows here is the number of distinct questions, and reaching the limit is an
 //! answer rather than a wait.
-//!
-//! See `docs/02-forwarder-and-cache/04-request-coalescing.md`.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -76,7 +74,7 @@ pub struct InFlight<T> {
 /// close, and its client got SERVFAIL. A query with DO or CD and no validator reads no cache, so
 /// nothing saved it. A watch channel keeps the value it was sent, so a waiter that joins at any
 /// moment before the leader leaves reads the answer, and the send is one step with nothing to
-/// order around it (`02-forwarder-and-cache/04-request-coalescing.md`).
+/// order around it.
 #[derive(Debug)]
 struct Asking<T> {
     /// `None` until the leader answers, and the answer after that, for as long as a leader or a
@@ -285,8 +283,7 @@ impl<T: Clone> InFlight<T> {
     /// resolution. Its permit comes back beside the leader, for the caller to hold while it asks.
     /// Where it refuses, no slot opens, and its reason comes back instead. A check before the
     /// join let a caller denied its permit open a slot anyway, and then every waiter behind it
-    /// waited on a leader that was never going to ask
-    /// (`05-recursive-resolver/07-rate-limiting.md`).
+    /// waited on a leader that was never going to ask.
     pub fn join_admitted<P, E>(
         self: &Arc<Self>,
         request: &Request<'static>,
@@ -433,7 +430,7 @@ impl<T> InFlight<T> {
 }
 
 /// A build without debug assertions holds no hook above. A twin of its name makes such a build
-/// fail to compile where the gate is lost (`04-command-write-path.md`).
+/// fail to compile where the gate is lost.
 #[cfg(all(not(test), not(debug_assertions), feature = "test-flight"))]
 impl<T> InFlight<T> {
     #[allow(dead_code)]

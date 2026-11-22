@@ -1,6 +1,6 @@
-//! Tests of the terminal of `tadoru secret set` (11.07 task 10c), on a pseudoterminal. The reader
+//! Tests of the terminal of `tadoru secret set`, on a pseudoterminal. The reader
 //! runs in a child process, this test binary again with one ignored test, so its handlers of the
-//! signals never stay in the binary that runs the tests (review SS-A-003). Every wait has a
+//! signals never stay in the binary that runs the tests. Every wait has a
 //! deadline.
 
 use std::io::Read as _;
@@ -286,7 +286,7 @@ fn a_terminal_whose_read_ends_with_no_value_gets_its_mode_back() {
 }
 
 /// A restore of the mode that fails is said on every path: an empty value, bytes that are not
-/// UTF-8, a hangup of the terminal, and a value that is read (review SS-X-003). Break: the
+/// UTF-8, a hangup of the terminal, and a value that is read. Break: the
 /// result of the restore kept on `Ok` alone.
 #[test]
 fn a_restore_that_fails_is_said_on_every_path() {
@@ -316,7 +316,7 @@ fn a_restore_that_fails_is_said_on_every_path() {
 }
 
 /// A suspend stops the read and wipes what it read: a part of a value read before the suspend is
-/// not in the value after the resume (review SS-X-002). Break: the read kept across the suspend.
+/// not in the value after the resume. Break: the read kept across the suspend.
 #[test]
 fn a_suspend_drops_what_was_typed_before_it() {
     let mut asking = Asking::start("plain");
@@ -341,7 +341,7 @@ fn a_suspend_drops_what_was_typed_before_it() {
     assert!(printed.contains("value: Ok(\"new\")\n"), "{printed}");
 }
 
-/// A suspend whose restore fails says so before the process stops (review SS-X-003). Break: the
+/// A suspend whose restore fails says so before the process stops. Break: the
 /// result of that restore dropped.
 #[test]
 fn a_suspend_whose_restore_fails_says_so_before_it_stops() {
@@ -360,8 +360,8 @@ fn a_suspend_whose_restore_fails_says_so_before_it_stops() {
 }
 
 /// A read that is done when a suspend has won its round: the value that it sent goes with the
-/// receiver before the process stops, and the value after the resume is what is typed then
-/// (review SS-Y-001). Break: the receiver dropped only after the resume.
+/// receiver before the process stops, and the value after the resume is what is typed then.
+/// Break: the receiver dropped only after the resume.
 #[test]
 fn a_value_done_when_a_suspend_wins_is_dropped_before_the_stop() {
     let mut asking = Asking::start("hold-done-read");
@@ -388,7 +388,7 @@ fn a_value_done_when_a_suspend_wins_is_dropped_before_the_stop() {
 }
 
 /// A resume that came before a suspend is no resume of it: the suspend waits for a new one before it
-/// asks again. The child does not stop itself here, so the wait shows (review SS-Y-002). The
+/// asks again. The child does not stop itself here, so the wait shows. The
 /// absence of a second prompt within half a second has its control in the break: without the
 /// drain, the second prompt comes at once. Break: no drain of the resume before the stop.
 #[test]

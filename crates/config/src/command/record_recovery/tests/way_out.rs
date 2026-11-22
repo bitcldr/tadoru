@@ -163,7 +163,7 @@ fn a_cut_or_a_remake_takes_a_zone_that_the_start_stops() {
             assert!(taken.is_ok(), "{case}: {taken:?}");
             // The journal that the start stopped for a change of records reads whole, ends
             // thawed and is a first journal, and the frames that a cut drops hold no freeze and
-            // no thaw, so the cut and the remake each record that they read it (ADR-309).
+            // no thaw, so the cut and the remake each record that they read it.
             let made = state::ControlStore::open(&dir.path().join("state"))
                 .unwrap()
                 .journals_of(id().as_str(), &[])

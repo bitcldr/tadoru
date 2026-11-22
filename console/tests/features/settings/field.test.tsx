@@ -1,10 +1,10 @@
-// The row of one setting, Setting of features/settings/field.tsx, rendered (ADR-088): "Not set" and
+// The row of one setting, Setting of features/settings/field.tsx, rendered: "Not set" and
 // the line after "Use the default" (showsNotSet and resetLine of lib/drafts/values.ts), the two
-// columns of a wide row (ADR-025, ADR-067), the description of the input and the help in its popup,
+// columns of a wide row, the description of the input and the help in its popup,
 // the rows of an access list and the boxes of a set (docs of "The New Settings"), and what a viewer
 // sees. The tests of the settings form hold what the form gives the row: the mark of a change, the
 // row of a refusal and the line of an inherited value. Each assert compares a text, a number or a
-// boolean, never an element (06-typescript-style.md, "Tests").
+// boolean, never an element.
 import assert from "node:assert/strict"
 
 import { act, render, screen, waitFor, within } from "@testing-library/react"
@@ -140,7 +140,7 @@ test("a wide row has the label and the short text on the left and the input on t
   assert.equal(under?.textContent?.includes(text(field, "short")), true)
 })
 
-// A switch is 18 px high, and the line of the label 24 px (HP-A-006).
+// A switch is 18 px high, and the line of the label 24 px.
 test("a switch starts lower, so it meets the middle of the line of its label, and a viewer's value does not", () => {
   const field = ruled("server", "hedge")
   const view = row({ field, value: true, writer: true })
@@ -281,7 +281,7 @@ test("a set gives a writer a group of check boxes that the label names, one for 
     boxes.map((box) => box.getAttribute("aria-checked")),
     ["false", "true", "false", "false", "true"],
   )
-  // No group with no name inside the group of the set (PX-A-001).
+  // No group with no name inside the group of the set.
   assert.equal(within(group).queryAllByRole("group").length, 0)
   await user.click(screen.getByRole("checkbox", { name: choice("blocklists") }))
   assert.deepEqual(inputs, ["blocklists\nacme\nlater"])
@@ -408,8 +408,8 @@ test("a row whose help is its short text has no button of help", () => {
   assert.equal(screen.getByRole("textbox", { name: "Only short" }).getAttribute("aria-describedby") !== null, true)
 })
 
-// The button of help opens on a tap, a click or a key, and never on a pointer that rests on it
-// (decision 536). Fake timers that move with the clock, so a hover of user-event ends.
+// The button of help opens on a tap, a click or a key, and never on a pointer that rests on it.
+// Fake timers that move with the clock, so a hover of user-event ends.
 test("a pointer that rests on the button of help of a row opens nothing", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
   const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })

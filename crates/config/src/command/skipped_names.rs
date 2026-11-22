@@ -1,5 +1,5 @@
-//! Tests of a command that names a file that the walk of the config root skips
-//! (`04-command-write-path.md`): a name that starts with `.`, or ends with `~` or `.tmp`, or
+//! Tests of a command that names a file that the walk of the config root skips:
+//! a name that starts with `.`, or ends with `~` or `.tmp`, or
 //! `bootstrap.toml` at the top. The stage used to write such a file and the manifest record it, and
 //! the next command, which reads the set by the walk, dropped it.
 

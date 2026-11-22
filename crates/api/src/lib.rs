@@ -1,8 +1,8 @@
 //! The management API: HTTP over a Unix domain socket.
 //!
 //! Every read answers from the published snapshot, which is what the server is
-//! running (`07-hot-reload.md`). Every change becomes a command and goes through
-//! the one write path (`04-command-write-path.md`). No handler writes a file or a
+//! running. Every change becomes a command and goes through
+//! the one write path. No handler writes a file or a
 //! database row, which is what keeps the single-writer rule true rather than
 //! aspirational.
 //!
@@ -10,8 +10,6 @@
 //! makes the default reachable by a local administrator and by nothing on the
 //! network, which is the right default for an interface that can change what a
 //! network resolves.
-//!
-//! See `docs/03-config-store-and-api/09-http-api.md`.
 
 // A `Problem` is a response body, not an error carried up a stack: a function
 // returns one, its caller writes it out, and nothing propagates. So the size the
@@ -77,8 +75,8 @@ pub struct ApiState {
     pub config: Arc<ConfigManager>,
     /// What the server is running, which is what a read answers from.
     pub live: Arc<Live>,
-    /// What proves a caller: password verifiers, tokens and sessions
-    /// (`10-auth-tokens.md`). The roles are in the snapshot, because they are
+    /// What proves a caller: password verifiers, tokens and sessions.
+    /// The roles are in the snapshot, because they are
     /// configuration; only what proves an identity is here.
     pub auth: Arc<state::AuthStore>,
     /// Failed attempts, counted so that guessing a token is slow.
@@ -97,7 +95,7 @@ pub struct ApiState {
     ///
     /// A check takes one of these first, then its place among the changes that wait, and holds
     /// both until it ends. So the checks never hold more than half of the places, and the saves
-    /// keep the rest (`10-web-console/03-settings-forms.md`, "A dry run").
+    /// keep the rest.
     pub checking: Arc<tokio::sync::Semaphore>,
     /// How many passwords may be hashed at once.
     ///
@@ -105,8 +103,8 @@ pub struct ApiState {
     /// Without a limit, a caller who can start any number of logins at once takes
     /// the machine's memory rather than guessing a password. Found by review.
     pub hashing: Arc<tokio::sync::Semaphore>,
-    /// How many comparisons of two revisions may read at once, `difference::COMPARING_AT_ONCE`
-    /// (`10-web-console/04-revision-history.md`). Each holds the texts of one file at a time.
+    /// How many comparisons of two revisions may read at once, `difference::COMPARING_AT_ONCE`.
+    /// Each holds the texts of one file at a time.
     pub comparing: Arc<tokio::sync::Semaphore>,
     /// How many reads of the query log that its indexes do not answer alone may run at once:
     /// [`SCANNING_AT_ONCE`]. `state::telemetry::Filter::scans` names them. Each one can read every
@@ -118,12 +116,11 @@ pub struct ApiState {
     /// The query log's reader, when there is one. `None` is a build with no query log, such as
     /// a test. A log that still opens, or whose database did not open, is `Some`, and the
     /// endpoints that read it answer 503 `query-log-starting` or `unavailable` rather than
-    /// failing as though the server were broken (`10-web-console/06-query-log.md`).
+    /// failing as though the server were broken.
     pub queries: Option<Arc<state::TelemetryStore>>,
     /// The query log's writer, for a redaction. Two handles for one database
     /// because they are two different rights: this one changes rows, and it goes
-    /// through the writer thread so that thread stays the only writer
-    /// (`12-privacy-levels.md`).
+    /// through the writer thread so that thread stays the only writer.
     pub query_log: Option<state::QueryLog>,
     /// What the blocking half of the server is serving, for the health line.
     ///
@@ -135,38 +132,37 @@ pub struct ApiState {
     ///
     /// Not inside `Blocking` above: that struct is about the refresh task and is absent from a
     /// build with no task behind it, and the switch exists whether or not anything is keeping a
-    /// list current. `pipeline` holds the other end of the same pointer
-    /// (`04-blocking-responses.md`).
+    /// list current. `pipeline` holds the other end of the same pointer.
     pub switch: Arc<arc_swap::ArcSwap<tadoru_core::Switch>>,
-    /// The channel to the task that browses and flushes the cache (`06-advanced-cache/04-cache-api.md`).
+    /// The channel to the task that browses and flushes the cache.
     ///
     /// `None` where nothing answers it, which is a build of the API without the query path behind
     /// it: the tests here, and any caller that mounts the router on its own. Both routes then
     /// answer 503, the same as a report about blocking with no refresh task behind it.
     pub cache: Option<cache::CacheControl>,
-    /// The channel to the task that answers the blocking search
-    /// (`10-web-console/05-blocking-and-clients.md`). `None` where nothing answers it, and the
+    /// The channel to the task that answers the blocking search.
+    /// `None` where nothing answers it, and the
     /// route then answers 503 `search-unavailable`.
     pub search: Option<search::SearchControl>,
     /// The channel to the task of the binary that asks a server for the DNS client, with the one
-    /// permit and the one window of the server (`11-console-parity/03-dns-client.md`). `None`
+    /// permit and the one window of the server. `None`
     /// where nothing answers it.
     pub dns_client: Option<dns_client::DnsClientControl>,
-    /// Which routes answer without the DNSSEC signatures, from the probe of the last reload
-    /// (`07-dnssec-validation/01-chain-of-trust.md`). `None` where nothing probes at all, which is
+    /// Which routes answer without the DNSSEC signatures, from the probe of the last reload.
+    /// `None` where nothing probes at all, which is
     /// every test that builds this state by hand.
     pub signatures: Option<Arc<tadoru_core::Signatures>>,
-    /// How far the wall clock is trusted, for the `clock` object of the health report
-    /// (`07-dnssec-validation/05-clock-sanity-gate.md`). The report reads atomics and no file, so
+    /// How far the wall clock is trusted, for the `clock` object of the health report.
+    /// The report reads atomics and no file, so
     /// the object adds no file read to a route that needs no credential. `None` where the state is
     /// built by hand.
     pub clock: Option<Arc<tadoru_core::ClockGate>>,
-    /// The zone clock of this run, which the resume route reaches (ADR-334 point 7). `None` where
+    /// The zone clock of this run, which the resume route reaches. `None` where
     /// the state is built by hand, and the route then answers `clock-off`.
     pub zone_clock: Option<Arc<config::zone_clock::SharedClock>>,
     /// What the scheduler of the expiry sweep last knew of each zone, which it publishes after
-    /// each look and each sweep, for `expiry` of `GET /api/zones/{id}` and of the health report
-    /// (task 22). `None` where the state is built by hand: a group past its time then reads as
+    /// each look and each sweep, for `expiry` of `GET /api/zones/{id}` and of the health report.
+    /// `None` where the state is built by hand: a group past its time then reads as
     /// held by the clock.
     pub expiry: Option<Published<tadoru_core::ExpiryReport>>,
     /// The negative trust anchors that a probe lifted, which the NTA task publishes. Empty where
@@ -176,55 +172,55 @@ pub struct ApiState {
     /// `None` where the state is built by hand, and then the `anchors` object is absent.
     pub anchors: Option<Arc<arc_swap::ArcSwap<tadoru_core::AnchorReport>>>,
     /// What the listener set knows about each certificate of the TLS listeners, which it writes at
-    /// each revision and each hourly read (`08-encrypted-transports/01-dot.md`). `None` where the
+    /// each revision and each hourly read. `None` where the
     /// state is built by hand, and then the `certificates` list is absent.
     pub certificates: Option<Arc<arc_swap::ArcSwap<Vec<tadoru_core::CertificateReport>>>>,
     /// What the last commit knows about discovery: the encrypted endpoints this node names at
-    /// `_dns.resolver.arpa`, and why it names none where it does not
-    /// (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`). `None` where the state
+    /// `_dns.resolver.arpa`, and why it names none where it does not.
+    /// `None` where the state
     /// is built by hand, and then the `discovery` object is absent.
     pub discovery: Option<Arc<arc_swap::ArcSwap<tadoru_core::DiscoveryReport>>>,
     /// Each secret of the node that is unreadable, which the secret task of the binary publishes at
-    /// the start and after each change (`11-console-parity/07-web-service.md`). `None` where the
+    /// the start and after each change. `None` where the
     /// state is built by hand, and then the `secrets` list is absent.
     pub secrets: Option<Published<Vec<tadoru_core::SecretProblem>>>,
     /// Each served listener whose sockets do not all hold the device of the name of their entry,
-    /// which the binary publishes after each pass of its watch of the devices and each commit
-    /// (`11-console-parity/06-transport-settings.md`, task 18b). `None` where the state is built
+    /// which the binary publishes after each pass of its watch of the devices and each commit.
+    /// `None` where the state is built
     /// by hand, and then the health names no such listener.
     pub listener_devices: Option<Published<Vec<tadoru_core::DeviceFault>>>,
     /// The channel to the task of the binary that hands the changes of a secret of the node to the
-    /// secret task, the one writer of `secrets/node/` (`11-console-parity/07-web-service.md`).
+    /// secret task, the one writer of `secrets/node/`.
     /// `None` where nothing answers it, and the three routes of the secrets then answer 503.
     pub node_secrets: Option<node_secrets::SecretControl>,
     /// The stub routes that the query path has in force, which it publishes with each policy that
-    /// it puts in force, for `GET /api/zones/{id}` (`09-authoritative-zones/07-zone-types.md`). So
+    /// it puts in force, for `GET /api/zones/{id}`. So
     /// the route shows the servers that the walk starts at, of the revision it names. Empty where
     /// nothing publishes, as in a state built by hand.
     pub stubs_in_force: Published<zone::StubsInForce>,
     /// Where each ANAME owner stands, which the flattening task of the binary publishes at each
-    /// revision it follows and every ten seconds, for `GET /api/zones/{id}`
-    /// (`09-authoritative-zones/03-aname.md`). Empty where nothing flattens, as in a state built
+    /// revision it follows and every ten seconds, for `GET /api/zones/{id}`.
+    /// Empty where nothing flattens, as in a state built
     /// by hand.
     pub anames: Published<tadoru_core::AnameReport>,
-    /// What the binary knows about itself, for `GET /api/info`
-    /// (`10-web-console/02-session-and-node.md`). `None` where the state is built by hand, and then
+    /// What the binary knows about itself, for `GET /api/info`.
+    /// `None` where the state is built by hand, and then
     /// the route answers 503.
     pub info: Option<Arc<info::Process>>,
     /// What the process serves that only a restart moves, which the binary writes at the start
-    /// and after each commit (`10-web-console/03-settings-forms.md`). `Applied` and `GET /api/info`
+    /// and after each commit. `Applied` and `GET /api/info`
     /// read it for `waits_for_restart`. `None` where the state is built by hand, and then the list
     /// is empty.
     pub serving: Option<Arc<arc_swap::ArcSwap<tadoru_core::Serving>>>,
     /// The ring of recent lines of the log that `GET /api/logs` reads, with the permits of its
-    /// reads (task 8b). `None` where the state is built by hand, and then the route answers 503.
+    /// reads. `None` where the state is built by hand, and then the route answers 503.
     pub logs: Option<logs::Served>,
 }
 
 /// A value that a task beside the API publishes, which a route reads and never writes.
 ///
 /// One pointer, whose other end the writer holds. The handle gives `load` alone, so no route can
-/// put a value in place of what the writer published (ADR-011). Review found the API holding the
+/// put a value in place of what the writer published. Review found the API holding the
 /// writable map that the query path routes from.
 #[derive(Debug)]
 pub struct Published<T>(Arc<arc_swap::ArcSwap<T>>);
@@ -258,7 +254,7 @@ impl<T: Default> Default for Published<T> {
 /// The compiled sets and the record of what each pass did. Both are published by the refresh task
 /// with one pointer swap, so a handler reads them without waiting for anything and without touching
 /// a file: `/api/health` needs no credentials, and a file read per request on that endpoint is a
-/// lever anybody can pull (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+/// lever anybody can pull.
 #[derive(Clone)]
 pub struct Blocking {
     /// The compiled set of every source that is serving one.
@@ -274,8 +270,7 @@ pub struct Blocking {
     /// One pass over one source, for a refresh somebody asks for.
     ///
     /// The same handle the refresh task uses, so a refresh over the API and a refresh on the timer
-    /// are the same pass with the same publishing rules
-    /// (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+    /// are the same pass with the same publishing rules.
     pub refresher: Option<Arc<blocklist_sources::Refresher>>,
 }
 
@@ -299,7 +294,7 @@ impl Blocking {
 /// The whole API, mounted under `/api`, for the requests of one door.
 ///
 /// The outermost layer inserts `door` into every request, so no request reaches a handler without
-/// the door that it came through (`10-web-console/01-console-listener.md`).
+/// the door that it came through.
 pub fn router(state: ApiState, door: Door) -> Router {
     Router::new()
         .nest("/api", routes::router())
@@ -458,8 +453,7 @@ pub const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20
 ///
 /// What it is for is the command line. `tadoru config apply` cannot take the state
 /// root's lock while a server holds it, so it asks the server instead, and the uid the
-/// server runs as is the one uid that could already do the same thing offline
-/// (`06-config-cli.md`).
+/// server runs as is the one uid that could already do the same thing offline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Local {
     /// Who connected, as the kernel reports them.
@@ -515,11 +509,11 @@ pub const CHECKING_AT_ONCE: usize = WRITING_AT_ONCE / 2;
 
 /// How many reads of the query log that its indexes do not answer alone run at once. On the
 /// longest names, one page of such a read took 86 to 200 milliseconds, and eight at once about 1.1
-/// seconds each (reviews NC-P-003 and RL-P-002). Two keep each page near the time of one.
+/// seconds each. Two keep each page near the time of one.
 pub const SCANNING_AT_ONCE: usize = 2;
 
 /// How long a read that [`SCANNING_AT_ONCE`] limits waits in turn for a place before it answers
-/// 429 `busy`: about five pages of the worst case (review NC-A-006). The waits are served in
+/// 429 `busy`: about five pages of the worst case. The waits are served in
 /// order, but a read behind many others can still get none.
 pub const SCANNING_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
@@ -538,8 +532,7 @@ pub const SOCKET: &str = "api.sock";
 /// A socket left by a process that died is taken over. Nothing is listening on
 /// it, so it is a name and not a service, and refusing to start until somebody
 /// deletes a file by hand helps nobody. The state root's own lock is what stops
-/// two servers of one state root, and it is taken before this
-/// (`06-config-cli.md`).
+/// two servers of one state root, and it is taken before this.
 ///
 /// A socket that answers is left alone, and this fails instead.
 pub async fn serve(runtime_dir: &std::path::Path, state: ApiState) -> std::io::Result<()> {
@@ -663,7 +656,7 @@ async fn serve_app_on(
         let service = app.clone();
         tokio::spawn(async move {
             let io = hyper_util::rt::TokioIo::new(stream);
-            // The deadline of each page of the log that this connection serves (task 8b).
+            // The deadline of each page of the log that this connection serves.
             let watch = logs::Watch::new();
             let watched = watch.clone();
             // One connection, one task. `hyper` serves the router directly rather
@@ -700,7 +693,7 @@ async fn serve_app_on(
                     }
                     // A body that is not taken within its deadline loses its bytes at once, and
                     // the connection closes after its answer, within the shutdown bound of a
-                    // door (decisions 473, 474 and 521). The task holds the connection, so this
+                    // door. The task holds the connection, so this
                     // works whatever the client reads. The arm stays live while the connection
                     // closes, and an expiry shortens a close and never lengthens it (review
                     // LB1-F-001).
@@ -742,7 +735,7 @@ async fn serve_app_on(
 /// Everything else gets nothing, which includes the rest of the service group. Being
 /// able to open the socket is not being able to change the configuration: the group is
 /// how an operator reaches the API to log in, and a token or a session is what proves
-/// them after that (`10-auth-tokens.md`).
+/// them after that.
 ///
 /// Two limits are worth stating rather than hiding. A binary that runs with the
 /// service uid authenticates as the service uid, whatever real user started it, which
@@ -885,7 +878,7 @@ fn inode(_path: &std::path::Path) -> Option<u64> {
 }
 
 /// Refuse an address of `console_listen` in a build without the feature `console`, which holds no
-/// console file (`10-web-console/01-console-listener.md`, "The console files in the binary"). The
+/// console file. The
 /// binary calls it only in such a build. It is here in every build, so a binary whose `api` gained
 /// the feature some other way still compiles, and refuses rather than serves.
 pub fn refuse_console_not_served(address: std::net::SocketAddr) -> String {
@@ -898,7 +891,7 @@ pub fn refuse_console_not_served(address: std::net::SocketAddr) -> String {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 pub(crate) mod testing {
-    /// A router of a test for the deadline of a delivery (task 8b): `GET /page` gives 8 MiB to the
+    /// A router of a test for the deadline of a delivery: `GET /page` gives 8 MiB to the
     /// [`crate::logs::Watch`] of its connection with the deadline `deadline` from now, and answers
     /// the body that the watch hands back. `GET /page?ms=N` takes a deadline of `N` milliseconds.
     /// `GET /hold` answers once the test lets it, and `GET /ok` at once. The test reads whether the
@@ -1102,7 +1095,7 @@ pub(crate) mod testing {
     ///
     /// A made-up string will not do: whether an account can log in is whether a password
     /// can be checked against its stored verifier, so an unparseable one is an account
-    /// nobody can log into and no administrator (`10-auth-tokens.md`). Hashing costs about
+    /// nobody can log into and no administrator. Hashing costs about
     /// a tenth of a second, so it happens once here rather than per test.
     pub(crate) fn verifier() -> &'static str {
         static REAL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
@@ -1242,7 +1235,7 @@ pub(crate) mod testing {
         /// `console_listen`, and the next one is taken.
         pub(crate) refuse_adoption: std::sync::atomic::AtomicBool,
         /// Set, both halves of the preflight panic for a set with `max_retries = 9`, with a
-        /// sentinel in the message, for a test of an answer to a task that panicked (task 8s).
+        /// sentinel in the message, for a test of an answer to a task that panicked.
         pub(crate) panicking: std::sync::atomic::AtomicBool,
     }
 
@@ -1329,7 +1322,7 @@ pub(crate) mod testing {
 
         let store = state::AuthStore::open(&roots.state.path).unwrap();
         // An administrator as well as the caller, so a test that removes or demotes
-        // the caller is not a test about the last administrator (`10-auth-tokens.md`).
+        // the caller is not a test about the last administrator.
         let by = state::Actor::nobody("test");
         store
             .create_account(
@@ -1374,7 +1367,7 @@ pub(crate) mod testing {
             state::TelemetryStore::open(&roots.state.path, state::telemetry::Retention::default())
                 .expect("a query log");
         // What may be written, the way a running server's first commit says it. The
-        // store opens knowing nothing (`12-privacy-levels.md`).
+        // store opens knowing nothing.
         telemetry
             .store
             .reload(state::telemetry::Retention::default(), true, true);
@@ -1529,7 +1522,7 @@ mod tests {
     ///
     /// Being able to open the socket is not being able to change the configuration.
     /// The group reaches the API to log in, and a token or a session proves who is
-    /// calling after that (ADR-025).
+    /// calling after that.
     #[test]
     fn only_the_owner_and_root_are_trusted() {
         assert!(trusted(998, Some(998)), "the uid the server runs as");
@@ -1885,7 +1878,7 @@ mod tests {
     /// A key of `[zones]` that the shipped `server.toml` documents in prose alone, `ns_ttl` and
     /// `name_server`, is written by `PATCH /api/server` on that file, each from a fresh server, and
     /// the server runs it. It was refused, because no commented line of the key stood under
-    /// `# [zones]`. Review found it (NT-A-001).
+    /// `# [zones]`. Review found it.
     #[tokio::test]
     async fn a_patch_writes_a_key_that_the_shipped_file_documents_in_prose() {
         use axum::body::Body;
@@ -1980,7 +1973,7 @@ mod tests {
     /// The read of `server.toml` holds the rules of transfers, `zones.transfer.allow`, with the
     /// bounds of their check. The body of `PATCH /api/server` holds the rules by the name of their
     /// list, with the limit of the list, and not the table that holds it, which a body does not
-    /// send by its own name (`12-zone-replication/02-axfr.md`).
+    /// send by its own name.
     #[test]
     fn the_schema_holds_the_rules_of_transfers_and_the_patch_body_holds_their_list() {
         use utoipa::OpenApi as _;
@@ -2147,7 +2140,7 @@ mod tests {
         task.abort();
     }
 
-    /// The control (review LB1-A-002): a page that the client reads whole leaves its connection
+    /// The control: a page that the client reads whole leaves its connection
     /// open past the deadline, and the next request on the same connection answers. Break: a close
     /// at the deadline whether or not the body went out.
     #[cfg(unix)]

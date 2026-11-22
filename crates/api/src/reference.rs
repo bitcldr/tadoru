@@ -694,7 +694,7 @@ fn without_citations(line: &str) -> String {
             rest = after;
             continue;
         };
-        // A link's target is a parenthesis too, and `[see](`06-config-cli.md`)` would
+        // A link's target is a parenthesis too, and `[see]` would
         // lose the target and keep the text. So a parenthesis right after a closing
         // square bracket is left alone. Found by review.
         let target = rest[..open].ends_with(']');
@@ -1004,7 +1004,7 @@ mod tests {
     /// No line of the page starts with punctuation that belongs to the line above it.
     ///
     /// A citation that opens a line takes the space after it, so a doc comment wrapped as
-    /// "a value\n(`12-privacy-levels.md`). This clears" left a period alone on its own line.
+    /// "a value\n. This clears" left a period alone on its own line.
     /// The pass cannot join lines, so the answer is to reword the comment. This test is what
     /// says which comment. Found by review of a page that shipped one.
     #[test]

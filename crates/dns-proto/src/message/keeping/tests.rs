@@ -1,6 +1,6 @@
 //! The tests of [`Message::parse_keeping_classes`] and of the driver of its fuzz target. Every
 //! message here is written octet by octet, so a fault that the writer and the reader share does not
-//! pass (11.03 task 11b).
+//! pass.
 
 use super::*;
 use crate::Opcode;

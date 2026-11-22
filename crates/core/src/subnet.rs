@@ -14,7 +14,7 @@ pub struct SendBits {
 }
 
 /// The networks that an operator declares in place of the address of a client, at most one of
-/// each family: `ecs_network` (ADR-341 point 6).
+/// each family: `ecs_network`.
 ///
 /// A query of a client that sent no option carries the network of its family, where the outbound
 /// direction is on. Two networks of one family cannot be held, so the type has no way to say which
@@ -70,8 +70,7 @@ impl DeclaredNetwork {
 /// Outbound is this server telling an authoritative server where its client is. Inbound is a
 /// sender telling this server where its own client is, which counts only where the sender is
 /// trusted. In `core` for the reason [`crate::Recursion`] is: `config` reads it from two files,
-/// `pipeline` and `resolver` act on it, and neither may depend on `config`
-/// (`05-recursive-resolver/08-ecs.md`).
+/// `pipeline` and `resolver` act on it, and neither may depend on `config`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SubnetPolicy {
     /// The bits sent, or `None` where no option is ever added.

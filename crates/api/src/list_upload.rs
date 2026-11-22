@@ -1,5 +1,4 @@
-//! The upload of a list file: `PUT /api/blocking/sources/{id}/list`
-//! (`11-console-parity/02-allow-and-block-lists.md`, "The upload").
+//! The upload of a list file: `PUT /api/blocking/sources/{id}/list`.
 //!
 //! [`route`] is the handler, and runs the parts in the order of "The work": [`identity`] names the
 //! command by what the request asks for, [`landing`] says how that command stands, [`owner`] says

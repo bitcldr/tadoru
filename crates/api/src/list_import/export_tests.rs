@@ -166,7 +166,7 @@ async fn the_export_refuses_a_query_and_a_caller_it_does_not_take() {
 }
 
 /// A revision that lands between the snapshot and the read of the tag: the text and the tag both
-/// name the revision of the snapshot (review IR-P-005).
+/// name the revision of the snapshot.
 #[tokio::test]
 async fn the_text_and_the_tag_name_one_revision() {
     let (_dir, state, manager, _token) = crate::testing::served_as(Role::Viewer);

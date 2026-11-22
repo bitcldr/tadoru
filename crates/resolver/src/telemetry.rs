@@ -14,7 +14,7 @@
 /// OPT record for a server that refused the first, and the steps of the case sequence. Those are
 /// the same question, so they count once here, and the ratio below stays a ratio of questions.
 /// `Exchange::queries` is the count of what went out, and `Exchange::used` is what the allowance of
-/// each address reads (`05-recursive-resolver/01-iterative-resolution.md`). Review asked which of
+/// each address reads. Review asked which of
 /// the two this was.
 pub const UPSTREAM_QUERIES: &str = "dns_upstream_queries_total";
 
@@ -29,7 +29,7 @@ pub const UPSTREAM_CONNECTIONS_OPEN: &str = "dns_upstream_connections_open";
 pub const UPSTREAM_ANSWERS: &str = "dns_upstream_answers_total";
 
 /// Attempts of the DNS client of the API, one for each exchange, the retry over TCP after TC
-/// included (`11-console-parity/03-dns-client.md`). Labelled `transport` (`udp`, `tcp`, `tls`,
+/// included. Labelled `transport` (`udp`, `tcp`, `tls`,
 /// `https` or `quic`) and `outcome`, the word of `dns_client::AttemptOutcome::label`. A target that
 /// the rule refuses before any attempt counts nothing. The task of the binary writes it.
 pub const DNS_CLIENT_ATTEMPTS: &str = "dns_client_attempts_total";
@@ -59,7 +59,7 @@ pub const EDNS_FALLBACKS: &str = "dns_upstream_edns_fallbacks_total";
 
 /// Servers marked as refusing the OPT record, by `protocol`: a refusal with no OPT record, then an
 /// answer to the same question without one. The server is then asked without the record over that
-/// transport for five minutes (`02-forwarder-and-cache/01-upstream-client.md`).
+/// transport for five minutes.
 pub const EDNS_MARKS: &str = "dns_upstream_edns_marks_total";
 
 /// Starts of the fallback to a smaller size: a datagram with an OPT record that offered more than
@@ -67,14 +67,14 @@ pub const EDNS_MARKS: &str = "dns_upstream_edns_marks_total";
 /// 6891 section 6.2.5). Once per [`crate::Offer`], which is once per question, a probe of an
 /// upstream at rest included, and once per single exchange, such as the DNS-01 probe, whose offer
 /// is its own. It counts a question that fails after it, and one that sends nothing more, so it is
-/// no count of answers saved (`11-console-parity/06-transport-settings.md`, task 9b).
+/// no count of answers saved.
 pub const PAYLOAD_FALLBACKS: &str = "dns_upstream_payload_fallbacks_total";
 
 /// Servers marked as losing a large datagram: a datagram with an OPT record that offered more than
 /// 1232 bytes waited its whole timeout with no reply, so the server is offered 1232 at most for a
 /// minute ([`crate::PayloadMarks`]). Once per new mark, a mark after the end of the last one or
 /// after an eviction included, whatever the question. It proves no loss of fragments, and no
-/// answer saved (`11-console-parity/06-transport-settings.md`, task 9f).
+/// answer saved.
 pub const PAYLOAD_MARKS: &str = "dns_upstream_payload_marks_total";
 
 /// Replies whose response code says the upstream failed rather than answered,
@@ -142,14 +142,12 @@ pub const UPSTREAM_CHOSEN: &str = "dns_upstream_chosen_total";
 
 /// Upstreams of a forwarding route put to rest, or kept at rest by a probe that heard nothing,
 /// labelled by the route (`ordinary` or the suffix of a `[[forward]]`), the configured address and
-/// the protocol. One that keeps counting is an upstream that is down
-/// (`02-forwarder-and-cache/05-latency-based-selection.md`).
+/// the protocol. One that keeps counting is an upstream that is down.
 pub const UPSTREAM_RESTS: &str = "dns_upstream_rests_total";
 
 /// Upstreams of a forwarding route that answered nothing three times in a row, labelled as
 /// [`UPSTREAM_RESTS`]. A suspect upstream is asked a question of the server's own, `. NS`, and
-/// only the silence of that probe rests it, so a client's questions alone never do
-/// (`02-forwarder-and-cache/05-latency-based-selection.md`).
+/// only the silence of that probe rests it, so a client's questions alone never do.
 pub const UPSTREAM_SUSPECTS: &str = "dns_upstream_suspects_total";
 
 /// Replies whose question came back in another case than the one sent
@@ -166,7 +164,7 @@ pub const LAME_ANSWERS: &str = "dns_lame_answers_total";
 
 /// Authoritative replies whose alias chain cannot be walked, by `fault`: `ambiguous` for two links at
 /// one name, and `crowded` for a name that is an alias and owns other data. The walk asks the next
-/// server of the zone (`04-blocking-and-first-deploy/08-cname-cloaking.md`).
+/// server of the zone.
 pub const UNWALKABLE_ANSWERS: &str = "dns_unwalkable_answers_total";
 
 /// Times every server of a zone was lame, so the walk asked them anyway (RFC 4697 section
@@ -178,7 +176,7 @@ pub const ALL_LAME: &str = "dns_all_lame_total";
 pub const THROTTLED: &str = "dns_throttled_addresses_total";
 
 /// Queries the walk sent to a second name server because the first took three times its own
-/// average to reply (`05-ns-selection.md`).
+/// average to reply.
 pub const HEDGED: &str = "dns_hedged_queries_total";
 
 /// Queries the walk sent with an EDNS Client Subnet option (RFC 7871).
@@ -212,18 +210,18 @@ pub const PRIMING_FAILURES: &str = "dns_priming_failures_total";
 
 /// Calls to the crypto library for a DNSSEC signature. Labelled by `algorithm`, the mnemonic of
 /// the IANA registry, and by `result`, `valid` or `invalid`. A signature skipped before the call is
-/// not counted, so this is the crypto work itself (`07-dnssec-validation/02-signature-validation.md`).
+/// not counted, so this is the crypto work itself.
 pub const DNSSEC_CRYPTO_CALLS: &str = "dns_dnssec_crypto_calls_total";
 
 /// Bounds on the crypto work reached, one per set or resolution that reached one. Labelled by
-/// `limit`: `per_set`, `calls`, `failures` or `hashes` (ADR-048). A rising count is either a hostile
+/// `limit`: `per_set`, `calls`, `failures` or `hashes`. A rising count is either a hostile
 /// zone or a limit set too low.
 pub const DNSSEC_CRYPTO_LIMITS: &str = "dns_dnssec_crypto_limits_total";
 
 /// Denial proofs that a Secure zone owes, one per denial judged, whether a reply or a cut gave it.
 /// Labelled by `record`: `nsec` or `nsec3`, the signed records of the zone, or `none` where the zone
 /// signed neither. And by `outcome`: `proven`, `opt_out`, `unverified` where a signature failed, or
-/// the reason the records prove nothing (`07-dnssec-validation/03-denial-of-existence.md`).
+/// the reason the records prove nothing.
 pub const DNSSEC_PROOFS: &str = "dns_dnssec_proofs_total";
 
 /// SHA-1 calls spent on NSEC3 hashes: the iterations and one more, per name hashed. A hash that

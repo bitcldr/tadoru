@@ -24,7 +24,7 @@ const UNAVAILABLE_TITLE: &str = "The DNS client did not answer";
 /// Ask one DNS server one question, as an operator.
 ///
 /// The role is `operator` or `admin`, and a session sends its forgery token. The word of the kernel
-/// on the socket proves nobody here, so the socket needs a token too (ADR-338). The body is the
+/// on the socket proves nobody here, so the socket needs a token too. The body is the
 /// question and the server alone, 16 KiB at most. A server can be an address, an entry in the form
 /// of `forwarders`, or a host name, which this server looks up and pins to one address.
 ///
@@ -76,7 +76,7 @@ pub(crate) async fn ask_server(
 ) -> Response {
     // The guard proved the caller before it read the body. The proof is made again here, after the
     // body: an account that lost its role, or a credential revoked, while the body arrived asks
-    // nothing (review CR-P-002). `writer` never takes the word of the kernel.
+    // nothing. `writer` never takes the word of the kernel.
     let caller = match auth::writer(&state, &headers, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
@@ -124,7 +124,7 @@ pub(crate) async fn ask_server(
 
 /// Who asked, for the line of the task: the account of a session, and `token:<id>` for a bearer
 /// token, read through the parser that proved it, so a token sent with a session cookie names the
-/// token, as the proof did (decision 713).
+/// token, as the proof did.
 fn actor_of(caller: &auth::Caller, headers: &HeaderMap) -> DnsClientActor {
     match caller.how {
         auth::How::Token => match auth::bearer_id(headers) {
@@ -222,7 +222,7 @@ fn unavailable(detail: impl Into<String>) -> Problem {
 
 /// A pause of the proof of the caller of the one request that carries a marker, for the test of the
 /// deadline of a body. A marker of a header, not the path, so another test that sends a request to
-/// this path cannot take the pause (review CR-A-005).
+/// this path cannot take the pause.
 #[cfg(test)]
 pub(crate) mod hooks {
     use std::sync::{Arc, Mutex};

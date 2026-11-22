@@ -1,5 +1,5 @@
-// The read and the flush of the cache page, as a query and a mutation of the cache of queries
-// (07-server-state.md, "What each rule of today becomes"). Tests give their own fetch as the last
+// The read and the flush of the cache page, as a query and a mutation of the cache of queries.
+// Tests give their own fetch as the last
 // parameter.
 import type { InfiniteData, MutationFunctionContext, QueryFunctionContext, QueryKey } from "@tanstack/query-core"
 

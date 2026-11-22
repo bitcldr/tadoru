@@ -1,4 +1,4 @@
-// The generator of the API client (07-server-state.md, "The generator", ADR-046). It reads the
+// The generator of the API client. It reads the
 // fixture tests/fixtures/openapi.json, which `pnpm api:fetch` takes from the server, and writes
 // lib/api/gen/. Nobody edits that folder by hand. TADORU_API_OUT names another folder, for the
 // test that runs the generator again.

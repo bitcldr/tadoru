@@ -1,6 +1,6 @@
 //! The freeze of a zone: the changes of its journal written into `records.zone`, and a freeze
 //! transaction appended, so the operator can edit the files and no change comes in that does not
-//! come from them (`09-authoritative-zones/06-freeze-thaw.md`).
+//! come from them.
 //!
 //! The command applier freezes under its lock, so no update, generation or checkpoint comes
 //! between the steps. The journal holds the state, so a start reads it again
@@ -43,7 +43,7 @@ impl ConfigManager {
     /// revision, or of this zone, which a start settles first. It reads the running revision
     /// verified, as the live snapshot serves it where the server serves. It refuses a zone that the
     /// revision does not hold or that its configuration turns off, finishes what a writer of the
-    /// journal left (ADR-079), and then reads the journal as the next start reads it. A zone that
+    /// journal left, and then reads the journal as the next start reads it. A zone that
     /// reading stops, and a zone left at its files because nothing places them against its
     /// journal, are refused: a freeze never binds a journal to files that may lack its changes. A
     /// zone whose journal ends in a freeze that the reading holds answers that freeze and writes
@@ -93,7 +93,7 @@ impl ConfigManager {
         {
             let _applying = self.hold_applying()?;
             // A zone that owes the result of a change of records tries it first, and is in the
-            // way where it stays owed, so the refusal is kept under no key (ADR-095 Decision 6).
+            // way where it stays owed, so the refusal is kept under no key.
             self.tried_refusal(zone)?;
             if let Err(error) = self.refused_at_once(zone) {
                 return Err(self.kept_refusal(keyed, &id, &origin, &summary, error, now));
@@ -106,7 +106,7 @@ impl ConfigManager {
             between(self);
         }
         // Every owed result is tried again with the lock, as for every generation, a result that
-        // the zone came to owe between the two locks included (tasks 7a3 and 7a4).
+        // the zone came to owe between the two locks included.
         let mut tried = self.hold_applying_tried()?;
         self.owed_refusal(zone)?;
         let answer = self.refused_at_once(zone).and_then(|revision| {
@@ -378,7 +378,7 @@ impl ConfigManager {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(zone.clone(), frozen);
-        // A freeze changes no record, and its point moves (ADR-307 Decision 5).
+        // A freeze changes no record, and its point moves.
         self.times_queue(super::record_times::Pending::Kept(zone.clone()));
         // The zone is unsettled until the publish returns, as after the append of an update: a
         // zones hook that panics leaves the freeze on the disk and the query path thawed, and the
@@ -434,13 +434,13 @@ impl ConfigManager {
     /// or whose marks are out of order holds the files, and the replay says what the zone is.
     ///
     /// Where the process holds the serial witness, a zone that is not frozen and whose freeze
-    /// state is in doubt holds its files too, until a statement of the operator and a start
-    /// (ADR-309, task 12h): its edit must not reach a revision while it can still be frozen. After
+    /// state is in doubt holds its files too, until a statement of the operator and a start:
+    /// its edit must not reach a revision while it can still be frozen. After
     /// a replay, the doubt that the process holds says. Before the first one, a journal that is
     /// there holds the files until the replay reads it, since only that reading says whether the
     /// freeze state is in doubt, and a journal that is not there holds them where the replay would
     /// read it as gone. Every writer of the files of a zone meets the hold, as it meets a freeze:
-    /// the pass over the configuration root and each command (decision 93).
+    /// the pass over the configuration root and each command.
     pub(crate) fn files_held(&self, zone: &zone::ZoneId) -> Held {
         if self.frozen_read.load(std::sync::atomic::Ordering::Acquire) {
             let frozen = self
@@ -529,7 +529,7 @@ impl ConfigManager {
 
     /// Why an unfinished command of the ledger comes before a freeze or a thaw of `zone`: a
     /// command of a revision, or one without a revision that names `zone` or no zone, which waits
-    /// for every zone (ADR-079). The command `except`, which asks, is none of them. `None` where
+    /// for every zone. The command `except`, which asks, is none of them. `None` where
     /// none does.
     pub(super) fn waiting_command(
         &self,
@@ -724,7 +724,7 @@ const UPDATES_POLL: std::time::Duration = std::time::Duration::from_millis(10);
 /// journal to files that may lack its updates. Each reason names the way that works for it (review
 /// C-004 of task 15 of `12-zone-replication/01-serial-witness.md`, A-FW2-001 and A-FW2-002):
 ///
-/// - a journal that is missing and not lost (ADR-079): the first update makes it again, as a
+/// - a journal that is missing and not lost: the first update makes it again, as a
 ///   remake, and a remake refuses the zone, which serves its files;
 /// - a journal that is missing where the zone has no anchor, and a journal that the ledger does not
 ///   say was made while the revision was served: no update makes it again, and a remake does;
@@ -811,8 +811,8 @@ pub(crate) enum Held {
     /// because the start can still find the zone frozen.
     Unread(String),
     /// The zone is not frozen by its journal, and its freeze state is in doubt, with the reason of
-    /// its stop and its way out (ADR-309). Its files wait for a statement of the operator and a
-    /// start, because the journal can have lost a freeze (task 12h).
+    /// its stop and its way out. Its files wait for a statement of the operator and a
+    /// start, because the journal can have lost a freeze.
     Doubted(String),
 }
 
@@ -838,7 +838,7 @@ pub(crate) fn zone_of_path(path: &std::path::Path) -> Option<zone::ZoneId> {
 }
 
 /// Which files of the config root wait for the thaw of a frozen zone, for one pass of the watcher
-/// or one projection (`09-authoritative-zones/06-freeze-thaw.md`). Every path under `zones/<id>/`
+/// or one projection. Every path under `zones/<id>/`
 /// of a frozen zone that the revision holds waits, whatever it holds and whoever wrote it. So does
 /// every file of a zone that the revision does not hold where that zone came from a frozen one: its
 /// `zone.toml` names the apex of the frozen zone, or it holds the same files with the same bytes,

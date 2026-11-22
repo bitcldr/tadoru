@@ -134,8 +134,8 @@ fn refused(name: &'static str, file: u8, text: &str, setting: &str) -> Seed {
 
 /// The seed `node-set-listen-device` writes an entry with a device into `listen`, which the edit
 /// of the text takes. On Linux the read of the `node.toml` that it gives takes the device, and
-/// elsewhere it refuses it, with the words of a device
-/// (`11-console-parity/06-transport-settings.md`, task 14b). Control: `node-set-listen` reads.
+/// elsewhere it refuses it, with the words of a device.
+/// Control: `node-set-listen` reads.
 #[test]
 fn a_listen_entry_with_a_device_reads_on_linux_alone() {
     let read = |name: &str| {
@@ -171,7 +171,7 @@ const PROXY_USER: &str = "outbound_proxy_bypass = [\"lan\"]\noutbound_proxy_user
 
 /// The seeds of the proxy edit the four settings, and the `node.toml` that each gives reads as
 /// its edit says: the bypass list in its normal form, the kinds in their order, the user set and
-/// then gone, and the proxy read (review PS-P-008, task 15). Break: drop a setting from the
+/// then gone, and the proxy read. Break: drop a setting from the
 /// write-back of the node, or refuse the proxy.
 #[test]
 fn the_seeds_of_the_proxy_read_as_their_edits() {
@@ -866,7 +866,7 @@ fn the_four_refusals_of_the_whole_file_hold() {
 
 /// The two reads of names part where the read of the route stops at the bound: 10,001 different
 /// names and then a line that no import takes. The command line reads on and refuses the line, and
-/// the route refuses the file as too many, and the target holds both (review IR-K-002).
+/// the route refuses the file as too many, and the target holds both.
 #[test]
 fn the_two_reads_of_names_part_past_the_bound() {
     use list_import::{List, Verdict, encode};

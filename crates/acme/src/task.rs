@@ -43,7 +43,7 @@ const MAX_DELAY: Duration = Duration::from_secs(60 * 60);
 /// How often the task reads the clock gate again while the clock is not trusted.
 const CLOCK_POLL: Duration = Duration::from_secs(60);
 
-/// How often the task tries the lines of `challenges.toml` again while lines stay (ADR-082).
+/// How often the task tries the lines of `challenges.toml` again while lines stay.
 pub const SWEEP_EVERY: Duration = Duration::from_secs(10 * 60);
 
 /// What the task orders: the plan of the running source, and the source generation that the binary
@@ -474,7 +474,7 @@ impl Task {
                 }
                 let at = now.saturating_add(secs(wait));
                 state.retry_at = Some(at);
-                // The directory by its scheme and its host alone (decision 478).
+                // The directory by its scheme and its host alone.
                 tracing::warn!(
                     %error,
                     directory = %config::url::shown(&directory),

@@ -1,6 +1,6 @@
 // useThawFocus of features/zones/use-thaw-focus.ts, rendered: a read that freezes the zone takes
-// "Edit" away, and the focus that "Edit" held goes to the line "Thaw the zone first." (ZN-A-002).
-// The hook finds both controls through useFocusTarget (UI-9).
+// "Edit" away, and the focus that "Edit" held goes to the line "Thaw the zone first.".
+// The hook finds both controls through useFocusTarget.
 import assert from "node:assert/strict"
 
 import { render, screen } from "@testing-library/react"

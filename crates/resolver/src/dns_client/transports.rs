@@ -1,7 +1,6 @@
 //! What the attempts of the DNS client take from the server: its socket budget, its outbound rules,
 //! and the clients of DoT, DoH on both versions of HTTP, and DoQ of the DNS client, which the
-//! attempts use
-//! (`11-console-parity/03-dns-client.md`, "One connection for each attempt").
+//! attempts use.
 
 use std::net::IpAddr;
 use std::ops::RangeInclusive;
@@ -17,8 +16,8 @@ use crate::ports::PortSet;
 use crate::tls::TlsClients;
 
 /// The socket budget of the server, and the rules of `node.toml` for a socket that leaves it: the
-/// ports that a query must not take, and the addresses that it goes from. The DNS client goes direct
-/// (ADR-346), so no proxy is here.
+/// ports that a query must not take, and the addresses that it goes from. The DNS client goes direct,
+/// so no proxy is here.
 ///
 /// Task 14 wires it: the binary is to build it with the budget of its `UpstreamClient`, so the DNS
 /// client and the forwarders share one ceiling of sockets. It holds the clients of DoT, DoH and DoQ
@@ -86,20 +85,20 @@ impl Transports {
     /// The DNS client takes its own copy of the clients of DoT, DoH and DoQ, with resumption off:
     /// the verifier, the roots, the versions, the ALPN and the early data, which stays off, are
     /// those of the forwarders. So each attempt checks the certificate that the server shows, and offers no
-    /// ticket that a forwarder holds for a server of the same name (decision 516, review DD-P-002).
+    /// ticket that a forwarder holds for a server of the same name.
     /// A copy that kept the field of resumption would share the store of sessions.
     #[must_use]
     pub fn with_tls(mut self, clients: &TlsClients) -> Self {
         let mut dot = ClientConfig::clone(clients.dot());
         dot.resumption = Resumption::disabled();
         self.dot = Some(Arc::new(dot));
-        // The same for DoH, which offers HTTP/2 alone (task 10a).
+        // The same for DoH, which offers HTTP/2 alone.
         let mut doh = ClientConfig::clone(clients.doh());
         doh.resumption = Resumption::disabled();
         self.doh = Some(Arc::new(doh));
         // The same for DoQ, on TLS 1.3 with the ALPN `doq` and no 0-RTT. quinn takes the client in
         // its own form, which `ring` always gives. Where it does not, each attempt over DoQ is
-        // `tls` with the reason of quinn (review DQ9-A-007).
+        // `tls` with the reason of quinn.
         let mut doq = ClientConfig::clone(clients.doq());
         doq.resumption = Resumption::disabled();
         self.doq = Some(quic_client(doq));

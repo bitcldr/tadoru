@@ -368,7 +368,7 @@ fn the_rows_wait_for_a_recount_and_go_when_it_ends() {
     assert!(rows_of(&log) < before, "the rows did not give way after it");
 }
 
-/// A recount that fails is a failed measure: the rows give way by size (decision 123), and the
+/// A recount that fails is a failed measure: the rows give way by size, and the
 /// next try waits its minute. Break: take the failure for a recount that still runs, and the rows
 /// wait for ever.
 #[test]

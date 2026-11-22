@@ -362,7 +362,7 @@ async fn a_chain_of_fresh_targets_ends_at_the_bound() {
 /// A walk with shortened names and no cache, as a probe walks, asks the same shortened name again
 /// at each restart into one zone. The allowance of three queries per address and question then ends
 /// the third restart before the alias bound: two open aliases resolve, three do not. This holds the
-/// limit as it stands (`01-iterative-resolution.md`), so a change to it shows here.
+/// limit as it stands, so a change to it shows here.
 #[tokio::test]
 async fn without_a_cache_the_allowance_ends_the_third_restart() {
     for (end, resolves) in [(2_u32, true), (3, false)] {

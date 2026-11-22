@@ -1,5 +1,5 @@
 //! The files of ACME under the state root: the account of each directory, each certificate, and
-//! `current`, the one that serves (`08-encrypted-transports/06-acme.md`).
+//! `current`, the one that serves.
 //!
 //! ```text
 //! pki/acme/
@@ -82,7 +82,7 @@ pub struct AccountRecord {
 }
 
 /// One line of `challenges.toml`: the record of a DNS-01 challenge that the server added, or is
-/// about to add, and has not yet removed for good (ADR-082). The line is written and synced before
+/// about to add, and has not yet removed for good. The line is written and synced before
 /// its command goes, and goes only once the removal settles.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -463,7 +463,7 @@ impl Store {
 
     /// Write `lines` as the whole of `challenges.toml`, and sync it: the file holds them, all of
     /// them or none, before this returns. The directory is synced too, and a sync that fails is an
-    /// error, because an add goes only once its line is durable (ADR-082).
+    /// error, because an add goes only once its line is durable.
     pub fn write_challenges(&self, lines: &[ChallengeLine]) -> Result<(), StoreError> {
         self.make_dir(&self.root)?;
         let path = self.root.join("challenges.toml");
@@ -1154,7 +1154,7 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(other_names, StoreError::OtherNames);
-        // Neither form of the error names a name of the leaf or of the order (task 8s).
+        // Neither form of the error names a name of the leaf or of the order.
         for shown in [other_names.to_string(), format!("{other_names:?}")] {
             assert!(!shown.contains("example.net"), "{shown}");
         }

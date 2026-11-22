@@ -12,8 +12,7 @@
 //! spelling from before that convention. The convention won, and the design file says so now.
 
 /// Rules of the action of a source in the set it is serving, a gauge. Labelled by source and by
-/// action, `block` or `allow`, and the series of the other action reads 0
-/// (`11-console-parity/02-allow-and-block-lists.md`).
+/// action, `block` or `allow`, and the series of the other action reads 0.
 pub const RULES: &str = "dns_blocklist_rules";
 
 /// Bytes the compiled set of a source takes, a gauge. Labelled by source.
@@ -60,14 +59,13 @@ pub const OWN_ENTRIES: &str = "(entries)";
 ///
 /// Its own label, and not [`OWN_ENTRIES`], because a pattern is not an entry: an operator reading
 /// the counter wants to know that their `[[regex]]` rules are what block the traffic. The brackets
-/// keep it apart from a source id, for the reason `OWN_ENTRIES` gives
-/// (`04-blocking-and-first-deploy/07-regex-rules.md`).
+/// keep it apart from a source id, for the reason `OWN_ENTRIES` gives.
 pub const OWN_PATTERNS: &str = "(regex)";
 
 /// The group label where the operator asked not to store which machine asked.
 ///
 /// A group of one machine is that machine's name, so the label follows `store_clients` the
-/// way the query log column does (`04-blocking-and-first-deploy/06-client-groups.md`). The
+/// way the query log column does. The
 /// label stays rather than going, because a series that loses a label is a graph that breaks.
 /// Brackets, for the reason [`OWN_ENTRIES`] gives: no group can be called this. Found by
 /// review, which read the counter as a way around the switch.

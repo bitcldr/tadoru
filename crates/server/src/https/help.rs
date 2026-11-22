@@ -1,7 +1,7 @@
 //! The help page of DNS over HTTPS: what a browser gets at the path of DoH.
 //!
-//! A person who pastes the URL of DoH into a browser gets this page rather than a bare 400 or 406
-//! (`11-console-parity/07-web-service.md`, "The help page of DoH"). The binary builds the pages of
+//! A person who pastes the URL of DoH into a browser gets this page rather than a bare 400 or 406.
+//! The binary builds the pages of
 //! each revision from its settings, so a page holds nothing of the request that it answers: no
 //! `Host`, no path, no header. It names what the settings name, which is the host name of
 //! `tls_server_name`, the path, and the ports of DoT and DoQ.

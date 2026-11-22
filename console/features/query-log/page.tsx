@@ -165,8 +165,8 @@ const NO_ROWS: Query[] = []
 // the same, so a new read of the newest page, or a clear, drops it.
 type PollProblem = { problem: Problem; newest: LogPage | undefined }
 
-// The pages are the queries of features/query-log/reads.ts, one for each page of the walk
-// (ADR-053). The newest page and the page that shows are enabled. The pages between them stay in
+// The pages are the queries of features/query-log/reads.ts, one for each page of the walk.
+// The newest page and the page that shows are enabled. The pages between them stay in
 // the cache, so "Newer" shows them again with no read.
 type LogPanelProps = {
   filters: LogFilters

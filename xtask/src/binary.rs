@@ -1,7 +1,7 @@
 //! `check-binary`, step 3 of "The build" in `docs/18-ops-polish/01-packaging-final.md`: each
 //! binary is a 64-bit little-endian Linux program of its target, with the glibc loader of that
 //! target, needs only the shared libraries of glibc and of the unwinder, and needs no `GLIBC_`
-//! symbol version above 2.31 (ADR-359). GNU `readelf` reads the ELF (executable and linkable
+//! symbol version above 2.31. GNU `readelf` reads the ELF (executable and linkable
 //! format) file, so the helper parses no binary format itself. Each section of the needs is read
 //! whole, against the counts that readelf prints, and any line that is not as expected fails the
 //! check, so another output format of `readelf` never passes.

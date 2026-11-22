@@ -117,7 +117,7 @@ impl SerialWitness {
     /// Open the copy of the witness of an archive, staged under `directory`, with the checks of a
     /// start: its names, its size, its integrity check, its schema and every row. The open brings
     /// it to this build in the staging directory, so a copy from before migration 3 or 4 reads with
-    /// no quarantine and no mark of a spent history (ADR-308).
+    /// no quarantine and no mark of a spent history.
     ///
     /// # Errors
     ///

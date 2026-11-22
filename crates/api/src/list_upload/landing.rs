@@ -6,8 +6,8 @@
 //! `unchanged: true` for the same text with no key. A repeat can come from the look before the
 //! work, and also from the submit or the record of a refusal, where an earlier try of the key
 //! landed in between. So each of the three gives a [`Landed`], and the route builds its answer from
-//! that alone (review UP-P-001). A revision that moved between the read and the command is the
-//! `409` of the upload, and the route never reads again to write over it (review UP-P-002).
+//! that alone. A revision that moved between the read and the command is the
+//! `409` of the upload, and the route never reads again to write over it.
 
 use std::sync::Arc;
 
@@ -61,7 +61,7 @@ pub enum Landed {
 }
 
 /// The first answer of a key, as the ledger gives it. Only this module makes one, from an answer
-/// of the ledger, so a route cannot make a repeat out of a revision it read (review UP-A-002).
+/// of the ledger, so a route cannot make a repeat out of a revision it read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Repeated {
     first: Applied,
@@ -138,7 +138,7 @@ pub async fn repeat(
 /// The `500` of a blocking thread of the upload before the write that did not end, where `what`
 /// names its work: the task id and what became of it, and never the `JoinError` itself, whose text
 /// holds the payload of a panic, which can carry any text, a secret included, into an answer or a
-/// log (decision 469). Nothing was submitted, so the request is safe to send again.
+/// log. Nothing was submitted, so the request is safe to send again.
 pub fn unjoined(error: &tokio::task::JoinError, what: &str, act: Act) -> Problem {
     let became = match error.is_cancelled() {
         true => "was cancelled",
@@ -155,7 +155,7 @@ pub fn unjoined(error: &tokio::task::JoinError, what: &str, act: Act) -> Problem
 /// The `500` of the thread of the write of command `name`, or of the record of its refusal, that did
 /// not end. The write path can have recorded or applied it before the thread ended, so the answer
 /// names the command and says that its outcome is not known, as `still-writing` does (review
-/// UR-A-002). The `JoinError` itself is never formatted (decision 469).
+/// UR-A-002). The `JoinError` itself is never formatted.
 pub fn unsettled(error: &tokio::task::JoinError, what: &str, name: &str, act: Act) -> Problem {
     let became = match error.is_cancelled() {
         true => "was cancelled",

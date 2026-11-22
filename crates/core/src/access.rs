@@ -134,8 +134,8 @@ pub enum AccessProblem {
 /// A list of addresses and subnets that a server trusts, where an entry can deny a range inside
 /// another one.
 ///
-/// `allow_recursion`, `encrypted_allow_recursion`, `api_trust` and `http_trust` read this type
-/// (ADR-342). The two recursion lists read it through [`crate::Recursion`].
+/// `allow_recursion`, `encrypted_allow_recursion`, `api_trust` and `http_trust` read this type.
+/// The two recursion lists read it through [`crate::Recursion`].
 /// For an address, the entry with the longest prefix that holds it decides, allow or deny. An
 /// address that no entry holds is outside the list.
 ///
@@ -151,7 +151,7 @@ pub enum AccessProblem {
 ///
 /// [`AccessList::new`] is the one way to make a list other than the empty one, and it refuses a
 /// list in which an entry cannot mean what it says. One concrete type for the four lists, and no
-/// trait (ADR-006).
+/// trait.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AccessList {
     entries: Vec<AccessEntry>,
@@ -245,7 +245,7 @@ impl AccessList {
 
     /// The ranges of the allow entries, in the order of the file, with no deny applied.
     ///
-    /// The refusal of a list that trusts a whole family reads these (ADR-089, ADR-342 point 4):
+    /// The refusal of a list that trusts a whole family reads these:
     /// that of `api_trust` and that of `http_trust`. So `["0.0.0.0/0", "!192.168.0.0/16"]` holds
     /// every IPv4 address here, even though its allowed set does not.
     #[must_use]
@@ -642,7 +642,7 @@ mod tests {
     }
 
     /// Where longer entries of both signs hold a deny whole, it is the longer deny that changes
-    /// nothing, and the refusal names it in either order of the two deny rows (AL-A-001).
+    /// nothing, and the refusal names it in either order of the two deny rows.
     #[test]
     fn a_longer_deny_inside_a_deny_is_named_whatever_the_order() {
         for texts in [
@@ -672,7 +672,7 @@ mod tests {
 
     /// A deny that longer allow entries hold whole is refused as given back, even where a deny
     /// inside one of them still denies a part of its range: removing the outer deny changes no
-    /// decision (AL-C-001). The message says that the longer entries decide, not that they allow.
+    /// decision. The message says that the longer entries decide, not that they allow.
     #[test]
     fn a_deny_that_longer_allows_hold_whole_is_refused_with_a_deny_inside_them() {
         let texts = [
@@ -706,7 +706,7 @@ mod tests {
 
     /// An entry of either sign that writes IPv4 addresses in the IPv6 form is refused, as
     /// `not_a_mapped_range` of `config` refuses it. Under `::/0`, `!::ffff:10.1.0.0/112` would read
-    /// like a deny of `10.1.0.0/16`, and deny nobody (AL-A-002). The ranges that mean themselves,
+    /// like a deny of `10.1.0.0/16`, and deny nobody. The ranges that mean themselves,
     /// and a range that holds the mapped space beside others, are read.
     #[test]
     fn an_entry_in_the_mapped_space_is_refused() {

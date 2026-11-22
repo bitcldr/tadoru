@@ -1,4 +1,4 @@
-//! The write of a `SerialMove` (task 8d of `01-serial-witness.md`, ADR-198).
+//! The write of a `SerialMove`.
 
 // The tests of the seams build with debug assertions alone, and their helpers with them.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
@@ -205,7 +205,7 @@ fn lab_host(live: &Live) -> Option<String> {
 
 /// A failed write of the row of the witness after the append, through the seam, stops the zone
 /// until the process ends: the journal holds the move, the row does not, and nothing serves the
-/// serial of the move (ADR-198). The next start judges the zone at the serial of the move against
+/// serial of the move. The next start judges the zone at the serial of the move against
 /// the row before it, writes the row, and serves, with no serial more. The control: the queue does
 /// not try the zone again in the process.
 #[cfg(debug_assertions)]
@@ -459,7 +459,7 @@ fn a_move_after_a_generation_reads_its_zone_again() {
 }
 
 /// A plain thaw of a frozen zone behind its row, with an edit ahead of the row, serves the edit:
-/// its generation ends the wait, and no `SerialMove` follows (task 10e). The control: an edit
+/// its generation ends the wait, and no `SerialMove` follows. The control: an edit
 /// behind the row is refused with the bump, and the zone stays stopped.
 #[test]
 fn a_plain_thaw_with_an_edit_ahead_of_the_row_ends_the_wait() {

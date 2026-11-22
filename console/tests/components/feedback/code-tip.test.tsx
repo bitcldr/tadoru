@@ -1,5 +1,5 @@
-// A code such as "TTL" or "AAAA" opens its plain description in a small popup
-// (03-design-system.md, "Words"). Rendered: CodeTip of components/feedback/code-tip.tsx, the
+// A code such as "TTL" or "AAAA" opens its plain description in a small popup.
+// Rendered: CodeTip of components/feedback/code-tip.tsx, the
 // label of a phone cell that carries a tip, and RecordType and LabeledRecord of
 // components/records/labeled-record.tsx. Each assert compares a text or a boolean.
 import assert from "node:assert/strict"

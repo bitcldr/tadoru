@@ -117,8 +117,8 @@ impl ChainEnd {
 /// The names an answer's aliases lead through, and why the walk of them stopped.
 ///
 /// Where [`ChainEnd`] says where the answer of a question is, this says every name the answer leads
-/// a client through, which is what a blocking rule and the scrub of a forwarded answer read
-/// (`04-blocking-and-first-deploy/08-cname-cloaking.md`). The two read one link rule, so a DNAME
+/// a client through, which is what a blocking rule and the scrub of a forwarded answer read.
+/// The two read one link rule, so a DNAME
 /// means one thing in both: the alias it implies is a link, sent as a CNAME or not (RFC 6672
 /// section 3.1). They differ in one rule of the type asked for. A question for every type stops
 /// [`ChainEnd`] at an ordinary CNAME, which is its answer, and this walks on, because a forwarder

@@ -379,7 +379,7 @@ fn many_refusals_list_to_the_limit_and_count_the_rest() {
 }
 
 /// Refusals past the cap and then a stop: the listed problems, the line that counts the rest, and
-/// the line of the stop last (review TB-X-003). Eleven FIFOs are refused before the twelfth path
+/// the line of the stop last. Eleven FIFOs are refused before the twelfth path
 /// passes the count of entries.
 #[test]
 fn the_line_of_the_stop_comes_after_the_count_of_the_rest() {
@@ -433,7 +433,7 @@ fn twenty_problems_with_a_limit_of_three_list_three() {
 }
 
 /// A regular file of sysfs or procfs is refused by name and not read, since a read of one such as
-/// `/sys/power/wakeup_count` can wait with no end (review TB-X-001). A link of `/proc/self/fd` to
+/// `/sys/power/wakeup_count` can wait with no end. A link of `/proc/self/fd` to
 /// an ordinary file still reads, since the descriptor names the file system of the file. Break:
 /// no look at the file system, and both refusals turn into reads.
 #[cfg(target_os = "linux")]
@@ -580,7 +580,7 @@ const SECRET: &str = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7";
 
 /// A private key whose begin line holds its body is one problem with a fixed kind and the number
 /// of its section. Neither the key nor the bytes of its line, as the parser prints them, are in
-/// the words (review TB-Y-002). The roots around it still load. Break: put the error of the
+/// the words. The roots around it still load. Break: put the error of the
 /// parser in the words.
 #[test]
 fn a_bad_line_of_a_private_key_is_named_without_its_bytes() {

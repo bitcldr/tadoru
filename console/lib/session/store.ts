@@ -1,6 +1,6 @@
 // The session of the user, kept in memory only. Nothing here goes to
-// localStorage, sessionStorage or indexedDB (ADR-003). After a reload, the
-// console reads the session of the cookie back from the server (ADR-030).
+// localStorage, sessionStorage or indexedDB. After a reload, the
+// console reads the session of the cookie back from the server.
 
 import type { Problem } from "../api/problem.ts"
 

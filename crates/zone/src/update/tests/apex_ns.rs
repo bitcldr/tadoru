@@ -165,7 +165,7 @@ fn a_timed_ns_deleted_and_added_again_keeps_its_time() {
 
 /// The controls of the whole set and of the whole name of the apex: both keep the SOA and the NS
 /// set, as RFC 2136 sections 3.4.2.3 and 3.4.2.4 say, and the deletion of the name takes the TXT
-/// record of the apex (review NE-P-004).
+/// record of the apex.
 #[test]
 fn a_deletion_of_the_ns_set_or_the_apex_name_keeps_both_ns() {
     let zone = timed(true);

@@ -11,8 +11,6 @@
 //! carrying the session's forgery token. The difference is not decoration: a
 //! browser sends a cookie whether or not the page meant to, so a cookie alone
 //! lets another site make a request in this user's name.
-//!
-//! See `docs/03-config-store-and-api/10-auth-tokens.md`.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr};
@@ -42,14 +40,14 @@ pub const CSRF_HEADER: &str = "x-csrf-token";
 /// Eight hours: a working day, and not a browser tab left open for a month.
 pub const SESSION_LIFETIME: i64 = 8 * 60 * 60;
 
-/// How long the setup token lasts (ADR-008).
+/// How long the setup token lasts.
 pub const SETUP_LIFETIME: i64 = 24 * 60 * 60;
 
 /// Who is calling.
 #[derive(Debug, Clone)]
 pub struct Caller {
     /// Which account, by identifier. What a change is recorded against, because a
-    /// name can be renamed and the identifier cannot (ADR-021).
+    /// name can be renamed and the identifier cannot.
     pub id: String,
     /// The name the account has right now, for a message and for the audit row.
     pub name: String,
@@ -66,8 +64,7 @@ pub enum How {
     /// A session cookie, which a browser does send by itself.
     Session,
     /// The kernel, about a connection on the socket. No account behind it: this is
-    /// the uid the server runs as, asking the server to do what it could do offline
-    /// (`06-config-cli.md`).
+    /// the uid the server runs as, asking the server to do what it could do offline.
     Local,
 }
 
@@ -115,7 +112,7 @@ impl Caller {
         )))
     }
 
-    /// Refuse unless this caller may write or clear a secret of the node (ADR-343 point 8).
+    /// Refuse unless this caller may write or clear a secret of the node.
     pub fn may_change_secrets(&self) -> Result<(), Problem> {
         if self.role.may_manage_accounts() {
             return Ok(());
@@ -303,8 +300,8 @@ pub fn judged_by_session(headers: &HeaderMap) -> bool {
 /// the body arrives. Found by review.
 ///
 /// The store is read on a blocking thread, within the budget of the request, because a write or
-/// a cut of its log can hold it for seconds, and a worker that waits for it holds DNS too
-/// (ADR-336). `now` is the clock, read after the read of the credential.
+/// a cut of its log can hold it for seconds, and a worker that waits for it holds DNS too.
+/// `now` is the clock, read after the read of the credential.
 pub async fn reader(
     state: &ApiState,
     headers: &HeaderMap,
@@ -315,7 +312,7 @@ pub async fn reader(
 }
 
 /// Who is calling, for a read that needs an operator or an admin, such as the recent lines of the
-/// log. The word of the kernel on the socket proves nobody here (task 8b).
+/// log. The word of the kernel on the socket proves nobody here.
 pub async fn operator_reader(
     state: &ApiState,
     headers: &HeaderMap,
@@ -403,7 +400,7 @@ pub(crate) fn not_a_session() -> Problem {
 }
 
 /// Who is calling, and the row of the session where a session cookie proved them, with each read
-/// of the store on a blocking thread, within the budget of the request (ADR-336).
+/// of the store on a blocking thread, within the budget of the request.
 ///
 /// It keeps the order of the proof: the credential, its verdict and the forgery token, then the
 /// account. So a wrong secret or a missing forgery token never meets the read of the account.
@@ -487,7 +484,7 @@ fn answered(
     account: Option<state::Account>,
 ) -> Result<(Caller, Option<state::Session>), Problem> {
     // One read, of one row. The name, the role and what proved the identity are one
-    // object now (ADR-021), so this cannot see a role from one place and a
+    // object now, so this cannot see a role from one place and a
     // credential from another. The earlier design read the role from the published
     // configuration and the credential from the store, and a token whose account had
     // been renamed in between named nobody.
@@ -542,7 +539,7 @@ async fn token_of(
     // count against its limits and a flood from a few addresses is cut before it reads. The key of
     // the identifier is checked before the read, so a credential past its limit costs no read, and
     // reserved after it, in one step with the verdict. So many requests of one credential at once
-    // are not refused as tries in flight: the socket has no key of an address (ADR-336 point 5).
+    // are not refused as tries in flight: the socket has no key of an address.
     let (credential, origin) = keys_of(presented, address);
     state.attempts.check(&credential)?;
     let origin = state.attempts.allow(&origin)?;
@@ -779,7 +776,7 @@ const KEY_LONGEST: usize = 128;
 /// stricter for those and cannot reach a name a person has.
 const TOO_LONG: &str = "\0too-long";
 
-/// Which budget an attempt spends (`10-web-console/01-console-listener.md`, "Two classes").
+/// Which budget an attempt spends.
 ///
 /// Each class has keys of its own, so a stranger who sends bad tokens to every route cannot use up
 /// the budget that a login needs.
@@ -923,8 +920,7 @@ fn bucket(key: &str) -> &str {
     }
 }
 
-/// Failed attempts, counted per key, with the attempts in flight reserved
-/// (`10-web-console/01-console-listener.md`, "Failed attempts").
+/// Failed attempts, counted per key, with the attempts in flight reserved.
 ///
 /// Each key holds two numbers in its window: the failures that are done, and the reservations of
 /// attempts in flight. [`Attempts::allow`] reserves one attempt on every key of it, under one lock,

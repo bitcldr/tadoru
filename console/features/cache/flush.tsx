@@ -12,7 +12,7 @@ import { failed, saved } from "@/lib/feedback/toast"
 import { canWrite } from "@/lib/session/store"
 
 // The flushes of the page: the whole cache beside the title, and the name
-// with its two flushes beside the heading of the name (decision 502). One
+// with its two flushes beside the heading of the name. One
 // flush runs at a time, so both parts share one state and one question.
 export type Flushes = {
   // Only an operator and an admin see the buttons, because the server

@@ -1,5 +1,4 @@
-//! A walk that answers a later half of a chase across routes offers what its client question offers
-//! (ADR-179, task 9g of `11-console-parity/06-transport-settings.md`).
+//! A walk that answers a later half of a chase across routes offers what its client question offers.
 
 use std::sync::Mutex;
 

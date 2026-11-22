@@ -1,10 +1,10 @@
-// The cache page, CacheBrowser of features/cache/page.tsx, rendered (ADR-088). The layout that the
-// maintainer chose (decision 502): the title with the buttons of the page, the strip of the whole
-// cache, then "Browse" with the field, the breadcrumb, the name with its flushes and its parts
-// (decisions 504 and 505). Each time is a time left in its two largest units (spanText), the word
+// The cache page, CacheBrowser of features/cache/page.tsx, rendered. The layout that the
+// maintainer chose: the title with the buttons of the page, the strip of the whole
+// cache, then "Browse" with the field, the breadcrumb, the name with its flushes and its parts.
+// Each time is a time left in its two largest units (spanText), the word
 // DNSSEC opens what each state means, and each record is a line with its labels. The rules are pure
 // functions of features/cache/view.ts, with their tests in view.test.ts. Each assert compares a
-// text, a number or a boolean, never an element (06-typescript-style.md, "Tests").
+// text, a number or a boolean, never an element.
 import assert from "node:assert/strict"
 
 import { screen, waitFor, within } from "@testing-library/react"
@@ -112,9 +112,9 @@ test("the page shows the title and its buttons, the whole cache, then Browse wit
   for (const [index, part] of order.slice(1).entries()) {
     assert.equal(follows(order[index], part), true, `part ${index + 1} comes before part ${index}`)
   }
-  // The field holds the name of the address, so a name can be changed in place (decision 505).
+  // The field holds the name of the address, so a name can be changed in place.
   assert.equal(field().value, "example.com.")
-  // No heading is drawn larger than the heading of the level above it (03-design-system.md, "Type").
+  // No heading is drawn larger than the heading of the level above it.
   const browse = screen.getByRole("heading", { level: 2, name: english_("cache.browse") })
   assert.equal(classesOf(browse).includes("font-semibold"), true)
   assert.deepEqual(
@@ -282,7 +282,7 @@ test("a denial gives its time left, its DNSSEC, and the SOA of its denial only w
   assert.equal(screen.queryByText(english_("cache.soa")) === null, true, "the label SOA shows with no SOA")
 })
 
-// The popup of the word DNSSEC: a popup of help text (03-design-system.md, "Words"), with a line
+// The popup of the word DNSSEC: a popup of help text, with a line
 // for each state.
 test("the word DNSSEC opens on a click its title and a line for each state, in a popup of help", async () => {
   const user = userEvent.setup()
@@ -394,7 +394,7 @@ test("an entry with no records shows the SOA of its answer muted", async () => {
 })
 
 // The field mounts again with the name of each new address, also where the name of the view stays
-// the same, such as a look-up that only writes the name in lower case (decision 505).
+// the same, such as a look-up that only writes the name in lower case.
 test("the field takes the name of the new address after a look-up", async () => {
   const user = userEvent.setup()
   await opened("/cache/?name=EXAMPLE.com.", [NAME])

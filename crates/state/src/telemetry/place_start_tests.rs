@@ -149,7 +149,7 @@ fn a_place_that_does_not_settle_turns_the_log_off_with_its_reason() {
 }
 
 /// The counts of the default `stats_retention_days` do not fit 64 MiB: the log is off with
-/// `Unfit` (review SP-A-001).
+/// `Unfit`.
 #[test]
 fn counts_that_do_not_fit_turn_the_log_off_with_unfit() {
     let roots = roots();
@@ -168,7 +168,7 @@ fn counts_that_do_not_fit_turn_the_log_off_with_unfit() {
 
 /// A stop before the place ends the wait at once: the stop does not take the path that gives up
 /// on an open, the log is `Failed`, and a row on the queue is counted as lost. A clone of the log
-/// and the row outlive the writer, so nothing else closes the wait (review SS-P-010). Break: keep
+/// and the row outlive the writer, so nothing else closes the wait. Break: keep
 /// the sender in `stop_within`, which then gives up after its 5 seconds.
 #[test]
 fn a_stop_before_the_place_ends_the_wait_at_once() {
@@ -265,7 +265,7 @@ fn a_directory_swapped_before_the_open_is_refused_and_gets_nothing() {
 }
 
 /// The last check runs before `Ready`: a read behind its gate answers `Starting`, and a directory
-/// swapped there gives `Failed` with `Moved`, never `Ready` (review SS-P-002). Break: reach
+/// swapped there gives `Failed` with `Moved`, never `Ready`. Break: reach
 /// `Ready` before the check.
 #[test]
 fn the_log_is_ready_only_after_the_last_check_of_its_directory() {
@@ -350,7 +350,7 @@ fn a_restart_on_the_same_mount_keeps_telemetry_on_and_its_rows() {
 }
 
 /// Two state roots on one runtime root: two directories, each with its own rows, and neither
-/// reads the other's (review LG-A-018).
+/// reads the other's.
 #[test]
 fn two_state_roots_on_one_runtime_root_keep_their_own_rows() {
     let roots = roots();
@@ -381,7 +381,7 @@ fn two_state_roots_on_one_runtime_root_keep_their_own_rows() {
 
 /// In memory the data is bounded to three quarters of the room: from the place on, whatever a
 /// reload asked before it or asks after it, and a smaller ask is kept. A reload before the place
-/// keeps its switches. On the disk there is no bound (review SS-P-003). Break: set the bound into
+/// keeps its switches. On the disk there is no bound. Break: set the bound into
 /// the retention once, which the next reload undoes.
 #[test]
 fn the_bound_of_a_store_in_memory_holds_through_every_reload() {
@@ -416,7 +416,7 @@ fn the_bound_of_a_store_in_memory_holds_through_every_reload() {
     assert_eq!(telemetry.store.retention().max_bytes, 1024 * MIB);
 }
 
-/// An open that fails at a place that settled gives `Unopenable` (review SS-P-013).
+/// An open that fails at a place that settled gives `Unopenable`.
 #[test]
 fn an_open_that_fails_after_its_place_gives_its_reason() {
     let dir = tempfile::tempdir().unwrap();
@@ -430,7 +430,7 @@ fn an_open_that_fails_after_its_place_gives_its_reason() {
 }
 
 /// A writer that panics before the store opens leaves the log `Failed` with the reason `Panicked`,
-/// so the health can say why (review SS-A-002). Break: no reason in the guard of the thread.
+/// so the health can say why. Break: no reason in the guard of the thread.
 #[test]
 fn a_writer_that_panics_before_the_open_gives_its_reason() {
     let roots = roots();

@@ -43,7 +43,7 @@ type CatalogDrawerProps = {
   onAdd: (entry: Entry) => void
 }
 
-// "Add a known list" in the form drawer (ADR-070). The picker shows first,
+// "Add a known list" in the form drawer. The picker shows first,
 // and "Use this list" puts the form of a new source in its place. "Done" adds
 // the entry to the draft and shows the picker again, with no pick. The back
 // of the form keeps the pick and the search. The design is in

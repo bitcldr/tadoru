@@ -776,7 +776,7 @@ fn every_fault_leaves_the_old_state_or_the_new_one() {
 
 /// The files of a root opened once, as `tadoru secret set` holds it: a root renamed after the open
 /// still gets the write, the read and the clear, and the directory now at its old path gets
-/// nothing (11.07 task 10, review SS-P-001). Break: `walk` by a path in place of the descriptor.
+/// nothing. Break: `walk` by a path in place of the descriptor.
 #[test]
 fn files_of_an_opened_root_follow_the_root_and_not_its_path() {
     let dir = tempfile::tempdir().unwrap();

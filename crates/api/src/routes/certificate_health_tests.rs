@@ -23,7 +23,7 @@ async fn certificates_of(reports: Vec<tadoru_core::CertificateReport>) -> serde_
 
 /// A slot of a PKCS #12 file that waits for its first read answers `waiting_for_files`, and
 /// `reload_failed` with the refusal once a read was refused. Neither has an expiry, and neither
-/// is a state of ACME (PS-Y-003).
+/// is a state of ACME.
 /// Break: give a report of files with no validity the states of ACME in `CertificateReport::state`.
 #[tokio::test]
 async fn a_files_slot_that_waits_answers_the_states_of_files() {

@@ -1,6 +1,6 @@
 //! Tests of the list file of a `path` source in the check of a generation: `Source::list_path`,
 //! the SHA-256 that the check records from the set, and the refusal of a path that the walk of the
-//! config root skips (`11-console-parity/02-allow-and-block-lists.md`, task 10).
+//! config root skips.
 
 use std::path::{Path, PathBuf};
 
@@ -366,10 +366,10 @@ fn a_rollback_to_a_path_in_another_case_says_to_choose_another_revision() {
     );
 }
 
-/// The two payloads of bytes (decision 419): `CreateBytes` adds a file byte for byte and refuses
+/// The two payloads of bytes: `CreateBytes` adds a file byte for byte and refuses
 /// one that the set holds, `ReplaceBytes` replaces one and refuses one that it does not hold, and
 /// both refuse a file that this server reads as text and a name that the walk skips. Each has a
-/// command id of its own, apart from its text twin (review LY-P-003).
+/// command id of its own, apart from its text twin.
 #[test]
 fn the_payloads_of_bytes_write_a_list_and_refuse_a_file_read_as_text() {
     let (dir, manager) = manager();
@@ -415,7 +415,7 @@ fn the_payloads_of_bytes_write_a_list_and_refuse_a_file_read_as_text() {
         .expect_err("a file that the set does not hold");
     assert!(missing.to_string().contains("none.txt"), "{missing}");
     // Both payloads, with bytes that are UTF-8 too, so no check of the text can stand in for the
-    // refusal (review LY-C-001).
+    // refusal.
     for path in [
         "server.toml",
         "blocking.toml",

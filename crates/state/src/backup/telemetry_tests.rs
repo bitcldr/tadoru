@@ -1,6 +1,6 @@
 //! The query log in an archive only from the state root (task 18b of
 //! `11-console-parity/04-logs-and-stats.md`, decision 720), and the names of the query log that no
-//! archive holds (ADR-340 point 8, review LG-A-006).
+//! archive holds.
 
 use super::tests::{a_server, placed, rewrite_with, with_listed, with_unlisted};
 use super::*;
@@ -129,9 +129,9 @@ fn a_backup_carries_the_query_log_only_from_the_state_root() {
 
 /// A record of a store in memory that is not bound to this state root: one written for another
 /// state root, as in a copy (version 3), and one of version 2 or 1 that holds no state root, with
-/// a runtime root and with none (review SB-Y-002). A backup still
+/// a runtime root and with none. A backup still
 /// reads the query log as in memory, leaves it out with why, and every file of the query log and
-/// `telemetry.place` stay byte for byte (task 19a, review SB-X-103). Break: read a record that is
+/// `telemetry.place` stay byte for byte. Break: read a record that is
 /// not bound as the state root, and the old copy goes into the archive.
 #[test]
 fn a_backup_leaves_out_the_query_log_under_a_record_in_memory_that_is_not_bound() {

@@ -1,11 +1,11 @@
 //! The digest of what a zone serves under one serial, which the serial witness keeps beside the
-//! serial (ADR-194 Decision 3, `docs/12-zone-replication/01-serial-witness.md`).
+//! serial.
 //!
 //! One serial must name one content for every reader, a secondary included. So the digest covers
 //! the records that a transfer sends, with the case of each name kept. It also covers the ANAME
-//! records, which no transfer sends and which are still content of the zone (ADR-068), in the form
-//! that the zone serves them. A record turned off (ADR-069) and the time of aging of a record
-//! (ADR-156) are in neither part, because the zone serves neither of them.
+//! records, which no transfer sends and which are still content of the zone, in the form
+//! that the zone serves them. A record turned off and the time of aging of a record
+//! are in neither part, because the zone serves neither of them.
 
 use dns_proto::{Name, Record};
 
@@ -15,7 +15,7 @@ use crate::{AnameOwner, Zone};
 /// gives the same value, and the context names the version of the rules.
 const CONTEXT: &str = "tadoru 2026-10-28 zone content digest version 1";
 
-/// The type field of the form of an ANAME record. ANAME has no type number (ADR-068), and type
+/// The type field of the form of an ANAME record. ANAME has no type number, and type
 /// 65535 is reserved, so no record of a zone has it.
 pub(crate) const ANAME_MARK: u16 = u16::MAX;
 
@@ -41,7 +41,7 @@ impl Zone {
     /// The transferable part of [`Zone::digest`]: the uncompressed wire form of each record that
     /// [`Zone::holds`] gives, sorted by its octets. Each form is what [`Record::write`] writes,
     /// with the case of every name kept. That is the set of records that a transfer of the zone
-    /// sends, the SOA with its serial included (`12-zone-replication/02-axfr.md`). It holds no
+    /// sends, the SOA with its serial included. It holds no
     /// record turned off, no ANAME and no time of aging.
     pub fn transferable(&self) -> Vec<Vec<u8>> {
         sorted(self.holds().map(wire_form))

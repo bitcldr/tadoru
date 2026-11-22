@@ -42,10 +42,10 @@ type PatternDialogProps = {
   onDone: (entry: Entry) => void
 }
 
-// One [[regex]] pattern in the form drawer (ADR-049). "Done" puts it in the
+// One [[regex]] pattern in the form drawer. "Done" puts it in the
 // draft, and "Save changes" sends it. "Allow" grays out the answer and the
-// addresses in place, and a mode other than `address` hides the addresses
-// (decision 841). The inputs keep them, and patternOf leaves them out of the
+// addresses in place, and a mode other than `address` hides the addresses.
+// The inputs keep them, and patternOf leaves them out of the
 // entry, because the server refuses them there. The groups come from GET /api/clients as the form
 // opens, through the query of devicesQuery. Where that read fails, the form
 // shows only the groups that the pattern names, with the words of the

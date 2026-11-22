@@ -216,12 +216,12 @@ async fn exchange(
         Within::Late(_) | Within::Expired => return heard.timeout(),
     };
     // Held by the close until a cancel left, because `h3` closes the connection once its last
-    // handle drops (review CH-P-001).
+    // handle drops.
     taken.closing.sender = Some(sender.clone());
     let driven = drive(driver);
     let watcher = sender.clone();
     // The count of the stops before the stream can open, so a cancel while its HEADERS wait for
-    // credit of flow control is waited for too (review CH-X-002).
+    // credit of flow control is waited for too.
     taken.closing.baseline = connection.stats().frame_tx.stop_sending;
     let opened = taken.closing.opened.clone();
     #[cfg(test)]
@@ -299,7 +299,7 @@ async fn exchange(
         }
         Within::Late(_) | Within::Expired => return partial(octets.len(), &heard),
     }
-    // The response ended, so the drop of the stream cancels nothing (review CH-X-001).
+    // The response ended, so the drop of the stream cancels nothing.
     taken.closing.finished = true;
     verdict(&sent, &octets, deadline, &heard, Instant::now)
 }
@@ -325,7 +325,7 @@ enum Driven {
     Open,
     /// A GOAWAY came, and the connection is still open.
     Closing,
-    /// The connection ended, with the error that ended it (review CH-X-003).
+    /// The connection ended, with the error that ended it.
     Ended(ConnectionError),
 }
 
@@ -373,9 +373,9 @@ enum Opening {
 /// (`opened`), the flag of `h3` on `watcher` is read before each poll of the open, and the watch of
 /// the driver comes first in each wait, so a credit that comes with a GOAWAY opens nothing (review
 /// CH-P-002). Once the stream is open, a GOAWAY stops nothing here: the stream is below the ID of
-/// the GOAWAY or the server resets it, and its HEADERS go on under the deadline (review CH-X-004).
+/// the GOAWAY or the server resets it, and its HEADERS go on under the deadline.
 /// An end of the connection before the open gives the error of the driver, so a rule of HTTP/3
-/// broken there is `malformed` too (review CH-X-003).
+/// broken there is `malformed` too.
 async fn open(
     sender: &mut Sender,
     watcher: &Sender,
@@ -420,7 +420,7 @@ async fn open(
 
 /// The fixed reason of an error of `h3` that is a rule of HTTP/3 broken or a bound passed, or
 /// `None` for any other error. A header section past its bound is the 16 KiB of a response that the
-/// client takes, or the bound that the server announced for a request (review CH-X-006).
+/// client takes, or the bound that the server announced for a request.
 fn broken_rule(error: &StreamError) -> Option<&'static str> {
     match error {
         StreamError::HeaderTooBig { .. } => Some("a header section past its bound"),
@@ -472,12 +472,12 @@ fn failed(
 
 /// The endpoint, the connection and a handle of `h3` of an attempt, which its drop closes in a
 /// task of its own: at every exit of the attempt, a cancel included, and with no wait of the
-/// attempt (review CH-P-001).
+/// attempt.
 ///
 /// The request stream drops before this. Where the stream opened and the response did not end, at
 /// a cancel, at the deadline or at a refusal of the attempt, the glue has reset the send side of
 /// the stream (where it had not finished) and stopped its receive side, with
-/// `H3_REQUEST_CANCELLED` (review CH-X-001). The task then waits until quinn counts a STOP_SENDING
+/// `H3_REQUEST_CANCELLED`. The task then waits until quinn counts a STOP_SENDING
 /// sent past the count before the open, for one round trip within 1 and 50 ms, as for DoQ, and only
 /// then drops the handle of `h3`, which would close the connection, closes the connection and the
 /// endpoint with `H3_NO_ERROR`, and waits for the drain. A stop that `h3` sends for another stream

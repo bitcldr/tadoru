@@ -46,7 +46,7 @@ fn raw(root: &Path) -> Connection {
 }
 
 /// A deleted zone leaves no digest of its rows in the file: FAST zeroes the cells that the delete
-/// drops, inside the page that the other zone keeps in use (ADR-328 point 6). The store holds no
+/// drops, inside the page that the other zone keeps in use. The store holds no
 /// secret, so the pages that a delete frees keep their bytes. Break: open it with the default of
 /// SQLite, and the digest stays in the free space of the page.
 #[test]
@@ -77,7 +77,7 @@ fn a_deleted_zone_leaves_no_digest_in_the_file() {
 }
 
 /// A start that reads a store that is there opens it through the read of the whole store, and that
-/// open zeroes the cells that a delete drops too (AZ-A-006). Break: open it there with the default
+/// open zeroes the cells that a delete drops too. Break: open it there with the default
 /// of SQLite.
 #[test]
 fn a_second_start_zeroes_the_cells_that_it_drops() {

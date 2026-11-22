@@ -1,5 +1,5 @@
 // The accounts and tokens tables of features/accounts/table.tsx and tokens.tsx on DataTable,
-// rendered (task 12 of docs/07-parity/07-audit-fixes.md). The page makes the actions of the rows
+// rendered. The page makes the actions of the rows
 // anew when a read or a change starts or ends. An open menu of a row then stays open, and a
 // "Revoke" stays mounted, as the menus of the devices tables do.
 import assert from "node:assert/strict"

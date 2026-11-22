@@ -6,8 +6,8 @@
 // lists that changed. The hook of a page keeps the state and runs the
 // effects. The sources of the Blocklists page are the case of one list, and
 // the Rules page has three. The devices page has the two lists of
-// clients.toml (ADR-062). The design is in docs/03-filter/02-blocklists.md,
-// under "Change the sources" (ADR-040, ADR-041, ADR-042).
+// clients.toml. The design is in docs/03-filter/02-blocklists.md,
+// under "Change the sources".
 
 import type { Result } from "../api/client.ts"
 import type { Problem } from "../api/problem.ts"
@@ -33,7 +33,7 @@ import { sameValue } from "./values.ts"
 
 // One list of the draft. `name` is its key in the file, such as `source`.
 // `nameOf` names an entry in the review. `moves` is false for a list that
-// the console never reorders (ADR-041). `id` names the member that never
+// the console never reorders. `id` names the member that never
 // changes, where the list has one, for "Keep your list" (ADR-042.3).
 export type ListSpec = { name: string; nameOf: (entry: Entry) => string; moves: boolean; id?: string }
 
@@ -65,7 +65,7 @@ export type ListDraft = {
 // A refusal of a save or of a check, and the key of the entry that it names.
 export type ListRefusal = { problem: Problem; key: string | null }
 
-// The body of a save: each list that changed, whole (ADR-040).
+// The body of a save: each list that changed, whole.
 export type ListsBody = Record<string, Entry[]>
 
 // The file of the lists: blocking.toml or clients.toml.
@@ -173,7 +173,7 @@ export function waitingLists(state: ListsState): string[] {
 // equals an entry of the draft by value takes the key of that entry, each
 // draft entry once and in order. Where the list has an id, an entry left
 // takes the key of the draft entry with the same id. The rest take new keys.
-// So the review shows only what differs (ADR-042). The last pick brings the
+// So the review shows only what differs. The last pick brings the
 // tag of the new read.
 export function pickList(state: ListsState, name: string, pick: "mine" | "theirs", next: () => string): ListsState {
   const draft = state.lists[name]
@@ -319,7 +319,7 @@ export function startListsSave(state: ListsState, random?: Random): ListsSave | 
 }
 
 // The dry run that the review sends as it opens: the body, the key and the
-// tag that the save sends then (ADR-036). It keeps its key in `checked`, and
+// tag that the save sends then. It keeps its key in `checked`, and
 // never in `pending`. Its answer takes the place of an older refusal.
 export function startListsCheck(state: ListsState, random?: Random): ListsSave | null {
   const request = requestOf(state, random)
@@ -387,7 +387,7 @@ export function afterListsSave(
       return { state: { ...state, pending, unknown: true, checked: null }, notices: [] }
     case "failed":
       // A body over the limit of the route shows above the list, and the
-      // review stays open (ADR-040).
+      // review stays open.
       if (outcome.problem.status === 413) {
         return {
           state: { ...state, pending, checked: null, refusal: { problem: outcome.problem, key: null } },
@@ -427,7 +427,7 @@ function requestOf(state: ListsState, random?: Random): { body: ListsBody; key: 
 // An edit of one list. The refusal goes, because it was about the body that
 // the save sent. An edit that leaves the list with no change ends its
 // conflict too, because nothing waits for a pick: the list takes the read
-// that waited (ADR-043).
+// that waited.
 function edit(state: ListsState, name: string, change: Partial<ListDraft>): ListsState {
   const draft = { ...(state.lists[name] ?? EMPTY), ...change }
   const next = { ...state, lists: { ...state.lists, [name]: draft }, refusal: null }
@@ -436,7 +436,7 @@ function edit(state: ListsState, name: string, change: Partial<ListDraft>): List
 }
 
 // The state after the conflict of a list ended. Where no list waits any
-// more, the tag of the read comes with it (ADR-043).
+// more, the tag of the read comes with it.
 function afterWait(state: ListsState, theirs: Theirs): ListsState {
   if (waitingLists(state).length > 0) return state
   const tagged = { ...state, etag: theirs.etag, revision: theirs.revision }

@@ -84,7 +84,7 @@ pub enum ThawStop {
     /// frame from the head reaches past the row. A cut or a remake of the journal does not drop a
     /// standing freeze, and a reset keeps W. Where [`thaw_reaches`] holds, the bound from F is the
     /// cause and a reset is the way out. Else the way out is a thaw with the server stopped and the
-    /// move of the next start, in more than one frame (ADR-312).
+    /// move of the next start, in more than one frame.
     OutOfReach,
 }
 
@@ -110,12 +110,12 @@ impl MovePlan {
     ///   `to` + 1.
     ///
     /// The steps append in one write, but a crash can leave a whole prefix of them, which the next
-    /// start judges before it serves (W8-001). A move writes its row only after its append
-    /// (ADR-198), so that judgment is against the row before the move, and each prefix is a move
+    /// start judges before it serves (W8-001). A move writes its row only after its append,
+    /// so that judgment is against the row before the move, and each prefix is a move
     /// past that row or a serial ahead of it inside the bound. Each step before the last lies
     /// behind `to`, or exactly 2^31 from it, so a prefix is never a serial ahead of `to`. A middle
     /// step can name a serial that the apex served. No incremental answer reads one, because every
-    /// move empties the list of differences of its zone (ADR-195).
+    /// move empties the list of differences of its zone.
     pub fn new(c: u32, to: u32) -> Option<Self> {
         let distance = u64::from(to.wrapping_sub(c));
         let (steps, len) = if distance == 0 {
@@ -186,7 +186,7 @@ impl crate::Zone {
 impl crate::Applied {
     /// This change of the zone `before`, with the serial after it at `serial`: the serial that the
     /// serial witness gives a journal writer, which counts from the row of its apex rather than
-    /// from the serial of the zone before (ADR-194 Decision 7).
+    /// from the serial of the zone before.
     ///
     /// The change removes the SOA of `before`, and adds the SOA that it adds, with its fields and
     /// its lifetime as the change wrote them, at `serial`. A change that held no SOA gets both,
@@ -264,7 +264,7 @@ pub enum WitnessError {
 }
 
 /// Whether `serial` lies inside the bound from `first`: the distance from `first` to `serial`,
-/// modulo 2^32, is less than 2^31 (ADR-194 Decision 1). `first` itself is inside.
+/// modulo 2^32, is less than 2^31. `first` itself is inside.
 pub fn is_inside_bound(serial: u32, first: u32) -> bool {
     serial.wrapping_sub(first) < 1 << 31
 }
@@ -279,7 +279,7 @@ pub fn thaws_past(head: u32, witness: u32) -> bool {
 
 /// Whether some serial lies one frame ahead of the frozen head `head` and ahead of the serial
 /// `witness` of the row, so that a thaw reaches past the row in one frame once a reset gives the
-/// row room (ADR-312). By RFC 1982 order it holds unless `witness` minus `head`, modulo 2^32, is
+/// row room. By RFC 1982 order it holds unless `witness` minus `head`, modulo 2^32, is
 /// 2^31 - 1, 2^31 or 2^31 + 1: below, W plus 1 is one step from H, and above, H plus 1 is one step
 /// past W. Where it does not hold, only a move of more than one frame reaches past the row: a thaw
 /// with the server stopped, and the `SerialMove` of the next start.
@@ -897,7 +897,7 @@ mod tests {
 
     /// What the next start judges where a crash left a whole prefix of a move (W8-001): the zone
     /// serves the last whole step, and the row is the row before the move, because a move writes
-    /// its row after its append (ADR-198). The expected judgments are written by hand. Two steps,
+    /// its row after its append. The expected judgments are written by hand. Two steps,
     /// from C = 2^31 + 1000 past F = W = 1000 to N = 1001: C and the first step 999 move past the
     /// row, and the whole group is ahead of it. Three steps need W = F and N = F + 2^31 - 1, with
     /// C = N + 1: from F = 2^31, C = 0 and the first step F - 1 move past the row, and the second

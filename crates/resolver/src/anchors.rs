@@ -1,6 +1,4 @@
 //! The keys the chain of trust starts from: the root's, built in, and what the server trusts now.
-//!
-//! See `docs/07-dnssec-validation/04-trust-anchors.md`.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -195,7 +193,7 @@ impl TrustAnchors {
     }
 
     /// The anchors as bytes, for the header of a cache snapshot, which a load compares byte for
-    /// byte (`06-advanced-cache/03-persistent-cache.md`).
+    /// byte.
     ///
     /// Two anchors that trust the same keys write the same bytes: the keys go in sorted order, and
     /// a key twice goes once. The key tag stays out, because the key decides it. `Deleted` is a
@@ -234,7 +232,7 @@ const DELETED: u8 = 2;
 /// another as it ends, after the flush that goes with them. While the two differ, the cache holds
 /// answers that the old anchors proved beside the new anchors, so a copy of the cache taken then
 /// has no anchors it was written under. [`Anchors::unchanged`] reads both counts before a copy, and
-/// the first again after it (`07-dnssec-validation/04-trust-anchors.md`).
+/// the first again after it.
 #[derive(Debug)]
 pub struct Anchors {
     now: ArcSwap<TrustAnchors>,
@@ -264,7 +262,7 @@ impl Anchors {
     /// The count of the changes that began, or `None` while a change runs. Two equal counts read
     /// at two times mean that no change began between them, so a reader that read both times
     /// worked under one set of anchors, flush included. The probe of a negative trust anchor reads
-    /// it at its start and its end (`07-dnssec-validation/04-trust-anchors.md`).
+    /// it at its start and its end.
     ///
     /// It reads the count of changes begun, then the count ended, then the count begun again, as
     /// the reader of a sequence lock does. A change that begins between the first two reads moves

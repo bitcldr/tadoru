@@ -1,5 +1,5 @@
 //! The oracle of the fuzz target `dns_client_reply`: what `api::dns_client::convert` must give for
-//! any octets, read here again with `dns-proto` and `zone` (11.03 task 12, review DC-P-012). The
+//! any octets, read here again with `dns-proto` and `zone`. The
 //! target and `tests/regressions/dns_client_reply.rs` share this file, so a replay under
 //! `cargo test` checks what the fuzzer checks.
 //!
@@ -43,7 +43,7 @@ use dns_proto::{
 };
 
 /// The checks on `octets`, or the first that failed: within [`MOST_TEXT`], and within the bound
-/// of text that the first two octets give (review CR-A-005).
+/// of text that the first two octets give.
 pub fn check(octets: &[u8]) -> Result<(), String> {
     holds(octets, &convert(octets, || true))?;
     let most = match octets {

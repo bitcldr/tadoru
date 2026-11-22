@@ -1,9 +1,9 @@
-// The review of a settings form, Review of features/settings/review.tsx, rendered (ADR-088). Its
-// table keeps a short value whole (review RF-A-004 of 07.01 task 10a): a value of a setting breaks
+// The review of a settings form, Review of features/settings/review.tsx, rendered. Its
+// table keeps a short value whole: a value of a setting breaks
 // at any letter (ValueView of features/settings/value.tsx), so in a table of automatic layout the
 // column of a short value shrank to one letter beside a long refusal or a long list, and "24/56"
 // showed as "24/5" and "6". happy-dom has no layout, so the tests read the classes of the table.
-// Each assert compares a text, a number or a boolean, never an element (06-typescript-style.md).
+// Each assert compares a text, a number or a boolean, never an element.
 import assert from "node:assert/strict"
 
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react"

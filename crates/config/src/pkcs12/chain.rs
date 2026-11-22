@@ -3,7 +3,7 @@
 //! signature is checked: the judge of `tadoru/src/certificates.rs` and the client do that.
 //!
 //! **The names.** Each certificate is read in place with the reader of `der`, and its issuer and its
-//! subject are kept as the bytes of the file (decision 665). No SET of a name is decoded, sorted or
+//! subject are kept as the bytes of the file. No SET of a name is decoded, sorted or
 //! encoded again, so two names are the same only where their bytes are, as `webpki` reads them.
 //!
 //! **The places.** A certificate is named by its place: its rank among the certificates of the file,
@@ -41,7 +41,7 @@ impl Opened {
 
     /// The DER of the one PKCS #8 `PrivateKeyInfo` of the file, borrowed from a buffer that is wiped
     /// when `Opened` drops. A caller wraps this borrow as it is, and keeps `Opened` alive while it
-    /// builds a key from it, so no owned copy of the key outlives the buffer unwiped (PB-P-007).
+    /// builds a key from it, so no owned copy of the key outlives the buffer unwiped.
     pub fn key(&self) -> &[u8] {
         &self.key
     }
@@ -60,7 +60,7 @@ impl std::fmt::Debug for Opened {
 /// A certificate of the file that is not on the chain, with why.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeftOut {
-    /// Its DER is byte for byte that of the certificate at `of`, which stands for both (decision 663).
+    /// Its DER is byte for byte that of the certificate at `of`, which stands for both.
     Copy { place: usize, of: usize },
     /// The walk from the leaf never reached it.
     OffChain { place: usize },
@@ -222,7 +222,7 @@ fn order(ders: &[Vec<u8>]) -> Result<(Vec<usize>, Vec<LeftOut>), Unopened> {
         chain.push(next);
         current = next;
     }
-    // Every other certificate is off the chain, a cycle among them too (decision 663).
+    // Every other certificate is off the chain, a cycle among them too.
     left_out.extend(
         (0..certificates.len())
             .filter(|at| !chain.contains(at))

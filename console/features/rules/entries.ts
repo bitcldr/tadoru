@@ -3,7 +3,7 @@
 // gives back, and the filter of the rows. The dialog of a name is in the core
 // (lib/blocking/names.ts). A test holds the members to the
 // schemas BlockingEntry and BlockingRegex of tests/fixtures/openapi.json. The
-// design is in docs/03-filter/04-rules.md (ADR-040).
+// design is in docs/03-filter/04-rules.md.
 
 import type { DevicePolicy } from "../../lib/api/devices.ts"
 import type { Problem } from "../../lib/api/problem.ts"
@@ -100,7 +100,7 @@ export function withMode(inputs: PatternInputs, mode: string): PatternInputs {
 }
 
 // True when the form of a pattern holds something other than what it opened
-// with, so a close asks first (ADR-049). A change that the user takes back is
+// with, so a close asks first. A change that the user takes back is
 // no change: a switch to "Allow" and back, or a group checked off and on,
 // also where the group goes back to another place in the list.
 export function patternEdited(opened: PatternInputs, now: PatternInputs): boolean {

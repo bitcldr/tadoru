@@ -4,12 +4,10 @@
 //! It prints as `<redacted>` in both `Debug` and `Display`, because the way a
 //! secret escapes is a log line somebody added while debugging something else.
 //!
-//! Its drop overwrites the bytes before the memory goes back to the allocator
-//! (`11-console-parity/07-web-service.md`, "The value"). That covers a value the
+//! Its drop overwrites the bytes before the memory goes back to the allocator.
+//! That covers a value the
 //! process lets go. It does not keep a value that is still held out of a core
 //! dump, which is a policy of the process and not of this type.
-//!
-//! See `docs/03-config-store-and-api/10-auth-tokens.md`.
 
 use subtle::ConstantTimeEq as _;
 use zeroize::{Zeroize as _, Zeroizing};

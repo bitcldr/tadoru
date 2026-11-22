@@ -54,7 +54,7 @@ thread_local! {
     /// a test sees what a request does when no lookup runs before the lock (review ZI24-001).
     pub(crate) static LOOKUPS_FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A stall of the next blocking task of this thread at one stage, so a test holds a read or a
-    /// lookup inside its task past the deadline of its handler (review WC-C-002).
+    /// lookup inside its task past the deadline of its handler.
     pub(crate) static STALL: std::cell::Cell<Option<(Stage, Stall)>> =
         const { std::cell::Cell::new(None) };
 }
@@ -445,7 +445,7 @@ pub async fn change(
     body: axum::body::Bytes,
 ) -> Response {
     // Each task that holds the body, or the submission made of it, keeps its charge until it ends,
-    // also past the answer (review IR-K-001).
+    // also past the answer.
     let charge = charge.map(|axum::Extension(charge)| charge);
     let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
         Ok(caller) => caller,
@@ -478,7 +478,7 @@ pub async fn change(
         Ok(submission) => Arc::new(submission),
         Err(answer) => return answer,
     };
-    // A settled repeat answers before it takes a place among the writers (ADR-095 Decision 5).
+    // A settled repeat answers before it takes a place among the writers.
     if let Some(answer) = settled(&state, &submission, charge.clone(), deadline).await {
         return answer::response_of(answer, &id);
     }

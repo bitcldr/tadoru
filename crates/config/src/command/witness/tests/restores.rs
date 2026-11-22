@@ -1,4 +1,4 @@
-//! The serial witness of a restore (task 17b of `01-serial-witness.md`, ADR-317): the preflight
+//! The serial witness of a restore: the preflight
 //! before the mark, the order of the settles, the merge after the files and the mark.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 

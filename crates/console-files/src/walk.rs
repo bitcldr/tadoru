@@ -1,12 +1,12 @@
 //! The parts of the build that touch the disk: the walk of the console that `just build-console` built
-//! and the writer of `files.rs` (`docs/10-web-console/01-console-listener.md`). `build.rs` takes this file with
+//! and the writer of `files.rs`. `build.rs` takes this file with
 //! `#[path]`, as it takes `check.rs`, and the library compiles it only for its tests.
 //!
 //! The walk lists every entry before it reads a body. It holds the bounds of `check` on that list:
 //! 4096 files and directories together, and 64 MiB by the sizes of the metadata. It keeps a list of
 //! the directories still to read, so a deep tree cannot overflow the stack.
 //!
-//! On Unix it follows no link at any step (ADR-030). It holds the root open, and opens each
+//! On Unix it follows no link at any step. It holds the root open, and opens each
 //! directory and each file relative to the directory above it, with `O_NOFOLLOW`. A file opens
 //! with `O_NONBLOCK` too, so a pipe swapped in never makes it wait. Besides the root, it holds at
 //! most three directories open at once, so a wide tree cannot use up the descriptors. It opens each
@@ -1088,7 +1088,7 @@ mod tests {
     }
 
     /// The build script prints the lines of a feature it lacks, so a plain build depends on no
-    /// console path and no variable (ADR-351). Cargo keeps what the script printed beside
+    /// console path and no variable. Cargo keeps what the script printed beside
     /// `OUT_DIR`: in `run/stdout` on 1.100, and in `output` on 1.98. That is a layout of cargo: if
     /// cargo moves the file again, this test fails and says where it looked.
     #[cfg(not(feature = "embed"))]
@@ -1113,7 +1113,7 @@ mod tests {
         assert!(written.is_empty(), "{written:?}");
     }
 
-    /// `build.rs` starts no program: no pnpm, no node, no shell (decision 462). A tripwire on the
+    /// `build.rs` starts no program: no pnpm, no node, no shell. A tripwire on the
     /// text of the code that the build runs, before the tests of each file.
     #[test]
     fn the_build_starts_no_program() {

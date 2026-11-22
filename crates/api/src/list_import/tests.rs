@@ -231,7 +231,7 @@ async fn a_refused_line_names_its_line_and_nothing_lands() {
 }
 
 /// A `;reply=IP` rule where `blocking.toml` names no address keeps its own line, after comments and
-/// blank lines, with `file` `blocking.toml`, and nothing lands (review IR-P-003).
+/// blank lines, with `file` `blocking.toml`, and nothing lands.
 #[tokio::test]
 async fn a_rule_with_no_address_names_its_line() {
     let server = server(Role::Operator, "mode = \"nxdomain\"\n");
@@ -391,7 +391,7 @@ async fn a_file_that_adds_nothing_with_no_key_changes_nothing() {
 }
 
 /// A file that adds nothing, with no key, whose base moves between its plan and its answer: `409`,
-/// with no row and no revision, with and without `If-Match` (review IR-P-001).
+/// with no row and no revision, with and without `If-Match`.
 #[tokio::test]
 async fn a_file_that_adds_nothing_is_held_to_its_base() {
     for (at, with_tag) in [(0, false), (1, true)] {
@@ -496,7 +496,7 @@ async fn a_keyed_file_that_adds_nothing_records_its_command() {
     );
 }
 
-/// What names the command (decision 638, review IR-P-002): the same caller, key, file and `into`
+/// What names the command: the same caller, key, file and `into`
 /// is one command; another file, another `into` and another caller under the key are each new.
 #[tokio::test]
 async fn a_key_names_one_file_into_one_list_for_one_caller() {
@@ -529,7 +529,7 @@ async fn a_key_names_one_file_into_one_list_for_one_caller() {
 }
 
 /// An earlier try of the key that lands while this one plans: this one answers its repeat, with no
-/// counts, and writes nothing (review IR-P-002).
+/// counts, and writes nothing.
 #[tokio::test]
 async fn a_try_of_the_key_that_lands_first_makes_this_one_a_repeat() {
     let server = server(Role::Operator, HOUSE);
@@ -714,7 +714,7 @@ type Headers<'a> = Vec<(&'a str, &'a str)>;
 /// A credential on the socket wins over the kernel's word, also one that proves nobody: a viewer's
 /// token, a malformed `Authorization`, an unknown token, an expired session, a bare session cookie,
 /// a session in a second `Cookie` header and a session without its forgery token are each refused,
-/// before a byte of the body is read, and none falls back to `uid:` (review IR-P-004).
+/// before a byte of the body is read, and none falls back to `uid:`.
 #[tokio::test]
 async fn a_credential_on_the_socket_wins_over_the_kernels_word() {
     let viewer = server(Role::Viewer, HOUSE);
@@ -846,8 +846,7 @@ fn the_row_of_the_guard_takes_the_socket_and_four_mebibytes() {
     assert_eq!(row.body as u64, config::MAX_FILE_BYTES);
 }
 
-/// The title of `invalid-import` is one, for the zone import, the merge of records and this import
-/// (review IR-A-001).
+/// The title of `invalid-import` is one, for the zone import, the merge of records and this import.
 #[test]
 fn invalid_import_has_one_title() {
     let refused = super::unimportable(&config::list_import::Refused {
@@ -859,7 +858,7 @@ fn invalid_import_has_one_title() {
 }
 
 /// A body of 4 MiB of distinct names is `too-many-entries`, and the plan ends at the name past the
-/// bound rather than at the end of the file (review IR-A-002).
+/// bound rather than at the end of the file.
 #[tokio::test]
 async fn a_body_of_distinct_names_past_the_bound_is_too_many() {
     let server = server(Role::Operator, HOUSE);
@@ -944,7 +943,7 @@ async fn imports_that_hold_their_bodies_fill_the_budget() {
 
 /// A blocking task of the import that outlives the answer keeps the bytes of its body: the answer
 /// is `503 out-of-time`, the bytes stay taken while the task holds the body, and they come back
-/// when it ends (review IR-C-001).
+/// when it ends.
 #[tokio::test]
 async fn a_task_past_its_deadline_keeps_the_bytes_of_its_body() {
     let server = server(Role::Operator, HOUSE);
@@ -979,7 +978,7 @@ async fn a_task_past_its_deadline_keeps_the_bytes_of_its_body() {
 }
 
 /// A keyed import whose base moved is `409`, and nothing of it is recorded: the same request with
-/// the same key then lands (review IR-C-002).
+/// the same key then lands.
 #[tokio::test]
 async fn a_keyed_import_whose_base_moved_lands_when_sent_again() {
     let server = server(Role::Operator, HOUSE);
@@ -1001,8 +1000,7 @@ async fn a_keyed_import_whose_base_moved_lands_when_sent_again() {
     assert_eq!(again.body["added"], 1, "{}", again.body);
 }
 
-/// A refusal under a key names the import in its audit row, not the words of its identity
-/// (review IR-A-003).
+/// A refusal under a key names the import in its audit row, not the words of its identity.
 #[tokio::test]
 async fn a_keyed_refusal_names_the_import_in_its_row() {
     let server = server(Role::Operator, HOUSE);

@@ -397,7 +397,7 @@ pub(crate) async fn write_node_secret(
     if let Err(bad) = secret.check(&value) {
         return bad_value(bad).into_response();
     }
-    // The value is a copy of the body, so the ask keeps its charge (task 26e).
+    // The value is a copy of the body, so the ask keeps its charge.
     let keep = charge.map(|axum::Extension(charge)| charge);
     change(&state, actor, secret, SecretChange::Write(value), keep).await
 }
@@ -438,7 +438,7 @@ pub(crate) async fn clear_node_secret(
 }
 
 /// Who asks for a change, as the line of the change names them: the kernel's word on the socket
-/// where no credential arrived (ADR-343 point 10), and otherwise a credential of an admin, with the
+/// where no credential arrived, and otherwise a credential of an admin, with the
 /// forgery token of a session. The guard checks the same first, and this holds the handler to it on
 /// its own. `FromSocket` holds a word of the socket's door alone.
 async fn changer(

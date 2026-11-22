@@ -23,7 +23,7 @@ const wordsOf = (server: KnownServer, provider: keyof typeof WORDS) =>
   `${WORDS[provider]} ${TRANSPORT_WORDS[server.transport]} ${server.does}`
 
 // A copy of the table of the public services, "The known servers", of the design page "The Tools"
-// of the console. The design leaves this repository (decision 918), so the test reads no page of
+// of the console. The design leaves this repository, so the test reads no page of
 // it. A change of the table changes the design page, this copy and PUBLIC_SERVERS together. Each
 // row gives the provider, the addresses, the name of DoT, the URL of DoH and the transports.
 const SOURCE_ROWS: readonly {
@@ -94,7 +94,7 @@ test("the public entries are those of the table of sources, and no others", () =
       row.transports.map((word) => {
         const transport = SCHEMES[word as keyof typeof SCHEMES]
         assert.ok(transport !== undefined, `${row.provider}: ${word} is no transport`)
-        // The URL of the row gives the host and the path of DoH and DoH3 (C77-A-208).
+        // The URL of the row gives the host and the path of DoH and DoH3.
         const url = new URL(row.url)
         if (transport === "udp") return address
         if (transport === "tcp") return `tcp://${address}`
@@ -171,11 +171,11 @@ test("the text of an entry names a port only where it is not the default of its 
 
 test("a listener reads as the gate of the server reads it", () => {
   // A query of this server reaches a listener on a device on lo, not on the device, so such an
-  // entry gives nothing. The device lo is the one that the query arrives on (C77-A-202).
+  // entry gives nothing. The device lo is the one that the query arrives on.
   assert.equal(listenerOf("192.168.1.2:53@eth0", 5300), null)
   assert.equal(listenerOf("[2001:db8::5]:53@vrf-blue", 5300), null)
   assert.deepEqual(listenerOf("127.0.0.1:53@lo", 5300), { address: "127.0.0.1", port: 53 })
-  // The rule of the target refuses a link-local address in every case (C77-A-203).
+  // The rule of the target refuses a link-local address in every case.
   assert.equal(listenerOf("169.254.1.1:53", 5300), null)
   assert.equal(listenerOf("[fe80::1]:53", 5300), null)
   assert.equal(listenerOf("febf::1", 5300), null)

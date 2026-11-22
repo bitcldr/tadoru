@@ -1,13 +1,13 @@
 //! The file sink of the log: the thread `log-file`, which writes each line it is given to the file
 //! of the day, `STATE_ROOT/logs/tadoru-YYYY-MM-DD.log` (`11-console-parity/04-logs-and-stats.md`,
 //! "The log file", task 9, ADR-339). Its module `room` keeps the files within the cap, the days to
-//! keep and the floor of free room (task 10).
+//! keep and the floor of free room.
 //!
-//! `log_file_days` of `node.toml` turns the sink on (task 11): `logging::FileSwitch` starts this
+//! `log_file_days` of `node.toml` turns the sink on: `logging::FileSwitch` starts this
 //! worker at the first revision that wants the file, and the distributor hands it each line, with
 //! its claim in the budget of the queue, which the worker settles once.
 //!
-//! The trust boundary (review LF9-P-006). The state root has the owner and the mode that the start
+//! The trust boundary. The state root has the owner and the mode that the start
 //! of the binary checked. One worker of the process writes the log files. Root and each process of
 //! the service's uid are trusted: the checks below keep a link, a FIFO or a file of another owner
 //! from being followed or written, and do not keep the same uid from changing the files. A mode that
@@ -62,7 +62,7 @@ impl Day {
     }
 
     /// The name of the file of this day, `tadoru-YYYY-MM-DD.log`, where the day is from 1970-01-01
-    /// to 9999-12-31 (review LF9-P-007).
+    /// to 9999-12-31.
     pub(super) fn name(self) -> Option<String> {
         if !(0..=LAST_DAY).contains(&self.0) {
             return None;
@@ -76,7 +76,7 @@ impl Day {
 /// of a test. The day follows the wall clock, for the names of the files. The time that passed
 /// follows a monotonic clock, for the days that this run keeps, the pauses and the warnings, so a
 /// step of the wall clock does not move them (review LC10-P-004). An enum, and no trait, because
-/// only a test has a second source (ADR-006).
+/// only a test has a second source.
 pub(super) enum Today {
     /// The monotonic start of the worker, and the zone whose day the files follow.
     System(std::time::Instant, super::zone::Zone),
@@ -130,8 +130,7 @@ impl Today {
     }
 
     /// The day of the moment at which the worker takes a line, in UTC or in the zone of the log
-    /// lines: the time of the write, and not of the event, so a line of an event just before midnight can land in the next day's file
-    /// (review LF9-P-008).
+    /// lines: the time of the write, and not of the event, so a line of an event just before midnight can land in the next day's file.
     fn day(&self) -> Day {
         match self {
             Self::System(_, zone) => Day::in_zone(SystemTime::now(), zone.offset()),
@@ -236,7 +235,7 @@ fn euid() -> u32 {
     rustix::process::geteuid().as_raw()
 }
 
-/// Call `call` again where a signal cut it (review LF9-A-003).
+/// Call `call` again where a signal cut it.
 fn retried<T>(mut call: impl FnMut() -> rustix::io::Result<T>) -> rustix::io::Result<T> {
     loop {
         match call() {
@@ -261,7 +260,7 @@ fn narrow(
         .map_err(|errno| Refused::Mode(io::Error::from(errno).kind()))
 }
 
-/// The directory `STATE_ROOT/logs`, held open, so each file is opened relative to it (ADR-030).
+/// The directory `STATE_ROOT/logs`, held open, so each file is opened relative to it.
 pub(super) struct LogDir {
     fd: OwnedFd,
 }
@@ -386,7 +385,7 @@ impl DayFile {
 
 /// The last octet of the file `name` of `size` octets, read through a second descriptor, which must
 /// name the same inode as `stat`. Exactly one octet is needed: an end of file at that offset or an
-/// error refuses the file (review LF9-P-005).
+/// error refuses the file.
 fn last_octet(
     dir: &LogDir,
     name: &str,
@@ -403,7 +402,7 @@ fn last_octet(
         )
     })
     // A link or no file at the name is a name that moved since the first open. Any other error is
-    // its own (review LF9-A-002).
+    // its own.
     .map_err(|errno| match errno {
         Errno::LOOP | Errno::NOENT => Refused::Replaced,
         errno => Refused::io(errno),
@@ -443,7 +442,7 @@ impl Write for DayFile {
 }
 
 /// One item of the queue of the thread `log-file`. Each line holds its claim in the budget of this
-/// queue, which the worker settles once, with the outcome of its write (review LF9-P-001, task 11).
+/// queue, which the worker settles once, with the outcome of its write.
 pub(super) enum FileItem {
     /// A line of the log, with its line end.
     Line(Lined),
@@ -452,8 +451,7 @@ pub(super) enum FileItem {
     /// Read the latest command in the cell, which the distributor wrote in the order of the lines
     /// (review LF11-P-002). At most one waits in the queue, in a slot of its own.
     Command(Arc<Commands>),
-    /// The lines of the ring that the file did not get, as it turns on, in a slot of its own
-    /// (task 11, review LG-C-006).
+    /// The lines of the ring that the file did not get, as it turns on, in a slot of its own.
     Replay(Replayed),
 }
 
@@ -521,7 +519,7 @@ pub(super) enum Wish {
     /// Write the files with these limits. A revision with the same limits still clears a refusal
     /// of the day, so a repaired file opens again (review LF11-P-007).
     Open(Limits),
-    /// Write no file: close the file of the day and the directory, and wait (decision 546).
+    /// Write no file: close the file of the day and the directory, and wait.
     /// `kept` carries the limits of an Open that this Closed coalesced with, so the queued lines
     /// before the close see them (decision 550, review LF11-002).
     Closed { kept: Option<Limits> },
@@ -596,9 +594,9 @@ pub(super) struct Counts {
     pub(super) failed: AtomicU64,
     /// A warning that a day's file was refused.
     pub(super) warnings: AtomicU64,
-    /// A line that the cap, the floor of free room or unknown sizes kept out (task 10).
+    /// A line that the cap, the floor of free room or unknown sizes kept out.
     pub(super) full: AtomicU64,
-    /// A line too large for the room above the floor, counted apart from `full` (decision 540).
+    /// A line too large for the room above the floor, counted apart from `full`.
     pub(super) too_large: AtomicU64,
     /// A file that the cap or the prune by days deleted.
     pub(super) deleted: AtomicU64,
@@ -609,7 +607,7 @@ pub(super) struct Counts {
 /// The worker of the file sink. In production nobody joins it, so a shutdown never waits on a
 /// write that stalls, and the lines still in its queue at the exit are lost with no count, as
 /// ADR-326 says. One worker per process writes the files, so no two of them append to one file or
-/// repair its tail at once (review LF9-P-003).
+/// repair its tail at once.
 pub(super) struct FileWorker {
     /// The counts of the worker, which the tests read. The metric counts come from the claims.
     #[cfg_attr(
@@ -623,7 +621,7 @@ pub(super) struct FileWorker {
 
 /// Start the thread `log-file`, which opens `STATE_ROOT/logs` and each file of a day on its own
 /// thread, and writes each line of `receiver`. A thread that cannot start gives its error, and the
-/// receiver drops (review LF9-P-004).
+/// receiver drops.
 pub(super) fn spawn_file(
     state_root: PathBuf,
     receiver: Receiver<FileItem>,
@@ -698,9 +696,9 @@ struct Worker {
     /// The day whose file was refused, which takes no line until the day changes.
     refused: Option<Day>,
     /// A line since the last barrier was refused or failed. Apart from any `Out`, so a new day
-    /// keeps it (review LF9-P-002).
+    /// keeps it.
     failed_since: bool,
-    /// The cap, the prune and the floor of free room (task 10).
+    /// The cap, the prune and the floor of free room.
     room: room::Room,
     /// The revision of the last command that the worker applied.
     applied: u64,
@@ -725,7 +723,7 @@ impl Worker {
                 Err(TryRecvError::Disconnected) => break,
                 Err(TryRecvError::Empty) => {
                     // Closed, and the lines before the close are written: the descriptors go now,
-                    // so none stays open on a file that nothing writes (decision 546).
+                    // so none stays open on a file that nothing writes.
                     if self.closed && (self.held.is_some() || self.dir.is_some()) {
                         self.close();
                     }
@@ -788,7 +786,7 @@ impl Worker {
         }
     }
 
-    /// Write one line, and give the reason where it is lost (decision 546).
+    /// Write one line, and give the reason where it is lost.
     fn write(&mut self, line: &[u8]) -> Option<Loss> {
         let day = self.today.day();
         self.turn_to(day);

@@ -108,7 +108,7 @@ export type RowItem = "edit" | "moveUp" | "moveDown" | "download" | "uploadNew" 
 // the row allows. The rule needs no report of the source.
 // - "Download the file" reads the file of the running revision, so it needs
 //   a path in the read. Every role reads it, so a viewer
-//   sees a menu with this item alone (ADR-007).
+//   sees a menu with this item alone.
 // - An uploaded list of the read takes "Upload a new version" and "Delete",
 //   and never "Remove"
 //   (ADR-069.6): a removal through the draft leaves its file in the

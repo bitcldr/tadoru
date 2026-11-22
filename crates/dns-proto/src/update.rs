@@ -4,8 +4,8 @@
 //! The prerequisite and update sections hold records whose class says what they mean, and a record
 //! of class ANY carries no data. [`Message::parse`](crate::Message::parse) reads every record with
 //! its data, so it refuses the empty A record of a deletion. [`Update::parse`] reads those two
-//! sections by the rule of the section and the class instead
-//! (`09-authoritative-zones/05-dynamic-updates.md`). Each rule it holds is a format rule of the RFC,
+//! sections by the rule of the section and the class instead.
+//! Each rule it holds is a format rule of the RFC,
 //! and its refusal is FORMERR. What the records mean against a zone, and every other code of the
 //! answer, belong to `zone`.
 
@@ -178,8 +178,7 @@ impl<'a> Update<'a> {
     }
 
     /// The same update, owning every name and every record, so it outlives the packet. The query
-    /// path reads an update, and the command applier applies it after the packet is gone
-    /// (`09-authoritative-zones/05-dynamic-updates.md`).
+    /// path reads an update, and the command applier applies it after the packet is gone.
     pub fn into_owned(self) -> Update<'static> {
         Update {
             id: self.id,
@@ -207,8 +206,7 @@ impl<'a> Update<'a> {
 
 impl Update<'static> {
     /// An update of the zone `zone`, of class IN, that makes `changes` in order and names no
-    /// prerequisite. The server writes such an update for itself, as the record of an ACME challenge
-    /// (ADR-082).
+    /// prerequisite. The server writes such an update for itself, as the record of an ACME challenge.
     ///
     /// It is written as a message of RFC 2136 and read back by [`Update::parse`], so it holds every
     /// rule of the format that an update from the wire holds. An add keeps its record. A deletion of

@@ -1,4 +1,4 @@
-//! The serve gate (ADR-194, `docs/12-zone-replication/01-serial-witness.md`, "The serve gate").
+//! The serve gate.
 //!
 //! Every move of a zone from not serving to serving judges its candidate serial and digest against
 //! the row of its apex first. `Same` serves. `Ahead` serves once its row is written. `MovePast`
@@ -24,7 +24,7 @@ pub(in crate::command) enum WaitKind {
     /// Its serial moves past its row by a `SerialMove`, which the queue runs.
     Move,
     /// It is frozen, and a freeze holds every writer: `tadoru zone thaw --serial-bump` moves it
-    /// in the frame of the thaw, whose generation ends the wait (task 10e). No move is queued.
+    /// in the frame of the thaw, whose generation ends the wait. No move is queued.
     Frozen,
     /// Its move waits for the result of a change of records that the zone owes (ADR-095 Decision
     /// 6), the command where it is known. The settle of that result wakes it (W8-003).
@@ -58,7 +58,7 @@ pub(in crate::command) struct Wait {
     pub(in crate::command) revision: u64,
     /// The head that the replay of the last generation gave the zone, where its head stayed
     /// `Unsettled` through it because the zone owed the result of a change of records. Once that
-    /// result settles, the head comes back from it where everything agrees (ADR-300). A change of
+    /// result settles, the head comes back from it where everything agrees. A change of
     /// the kind of the wait keeps it.
     pub(in crate::command) replayed: Option<Head>,
 }
@@ -253,7 +253,7 @@ impl BoundLine {
 
 /// The reason of a stop `stop` that the gate gives `zone` at its candidate serial `candidate`,
 /// judged against `row`, frozen where `frozen`: [`stop_text`], and for a frozen zone at the bound
-/// that no frame from its head reaches past its row, the thaw with the server stopped (ADR-312).
+/// that no frame from its head reaches past its row, the thaw with the server stopped.
 /// The gate and the answer of a statement of a freeze state share it.
 pub(in crate::command) fn judged_stop_reason(
     zone: &zone::Zone,
@@ -511,7 +511,7 @@ impl ConfigManager {
     }
 
     /// Drop the wait of each zone that `snapshot`, once published, no longer holds, as the stops
-    /// go. A zone made again under the id is another zone, which a generation judges (task 9). A
+    /// go. A zone made again under the id is another zone, which a generation judges. A
     /// zone turned off keeps its wait, so it waits again once it is turned on.
     pub(in crate::command) fn forget_gone_waits(&self, snapshot: &crate::live::Snapshot) {
         let mut held = self.witness_lock();

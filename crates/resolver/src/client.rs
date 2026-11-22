@@ -4,8 +4,6 @@
 //! not choose. The parser in phase 01 assumes every packet is hostile; the job
 //! here is to decide which hostile packet is pretending to be the answer we
 //! asked for.
-//!
-//! See `docs/02-forwarder-and-cache/01-upstream-client.md`.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
@@ -74,12 +72,11 @@ pub struct Exchange {
     /// an answer, a failure code, a reply in another case, a stream reply cut short, or a datagram
     /// with TC before the stream that followed it. The rest of an upstream reads it, because a
     /// server that replied is there, whatever the exchange ended in. A truncated datagram followed
-    /// by a stream that timed out is such an exchange, and its last error alone said silence
-    /// (`02-forwarder-and-cache/05-latency-based-selection.md`).
+    /// by a stream that timed out is such an exchange, and its last error alone said silence.
     pub replied: bool,
     /// Whether a datagram of this exchange with an OPT record that offered more than 1232 bytes
     /// got no reply until its deadline. The walk asks such an address once more at 1232 where no
-    /// other address of the zone is left (`11-console-parity/06-transport-settings.md`, task 9c).
+    /// other address of the zone is left.
     pub lost_large: bool,
 }
 
@@ -214,7 +211,7 @@ pub struct Sends {
     /// The deadline of the exchange is a whole timeout of the client from its send, so a datagram
     /// that waits until it heard nothing for that long. Only such a loss marks its server in the
     /// [`PayloadMarks`] of the client: a wait that the deadline of the question cut short says
-    /// nothing about the path (decision 433). False unless the caller that chose the deadline says
+    /// nothing about the path. False unless the caller that chose the deadline says
     /// so.
     uncut: bool,
     /// A race dropped this exchange at the win of another (`Race::settle`), so a connection that
@@ -509,8 +506,7 @@ impl Drop for SendPermit<'_> {
 
 /// The encrypted transports and their connections, which outlive a revision of the
 /// configuration. The binary makes one value for the whole run and hands a clone to the client of
-/// each revision, so a revision that keeps an upstream keeps its open connection
-/// (`08-encrypted-transports/04-encrypted-forwarders.md`).
+/// each revision, so a revision that keeps an upstream keeps its open connection.
 ///
 /// A clone shares the connections.
 #[derive(Clone)]
@@ -543,8 +539,7 @@ impl Encrypted {
     }
 
     /// Put the outbound rules of a revision in force for the next connect of every transport: the
-    /// source ports that `exclude_ports` leaves, and the addresses of `outbound_addresses`
-    /// (`05-recursive-resolver/09-outbound-network.md`).
+    /// source ports that `exclude_ports` leaves, and the addresses of `outbound_addresses`.
     pub fn set_rules(&self, excluded: &[std::ops::RangeInclusive<u16>], sources: &[IpAddr]) {
         let rules = Outbound {
             ports: PortSet::excluding(excluded).map(std::sync::Arc::new),
@@ -605,25 +600,24 @@ pub struct UpstreamClient {
     /// EDNS.
     edns: bool,
     /// Whether this server validates. DO and CD then go on every query, and no retry drops the OPT
-    /// record (`07-dnssec-validation/01-chain-of-trust.md`).
+    /// record.
     dnssec: bool,
     sockets: SocketBudget,
     /// The servers known not to copy the case of the question, where the case is randomised at
     /// all. `None` sends every name in the case the caller wrote. Shared by every clone, so the
-    /// walk and the forwarding path learn one table (`05-recursive-resolver/04-case-randomization.md`).
+    /// walk and the forwarding path learn one table.
     case: Option<std::sync::Arc<CaseMarks>>,
     /// The source ports a query socket may take, where an operator excluded some. `None` leaves
     /// the kernel to pick from its own range.
     ports: Option<std::sync::Arc<PortSet>>,
-    /// The addresses a query goes out from, or empty for the kernel's choice
-    /// (`05-recursive-resolver/09-outbound-network.md`).
+    /// The addresses a query goes out from, or empty for the kernel's choice.
     sources: std::sync::Arc<[IpAddr]>,
     /// The encrypted transports, or `None` where this client speaks plain DNS alone. A query to
     /// an encrypted upstream then fails with `no_transport`.
     encrypted: Option<Encrypted>,
     /// The connections to the `tcp://` upstreams, shared by the clones of this client. A builder
     /// that changes the outbound rules or the budget gives the client a new pool, so a connection
-    /// never serves a client with other rules (`11-console-parity/05-resolver-and-forwarders.md`).
+    /// never serves a client with other rules.
     tcp: crate::tcp::Tcp,
     /// The servers known to refuse the OPT record, by address and transport, or `None` where this
     /// client keeps no such memory. The pipeline gives the forwarding clients one table for the
@@ -631,11 +625,11 @@ pub struct UpstreamClient {
     edns_marks: Option<std::sync::Arc<EdnsMarks>>,
     /// The servers that lost a large datagram, by address and port, or `None` where this client
     /// keeps no such memory. The pipeline gives the forwarding clients and the walk's client one
-    /// table for the life of its service (`11-console-parity/06-transport-settings.md`, task 9f).
+    /// table for the life of its service.
     payload_marks: Option<std::sync::Arc<PayloadMarks>>,
     /// The password of the outbound proxy, which a connection through a proxy with a user sends.
-    /// The binary gives the client of each revision a clone of one handle for the run
-    /// (`11-console-parity/08-outbound-proxy.md`). The default holds none.
+    /// The binary gives the client of each revision a clone of one handle for the run.
+    /// The default holds none.
     password: ProxyPassword,
     /// A gate for tests alone, which each stream after a truncated datagram waits at once it holds
     /// its permit and its socket, and before it connects (review WG2-07).
@@ -752,8 +746,8 @@ impl Default for UpstreamClient {
 impl UpstreamClient {
     /// How long one attempt waits before giving up.
     ///
-    /// The whole resolution gets 3 seconds inside the pipeline's 4
-    /// (`docs/02-forwarder-and-cache/01-upstream-client.md`), so one attempt
+    /// The whole resolution gets 3 seconds inside the pipeline's 4,
+    /// so one attempt
     /// gets less than that or a single dead upstream spends the budget.
     pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -797,7 +791,7 @@ impl UpstreamClient {
     }
 
     /// Ask a server that refused the OPT record without one for five minutes, over the transport
-    /// it refused it on, reading and writing `marks` (`02-forwarder-and-cache/01-upstream-client.md`).
+    /// it refused it on, reading and writing `marks`.
     #[must_use]
     pub fn with_edns_marks(mut self, marks: std::sync::Arc<EdnsMarks>) -> Self {
         self.edns_marks = Some(marks);
@@ -941,7 +935,7 @@ impl UpstreamClient {
 
     /// Spend `budget`, which other clients can share. The client of each revision takes the
     /// budget of the run, so the connections that outlive a revision count against the one
-    /// allowance (`08-encrypted-transports/04-encrypted-forwarders.md`).
+    /// allowance.
     #[must_use]
     pub fn with_budget(mut self, budget: SocketBudget) -> Self {
         self.sockets = budget;
@@ -969,7 +963,7 @@ impl UpstreamClient {
     /// Whether the first address of `upstream` has an open pooled connection, so a query to it
     /// takes no new socket. A UDP upstream has none, and neither has a TCP address that opens a
     /// connection for each query: each of their queries binds a socket. A `tcp://` address needs
-    /// no encrypted transport for its pool (review TF-P-002).
+    /// no encrypted transport for its pool.
     /// An open pooled connection for the first address of the `tcp://` upstream `upstream`, for a
     /// test of a move to a connection that is open. The connection lives as long as the stream
     /// that this answers.
@@ -1119,7 +1113,7 @@ impl UpstreamClient {
         // data, or a chain past sixteen links: a client would read one of two answers, or names no
         // rule of this server read, and the scrub, the cache and the blocking test would each mend
         // it a different way. So it is read here, on the reply as it arrived, before the validation,
-        // the cache and every client see it (`04-blocking-and-first-deploy/08-cname-cloaking.md`).
+        // the cache and every client see it.
         // A reply that carries a failure code is not read: its records are not an answer. Every
         // other code is, YXDOMAIN among them, because the pipeline validates and serves its
         // records as it does those of an answer. The first version read NOERROR and NXDOMAIN
@@ -1296,8 +1290,7 @@ impl UpstreamClient {
         // one forged FORMERR from off the path is enough to cause that.
         //
         // Never for an encrypted upstream either. A query without EDNS has no OPT record to hold
-        // the padding of the encrypted transports, so the refusal is a failure of that upstream
-        // (`08-encrypted-transports/04-encrypted-forwarders.md`).
+        // the padding of the encrypted transports, so the refusal is a failure of that upstream.
         //
         // Never for a query with a client subnet option, which the retry would drop with the
         // record. The refusal stands as it came, as it does for a query with DO.
@@ -1558,7 +1551,7 @@ impl UpstreamClient {
         // A peer goes out only by a route that its transport takes. A name on a direct route, and a
         // route through a proxy for a transport that a proxy does not carry, fail here, before the
         // allowance, the budget, a socket or a pool slot is taken, so they charge nothing and the
-        // next upstream is asked (`08-outbound-proxy.md`).
+        // next upstream is asked.
         if let Err(error) = routable(request, address, protocol) {
             return Attempted::unsent(error);
         }
@@ -1576,7 +1569,7 @@ impl UpstreamClient {
                 };
                 // The datagram offers what the question offers now: 1232 at most, once a datagram
                 // of it that offered more was lost (RFC 6891 section 6.2.5), and 1232 at most to a
-                // server that lost one in the last minute (task 9f). The stream after a truncated
+                // server that lost one in the last minute. The stream after a truncated
                 // reply keeps the size of the client, because a stream is not fragmented.
                 let target = address.peer();
                 let marked = self.marked(sending, request, protocol, target);
@@ -1596,7 +1589,7 @@ impl UpstreamClient {
                 permit.done();
                 // A reply longer than one packet of 1500 bytes carries came through the path in
                 // fragments, so its server loses its mark: what arrived counts, not what its OPT
-                // record says (decision 436).
+                // record says.
                 let reply = reply.map(|(answer, length)| {
                     if PayloadMarks::proves_fragments(at, length)
                         && let Some(marks) = &self.payload_marks
@@ -1636,7 +1629,7 @@ impl UpstreamClient {
                         }
                         // Each server whose own datagram was lost is marked, not only the one
                         // whose loss started the fallback of the question. Only where the wait ran
-                        // the whole timeout that the caller chose (decision 433).
+                        // the whole timeout that the caller chose.
                         if lost
                             && sends.uncut
                             && let Some(marks) = &self.payload_marks
@@ -2241,7 +2234,7 @@ pub(crate) async fn bind_ephemeral(
 }
 
 /// A datagram socket for `target` by the source rule of a NOTIFY, a sibling of [`bind_ephemeral`]
-/// with no fall back (`12-zone-replication/04-notify.md`, ADR-313).
+/// with no fall back.
 ///
 /// Where `local` names no source, the system picks the address, as for every query. Else the source
 /// is the first of `local` in the family of `target`. A list with none of that family is
@@ -2400,8 +2393,7 @@ fn with_name<'r>(request: &Request<'_>, name: &Name<'r>) -> Request<'r> {
 
 /// The bytes of `query` for an encrypted upstream, padded to a block of 128 octets (RFC 8467
 /// section 4.1). A query on DoT, DoH or DoQ always carries an OPT record, because an encrypted
-/// exchange never falls back without one, so the padding option always has a record to go in
-/// (`08-encrypted-transports/05-padding.md`).
+/// exchange never falls back without one, so the padding option always has a record to go in.
 fn padded_query(query: &Message<'_>, target: &Destination) -> Result<Vec<u8>, UpstreamError> {
     let mut body = Vec::new();
     query
@@ -2519,7 +2511,7 @@ pub(crate) fn socket_error(address: &Destination, source: std::io::Error) -> Ups
 /// a name, which only a SOCKS5 proxy reaches, and for an address whose route is a proxy. The one
 /// place that reads a socket out of a peer for a direct connect, so no transport opens a socket to
 /// a name or looks one up, and none goes direct where its route says a proxy: UDP, the TCP of one
-/// query, DoQ and HTTP/3 read their socket here (`11-console-parity/08-outbound-proxy.md`).
+/// query, DoQ and HTTP/3 read their socket here.
 pub(crate) fn direct(address: &UpstreamAddress) -> Result<SocketAddr, UpstreamError> {
     match (address.route(), address.peer()) {
         (tadoru_core::Route::Direct, Destination::Address(socket)) => Ok(*socket),
@@ -2566,8 +2558,7 @@ pub(crate) mod dialed {
 ///
 /// A request with a client subnet fails on such a route too. The walk alone sends the option, and
 /// every address of the walk is direct, so no caller meets this today. The option names the network
-/// of the clients, which a route through a proxy, such as Tor, is there to hide
-/// (`08-outbound-proxy.md`, "What fails, and how").
+/// of the clients, which a route through a proxy, such as Tor, is there to hide.
 fn routable(
     request: &Request<'_>,
     address: &UpstreamAddress,
@@ -2580,8 +2571,7 @@ fn routable(
         tadoru_core::Route::Direct => direct(address).map(drop),
         tadoru_core::Route::Proxy { .. } if request.client_subnet.is_some() => Err(unrouted()),
         // A name goes through SOCKS5 alone, which `Upstream::routed` holds already. An HTTP proxy
-        // resolves a name itself, and for a name under `onion` it can ask the public DNS
-        // (decision 581).
+        // resolves a name itself, and for a name under `onion` it can ask the public DNS.
         tadoru_core::Route::Proxy { proxy, .. }
             if matches!(address.peer(), Destination::Name { .. })
                 && proxy.kind() != tadoru_core::ProxyKind::Socks5 =>
@@ -3314,7 +3304,7 @@ mod tests {
     }
 
     /// A query to an encrypted upstream is padded to a block of 128 octets, with the padding option
-    /// last in its OPT record (`08-encrypted-transports/05-padding.md`).
+    /// last in its OPT record.
     #[tokio::test]
     async fn a_query_to_an_encrypted_upstream_is_padded() {
         use crate::dot::tests::{NAME, peer, read_frame, write_frame};
@@ -3386,8 +3376,7 @@ mod tests {
 
     /// A name server is asked what it holds, so the query carries RD clear.
     ///
-    /// Asking an authoritative server to recurse is a question it cannot answer, and some refuse it
-    /// (`05-recursive-resolver/01-iterative-resolution.md`).
+    /// Asking an authoritative server to recurse is a question it cannot answer, and some refuse it.
     #[tokio::test]
     async fn a_name_server_is_asked_with_recursion_clear() {
         let upstream = FakeUpstream::bind().await;
@@ -3485,7 +3474,7 @@ mod tests {
     /// A datagram with TC and then a stream that never answers is an exchange whose server
     /// replied, though its last error is a timeout. The rest of an upstream reads silence from an
     /// exchange that heard nothing, and that last error alone would have rested a server that
-    /// answers every small question (`05-latency-based-selection.md`).
+    /// answers every small question.
     ///
     /// The control is a server that answers nothing at all: the same timeout, and no reply. Break:
     /// drop `sends.hear` after the datagram, and the first assertion fails.

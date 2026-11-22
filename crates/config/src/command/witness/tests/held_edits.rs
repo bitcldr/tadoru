@@ -199,7 +199,7 @@ fn the_start_holds_the_edit_of_a_zone_whose_journal_is_gone() {
 }
 
 /// A start that holds no serial witness takes the same edit, as phase 09 does: the hold is a part of
-/// the stop of the witness (ADR-309). The control is the first test, whose start holds the witness.
+/// the stop of the witness. The control is the first test, whose start holds the witness.
 /// Break: a hold with no witness held.
 #[test]
 fn a_start_with_no_witness_takes_the_edit() {
@@ -320,7 +320,7 @@ fn cut_lab(dir: &tempfile::TempDir) {
 }
 
 /// A command of the running server is refused for a zone whose freeze state is in doubt, as for a
-/// frozen zone (decision 93): an edit of its records and a delete of the zone each leave the
+/// frozen zone: an edit of its records and a delete of the zone each leave the
 /// revision and the configuration root as they were, and name the statement. The control: after
 /// `settle-freeze --not-frozen` with the server stopped and a start, both land. Break: commands
 /// that pass the hold, as the first build of task 12h let them.

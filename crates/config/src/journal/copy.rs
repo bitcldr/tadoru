@@ -1,5 +1,5 @@
-//! The copy of a cut (ADR-079): `updates.jnl.new` with the header of the cut, then each frame that
-//! the cut keeps, as the journal it cuts holds it, as the prune copies its frames (ADR-151 point 1).
+//! The copy of a cut: `updates.jnl.new` with the header of the cut, then each frame that
+//! the cut keeps, as the journal it cuts holds it, as the prune copies its frames.
 //! The writer writes no kept frame again, so a frame that an older build wrote past
 //! `zone::journal::MAX_FRAME` is kept too (review JFFP-008 of `10-dynamic-updates-later.md`).
 
@@ -22,7 +22,7 @@ thread_local! {
 }
 
 // A build without debug assertions holds no hook above. A twin of its name makes such a build
-// fail to compile where the gate is lost (`04-command-write-path.md`).
+// fail to compile where the gate is lost.
 #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
 thread_local! {
     #[allow(dead_code)]

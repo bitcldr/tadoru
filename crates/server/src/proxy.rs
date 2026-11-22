@@ -1,5 +1,4 @@
-//! The reader of the PROXY protocol header of HAProxy, versions 1 and 2
-//! (`08-encrypted-transports/07-proxy-protocol.md`).
+//! The reader of the PROXY protocol header of HAProxy, versions 1 and 2.
 //!
 //! A load balancer puts the header in front of the data it relays, to name the client. This file
 //! reads it and nothing else: no IO and no async code, the same rule as `dns-proto`. It never asks
@@ -111,8 +110,8 @@ pub enum Start {
     NotAHeader,
 }
 
-/// How `input` starts, for the check of a source that the list does not name
-/// (`08-encrypted-transports/07-proxy-protocol.md`). A datagram arrives whole, so `Unclear` means
+/// How `input` starts, for the check of a source that the list does not name.
+/// A datagram arrives whole, so `Unclear` means
 /// a datagram too short to be either.
 pub fn start(input: &[u8]) -> Start {
     const V1: &[u8] = b"PROXY ";

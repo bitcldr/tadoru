@@ -1,5 +1,5 @@
 //! `tadoru zone import --merge`: a zone file merged into a zone that exists, through the merge
-//! route over the socket (11.01 task 26b, ADR-334 point 10).
+//! route over the socket.
 //!
 //! The command reads the version of the records, sends the text of the file with that version as
 //! `If-Match` and a random key of its own as `Idempotency-Key`, and prints the counts of the

@@ -1,6 +1,6 @@
 // 07.01 task 2: the section "Query log store" of This node in its two states,
 // a node whose query log lives on the disk and a node whose query log lives in
-// memory. Both settings carry x-restart in the schema (decision 785), so a
+// memory. Both settings carry x-restart in the schema, so a
 // change of either says "Applies after a restart" until the check answers.
 // The check of the server then names in waits_for_restart only the changes
 // that wait: telemetry_storage where the place differs from the place of the

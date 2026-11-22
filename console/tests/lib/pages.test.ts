@@ -1,5 +1,5 @@
 // lib/pages.ts: the pages of a list that the console holds whole. The devices
-// and the records of a zone page with these functions (07.07 task 11).
+// and the records of a zone page with these functions.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 

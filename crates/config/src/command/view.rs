@@ -1,4 +1,4 @@
-//! The state of each zone, published beside the live snapshot (`09-authoritative-zones/07-zone-types.md`).
+//! The state of each zone, published beside the live snapshot.
 //!
 //! A reader of the zones takes no lock of the applier. It loads one pointer, a [`ZoneView`], that
 //! holds a snapshot and the state of each zone in it, published together. So a reader gets the
@@ -44,18 +44,18 @@ pub struct ZoneView {
     /// What the states were built from, or `None` where a writer panicked under the lock. The
     /// next writer then builds the view again, whatever changed.
     built: Option<Built>,
-    /// What names the record of the revision of the snapshot (ADR-099). `None` where the record
+    /// What names the record of the revision of the snapshot. `None` where the record
     /// does not read.
     identity: Option<[u8; 32]>,
     /// What the version of the records of each zone with a head `At` names of the head
     /// ([`ZoneView::records_version`]).
     heads: BTreeMap<zone::ZoneId, VersionHead>,
     /// The times of the records of each zone whose times this process knows, with the point of
-    /// each (ADR-307 Decision 10). A change makes a new map for its zone alone.
+    /// each. A change makes a new map for its zone alone.
     times: BTreeMap<zone::ZoneId, Arc<super::record_times::KnownTimes>>,
 }
 
-/// What the version of the records of a zone names of a head `At` (ADR-095 Decision 7): the
+/// What the version of the records of a zone names of a head `At`: the
 /// zone at its files, where the snapshot serves them, or the journal that it serves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VersionHead {
@@ -109,7 +109,7 @@ struct Built {
     heads: u64,
     at_files: u64,
     /// The changes of the times of the records, so a write, a failed write and the judgment of the
-    /// start each build a new view (ADR-307 Decision 10).
+    /// start each build a new view.
     times: u64,
 }
 
@@ -209,7 +209,7 @@ fn head_in(
 
 /// The version of the records of zone `id` that the record `record` of a revision gives, were its
 /// head the place `place` of that revision with the history `history` of its journal and the
-/// header base `header_base` (ADR-095 Decision 7): the version that the view of that revision
+/// header base `header_base`: the version that the view of that revision
 /// gives once the head is there. `listed` says whether the record lists the zone at its files with
 /// no anchor. `None` where the record holds no file of the zone. The recovery of a start builds the
 /// answer of a change from it, with the files of the revision of its row (task 8b1c).
@@ -262,7 +262,7 @@ impl ZoneView {
         self.identity
     }
 
-    /// The version of the inputs of the records of zone `id` in this view (ADR-095 Decision 7),
+    /// The version of the inputs of the records of zone `id` in this view,
     /// opaque to a client, or `None` where the records that the zone serves are not known: the
     /// states do not read, the snapshot holds the zone stopped for its journal, an append or a
     /// publish did not finish, or the view lacks an input. A zone stopped for its journal has none
@@ -320,9 +320,9 @@ impl ZoneView {
     }
 
     /// The times of the records of zone `id`, where they are the times of the records of this
-    /// view: the version of their point is the version of the zone here (ADR-307 Decision 10).
+    /// view: the version of their point is the version of the zone here.
     /// The page reads a time of a record from it where the lifetime and the off flag of the row
-    /// are those of the record (task 6).
+    /// are those of the record.
     pub fn times_of(&self, id: &zone::ZoneId) -> Option<&super::record_times::KnownTimes> {
         let times = self.times.get(id)?;
         let point = times.point.as_ref()?;
@@ -331,10 +331,10 @@ impl ZoneView {
         (point.version == version_octets(id, files, head)).then_some(times.as_ref())
     }
 
-    /// The point of the times of zone `id` in this view (ADR-307 Decision 3): the version of its
+    /// The point of the times of zone `id` in this view: the version of its
     /// records, the revision and the identity of its record, the digest of its files and its head.
     /// The head is the head that the version names, so a checkpoint, which puts the head in the
-    /// files, gives the same point before a restart and after it (review RT3-P-001). `None` where
+    /// files, gives the same point before a restart and after it. `None` where
     /// the zone has no version, or the record of the revision does not read.
     pub(super) fn times_point(&self, id: &zone::ZoneId) -> Option<state::record_times::TimesPoint> {
         let head = self.head_of_version(id)?;
@@ -384,7 +384,7 @@ impl ZoneView {
 }
 
 /// The version of the records of zone `id` with the files `files` of its directory, each with its
-/// digest, in the order of the paths, and `head` (ADR-095 Decision 7).
+/// digest, in the order of the paths, and `head`.
 fn version_with(
     id: &zone::ZoneId,
     files: &[(std::path::PathBuf, [u8; 32])],
@@ -680,7 +680,7 @@ impl ConfigManager {
     }
 
     /// A build without debug assertions holds no hook above. A twin of its name makes such a build
-    /// fail to compile where the gate is lost (`04-command-write-path.md`).
+    /// fail to compile where the gate is lost.
     #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
     #[allow(dead_code)]
     fn publish_view_for_tests(&self) {}
@@ -709,7 +709,7 @@ impl ZoneView {
     }
 
     /// A build without debug assertions holds no hook above. A twin of its name makes such a build
-    /// fail to compile where the gate is lost (`04-command-write-path.md`).
+    /// fail to compile where the gate is lost.
     #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
     #[allow(dead_code)]
     fn for_tests() {}
@@ -740,7 +740,7 @@ impl ZoneView {
     }
 
     /// A build without debug assertions holds no hook above. A twin of its name makes such a build
-    /// fail to compile where the gate is lost (`04-command-write-path.md`).
+    /// fail to compile where the gate is lost.
     #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
     #[allow(dead_code)]
     fn with_times_for_tests() {}
@@ -891,7 +891,7 @@ mod tests {
         zone.export()
     }
 
-    /// The version names what the records of a zone are made from (ADR-095 Decision 7). The same
+    /// The version names what the records of a zone are made from. The same
     /// view gives the same version. A record of the same revision with another nonce, as after a
     /// restore that brings the revision number back, gives the same version where the files and
     /// the journal are the same. A zone that the view does not hold has none.
@@ -1040,7 +1040,7 @@ mod tests {
 
     /// A zone that `zone.toml` turns off and that the start stops for its journal is named
     /// [`ZoneState::Off`] in its state, with the reason of the switch, as a zone turned off is.
-    /// The snapshot holds an empty zone in its place, so it has no version (ADR-095 Decision 7). A
+    /// The snapshot holds an empty zone in its place, so it has no version. A
     /// zone turned off whose journal reads keeps its version, and so does the same zone after a
     /// start.
     #[test]
@@ -1359,7 +1359,7 @@ mod tests {
         "a remake and a start",
     ];
 
-    /// Two states of one zone with one version serve the same records (ADR-095 Decision 7), over
+    /// Two states of one zone with one version serve the same records, over
     /// random runs of every change that the version names or passes over: an update of the zone
     /// and of another zone, a revision of another file, an edit of `zone.toml`, a checkpoint, a
     /// rollback, a start, a freeze and a thaw, turning the zone off and on, and a cut and a remake
@@ -1528,7 +1528,7 @@ mod tests {
 
     /// The identity of the record of the running revision comes from the view, and it is the one
     /// that the ledger gives. A record that changed under the view, which no code writes, is read
-    /// again only by a view built again. A revision with no record has none (ADR-099).
+    /// again only by a view built again. A revision with no record has none.
     #[cfg(debug_assertions)]
     #[test]
     fn the_identity_of_a_record_comes_from_the_view_or_the_ledger() {

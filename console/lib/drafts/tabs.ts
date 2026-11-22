@@ -1,6 +1,6 @@
 // The rules of the tabs of a settings page: the tabs of a file, the tab of a
 // setting, the mark of each tab, and the tab of the ?tab= parameter. The
-// groups are TABS in fields.ts (ADR-024). The design is in
+// groups are TABS in fields.ts. The design is in
 // docs/04-server/01-forms.md, under "The tabs".
 
 import type { Draft } from "./draft.ts"

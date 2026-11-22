@@ -1,5 +1,5 @@
 //! The check of the escapes of a new text of a zone file: the refusal of a backslash right before
-//! a CRLF line end (ADR-174), and of a backslash at the very end that escapes nothing (ADR-173,
+//! a CRLF line end, and of a backslash at the very end that escapes nothing (ADR-173,
 //! `09-authoritative-zones/04-zone-files.md`). The names of this module say "escapes", not
 //! "dangling", so that both rules fit them (review ECP-005 of the plan of ADR-174).
 //!
@@ -94,7 +94,7 @@ fn written_zone_files<'a>(payload: &'a Payload, out: &mut Vec<(zone::ZoneId, Str
 }
 
 /// Refuse `payload` where a `.zone` file that it writes has a backslash right before a CRLF line
-/// end, or ends in a backslash that escapes nothing (ADR-173 point 3, ADR-174 point 4). The file
+/// end, or ends in a backslash that escapes nothing. The file
 /// need not be read by its zone: a file that no `$INCLUDE` reads yet is a new text too. The
 /// refusal names the file and the line, under the config root `root`.
 pub(super) fn refuse_escapes(payload: &Payload, root: &Path) -> Result<(), CommandError> {
@@ -123,8 +123,8 @@ pub(super) fn refuse_escapes_of(files: &[Payload], root: &Path) -> Result<(), Co
 
 impl ConfigManager {
     /// Refuse a backslash right before a CRLF line end, or at the very end, of a `.zone` file that
-    /// `payload` makes its zone read for the first time, such as through a new `$INCLUDE` line
-    /// (ADR-173 point 3, ADR-174 point 4). `checked` is the
+    /// `payload` makes its zone read for the first time, such as through a new `$INCLUDE` line.
+    /// `checked` is the
     /// set that the command makes, and `parent` the record of the running generation.
     ///
     /// Only a zone whose `.zone` files the payload writes can read a new file, and the files that

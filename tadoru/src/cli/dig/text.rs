@@ -1,12 +1,11 @@
-//! The output of `tadoru dig`: the answer of the route as text, or as JSON with `--json`
-//! (`11-console-parity/03-dns-client.md`, "`tadoru dig`", review DC-A-014).
+//! The output of `tadoru dig`: the answer of the route as text, or as JSON with `--json`.
 //!
 //! The text of a server can hold anything, such as the extra text of an Extended DNS Error or the
 //! reason of a failed handshake. A terminal acts on some control characters, and a format character
 //! such as U+202E, which turns the direction of the text, makes a line look other than it is. So
 //! each control character (C0, DEL and C1) of every text that the output shows is written as `\x`
 //! and two hex digits, and each format character (the Unicode categories Cf, Zl and Zp) as `\u{`,
-//! its hex digits and `}` (review DG-X-001). A text that the server or the network wrote freely also
+//! its hex digits and `}`. A text that the server or the network wrote freely also
 //! has its `\` and `"` escaped, inside quotes, so an escape in it cannot pass for one of the output.
 //! Names and data are in their escaped presentation form already.
 
@@ -61,7 +60,7 @@ pub(super) fn json(reply: &DnsClientReply) -> String {
 }
 
 /// The exit code of an answer: 0 where the outcome is `answered`, whatever the response code, and
-/// 1 for every other outcome, `too-large` and `unresolved` included (decision 730).
+/// 1 for every other outcome, `too-large` and `unresolved` included.
 pub(super) fn exit_code(reply: &DnsClientReply) -> u8 {
     match reply.outcome {
         api::dns_client::DnsClientOutcome::Answered => 0,

@@ -88,7 +88,7 @@ type ForwarderDrawerProps = {
   onUse: (changes: PickChange[]) => void
 }
 
-// "Add a public forwarder" in the form drawer (ADR-049). The catalog loads as
+// "Add a public forwarder" in the form drawer. The catalog loads as
 // the drawer opens, not with the page, and nothing polls it. The picker holds
 // no text of the user but the search, so each close closes at once. The
 // focus goes back to the button that opened it. The design is in
@@ -138,7 +138,7 @@ export function ForwarderPicker({ open, target, list, resolution, onUse, back }:
   const [search, setSearch] = useState("")
   const [picked, setPicked] = useState<string | null>(null)
   const [transport, setTransport] = useState<string | null>(null)
-  // "Replace" is picked first (decision 358).
+  // "Replace" is picked first.
   const [mode, setMode] = useState<ListMode>("replace")
   const [missing, setMissing] = useState(false)
   // Each click on "Use this forwarder" with no pick. The line "Pick a service." comes into view
@@ -323,7 +323,7 @@ type PickedProps = {
 
 // The part of the picked service, after the radio group "Services" and
 // outside it, so an arrow key in "Transport" never changes the service. It
-// gives a label for each value (03-design-system.md, "Words").
+// gives a label for each value.
 function Picked({ profile, target, choices, choice, onTransport, mode, onMode, setsForward }: PickedProps) {
   const { t } = useTranslation()
   const id = useId()

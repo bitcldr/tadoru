@@ -381,7 +381,7 @@ test("a certificate that waits for ACME is degraded and has no days left", () =>
 })
 
 // A PKCS #12 file before its first read: no certificate serves, no read was
-// refused yet, so the server gives no expires_at and no problem (11.07 task 15f).
+// refused yet, so the server gives no expires_at and no problem.
 test("a PKCS #12 file that waits for its first read is degraded and has no days left", () => {
   const waiting = { ...certificate("waiting_for_files"), file: "/etc/tadoru/tls/server.p12" }
   const problems = healthProblems({ ...BASE, certificates: [waiting] }, NOW, null)
@@ -615,7 +615,7 @@ test("the line of help of a zone follows its state", () => {
 })
 
 // Server 11.07 task 7: each unreadable secret of the node gives one degraded problem with its name
-// and a key for its reason, with a link to its row on the This node page (07.01 task 12). The
+// and a key for its reason, with a link to its row on the This node page. The
 // line of help follows the group of the reason, as the table of the troubleshooting page of the
 // server does. A reason of a newer server gets the key and the help of other, with the word.
 type SecretReason = NonNullable<Health["secrets"]>[number]["reason"]

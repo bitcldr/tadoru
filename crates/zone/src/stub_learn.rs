@@ -1,5 +1,4 @@
-//! What a refresh of a learned stub asks one primary, and what it makes of the replies
-//! (`09-authoritative-zones/07-zone-types.md`, ADR-072).
+//! What a refresh of a learned stub asks one primary, and what it makes of the replies.
 //!
 //! Pure: [`Learning`] says the next question, and takes the reply to it. It sends nothing and
 //! reads no clock, so the task that runs a refresh does the IO, and `zone` stays free of it. A
@@ -67,8 +66,7 @@ pub enum Learned {
 
 /// Why a refresh with one primary failed. The task asks the next primary.
 ///
-/// A detail enum beside the crate error, [`crate::ZoneError`], as [`crate::ReplayError`] is
-/// (`06-rust-style.md`).
+/// A detail enum beside the crate error, [`crate::ZoneError`], as [`crate::ReplayError`] is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LearnError {
     /// A message that is no reply to a standard query.

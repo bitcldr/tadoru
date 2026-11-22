@@ -5,7 +5,7 @@
 //! revision names it. [`planned`] makes the new `[[source]]` array and checks the source in it.
 //! [`Planned::batch`] then writes the file and the array as one batch. The applier decides,
 //! under its lock, whether the batch changes anything: a route cannot answer `unchanged` from its
-//! snapshot (review UP-P-003).
+//! snapshot.
 
 use std::path::{Path, PathBuf};
 
@@ -46,7 +46,7 @@ pub struct Built {
 /// under it, as the applier does: 64 sources of 8 steps, 512 looks at most. So the route runs this
 /// on a blocking thread and waits for it by the deadline. It holds no text, so it needs no
 /// `Charge`. A plan that starts at or past `deadline` looks at nothing and answers `503
-/// out-of-time` (review UP-P-004).
+/// out-of-time`.
 ///
 /// A file that the applier would refuse for its sources, such as a 65th one, is its `422`, with
 /// the words of the applier, before the check reads the list. The check leaves out the entries and
@@ -70,7 +70,7 @@ pub fn planned(
             sources.push(config::raw::Source {
                 id: Some(asked.source.as_str().to_string()),
                 path: Some(place.display().to_string()),
-                // A block source writes no `action`, so an older build reads the file (decision 343).
+                // A block source writes no `action`, so an older build reads the file.
                 action: (asked.action == Some(Action::Allow))
                     .then(|| String::from(Action::Allow.word())),
                 ..config::raw::Source::default()

@@ -4,7 +4,6 @@
 //! part of a stub or a forward at its trust epoch. A tailored answer is kept in the same
 //! part, and needs a third dimension, the network it answers. Putting that on every entry costs memory and a comparison
 //! for a feature that is off by default, so tailored answers live here, beside the plain cache.
-//! See `docs/05-recursive-resolver/08-ecs.md`.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -58,8 +57,7 @@ struct Tailored {
     stored: IpNet,
     matches: Match,
     sets: Vec<RecordSet>,
-    /// The DNSSEC state of the answer, which the writer reads for every client that hits it
-    /// (`07-dnssec-validation/01-chain-of-trust.md`).
+    /// The DNSSEC state of the answer, which the writer reads for every client that hits it.
     validation: Validation,
     /// When the answer arrived, which the times to live count down from.
     arrived: Instant,
@@ -67,8 +65,8 @@ struct Tailored {
     expires: Instant,
     /// That shortest time to live, which the prefetch rule reads as the stored one.
     stored_ttl: Ttl,
-    /// Whether a prefetch was started for this answer, which allows one per life
-    /// (`06-advanced-cache/02-prefetch.md`). A plain `bool`, because the store is behind one mutex.
+    /// Whether a prefetch was started for this answer, which allows one per life.
+    /// A plain `bool`, because the store is behind one mutex.
     claimed: bool,
     bytes: usize,
 }
@@ -87,10 +85,10 @@ pub struct Asker {
 pub struct Found {
     pub records: Vec<dns_proto::Record<'static>>,
     pub scope: u8,
-    /// The DNSSEC state the answer was stored with (`07-dnssec-validation/01-chain-of-trust.md`).
+    /// The DNSSEC state the answer was stored with.
     pub validation: Validation,
     /// Whether this read claimed the one prefetch of the answer's life, so the caller refreshes the
-    /// question (`06-advanced-cache/02-prefetch.md`). Only a read given a rule claims.
+    /// question. Only a read given a rule claims.
     pub claimed: bool,
     /// The proof of each set that a wildcard made, for the authority section of an answer to a
     /// client with DO.
@@ -193,7 +191,7 @@ impl Scoped {
     /// only a client that asked with that source length. An answer past its time to live is gone.
     ///
     /// Where `prefetch` is given and the answer is due, the read claims the one prefetch of its life,
-    /// under the store's lock, and [`Found::claimed`] says so (`06-advanced-cache/02-prefetch.md`).
+    /// under the store's lock, and [`Found::claimed`] says so.
     #[allow(clippy::too_many_arguments)]
     pub fn get(
         &self,
@@ -244,7 +242,7 @@ impl Scoped {
     }
 
     /// Remove the tailored answers `flush` asks for, in every generation, class and family, and say
-    /// how many went (`06-advanced-cache/04-cache-api.md`). A tailored answer is an answer section
+    /// how many went. A tailored answer is an answer section
     /// alone, so nothing here answers a name from above it.
     pub fn flush(&self, flush: &Flush) -> usize {
         let doomed = |name: &Name<'_>| match flush {
@@ -269,7 +267,7 @@ impl Scoped {
 
     /// The live tailored answers at `name` in `part`, the part of the route of the name, in the
     /// class IN, each with its network, and each name below it that holds one in a part of `shown`
-    /// counted into `below` where the caller passes one (`06-advanced-cache/04-cache-api.md`). The
+    /// counted into `below` where the caller passes one. The
     /// caller leaves the network out where `store_clients` is off. It reads the store and changes
     /// nothing.
     pub fn survey(
@@ -333,7 +331,7 @@ impl Tailored {
     fn left(&self, now: Instant) -> (Ttl, Vec<dns_proto::Record<'static>>) {
         let spent = self.spent(now);
         // Each set with the signatures over it, which the writer takes out for a client with DO
-        // clear (`07-dnssec-validation/01-chain-of-trust.md`).
+        // clear.
         let records = self
             .sets
             .iter()
@@ -495,7 +493,7 @@ mod tests {
     }
 
     /// A due read claims the one prefetch of the answer's life, and only once. A read passed no
-    /// rule never claims (`06-advanced-cache/02-prefetch.md`).
+    /// rule never claims.
     #[test]
     fn a_due_read_claims_once() {
         let store = Scoped::default();
@@ -830,7 +828,7 @@ mod tests {
 
     /// A tailored answer is kept in the part of the route that answered: the part of a validating
     /// forward at a trust epoch is read at that epoch alone, and the shared part reads nothing of
-    /// it (`09-authoritative-zones/07-zone-types.md`).
+    /// it.
     #[test]
     fn a_tailored_answer_is_of_its_part_and_its_epoch() {
         let store = Scoped::default();

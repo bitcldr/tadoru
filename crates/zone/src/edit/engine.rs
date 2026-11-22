@@ -45,7 +45,7 @@ pub(crate) struct Step {
 /// 2. every removal, each record that a replace takes included
 /// 3. every turn off
 /// 4. every other turn on
-/// 5. every `set_ttl` item, and the retime of a replaced set (ADR-334 point 8)
+/// 5. every `set_ttl` item, and the retime of a replaced set
 /// 6. every other add
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Steps([Vec<Step>; 6]);
@@ -89,7 +89,7 @@ impl Zone {
     /// Whether a record change can edit this zone: a zone of an operator that answers, in one
     /// file. Config refuses a zone of this build and a stopped zone before it reads one, so those
     /// two are guards ([`EditError::NotEditable`]). A zone that `$INCLUDE` splits takes hand edits
-    /// alone (`07-zone-types.md`), and its `kind` comes before the stop, as ADR-095 Decision 5
+    /// alone, and its `kind` comes before the stop, as ADR-095 Decision 5
     /// answers `kind` in step 5 and a stopped zone in step 6 (RZN1-004).
     pub(crate) fn editable(&self) -> Result<(), EditError> {
         if self.origin != Origin::Operator {
@@ -200,7 +200,7 @@ impl Zone {
     /// journal, after the checks of one transaction that a start runs (`Zone::alone`), so the
     /// zone after is the zone that a start serves. `replaying` holds the sets of this zone. A
     /// change that holds a record moves the serial, or it is a defect (RZN1-003). A change of notes
-    /// alone keeps it (ADR-334 point 3).
+    /// alone keeps it.
     pub(crate) fn replayed(
         &self,
         change: &Change,
@@ -246,7 +246,7 @@ impl Zone {
         Zone::onto(&transaction, &mut replaying, &mut listed).map_err(unreplayable)?;
         let (records, times) = replaying.into_parts();
         // The planner refuses a change that leaves no NS of the apex without an expiry time, so
-        // the refusal of the builder for it is a guard with the same rule (ADR-334 point 5).
+        // the refusal of the builder for it is a guard with the same rule.
         let notes = crate::notes::NotesAfter::Frame(&transaction.noted);
         let zone = self
             .with_records_off_and_notes(records, listed.into_records(), times, notes)

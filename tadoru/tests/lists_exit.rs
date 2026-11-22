@@ -72,7 +72,7 @@ fn an_uploaded_list_blocks_its_names_after_the_pass_of_its_revision() {
     server.stop();
 }
 
-/// An allow source over a block source (`02-allow-and-block-lists.md`, "An allow source"): the
+/// An allow source over a block source: the
 /// block list holds `ads.example.com` and `tracker.example.com`, and an upload with
 /// `action=allow` holds `ads.example.com`. After the pass of its revision, the group `default`,
 /// which uses every source, gets the answer of the upstream for `ads.example.com`, and still the
@@ -139,7 +139,7 @@ fn an_allow_source_over_a_block_source_answers_its_name_normally() {
     server.stop();
 }
 
-/// The backup boundary (`02-allow-and-block-lists.md`, "The backup boundary"): an archive of a
+/// The backup boundary: an archive of a
 /// node with an uploaded list carries the file in the generation that runs, and leaves out the
 /// compiled set that the state root holds. A restore onto a fresh data directory writes the file
 /// into its config root, and the server there blocks the names of the list from its first pass.

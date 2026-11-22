@@ -2,7 +2,7 @@
 // the checks of the file, the wait for the draft and its save, the review,
 // the place of each refusal, and the toast. The design is in
 // docs/07-parity/03-blocklists.md, under "The Rules page: import and export"
-// and "The review of a write" (ADR-069). The component calls `t`, so this
+// and "The review of a write". The component calls `t`, so this
 // file gives keys of common.json and no English, apart from the words of the
 // server.
 
@@ -26,7 +26,7 @@ export const IMPORT_LIMIT = 4 * 1024 * 1024
 
 // The items of the menu "Export", with the name of the file of each. The
 // server exports no patterns, so the menu has no item for them. Every role
-// exports, and only an operator and an admin import (ADR-007).
+// exports, and only an operator and an admin import.
 export const EXPORTS: readonly { list: ExportList; label: string; file: string }[] = [
   { list: "block", label: "rules.export.block", file: "blocked-names.txt" },
   { list: "allow", label: "rules.export.allow", file: "allowed-names.txt" },

@@ -1,4 +1,4 @@
-//! The renewal task through the proxy (`11-console-parity/08-outbound-proxy.md`, task 9): the
+//! The renewal task through the proxy: the
 //! renewal information takes the route of its own host, a proxy that is down or refuses makes the
 //! order wait with no direct request, and a refused tunnel to a challenge counts as a POST that
 //! never left.

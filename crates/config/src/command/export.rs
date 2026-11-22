@@ -1,5 +1,4 @@
-//! The zone of the active revision at its head, for `tadoru zone export` with the server stopped
-//! (`09-authoritative-zones/04-zone-files.md`).
+//! The zone of the active revision at its head, for `tadoru zone export` with the server stopped.
 
 use super::updates::ReadFor;
 use super::{CommandError, ConfigManager};
@@ -18,7 +17,7 @@ pub struct ZoneAtHead {
     /// its files. `None` where the files are the head.
     pub replayed_to: Option<u64>,
     /// Why the zone is at its files though it has a journal, where nothing places the files
-    /// against the journal (ADR-078). The start serves the files then too.
+    /// against the journal. The start serves the files then too.
     pub at_files: Option<String>,
     /// The freeze that stands, where the journal ends in one. A freeze makes a checkpoint first,
     /// so the head of a frozen zone is the zone at the freeze: the files of its revision with the

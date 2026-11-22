@@ -19,8 +19,6 @@
 //! [`Race::next`] is cancel safe: every change of state happens in a poll, after a future it
 //! polled was ready, and the wait of a backoff is kept in the race. So the pipeline can drop it in
 //! a `select!` with a judgement and call it again.
-//!
-//! See `docs/11-console-parity/05-resolver-and-forwarders.md`, "Concurrent forwarding".
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -131,7 +129,7 @@ impl Resolution {
     /// exchanges at a time. It ends at `until` at the latest, and each datagram offers what `offer`
     /// says. The probe of an upstream at rest goes out first, and is recorded in `path`, as for one
     /// attempt at a time. Answers why nothing can be asked where the route is at rest or has no
-    /// upstream (`11-console-parity/05-resolver-and-forwarders.md`, "Concurrent forwarding").
+    /// upstream.
     pub async fn race<'a>(
         &'a self,
         request: &'a Request<'a>,
@@ -1043,7 +1041,7 @@ mod tests {
         /// A-03). Controls: with no `settle`, the truncated loser asks over TCP, the loser with
         /// FORMERR asks again without the OPT record, and the silent one is sampled at the timeout.
         ///
-        /// The clock orders nothing (11.05 task 23). Both servers hold their replies at a gate. The
+        /// The clock orders nothing. Both servers hold their replies at a gate. The
         /// winner's opens once both servers heard their query, and the loser's only after the
         /// settle or the choice not to settle. So the winner answers first under any load, as long
         /// as each reply comes within the timeout of the client, 1 s. The count needs no sleep.

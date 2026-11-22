@@ -1,4 +1,4 @@
-// The address of the Server log page (docs/07-parity/05-server-log.md, "The address").
+// The address of the Server log page.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 

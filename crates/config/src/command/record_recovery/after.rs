@@ -74,7 +74,7 @@ impl Recovering {
 
 impl ConfigManager {
     /// Settle each row that the recovery of this start left for the replay, against `replayed`,
-    /// which the replay of `revision` just published, under its lock (task 8b). Every head of a
+    /// which the replay of `revision` just published, under its lock. Every head of a
     /// zone that owes is held already (R8Q-003). Each check reads `revision` and its record, never
     /// the pointer again (R8Q-004). A candidate settles `applied` where the replay serves its
     /// change ([`unproved`]), with the version of its own revision and journal. A torn row settles

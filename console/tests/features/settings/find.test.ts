@@ -66,7 +66,7 @@ test("the mark of the style sheet lasts as long as the timer of the form", () =>
 })
 
 // A secret is no field, but the search box finds it: its tab opens, and its first button takes the
-// focus, else its row (docs/07-parity/01-new-settings.md, "The secret").
+// focus, else its row.
 test("settingStep opens the tab of a secret, then focuses its button, its row or its section", () => {
   assert.deepEqual(settingStep("node", "tls_pkcs12_password", "listening"), { kind: "open", tab: "encryption" })
   const field = { file: "node" as const, key: "tls_pkcs12_password" }

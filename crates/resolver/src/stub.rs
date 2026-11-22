@@ -1,6 +1,5 @@
 //! The walk of a stub zone: it starts at the servers of the stub rather than at the root, keeps
-//! what it learns below the stub in a store of its own, and never goes above the apex
-//! (`09-authoritative-zones/07-zone-types.md`, ADR-072).
+//! what it learns below the stub in a store of its own, and never goes above the apex.
 //!
 //! A private `corp.example` and a public one are different zones, so the cuts that the walk of a
 //! stub learns never enter the public store. That is the route key of ADR-049, applied to
@@ -253,7 +252,7 @@ impl StubStart {
 }
 
 /// The ordinary route, which finds the address of a server of a stub whose name is outside the
-/// stub (`09-authoritative-zones/07-zone-types.md`). The walk of the stub never goes above its
+/// stub. The walk of the stub never goes above its
 /// apex, so it cannot find that address itself.
 ///
 /// The route asks about no private name of this server: no name at or below an apex of a zone of
@@ -270,8 +269,8 @@ pub struct Outside {
 }
 
 /// The route of the name of a server of a stub that sits under a private name of this server:
-/// the route that the name takes for a client (`09-authoritative-zones/07-zone-types.md`). Three
-/// real routes, so an enum and no trait (ADR-006).
+/// the route that the name takes for a client. Three
+/// real routes, so an enum and no trait.
 #[derive(Debug, Clone)]
 pub enum PrivateRoute {
     /// A zone of this server, with the addresses it holds for the name, read as the routes were
@@ -284,7 +283,7 @@ pub enum PrivateRoute {
     Stub(Box<StubWalk>),
 }
 
-/// The two ordinary routes. Two real ways, so an enum and no trait (ADR-006).
+/// The two ordinary routes. Two real ways, so an enum and no trait.
 #[derive(Debug, Clone)]
 pub enum Ordinary {
     /// The walk from the root of a server in recursive mode.
@@ -424,7 +423,7 @@ pub struct StubWalk {
     start: Arc<StubStart>,
     /// Where the servers of the start were learned from primaries: the moment they expire, past
     /// which the walk asks none of them, a walk of another stub that looks up a server through
-    /// this one and a probe included (`09-authoritative-zones/07-zone-types.md`).
+    /// this one and a probe included.
     expires: Option<std::time::SystemTime>,
     /// Whether the store refused the start once, which the log says once rather than at each walk.
     warned: Arc<AtomicBool>,
@@ -512,8 +511,8 @@ impl StubWalk {
     }
 
     /// The same walk, asking for the records of DNSSEC where `on`, with DO and CD on every query,
-    /// so the route can judge its answers by the chain of trust
-    /// (`09-authoritative-zones/07-zone-types.md`). The walk judges nothing itself, because the
+    /// so the route can judge its answers by the chain of trust.
+    /// The walk judges nothing itself, because the
     /// chain of a stub runs through the parent of its apex, which the walk never asks. A walk
     /// that asks no DNSSEC sends the DO and CD bits of the client as they are, as a forward that
     /// validates nothing does.
@@ -576,8 +575,7 @@ impl StubWalk {
             .await
     }
 
-    /// [`StubWalk::resolve`], recording each exchange of the walk in `path`, on an error too
-    /// (`10-web-console/06-query-log.md`, "The path of an answer").
+    /// [`StubWalk::resolve`], recording each exchange of the walk in `path`, on an error too.
     pub async fn resolve_traced(
         &self,
         request: &Request<'_>,
@@ -619,8 +617,8 @@ impl StubWalk {
 
     /// The reply of each server of the zone that holds `name` to the SOA question at `name`, with
     /// DO and CD set, judged by nobody, for the probe of a negative trust anchor under the stub. The
-    /// route judges each reply by the chain of trust, as it judges a walk
-    /// (`07-dnssec-validation/04-trust-anchors.md`). A reply that holds an alias is
+    /// route judges each reply by the chain of trust, as it judges a walk.
+    /// A reply that holds an alias is
     /// [`ProbeReply::Alias`], because the probe follows none. Empty for a name outside the stub.
     /// [`IterationError::StubExpired`] past the expire of the servers, checked before and after
     /// the probe as a walk checks it, so the caller reads a probe that could not ask apart from one

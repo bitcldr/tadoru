@@ -1,4 +1,4 @@
-//! The serve gate at the start (task 8b of `01-serial-witness.md`).
+//! The serve gate at the start.
 
 use super::*;
 use state::WitnessWrite;
@@ -13,7 +13,7 @@ fn records(serial: u32, host: u8) -> String {
 
 /// Write the records of `lab.test` through a generation. The tests here write it with no witness
 /// held ([`offline`]), as a command with the server stopped, so the gate of the next start judges
-/// it: a generation of a process that holds the witness judges it itself (task 9).
+/// it: a generation of a process that holds the witness judges it itself.
 fn edit(manager: &ConfigManager, serial: u32, host: u8, now: i64) {
     generation(
         manager,
@@ -111,7 +111,7 @@ fn an_ahead_zone_writes_its_row_and_a_failed_write_refuses_the_start() {
 /// ahead of it. The control: one serial less, the last inside the bound, serves and takes its
 /// row.
 ///
-/// The stop logs the line of a stop at the bound with its fields (task 12a): the first serial 1 and
+/// The stop logs the line of a stop at the bound with its fields: the first serial 1 and
 /// the candidate 2^31 + 1. The control logs no such line.
 #[test]
 fn a_candidate_past_the_bound_stops_its_zone() {

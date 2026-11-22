@@ -6,7 +6,7 @@ import { ContractLine } from "@/components/shell/contract-line"
 import type { Problem } from "@/lib/api/problem"
 import { readSession } from "@/lib/api/session"
 
-// The read of the session did not reach the server (ADR-030). The session of
+// The read of the session did not reach the server. The session of
 // the cookie can still be open, so the page offers to read again and does not
 // open the login page. "Try again" reads the session again.
 export function SessionUnreachable({ problem }: { problem: Problem }) {

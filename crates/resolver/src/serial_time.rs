@@ -4,8 +4,6 @@
 //! (RFC 4034 section 3.1.5). The count wraps in February 2106, so two times compare by serial number
 //! arithmetic (RFC 1982 section 3.2) rather than as numbers. A signature made before the wrap and
 //! checked after it still compares the right way round.
-//!
-//! See `docs/07-dnssec-validation/02-signature-validation.md`.
 
 use core::cmp::Ordering;
 

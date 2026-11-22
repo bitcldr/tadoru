@@ -99,7 +99,7 @@ fn refused(refusal: Refused) -> LineError {
     LineError::Record(refusal.problem)
 }
 
-/// Read `text`, one line of a change of records, as its record (ADR-095 Decision 2).
+/// Read `text`, one line of a change of records, as its record.
 pub fn read_line(text: &str) -> Result<Line, LineError> {
     let entry = one_entry(text)?;
     let [first, second] = origins()?;

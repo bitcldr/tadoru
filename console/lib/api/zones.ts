@@ -52,9 +52,9 @@ export type TransferRow = Gen.TransferRow
 export type TransferRuleRow = Gen.TransferRuleRow
 export type NsTtlRow = Gen.NsTtlRow
 
-// The body of a change of zone.toml: `enabled` (06-serve/01-zones.md), or
-// the rules of zone transfers and the notify list of a primary zone
-// (06-serve/04-zone-replication.md), or the lifetime of its new NS sets,
+// The body of a change of zone.toml: `enabled`, or
+// the rules of zone transfers and the notify list of a primary zone,
+// or the lifetime of its new NS sets,
 // where null takes the key out of the file. The schema types the body as
 // any object, so the console names the keys that it sends.
 export type ZoneChange =
@@ -76,7 +76,7 @@ export function readZones(signal?: AbortSignal, send?: typeof fetch): Promise<Re
 export type ZonesRead = { data: ZoneRow[]; at: number }
 
 // The query of the list, which the Zones page and the search box of the shell read. It is in the
-// core, so both read one answer of one shape under one key (ADR-048). send and now are the fetch
+// core, so both read one answer of one shape under one key. send and now are the fetch
 // and the clock of a test. They do not change what the read means, so they stay out of the key.
 export function zonesQuery(send?: typeof fetch, now: () => number = Date.now) {
   return {

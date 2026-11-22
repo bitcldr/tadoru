@@ -8,8 +8,6 @@
 //! The failure caching in `03-negative-caching.md` handles an upstream that is
 //! plainly broken. This handles the commoner case, where an upstream still
 //! answers but is now the slowest way to an answer.
-//!
-//! See `docs/02-forwarder-and-cache/05-latency-based-selection.md`.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
@@ -280,8 +278,7 @@ impl UpstreamHealth {
         let others = candidates - 1;
         // A counter of the exploring turns, so they go round the losers one after another and
         // each gets a turn once in every `others` of them. The block number sent every explore of
-        // a block to one loser, and the position inside a block reached ten losers at most
-        // (`08-encrypted-transports/04-encrypted-forwarders.md`).
+        // a block to one loser, and the position inside a block reached ten losers at most.
         #[allow(clippy::cast_possible_truncation)]
         let nth = (self.explores.fetch_add(1, Ordering::Relaxed) % others as u64) as usize;
         (0..self.len())

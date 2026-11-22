@@ -1,5 +1,4 @@
-//! The lookup of a server that the DNS client names by its host name
-//! (`11-console-parity/03-dns-client.md`, "A server named by its host name", task 15).
+//! The lookup of a server that the DNS client names by its host name.
 //!
 //! The task asks this server, as the server itself, for AAAA and A at the same time, each within
 //! the time of one attempt. It reads the addresses at the end of the chain from the name alone, as
@@ -9,7 +8,7 @@
 //!
 //! The cut of a lookup ends the wait of this query, not the resolution under it. A resolution of
 //! the server runs in a task of its own, which other questions can wait on too, so it ends by the
-//! deadline of the resolver and fills the cache (review CN-P-001).
+//! deadline of the resolver and fills the cache.
 
 use std::future::Future;
 use std::net::IpAddr;
@@ -22,7 +21,7 @@ use pipeline::flattened::{chain, on_chain};
 use tokio::time::Instant;
 
 /// How many addresses the answer and a problem show. The rule reads every address, so this bounds
-/// what is shown alone (review CN-P-003).
+/// what is shown alone.
 pub(super) const SHOWN: usize = 32;
 
 /// How long before the deadline of a resolution the route cuts its lookup, so its own cut comes
@@ -51,8 +50,8 @@ pub(super) enum OfType {
     /// SERVFAIL, because nothing answered in time: the last attempt timed out, or a deadline of the
     /// resolution, of its question, of the chase of its reply or of the query ran out. A chain
     /// question of the chase that timed out on its own attempt or deadline counts too, where the
-    /// chase then ends unresolvable on it (task 15d, review CR-Y-001). The resolution can be an
-    /// older one that the lookup joined (task 15c, reviews CN-Y-001, CR-X-001 and CR-A-007).
+    /// chase then ends unresolvable on it. The resolution can be an
+    /// older one that the lookup joined.
     TimedOut,
 }
 
@@ -103,8 +102,7 @@ impl Looked {
 
     /// Whether a query with no address is a `timeout` rather than `unresolved`: either lookup was
     /// cut or ran out of time, and neither answered NXDOMAIN. An NXDOMAIN says that the name holds
-    /// no record of any type (RFC 8020), so the cut of the other type does not change the word
-    /// (review CN-A-006).
+    /// no record of any type (RFC 8020), so the cut of the other type does not change the word.
     pub(super) fn timed_out(&self) -> bool {
         let nxdomain = OfType::NoAddress(Rcode::NXDOMAIN);
         let late = |of: &OfType| matches!(of, OfType::Cut | OfType::TimedOut);
@@ -150,7 +148,7 @@ where
 /// One type, cut at `until`. The cut drops the wait alone: a resolution that the lookup started
 /// runs on in its own task. The clock is read before the lookup and after its answer is read, as
 /// an attempt reads it, so an answer that is ready at `until` or later is no answer: tokio polls
-/// the lookup before its timer (review CN-X-002).
+/// the lookup before its timer.
 async fn of_type<L, Fut>(
     lookup: &L,
     name: &Name<'static>,
@@ -374,7 +372,7 @@ mod tests {
 
     /// A SERVFAIL that came because nothing answered in time reads as `TimedOut`, and makes the
     /// query a `timeout` with no hint of the rebinding check. An NXDOMAIN of the other type still
-    /// wins, and a plain SERVFAIL stays `NoAddress` (task 15c, review CN-Y-001). Break: read a
+    /// wins, and a plain SERVFAIL stays `NoAddress`. Break: read a
     /// `timed_out` lookup as its code.
     #[test]
     fn a_lookup_that_ran_out_of_time_is_a_timeout() {
@@ -419,7 +417,7 @@ mod tests {
 
     /// An answer that is ready only after `until` is no answer, though tokio polls the lookup
     /// before its timer: the lookup is polled once, the clock passes `until`, the answer comes,
-    /// and the next poll gives `Cut` (review CN-X-002). The control: the same answer before
+    /// and the next poll gives `Cut`. The control: the same answer before
     /// `until` gives its address. A lookup that `until` has passed before it starts is not asked.
     /// Break: drop the reads of the clock around the lookup.
     #[tokio::test(start_paused = true)]
@@ -464,8 +462,8 @@ mod tests {
         );
     }
 
-    /// The cut comes 100 ms before a deadline of 200 ms or more, and at half of a shorter one
-    /// (review CN-Y-002). Break: drop the floor of half.
+    /// The cut comes 100 ms before a deadline of 200 ms or more, and at half of a shorter one.
+    /// Break: drop the floor of half.
     #[test]
     fn the_cut_comes_before_the_deadline_of_the_resolution() {
         let ms = Duration::from_millis;

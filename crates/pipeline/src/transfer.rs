@@ -1,5 +1,4 @@
-//! The decision on a zone transfer, and the transfer that a stream transport writes
-//! (`docs/12-zone-replication/02-axfr.md`, ADR-190, ADR-193 and ADR-303).
+//! The decision on a zone transfer, and the transfer that a stream transport writes.
 //!
 //! A transfer is not a question about a name. So [`DnsService::decide_transfer`] runs in the place
 //! of the checks of `decide` that it shares, ahead of the recursion list, the blocking test and the
@@ -36,7 +35,7 @@ mod tests;
 pub(crate) use limits::TransferLimits;
 pub(crate) use limits::{Held, Limit, Transfers};
 
-/// How long one transfer may stream, from its admission (ADR-190 point 8).
+/// How long one transfer may stream, from its admission.
 const TRANSFER_TIME: Duration = Duration::from_secs(600);
 
 /// Whether `request` asks for a zone transfer that the decision of this module judges: one
@@ -91,8 +90,7 @@ pub enum TransferKind {
 }
 
 impl TransferKind {
-    /// The kind of the line `sent a zone transfer` and of `dns_ixfr_answers_total`
-    /// (`03-ixfr.md`, "Log lines").
+    /// The kind of the line `sent a zone transfer` and of `dns_ixfr_answers_total`.
     pub const fn label(self) -> &'static str {
         match self {
             Self::Axfr => "axfr",
@@ -111,7 +109,7 @@ impl TransferKind {
     }
 }
 
-/// The form of an answer to an IXFR, for `dns_ixfr_answers_total` (`03-ixfr.md`, "Metrics"): what
+/// The form of an answer to an IXFR, for `dns_ixfr_answers_total`: what
 /// the decision chose, counted once it is admitted. A refusal, a FORMERR and a SERVFAIL are no
 /// form, and count nothing here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,8 +149,7 @@ impl IxfrAnswer {
     }
 }
 
-/// Why an IXFR from behind the zone gets the whole zone under the gate `Incremental`
-/// (`03-ixfr.md`, "The decision in the pipeline").
+/// Why an IXFR from behind the zone gets the whole zone under the gate `Incremental`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WholeReason {
     /// The serial of the client and that of the zone lie exactly 2^31 apart, so neither is ahead.
@@ -167,7 +164,7 @@ pub enum WholeReason {
     /// and holds no difference yet. A client at the serial of the zone gets the whole zone too.
     WholeZoneTime,
     /// A hosted zone at an owner of an NS or a DS record of the differences refuses the client.
-    /// No client reaches it while the check of the descendants stands (ADR-303).
+    /// No client reaches it while the check of the descendants stands.
     Child,
     /// The footprint of the differences passes the room left in the retained budget.
     Budget,
@@ -195,7 +192,7 @@ enum Body {
     /// [`zone::Zone::transfer_order`].
     Whole(Arc<zone::Zone>),
     /// The differences from the serial of the client, oldest first. It holds no version of the
-    /// zone (ADR-195 point 9). Boxed, so a transfer stays as small as one of the whole zone.
+    /// zone. Boxed, so a transfer stays as small as one of the whole zone.
     Incremental(Box<Run>),
 }
 
@@ -244,7 +241,7 @@ thread_local! {
 /// What a run of differences holds against the retained budget of `02-axfr.md`: each difference
 /// by [`Difference::heap_bound`] and the block of its `Arc`, the slots of the vector, and the SOA
 /// record. A difference that the live list shares counts whole, which over-counts and so fails
-/// safe (`03-ixfr.md`, "The decision in the pipeline").
+/// safe.
 pub(crate) fn run_footprint(soa: &Record<'static>, run: &[Arc<Difference>]) -> usize {
     #[cfg(test)]
     FOOTPRINTS.with(|counted| counted.set(counted.get() + 1));
@@ -259,7 +256,7 @@ pub(crate) fn run_footprint(soa: &Record<'static>, run: &[Arc<Difference>]) -> u
     )
 }
 
-/// One zone transfer that the decision admitted (ADR-193 point 2). It owns what the stream needs:
+/// One zone transfer that the decision admitted. It owns what the stream needs:
 /// the version of the zone that answered at the decision, the ID, the question and the RD bit of
 /// the query, the DO bit of its OPT record, the deadline and the gate of its connection.
 #[derive(Debug)]
@@ -296,7 +293,7 @@ pub struct Transfer {
 pub enum Stop {
     /// A record that no message holds, even alone.
     Oversized(Oversized),
-    /// The next message would pass the octets of the hour of the client (ADR-306).
+    /// The next message would pass the octets of the hour of the client.
     Octets,
 }
 
@@ -414,10 +411,10 @@ impl Transfer {
     /// Each message of the transfer, whole and without the two-octet length of TCP, the first
     /// included: `Pack` over [`zone::Zone::transfer_order`] of the version that the decision took,
     /// or over the SOA of the zone, the records of each difference of its run in the order of RFC
-    /// 1995 section 4, and the SOA again (`03-ixfr.md`, "The messages of an incremental answer").
+    /// 1995 section 4, and the SOA again.
     ///
     /// Each message is charged to the octets of the hour of the client before it is given, so the
-    /// limit is a bound, two transfers of one client together included (ADR-306). A message that
+    /// limit is a bound, two transfers of one client together included. A message that
     /// does not fit gives [`Stop::Octets`] and is not charged. A record that fits no message gives
     /// [`Stop::Oversized`], and its warning names its owner and its type. A stop is the last item.
     pub fn messages(&self) -> impl Iterator<Item = Result<Vec<u8>, Stop>> + '_ {
@@ -547,7 +544,7 @@ impl Transfer {
         self.deadline
     }
 
-    /// The gate of the connection, which a transfer reads before each message (ADR-193 point 5).
+    /// The gate of the connection, which a transfer reads before each message.
     pub fn gate(&self) -> Option<&Arc<ConnectionGate>> {
         self.gate.as_ref()
     }
@@ -583,7 +580,7 @@ impl Drop for Transfer {
 
 impl Policy {
     /// Whether `requester` can transfer `zone`: a rule of the zone allows it, and its address is
-    /// inside the `query_from` of the zone (ADR-190 point 3). The rules of the zone's `zone.toml`
+    /// inside the `query_from` of the zone. The rules of the zone's `zone.toml`
     /// replace those of `[zones]` whole, and rules of its own with no rule close the zone.
     pub(crate) fn may_transfer(&self, zone: &zone::Zone, requester: &zone::Requester) -> bool {
         let rules = zone
@@ -596,7 +593,7 @@ impl Policy {
 }
 
 /// The places of the zone transfers that one client holds now: the transfers of its address, and
-/// those of every address of its prefix, its own included (`12-zone-replication/04-notify.md`).
+/// those of every address of its prefix, its own included.
 ///
 /// Each limit allows 2. The plan of the NOTIFY rounds reads them, so a round does not lead a
 /// secondary to a transfer that the places refuse. It is a reading of a moment: a transfer can
@@ -632,7 +629,7 @@ impl DnsService {
         let name = &question.name;
         // An IXFR over UDP behind the gate `Incremental` takes the checks of the shape, the zone,
         // the client, the state and the descendants of TCP, with the same codes, and gets the SOA
-        // of the zone alone (`03-ixfr.md`, "IXFR over UDP", ADR-195 point 10). `handle` over plain
+        // of the zone alone. `handle` over plain
         // TCP stays refused: a transfer over TCP goes through the stream entry alone, which the
         // listener of plain TCP calls.
         let datagram = entry == Entry::Single
@@ -709,7 +706,7 @@ impl DnsService {
         }
         // 4. The state, for a client that the zone allows. A stopped zone answers SERVFAIL for
         // every name, a transfer included, for each reason that the witness stops one. A zone
-        // with an ANAME stays refused (ADR-068): a secondary cannot read the ANAME, and the set
+        // with an ANAME stays refused: a secondary cannot read the ANAME, and the set
         // flattened from it changes with no new serial.
         if zone.stopped().is_some() {
             if !datagram {
@@ -720,7 +717,7 @@ impl DnsService {
         if !zone.anames().is_empty() {
             return refused("aname", Some(ANAME));
         }
-        // 5. The descendants (ADR-303): a transfer holds every record of the zone below the apex
+        // 5. The descendants: a transfer holds every record of the zone below the apex
         // of a hosted zone, which the query path answers from that zone under its `query_from`.
         if zones.descendants(zone).any(|below| {
             !update::in_query_from(below, &settings.zone_query_from, requester.address())
@@ -730,7 +727,7 @@ impl DnsService {
         // Over UDP, the SOA alone, whether the client holds the serial of the zone or is behind
         // it: a client behind asks again over TCP. The answer is no transfer. It calls no
         // `Zones::differences`, walks no difference, prices no run and keeps no `Arc` of one,
-        // and it takes no place and spends no limit of a transfer (ADR-318 point 3).
+        // and it takes no place and spends no limit of a transfer.
         if datagram {
             // Inside the whole-zone time of its apex, a client at any serial must take the whole
             // zone, which never goes over UDP: TC with no record sends it to TCP (C-001 of the
@@ -772,7 +769,7 @@ impl DnsService {
         //
         // Behind the gate `Incremental`, a client behind the zone gets the differences from its
         // serial where the list of the zone holds them, and the whole zone with a reason where it
-        // does not (`03-ixfr.md`, "The decision in the pipeline"). Under the gate `Whole` no list
+        // does not. Under the gate `Whole` no list
         // is read.
         // Inside the whole-zone time of its apex, every IXFR gets the whole zone, a client at the
         // serial of the zone or ahead of it too: a new history can reuse the serial of an old
@@ -811,7 +808,7 @@ impl DnsService {
             (TransferKind::IxfrWhole, Ixfr::Incremental) => {
                 match run_of(zones, zone, client_serial) {
                     // The second guard: a cut that the differences add or remove can sit between
-                    // C and Z alone (`03-ixfr.md`, ADR-303).
+                    // C and Z alone.
                     Ok(run)
                         if child_refuses(
                             zones,
@@ -832,7 +829,7 @@ impl DnsService {
                                 ));
                             }
                             // The whole zone then takes the place, through the admission of its
-                            // version, which can refuse it in turn (ADR-306).
+                            // version, which can refuse it in turn.
                             Err((place, Limit::Budget)) => (place, Some(WholeReason::Budget)),
                             Err((_, limit)) => return busy(limit),
                         }
@@ -902,7 +899,7 @@ impl DnsService {
 /// The differences of `zone` from `client`, the serial of a client behind it, with the SOA record
 /// that ends them, or the reason that it gets the whole zone. The list comes from the set that
 /// holds `zone`, so it is the list of that very zone or none (`Zones::differences`). Its SOA must
-/// be the SOA of the zone in full (ADR-195 point 8, ADR-318).
+/// be the SOA of the zone in full.
 fn run_of(
     zones: &zone::Zones,
     zone: &zone::Zone,
@@ -929,7 +926,7 @@ fn run_of(
 /// Whether a hosted zone at an owner below the apex of an NS or a DS record of `run` refuses
 /// `client` by its `query_from`, whose default is `query_from`: then an IXFR gets the whole zone,
 /// with the reason `child`. The descendants of the zone refused such a client already, so this
-/// guard holds the owners of the differences should that check ever change (ADR-303).
+/// guard holds the owners of the differences should that check ever change.
 fn child_refuses(
     zones: &zone::Zones,
     query_from: &[dns_proto::IpNet],
@@ -975,7 +972,7 @@ fn with_the_soa<'a>(
 }
 
 /// The debug line of an answer of one SOA to an IXFR: the poll of a secondary sends one per
-/// refresh, so it is no line of `info` (`03-ixfr.md`, "Log lines").
+/// refresh, so it is no line of `info`.
 #[derive(Debug, Clone)]
 pub(crate) struct SoaLine {
     zone: zone::ZoneId,
@@ -1082,7 +1079,7 @@ pub(crate) const HTTP3_FROM: u8 = 250;
 /// A byte below 250 is the transport of `byte % 5` (UDP, TCP, TLS, HTTPS, QUIC) and the quotient
 /// `byte / 5`, as every saved input was written. A byte from 250 is DoH on HTTP/3, with the
 /// quotient `byte - 250`: no saved seed or regression starts with such a byte, so each keeps its
-/// meaning (decision 679). In the target, an even quotient sends an update from the sender that the
+/// meaning. In the target, an even quotient sends an update from the sender that the
 /// rule of `home.arpa` names, and its second bit freezes the zone, so 250 is the named sender of a
 /// served zone, 251 a stranger, 252 the named sender of a frozen zone and 253 a stranger of it.
 #[doc(hidden)]

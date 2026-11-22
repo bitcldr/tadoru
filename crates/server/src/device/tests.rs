@@ -31,7 +31,7 @@ fn devices_bind(test: &str) -> bool {
                 "{test}: {error}, and {REQUIRE} is set"
             );
             // Past the capture of the test harness, which takes `eprintln!` alone, so a run that
-            // skips says so (review DG-P-007).
+            // skips says so.
             let _ = writeln!(std::io::stderr(), "{test} skipped: {error}");
             false
         }
@@ -186,7 +186,7 @@ fn the_words_of_a_refused_device_keep_the_error() {
 /// An address that the routing table of the device does not hold, a link-local or loopback IPv6
 /// address that the device does not hold, and a link-local address with no device and no scope,
 /// get words that say so, with the error kept. Every other refusal of a bind is given back as it
-/// is (review LD-A-002).
+/// is.
 #[test]
 fn the_words_of_a_refused_address_say_where_the_kernel_looked() {
     let unavailable = || io::Error::from_raw_os_error(Errno::ADDRNOTAVAIL.raw_os_error());
@@ -269,7 +269,7 @@ fn a_socket_reads_the_device_that_it_holds_against_its_entry() {
         name: String::from("lo"),
         named: None,
     };
-    // IPv4 and IPv6: the read takes the socket option of either family (review DG-A-105).
+    // IPv4 and IPv6: the read takes the socket option of either family.
     for address in ["127.0.0.1:0", "[::1]:0"] {
         let on_lo = entry(address, Some("lo"));
         let udp = crate::udp::bind_all_with(&on_lo, 2, Buffers::KERNEL).unwrap();

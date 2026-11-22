@@ -4,7 +4,7 @@
 //! The server starts the clock once, after it publishes the active generation, so the reliance of
 //! the clock is read from that generation. A zone that gains `record_expiry` later runs on the
 //! clock as it is, because the file is then the clock's own. The tick runs on the blocking pool,
-//! because a write syncs the disk. The scheduler of the expiry sweep (task 21) reads the clock that
+//! because a write syncs the disk. The scheduler of the expiry sweep reads the clock that
 //! this module runs.
 
 use std::path::Path;
@@ -18,7 +18,7 @@ use config::zone_clock::{
 use tadoru_core::ClockGate;
 
 /// How often the task ticks the clock: the step test, the bound of the clock against the wall, the
-/// end of a quiet hour and the hourly write (ADR-156 point 9).
+/// end of a quiet hour and the hourly write.
 pub(crate) const EVERY: Duration = Duration::from_secs(60);
 
 /// The clock of this run and the task that ticks it.
@@ -101,7 +101,7 @@ impl Running {
 }
 
 /// A panic broke the clock: nothing writes its file in this run, and the next start finds the
-/// running mark and holds for a quiet hour (review ZC3-A-002).
+/// running mark and holds for a quiet hour.
 fn log_broken(during: &'static str) {
     tracing::error!(
         during,
@@ -161,7 +161,7 @@ fn log_started(started: &Started, ends: Option<HoldEnd>) {
     }
 }
 
-/// A warning that goes to the log once a day at most (decision 545).
+/// A warning that goes to the log once a day at most.
 #[derive(Debug, Default)]
 struct Daily {
     last: Option<Instant>,

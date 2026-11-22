@@ -40,8 +40,8 @@ fn unrecorded(telemetry: &Telemetry) -> bool {
 
 /// A change each way whose record fails before its rename, or after it at the sync of the state
 /// root: the log is off at that start, and a row that comes is not written at the new place. The
-/// file keeps its old text before the rename, and holds the new one after it. The next start runs
-/// (review PB-R-007). Break: warn and go on where the write failed, as task 17 did, and the log is
+/// file keeps its old text before the rename, and holds the new one after it. The next start runs.
+/// Break: warn and go on where the write failed, as task 17 did, and the log is
 /// ready.
 #[test]
 fn a_record_of_a_change_that_is_not_durable_keeps_the_log_off() {
@@ -93,7 +93,7 @@ fn a_record_of_a_change_that_is_not_durable_keeps_the_log_off() {
 
 /// A store in memory whose directory went with a reboot, and whose record of the new identity and
 /// boot fails before its rename: the log is off, so no row goes into a store that the file names
-/// with the identity and the boot of before (review PB-R-001). A second start records it, and the
+/// with the identity and the boot of before. A second start records it, and the
 /// log runs. Break: compare the root alone, and the first start takes rows.
 #[test]
 fn a_new_identity_after_a_reboot_that_is_not_durable_keeps_the_log_off() {
@@ -195,7 +195,7 @@ fn a_missing_file_whose_sync_fails_keeps_memory_off_and_runs_the_disk() {
     }
 }
 
-/// On the disk only the root counts (review PB-X-101): a state root whose identity is not the one
+/// On the disk only the root counts: a state root whose identity is not the one
 /// that the file holds, as after a copy of the state root, with the write of the new identity
 /// failed before its rename and at its sync, keeps the log ready, and it takes a row. The control:
 /// the same in memory, where the identity of the directory counts, and the log is off. Break:
@@ -232,7 +232,7 @@ fn on_the_disk_another_identity_of_the_state_root_keeps_the_log_ready() {
 
 /// A new boot alone, with the same identity of the directory in memory, as a new tmpfs can give it
 /// (Zeus decision 672): the record of the new boot that fails keeps the log off, since a command
-/// would take the boot of the file as another boot (review PB-A-109). Break: compare the identity
+/// would take the boot of the file as another boot. Break: compare the identity
 /// alone in memory.
 #[test]
 fn a_new_boot_alone_that_is_not_durable_keeps_the_log_off() {

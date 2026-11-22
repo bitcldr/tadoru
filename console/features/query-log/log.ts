@@ -1,4 +1,4 @@
-// One page of the query log, and the rule of the poll (ADR-053). reads.ts
+// One page of the query log, and the rule of the poll. reads.ts
 // runs the reads on the cache of queries, and paging.ts holds the walk of
 // the pages. Only the newest page takes new rows, newest first, while the
 // reader sees its top. Anywhere else the rows do not move, and the poll

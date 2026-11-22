@@ -4,8 +4,6 @@
 //! the bounds. All of it is immutable, so one value serves every query at once. What changes
 //! during one resolution is in [`Walk`], which [`Iteration::resolve`] makes and lends to every
 //! nested address lookup.
-//!
-//! See `docs/05-recursive-resolver/01-iterative-resolution.md`.
 
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
@@ -56,7 +54,7 @@ use group::{Dropped, Fate, Group, Member};
 const DNS_PORT: u16 = 53;
 
 /// The most servers one probe of a negative trust anchor asks, one address each, so a zone with
-/// many servers costs a bounded count of queries (`07-dnssec-validation/04-trust-anchors.md`).
+/// many servers costs a bounded count of queries.
 const PROBED_SERVERS: usize = 8;
 
 /// Resolves a question by walking from the closest known zone down to the one that holds it.
@@ -71,27 +69,27 @@ pub struct Iteration {
     pub(crate) limits: Limits,
     /// How long a zone whose every server failed is remembered as failing.
     failure: Duration,
-    /// The hints, the single-flight and the cooldown of root priming (`02-root-priming.md`).
+    /// The hints, the single-flight and the cooldown of root priming.
     /// Shared, because one priming serves every query and every clone of this value.
     pub(crate) priming: Arc<Priming>,
-    /// How fast each name server address answered, which orders the servers of a zone
-    /// (`05-ns-selection.md`). Shared by every clone and carried across a reload.
+    /// How fast each name server address answered, which orders the servers of a zone.
+    /// Shared by every clone and carried across a reload.
     pub(crate) health: Arc<ServerHealth>,
     /// How long a lame server is left alone for the zone it failed (RFC 4697 section 2.2.1).
     lame_interval: Duration,
-    /// Whether a slow first name server earns a second query to another (`05-ns-selection.md`).
+    /// Whether a slow first name server earns a second query to another.
     hedge: bool,
     /// How many name servers the first exchange with a zone asks at once (`recursion_parallel`).
     parallel: Parallel,
     /// Suffixes whose servers never hear part of a client's address, beside the ones this build
-    /// knows (`08-ecs.md`).
+    /// knows.
     subnet_exclusions: Vec<Name<'static>>,
-    /// Which family the walk reaches a name server over (`09-outbound-network.md`).
+    /// Which family the walk reaches a name server over.
     pub(crate) family: Family,
-    /// How much of the name each server on the way down is told (`03-qname-minimization.md`).
+    /// How much of the name each server on the way down is told.
     minimiser: Minimiser,
     /// The shortened names whose denial the `relaxed` mode disbelieved, so the next name under
-    /// one goes to its zone whole at once (`03-qname-minimization.md`). Shared by every clone.
+    /// one goes to its zone whole at once. Shared by every clone.
     disbelieved: Arc<Disbelieved>,
     /// The answer cache and the generation its keys are under, where the caller lends them.
     ///
@@ -100,10 +98,10 @@ pub struct Iteration {
     /// client past the rebinding test, which is why the walk writes nothing else to this cache.
     cache: Option<(Arc<Cache>, Generation)>,
     /// How many flushes ran, which the pipeline lends so a walk that started before a flush stores
-    /// nothing after it (`06-advanced-cache/04-cache-api.md`). Priming is outside the rule: it
+    /// nothing after it. Priming is outside the rule: it
     /// writes the root's cut alone, from the root's own servers, and the root does not move.
     flushes: Option<Arc<tadoru_core::Flushes>>,
-    /// What the walk validates with, where validation is on (`07-dnssec-validation/01-chain-of-trust.md`).
+    /// What the walk validates with, where validation is on.
     pub(crate) validator: Option<Arc<Validator>>,
     /// The start of the stub zone that this walk serves, where it serves one. Such a walk starts at
     /// the servers of the stub and never goes above its apex: where its store holds no zone for a
@@ -147,7 +145,7 @@ pub enum IterationError {
     Unresolvable { zone: Name<'static> },
     /// Every server of a zone was asked, none said anything useful, and one of them sent an
     /// answer whose alias chain cannot be walked: two links at one name, or a name that is an alias
-    /// and owns other data (`04-blocking-and-first-deploy/08-cname-cloaking.md`).
+    /// and owns other data.
     #[error(
         "no server of {zone} answered usefully, and one sent an alias chain that cannot be walked"
     )]
@@ -173,7 +171,7 @@ pub enum IterationError {
     #[error("the ordinary route of a stub does not ask about {private}, a private name")]
     PrivateName { private: Name<'static> },
     /// The servers that the stub at `apex` learned are past their expire, so the walk asks none of
-    /// them: they can be gone (`09-authoritative-zones/07-zone-types.md`).
+    /// them: they can be gone.
     #[error("the servers that the stub {apex} learned are past their expire")]
     StubExpired { apex: Name<'static> },
 }
@@ -323,7 +321,7 @@ pub struct Walked {
     pub arrived: Option<std::time::Instant>,
     /// Whether the reply is a denial that its server sent bare: no SOA of any kind, nothing in its
     /// answer section, and no referral (`step::Denial::bare`). `reply` drops an SOA that the reader
-    /// refused, so it cannot say this itself (review BT-P-001).
+    /// refused, so it cannot say this itself.
     bare: bool,
 }
 
@@ -365,14 +363,14 @@ struct Judging {
     validator: Arc<Validator>,
     /// The state of each set judged so far, in the order the walk took them.
     sets: Vec<Judged>,
-    /// The crypto budget of the whole resolution, which every chase of it spends (ADR-048).
+    /// The crypto budget of the whole resolution, which every chase of it spends.
     budget: CryptoBudget,
     /// The chain questions that the chases of a client question spent before this walk, where the
-    /// walk answers a later half of it and shares its count (ADR-179). `None` for every other walk,
+    /// walk answers a later half of it and shares its count. `None` for every other walk,
     /// whose chases count each on their own.
     asked: Option<usize>,
     /// The count of flushes this resolution started under, so a link it proves is dropped where a
-    /// flush ran since (`06-advanced-cache/04-cache-api.md`).
+    /// flush ran since.
     seen: Option<tadoru_core::Seen>,
     /// Each set the answer holds so far, by owner, class and type.
     held: std::collections::HashMap<(Name<'static>, Class, RecordType), RecordSet>,
@@ -598,7 +596,7 @@ impl Iteration {
     }
 
     /// How many name servers the first exchange of `walk` asks at once: the setting, or one where
-    /// no client waits on the question of `walk`, such as a prefetch (ADR-341 point 4). The offer
+    /// no client waits on the question of `walk`, such as a prefetch. The offer
     /// of the question says so, and it reaches every walk of the question: a lookup of the address
     /// of a name server, inside this walk or through a stub, and each chain question of its chase.
     fn parallel_of(&self, walk: &Walk) -> Parallel {
@@ -655,7 +653,7 @@ impl Iteration {
     }
 
     /// A build without debug assertions holds no hook above. A twin of its name makes such a build
-    /// fail to compile where the gate is lost (`04-command-write-path.md`).
+    /// fail to compile where the gate is lost.
     #[cfg(all(not(test), not(debug_assertions), feature = "test-routes"))]
     #[allow(dead_code)]
     fn with_route(self) -> Self {
@@ -793,8 +791,7 @@ impl Iteration {
             .await
     }
 
-    /// [`Iteration::resolve`], recording each exchange of the walk in `path`, on an error too
-    /// (`10-web-console/06-query-log.md`, "The path of an answer").
+    /// [`Iteration::resolve`], recording each exchange of the walk in `path`, on an error too.
     pub async fn resolve_traced(
         &self,
         request: &Request<'_>,
@@ -831,8 +828,8 @@ impl Iteration {
         let bare = resolved.is_bare();
         let mut reply = reply_of(request, resolved);
         // The widest SCOPE a server returned to the client subnet option, carried back on the
-        // option that went out, so the caller can store the answer under that network
-        // (`05-recursive-resolver/08-ecs.md`). A walk whose option no server echoed returns none,
+        // option that went out, so the caller can store the answer under that network.
+        // A walk whose option no server echoed returns none,
         // which is SCOPE 0.
         if let (Some(option), Some(scope)) = (request.client_subnet, walk.subnet_scope()) {
             let edns = dns_proto::Edns::new(dns_proto::Edns::DEFAULT_PAYLOAD_SIZE)
@@ -848,8 +845,8 @@ impl Iteration {
     }
 
     /// [`Iteration::resolve`], spending from `share`, the chain questions and the crypto budget of a
-    /// client question whose aliases crossed routes before this walk, and giving back what is left
-    /// (ADR-179). The walk keeps its own bound of queries besides. A walk that validates nothing
+    /// client question whose aliases crossed routes before this walk, and giving back what is left.
+    /// The walk keeps its own bound of queries besides. A walk that validates nothing
     /// gives the share back as it came. Each exchange of the walk is recorded in `path`, and each
     /// datagram offers what `offer`, the state of that client question, says (task 9g of
     /// `11-console-parity/06-transport-settings.md`), with a validator or without.
@@ -902,7 +899,7 @@ impl Iteration {
 
     /// Walk to the reply for one chain question of another driver, and judge nothing of it: the
     /// chase that asked checks the sets itself. The forwarding driver asks the walk this way for a
-    /// chain question its route sends to the walk (`07-dnssec-validation/01-chain-of-trust.md`).
+    /// chain question its route sends to the walk.
     ///
     /// Each exchange of the walk is recorded in `path`, on an error too. Its datagrams offer what
     /// `offer`, the state of the client question of the chase, says.
@@ -924,8 +921,7 @@ impl Iteration {
     }
 
     /// Ask each server of the zone that holds `name` for the SOA record at `name`, and judge each
-    /// reply alone. The NTA task asks this before it lifts a negative trust anchor
-    /// (`07-dnssec-validation/04-trust-anchors.md`).
+    /// reply alone. The NTA task asks this before it lifts a negative trust anchor.
     ///
     /// Answers one state per reply, and `None` for a server that gave no reply the walk can judge.
     /// The first state comes from an ordinary walk to the name, which also puts the zone in the
@@ -960,7 +956,7 @@ impl Iteration {
             })
         };
         // A probe is work of the server, so each walk of it sends no group, as the walk of a
-        // prefetch does (ADR-341 point 4). It still asks each server of the zone below, at once.
+        // prefetch does. It still asks each server of the zone below, at once.
         let walked = probing
             .resolve_offering(
                 &request,
@@ -995,7 +991,7 @@ impl Iteration {
     /// The reply of each server of the zone that holds `name` to the SOA question at `name`, with
     /// DO and CD set, judged by nobody. It is the probe of [`Iteration::probe`] for a route that
     /// judges what its walk brings back itself, the route of a stub, whose chain runs above the
-    /// apex the walk never asks (`09-authoritative-zones/07-zone-types.md`).
+    /// apex the walk never asks.
     ///
     /// The first reply comes from an ordinary walk to the name, and each after it from one server
     /// of the zone, read as the walk reads it, as in [`Iteration::probe`]. `None` for a server
@@ -1020,7 +1016,7 @@ impl Iteration {
             })
         };
         // A probe is work of the server, so each walk of it sends no group, as the walk of a
-        // prefetch does (ADR-341 point 4). It still asks each server of the zone below, at once.
+        // prefetch does. It still asks each server of the zone below, at once.
         let walked = probing
             .resolve_offering(
                 &request,
@@ -1470,7 +1466,7 @@ impl Iteration {
     ///
     /// Where the walk validates, the denial is judged first. A denial DNSSEC proved is believed in
     /// both modes and stored, and the fallback is not spent. Only a Secure or Insecure denial is
-    /// written to the cache (`07-dnssec-validation/03-denial-of-existence.md`).
+    /// written to the cache.
     #[allow(clippy::too_many_arguments)]
     async fn shortened(
         &self,
@@ -1735,8 +1731,8 @@ impl Iteration {
 
     /// The state a denial with this verdict is written to the cache with, or `None` where it is
     /// not written. `Unchecked` where the walk does not validate. Otherwise its state with the
-    /// lifetime its proof allows, and nothing for Bogus, which only a failure entry holds
-    /// (`07-dnssec-validation/01-chain-of-trust.md`). A walk that validates and judged nothing,
+    /// lifetime its proof allows, and nothing for Bogus, which only a failure entry holds.
+    /// A walk that validates and judged nothing,
     /// which is a nested lookup, writes nothing.
     fn writable(&self, verdict: Option<&Verdict>) -> Option<Kept> {
         match (&self.validator, verdict) {
@@ -1885,7 +1881,7 @@ impl Iteration {
         let only_lookups = servers.iter().all(|server| server.addresses.is_empty());
         // A reply in another case moves the walk to the next server, and the sequence that tells an
         // attacker from a server that rewrites the case runs once, where no server answered: on
-        // the first server that mismatched (`04-case-randomization.md`). A zone with one server
+        // the first server that mismatched. A zone with one server
         // runs it at once. Review found the first version escalating on the last server listed,
         // so a silent last server left the zone unresolvable.
         let lone = servers.len() == 1;
@@ -2008,7 +2004,7 @@ impl Iteration {
                 }
                 // A member that a socket refusal stopped was asked again alone already. Where that
                 // retry heard a reply, the server answered, so the loop goes on to the next server,
-                // as it does after a member that lost and replied (review 9D2-A-004).
+                // as it does after a member that lost and replied.
                 if again_alone.is_none()
                     && !retry
                     && let Some((_, heard)) = retried.iter().find(|(at, _)| *at == address)
@@ -2138,7 +2134,7 @@ impl Iteration {
                                 Recursion::Clear,
                                 on_mismatch,
                                 // A wait that no deadline of the walk cut is the one whose loss
-                                // marks its server (decision 433).
+                                // marks its server.
                                 &Sends::within(allowance)
                                     .spending(walk.budget())
                                     .uncut(until == full),
@@ -2213,8 +2209,7 @@ impl Iteration {
                 // The first address of the zone whose own datagram of more than 1232 bytes got no
                 // reply: the half of the exchange that the walk reads, or the half of a hedge
                 // beside it. The address is asked again at 1232 where no other is left. A half
-                // that got TC and then lost its stream lost no datagram, so it is not the one
-                // (review EF-C-001).
+                // that got TC and then lost its stream lost no datagram, so it is not the one.
                 if again.is_none() && lost_large.is_none() {
                     let gone = lost.iter().find(|gone| gone.lost_large);
                     lost_large = match (exchange.lost_large, gone) {
@@ -2262,7 +2257,7 @@ impl Iteration {
                             silence.heard();
                         }
                         // A member of a group that sent its datagram and then found no socket for
-                        // its stream was asked, and is marked (review 9D2-A-001).
+                        // its stream was asked, and is marked.
                         if marks_refusals && let Some(limit) = gone.no_sockets {
                             if !refused.contains(&gone.address) {
                                 refused.push(gone.address);
@@ -2726,7 +2721,7 @@ impl Iteration {
     /// order that [`admits`] lets in, of servers whose address is known (ADR-341 point 3, decision
     /// 455 Q1 (a)). Three addresses of one name server can be the three. No group goes where a
     /// member could carry the subnet of the client (decision 455 Q3 (b)), and none on a turn of
-    /// exploration, whose lead goes alone and so gets its sample (decision 455).
+    /// exploration, whose lead goes alone and so gets its sample.
     fn plan_for<'s>(
         &self,
         servers: &[Server<'s>],
@@ -2839,7 +2834,7 @@ impl Iteration {
         }
         // The first query to a server with no measurement races its two families at once, in the
         // `enabled` mode. It is the one hedge without a sample: the order has no number to choose
-        // a family by, and one query of each learns it (`09-outbound-network.md`).
+        // a family by, and one query of each learns it.
         if self.family == Family::Enabled
             && let Some(first) = servers.iter().find(|server| !server.addresses.is_empty())
             && let Some(lead) = first.addresses.first().copied()
@@ -2886,8 +2881,7 @@ impl Iteration {
     ///
     /// The race of two families measures its loser, which is the point of it: the next query needs
     /// a number for each family. So that loser gets three times the winner's time to answer, and
-    /// where it does not, that wait is its sample, which sinks a family that does not work
-    /// (`09-outbound-network.md`).
+    /// where it does not, that wait is its sample, which sinks a family that does not work.
     ///
     /// The two halves run in one [`Group`], whose futures end inside this call. So a drop of the
     /// walk drops them, with every query they took and did not send.
@@ -3141,7 +3135,7 @@ impl Iteration {
             Query::Whole => {}
             Query::Shortened => walk.spend_on(socket, &sent.asking.question, used),
         }
-        // The step of this half (`10-web-console/06-query-log.md`, "The path of an answer"). One
+        // The step of this half. One
         // dropped while it waited is lost, with the queries that left, where any did. One
         // that finished is lost where a reply came, which the walk never reads, and the word of its
         // error otherwise.
@@ -3179,7 +3173,7 @@ impl Iteration {
         };
         let Some((exchange, took)) = done else {
             // A member dropped with nothing sent asked nothing, so its wait says nothing about its
-            // server (review 9D2-A-007).
+            // server.
             if let Some(waited) = waited
                 && used.total() > 0
             {
@@ -3406,7 +3400,7 @@ impl Iteration {
     /// cold zone send one question for its keys. The leader hands the reply over only after its
     /// chase stored what the reply proved, so a waiter that wakes reads the store first. A chase
     /// past its question budget ends the resolution as `Spent(Bound::Chain)`, which is this
-    /// server's bound and not the name's (ADR-044).
+    /// server's bound and not the name's.
     ///
     /// `records` is what the step adds to the client's answer. A set there that differs from the
     /// copy of it the answer already holds ends the walk as an alias loop. The answer merges the
@@ -3469,7 +3463,7 @@ impl Iteration {
                     support: validator.support,
                     failure_ttl: validator.failure_ttl,
                     // A link this resolution proves is dropped where a flush ran since it started,
-                    // as every other write of it is (`06-advanced-cache/04-cache-api.md`).
+                    // as every other write of it is.
                     seen: seen.zip(flushes.as_deref()),
                 };
                 chase.next(&trust, std::time::Instant::now())
@@ -3729,8 +3723,8 @@ impl Iteration {
     }
 
     /// The families a lookup of an address asks for, in the order of the mode, and whether it asks
-    /// for both: IPv4 alone where IPv6 is off, and IPv6 first where it is preferred
-    /// (`09-outbound-network.md`). `Preferred` asks for both, because it falls back to IPv4 where
+    /// for both: IPv4 alone where IPv6 is off, and IPv6 first where it is preferred.
+    /// `Preferred` asks for both, because it falls back to IPv4 where
     /// IPv6 fails, and a server found by its AAAA records alone has no IPv4 address to fall back
     /// to. Found by review. `Enabled` stops at the first family that has an address, which is the
     /// rule it had before.
@@ -3745,7 +3739,7 @@ impl Iteration {
     /// The addresses of `server`, a server of the stub of this walk named outside the stub, through
     /// the ordinary route `outside`, by the rules of [`Iteration::look_up`]. The lookup spends the
     /// bounds of this walk, and no delegation keeps what it finds, so nothing of it enters the
-    /// store of the stub (`09-authoritative-zones/07-zone-types.md`). A server named under a
+    /// store of the stub. A server named under a
     /// private name of this server is not looked up.
     async fn look_up_outside(
         &self,
@@ -3756,7 +3750,7 @@ impl Iteration {
     ) -> Result<Vec<IpAddr>, IterationError> {
         if let Some(private) = outside.private_of(server) {
             // The route of the private name, where the caller gave one, and with the bounds of
-            // this walk (`09-authoritative-zones/07-zone-types.md`).
+            // this walk.
             return match outside.route_of(server) {
                 // The addresses of the families of the mode, in its order, as a lookup asks for
                 // them: IPv6 first where it is preferred, and where the mode asks for one family
@@ -3828,8 +3822,7 @@ impl Iteration {
                 qclass: Class::IN,
             });
             // The steps of the resolution are lookups of the walk's path. It ends at `until` itself,
-            // rather than being cut from outside, so the attempt in flight there keeps its step
-            // (`10-web-console/06-query-log.md`, "The path of an answer").
+            // rather than being cut from outside, so the attempt in flight there keeps its step.
             let mut child = walk.path_mut().nested();
             let replied = forwarders
                 .resolution
@@ -4070,8 +4063,7 @@ impl Pending {
     }
 }
 
-/// What the walk keeps of one exchange until its reply is read: where it went and what it cost
-/// (`10-web-console/06-query-log.md`, "The path of an answer").
+/// What the walk keeps of one exchange until its reply is read: where it went and what it cost.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Exchanged {
     server: SocketAddr,
@@ -4218,7 +4210,7 @@ struct Lost {
     /// The socket budget, where it was full for this half.
     no_sockets: Option<usize>,
     /// Whether its datagram of more than 1232 bytes got no reply, which makes it the address to
-    /// ask again at 1232 where no other is left (task 9c).
+    /// ask again at 1232 where no other is left.
     lost_large: bool,
     /// The step of this half, with what it was: `lost` where the walk did not read it, or the word
     /// of the error it ended in. `None` where it sent nothing.
@@ -5468,7 +5460,7 @@ mod tests {
 
     /// A walk that answers a later half of a client question spends the share of that question:
     /// its chases count on from the questions spent before it and give the count back, and a share
-    /// with no question left stops the walk at the bound of the chain (ADR-179).
+    /// with no question left stops the walk at the bound of the chain.
     #[tokio::test]
     async fn a_walk_spends_the_share_of_its_question() {
         let request = Request::new(Question {
@@ -5644,7 +5636,7 @@ mod tests {
 
     /// A walk whose store holds an open flight of a chain question reads its reply at once, with
     /// no query, as the walk of the recursive mode reads the flights that a chase of the pipeline
-    /// keeps open in the store they share (11.05 task 4d, CR-A-003). Control: once the flight is
+    /// keeps open in the store they share. Control: once the flight is
     /// let go, the walk does not get that reply.
     #[tokio::test]
     async fn a_walk_reads_an_open_flight_at_once() {
@@ -5893,7 +5885,7 @@ mod tests {
     }
 
     /// A proven denial of a shortened name fills the span store, and with `aggressive_nsec` off
-    /// it fills nothing. The denial itself is stored either way (`03-denial-of-existence.md`).
+    /// it fills nothing. The denial itself is stored either way.
     #[tokio::test]
     async fn a_proven_denial_fills_spans_only_where_aggressive_nsec_is_on() {
         let key = CacheKey::new(name("b.example"), Class::IN, Generation::INITIAL);
@@ -6327,7 +6319,7 @@ mod tests {
 
     /// A walk that started before a flush answers, and stores nothing it learned after the flush:
     /// the referral the root sent after the count moved is not kept. A walk that starts after the
-    /// flush stores as usual (`06-advanced-cache/04-cache-api.md`).
+    /// flush stores as usual.
     #[tokio::test]
     async fn a_walk_in_flight_stores_nothing_after_a_flush() {
         let flushes = Arc::new(tadoru_core::Flushes::default());
@@ -9714,7 +9706,7 @@ mod tests {
         }
     }
 
-    /// The family of the outbound network (`05-recursive-resolver/09-outbound-network.md`).
+    /// The family of the outbound network.
     mod family {
         use super::*;
 
@@ -10176,7 +10168,7 @@ mod tests {
         }
     }
 
-    /// The outbound direction of EDNS Client Subnet (`05-recursive-resolver/08-ecs.md`).
+    /// The outbound direction of EDNS Client Subnet.
     mod subnet {
         use super::*;
         use dns_proto::{ClientSubnet, Edns};
@@ -11831,8 +11823,7 @@ mod tests {
 
         /// Past the expire of its learned servers, the walk of a stub asks none of them, and a
         /// probe gets no reply. A walk that was under way when the expire passed ends in the
-        /// refusal too, so what it brought back answers nobody
-        /// (`09-authoritative-zones/07-zone-types.md`).
+        /// refusal too, so what it brought back answers nobody.
         #[tokio::test]
         async fn a_walk_past_the_expire_of_its_servers_asks_nobody() {
             let dc1 = FakeServer::serve(Box::new(|query| {
@@ -12998,7 +12989,7 @@ mod tests {
 
         /// A server of a stub named under another stub whose learned servers are past their expire
         /// gets no address through it: the walk of the other stub asks none of them, and the stub
-        /// asks nobody (`09-authoritative-zones/07-zone-types.md`).
+        /// asks nobody.
         #[tokio::test]
         async fn a_server_under_an_expired_stub_gets_no_address() {
             use crate::stub::PrivateRoute;
@@ -13037,7 +13028,7 @@ mod tests {
         /// A server named under a private name of this server takes the route of that name where
         /// the caller gives one: the addresses of a zone of this server, the forwarders of a
         /// `[[forward]]`, or the walk of another stub. The public root and the ordinary forwarders
-        /// hear nothing of it, in both modes (`09-authoritative-zones/07-zone-types.md`).
+        /// hear nothing of it, in both modes.
         #[tokio::test]
         async fn a_server_under_a_private_name_takes_the_route_of_that_name() {
             use crate::stub::PrivateRoute;

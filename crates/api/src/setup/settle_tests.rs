@@ -1,4 +1,4 @@
-//! The settle of the setup token runs in the step of the change that it follows (ADR-336 point 8).
+//! The settle of the setup token runs in the step of the change that it follows.
 
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};

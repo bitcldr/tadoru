@@ -70,7 +70,7 @@ test("the source keeps the order Name, Server, Transport, Type, Ask, Options", (
 })
 
 // From 56rem of the form, the groups of Options fill two columns row by row, across the full width
-// of the form, and narrower they stand in one column at most 42rem wide (ADR-085, ADR-086). The grid
+// of the form, and narrower they stand in one column at most 42rem wide. The grid
 // places them in the order of the source, so the eye, the Tab key and a screen reader meet them in
 // one order: no class of the panel, or of the parts that draw its fields, moves a field out of it.
 const MOVES_A_FIELD = /grid-flow-(col|dense|row-dense)|columns-\d|["\s:]order-|(col|row)-(start|end|span)-|-reverse\b/
@@ -113,7 +113,7 @@ test("from 56rem of the form, the groups of Options fill two columns, row by row
 })
 
 // Task 8h: Options stands in three groups, each a fieldset with its heading, in a fixed order, and
-// each cell of the grid is one whole group (ADR-086). In each group the switches come first, and the
+// each cell of the grid is one whole group. In each group the switches come first, and the
 // field with an input last.
 test("Options stands in three groups: the question, EDNS and the attempts", () => {
   const panel = panelOf()
@@ -140,7 +140,7 @@ test("Options stands in three groups: the question, EDNS and the attempts", () =
 })
 
 // Task 8h: the DO bit and the payload size stand under "Send EDNS", and
-// they are disabled while EDNS is off, in place of a hide, so no field moves (ADR-086).
+// they are disabled while EDNS is off, in place of a hide, so no field moves.
 test("the DO bit and the payload size stand under Send EDNS and are disabled without it", () => {
   const panel = panelOf()
   assert.doesNotMatch(SOURCE, /fields\.edns \?/, "a part of the form hides without EDNS")
@@ -148,7 +148,7 @@ test("the DO bit and the payload size stand under Send EDNS and are disabled wit
   assert.match(partOf("dnssec"), /disabled=\{locked\.has\("dnssec"\)\}/)
   assert.match(partOf("payloadSize"), /disabled=\{locked\.has\("payloadSize"\)\}/)
   // The two sit in one block after the switch of EDNS, on its edge with no indent, so the switch of
-  // DO and the input of the payload size line up with the switch of EDNS (task 8j, ADR-087).
+  // DO and the input of the payload size line up with the switch of EDNS.
   const blockAt = panel.indexOf('<div className="flex flex-col gap-5">')
   const ednsAt = panel.indexOf('fieldId(id, "edns")')
   assert.ok(blockAt >= 0, "no block under Send EDNS")
@@ -157,8 +157,8 @@ test("the DO bit and the payload size stand under Send EDNS and are disabled wit
   assert.deepEqual(fieldsIn(block.slice(0, block.indexOf("</div>"))), ["dnssec", "payloadSize"])
   assert.ok(ednsAt < blockAt, "the block comes after the switch of EDNS")
   assert.doesNotMatch(block.slice(0, block.indexOf(">")), /\b(pl|ml|ps|ms)-/, "the block under EDNS has an indent")
-  // While locked, the two name the short help of EDNS too, so a screen reader says why
-  // (C88-A-005). describedIds adds it only while the control is disabled.
+  // While locked, the two name the short help of EDNS too, so a screen reader says why.
+  // describedIds adds it only while the control is disabled.
   for (const field of ["dnssec", "payloadSize"]) {
     assert.match(partOf(field), /lockedBy=\{helpId\("edns"\)\}/, field)
   }
@@ -197,10 +197,10 @@ test("the switch shares the line of its label", () => {
 })
 
 // From 56rem of the form, the main fields fill two columns row by row, as Options does: Name and
-// Server, then Transport and Type, with Ask at the end of the second row (ADR-083). Both are a
-// ColumnLayout of two columns across the full width of the form, with no cap from 56rem (ADR-085).
+// Server, then Transport and Type, with Ask at the end of the second row. Both are a
+// ColumnLayout of two columns across the full width of the form, with no cap from 56rem.
 // The gap of the main fields is the gap of Options, which has no indent, so their columns are the
-// columns of Options (ADR-086). No class moves a field out of the order of the source, and Options
+// columns of Options. No class moves a field out of the order of the source, and Options
 // opens under the grid, so its opening never moves Ask.
 test("from 56rem of the form, the main fields fill two rows of two columns, with Ask at the end", () => {
   const grid = SOURCE.indexOf('<ColumnLayout columns={2} className="max-w-2xl @4xl:gap-x-12">')
@@ -243,7 +243,7 @@ test("from 56rem of the form, the main fields fill two rows of two columns, with
   assert.doesNotMatch(panelClasses, /\bborder|\bp[lx]-/)
 })
 
-// From 56rem of the form, each field fills its column (ADR-085): the inputs of the main fields at
+// From 56rem of the form, each field fills its column: the inputs of the main fields at
 // every width, and the class and the two numbers of Options, which stay short in the one column.
 test("from 56rem of the form, each field fills its column", () => {
   assert.match(partOf("class"), /className="w-full sm:w-80 @4xl:w-full"/)
@@ -276,7 +276,7 @@ test("the button Options gives the count of the changed options", () => {
 })
 
 // The focus of a refusal of the form follows FORM_ORDER, so the order of FORM_ORDER is the order of
-// the fields in form.tsx (C77-A-102).
+// the fields in form.tsx.
 test("the fields of form.tsx come in the order of FORM_ORDER, and a refusal focuses firstError", () => {
   const firsts: string[] = []
   for (const place of SOURCE.matchAll(/fieldId\(id, "(\w+)"\)/g)) {
@@ -296,7 +296,7 @@ test("the placeholders of Payload size and Time of one attempt show the defaults
 })
 
 // Task 8f: while Server starts with a scheme that the server reads, Transport shows its transport
-// and cannot change, and its line says that the scheme sets it and names the transport (ADR-084).
+// and cannot change, and its line says that the scheme sets it and names the transport.
 // The choice of the user stays in the fields, so it shows again when the scheme goes. The test of
 // ask.ts holds the body, shownTransport and transportAfterPick.
 test("Transport shows the transport of the scheme of Server, disabled, with its own line", () => {

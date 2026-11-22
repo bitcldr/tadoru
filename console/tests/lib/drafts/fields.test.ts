@@ -34,7 +34,7 @@ const fixture = JSON.parse(readFileSync(new URL("../../fixtures/openapi.json", i
 }
 
 // The four lists of blocking.toml are no fields: the Blocklists page and the
-// Rules page change them (ADR-040).
+// Rules page change them.
 const LISTS = ["source", "block", "allow", "regex"]
 
 const SCHEMAS: Record<SettingsFile, Record<string, Property>> = {
@@ -221,7 +221,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
 // that task. The fixture of a task comes from the server commit of its server
 // task, and that commit can sit on the server task of a later console task.
 // Until its entry lands, the page shows the setting read-only in "Other
-// settings" (ADR-022). The task that adds the entry takes its key out.
+// settings". The task that adds the entry takes its key out.
 const WAITING: Record<SettingsFile, Record<string, string>> = {
   server: {},
   node: {},
@@ -414,8 +414,8 @@ test("the section outboundProxy holds the proxy, its set, its bypass and its use
   })
 })
 
-// The kind set is a list of the closed words of items.enum
-// (docs/07-parity/01-new-settings.md, "The set"). Each array of the schemas
+// The kind set is a list of the closed words of items.enum.
+// Each array of the schemas
 // with items.enum is a set, and a set has items.enum.
 test("a set is exactly an array whose items have closed words", () => {
   const sets = FIELDS.filter((field) => field.kind === "set").map((field) => field.key)
@@ -445,7 +445,7 @@ test("the section rateLimits ends with the window in minutes and the network of 
   )
 })
 
-// A switch whose on is the default sends on as null (decision 410), so the
+// A switch whose on is the default sends on as null, so the
 // default of the server must be on.
 test("onIsDefault is only enabled, a switch whose default in the read schema is true", () => {
   const fields = FIELDS.filter((field) => field.onIsDefault === true)
@@ -475,7 +475,7 @@ test("the rules of who can transfer a zone are a list of tables of ServerPatch",
 })
 
 // The lists that take deny entries, an entry that starts with `!`, are access
-// lists (docs/07-parity/01-new-settings.md, "The access list"). Each
+// lists. Each
 // description of the server names the deny entry, so a list that the server
 // gives deny entries fails here until its kind follows. The other lists of
 // client addresses keep the kind list.
@@ -731,9 +731,9 @@ test("limitsPhrase gives the days of log files 0 to 365, and their room 16 to 65
 })
 
 // 07.01 task 2: the section "Query log store" follows "Disk and API" on its
-// tab (decision 361). The place is a choice of the two closed words of the
+// tab. The place is a choice of the two closed words of the
 // schema, and the room is a whole number in MiB. Both carry the restart mark,
-// because a change of either waits for a restart (decision 785).
+// because a change of either waits for a restart.
 test("the section store follows diskAndApi, with the place and the room of the query log, both marked for a restart", () => {
   const disk = TABS.node.find((group) => group.id === "diskAndApi")
   assert.deepEqual(disk?.sections.slice(0, 2), ["diskAndApi", "store"])
@@ -784,7 +784,7 @@ test("sizeInWords gives the size of a large field, and nothing for an EDNS size"
 })
 
 // The server takes a new wait at the next accepted connection, so no wait
-// has the restart mark (11.06 task 10).
+// has the restart mark.
 test("limitsPhrase gives each TCP wait the range of the server in seconds, then the default", () => {
   const ranges: [string, number][] = [
     ["tcp_idle_timeout_seconds", 300],

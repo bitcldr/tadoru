@@ -1,5 +1,5 @@
-// The overview, features/overview/page.tsx, as the route / draws it (docs/02-monitor/02-overview.md).
-// No panel asks the OpenAPI document whether its route is there (ADR-089). So each panel that a
+// The overview, features/overview/page.tsx, as the route / draws it.
+// No panel asks the OpenAPI document whether its route is there. So each panel that a
 // probe held draws its data with the document of the fixture, while the document loads, and after
 // its read failed, as on a server that the console cannot read the contract of.
 import assert from "node:assert/strict"
@@ -20,7 +20,7 @@ import {
   serve,
 } from "../../render-page.tsx"
 
-// Each assert compares a text or a number, never an element (06-typescript-style.md, "Tests").
+// Each assert compares a text or a number, never an element.
 
 const words = (key: string) => String(english(key))
 const HOUR_MS = 3_600_000

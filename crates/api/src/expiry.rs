@@ -1,5 +1,5 @@
 //! What blocks the expiry sweep of a zone, for `expiry` of `GET /api/zones/{id}` and of the full
-//! health report (task 22 of `11-console-parity/01-zone-editing.md`, "What blocks a sweep").
+//! health report.
 //!
 //! The scheduler of the binary publishes an [`ExpiryReport`]; these read it with the zone that the
 //! route serves and the snapshot of the zone clock. No free text of the system reaches a reader:

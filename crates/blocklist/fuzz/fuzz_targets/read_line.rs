@@ -28,8 +28,7 @@ fuzz_target!(|data: &[u8]| {
     // rest is the line.
     let (settings, line) = data.split_first().unwrap_or((&0, &[]));
     let reading = Reading {
-        // Both dialects, so the Adblock reader is fuzzed as well as the classifier
-        // (`04-blocking-and-first-deploy/03-abp-syntax.md`).
+        // Both dialects, so the Adblock reader is fuzzed as well as the classifier.
         format: match settings & 2 == 2 {
             true => Format::Abp,
             false => Format::Auto,

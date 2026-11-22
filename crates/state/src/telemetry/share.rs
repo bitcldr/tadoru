@@ -1,5 +1,5 @@
 //! The share of the lists of the hours: their measure, and the cut of the oldest hours where they
-//! take more than [`Retention::share`] (ADR-320, `10-web-console/07-hourly-stats.md`).
+//! take more than [`Retention::share`].
 //!
 //! The three lists of an hour can hold about 200 KiB, so a year of them is larger than the default
 //! size, and a prune of the rows alone gave every row away to them.
@@ -31,8 +31,8 @@ pub(super) enum Lists {
     /// Not known: their count is being measured on a snapshot of its own, off the writer
     /// (`recount.rs`). Nothing was cut.
     Counting,
-    /// Over it, in memory, and not one row of the oldest hour has room for its delete now
-    /// (review SR-K-002). The rows give way by size meanwhile, so the store gets room back and
+    /// Over it, in memory, and not one row of the oldest hour has room for its delete now.
+    /// The rows give way by size meanwhile, so the store gets room back and
     /// does not wait for a cut that cannot come.
     Refused,
 }
@@ -90,7 +90,7 @@ pub(super) fn hold_lists(
         Cutting::Nothing => return Ok(Lists::Within),
         Cutting::Hours => {}
         // In memory the hour goes in chunks of its rows, each a step of its own that fits the
-        // room (review SR-K-002).
+        // room.
         Cutting::Refused(hour) => {
             if !cut_in_chunks(connection, hour, path)? {
                 return Ok(Lists::Refused);
@@ -154,8 +154,8 @@ fn cut_oldest(
     let mut rows = 0usize;
     let mut cut = Cutting::Nothing;
     // In memory, the bound of the cut is that of the rows that it deletes, hour by hour, and an
-    // hour goes only where the room takes the cut with it (review SR-X-003). The first hour that
-    // has no room ends the cut, and where it is the oldest, it goes in chunks (review SR-K-002).
+    // hour goes only where the room takes the cut with it. The first hour that
+    // has no room ends the cut, and where it is the oldest, it goes in chunks.
     let mut cells = super::admit::Cells::default();
     while let Some(hour) = oldest(connection)? {
         if super::admit::steps::in_memory() {
@@ -179,7 +179,7 @@ fn cut_oldest(
 }
 
 /// Cut the lists of `hour` in chunks of its rows, each in a transaction of its own whose bound
-/// the room takes, with the log given back after it, up to [`PRUNE_ROWS`] rows (review SR-K-002).
+/// the room takes, with the log given back after it, up to [`PRUNE_ROWS`] rows.
 /// A chunk that has no room halves, down to one row. Answers whether any row went.
 fn cut_in_chunks(connection: &Connection, hour: i64, path: &Path) -> Result<bool, StoreError> {
     let failed =

@@ -106,8 +106,8 @@ type LogPanelProps = { filters: ServerLogFilters; pollPlace: HTMLDivElement | nu
 // The reader sees the top of the table while less than half a row is above the view.
 const HALF_ROW = 18
 
-// The pages are the queries of features/server-log/reads.ts, one for each page of the walk
-// (ADR-073). The newest page and the page that shows are enabled. The pages between them stay in
+// The pages are the queries of features/server-log/reads.ts, one for each page of the walk.
+// The newest page and the page that shows are enabled. The pages between them stay in
 // the cache, so "Newer" shows them again with no read.
 function LogPanel({ filters, pollPlace, sizing }: LogPanelProps) {
   const { t } = useTranslation()
@@ -118,7 +118,7 @@ function LogPanel({ filters, pollPlace, sizing }: LogPanelProps) {
   // The rows that the user unfolded. A new read of the same page keeps them. A move of the walk,
   // a new run of the server and a new panel fold them again (keepsFolds). `run` counts the runs
   // of the server that the panel saw, so the rows of a new run never reuse the rows of the old
-  // one, whose seqs they can share (SL4-A-002).
+  // one, whose seqs they can share.
   const [unfolded, setUnfolded] = useState<ReadonlySet<number>>(() => new Set())
   const [run, setRun] = useState(0)
   const onFold = useCallback((seq: number, open: boolean) => setUnfolded((was) => foldTo(was, seq, open)), [])

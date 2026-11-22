@@ -1,6 +1,6 @@
 // The weight of a problem title in components/feedback/states.tsx, rendered: a title is a heading
-// at 600 only while its detail shows under it. With no detail, it is one line of body text
-// (03-design-system.md, "Type"). Each assert compares a text or a boolean.
+// at 600 only while its detail shows under it. With no detail, it is one line of body text.
+// Each assert compares a text or a boolean.
 import assert from "node:assert/strict"
 
 import { render, screen } from "@testing-library/react"

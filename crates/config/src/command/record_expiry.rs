@@ -117,7 +117,7 @@ impl ConfigManager {
                             crate::zones::one_with_expiry(root, id, &parts).map_err(|error| {
                                 // Files whose every NS of the apex has an expiry time read, and
                                 // hold those times, so the turn off meets the rule of the times
-                                // that it would leave (decision 396).
+                                // that it would leave.
                                 if error.rule == Some(Rule::ApexNsExpiry) {
                                     return refusal(
                                         root,
@@ -264,7 +264,7 @@ impl ConfigManager {
             };
             let held = match marked {
                 // The journal replays again over the files read with the key on, as the check of
-                // the generation read it, so each note keeps where it came from (RE-C-002).
+                // the generation read it, so each note keeps where it came from.
                 Some(marked) => {
                     stopped(head, root, "off")?;
                     let again = self

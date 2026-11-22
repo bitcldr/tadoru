@@ -1,5 +1,4 @@
-//! The bound of the audit of record changes, and the commands that a reading still needs
-//! (ADR-095 Decision 10).
+//! The bound of the audit of record changes, and the commands that a reading still needs.
 
 use std::collections::BTreeMap;
 
@@ -324,8 +323,8 @@ pub(super) fn current_era(connection: &Connection) -> rusqlite::Result<i64> {
 
 impl ControlStore {
     /// Delete at most `limit` commands of record changes from the audit, and never more than
-    /// [`MAX_PRUNE_ROWS`], in one IMMEDIATE transaction, the oldest first and then by id
-    /// (ADR-095 Decision 10). A command goes where it is of origin `api` and past `received`, has
+    /// [`MAX_PRUNE_ROWS`], in one IMMEDIATE transaction, the oldest first and then by id.
+    /// A command goes where it is of origin `api` and past `received`, has
     /// no row in `record_changes`, has no place that `bases` pins, and came more than
     /// `audit_seconds` of `limits` before `now`, or the audit holds more than `audit_rows`. It goes
     /// alone: the cascades take its zone and its places, and the highest sequence of each journal

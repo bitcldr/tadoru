@@ -18,15 +18,13 @@
 //! (`04-command-write-path.md` owns that), but turning a domain value back into
 //! the shape of the file is: it is how the test proves the default file names
 //! every setting the code has, and it is what the write path will need.
-//!
-//! See `docs/03-config-store-and-api/02-config-files.md`.
 
 use serde::{Deserialize, Serialize};
 
 // These two types are also what the management API answers with for `GET /api/server`
 // and `GET /api/node`, so they carry `ToSchema` and every field carries its range in a
-// doc comment. The schema document is generated from the handlers' own types
-// (`09-http-api.md`), and a reader of it needs the same table the default file has. The
+// doc comment. The schema document is generated from the handlers' own types,
+// and a reader of it needs the same table the default file has. The
 // alternative was a second pair of types in the `api` crate, which is one shape written
 // twice and two shapes as soon as somebody adds a setting to one.
 
@@ -248,7 +246,7 @@ pub struct Node {
     /// with a port after it, or without one to default to 8453. The rules of `console_listen`
     /// apply: a non-empty list needs a certificate source, and a wildcard address is refused. Each
     /// address serves TLS 1.3 alone. A caller there gets none of the trust that the socket gives
-    /// its owner (ADR-018, ADR-087). Empty by default. The file also takes one address as a string,
+    /// its owner. Empty by default. The file also takes one address as a string,
     /// and `""` as an empty list.
     #[schema(value_type = Option<Vec<String>>)]
     pub api_listen: Option<AddressList>,
@@ -678,7 +676,7 @@ pub struct Server {
     pub zones: Option<ZoneDefaults>,
 }
 
-/// `[zones]` of `server.toml`: the defaults of a zone (`09-authoritative-zones/08-zone-defaults.md`).
+/// `[zones]` of `server.toml`: the defaults of a zone.
 #[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ZoneDefaults {
@@ -901,7 +899,7 @@ impl<'de> Deserialize<'de> for Moment {
 
 /// `enabled` of `blocking.toml`, where a value that is not a bool is refused with the name of the
 /// setting. The refusal of `serde` names a type alone, and a key that turns blocking off for every
-/// client is one that a refusal must name (review BK-A-003).
+/// client is one that a refusal must name.
 fn enabled_of<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -1056,7 +1054,7 @@ pub struct Source {
 ///
 /// Typed fields rather than the modifiers a common blocker writes inside the pattern string. Three
 /// decisions inside one string cannot be checked one at a time, and a typo in the middle is a rule
-/// that quietly means something else (`04-blocking-and-first-deploy/07-regex-rules.md`).
+/// that quietly means something else.
 #[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 // Named for its file in the schema, where `Regex` alone could be anything.
@@ -1208,7 +1206,7 @@ pub enum SourceChoice {
 ///
 /// The directory holding it is the zone's identity, and this file says what the zone is
 /// called. The two differ on purpose: a zone renamed keeps its directory, its history and its
-/// rollbacks (`04-blocking-and-first-deploy/10-local-zone-lite.md`).
+/// rollbacks.
 ///
 /// The records are in `records.zone` beside it, as an RFC 1035 master file. That file is not
 /// TOML, so it has no type here.
@@ -1279,7 +1277,7 @@ pub struct ZoneUpdate {
     pub aging: Option<UpdateAging>,
 }
 
-/// `[update.aging]` of `zone.toml`: the two intervals of aging (ADR-156). Each is a time with the
+/// `[update.aging]` of `zone.toml`: the two intervals of aging. Each is a time with the
 /// units of a lifetime in a zone file, such as `"7d"` or `"36h"`, from 1 hour to 365 days, and 7
 /// days unless set.
 #[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]

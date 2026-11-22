@@ -14,7 +14,7 @@ const STOP_CLASS: Readonly<Record<NonNullable<StateColor>, string>> = {
 }
 
 // The outcome at the top, then the path of the query from top to bottom: the server, each
-// attempt, and the reply (docs/07-parity/04-tools.md, "The result"). The path is the one bold
+// attempt, and the reply. The path is the one bold
 // element of the page.
 export function AskedPath({ reply }: { reply: DnsClientReply }) {
   const { t, i18n } = useTranslation()

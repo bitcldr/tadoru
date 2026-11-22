@@ -1,5 +1,5 @@
 // A copy of the tables "Words on the screen" of the design page "Fields for Each Record Type" of
-// the console. The design leaves this repository (decision 918), so the tests read no page of it. A
+// the console. The design leaves this repository, so the tests read no page of it. A
 // change of the table changes the design page, this copy and common.json together. Each row is a
 // key of common.json and its English text.
 export const RECORD_FIELDS_WORDS: readonly (readonly [string, string])[] = [

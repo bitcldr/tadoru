@@ -67,9 +67,9 @@ export function saveRequest(draft: Draft | null, conflicts: readonly Conflict[],
 
 // The key of a save or a check of this body: the key of the pending save
 // while its body is the same, then the key of the last check while its body
-// is the same, else a new key. So a save with no answer keeps its key
-// (ADR-023), and a save after a check of the same body sends the key of the
-// check (ADR-036).
+// is the same, else a new key. So a save with no answer keeps its key,
+// and a save after a check of the same body sends the key of the
+// check.
 export function draftKey(draft: Draft, body: SettingsBody, random?: Random): string {
   const { pending, checked } = draft
   if (pending !== null && sameValue(pending.body, body)) return pending.key
@@ -139,7 +139,7 @@ export function stillStoredNotices(entries: readonly StillStored[]): Notice[] {
 // The draft after saved, until the read again answers. The base takes the
 // saved values and the new revision, so the form shows the values that the
 // server took. Applied carries no tag, and no code builds one from a
-// revision (ADR-029). So the draft has no tag, and the form cannot save
+// revision. So the draft has no tag, and the form cannot save
 // until the read again gives it one. An edit made during the save stays
 // when it differs from the saved value. An edit of the layout alone goes
 // where the body sent its setting (withoutLayoutEdits), and the other ones

@@ -1,5 +1,5 @@
 // Holds the words of the search box to the table "Words on the screen" of the design page "Search"
-// of the console. The tests read no page of the design (decision 918), so the table is copied
+// of the console. The tests read no page of the design, so the table is copied
 // here. A change of the table changes the design page, this copy and common.json together.
 import assert from "node:assert/strict"
 import { test } from "node:test"

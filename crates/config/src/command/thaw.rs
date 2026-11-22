@@ -1,6 +1,6 @@
 //! The thaw of a frozen zone: the files of its directory in the config root, checked and compared
 //! with the zone at its freeze, become a generation that commits the thaw, and the thaw transaction
-//! goes into the journal after the flip (`09-authoritative-zones/06-freeze-thaw.md`).
+//! goes into the journal after the flip.
 //!
 //! The command applier thaws under its lock, so no update, generation or checkpoint comes between
 //! the steps. Activating the generation is the commit of the thaw. A start that finds the journal
@@ -89,8 +89,8 @@ impl ConfigManager {
         serial: ThawSerial,
         keyed: bool,
     ) -> Result<Thaw, CommandError> {
-        // Every owed result is tried with the lock, as for every generation (task 7a4). A zone that
-        // still owes one is in the way, so the refusal is kept under no key (ADR-095 Decision 6).
+        // Every owed result is tried with the lock, as for every generation. A zone that
+        // still owes one is in the way, so the refusal is kept under no key.
         let mut tried = self.hold_applying_tried()?;
         self.owed_refusal(zone)?;
         let summary = format!("zone thaw {zone}, refused");
@@ -234,7 +234,7 @@ impl ConfigManager {
             }
         }
         // The bump rewrites `records.zone` through `zone::Document::apply`, which writes each
-        // backslash right before a CRLF line end as `\013` (ADR-174 point 5). So the files that
+        // backslash right before a CRLF line end as `\013`. So the files that
         // the operator wrote meet the check of a new text first, as in a thaw without the bump,
         // and the bump never hides a new such backslash (review ECR-007).
         let serial_mode = serial;
@@ -243,7 +243,7 @@ impl ConfigManager {
         }
         // The serial witness, before the record of the thaw binds its serial to the mark that the
         // generation commits: the thaw stays one frame from the head, and moves past the row of
-        // its apex in that frame (ADR-194 Decision 7, ADR-304).
+        // its apex in that frame.
         let (judged, candidate) =
             self.thaw_judgment(zone, &edited, (&at_freeze, frozen.serial), (revision, now));
         let bump = match (&judged, serial) {
@@ -466,12 +466,12 @@ impl ConfigManager {
     /// The text of the `records.zone` of `zone` in `edited` with its serial moved, where its records
     /// differ from `at_freeze`, the zone at the freeze at serial `frozen`, and its serial is not
     /// ahead of it: the serial after `frozen` by the scheme of the zone, or else of `[zones]` of
-    /// revision `revision`, at the time `now` (`08-zone-defaults.md`). Only the serial of the SOA
+    /// revision `revision`, at the time `now`. Only the serial of the SOA
     /// line changes, through [`zone::Document::apply`], so the layout and the comments of the file
     /// stay. `None` where nothing needs to move, or the files make no zone, which the check of the
     /// thaw then refuses. A `records.zone` that `$INCLUDE` splits is refused: the text alone holds
     /// no whole zone to rewrite. So is one that ends in a backslash that escapes nothing, with the
-    /// refusal of a new text that ends so, its file and its line (ADR-173).
+    /// refusal of a new text that ends so, its file and its line.
     fn bumped_records(
         &self,
         zone: &zone::ZoneId,
@@ -567,7 +567,7 @@ impl ConfigManager {
     }
 
     /// [`serial_moved`] for a thaw: a text that ends in a backslash that escapes nothing is refused
-    /// as a new text that ends so, with its file and its line (ADR-173), and a text that `$INCLUDE`
+    /// as a new text that ends so, with its file and its line, and a text that `$INCLUDE`
     /// splits with the way out of a thaw.
     fn serial_moved(
         &self,
@@ -578,8 +578,7 @@ impl ConfigManager {
     ) -> Result<Option<String>, CommandError> {
         serial_moved(read, document, serial).map_err(|zone::Rewrite::Canonical| {
             // A `records.zone` that ends in a backslash that escapes nothing takes no serial in
-            // place, and a thaw takes no new text that ends so, so the thaw names that first
-            // (ADR-173).
+            // place, and a thaw takes no new text that ends so, so the thaw names that first.
             let dangling = read.warnings().iter().find_map(|warning| match warning {
                 zone::ZoneWarning::DanglingEscape { file, line, .. }
                     if file == crate::zones::RECORDS =>
@@ -1053,7 +1052,7 @@ impl ConfigManager {
     /// manager over the same journals and the ledger of this node, appends this very thaw after it
     /// ([`ConfigManager::appends_at_start`]), and `None` where it cannot: another thaw, a damaged
     /// tail, another journal, or a journal that does not read. The marks before that freeze are
-    /// not read, as the append does not read them (task 19f). A record that the ledger does not
+    /// not read, as the append does not read them. A record that the ledger does not
     /// hold has no thaw.
     ///
     /// # Errors
@@ -1228,7 +1227,7 @@ impl ConfigManager {
     /// [`ConfigManager::no_waiting_thaw`] for `payload`. The revision of a restore, an `Adopt`,
     /// passes a thaw of the revision that it puts back where no journal file of its zone stands
     /// here, as on a new machine: the zone starts from its restored files, and the revision that
-    /// it records holds no thaw (ADR-321). Every other change, and an `Adopt` beside a journal,
+    /// it records holds no thaw. Every other change, and an `Adopt` beside a journal,
     /// waits as before.
     pub(super) fn no_waiting_thaw_for(&self, payload: &Payload) -> Result<(), CommandError> {
         if matches!(payload, Payload::Adopt) && self.waiting_thaws_have_no_journal()? {
@@ -1351,7 +1350,7 @@ pub fn fail_next_thaw_append_for_tests() {
 }
 
 /// A build without debug assertions holds no hook above. A twin of its name makes such a build
-/// fail to compile where the gate is lost (`04-command-write-path.md`).
+/// fail to compile where the gate is lost.
 #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
 #[allow(dead_code)]
 fn fail_next_thaw_append_for_tests() {}
@@ -1416,8 +1415,8 @@ fn behind_problem(
 }
 
 /// The problem of a thaw of `zone` that no serial moves past the row of its apex in one frame from
-/// the head `head`, for `stop`, with the first serial and the serial of the row, and its way out
-/// (ADR-312). Where a serial one frame ahead of the head and of the row exists
+/// the head `head`, for `stop`, with the first serial and the serial of the row, and its way out.
+/// Where a serial one frame ahead of the head and of the row exists
 /// ([`zone::thaw_reaches`]), the bound from the first serial is the cause, and a reset, a start and
 /// the thaw again are the way out. Where none exists, a reset does not help, since it keeps the
 /// serial of the row: the thaw runs with the server stopped, which holds no witness, and the next

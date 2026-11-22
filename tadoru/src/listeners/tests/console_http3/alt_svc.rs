@@ -1,7 +1,7 @@
 //! The `Alt-Svc` of the TCP doors of the console in the listener set: the name of each UDP door
 //! after its commit and not before, its end with the commit that stops the door and with the stop
 //! of the process, the ports of the DNS listeners, a proxy of `api_trust`, and the real `PATCH`
-//! that turns `console_http3` on and off (task 21 of `11-console-parity/07-web-service.md`).
+//! that turns `console_http3` on and off.
 
 use super::*;
 
@@ -108,7 +108,7 @@ fn listening() -> (
 /// The TCP door of an address names its UDP door only once the commit served it, never after
 /// the preflight alone, and never on a door of `api_listen`. A revision that moves the address
 /// ends the old name in its commit and names the new address only then, and a revision that
-/// turns `console_http3` off ends the name before its commit returns (review AS-P-004). Each
+/// turns `console_http3` off ends the name before its commit returns. Each
 /// table is read at once after the call, in the one thread of the test, so no task of a door runs
 /// in between. Break: the name taken at the preflight; no end of the name in `forget_door`, so
 /// only the end of the accept loop ends it.
@@ -166,8 +166,8 @@ async fn alt_svc_names_a_udp_door_from_its_commit_until_it_goes() {
 }
 
 /// The stop of the process ends every name in its first step, while the task of each door, which
-/// holds the other copy of the name, still runs (review AS-P-004). Then the accept loop ends and
-/// the UDP port of the door comes free (review AS-Y-102). Break: a `Live` that `close_doors` leaks,
+/// holds the other copy of the name, still runs. Then the accept loop ends and
+/// the UDP port of the door comes free. Break: a `Live` that `close_doors` leaks,
 /// which keeps the socket of its endpoint; or no close of the table, with a `Live` whose drop leaves
 /// its name.
 #[tokio::test]
@@ -194,7 +194,7 @@ async fn the_stop_of_the_process_ends_every_name_at_once() {
 }
 
 /// A revision that commits after the stop of the process began starts no UDP door and names none:
-/// the close of the doors would not reach it (reviews AS-A-102, AS-Y-101). Its socket is free
+/// the close of the doors would not reach it. Its socket is free
 /// at once, and no QUIC handshake finishes there. The control is the door of the revision before
 /// the stop. Break: no close of the table in `close_doors`; no check of the table at the start of a
 /// door.
@@ -223,8 +223,8 @@ async fn a_commit_after_the_stop_of_the_process_names_nothing() {
 }
 
 /// A preflight whose bind is refused drops the UDP ports of the DNS listeners that it named, so a
-/// door that a DNS listener of that refused revision would have shadowed is named again at once
-/// (review AS-A-103). Break: ports of a candidate that stay after a refused bind.
+/// door that a DNS listener of that refused revision would have shadowed is named again at once.
+/// Break: ports of a candidate that stay after a refused bind.
 #[tokio::test]
 async fn a_refused_preflight_leaves_the_ports_of_the_revision_that_runs() {
     let (listeners, service, _state_dir) = listening();
@@ -296,7 +296,7 @@ fn free_over_both(address: SocketAddr) -> bool {
 
 /// No door is named while a DNS listener holds its UDP port on another address of the node, in
 /// the other family here: `listen`, `quic_listen` and `http3_listen` alike, which
-/// `Node::validate` allows (decision 848). The set of ports widens at the preflight, before the
+/// `Node::validate` allows. The set of ports widens at the preflight, before the
 /// DNS listener binds, and the name comes back once a revision drops the listener. Break: no
 /// widening in `bind_checked`, or ports read from the address of the door alone.
 #[tokio::test]
@@ -385,7 +385,7 @@ async fn ask_door(
 /// the listener set, as the start wires them: the answer of the `PATCH` that turns it on carries no
 /// `Alt-Svc`, because the configuration moved during it, and the next request names the door. The
 /// answer of the `PATCH` that turns it off carries none, and the name is gone once that answer
-/// arrived (review AS-P-004). Break: the comparison of the two snapshots of the door taken out, so
+/// arrived. Break: the comparison of the two snapshots of the door taken out, so
 /// the answer that turned it on names the door; or no end of the name in `forget_door`.
 #[tokio::test]
 async fn the_patch_of_console_http3_answers_with_no_alt_svc() {

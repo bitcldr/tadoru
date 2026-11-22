@@ -143,7 +143,7 @@ type ChoiceHeadProps = {
 // A header filter that picks one value of a list: the combobox of shadcn,
 // with the button of the header as its trigger and its search box inside the
 // list, as the pattern "Popup" of the shadcn docs has it and as the choice box
-// of the console does (ADR-076), with its words. "Any" comes first. The search
+// of the console does, with its words. "Any" comes first. The search
 // finds an item by its words or its description (itemMatches), and marks the
 // first match, so Enter picks it. A pick applies at once.
 function ChoiceHead({
@@ -239,7 +239,7 @@ function TypeHead({ filters, focus, chip }: HeadProps) {
   )
 }
 
-// "Result": the words of the table, each with what it means (decision 241).
+// "Result": the words of the table, each with what it means.
 function ResultHead({ filters, focus, chip }: HeadProps) {
   const { t } = useTranslation()
   const apply = useApply(filters, "result", focus)

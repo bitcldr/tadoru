@@ -3,14 +3,12 @@
 //! One database per concern, each with its own schema, its own durability and
 //! its own writer. A busy or damaged telemetry database must never be able to
 //! stop a DHCP lease from being written, and the way to guarantee that is to
-//! not share a file with it (ADR-012).
+//! not share a file with it.
 //!
 //! There is no shared `Store` trait. ADR-006 asks for a second implementation
 //! before a trait, and these have nothing in common but the word "store": a
 //! trait over them would be the union of unrelated APIs and wrong for most of
 //! them.
-//!
-//! See `docs/03-config-store-and-api/08-state-stores.md`.
 
 pub mod auth;
 pub mod auth_lock;
@@ -31,7 +29,7 @@ pub mod owner;
 mod page_tests;
 pub mod prune_lock;
 pub mod record_times;
-/// The rewrite of each state store with the server stopped (ADR-330).
+/// The rewrite of each state store with the server stopped.
 pub mod rewrite;
 pub mod telemetry;
 pub mod witness;

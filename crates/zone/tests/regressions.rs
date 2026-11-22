@@ -619,7 +619,7 @@ fn every_journal_folds_as_it_replays() {
 }
 
 /// A journal that breaks a rule and mends it folds to the mended zone, where the replay one by one
-/// refuses its first transaction (`05-dynamic-updates.md`).
+/// refuses its first transaction.
 #[test]
 fn a_mended_break_folds_to_its_head() {
     let bytes = inputs("replay_fold")
@@ -776,8 +776,8 @@ fn as_the_rewrite_reads(input: &[u8]) -> Option<(String, Zone, zone::Document)> 
 /// Mirrors the cheap check of `zone_rewrite` on the input `bytes`, named `name`: a change of nothing
 /// gives the text back byte for byte, or `Canonical` for a text that ends in a backslash that
 /// escapes nothing. A text with a backslash right before a CRLF line end comes back with each such
-/// backslash written as `\013`: three bytes longer for each, the same records, and no such warning
-/// (ADR-174). Gives the count of such lines, or `None` where the input reads as no zone.
+/// backslash written as `\013`: three bytes longer for each, the same records, and no such warning.
+/// Gives the count of such lines, or `None` where the input reads as no zone.
 fn gives_its_text_back(name: &str, bytes: &[u8]) -> Option<usize> {
     let (text, zone, document) = as_the_rewrite_reads(bytes)?;
     let escapes = text.bytes().rev().take_while(|byte| *byte == b'\\').count() % 2 == 1;

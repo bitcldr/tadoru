@@ -1,6 +1,5 @@
 //! The cost of a replay of a journal in the zone crate: `Zone::replay` one transaction at a time
-//! against `Zone::replay_all`, which folds the journal and builds the zone once
-//! (`docs/09-authoritative-zones/05-dynamic-updates.md`).
+//! against `Zone::replay_all`, which folds the journal and builds the zone once.
 //!
 //! A start, a generation, a checkpoint and a cut replay the journal of each zone. `Zone::replay`
 //! builds the whole zone again for each transaction, so a journal of `n` transactions on a zone of

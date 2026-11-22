@@ -1,5 +1,5 @@
 //! Tests of the check of the escapes of a new text of a zone file: a backslash at the very end
-//! that escapes nothing (ADR-173), and a backslash right before a CRLF line end (ADR-174).
+//! that escapes nothing, and a backslash right before a CRLF line end.
 
 use std::path::{Path, PathBuf};
 
@@ -105,7 +105,7 @@ fn warned(manager: &ConfigManager, revision: u64) -> Vec<(String, usize)> {
 }
 
 /// The warnings of a backslash right before a CRLF line end of a file of `static-test` in
-/// revision `revision`, by file, first line and count (ADR-174).
+/// revision `revision`, by file, first line and count.
 fn warned_crlf(manager: &ConfigManager, revision: u64) -> Vec<(String, usize, usize)> {
     let unserved = manager.snapshot_of(revision).unwrap();
     let zone = unserved
@@ -628,7 +628,7 @@ fn a_thaw_that_moves_a_serial_names_such_a_backslash() {
 
 /// A command that writes a `.zone` file with a backslash right before a CRLF line end is refused at
 /// the first such line, with the words of a backslash before an LF line end, in a batch, in a file
-/// that no `$INCLUDE` reads, and where an error comes before it (ADR-174 point 4). An escaped
+/// that no `$INCLUDE` reads, and where an error comes before it. An escaped
 /// backslash and `\013` pass.
 #[test]
 fn a_written_zone_file_with_a_backslash_before_a_crlf_line_end_is_refused() {
@@ -810,8 +810,7 @@ fn a_file_with_a_backslash_before_a_crlf_line_end_loads_where_it_runs() {
 }
 
 /// `check_file`, which `tadoru config apply` runs before its test of no change, refuses such a
-/// text of a `.zone` file of a zone, and the import refuses it as a line that does not read
-/// (ADR-174 point 4).
+/// text of a `.zone` file of a zone, and the import refuses it as a line that does not read.
 #[test]
 fn check_file_and_the_import_refuse_a_backslash_before_a_crlf_line_end() {
     for name in ["records.zone", "a.zone"] {

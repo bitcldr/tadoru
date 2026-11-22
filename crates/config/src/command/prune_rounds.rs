@@ -1,6 +1,5 @@
 //! The rounds of the prunes of a tick: the window of the record changes, the audit of the record
-//! changes and the ledger of ADR-157, each in batches, under one budget of batches and time
-//! (ADR-095 Decision 10, ADR-157 point 6, ADR-161; task 9a1 of `07-zone-types.md`).
+//! changes and the ledger of ADR-157, each in batches, under one budget of batches and time.
 //!
 //! A round runs one batch of each arm that is still in, in an order that turns from tick to tick,
 //! so each arm leads in its turn and a slow first batch cannot keep the others out of every tick.
@@ -10,16 +9,16 @@
 //! is spent, an update waits, the applier is closed, or a batch panics.
 //!
 //! An arm takes part only where its batch is built ([`ConfigManager::batch_of`]). Every arm is
-//! built: the ledger since task L2b2b of `10-dynamic-updates-later.md` (ADR-163, ADR-166).
+//! built: the ledger since task L2b2b of `10-dynamic-updates-later.md`.
 
 use std::time::{Duration, Instant};
 
 use super::ConfigManager;
 
-/// The batches of one tick, for every arm together (ADR-157 point 6).
+/// The batches of one tick, for every arm together.
 pub const ROUND_BATCHES: u32 = 10;
 
-/// The time of one tick in which a batch starts, for every arm together (ADR-157 point 6). A
+/// The time of one tick in which a batch starts, for every arm together. A
 /// batch that runs past it still runs to its end, so the hard bound is the rows of a batch.
 pub const ROUND_TIME: Duration = Duration::from_millis(50);
 
@@ -67,7 +66,7 @@ pub enum PruneFailure {
     Panicked,
 }
 
-/// Whether the start hold of the ledger is in force at the end of a batch (ADR-166 point 4). It
+/// Whether the start hold of the ledger is in force at the end of a batch. It
 /// comes from the frame of the process and the instant, not from the store, so a batch that failed
 /// or panicked has it too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,8 +84,8 @@ impl HoldPhase {
     }
 }
 
-/// What a batch of the ledger did beside the rows it deleted: the rows that it stamped and capped
-/// (ADR-166 point 3), zero for a batch that failed, and the phase of the start hold at the end of
+/// What a batch of the ledger did beside the rows it deleted: the rows that it stamped and capped,
+/// zero for a batch that failed, and the phase of the start hold at the end of
 /// the batch, which every event of the ledger has, committed, failed or panicked
 /// ([`ConfigManager::ledger_phase`]). The window and the audit have zero marks and no phase.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -118,7 +117,7 @@ pub enum RoundsEnd {
     Closed,
     /// A batch panicked. A batch that panicked before its store answered has an event of
     /// [`PruneFailure::Panicked`]. One that panicked after it, as the lock went, keeps the event of
-    /// what it committed (review F9-002). Neither holds the text of the panic (task 8s).
+    /// what it committed (review F9-002). Neither holds the text of the panic.
     Panicked,
 }
 
@@ -143,7 +142,7 @@ pub(super) struct Batch {
 /// published, so a panic after the commit loses no count. The slot stays empty where the applier
 /// is closed. The second clock is the instant of the rounds, which also times the budget. The
 /// ledger reads both once for the frame of its process, and its store reads the instant again
-/// after the writer lock (ADR-166 point 2).
+/// after the writer lock.
 pub(super) type BatchFn =
     fn(&ConfigManager, &dyn Fn() -> i64, &dyn Fn() -> Instant, &mut Option<Batch>);
 
@@ -177,7 +176,7 @@ impl ConfigManager {
     /// batch reads under the lock of the applier. `timer` gives the time of the budget, read
     /// before each batch. `busy` says whether an update waits, read before each batch: once one
     /// does, no batch starts in this tick. `turn` turns the order of the rounds, so the caller
-    /// passes the count of its ticks and each arm leads in its turn (task 9a1, plan 2 of task 9).
+    /// passes the count of its ticks and each arm leads in its turn.
     pub fn prune_rounds(
         &self,
         clock: &dyn Fn() -> i64,

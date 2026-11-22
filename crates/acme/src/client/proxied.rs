@@ -1,4 +1,4 @@
-//! The routes of the requests of the client (`11-console-parity/08-outbound-proxy.md`, task 9).
+//! The routes of the requests of the client.
 //!
 //! Each proxied host is a name under `.invalid`, which the fake proxy maps to the canned authority.
 //! Each direct host resolves through the lookup fixture, and each test asserts which names it

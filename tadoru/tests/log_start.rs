@@ -1,5 +1,5 @@
-//! The first line of a start follows `log_format` in `node.toml`, with no variable set
-//! (ADR-085). The unit tests hold `logging::on_disk` and `logging::build_from` apart. This test
+//! The first line of a start follows `log_format` in `node.toml`, with no variable set.
+//! The unit tests hold `logging::on_disk` and `logging::build_from` apart. This test
 //! holds the wiring in `start` that joins them, which is where the first version wrote its first
 //! lines as text until the first revision.
 

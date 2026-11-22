@@ -1,4 +1,4 @@
-//! What a restore leaves of the sessions that its archive carried (ADR-328): it ends them, and the
+//! What a restore leaves of the sessions that its archive carried: it ends them, and the
 //! pages that their end frees hold zeros.
 
 use super::*;
@@ -72,7 +72,7 @@ fn a_restore_leaves_no_session_of_its_archive_in_the_file() {
 }
 
 /// A restore whose cut of the log after the end of the sessions a reader holds says so in its
-/// report, with the reason, and the next cut of the server ends it (AZ-A-004). The sessions still
+/// report, with the reason, and the next cut of the server ends it. The sessions still
 /// end. Break: a restore that says nothing of its cut.
 #[test]
 fn a_restore_whose_cut_a_reader_holds_says_so() {

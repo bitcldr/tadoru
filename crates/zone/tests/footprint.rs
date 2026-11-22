@@ -1,6 +1,5 @@
 //! How far the resident memory of a process rises for each version of a zone that it holds, set
-//! beside `Zone::footprint`, the charge that the budget of retained versions reads
-//! (`docs/12-zone-replication/02-axfr.md`, "The retained memory").
+//! beside `Zone::footprint`, the charge that the budget of retained versions reads.
 //!
 //! The charge must never be below what a version holds, or the versions that transfers keep pass
 //! the budget unseen. Each case runs in a fresh child process, which the test binary starts again

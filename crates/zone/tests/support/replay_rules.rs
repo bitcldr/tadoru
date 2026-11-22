@@ -1,4 +1,4 @@
-//! The rule that each frame of a journal carries the bound of the text (ADR-094, ADR-156 point 5),
+//! The rule that each frame of a journal carries the bound of the text,
 //! as the fuzz target `replay_fold` and the replay of the regressions in `tests/regressions.rs`
 //! hold it, so both check the same thing. Each includes this file by its path, and no crate
 //! exports it. It reads the frame back into a `Change` by its own rules, and shares no code with
@@ -35,7 +35,7 @@ pub fn key_of(record: &Record<'_>) -> (String, u16, Vec<u8>) {
 /// still counts.
 ///
 /// A frame can delete a line while off and add its record again as new with a time. The replay
-/// serves that record with its time (ADR-156 point 2). A change reads that line and that add as a
+/// serves that record with its time. A change reads that line and that add as a
 /// turn on, which has no time, so no change writes that add. It stays out of the change, and its
 /// line with its mark and its comment is in the octets. Without a time the turn on gives the same
 /// zone and the same bound, so that add stays in the change.
@@ -77,8 +77,7 @@ fn change_of(zone: &Zone, transaction: &Transaction) -> Option<(Change, u64)> {
             // An add of a record that is off changes nothing, and the replay goes on.
             Addition::New if off.contains_key(&key) => {}
             // A timed new add of a line that the frame deleted while off: its line, its mark and
-            // the notes of the line, which the record keeps because it stays in the zone
-            // (ADR-334 point 1).
+            // the notes of the line, which the record keeps because it stays in the zone.
             Addition::New if time.is_some() && deleted_off.contains(&key) => {
                 outside = outside
                     .saturating_add(Zone::record_text_bound(&added.record, time))
@@ -106,7 +105,7 @@ fn change_of(zone: &Zone, transaction: &Transaction) -> Option<(Change, u64)> {
     Some((change, outside))
 }
 
-/// What `notes` add to the line of their record in the export at most (ADR-334 point 5): the
+/// What `notes` add to the line of their record in the export at most: the
 /// octets of the comment and 3 more for ` ; `, one more for each word of it that starts
 /// `;refreshed=` or `;expires=`, which the export can write with a space after its `;`, and 32
 /// for the mark of an expiry time, as for a time of aging.
@@ -131,9 +130,9 @@ fn notes_bound(notes: Option<&Notes>) -> u64 {
 
 /// Each frame of a run that replays carries the bound of the text: the bound before it, less what
 /// leaves and plus what joins, with the mark of each timed record, is the bound of the zone after
-/// it (ADR-094, ADR-156 point 5). A frame of times alone moves the bound by its marks alone. Each
+/// it. A frame of times alone moves the bound by its marks alone. Each
 /// note of the frame then puts the notes that it states in place of those that its record carried
-/// from the zone before, and a record new to the zone carried none (ADR-334 point 4).
+/// from the zone before, and a record new to the zone carried none.
 pub fn bounds_carry(zone: &Zone, transactions: &[Transaction]) {
     let mut at = zone.clone();
     for transaction in transactions {

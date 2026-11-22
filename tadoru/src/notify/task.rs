@@ -1,6 +1,5 @@
 //! The task of NOTIFY: it reads the zones that send, runs the plan of [`Rounds`], sends each round
-//! through [`UpstreamClient::exchange_notify`], and logs and counts how each one ends
-//! (`docs/12-zone-replication/04-notify.md`, ADR-313).
+//! through [`UpstreamClient::exchange_notify`], and logs and counts how each one ends.
 //!
 //! It wakes on [`config::Live::zones_changed`], at the wake of the plan, and at the end of each
 //! round. Each wake reads the zones that run, so a change that the signal skips is not lost. The
@@ -93,7 +92,7 @@ enum Ran {
 }
 
 /// One round of the NOTIFY of `apex` to `target`: sleep until `send_at`, read the clock again,
-/// and send nothing where the sleep woke past `deadline` (decision 90). The sleep can wake late,
+/// and send nothing where the sleep woke past `deadline`. The sleep can wake late,
 /// so `send_at` alone does not keep the first send inside the REFRESH of the wait. A round whose
 /// `send_at` is its deadline, such as one of a REFRESH of 0, started at that deadline, and sends
 /// at once with no read of the clock: the time that passed since the plan started it is no wait
@@ -347,7 +346,7 @@ impl Notifier {
 }
 
 /// Start the task of NOTIFY over the zones of `live`, as the binary does once the start can no
-/// longer fail and zone transfers are open (ADR-313 point 8). `service` gives the places that
+/// longer fail and zone transfers are open. `service` gives the places that
 /// transfers hold, and `client_of` the client of each revision, which [`clients`] makes. Dropping
 /// the [`Notifier`] stops the task too, without the wait of [`Notifier::stop`].
 pub(crate) fn start(

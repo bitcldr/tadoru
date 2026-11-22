@@ -1,5 +1,4 @@
-//! The time zone of the log lines, with `log_local_time` of `node.toml` on
-//! (`11-console-parity/04-logs-and-stats.md`, "Local time", task 12, ADR-339).
+//! The time zone of the log lines, with `log_local_time` of `node.toml` on.
 //!
 //! A cell holds the offset that a line writes, so a line does no lookup of a zone. The timer of
 //! both forms reads the cell, and so does the thread `log-file`, for the day of its file. A
@@ -171,7 +170,7 @@ pub(super) fn write_stamp(
 
 /// The offset of the time zone of the machine at `at`, in seconds east of UTC, as the library
 /// gives it, or `None` where the library cannot say. `localtime_r` gives 0 with no error where the
-/// machine has no zone, which looks the same as a real UTC zone (review LG-A-014), so
+/// machine has no zone, which looks the same as a real UTC zone, so
 /// [`has_zone_now`] tells the two apart, for the warning alone.
 pub(super) fn offset_at(at: SystemTime) -> Option<i32> {
     let seconds = at.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();

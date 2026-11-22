@@ -1,5 +1,5 @@
 // What the page does with the answer of a write or a clear of a secret, as a pure function, so a
-// test holds each row of the table of answers (docs/07-parity/01-new-settings.md, "The secret").
+// test holds each row of the table of answers.
 // It never sees the value: the answer holds none.
 
 import type { Result } from "../../lib/api/client.ts"

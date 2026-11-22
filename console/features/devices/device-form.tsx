@@ -30,7 +30,7 @@ type DeviceFormProps = {
   onDone: (entry: Entry) => void
 }
 
-// One [[client]] of clients.toml in the form drawer (ADR-049). "Done" puts
+// One [[client]] of clients.toml in the form drawer. "Done" puts
 // it in the draft, and "Save changes" sends it. The server checks each
 // address and each subnet, so the form does not parse them, and the words
 // of the server show on a refusal. The design is in

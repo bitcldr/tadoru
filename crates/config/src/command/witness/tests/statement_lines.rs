@@ -1,5 +1,5 @@
 //! The lines of `tadoru zone journal settle-freeze`, its message for the flags, and the line of a
-//! cut or a remake that records `unread` (task 15e of `01-serial-witness.md`, ADR-309, ADR-315).
+//! cut or a remake that records `unread`.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::freeze::{ahead_by_five, example_journal, seeded_pair};

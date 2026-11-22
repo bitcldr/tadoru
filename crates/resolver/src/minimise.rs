@@ -75,7 +75,7 @@ impl Minimiser {
     ///
     /// A type that lives in the parent zone, which is DS, needs nothing here. RFC 9156 section 3
     /// stops its shortening one label short, and that is where the walk's ancestor already is: the
-    /// store answers a DS question from the parent (`01-iterative-resolution.md`). So the name one
+    /// store answers a DS question from the parent. So the name one
     /// label short is still asked about, and its referral takes the real question to the parent.
     /// The first version stopped the shortening there as well, and then the zone above the parent
     /// heard the whole name. Found by review.

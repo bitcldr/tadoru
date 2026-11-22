@@ -15,7 +15,7 @@ const NATIVE_SELECT = /\bNativeSelect\b|components\/ui\/native-select|<select\b/
 const FOLDERS = ["app", "components", "features", "hooks"]
 
 // The files that still draw a native select. The query log moves to the
-// Combobox in its own task (decision 620).
+// Combobox in its own task.
 const WAITING: string[] = []
 
 function scanned(): string[] {

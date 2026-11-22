@@ -4,10 +4,10 @@
 //!
 //! Before a write, the writer measures what the store takes on the mount: the allocated octets of
 //! its file, its `-wal` and its `-shm`, and the growth that the next checkpoint gives the main file,
-//! which a reader that pins the log can leave pending (review SR-P-002). A write is admitted where
+//! which a reader that pins the log can leave pending. A write is admitted where
 //! that measure and the bound of the write fit the room, and the mount has the bound free.
 //!
-//! The bound of a write is a construction, not an estimate (decision 664). It takes the worst case
+//! The bound of a write is a construction, not an estimate. It takes the worst case
 //! of each insert into a B-tree of SQLite: the balance of a leaf touches the leaf, two siblings, a
 //! new page and the parent. So a batch of rows is cut where its bound fits the reserve, which is
 //! the smaller of 4 MiB and a sixteenth of the room. A write that adds data, rows and the record
@@ -68,7 +68,7 @@ pub(crate) const fn delete_row() -> u64 {
 /// The bound of the reserve that decision 295 set, which the reserve never passes.
 const RESERVE_MOST: u64 = 4 * MIB;
 
-/// The reserve of `room`: the smaller of 4 MiB and a sixteenth of the room (decision 664).
+/// The reserve of `room`: the smaller of 4 MiB and a sixteenth of the room.
 pub(crate) const fn reserve(room: Room) -> u64 {
     let sixteenth = room.bytes() / 16;
     match sixteenth < RESERVE_MOST {
@@ -126,7 +126,7 @@ pub(crate) const fn batch_bound() -> u64 {
 }
 
 /// What the `-shm` grows by for each 4,096 frames of the log. A write within the reserve of 4 MiB
-/// adds fewer than 4,096 frames, so one step (review SR-A-012).
+/// adds fewer than 4,096 frames, so one step.
 const SHM_STEP: u64 = 32 * 1024;
 
 /// The trees that a publication of the fold writes: `stats_hourly`, `stats_kept`, `stats_qtypes` and
@@ -182,7 +182,7 @@ const fn laid_out(payload: u64, most: u64) -> (u64, u64) {
     )
 }
 
-/// The cells that rows of the fold take in their trees (review SR-K-001). The cells of a table and
+/// The cells that rows of the fold take in their trees. The cells of a table and
 /// of an index count apart, since an index holds less of a key in place; each page of overflow is
 /// whole, since no other cell shares it; and the parents of the leaves hold a divider for each
 /// leaf: a rowid in a table, and in an index a key, which moves up whole.
@@ -266,7 +266,7 @@ impl Budget {
     /// 19,000 octets, so 4 pages of overflow.
     pub(crate) fn memory(room: Room) -> Self {
         // The fixed part of a transaction comes off first, so a step and that part fit the
-        // reserve together (review SR-A-012).
+        // reserve together.
         let reserve = reserve(room).saturating_sub(batch_bound());
         Self {
             rows: i64::try_from((reserve / delete_row()).max(1)).unwrap_or(1),
@@ -286,7 +286,7 @@ pub enum Full {
     /// SQLite answered that the mount is full.
     Sqlite,
     /// The checkpoint of a store that writes no row failed, so the log of `wal_bytes` octets stays
-    /// in the measure until one works (review SR-K-003).
+    /// in the measure until one works.
     Checkpoint { wal_bytes: u64 },
 }
 
@@ -344,7 +344,7 @@ pub(crate) struct Measure {
     /// The allocated octets of the files, and the growth that the next checkpoint gives the main
     /// file.
     pub(crate) taken: u64,
-    /// That growth alone, which the next checkpoint needs free on the mount (review SR-A-004).
+    /// That growth alone, which the next checkpoint needs free on the mount.
     pub(crate) owed: u64,
     /// The octets free on the mount for this user.
     pub(crate) free: u64,
@@ -518,7 +518,7 @@ pub(crate) mod writer {
         ROOM.with(|slot| slot.set(Some(room)));
     }
 
-    /// Forget the room and the aim of this thread's writer: its store turned off (task 19b).
+    /// Forget the room and the aim of this thread's writer: its store turned off.
     pub(crate) fn let_go() {
         ROOM.with(|slot| slot.set(None));
         AIM.with(|slot| slot.set(None));
@@ -770,7 +770,7 @@ pub(crate) mod steps {
     }
 
     /// Whether a chunk of the give-back of free pages, of one reserve at most, may move pages
-    /// now (review SR-K-003). On the disk where no reader holds the log, as before. In memory only
+    /// now. On the disk where no reader holds the log, as before. In memory only
     /// where a checkpoint just cut the log, so the room that the steps before gave back is in the
     /// file and not in a log that a failed checkpoint left, and where a fresh measure leaves the
     /// chunk its reserve.

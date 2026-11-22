@@ -1,6 +1,5 @@
 //! What the health report says about discovery: the encrypted endpoints that this node names at
-//! `_dns.resolver.arpa`, and why it names none where it does not
-//! (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
+//! `_dns.resolver.arpa`, and why it names none where it does not.
 //!
 //! The binary builds it at each revision, and the health route reads it. Plain data, because the
 //! route depends on neither the pipeline nor the zones.

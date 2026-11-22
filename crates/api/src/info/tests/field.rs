@@ -1,6 +1,6 @@
 //! The field `update` of `GET /api/info` (`11-console-parity/09-update-check.md`, "What the
 //! console reads"): each state for each role, the examples of the document, and the reads that
-//! meet a commit between the load of the snapshot and the read of the slot (review RC-P-003).
+//! meet a commit between the load of the snapshot and the read of the slot.
 
 use std::cell::Cell;
 use std::rc::Rc;

@@ -1,5 +1,5 @@
 //! A start that the password of its PKCS #12 file stops, and the way out with the server stopped,
-//! through the built binary (`11-console-parity/07-web-service.md`, task 15d, review PS-P-005):
+//! through the built binary:
 //! the start refuses and names the command, `tadoru secret set` writes the password, and the next
 //! start serves the certificate of the file over DNS over TLS. Every wait has a deadline.
 

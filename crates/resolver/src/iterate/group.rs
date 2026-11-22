@@ -1,6 +1,5 @@
 //! The members of the first exchange with a zone, polled in the one task of the walk: the hedge
-//! and the race of two families of today, and the group of `recursion_parallel` after them
-//! (`11-console-parity/05-resolver-and-forwarders.md`, "The group").
+//! and the race of two families of today, and the group of `recursion_parallel` after them.
 //!
 //! The engine holds no rule of the walk. It starts each member at its time, stamps each member
 //! once when its future ends, picks the member that the walk reads, and keeps the members of a
@@ -78,7 +77,7 @@ pub(super) enum Fate {
 }
 
 /// The deadline of the grace that a read reply gives the members of [`Dropped::Grace`]: three
-/// times the time of the reply, and at least 10 ms, from its end (ADR-341 point 3). One deadline
+/// times the time of the reply, and at least 10 ms, from its end. One deadline
 /// for every such member, so none gets more than another.
 pub(super) fn grace_deadline(read: &Ended) -> Instant {
     read.completed + read.took.saturating_mul(3).max(Duration::from_millis(10))
@@ -765,7 +764,7 @@ mod tests {
     }
 
     /// The deadline of the grace is three times the time of the read, and at least 10 ms, from its
-    /// end (ADR-341 point 3). Breaks: drop the floor. Twice the time.
+    /// end. Breaks: drop the floor. Twice the time.
     #[test]
     fn the_grace_is_three_times_the_read_and_at_least_ten_milliseconds() {
         let completed = Instant::now();

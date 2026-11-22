@@ -1,7 +1,7 @@
 //! `tadoru config`: changing the configuration from a shell.
 //!
-//! Editing the file directly works, and the watcher notices
-//! (`05-file-watcher.md`). These subcommands remove two costs of doing that. A
+//! Editing the file directly works, and the watcher notices.
+//! These subcommands remove two costs of doing that. A
 //! mistake is found before the change reaches the server rather than after it is
 //! saved. And a change goes in while the state root is held, so it cannot race
 //! another writer.
@@ -10,8 +10,6 @@
 //! `ConfigManager::submit`, which is what keeps one writer, one audit log and one
 //! revision sequence. Offline means "run the manager here", not "skip the
 //! manager".
-//!
-//! See `docs/03-config-store-and-api/06-config-cli.md`.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -193,7 +191,7 @@ impl Place {
 
 /// What `tadoru blocking` can do.
 ///
-/// The switch is runtime state rather than configuration (`04-blocking-and-first-deploy/04-blocking-responses.md`).
+/// The switch is runtime state rather than configuration.
 /// It lives in the memory of a running server, so none of these has an offline form: a server
 /// that is not running has no switch for a command to reach.
 #[derive(Debug, Clone, Subcommand)]
@@ -503,7 +501,7 @@ pub enum ZoneClockCommand {
     Resume,
 }
 
-/// The value of `--old-serials`: two serials, `A..B`, the arc from A forward to B (ADR-322).
+/// The value of `--old-serials`: two serials, `A..B`, the arc from A forward to B.
 fn old_serials(text: &str) -> Result<state::OldSerials, String> {
     let (first, last) = text
         .split_once("..")
@@ -817,8 +815,7 @@ fn tlsa(certificate: &Path, request: &crate::tlsa::Request) -> Result<(), String
     Ok(())
 }
 
-/// `zone export`: the zone at its head, as master file text on standard output
-/// (`09-authoritative-zones/04-zone-files.md`).
+/// `zone export`: the zone at its head, as master file text on standard output.
 ///
 /// The text goes to standard output alone. The ANAME warning and every note about where the text
 /// comes from go to standard error ([`zone_text`]).
@@ -859,8 +856,8 @@ struct Exported {
 /// The text of `zone export`.
 ///
 /// A running server answers first, because it serves the zone at its head: the command reads
-/// `GET /api/zones/{id}/export` over the socket, which admits the user of the server and root
-/// (ADR-087). A server that answers and refuses, as for a zone it does not hold or one it stops,
+/// `GET /api/zones/{id}/export` over the socket, which admits the user of the server and root.
+/// A server that answers and refuses, as for a zone it does not hold or one it stops,
 /// gives that answer, and the command reads nothing else. With no server on the socket, the lock
 /// of the state root comes next, before any read of the state:
 ///
@@ -1215,7 +1212,7 @@ const IMPORT_TRIES: usize = 4;
 const IMPORT_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// `zone import` against a running server: `PUT /api/zones/{id}/import` with the text of the file
-/// over the socket (ADR-150). With `name`, it makes the zone, and sends no `If-Match`. With no
+/// over the socket. With `name`, it makes the zone, and sends no `If-Match`. With no
 /// `name`, it reads the zone first, and sends the entity tag of that read as `If-Match`, so the
 /// records are not written over a change between the two.
 ///
@@ -1406,8 +1403,7 @@ fn command_id_of(verb: &str, id: &zone::ZoneId, now: i64) -> Result<config::Comm
         .ok_or_else(|| format!("could not name the command that records the {verb}"))
 }
 
-/// `zone thaw`: thaw a zone with the server stopped, and say where it stands
-/// (`09-authoritative-zones/06-freeze-thaw.md`).
+/// `zone thaw`: thaw a zone with the server stopped, and say where it stands.
 fn thaw_zone(roots: &Roots, zone: &str, serial: config::ThawSerial) -> Result<(), String> {
     let id = zone_id(zone)?;
     let _claim = claim(roots, ZONE_THAW_WAY_OUT)?;
@@ -1468,7 +1464,7 @@ const CHECKPOINT_TRIES: usize = 12;
 const CHECKPOINT_PAUSE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// `zone checkpoint` against a server that is running: `POST /api/zones/{id}/checkpoint` over the
-/// socket, whose kernel's word proves an operator (ADR-098). It sends an `Idempotency-Key` of its
+/// socket, whose kernel's word proves an operator. It sends an `Idempotency-Key` of its
 /// own run and no `If-Match`. Where the answer is lost, or says `still-writing`, it asks again
 /// with the same key, so the server answers what the first try did and makes no second
 /// checkpoint. It says whether the new file kept the layout of the old one.
@@ -1564,13 +1560,13 @@ fn checkpoint_answered(id: &zone::ZoneId, answer: &crate::socket::Answer) -> Res
 }
 
 /// `zone checkpoint`: write the updates of the journal of a zone into its files as a revision, with
-/// the server stopped (`09-authoritative-zones/05-dynamic-updates.md`).
+/// the server stopped.
 ///
 /// It refuses a state root that a restore did not finish, and every state that
 /// [`config::ConfigManager::checkpoint_with_server_stopped`] refuses. That serves the running
 /// revision first, as the next start serves it and with nothing written, so the checkpoint counts
 /// the room that the other zones with updates leave, and keeps the layout of the file where it
-/// fits (ADR-096). The audit records the user who ran it.
+/// fits. The audit records the user who ran it.
 fn checkpoint_zone(roots: &Roots, zone: &str) -> Result<(), String> {
     let id = zone_id(zone)?;
     let _claim = claim(roots, ZONE_CHECKPOINT_WAY_OUT)?;
@@ -1619,8 +1615,7 @@ fn checkpoint_said(id: &zone::ZoneId, done: &config::StoppedCheckpoint) -> Vec<S
     }
 }
 
-/// `zone freeze`: freeze a zone with the server stopped, and say where it stands
-/// (`09-authoritative-zones/06-freeze-thaw.md`).
+/// `zone freeze`: freeze a zone with the server stopped, and say where it stands.
 fn freeze_zone(roots: &Roots, zone: &str) -> Result<(), String> {
     let id = zone_id(zone)?;
     let _claim = claim(roots, ZONE_FREEZE_WAY_OUT)?;
@@ -1651,7 +1646,7 @@ const ZONE_CLOCK_WAY_OUT: &str = "Nothing answers on the socket, so another comm
                                   Wait for that command to finish, then run this again";
 
 /// `zone clock resume` with the server stopped: the lock of the state root, then the resume of the
-/// file (task 18 of `11-console-parity/01-zone-editing.md`). The gate is the floor of this build
+/// file. The gate is the floor of this build
 /// alone, which is the one verdict that refuses a resume.
 fn resume_clock(roots: &Roots) -> Result<(), String> {
     let _claim = claim(roots, ZONE_CLOCK_WAY_OUT)?;
@@ -1667,7 +1662,7 @@ fn resume_clock(roots: &Roots) -> Result<(), String> {
 }
 
 /// `zone clock resume` against a server that is running: `POST /api/zone-clock/resume` over the
-/// socket, whose kernel's word proves an operator (ADR-334 point 7).
+/// socket, whose kernel's word proves an operator.
 fn resume_clock_online(server: &crate::socket::Running) -> Result<(), String> {
     let answer = asking(server.change("POST", "/api/zone-clock/resume", "", None))?;
     if !answer.ok() {
@@ -1710,7 +1705,7 @@ fn resume_refused(refused: &config::zone_clock::ResumeRefused) -> String {
 }
 
 /// `zone freeze`, against a server that is running: `POST /api/zones/{id}/freeze` over the socket,
-/// whose kernel's word proves an operator (ADR-087). The server waits for the updates of the zone in
+/// whose kernel's word proves an operator. The server waits for the updates of the zone in
 /// its queue first. A freeze of a frozen zone is refused there, and the refusal says that a freeze
 /// sent before can have landed, so this fails with it rather than saying that nothing was written.
 fn freeze_online(server: &crate::socket::Running, zone: &str) -> Result<(), String> {
@@ -1805,7 +1800,7 @@ fn landed(answer: &crate::socket::Answer, what: &str) -> Result<u64, String> {
 
 /// What `tadoru zone <word>` says where the server refused a change of zone `id`: the words of the
 /// server, and a note for the refusals that a change sent before, whose answer was lost, can
-/// cause, or that the server gives while it writes (ADR-087 point 3). These commands send no
+/// cause, or that the server gives while it writes. These commands send no
 /// `Idempotency-Key`, so the advice of the server to send the same key again does not apply.
 fn zone_refused(answer: &crate::socket::Answer, word: &str, id: &zone::ZoneId) -> String {
     let said = answer.problem();
@@ -2125,7 +2120,7 @@ fn records_off(records: &str, off: Option<u64>) -> String {
     }
 }
 
-/// `zone create`: `POST /api/zones` with the zone of the defaults, over the socket (ADR-087). It
+/// `zone create`: `POST /api/zones` with the zone of the defaults, over the socket. It
 /// sends no `If-Match` and no key: a zone of that id that exists is refused, so a create whose
 /// answer was lost and that is sent again meets that refusal, and this says that the first can
 /// have landed.
@@ -2154,7 +2149,7 @@ fn create_zone(
     Ok(())
 }
 
-/// `zone delete`: `DELETE /api/zones/{id}` over the socket (ADR-087). It sends no `If-Match` and no
+/// `zone delete`: `DELETE /api/zones/{id}` over the socket. It sends no `If-Match` and no
 /// key: a zone that is not there is refused, so a delete whose answer was lost and that is sent
 /// again meets that refusal, and this says that the first can have landed.
 fn delete_zone(roots: &Roots, zone: &str) -> Result<(), String> {
@@ -2170,8 +2165,8 @@ fn delete_zone(roots: &Roots, zone: &str) -> Result<(), String> {
 }
 
 /// `zone enable` and `zone disable`: read the zone (`GET /api/zones/{id}`), and send
-/// `PATCH /api/zones/{id}` with `enabled` against the revision of that read, as `If-Match`
-/// (ADR-087). The server decides under its lock whether the change changes anything, because the
+/// `PATCH /api/zones/{id}` with `enabled` against the revision of that read, as `If-Match`.
+/// The server decides under its lock whether the change changes anything, because the
 /// view that the read gives can lag a revision that already serves: a zone that the read shows
 /// off can be on. A change that landed after the read, such as this one sent before whose answer
 /// was lost, moves the revision, so the server refuses it, and this says so. A stub zone takes the
@@ -2296,7 +2291,7 @@ fn remake_journal(roots: &Roots, zone: &str) -> Result<String, String> {
     let waiting = remake.waiting.clone();
     let gone = remake.gone;
     // Where the remake did not read the journal that it replaces, the freeze state of the zone is
-    // not certain, and the next start stops it until a statement (ADR-309, task 15e).
+    // not certain, and the next start stops it until a statement.
     let freeze_line = remake.freeze_line();
     let now = state::backup::now();
     let nanos = std::time::SystemTime::now()
@@ -2561,9 +2556,8 @@ pub fn archive(
 /// Write one archive.
 ///
 /// It takes the state root's lock where that is free, and runs beside the server where it
-/// is not (ADR-027). What it needs is not stillness: each database goes through SQLite's own
-/// backup interface, and a generation directory never changes after it is written
-/// (`14-backup-restore.md`).
+/// is not. What it needs is not stillness: each database goes through SQLite's own
+/// backup interface, and a generation directory never changes after it is written.
 fn backup(
     roots: &Roots,
     output: Option<PathBuf>,
@@ -2595,7 +2589,7 @@ fn backup_reporting(
     // The lock when nothing holds it, and no lock when a server does. A backup does not
     // change anything, so it does not need the state root to itself: the databases are
     // copied through SQLite's own backup interface, which is consistent against a live
-    // one, and a generation directory never changes after it is written (ADR-027).
+    // one, and a generation directory never changes after it is written.
     //
     // With the lock, this carries the whole generation store. Without it, it carries the
     // revisions it checked, because nothing is holding the store still.
@@ -2642,7 +2636,7 @@ fn backup_reporting(
     };
     // The generation the pointer names, checked against what was recorded for it. Two
     // reasons, and both are about the archive being restorable. A start refuses a
-    // generation that does not match its record (`03-generations.md`), so an archive of
+    // generation that does not match its record, so an archive of
     // one replaces a working installation with one that cannot start. And a state root
     // that has adopted nothing has nothing to carry: the restore would replace the
     // databases and find no configuration to serve. Both leave the restore's mark behind.
@@ -2705,12 +2699,12 @@ fn backup_reporting(
         revision,
         version: version.to_string(),
         // The copy of the serial witness, `witness-copy/serials.sqlite`, after the generations,
-        // which a restore merges into the witness of its node (ADR-317 point 1).
+        // which a restore merges into the witness of its node.
         witness: true,
     };
     // A change of the certificate that the node makes holds its store for a moment, and the
     // backup waits for it, and says so here: the command logs nothing, since no subscriber of the
-    // log runs before a start (review BL-P-006).
+    // log runs before a start.
     let backed = state::backup::write_reporting(&what, &archive, &mut |lock| {
         let _ = writeln!(
             report,
@@ -2797,8 +2791,7 @@ fn backup_reporting(
     }
     // A revision in the archive whose record names a file under a name that the walk of the
     // config root skips, which an older build could write. It verifies, so it travels with its
-    // history, and a rollback to it is refused before and after a restore, with these words
-    // (`04-command-write-path.md`).
+    // history, and a rollback to it is refused before and after a restore, with these words.
     for revision in archived_revisions(&backed.manifest) {
         if let Some(refused) = manager
             .skipped_refusal(revision)
@@ -2821,7 +2814,7 @@ fn backup_reporting(
         ))?;
     }
     // A name of the store of the certificate that the node makes in another case, which is not
-    // the store, stays out (task 16a of `11-console-parity/07-web-service.md`).
+    // the store, stays out.
     for path in &backed.self_signed_left_out {
         say(format!(
             "{} has the name of the store of the certificate that the node makes, pki/self-signed, \
@@ -2830,7 +2823,7 @@ fn backup_reporting(
         ))?;
     }
     // A copy of the ACME store whose `current` names no whole certificate, as the store stood when
-    // the backup read it (task 16b).
+    // the backup read it.
     if let Some(current) = &backed.acme_unserved {
         say(format!(
             "the archive holds a copy of {} that names no ACME certificate whose files the copy \
@@ -2839,7 +2832,7 @@ fn backup_reporting(
             current.display()
         ))?;
     }
-    // The query log only in the state root (decision 720, task 18b).
+    // The query log only in the state root.
     if let Some(why) = &backed.telemetry_left_out {
         say(format!("{why}. The archive carries no query log"))?;
     }
@@ -2993,7 +2986,7 @@ enum Judged<'a> {
 /// does not refuse is named from its file with words that say so, and none with the warning that
 /// the restore goes on. The refusals come first, so "above" holds. Where the dry run could not
 /// write its copy of the ledger, each journal is named from its file with words that say the dry
-/// run could not judge it (task 19b).
+/// run could not judge it.
 fn frozen_preview(
     roots: &Roots,
     judged: Judged<'_>,
@@ -3091,7 +3084,7 @@ fn frozen_preview(
 }
 
 /// The warning of a restore over the stub `zone` of the running revision, over a whole journal
-/// that ends in the freeze at `serial` (ADR-332 point 7). A restore that changes the stub is refused
+/// that ends in the freeze at `serial`. A restore that changes the stub is refused
 /// before this, for its trace of a journal ([`stub_lines`]), so the restored revision drops it, or
 /// holds it as it is where `restored` says that it holds the zone. A thaw takes no stub, so the
 /// way out of a refusal is its deletion, and the restore of such a stub goes on.
@@ -3265,7 +3258,7 @@ fn damaged(zone: &zone::ZoneId, serial: u32, restored: bool) -> String {
 /// of a zone that the running revision does not hold, so no thaw takes it. The start after the
 /// restore reads the journal of each zone of the restored revision, so where `restored` says that
 /// revision holds it, the start serves it frozen or stops it ([`frozen_after`]). Else the journal
-/// stays for a zone made again at that id (task 19d).
+/// stays for a zone made again at that id.
 fn orphan(zone: &zone::ZoneId, serial: u32, restored: bool) -> String {
     match restored {
         true => format!(
@@ -3297,9 +3290,9 @@ fn frozen_after(zone: &zone::ZoneId, served: &str) -> String {
 /// The warning of a restore over the journal of `zone`, frozen at `serial`, whose thaw the
 /// running revision `running` records and the journal does not hold yet. The thaw is in the record
 /// of that revision, which the restore replaces. A restored revision whose own record holds a thaw
-/// that no journal here holds refuses the restore before its mark (task 19e), so this line meets
+/// that no journal here holds refuses the restore before its mark, so this line meets
 /// only a restored revision with no such thaw: the start after the restore finds the journal
-/// frozen, as for an orphan (task 19d). Whether the restore puts back that revision is the answer
+/// frozen, as for an orphan. Whether the restore puts back that revision is the answer
 /// of that check, and not the number of the revision, which repeats (A-19CD-002).
 fn waiting(zone: &zone::ZoneId, serial: u32, running: Option<u64>, restored: &Restored) -> String {
     let waits = format!("warning: a thaw of zone {zone} from the freeze at serial {serial}");
@@ -3418,7 +3411,7 @@ fn restore_reporting(
 }
 
 /// [`restore_reporting`], where `without_mac` says whether a passphrase takes an archive that
-/// carries no MAC: `tadoru restore --without-mac` (ADR-380).
+/// carries no MAC: `tadoru restore --without-mac`.
 fn restore_checking(
     roots: &Roots,
     archive: &Path,
@@ -3444,7 +3437,7 @@ fn restore_checking(
     config::make_roots(roots).map_err(|error| error.to_string())?;
     let _claim = claim(roots, RESTORE_WAY_OUT)?;
     // The gate and the lock of the accounts, exclusive, right after the claim and until this
-    // returns, so the order is the claim, then these, then the lock of the prune (ADR-176). A
+    // returns, so the order is the claim, then these, then the lock of the prune. A
     // preview takes them too. An account command holds the lock shared for its whole run, and a
     // change that it made during the staging or the checks would go when the files are replaced,
     // so this waits for one that runs. The gate keeps a new one out while this waits. Nothing
@@ -3497,7 +3490,7 @@ fn restore_checking(
     state::backup::mark_allows(&pinned, &staged.manifest, &staged.sealed)
         .map_err(|error| error.to_string())?;
     // A mark that stands here now is the mark of this archive: a run of a restore that did not
-    // finish, which skips the refusals of the stub zones (ADR-332 point 8).
+    // finish, which skips the refusals of the stub zones.
     let retry = state::backup::unfinished(&roots.state.path);
 
     // Intact is not the same as usable. The checksums say the archive is what it was
@@ -3512,7 +3505,7 @@ fn restore_checking(
     });
     // The query log of the archive goes only into the state root (task 18c, decisions 717, 720 and
     // 722, ADR-368). The plan reads the state root and writes nothing, before `usable`, so a log
-    // that it leaves out is neither probed nor named (review PB-A-205). A refusal names its way out,
+    // that it leaves out is neither probed nor named. A refusal names its way out,
     // and stops the run with --yes before its mark. A log that the plan leaves out stays in the
     // archive, and the query log here stays as it is.
     let storage = restored_storage(&staged)?;
@@ -3537,8 +3530,8 @@ fn restore_checking(
             writeln!(report, "{line}").map_err(|error| format!("the preview failed: {error}"))?;
         }
     }
-    // A warning of the archive goes in the report, because no log is open while a restore runs
-    // (review PS-Y-002). The preview prints it too.
+    // A warning of the archive goes in the report, because no log is open while a restore runs.
+    // The preview prints it too.
     for warning in usable(&staged)? {
         writeln!(report, "{warning}").map_err(|error| format!("the report failed: {error}"))?;
     }
@@ -3608,7 +3601,7 @@ fn restore_checking(
     }
     // The side files of each database that the restore puts in place: one that is no file, such as
     // a directory, cannot be removed before the database goes in, so it refuses the restore before
-    // the mark, and the preview names it (task 18a, review PB-A-004).
+    // the mark, and the preview names it.
     let side_blockers = state::backup::database_side_blockers(&staged, &pinned)
         .map_err(|error| format!("what a restore would delete cannot be read: {error}"))?;
     if let Some(refusal) = side_refusal(&side_blockers) {
@@ -3620,7 +3613,7 @@ fn restore_checking(
         }
         reported(report, &format!("with --yes, {refusal}"))?;
     }
-    // The same for the record of the lists that a pass of the watcher owes (task 10d).
+    // The same for the record of the lists that a pass of the watcher owes.
     let pending_blockers = state::backup::pending_lists_blockers(&pinned)
         .map_err(|error| format!("what a restore would delete cannot be read: {error}"))?;
     if let Some(refusal) = pending_refusal(&pending_blockers) {
@@ -3641,8 +3634,8 @@ fn restore_checking(
     )?;
     // The archive carries no journal, so a zone frozen here stays frozen over the restore: the
     // projection would leave its files in the config root while the restored revision serves
-    // others, and a zone that the archive lacks would come back frozen with no files to thaw
-    // (`09-authoritative-zones/06-freeze-thaw.md`). A zone that a thaw can take refuses the
+    // others, and a zone that the archive lacks would come back frozen with no files to thaw.
+    // A zone that a thaw can take refuses the
     // restore before any file of the installation is replaced. Every other frozen journal is named,
     // and the restore goes on, because no thaw takes it. A dry run names each frozen journal after
     // its plan, judged as the run judges it, over the scratch copy of the ledger that its dry run of
@@ -3710,8 +3703,8 @@ fn restore_checking(
     .map_err(|error| error.to_string())?;
 
     // An archive with no ledger replaces none and deletes none, so the ledger of this state root
-    // stays with its stored answers of record changes, and the restore has to close those
-    // (ADR-095 Decision 10). The same rule as for the ledger of an archive, before the mark, so a
+    // stays with its stored answers of record changes, and the restore has to close those.
+    // The same rule as for the ledger of an archive, before the mark, so a
     // ledger that cannot be closed refuses the restore while nothing is replaced. Review found
     // those answers left open (E4-001). Here, not in the preview, which opens no database of the
     // installation.
@@ -3734,11 +3727,11 @@ fn restore_checking(
     }
 
     // The preflight of the serial witness, before the mark, and the check of the frozen journals
-    // against the rows after the restore (ADR-317 point 4, task 18b). Then the frozen journals of
+    // against the rows after the restore. Then the frozen journals of
     // the running configuration, whose warnings say that the restore goes on, so they come once
     // nothing of the witness refuses it.
-    // The stub zones that hold the journal of a primary first (ADR-332): the refusals of the
-    // witness below name journal commands, which take no stub (SR-P-003).
+    // The stub zones that hold the journal of a primary first: the refusals of the
+    // witness below name journal commands, which take no stub.
     stubs_at_restore(roots, &staged, retry, report)?;
     let here = restore_witness::preflight(roots, &staged, copy.as_ref(), at)?.here;
     frozen_at_restore(roots, &restored_of(&staged.manifest), report)?;
@@ -3767,7 +3760,7 @@ fn restore_checking(
     state::backup::remove_pending_lists(&pinned).map_err(|error| error.to_string())?;
     // `telemetry.place` for the state root before the files, where the plan moves the place or the
     // file is missing: a run of the same archive after a crash then reads the state root as the
-    // place that ran, and finds no move and no old copy to refuse (task 18c, review PB-Q-002).
+    // place that ran, and finds no move and no old copy to refuse.
     if let Some(plan) = &query_log {
         state::backup::write_query_log_place(plan, &pinned).map_err(|error| {
             format!("the files are not restored yet, and {error}. Run the same archive again")
@@ -3780,7 +3773,7 @@ fn restore_checking(
     println!("restored {} files", written.len());
 
     // Right after the files are in place, before any other database of the installation opens
-    // and before the mark clears (ADR-095 Decision 10): the archive's ledger is in place with
+    // and before the mark clears: the archive's ledger is in place with
     // the era that it had, and a move up by one closes every stored answer of the archive. The
     // check in `usable` held the same file to the same rule, and a run of the same archive puts
     // it back and moves it once. Where the archive carries no ledger, the one here stays, which
@@ -3818,7 +3811,7 @@ fn restore_checking(
     restore_step("after the merge")?;
 
     // The sessions the archive carried belong to the machine that made them. A session
-    // is node-local (ADR-023): a cookie one server issued, which a restore onto another
+    // is node-local: a cookie one server issued, which a restore onto another
     // machine has no business handing out again. The accounts stay, because they are
     // what the archive is for. Found by review.
     let restored_auth = written
@@ -3834,8 +3827,7 @@ fn restore_checking(
         if ended > 0 {
             println!("{ended} sessions from the archive ended, because a session is one node's");
         }
-        // A cut of the log after the end of the sessions that did not end, with its reason
-        // (ADR-328 point 3).
+        // A cut of the log after the end of the sessions that did not end, with its reason.
         if let Some(line) = crate::auth_log::pending_line(&store) {
             writeln!(report, "{line}").map_err(|error| format!("the report failed: {error}"))?;
         }
@@ -3847,7 +3839,7 @@ fn restore_checking(
 
     // The process of the restore holds the witness while it records its revision, so the gate of
     // that revision moves each restored serial in its text and stops each zone that a fence or a
-    // lost history stops (ADR-317 point 7). Only where a store stands after the merge: where the
+    // lost history stops. Only where a store stands after the merge: where the
     // node has no witness and the archive no copy, the next start is a first start (D5).
     if config::restore_holds_witness(&restored_witness, &roots.state.path) {
         manager.open_witness(at).map_err(|error| {
@@ -3903,7 +3895,7 @@ fn restore_checking(
         }
         // A thaw of the restored revision that no journal here holds: no start runs while the
         // mark stands, so the way out of the write path, a start, is not one here. The check
-        // before the mark keeps a run of this build from it (task 19e). A build before it could
+        // before the mark keeps a run of this build from it. A build before it could
         // reach it, and a run of the same archive meets it again.
         Err(error) => {
             if let Ok(Some((zone, _))) = manager.waiting_thaw() {
@@ -3931,8 +3923,8 @@ fn restore_checking(
 
     restore_step("after the adoption")?;
 
-    // The lines of the DNS-01 challenges and the held adds of the ledger, held to each other
-    // (ADR-082). Before the mark goes, so a restore that stops here runs this again.
+    // The lines of the DNS-01 challenges and the held adds of the ledger, held to each other.
+    // Before the mark goes, so a restore that stops here runs this again.
     let snapshot = manager.snapshot_of(revision).map_err(|error| {
         format!("the files are restored and the configuration cannot be read back: {error}")
     })?;
@@ -4079,7 +4071,7 @@ fn deletion_lines(
     staged: &state::backup::Staged,
     state_root: &Path,
 ) -> Result<Vec<String>, String> {
-    // The times of records, which no archive carries (ADR-307 point 8).
+    // The times of records, which no archive carries.
     let mut removing = state::backup::would_remove_record_times(state_root);
     removing.extend(state::backup::would_remove_pending_lists(state_root));
     removing.extend(
@@ -4118,7 +4110,7 @@ fn times_refusal(blockers: &[PathBuf]) -> Option<String> {
 /// The lines that a restore says of its plan of the query log: why it leaves the log of the archive
 /// out, or what the next start reports of the store in memory that it leaves as an old copy (review
 /// PB-X-204, task 17f), and an older copy whose record it ends since the record keeps one old copy
-/// only (task 17e, review RE-P-002).
+/// only.
 fn query_log_lines(plan: Option<&state::backup::QueryLogPlan>) -> Vec<String> {
     use state::telemetry::OldCopy;
     match plan {
@@ -4193,7 +4185,7 @@ fn restored_storage(staged: &state::backup::Staged) -> Result<state::telemetry::
 }
 
 /// The refusal of a restore where `blockers` stand at the names of the side files of a database
-/// that it puts in place, naming the first, or `None` where nothing does (task 18a).
+/// that it puts in place, naming the first, or `None` where nothing does.
 fn side_refusal(blockers: &[PathBuf]) -> Option<String> {
     let first = blockers.first()?;
     Some(format!(
@@ -4205,7 +4197,7 @@ fn side_refusal(blockers: &[PathBuf]) -> Option<String> {
 }
 
 /// The refusal of a restore where `blockers` stand at the names of the record of the lists that a
-/// pass of the watcher owes, naming the first, or `None` where nothing does (task 10d).
+/// pass of the watcher owes, naming the first, or `None` where nothing does.
 fn pending_refusal(blockers: &[PathBuf]) -> Option<String> {
     let first = blockers.first()?;
     Some(format!(
@@ -4317,7 +4309,7 @@ fn carries_ledger(manifest: &state::backup::Manifest) -> bool {
 /// newer build. Both happen on the staged copies, so nothing has been replaced when
 /// this refuses.
 /// The warnings of the archive, which the restore prints in its report: a forwarder under onion
-/// with addresses that the active generation holds (decision 776). Each check runs before anything
+/// with addresses that the active generation holds. Each check runs before anything
 /// is replaced.
 fn usable(staged: &state::backup::Staged) -> Result<Vec<config::KeptOnion>, String> {
     let mut kept = Vec::new();
@@ -4446,7 +4438,7 @@ fn usable(staged: &state::backup::Staged) -> Result<Vec<config::KeptOnion>, Stri
             //
             // A generation of the history is not refused for a list of proxies that trusts a whole
             // family, which a build before decision 321 took in `http_trust`. A rollback to it
-            // refuses it (ADR-349). The refusal names the generation, so an operator knows
+            // refuses it. The refusal names the generation, so an operator knows
             // which of the history it is.
             //
             // The generation that the restore makes active is read as the one that runs, which the
@@ -4512,7 +4504,7 @@ fn usable(staged: &state::backup::Staged) -> Result<Vec<config::KeptOnion>, Stri
         // restore closes every stored answer of the archive by a move of the era up, which
         // only a ledger that holds its own eras and takes the move allows. The same file is put
         // in place, and the move holds it to the same rule, so a copy that passes here passes
-        // there (ADR-095 Decision 10).
+        // there.
         control.check_record_change_era().map_err(|error| {
             format!(
                 "{error}, in the {} of this archive. Nothing was replaced. Restore another archive",
@@ -4522,7 +4514,7 @@ fn usable(staged: &state::backup::Staged) -> Result<Vec<config::KeptOnion>, Stri
         // And the generation the archive points at has to match what the archive's own
         // command log recorded for it, the record read above. Checking the files parse is not
         // the same check: a start verifies the generation against its record and refuses when
-        // they differ (`03-generations.md`), so an archive that fails that check replaces a
+        // they differ, so an archive that fails that check replaces a
         // working installation with one that cannot start, and the mark stays behind. This is
         // the same check, run on the staged copy while nothing has been written. Found by
         // review.
@@ -4533,7 +4525,7 @@ fn usable(staged: &state::backup::Staged) -> Result<Vec<config::KeptOnion>, Stri
     // A sealed credentials database is ciphertext, so opening it says it is not a
     // database. What happened is that no passphrase was given, and the restore leaves
     // the file alone for that reason. Checking it here refused a restore that was
-    // going to work (`14-backup-restore.md`).
+    // going to work.
     //
     // `sealed` names paths without the root, but `auth.sqlite` is a state-root file
     // and a config file is always `*.toml`, so this match cannot mistake one for the
@@ -4550,10 +4542,10 @@ fn usable(staged: &state::backup::Staged) -> Result<Vec<config::KeptOnion>, Stri
 
     // The query log is in an archive only because the operator asked for it, and a
     // database this build cannot read does not stop a start: the server answers and
-    // records nothing (`08-state-stores.md`). So this says so and carries on, rather
+    // records nothing. So this says so and carries on, rather
     // than refusing a restore over a file the server itself tolerates. Said now,
     // because afterwards the only sign is one line in the server's log.
-    // A query log that the plan leaves out is neither probed nor named (review PB-A-205).
+    // A query log that the plan leaves out is neither probed nor named.
     if !staged.holds_back_query_log()
         && let Some(note) = query_log_warning(&state_root)?
     {
@@ -4590,8 +4582,8 @@ fn query_log_warning(state_root: &Path) -> Result<Option<String>, String> {
 ///
 /// A query log of an older build is upgraded at this open. The open runs on the staged copy, in a
 /// temporary directory under `TMPDIR` that the restore removes, so the room it measures is the
-/// room there. A step that fails leaves the archive's file whole at the last step that committed
-/// (`10-web-console/06-query-log.md`). Five cases differ in what the operator does next:
+/// room there. A step that fails leaves the archive's file whole at the last step that committed.
+/// Five cases differ in what the operator does next:
 ///
 /// - No room for a step that writes much of the log, the copy, the fold of the names or the index
 ///   of the sort: the restored server needs the room on the state root at its start.
@@ -4743,8 +4735,8 @@ fn generations_in(state_root: &Path) -> Result<Vec<StagedGeneration>, String> {
 /// `usable` reads the record once, here, and judges by it both the room of a larger set and the
 /// moves that the adoption carries (`config::command::admit_restored`), and then holds the
 /// generation to the same record ([`verifiable`]). So a read that fails is a refusal, never a
-/// record that is not there (review FL-Y-002), and a record of another revision under the row of the
-/// pointer is refused before it can give room or verify another directory (review FL-Y-001).
+/// record that is not there, and a record of another revision under the row of the
+/// pointer is refused before it can give room or verify another directory.
 fn staged_record(staged_state: &Path) -> Result<config::ConfigGeneration, String> {
     let generations = config::Generations::new(staged_state);
     let Some(revision) = generations
@@ -4806,7 +4798,7 @@ fn verifiable(staged_state: &Path, record: &config::ConfigGeneration) -> Result<
 #[cfg(test)]
 thread_local! {
     /// Whether the next read of the record of a staged archive on this thread fails, as a read of
-    /// the ledger that fails once and then works (review FL-Y-002).
+    /// the ledger that fails once and then works.
     static LEDGER_READ_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -4847,7 +4839,7 @@ fn outcome_of(command: ConfigCommand, roots: &Roots) -> Outcome {
     // A name that the walk of the config root skips, such as `notes~`, is refused by the write
     // path whatever the text holds, so `apply` and `edit` say so first: before the socket is
     // probed, the file or standard input is read, `$EDITOR` is looked up or the state root is
-    // claimed, and so before a revision number is spent (`04-command-write-path.md`).
+    // claimed, and so before a revision number is spent.
     let named = match &command {
         ConfigCommand::Apply { file, as_file } => submission_name(file, as_file.as_deref())
             .and_then(|name| check_name(&roots.config.path, &name)),
@@ -4883,7 +4875,7 @@ fn outcome_of(command: ConfigCommand, roots: &Roots) -> Outcome {
 }
 
 /// `tadoru config recover-pending`: with the state root to itself, move a record of owed lists
-/// aside (task 10d of `11-console-parity/02-allow-and-block-lists.md`). A record that reads is set
+/// aside. A record that reads is set
 /// aside too: a person asked, and the lists it owed stay in the config root.
 fn recover_pending(roots: &Roots) -> Result<(), String> {
     print!("{}", recovered_pending(roots, unix_time())?);
@@ -4980,9 +4972,8 @@ fn blocking_online(
 /// Both go through the socket, with the connection's own uid, so they need no token on the
 /// machine. With no server answering, `flush --all` deletes the snapshot on disk under the state
 /// root's lock, which is the cold start that command asks for. Every other form is refused, because
-/// no cache is in memory (`06-advanced-cache/04-cache-api.md`).
-/// Run an ACME command. The one there is needs the server stopped
-/// (`08-encrypted-transports/06-acme.md`).
+/// no cache is in memory.
+/// Run an ACME command. The one there is needs the server stopped.
 pub fn acme(command: AcmeCommand, roots: &Roots) -> std::process::ExitCode {
     let outcome = match command {
         AcmeCommand::RotateAccountKey => rotate_account_key(roots),
@@ -4999,15 +4990,15 @@ pub fn acme(command: AcmeCommand, roots: &Roots) -> std::process::ExitCode {
 /// The state root of a command with the server stopped, held by a descriptor of its own: the
 /// directory that the path names when the command starts, opened once, and named from then on
 /// through the descriptor, so the configuration files, the password and the stores of files of
-/// the command are those of one installation, whatever the path names later (review PW-X-101).
+/// the command are those of one installation, whatever the path names later.
 ///
 /// SQLite resolves the name through the descriptor to a path before it opens a database, the lock
 /// of the claim and the ledger of the manager among them, so those two opens go by a path after
 /// all. [`Held::verify`] checks, after them, that the path still names the directory of the
-/// descriptor, and refuses before any request where it does not (review PW-Z-001). The opens can
+/// descriptor, and refuses before any request where it does not. The opens can
 /// already have written to the databases of the root that the path named, and a path that is
 /// swapped away and back between the open and the check is not caught; the open task 15a of
-/// `08-outbound-proxy.md` closes both (review PW-V-001).
+/// `08-outbound-proxy.md` closes both.
 struct Held {
     root: std::os::fd::OwnedFd,
     /// `roots`, with the state root named through the descriptor.
@@ -5484,8 +5475,7 @@ fn cache_lines(body: &str) -> Result<Vec<String>, String> {
 /// refuses is a pattern `blocking.toml` refuses, and a name this matches is a name the same rule
 /// matches in the server. Whether the query loses the name is a longer question, because a list,
 /// an allow rule, the kill switch and a `bypass` client all speak as well. A test that compared
-/// the two texts itself answers about this function rather than about the server
-/// (`07-regex-rules.md`).
+/// the two texts itself answers about this function rather than about the server.
 pub fn regex_pattern(words: &[String], qtype: &str, invert: bool) -> std::process::ExitCode {
     reported(one_pattern(words, qtype, invert))
 }
@@ -5501,8 +5491,8 @@ pub fn regex_running(roots: &Roots, words: &[String], qtype: &str) -> std::proce
 
 /// Say whether the server on this runtime directory is serving.
 ///
-/// The exit code is the interface, because a supervisor reads a code rather than a line
-/// (`04-blocking-and-first-deploy/13-packaging-basics.md`). Zero where the socket answers and the
+/// The exit code is the interface, because a supervisor reads a code rather than a line.
+/// Zero where the socket answers and the
 /// server is serving a revision. Non-zero where nothing answers, where the socket is missing, or
 /// where the answer says no revision is current.
 ///
@@ -5513,7 +5503,7 @@ pub fn regex_running(roots: &Roots, words: &[String], qtype: &str) -> std::proce
 /// do the clock and the zones that take no update, because the rest of the server answers. Nor
 /// does a listener whose sockets do not hold the device of their name: this command says whether
 /// the server answers, and a restart is a choice of its own, which fails while the device is still
-/// missing (review DH-X-103).
+/// missing.
 pub fn health(roots: &Roots, json: bool) -> std::process::ExitCode {
     match healthy(roots, json) {
         Ok(line) => {
@@ -5568,8 +5558,8 @@ fn healthy(roots: &Roots, json: bool) -> Result<String, String> {
 }
 
 /// The words of the reasons that this build knows. A later server can send another, which
-/// the line shows as `other`, as the schema asks of a client (review QP-X-102). A test holds the
-/// list to the enum of the API (review QP-Z-005).
+/// the line shows as `other`, as the schema asks of a client. A test holds the
+/// list to the enum of the API.
 const OFF_WORDS: [&str; 20] = [
     "not_linux",
     "no_store_id",
@@ -5763,7 +5753,7 @@ fn health_line(revision: u64, health: &serde_json::Value) -> String {
 }
 
 /// The states of `listener_devices` that the line knows. A later server can send another, which
-/// the line counts apart (review QP-X-102). A test holds the list to the enum of the API.
+/// the line counts apart. A test holds the list to the enum of the API.
 const DEVICE_WORDS: [&str; 3] = ["gone", "made_again", "renamed"];
 
 /// The parts of the line for `listener_devices` of the health report: the listeners with sockets
@@ -5831,7 +5821,7 @@ fn device_part(health: &serde_json::Value) -> String {
 /// fingerprints, which the operator compares with what a browser or a client shows (ADR-344 point
 /// 6). The state comes with them, so a renewal that waits or failed shows beside the fingerprints of
 /// the certificate that still serves. Before the first certificate serves, the part gives the state
-/// alone, so a first activation that waits or failed shows on the line (review SR-X-103). Such a
+/// alone, so a first activation that waits or failed shows on the line. Such a
 /// certificate is the one whose file is `pki/self-signed/current`. Empty where there is none.
 fn self_signed_part(health: &serde_json::Value) -> String {
     let Some(certificates) = health
@@ -6065,8 +6055,7 @@ fn running_patterns(roots: &Roots, words: &[String], qtype: &str) -> Result<Stri
     // The second line is said once, because the lines below are about the pattern rules and a
     // reader who takes them for the whole decision reads them wrong. A name list can block a
     // name no pattern matches, and a name a list blocked keeps the list's answer rather than the
-    // rule's. Review found the first version claiming the rule's answer for that case
-    // (`04-blocking-and-first-deploy/06-client-groups.md`).
+    // rule's. Review found the first version claiming the rule's answer for that case.
     let mut report = format!(
         "revision {revision}, query type {qtype}\nthis reads the pattern rules only, and a name \
          list can block or allow a name on its own\n"
@@ -6279,7 +6268,7 @@ struct SwitchSaid {
 /// What `tadoru blocking` prints for an answer of `/api/blocking/state`: three lines, for the
 /// switch, the setting `enabled` of `blocking.toml`, and blocking in force. Where blocking is not
 /// in force, the third line says what keeps it off, so an enable while the setting is false says
-/// that the setting does (`11-console-parity/02-allow-and-block-lists.md`).
+/// that the setting does.
 ///
 /// The lines that this build can read come first, and the refusal of the rest after them, so an
 /// answer with an unknown word of `in_force` still shows the switch and the setting.
@@ -6392,7 +6381,7 @@ fn duration_as_words(seconds: u64) -> String {
 ///
 /// The socket answers JSON and a stopped server has files, and this is what both become so the
 /// printing is written once. Every field is optional because both sources of it are: a source
-/// nothing has read has no pass to report (`02-atomic-list-compilation.md`).
+/// nothing has read has no pass to report.
 #[derive(Debug, Default)]
 struct Reported {
     id: String,
@@ -6419,7 +6408,7 @@ struct Reported {
 ///
 /// Through the socket where a server is answering, and off the files where none is. The two answers
 /// are the same record: the server publishes what it wrote, and with nothing running the files are
-/// what it wrote last (ADR-025, ADR-031).
+/// what it wrote last.
 fn status(roots: &Roots, only: Option<&str>) -> Result<(), String> {
     if let Some(named) = only {
         blocklist::SourceId::new(named)
@@ -6670,7 +6659,7 @@ fn status_offline(roots: &Roots) -> Result<Vec<Reported>, String> {
 ///
 /// The configuration is the running generation, as [`configured_in`] reads it, and each row is what
 /// that revision serves: a stored set of a list file is held to the file of the revision, as
-/// `blocklist_sources::load` holds it (decision 428). The status does not guess what the reconcile
+/// `blocklist_sources::load` holds it. The status does not guess what the reconcile
 /// of the next start makes of a hand edit. Where the checkout differs from the revision, in
 /// `blocking.toml` or in the list file of a source, a line says that the edit waits and that the
 /// next start judges it. A line also names each list file of the revision that does not read. The
@@ -6845,8 +6834,7 @@ fn say_unreadable(roots: &Roots) {
 /// generation is what the server runs and what the artifacts on disk were compiled under, so a
 /// report about the checkout would be a report about a configuration nothing has applied, and a pass
 /// under it would write an artifact the next start refuses. The checkout is the answer only on a
-/// state root with no generation at all, which is a server that has never started
-/// (`03-config-store-and-api/06-config-cli.md`).
+/// state root with no generation at all, which is a server that has never started.
 fn configured_in(
     manager: &ConfigManager,
     roots: &Roots,
@@ -6891,7 +6879,7 @@ const STATUS_WAY_OUT: &str = "This reads what a running server wrote, so either 
 ///
 /// One function for both, because they differ in one argument. Through the socket where a server is
 /// answering: the pass belongs to whoever owns `blocklists/`, and while a server runs that is the
-/// server (`02-atomic-list-compilation.md`).
+/// server.
 fn pass_over(roots: &Roots, source: &str, accept: Option<&str>) -> Result<(), String> {
     let id = blocklist::SourceId::new(source)
         .map_err(|problem| format!("{source} is not an id a source can have: {problem}"))?;
@@ -7083,7 +7071,7 @@ fn pass_over_held(
 
 /// The lines of a hand edit that waits, for a pass with the server stopped: where the checkout
 /// differs from `revision` in `blocking.toml` or in the list file of `source`, the pass reads the
-/// revision and the next start judges the edit, as the status says (decision 428).
+/// revision and the next start judges the edit, as the status says.
 fn edits_waiting(
     manager: &std::sync::Arc<ConfigManager>,
     revision: u64,
@@ -7139,8 +7127,8 @@ const PASS_WAY_OUT: &str = "The pass belongs to whoever owns the state root. Ask
 
 /// What an import says when it holds neither the socket nor the lock. A running server is asked
 /// over its socket instead (`blocklist_import`), so the holder is a server that is starting,
-/// another command, or a server over these roots whose socket is in another runtime directory
-/// (review IC-A-004). The words name the socket that was probed.
+/// another command, or a server over these roots whose socket is in another runtime directory.
+/// The words name the socket that was probed.
 fn import_way_out(roots: &Roots) -> String {
     format!(
         "Nothing answers on {}, so a server that is starting, or another command, holds it. Wait \
@@ -7160,8 +7148,7 @@ const MAX_IMPORT_BYTES: u64 = config::MAX_FILE_BYTES;
 /// Read a file into one of the blocking lists, as one revision.
 ///
 /// All or nothing. One line the reader cannot take refuses the whole file, because half an allow
-/// list is worse than none: the operator believes the file landed
-/// (`04-blocking-and-first-deploy/01-blocklist-engine.md`).
+/// list is worse than none: the operator believes the file landed.
 ///
 /// What it reads is added to what is there rather than replacing it. An import that emptied the
 /// list would take away entries somebody typed, and adding is what makes a second run of the
@@ -7170,11 +7157,10 @@ const MAX_IMPORT_BYTES: u64 = config::MAX_FILE_BYTES;
 /// Three kinds of file, one path. A name list and a blocker regex list differ in the reader and
 /// in the part of `blocking.toml` they land in. Everything around that is the same work: the
 /// bound on the body, the lock, the agreement between the checkout and the running generation,
-/// and the one revision at the end. Two copies of that would drift
-/// (`04-blocking-and-first-deploy/07-regex-rules.md`).
+/// and the one revision at the end. Two copies of that would drift.
 ///
 /// A running server takes the import over its socket, with a key of the run, and the work below is
-/// the path where nothing answers there (`11-console-parity/02-allow-and-block-lists.md` task 27).
+/// the path where nothing answers there.
 /// The socket of the runtime directory chooses the server, whatever the roots of the config and
 /// the state say. They choose where the path with no server writes.
 fn import(roots: &Roots, which: Place, from: &str) -> Result<(), String> {
@@ -7275,7 +7261,7 @@ fn import_after(
 
     // A file that neither the running revision nor the checkout holds is created rather than
     // replaced. Blocking is optional, so an import is often the first thing that writes it.
-    // `ReplaceFile` adds an absent `blocking.toml` too (`04-command-write-path.md`), so the choice
+    // `ReplaceFile` adds an absent `blocking.toml` too, so the choice
     // no longer decides whether the import lands, only the payload in its audit row. Before the
     // first generation exists there is nothing to ask, and the manager's own base is the
     // checkout, so the file on disk is what decides. The command runs with the server stopped
@@ -7307,7 +7293,7 @@ fn import_after(
 
     // Said after the revision, because it is what the rules now answer rather than a reason to
     // refuse. A blocker `;reply=IP` line names no address, so the address is the one this file
-    // already answers with (`04-blocking-and-first-deploy/07-regex-rules.md`).
+    // already answers with.
     if let Some(address) = written.address {
         say(format_args!(
             "the {} that asked for an address answer with {address}, which is what {} holds",
@@ -7419,8 +7405,7 @@ fn was_word(count: usize) -> &'static str {
 /// Write the manual entries out, one name per line, sorted.
 ///
 /// The entries only. The names inside a source belong to the source, and writing two million
-/// of them makes a copy of somebody else's list with the provenance stripped off
-/// (`04-blocking-and-first-deploy/01-blocklist-engine.md`).
+/// of them makes a copy of somebody else's list with the provenance stripped off.
 ///
 /// The file in the config root, which is the same thing `import` adds to. It needs no lock and
 /// no server: reading a file is not a change, so this works whether the server runs or not.
@@ -7515,7 +7500,7 @@ fn applied_online(
     // The server decides that under its own lock. Found by review.
     //
     // A read that the server refuses, or that names no revision, does not stop the write either:
-    // `apply` makes the file current whatever runs (ADR-025 point 5). Its tag is then unknown, and
+    // `apply` makes the file current whatever runs. Its tag is then unknown, and
     // the answer of the write is reported without the comparison. Review of 10.05 took back a stop
     // there that the plan pass had asked for (CLI-C01).
     let read = asking(server.read(route))?;
@@ -7545,7 +7530,7 @@ fn edit_online(roots: &Roots, server: &crate::socket::Running, name: &str) -> Re
 ///
 /// A file of the two that a generation can lack, `blocking.toml` or `clients.toml`, reads as the
 /// empty text where the server does not hold it, so the edit starts from nothing and the save adds
-/// the file (`10-web-console/05-blocking-and-clients.md`).
+/// the file.
 fn edit_online_with(
     roots: &Roots,
     server: &crate::socket::Running,
@@ -7710,7 +7695,7 @@ fn rollback_online(server: &crate::socket::Running, revision: u64) -> Result<(),
 /// command by the caller, the key and the change, and not by the revision that runs, so a send
 /// after one that landed gets the answer of that one, and the run makes one rollback at most. A
 /// rollback with no key was named by the revision that runs, which the first rollback moved, so a
-/// run again after a lost answer made a second one (ADR-200).
+/// run again after a lost answer made a second one.
 ///
 /// So any answer that does not settle the run is safe to send again: a lost one, a 503, and a
 /// 500, whatever was recorded before it. A 503 `stopping` ends the run, because the server took no
@@ -7880,8 +7865,7 @@ fn route_of(name: &str) -> Result<&'static str, String> {
 /// The four files that a running server takes and checks over its socket, for a message.
 const SERVED_FILES: &str = "node.toml, server.toml, blocking.toml and clients.toml";
 
-/// Whether a generation can lack the file of this name, which then means every default
-/// (`00-project/05-storage-layout.md`).
+/// Whether a generation can lack the file of this name, which then means every default.
 fn may_be_absent(name: &str) -> bool {
     name == config::blocking::FILE || name == config::clients::FILE
 }
@@ -7989,7 +7973,7 @@ fn found(file: &Path, roots: &Roots) -> Result<PathBuf, String> {
 ///
 /// A file that a running server takes over its socket, `server.toml` or `node.toml`, goes to the
 /// dry run of that server, which checks it as its save would, against the whole configuration that
-/// runs (`10-web-console/03-settings-forms.md`, "A dry run"). Every other file, and every file
+/// runs. Every other file, and every file
 /// where no server answers, is read alone, as before. The answer says which it was.
 ///
 /// `alone` reads every file alone, whatever runs: `--alone`.
@@ -8089,10 +8073,10 @@ fn validate(file: &Path, roots: &Roots, json: bool, alone: bool) -> Outcome {
 
 /// The check of one file that `tadoru config apply` and `edit` make with the server stopped,
 /// under the claim: `server.toml` against the routes of the `node.toml` that the write pairs it
-/// with, that of the generation in force (`11-console-parity/08-outbound-proxy.md`, task 15).
+/// with, that of the generation in force.
 /// `tadoru config check` takes no lock and opens no store, so it checks the file alone, as the
 /// commands that send a file to a running server do, and the write judges the routes under its
-/// lock (reviews PW-P-003 and PW-X-103).
+/// lock.
 fn check_file_stopped(
     manager: &ConfigManager,
     roots: &Roots,
@@ -8383,7 +8367,7 @@ fn report(
 }
 
 /// [`report`], with `deferred`, what the check left to the write, said beside "valid": on the
-/// line after it, and in the field `deferred` of `--json` (review PW-V-004).
+/// line after it, and in the field `deferred` of `--json`.
 fn report_deferring(
     name: &str,
     json: bool,
@@ -8410,7 +8394,7 @@ fn report_deferring(
 /// What a check of `file` with no server to ask leaves to the write, said beside "valid": the
 /// routes of the forwarders of `server.toml` through the outbound proxy, which the write holds to
 /// the `node.toml` that it pairs the file with. `None` for `--alone`, which asks for the file
-/// alone, and for every other file (review PW-Z-003).
+/// alone, and for every other file.
 fn deferred_check(file: &Path, alone: &Alone) -> Option<&'static str> {
     let server = file.file_name().and_then(std::ffi::OsStr::to_str) == Some(config::server::FILE);
     (server && !matches!(alone, Alone::Asked)).then_some(
@@ -8520,8 +8504,8 @@ fn json_field(name: &str, value: &str) -> String {
 
 /// Print the configuration that is running.
 ///
-/// Read from the active generation, which is what the server runs
-/// (`03-generations.md`). The config root is a copy of it, and reading the copy
+/// Read from the active generation, which is what the server runs.
+/// The config root is a copy of it, and reading the copy
 /// would show what somebody typed rather than what is being answered with.
 ///
 /// Nothing here writes, and nothing here locks. It reads the pointer and the
@@ -8630,8 +8614,8 @@ fn apply(roots: &Roots, from: &str, as_file: Option<&str>) -> Result<(), String>
 /// Run an older revision's content again, as a new revision.
 ///
 /// The command line has this because the API cannot always be reached when it is
-/// needed. A generation that does not match what was recorded for it stops the start
-/// (`03-generations.md`), and a stopped server serves no API. The content comes from the
+/// needed. A generation that does not match what was recorded for it stops the start,
+/// and a stopped server serves no API. The content comes from the
 /// older generation, which is checked against its own record first, so this reads
 /// nothing from the damaged one.
 fn rollback(roots: &Roots, revision: u64) -> Result<(), String> {
@@ -8676,7 +8660,7 @@ fn rolled_back_offline(roots: &Roots, revision: u64) -> Result<String, String> {
 
 /// The line of an offline command that records a revision with the setting `enabled = false` of
 /// `blocking.toml`. No commit of a server runs for such a revision, so its warning comes at the
-/// next start, and the command says so now (`11-console-parity/02-allow-and-block-lists.md`).
+/// next start, and the command says so now.
 fn setting_off_line(blocking: &config::Blocking) -> Option<&'static str> {
     (!blocking.enabled()).then_some(
         "warning: this revision turns blocking off for every client with the setting enabled = \
@@ -8881,7 +8865,7 @@ fn submit_against(
 }
 
 /// What an edit with the server stopped read: `revision` and its record, as the entity tag of a
-/// read through the API names them, so the applier holds the edit to both (ADR-099). A ledger
+/// read through the API names them, so the applier holds the edit to both. A ledger
 /// that does not read is the error, and not a stale edit (ETC2-001). A revision with no record
 /// gives no tag, which nothing matches.
 fn read_against(manager: &ConfigManager, revision: u64) -> Result<config::Against, String> {
@@ -8937,7 +8921,7 @@ fn submit_payload(
 /// Its own in practice, not by proof: two runs share a name only with the same change, the same
 /// revision and the same nanosecond, and the claim of the state root runs them one at a time. An
 /// `apply` and an `edit` also compare the text with what runs before they submit. A rollback does
-/// not, and makes a revision of its own each run (ADR-019).
+/// not, and makes a revision of its own each run.
 fn attempt_salt(manager: &ConfigManager) -> u64 {
     let revision = manager
         .generations()
@@ -8975,7 +8959,7 @@ fn unix_time() -> i64 {
 ///
 /// `way_out` is the caller's own sentence about what to do instead, because the
 /// answer differs per command. A configuration change has a path through the
-/// running server (ADR-025) and a restore has none, so one sentence for both told
+/// running server and a restore has none, so one sentence for both told
 /// somebody to use an API route that does not exist. Found by reading what the
 /// command prints beside what `manual/cli.md` promises.
 fn claim(roots: &Roots, way_out: &str) -> Result<Owner, String> {
@@ -9072,8 +9056,7 @@ fn skipped_names_at_restore(found: Option<&config::SkippedFiles>, recorded: u64)
 /// The preflight here runs `crate::node_refusals` and binds nothing. This command line has no
 /// listeners, and the server it stands in for is stopped, so there is nothing to bind. What it must
 /// still refuse is a revision this node cannot start on: a `console_listen` address in a build without
-/// the console, or a `[[forward]]` pointing at one of this machine's own listeners
-/// (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+/// the console, or a `[[forward]]` pointing at one of this machine's own listeners.
 ///
 /// Only an activation reads it. A command that reads the configuration never reaches the preflight,
 /// so `config show` and `backup` are unaffected. Review found `config apply` activating a revision
@@ -9081,7 +9064,7 @@ fn skipped_names_at_restore(found: Option<&config::SkippedFiles>, recorded: u64)
 ///
 /// The clock gate here has no grace window, because this process did not see the machine start. So
 /// a new or changed negative trust anchor is refused only while the clock reads earlier than the
-/// build (`07-dnssec-validation/04-trust-anchors.md`).
+/// build.
 fn open(roots: &Roots) -> Result<ConfigManager, String> {
     config::make_roots(roots).map_err(|error| error.to_string())?;
     open_made(roots)
@@ -9303,7 +9286,7 @@ mod tests {
             "ok, revision 12, self-signed certificate renewal_failing, SHA-256 AB:CD, key SHA-256 \
              q83vEjRWeJA="
         );
-        // Before the first certificate serves: the state alone (review SR-X-103).
+        // Before the first certificate serves: the state alone.
         let first = serde_json::json!({ "certificates": [entry(None)] });
         assert_eq!(
             super::health_line(12, &first),
@@ -9433,7 +9416,7 @@ mod tests {
     }
 
     /// The line names a query log in memory, the reason of a log that is off, a full log and an
-    /// old copy, as `manual/cli.md` gives them (task 19e). Break: leave the place out of the line.
+    /// old copy, as `manual/cli.md` gives them. Break: leave the place out of the line.
     #[test]
     fn the_health_line_names_the_place_of_the_query_log() {
         let line = |health: serde_json::Value| super::health_line(12, &health);
@@ -9487,7 +9470,7 @@ mod tests {
             "ok, revision 12, query log ready",
             "the disk says nothing more"
         );
-        // A store in memory that cannot measure its room (review QP-A-111).
+        // A store in memory that cannot measure its room.
         assert_eq!(
             line(serde_json::json!({
                 "query_log": "ready",
@@ -9498,7 +9481,7 @@ mod tests {
             })),
             "ok, revision 12, query log ready in memory, query log unmeasured"
         );
-        // Words of a later server read as other (review QP-X-102).
+        // Words of a later server read as other.
         assert_eq!(
             line(serde_json::json!({
                 "query_log": "off",
@@ -9536,7 +9519,7 @@ mod tests {
 
     /// The line counts the listeners whose sockets do not hold the device of their name, by what
     /// the sockets show: a listener with sockets in several states counts once in each part that
-    /// applies, and once only in a part where two of its states apply (review DH-P-004). A state
+    /// applies, and once only in a part where two of its states apply. A state
     /// of a later server counts apart. Control: no field, no part.
     /// Break: count the states in place of the listeners.
     #[test]
@@ -9857,7 +9840,7 @@ mod tests {
 
     /// `zone disable` sends the entity tag that its read gave as `If-Match`, as it came, with
     /// `enabled` false and no key, and where the server answers that the revision moved, it says
-    /// that a disable sent before can have landed (ADR-087 point 3, ADR-099).
+    /// that a disable sent before can have landed.
     #[test]
     fn a_disable_sends_the_revision_it_read() {
         let dir = tempfile::tempdir().unwrap();
@@ -9956,7 +9939,7 @@ mod tests {
         let said = super::turned(&id, true, "5", &unclear).expect_err("no revision");
         assert!(said.contains("tadoru zone list"), "{said}");
 
-        // The tag of a revision and its record reads as its revision (ADR-099).
+        // The tag of a revision and its record reads as its revision.
         assert_eq!(
             super::turned(&id, false, "5.0123456789abcdef0123456789abcdef", &answer(5)).unwrap(),
             "zone lab is off already, and this run changed nothing"
@@ -9968,7 +9951,7 @@ mod tests {
     }
 
     /// The revision of an entity tag is the number before its dot, or the whole of a bare
-    /// revision, and nothing for a tag that does not start with one (ADR-099).
+    /// revision, and nothing for a tag that does not start with one.
     #[test]
     fn the_revision_of_a_tag_is_its_number() {
         assert_eq!(
@@ -10307,7 +10290,7 @@ mod tests {
     /// `zone import --name` beside a running server sends the text of the file as the body of
     /// `PUT /api/zones/{id}/import?name=`, as text, with a key of its run and no `If-Match`. A zone
     /// that exists is refused with the note that no try of this run made it, because a try after
-    /// one that landed gets its answer (ADR-150).
+    /// one that landed gets its answer.
     #[test]
     fn an_import_with_a_name_sends_the_file_and_a_key() {
         let dir = tempfile::tempdir().unwrap();
@@ -10478,7 +10461,7 @@ mod tests {
     /// with the same key to the same route each time, and the run prints the answer of the try
     /// that settled. So a try after one that landed gets the answer of that one, and the run makes
     /// one rollback. Without the key, a send again after the first landed was named by the
-    /// revision that it moved, and made a second rollback (ADR-200).
+    /// revision that it moved, and made a second rollback.
     #[test]
     fn a_rollback_whose_answer_is_lost_is_sent_again_with_the_same_key() {
         let dir = tempfile::tempdir().unwrap();
@@ -11127,36 +11110,36 @@ mod tests {
         super::import_zone(roots, zone, name, None, from)
     }
 
-    /// A backup takes the query log only from the state root (11.04 task 18b).
+    /// A backup takes the query log only from the state root.
     mod backup_query_log;
     /// A backup reports its wait for the store of the certificate that the node makes (11.07 task
     /// 16a).
     mod backup_self_signed;
-    /// `blocklist import` against a running server, and the choice of the path (11.02 task 27).
+    /// `blocklist import` against a running server, and the choice of the path.
     mod blocklist_import;
-    /// The options of `zone change` that replace a set and set the notes of a record (11.01 task 26a).
+    /// The options of `zone change` that replace a set and set the notes of a record.
     mod change_notes;
     mod change_run;
     /// `config apply`, `edit` and `validate` of `blocking.toml` and `clients.toml` (10.05).
     mod config_files;
-    /// `zone import --name --serial` (11.01 task 26, decision 220).
+    /// `zone import --name --serial`.
     mod import_serial;
-    /// `zone import --merge` (11.01 task 26b).
+    /// `zone import --merge`.
     mod merge_run;
-    /// The routes of `server.toml` in `config check`, `apply` and `edit` (11.08 task 15).
+    /// The routes of `server.toml` in `config check`, `apply` and `edit`.
     mod proxy_routes;
-    /// A restore against the commands that can run beside it (ADR-176).
+    /// A restore against the commands that can run beside it.
     mod restore_accounts;
-    /// What a restore leaves of the sessions of its archive (ADR-328).
+    /// What a restore leaves of the sessions of its archive.
     mod restore_credentials;
-    /// The era of record changes that a restore moves (ADR-095 Decision 10).
+    /// The era of record changes that a restore moves.
     mod restore_era;
     /// The frozen journals here held to the rows of the serial witness after a restore (18b).
     mod restore_frozen;
     mod restore_ledger;
-    /// A restore and the MAC of its archive (ADR-380).
+    /// A restore and the MAC of its archive.
     mod restore_mac;
-    /// The notes of records and the zone clock over a backup and a restore (11.01 task 25).
+    /// The notes of records and the zone clock over a backup and a restore.
     mod restore_notes;
     /// The restore of an archive with a forwarder under onion that an older build took (11.08
     /// task 14, decision 776).
@@ -11167,22 +11150,22 @@ mod tests {
     /// Its hooks exist only with debug assertions, so a release build of the tests leaves it out.
     #[cfg(debug_assertions)]
     mod restore_query_log;
-    /// A restore takes the query log only into the state root (11.04 task 18c).
+    /// A restore takes the query log only into the state root.
     mod restore_query_log_place;
     /// The serial witness of a restore after the call: the dry run, the limit, and a stop at each
-    /// step (task 17e2).
+    /// step.
     mod restore_runs;
-    /// The side files of a database that an archive must not hold (11.04 task 18a).
+    /// The side files of a database that an archive must not hold.
     mod restore_side_files;
     mod restore_stub;
-    /// The times of records that a restore deletes and a backup leaves out (ADR-307 point 8).
+    /// The times of records that a restore deletes and a backup leaves out.
     mod restore_times;
     /// The serial witness of a restore: the ledger that it puts in place, and the claim of its dry
-    /// run (task 17e1).
+    /// run.
     mod restore_witness;
     /// The commands of `tadoru zone witness` and `zone journal settle-freeze` (13k, 15e, 15g).
     mod witness_commands;
-    /// The crashes of an audited command of the witness (task 14). Its seam exists only with debug
+    /// The crashes of an audited command of the witness. Its seam exists only with debug
     /// assertions, so a release build of the tests leaves it out.
     #[cfg(debug_assertions)]
     mod witness_crashes;
@@ -11810,8 +11793,7 @@ mod tests {
     /// A negated query type is refused rather than approximated.
     ///
     /// `;querytype=!A` means every type except A, and no field here writes that. Reading it as
-    /// "A" inverts the rule, which blocks what the operator allowed
-    /// (`07-regex-rules.md`).
+    /// "A" inverts the rule, which blocks what the operator allowed.
     #[test]
     fn a_negated_query_type_is_refused() {
         let (dir, roots) = adopted();
@@ -11869,7 +11851,7 @@ mod tests {
     /// A query type this build does not name is refused with the form that takes it.
     ///
     /// `AFSDB` is a real type and `OTHER` is a blocker class, and one message covers both
-    /// because the line cannot say which it meant (`07-regex-rules.md`).
+    /// because the line cannot say which it meant.
     #[test]
     fn a_query_type_this_build_does_not_name_says_the_number_form() {
         let (dir, roots) = adopted();
@@ -12045,7 +12027,7 @@ mod tests {
     }
 
     /// An inverted rule blocks the names the pattern misses, which is the hazard this command
-    /// exists to show (`07-regex-rules.md`).
+    /// exists to show.
     #[test]
     fn an_inverted_pattern_blocks_what_it_does_not_match() {
         let words = words(&[r"^school\.", "school.example.com", "ads.example.com"]);
@@ -12189,7 +12171,7 @@ mod tests {
     }
 
     /// A rule with one address answers the other family with an empty answer, and the report says
-    /// so rather than naming that address for every type (`07-regex-rules.md`).
+    /// so rather than naming that address for every type.
     #[test]
     fn the_answer_depends_on_the_query_type() {
         let (_dir, roots) = adopted();
@@ -12436,7 +12418,7 @@ mod tests {
     }
 
     /// `tadoru blocklist status` with the server stopped says `ok` for a list file only where the
-    /// running revision serves its stored set (review AB-A-009, decision 428), and with no hand edit
+    /// running revision serves its stored set, and with no hand edit
     /// a start serves the same. After the revision of an upload with no pass, and after a rollback
     /// to an older file with a newer stored set, it says `empty` and shows no rules. With no edit,
     /// it says no line. Break: leave out the look at the file in `offline_rows`.
@@ -12540,9 +12522,9 @@ mod tests {
 
     /// With no generation, nothing runs, so the status with the server stopped claims no stored set
     /// of a list file, whatever the checkout holds, and a line says that the config root waits for
-    /// the first start (decision 428, review LS2-A-002). The first start then adopts the checkout
+    /// the first start. The first start then adopts the checkout
     /// and serves the set of its file. A pass with the server stopped has no revision to read the
-    /// list file from yet, so it is refused (11.02 task 12). Break: judge against the checkout, say
+    /// list file from yet, so it is refused. Break: judge against the checkout, say
     /// no line, or read the checkout in the pass.
     #[test]
     fn the_status_before_the_first_start_says_that_the_config_root_waits() {
@@ -13118,7 +13100,7 @@ mod tests {
     }
 
     /// A restore takes a generation with a list file of 16 MiB under `blocklists/`, and refuses the
-    /// same archive where the list holds one byte more, before it replaces anything (ADR-337). The
+    /// same archive where the list holds one byte more, before it replaces anything. The
     /// bound is the one of the walk and of a command, so a restored config root is one that the
     /// next pass reads.
     #[test]
@@ -14066,8 +14048,7 @@ mod tests {
     ///
     /// The command line writes a revision while the server is stopped, so it carries the refusals
     /// that belong to this node. Without them the revision became current and the next start refused
-    /// it, after the command line had already said the change went through. Review found that
-    /// (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+    /// it, after the command line had already said the change went through. Review found that.
     ///
     /// This drives `apply`, so it proves the preflight is installed rather than that the check
     /// works. `config::cross_file` is where the check itself is tested.
@@ -14121,8 +14102,7 @@ mod tests {
     }
 
     /// With the server stopped, `config apply` of a `clients.toml` that the running revision does
-    /// not hold adds the file, where it was refused as a file that cannot be replaced
-    /// (`03-config-store-and-api/04-command-write-path.md`).
+    /// not hold adds the file, where it was refused as a file that cannot be replaced.
     #[test]
     fn an_offline_apply_adds_a_clients_file_the_revision_does_not_hold() {
         let (dir, roots) = adopted();
@@ -14747,7 +14727,7 @@ mod tests {
     /// A restore takes an archive whose earlier generation holds `proxy_protocol_from =
     /// ["2000::/3"]`, which an older build took, where the generation that it makes active names
     /// the load balancers. An archive whose active generation holds that list is refused, and the
-    /// refusal names the generation (ADR-349, review UC-C-003).
+    /// refusal names the generation.
     #[cfg(debug_assertions)]
     #[test]
     fn a_restore_takes_wide_load_balancers_in_the_history_alone() {
@@ -14828,7 +14808,7 @@ mod tests {
     }
 
     /// A restore takes an archive whose earlier generation has a source whose `path` the walk
-    /// skips, which the build before took (review LP-A-001). A rollback to it is refused with words
+    /// skips, which the build before took. A rollback to it is refused with words
     /// that say to choose another revision. An archive whose generation that it makes active has
     /// such a source is refused, and the refusal names that generation.
     #[cfg(debug_assertions)]
@@ -15080,7 +15060,7 @@ mod tests {
 
     /// A restore refuses an archive whose active configuration holds more files than a new one
     /// holds and whose ledger does not record them, in its preview and in its run, before its mark
-    /// and before it replaces anything (task 10e, review FL-P-002). Break: no `admit_restored` in
+    /// and before it replaces anything. Break: no `admit_restored` in
     /// `usable`, and the run restores it.
     #[cfg(debug_assertions)]
     #[test]
@@ -15114,7 +15094,7 @@ mod tests {
         );
     }
 
-    /// Decision 696 (review FL-A-001). A server that an older build left with 2,500 files restores
+    /// Decision 696. A server that an older build left with 2,500 files restores
     /// its own backup on this build: the record of the archive holds the set. A stop after the
     /// mark, then the same archive again, ends with no mark. A change that grows the set is still
     /// refused. Break: the count of a new set on a set that the record holds, and the restore is
@@ -15417,7 +15397,7 @@ mod tests {
 
     /// A restore refuses an archive whose active configuration is within the count, and whose
     /// record of the adoption that follows can pass the bound of the ledger: 200 files under names
-    /// of control characters, which TOML writes six bytes to each (task 10e, review FL-P-002). The
+    /// of control characters, which TOML writes six bytes to each. The
     /// preview and the run meet the same `usable`, which the test above holds to the mark. Break:
     /// no record in `admit_restored`, and `usable` takes it.
     #[test]
@@ -15454,7 +15434,7 @@ mod tests {
     /// A restore takes an archive whose earlier generation trusts a whole family in `http_trust`,
     /// which a build before decision 321 took, where the generation that it makes active names the
     /// proxies. A rollback to the earlier one is refused with the message of a whole family, as a
-    /// change to that list is (ADR-349, review HF-A-001). A refusal of a generation of the
+    /// change to that list is. A refusal of a generation of the
     /// history names that generation.
     #[cfg(debug_assertions)]
     #[test]
@@ -15863,8 +15843,8 @@ mod tests {
             .len();
         let state_before = digests_under(&roots.state.path);
         let config_before = digests_under(&roots.config.path);
-        // The gate and the lock of the accounts, which a preview makes where they are missing
-        // (ADR-176), and which hold nothing.
+        // The gate and the lock of the accounts, which a preview makes where they are missing,
+        // and which hold nothing.
         let without_lock = |set: std::collections::BTreeMap<PathBuf, Vec<u8>>| {
             set.into_iter()
                 .filter(|(path, _)| {
@@ -15932,7 +15912,7 @@ mod tests {
 
     /// The end of a restore holds the lines of the DNS-01 challenges and the held adds of the
     /// restored ledger to each other: a held add with no line gets one, and a line whose add the
-    /// ledger does not hold goes (ADR-082). The report lists a TXT record at the owner of a name of
+    /// ledger does not hold goes. The report lists a TXT record at the owner of a name of
     /// `acme_names`, and the restore leaves the zone files as the archive holds them.
     #[test]
     fn a_restore_gives_each_held_add_a_line() {
@@ -16566,8 +16546,8 @@ mod tests {
 
     /// `zone checkpoint` writes the updates of a zone into its files with the server stopped: a
     /// new revision whose `records.zone` holds them, the comment of the file kept, because the
-    /// command serves the running revision first and so knows the room that the other zones leave
-    /// (ADR-096). A second run writes nothing. It refuses a root that another process holds, with
+    /// command serves the running revision first and so knows the room that the other zones leave.
+    /// A second run writes nothing. It refuses a root that another process holds, with
     /// the way out, a zone that the configuration does not hold, a zone with no journal, a frozen
     /// zone, and a zone whose damaged journal stops it.
     #[test]
@@ -16938,7 +16918,7 @@ mod tests {
 
     /// Whether the line of the journal that a cut or a remake made, which starts with `made`, is the
     /// last of `lines`, or comes right before the line that the freeze state of the zone is not
-    /// certain, which a cut or a remake of a damaged journal prints last (task 15e).
+    /// certain, which a cut or a remake of a damaged journal prints last.
     #[cfg(debug_assertions)]
     fn made_last(lines: &[&str], made: &str, case: &str) -> bool {
         let freeze = format!(

@@ -41,7 +41,7 @@ export function CacheBrowser() {
   // page reads it as the server wrote it.
   const ascii = search.server === "1" && typed !== null ? serverName(typed) : toAsciiName(typed ?? ROOT)
   // The field holds the name of the address, so a name can be changed in
-  // place (decision 505), and a name that is not valid can be fixed.
+  // place, and a name that is not valid can be fixed.
   const field = <LookUp key={`field ${typed ?? ""}`} typed={typed ?? ""} invalid={!ascii.ok} />
   return (
     <div className="flex flex-col gap-6 px-4 py-8 md:px-8">
@@ -173,7 +173,7 @@ type HeadingProps = { view: CacheView | undefined; name: string; flushes: Flushe
 
 // The name that is open, with "Flush this name" and "Flush with below"
 // beside it. At the root, "Flush with below" does not show, because there
-// it is "Flush all" (decision 504). The root shows as "All names", with one
+// it is "Flush all". The root shows as "All names", with one
 // short line that says what it is. The heading is at the size of the body,
 // so it is not drawn larger than "Browse" above it.
 function NameHeading({ view, name, flushes, busy }: HeadingProps) {

@@ -1,12 +1,10 @@
-//! The record of an ACME DNS-01 challenge: a command of its own kind, and no update of RFC 2136
-//! (ADR-082).
+//! The record of an ACME DNS-01 challenge: a command of its own kind, and no update of RFC 2136.
 //!
 //! The record is one TXT record at the owner of a challenge, which the server writes for itself.
 //! No update policy reads it. Its type limits what it changes: the payload is opaque, only this
 //! module makes one, and the applier builds the record from it under its lock, at the apex of the
 //! zone it serves then. An add proves its owner by the placement of a name of `acme_names`, and a
-//! removal proves itself by the entry of its add in the ledger
-//! (`09-authoritative-zones/09-acme-dns01.md`).
+//! removal proves itself by the entry of its add in the ledger.
 
 use dns_proto::{Class, Name, RData, Record, Ttl, Update, UpdateRecord};
 use sha2::Digest;
@@ -357,7 +355,7 @@ pub(super) fn proves(record: &AcmeRecord, control: &ControlStore) -> Result<bool
 }
 
 impl ConfigManager {
-    /// The one entry point of [`Payload::AcmeRecord`] (ADR-082). It makes the whole command of
+    /// The one entry point of [`Payload::AcmeRecord`]. It makes the whole command of
     /// `record` with `id`, an id of [`acme_id`] that the task wrote into its line first, and
     /// takes the journal change of an update, with the placement of the record or the proof of
     /// its removal in place of the update policy. An id of another form is refused before anything
@@ -365,8 +363,8 @@ impl ConfigManager {
     /// under the lock, before anything is written.
     ///
     /// The row stays at least 7 days after it finishes, and an add stays while it is held. Then
-    /// the prune of the ledger can delete it, so the same id is a new command after that
-    /// (ADR-157). [`acme_id`] draws 128 random bits for each new record, so no other command takes
+    /// the prune of the ledger can delete it, so the same id is a new command after that.
+    /// [`acme_id`] draws 128 random bits for each new record, so no other command takes
     /// its id. The task retries an add with the same id (`DNS01_TRIES` of the `acme` crate), and
     /// the 7 days cover those repeats. A caller that passes an id of its own is outside that
     /// guarantee.
@@ -391,7 +389,7 @@ impl ConfigManager {
     /// The answer to a try of the add `id` that the ledger holds already, from its row, under the
     /// lock of the applier, or `None` where the ledger holds no row of `id`. A retry of an add whose
     /// outcome was lost gets its outcome here before anything places its name again, so a name
-    /// that moved since cannot refuse an add that may have applied (ADR-082). The row must be the
+    /// that moved since cannot refuse an add that may have applied. The row must be the
     /// add of the record at `owner` with `value` in the zone of id `zone`, as its line says. A row
     /// of another command, or of another record, is refused for good, as the applier refuses it. A
     /// failed row whose reason does not read is unsettled, as the applier answers it.
@@ -686,7 +684,7 @@ mod tests {
     }
 
     /// The record of a challenge takes a row at the time of its add, and its removal deletes the
-    /// row (ADR-307 Decision 5). Break: skip the writer of an ACME record.
+    /// row. Break: skip the writer of an ACME record.
     #[test]
     fn a_challenge_record_takes_a_row_and_its_removal_deletes_it() {
         let (_dir, manager, live) = serving();
@@ -717,7 +715,7 @@ mod tests {
         assert_eq!(row(&manager), None);
     }
 
-    /// An add past the room of its zone is refused for good, and holds nothing (ADR-094).
+    /// An add past the room of its zone is refused for good, and holds nothing.
     #[test]
     fn an_add_past_the_room_of_its_zone_is_refused_for_good() {
         let (_dir, manager, live) = serving();
@@ -793,7 +791,7 @@ mod tests {
     }
 
     /// An add past the room of the set waits, the zones with updates are noted due, and once a
-    /// checkpoint of one frees its room, the add applies (ADR-094).
+    /// checkpoint of one frees its room, the add applies.
     #[test]
     fn an_add_past_the_room_of_the_set_waits_for_a_checkpoint() {
         use super::super::updates::tests::{add_room_zone, other_command};
@@ -1447,8 +1445,8 @@ mod tests {
         assert_eq!(found(&challenges, &target), Some(0));
     }
 
-    /// The add and the removal of the record each move the serial of the zone by its scheme
-    /// (`08-zone-defaults.md`), read under the lock with the time of the command.
+    /// The add and the removal of the record each move the serial of the zone by its scheme,
+    /// read under the lock with the time of the command.
     #[test]
     fn the_add_and_the_removal_move_the_serial_by_the_scheme() {
         for (scheme, added, removed) in [

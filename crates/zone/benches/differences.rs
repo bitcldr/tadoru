@@ -1,6 +1,6 @@
 //! The cost of the lists of differences of `docs/12-zone-replication/03-ixfr.md`, task 19:
 //! `Zone::difference`, the publish that decides the lists (`Zones::with_published`), the digest that
-//! the publish computes (ADR-311), and the eviction of the budget at its worst (task 19a).
+//! the publish computes, and the eviction of the budget at its worst.
 //!
 //! Every publish of zones runs under the lock of the applier, so the time of `with_published` is
 //! the time that the lists add to that lock. The cases:
@@ -16,10 +16,9 @@
 //!   `evict/none` is the same publish onto lists that hold nothing, so it evicts nothing.
 //!   `evict/small` is one more moved address onto the full lists.
 //! - `evict/unchanged`: a publish of the 200 full zones as they serve, the same `Arc` each, which
-//!   is what a journal publish pays for the zones that it does not change (ADR-316), and
+//!   is what a journal publish pays for the zones that it does not change, and
 //!   `evict/whole-zone-time`: `Zones::in_whole_zone_time` of each of them, the check that
-//!   `ConfigManager::with_lists` makes for each zone of a publish inside a whole-zone time
-//!   (task 11a).
+//!   `ConfigManager::with_lists` makes for each zone of a publish inside a whole-zone time.
 //!
 //! The benchmark checks what each publish does before it times anything. The set that an iteration
 //! gives is dropped outside the time, and what the eviction drops inside a publish is timed.

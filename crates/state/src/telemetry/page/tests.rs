@@ -368,7 +368,7 @@ fn a_position_whose_row_was_pruned_still_bounds_the_walk() {
 
 /// Each walk reads along its index, with no sort of the rows, and the far end of a step from the
 /// index alone. The older walk seeks both parts of its key, `at` and the rowid, at each end of a
-/// step (task 22b). Break: drop `NOT INDEXED`, and the newer read takes `queries_by_time` and
+/// step. Break: drop `NOT INDEXED`, and the newer read takes `queries_by_time` and
 /// sorts the range by `id`. Drop `COLLATE BINARY` from `ID`, and the seek of SQLite 3.50 stops at
 /// `at`.
 #[test]
@@ -1057,7 +1057,7 @@ fn each_sorted_walk_reads_along_its_index() {
         ] {
             let plan = plan(sql);
             // The rows of a step between two ends seek on both: the position and the far end,
-            // each on every part of the key, the rowid too (task 22b).
+            // each on every part of the key, the rowid too.
             let (key, bounds) = match order.sort {
                 Sort::Duration => ("(elapsed_us,at,rowid)", duration),
                 Sort::Time => ("(at,rowid)", time),
@@ -1472,8 +1472,8 @@ fn work_of(log: &Log, read: impl FnOnce()) -> u64 {
 /// with rows and with none, and `after` with no condition, from 0, from past the sequence and by
 /// duration. Each read that it names, on a filter that matches no row or a ceiling below every
 /// row, does work that grows with the log. A deep page of a walk that the console made is cheap,
-/// but its `before` comes from the caller, so it takes a place too (review RL-A-001). So the
-/// rule follows the SQL of each walk (reviews RL-P-002 and RL-P-006). Every row has its own time:
+/// but its `before` comes from the caller, so it takes a place too. So the
+/// rule follows the SQL of each walk. Every row has its own time:
 /// `a_deep_page_in_one_millisecond_reads_only_its_rows` tests rows of one millisecond. Breaks:
 /// seek the newer walk by time, or judge `name` with `client`, `client` by duration, a `before`,
 /// or the `after` of a `client` as cheap, and a row fails.
@@ -1727,7 +1727,7 @@ fn reads_with_no_place_do_the_work_of_their_rows() {
 /// rows and in 100,000, in both directions, on each index of the walks, and gives the next rows
 /// of the walk past its place. Its place is halfway, so half the rows of that millisecond are
 /// above it in the order of the walk. Every row takes the same time too, so the key of the
-/// duration sort ties on `elapsed_us` and `at` (task 22b, review RL-P-002). Break: bound `at`
+/// duration sort ties on `elapsed_us` and `at`. Break: bound `at`
 /// alone and check `(at < ? OR id < ?)` on each entry, as `older_upper` and `newer_lower` did, or
 /// drop `COLLATE BINARY` from `ID`, and the seek passes over every row of the millisecond before
 /// the place: the work grows about a hundred times.
@@ -1824,7 +1824,7 @@ fn a_deep_page_in_one_millisecond_reads_only_its_rows() {
 /// A page with a filter outside the key of its index that matches nothing reads its bound of rows
 /// in steps, in 100,000 rows of one millisecond as in 100,000 rows of their own times, in both
 /// directions. Each step reads the rows between its two ends, so each far end stops the read of
-/// the rows at its place (task 22b, review DP-A-003). SQLite checks a bound of row values again on
+/// the rows at its place. SQLite checks a bound of row values again on
 /// each row that it reads, and the `id` part of that check runs only where `at` ties, so a row of
 /// one millisecond costs more: about 1.4 times the work, for the same rows. Break: bound the far
 /// end of the rows of either direction by `at` alone and check `id` on each entry, as `rows` did,

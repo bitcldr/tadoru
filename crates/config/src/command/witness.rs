@@ -156,7 +156,7 @@ pub struct WitnessStarted {
     pub settled: Vec<SettledCommand>,
     /// How many settled entries of `applied` the prune deleted.
     pub pruned: usize,
-    /// How many quarantine rows whose deadline passed the prune deleted (ADR-195).
+    /// How many quarantine rows whose deadline passed the prune deleted.
     pub pruned_quarantine: usize,
     /// The good rows, and the rows past the bound.
     pub rows: usize,
@@ -182,8 +182,8 @@ pub(super) fn past_bound_reason(name: &dns_proto::Name<'_>, first: u32, serial: 
     )
 }
 
-/// The reason of the stop of a zone at `name` whose row holds the mark of a spent history
-/// (ADR-308): a journal writer found no next serial past `serial` inside 2^31 from the first
+/// The reason of the stop of a zone at `name` whose row holds the mark of a spent history:
+/// a journal writer found no next serial past `serial` inside 2^31 from the first
 /// serial `first`. The start, a generation, the answer of a statement and the preview of a restore
 /// give it, with the way out.
 pub(super) fn spent_reason(name: &dns_proto::Name<'_>, first: u32, serial: u32) -> String {
@@ -321,7 +321,7 @@ fn unread_reason(read: &state::StoreError) -> String {
 impl Held {
     /// Take `row`, which the store wrote, into the rows held, with the larger EXPIRE of the row
     /// that it replaces: a write never lowers `max_expire`. The mark of a spent history stays
-    /// where W stays, as the store keeps it (ADR-308).
+    /// where W stays, as the store keeps it.
     ///
     /// Where a row brings its history to fewer than [`ARC_WARNING`] serials left, from more or
     /// from another first serial, it logs the warning of a spent arc once. The copy of the serials
@@ -406,7 +406,7 @@ impl Held {
             return Some(Stop::Spent(reason.clone()));
         }
         // The mark of a spent history that the store holds, which a journal writer wrote in this
-        // process or before it (ADR-308). It lasts until a reset with the server stopped, and it
+        // process or before it. It lasts until a reset with the server stopped, and it
         // stops whichever zone serves the apex, worked out at each publish by the apex and never
         // kept by a zone id (R-SP-001). It comes before a fence: `accept` keeps the mark, and only
         // the reset lifts it.
@@ -578,8 +578,8 @@ impl ConfigManager {
             Stop::Lasting(reason) => Some(reason),
             Stop::Spent(_) | Stop::Waits(_) => None,
         });
-        // A zone whose freeze state is not certain stops too, for as long as the process runs
-        // (ADR-309). Where a row stops it as well, the row's reason comes first.
+        // A zone whose freeze state is not certain stops too, for as long as the process runs.
+        // Where a row stops it as well, the row's reason comes first.
         for (id, reason) in self.freeze_stops_of(zones) {
             match stops.iter_mut().find(|(stopped, _)| *stopped == id) {
                 Some((_, stop)) => {
@@ -592,7 +592,7 @@ impl ConfigManager {
     }
 
     /// At the start, the line of the bound for each zone of `zones` whose row holds the mark of a
-    /// spent history (ADR-308, task 12a), which the replay stops through
+    /// spent history, which the replay stops through
     /// [`ConfigManager::witness_stops_of`]. A marked row that has room, which only a hand edit of
     /// the file makes, stops its zone all the same, with one warning more.
     pub(super) fn log_spent_at_start(&self, zones: &zone::Zones) {
@@ -860,7 +860,7 @@ impl ConfigManager {
     }
 
     /// A build without debug assertions holds no hook above. A twin of its name makes such a build
-    /// fail to compile where the gate is lost (`04-command-write-path.md`).
+    /// fail to compile where the gate is lost.
     #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
     #[allow(dead_code)]
     fn hold_witness_for_tests(&self) {}

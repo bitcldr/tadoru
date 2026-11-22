@@ -217,7 +217,7 @@ fn a_list_whose_source_the_save_takes_away_survives_a_stop() {
 }
 
 /// A deletion between `blocking.toml` and the list: a stop before the deletion, before the list and
-/// inside it (review WP-K-001).
+/// inside it.
 #[test]
 fn a_deletion_between_the_source_and_the_list_keeps_the_list() {
     let made = || {
@@ -242,8 +242,7 @@ fn a_deletion_between_the_source_and_the_list_keeps_the_list() {
     );
 }
 
-/// Two lists, where the first keeps its source and the second loses it: a stop before the second
-/// (review WP-K-001).
+/// Two lists, where the first keeps its source and the second loses it: a stop before the second.
 #[test]
 fn the_second_of_two_lists_keeps_its_place_when_only_it_loses_its_source() {
     let both = format!(
@@ -272,7 +271,7 @@ fn the_second_of_two_lists_keeps_its_place_when_only_it_loses_its_source() {
     );
 }
 
-/// `blocking.toml` deleted rather than emptied, with the list added (review WP-K-001).
+/// `blocking.toml` deleted rather than emptied, with the list added.
 #[test]
 fn a_list_added_with_the_deletion_of_blocking_toml_survives_a_stop() {
     let made = || running_with(&source(X), None);
@@ -286,7 +285,7 @@ fn a_list_added_with_the_deletion_of_blocking_toml_survives_a_stop() {
 
 /// Two sources name absent `blocklists/x.txt` and `blocklists/X.txt`. One save empties
 /// `blocking.toml` and adds Latin-1 `x.txt`. A stop between the two ends as the control: the list
-/// runs at the spelling `x.txt`, and nothing at `X.txt` (review WP-K-003).
+/// runs at the spelling `x.txt`, and nothing at `X.txt`.
 #[test]
 fn a_list_that_another_source_names_in_another_case_survives_a_stop() {
     let both = format!(
@@ -450,7 +449,7 @@ fn a_refused_list_leaves_the_record_with_its_outcome() {
         assert_eq!(running_file(&manager, X), None);
         // In one pass, the command of `server.toml` leaves the file of another command. After a
         // stop, the list is no file of the pass of the start, so the projection of `server.toml`
-        // writes over it, with its copy, as over any file that no command takes (ADR-014).
+        // writes over it, with its copy, as over any file that no command takes.
         match stop {
             false => assert_eq!(root(&dir, X).as_deref(), Some(LATIN)),
             true => {
@@ -796,7 +795,7 @@ fn a_record_that_does_not_read_holds_every_file() {
 /// A set 10 bytes below the bound of 256 MiB. One save makes `blocking.toml` 100 bytes smaller with
 /// no source, and the list 20 bytes larger as Latin-1. In the order of the paths the smaller
 /// `blocking.toml` goes first, so the pass refuses nothing, and a stop between the two refuses
-/// nothing either and ends the same (review WP-K-002). It writes two sets of 256 MiB, so the
+/// nothing either and ends the same. It writes two sets of 256 MiB, so the
 /// scheduled checks run it on Sunday (`.github/workflows/scheduled.yml`, the suite `bounds`).
 #[test]
 #[ignore = "writes two sets of 256 MiB: the suite bounds of the scheduled checks runs it"]

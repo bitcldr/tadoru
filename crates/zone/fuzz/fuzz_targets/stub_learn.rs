@@ -1,5 +1,5 @@
 //! Fuzz the exchange of a learned stub with a primary: any replies in, a learned stub or a failure
-//! out, and never a panic (`09-authoritative-zones/07-zone-types.md`).
+//! out, and never a panic.
 //!
 //! The first byte chooses the apex, as in `zone_read`. The rest is a sequence of replies, each a
 //! byte of choices, two bytes of length and the message. Where the low bit of the choices is set,

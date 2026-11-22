@@ -2,7 +2,7 @@
 //! head or a refusal out, never a panic.
 //!
 //! The head is the manifest and the MAC after it, which a restore reads before it checks the MAC,
-//! so an attacker writes every byte of it (ADR-380). What this holds the reader to:
+//! so an attacker writes every byte of it. What this holds the reader to:
 //!
 //! - It reads at most `HEAD_LIMIT` bytes of the stream, whatever its headers say, so a payload
 //!   before the manifest or a long PAX header cannot fill memory.

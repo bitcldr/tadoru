@@ -1,6 +1,6 @@
 //! The reader of a PKCS #12 file: the container of a certificate chain and its key (RFC 7292).
 //!
-//! The format logic is ours, over the parts of RustCrypto (ADR-001, ADR-343). `der` decodes, the
+//! The format logic is ours, over the parts of RustCrypto. `der` decodes, the
 //! types of `pkcs12`, `pkcs5` and `spki` name the fields, and the KDF of `pkcs12` and `hmac` check
 //! the MAC. `pbkdf2` with `aes` and `cbc`, and the KDF of `pkcs12` with `cbc`, `des` and `rc2`,
 //! decrypt. This file holds the rules of `11-console-parity/07-web-service.md` from the PFX to the
@@ -439,7 +439,7 @@ pub fn open(file: &[u8], password: &tadoru_core::Secret) -> Result<Opened, Unope
 
 /// How far one open of a file went: whether its preflight passed, and whether its MAC passed. The
 /// oracle of the fuzz target `pkcs12_read` tells a refusal before the MAC from one at it or after
-/// it by this, not by the refusal (decision 668). The server does not read it.
+/// it by this, not by the refusal. The server does not read it.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Reached {

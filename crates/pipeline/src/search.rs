@@ -1,5 +1,4 @@
-//! The blocking search: what the blocking test does with one name for one client
-//! (`10-web-console/05-blocking-and-clients.md`).
+//! The blocking search: what the blocking test does with one name for one client.
 //!
 //! It asks the functions of the query path, so a search and a query cannot disagree. It writes
 //! nothing: no counter, no log row, and no switch.

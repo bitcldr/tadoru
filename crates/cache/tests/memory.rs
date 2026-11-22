@@ -1,5 +1,5 @@
 //! How far the resident memory of a process rises while the cache fills, set beside the bytes the
-//! cache accounts for (`docs/02-forwarder-and-cache/02-l1-cache.md`, "The bound is on bytes, not entries").
+//! cache accounts for.
 //!
 //! The cache bounds its accounted bytes, and the operating system bills the resident ones. The two
 //! differ by the headers and the size classes of the allocator, and by whatever the cache does not
@@ -284,7 +284,7 @@ fn the_measure_sees_a_buffer_that_is_held() {
 /// shape of name.
 ///
 /// Measured on 2026-10-27, with the cache half full and one thread filling it, the process grows
-/// by 1.13 to 1.17 times the accounted bytes (`docs/99-reference/benchmarks.md`). The band is wider
+/// by 1.13 to 1.17 times the accounted bytes. The band is wider
 /// than that, so a change of allocator or of hash seed does not fail the test. It fails when the
 /// cache holds a large table that it does not count, such as the map of names: with that map left
 /// out of the count, the case of one address reached 1.65. A smaller uncounted table can pass. The

@@ -1,4 +1,4 @@
-//! The requests of the glue under the real server of `h3`, against raw peers of quinn (ADR-367):
+//! The requests of the glue under the real server of `h3`, against raw peers of quinn:
 //! the stream that the caller takes, `stopped()`, the codes of a drop, the heads abandoned on a
 //! connection, and the data of a request to its true end.
 
@@ -106,7 +106,7 @@ async fn empty_data_frames_and_trailers_do_not_end_the_body_early() {
 }
 
 /// A DATA frame that FIN cuts closes the connection with `H3_FRAME_ERROR`, and the reader of the
-/// data never asks for trailers after it, which would reach an assert of `h3` (review H3-X-101).
+/// data never asks for trailers after it, which would reach an assert of `h3`.
 #[tokio::test]
 async fn a_cut_data_frame_never_reaches_the_trailers() {
     let mut served = server();
@@ -125,7 +125,7 @@ async fn a_cut_data_frame_never_reaches_the_trailers() {
 }
 
 /// A flood of empty DATA frames that never pauses still lets the task go, so the wait of the
-/// handler fires (review H3-A-102).
+/// handler fires.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_flood_of_empty_data_frames_lets_the_wait_of_the_handler_fire() {
     let mut served = server();
@@ -178,8 +178,7 @@ async fn a_drop_after_the_take_resets_with_cancelled() {
     assert_eq!(reset_of(&mut recv).await, 0x10c);
 }
 
-/// A head whose decoded fields pass 16 KiB gets the 431 of `h3`, ended with FIN, not a reset
-/// (review H3-A-104).
+/// A head whose decoded fields pass 16 KiB gets the 431 of `h3`, ended with FIN, not a reset.
 #[tokio::test]
 async fn a_head_past_its_fields_gets_431_and_an_end() {
     let mut served = server();

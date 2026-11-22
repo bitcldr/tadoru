@@ -414,7 +414,7 @@ async fn the_hourly_look_reads_files_whose_metadata_did_not_move() {
 
 /// A revision that names other files with the content that serves builds their certificate. A
 /// period that stored what the old files hold between its preflight and its commit does not stay
-/// serving under the new files (review CW-C-001).
+/// serving under the new files.
 #[tokio::test]
 async fn a_revision_that_names_other_files_serves_what_its_preflight_read_from_them() {
     let dir = tempfile::tempdir().unwrap();
@@ -454,7 +454,7 @@ fn the_task_reads_the_content_once_an_hour() {
 }
 
 /// The schedule of the loop: an hourly look that the gate turned away stays due, and the time of
-/// the content read does not move until a content read ran (PS-P-009).
+/// the content read does not move until a content read ran.
 /// Break: move the time of the content read at the turned-away look.
 #[test]
 fn a_look_that_the_gate_turned_away_stays_due() {
@@ -977,7 +977,7 @@ mod pkcs12 {
 
     /// R5b, a switch from a source that served nothing: the slot waits for its first read, which
     /// the watch takes at once with the password of now. While it waits, the health reads
-    /// `waiting_for_files`, not a state of ACME (PS-Y-003).
+    /// `waiting_for_files`, not a state of ACME.
     /// Break: drop step 1 of the commit, or let the watch skip a slot that waits, or give a slot
     /// of files that waits the states of ACME.
     #[tokio::test]
@@ -1087,7 +1087,7 @@ mod pkcs12 {
 
     /// R10 for a PKCS #12 file: A serves, the watch reads B and pauses, the file goes back to A,
     /// the preflight reads A, the watch publishes B, and the commit puts A back, with the
-    /// observation of the preflight and a clean health (PS-Q-001).
+    /// observation of the preflight and a clean health.
     /// Break: keep what serves at the commit wherever the preflight read the content that served
     /// when it read.
     #[tokio::test]
@@ -1310,7 +1310,7 @@ mod pkcs12 {
     }
 
     /// A file that the password opens and that the judge refuses is a refusal of its own word,
-    /// not that of a wrong password (review PS-P-008).
+    /// not that of a wrong password.
     /// Break: map every refusal of the try to `DoesNotOpen`.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_file_that_cannot_serve_refuses_the_password_as_such() {
@@ -1588,7 +1588,7 @@ mod pkcs12 {
             });
         }
         // Each contender is inside `Gate::enter` before the watch frees the file, so a path that
-        // skipped the gate would read beside the watch, or never wait here (review PS-X-004).
+        // skipped the gate would read beside the watch, or never wait here.
         let began = std::time::Instant::now();
         while parts.listeners.pkcs12.waiting() < 3 {
             assert!(
@@ -1631,7 +1631,7 @@ mod pkcs12 {
 
     /// The commit of a revision that read the PKCS #12 file decides and installs under the read
     /// lock of the book, so no write of the password commits between the check of its generation
-    /// and the install (PS-X-001, PS-A-001).
+    /// and the install.
     /// Break: load the generation of the book outside its lock, and install after.
     #[tokio::test]
     async fn the_commit_installs_under_the_lock_of_the_book() {
@@ -1778,7 +1778,7 @@ mod pkcs12 {
 
     /// A slot that waits for its first read keeps the order of its reads and its refusal: a newer
     /// refusal supersedes an older success, the health names the file and the refusal, and the
-    /// refusal of the same file is not new at the next read (PS-X-002, PS-A-006).
+    /// refusal of the same file is not new at the next read.
     /// Break: drop the check of the read number of a slot that waits.
     #[tokio::test]
     async fn a_slot_that_waits_keeps_its_newer_refusal() {
@@ -1819,7 +1819,7 @@ mod pkcs12 {
 
     /// The commit of a revision whose preflight read is older than the refusal of a slot that
     /// waits keeps that refusal: no certificate serves, the health names the refusal, and the next
-    /// read knows that refusal, so it is not new again (PS-Y-001).
+    /// read knows that refusal, so it is not new again.
     /// Break: let the commit install its read where no certificate serves yet.
     #[tokio::test]
     async fn a_commit_with_an_older_read_keeps_the_newer_refusal_of_a_slot_that_waits() {
@@ -1848,7 +1848,7 @@ mod pkcs12 {
     }
 
     /// After a switch from PEM files with a moved password, the health names the PEM chain while
-    /// it serves, and the PKCS #12 file once that serves (PS-A-003, PS-X-003).
+    /// it serves, and the PKCS #12 file once that serves.
     /// Break: leave the file of the report as it was when a read serves.
     #[tokio::test]
     async fn the_health_names_the_file_that_serves_after_a_switch() {
@@ -1870,7 +1870,7 @@ mod pkcs12 {
     }
 
     /// A watch that does not read the PKCS #12 file at an asked look is due no more, so no reader
-    /// waits for it after the next release (PS-A-005).
+    /// waits for it after the next release.
     /// Break: keep `due` where the watch does not read.
     #[tokio::test]
     async fn a_watch_that_does_not_read_is_due_no_more() {
@@ -1891,7 +1891,7 @@ mod pkcs12 {
     /// PS-A-004: the read at once of a commit that kept what serves reads the revision that asked.
     /// The commit asks inside its activation, before the new revision is in force. The loop of the
     /// watch wakes there, waits for that revision, and serves the first PKCS #12 file with it,
-    /// long before its first period (PS-Y-002).
+    /// long before its first period.
     /// Break: drop the wait of the loop, so it reads the revision of now.
     #[tokio::test(flavor = "multi_thread")]
     async fn the_read_at_once_reads_the_revision_that_asked() {

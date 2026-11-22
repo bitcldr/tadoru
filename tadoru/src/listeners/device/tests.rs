@@ -166,7 +166,7 @@ fn skip(test: &str, why: &str) {
         "{test} cannot run: {why}, and {REQUIRE} is set"
     );
     // Past the capture of the test harness, which takes `eprintln!` alone, so a run that skips
-    // says so (review DG-P-007).
+    // says so.
     let _ = writeln!(std::io::stderr(), "{test} skipped: {why}");
 }
 
@@ -217,8 +217,7 @@ fn run(command: &str, args: &[&str]) -> Result<(), String> {
 }
 
 /// The commands that make the devices of a namespace: `lo` up, and the sysctls that the tests
-/// read set to their defaults by hand, so a host that changed them changes nothing here
-/// (review LD-P-008).
+/// read set to their defaults by hand, so a host that changed them changes nothing here.
 fn namespace_base() -> Result<(), String> {
     run("ip", &["link", "set", "lo", "up"])?;
     for (sysctl, value) in [
@@ -619,7 +618,7 @@ fn a_probe_in_a_namespace_refuses_what_the_kernel_refuses() {
 /// In a namespace: a revision that gives a served address the device `tdr-gone` passes its probe
 /// and waits for a restart. Once the device is deleted, a later revision that asks for the same
 /// device, such as one that changes the name of the node, is not refused, because the revision in
-/// force passed that probe (review LD-A-004). A revision that asks for another device that does
+/// force passed that probe. A revision that asks for another device that does
 /// not exist is still refused.
 #[test]
 fn a_device_that_waits_is_not_probed_again() {
@@ -675,8 +674,7 @@ fn a_device_that_waits_is_not_probed_again() {
 /// that arrives on `tdr-va` from the peer is refused over UDP and over TCP by a listener on the
 /// address of `tdr-va` that is bound to the dummy device `tdr-b`, and answered by a listener on
 /// the same address bound to `tdr-va`. The dummy device does not hold the address, and the bind
-/// takes it, as the kernel takes an address of the host in the routing table of the device
-/// (review LD-P-009).
+/// takes it, as the kernel takes an address of the host in the routing table of the device.
 #[test]
 fn a_query_on_another_device_is_refused() {
     in_namespace(
@@ -979,7 +977,7 @@ fn back(device: &str) -> Line {
 /// and `http_listen`, of TCP alone, too. The same state gives no line at the next pass. Once
 /// `tdr-again` is made again under its name, a device of that name exists, and the sockets still
 /// hold the old index, which the pass names with the new one. A rename of `tdr-name` gives the new
-/// name, and a rename back gives the info line (task 18).
+/// name, and a rename back gives the info line.
 ///
 /// Then a revision removes the listener of `5301` and binds it again between the read of a pass
 /// and its write. The pass writes nothing into the new bind, which then reads its device.
@@ -1007,7 +1005,7 @@ fn a_device_made_again_is_found_by_its_index() {
             assert_eq!(listeners.check_devices(), Vec::new(), "a fresh bind");
             assert_eq!(report(&listeners), Vec::new(), "a fresh bind");
             // The entries of the health of both listeners of `tdr-again`, whose sockets are all in
-            // the state `held` (task 18b).
+            // the state `held`.
             let both_held = |held: DeviceHeld| {
                 vec![
                     fault(
@@ -1057,8 +1055,7 @@ fn a_device_made_again_is_found_by_its_index() {
                 report(&listeners),
                 both_held(DeviceHeld::Gone { index: old })
             );
-            // The pass keeps the state of each socket, which a read that fails later keeps
-            // (review DG-X-101).
+            // The pass keeps the state of each socket, which a read that fails later keeps.
             let key = (Kind::Plain, "10.9.2.1:5301".parse().unwrap());
             assert_eq!(
                 listeners.running.lock().unwrap()[&key].seen.sockets,
@@ -1161,7 +1158,7 @@ fn a_device_made_again_is_found_by_its_index() {
                 Vec::new(),
                 "a pass wrote what it read of a bind into the bind that replaced it"
             );
-            // The old observation of `5301` is not the health of its new bind (review DH-P-005).
+            // The old observation of `5301` is not the health of its new bind.
             assert_eq!(report(&listeners), vec![made[1].clone()]);
             assert_eq!(
                 listeners.check_devices(),
@@ -1185,7 +1182,7 @@ fn a_device_made_again_is_found_by_its_index() {
 /// In a namespace: a revision changes the device of a served entry from `tdr-old` to `tdr-new`,
 /// which waits for a restart, so the sockets keep `tdr-old`. Once `tdr-old` is deleted, the
 /// warning names the entry of the revision in force as what a restart binds, not the device of the
-/// bind (review DG-X-102). Control: an entry whose device the revision keeps gets the advice to
+/// bind. Control: an entry whose device the revision keeps gets the advice to
 /// wait for its device. A reload inside a pass changes the advice of that entry, and the pass
 /// says so.
 #[test]
@@ -1250,7 +1247,7 @@ fn the_advice_names_the_entry_of_the_revision_in_force() {
             );
             // The entries of the health carry the same advice: the entry that a restart binds
             // where the revision in force names another device, and none where it names the device
-            // of the bind (review DH-A-102).
+            // of the bind.
             let entry = |address: &str, restart: Option<&str>| {
                 fault(
                     ListenList::Listen,
@@ -1271,7 +1268,7 @@ fn the_advice_names_the_entry_of_the_revision_in_force() {
 
             // A revision that changes the device of `5302` runs between the read of a pass and its
             // write. The pass gives the advice of that revision, though its sockets read as before,
-            // and the next pass gives nothing (review DG-Z-001).
+            // and the next pass gives nothing.
             let reloading = Arc::clone(&listeners);
             let serving = service.clone();
             let moved = snapshot(
@@ -1320,7 +1317,7 @@ fn the_advice_names_the_entry_of_the_revision_in_force() {
 /// The lines of a pass, against words written by hand: one warning for each state of the sockets
 /// that do not hold the device of the name, with the count of each transport against the sockets
 /// of that transport that the pass read, so a listener with sockets in mixed states names the ones
-/// that are not well (review DG-P-003). An info line where every socket holds it again.
+/// that are not well. An info line where every socket holds it again.
 #[test]
 fn the_lines_of_a_pass_name_each_state_and_its_sockets() {
     use server::device::Held as Kernel;
@@ -1380,7 +1377,7 @@ fn the_lines_of_a_pass_name_each_state_and_its_sockets() {
     );
 
     // The revision in force names another entry for the address: the advice names it, for each
-    // state (review DG-X-102).
+    // state.
     let wanted = ListenEntry::new(
         "192.0.2.1:53".parse().unwrap(),
         Some(Device::new("eth1").unwrap()),
@@ -1433,7 +1430,7 @@ fn the_lines_of_a_pass_name_each_state_and_its_sockets() {
 }
 
 /// A socket whose read fails keeps the state that the pass before saw, so a pass where one read
-/// fails and another reads `Same` neither recovers nor lowers a count (review DG-X-101). Control:
+/// fails and another reads `Same` neither recovers nor lowers a count. Control:
 /// the same pass with a read that gives `Same` in place of the error recovers that socket. A
 /// socket whose handle expired keeps its state and is not counted, and a pass with no live handle
 /// gives nothing.
@@ -1492,7 +1489,7 @@ fn a_failed_read_keeps_the_state_of_the_pass_before() {
 
 /// The entry of the health of a listener comes from the observation that gives its lines: each
 /// state with its sockets by protocol, in the order of the lines, and the live sockets, written by
-/// hand (task 18b). The advice of a restart is the entry that the lines name. Control: where every
+/// hand. The advice of a restart is the entry that the lines name. Control: where every
 /// live socket holds the device, there is no entry, and the lines give the info line.
 /// Break: count the TCP sockets of a state as UDP in `fault_of`, or leave its advice out.
 #[test]
@@ -1614,8 +1611,8 @@ fn a_failed_read_keeps_the_entry_of_the_health() {
 }
 
 /// A pass whose faults are those of the pass before gives no change, and its entry of the health
-/// still carries the live sockets that it read, as where a socket that holds the device expired
-/// (review DH-P-005). Control: the first pass gives a change. The bind of what it prepared is the
+/// still carries the live sockets that it read, as where a socket that holds the device expired.
+/// Control: the first pass gives a change. The bind of what it prepared is the
 /// bind that it read.
 /// Break: keep the entry of the pass before where nothing changed.
 #[test]
@@ -1674,7 +1671,7 @@ fn a_pass_with_the_same_faults_gives_its_live_sockets_to_the_health() {
 
 /// In a namespace: both devices of two listeners are deleted, and a pass panics once it prepared
 /// the first of them. Neither what was seen nor the health changed, so the next pass gives both
-/// changes and both entries (review DH-P-001). Control: the hook ran, so the pass did panic.
+/// changes and both entries. Control: the hook ran, so the pass did panic.
 /// Break: write what a pass saw of each bind as it is prepared.
 #[test]
 fn a_pass_that_panics_while_it_prepares_changes_nothing() {
@@ -1768,7 +1765,7 @@ fn a_pass_that_panics_while_it_prepares_changes_nothing() {
 /// a socket bound on the new device is counted with them, so the pass reads one UDP socket that
 /// holds the device of the name beside two that do not. Once that socket closes, the next pass
 /// gives no change, as its faults are the same, and it still stores the entry of the health with
-/// the live sockets that it read (reviews DH-X-102 and DH-A-103). Control: the pass before gave its
+/// the live sockets that it read. Control: the pass before gave its
 /// change and the totals with that socket.
 /// Break: store the report only where a pass gives a change.
 #[test]
@@ -1854,8 +1851,8 @@ fn a_pass_with_no_change_stores_the_live_sockets_of_the_health() {
 /// answers the peer over UDP and over TCP. Once the pair is deleted and made again with its names
 /// and addresses, the listener refuses both, and a pass says that its sockets hold an index that
 /// no device has. Control: a second bind of the same entry, on the device made again, answers the
-/// same query of the peer on the same path, so the refusal is the old index and not the network
-/// (review DG-P-003). Each wait is bounded by the clients.
+/// same query of the peer on the same path, so the refusal is the old index and not the network.
+/// Each wait is bounded by the clients.
 #[test]
 fn a_listener_whose_device_was_made_again_takes_no_query() {
     in_namespace(
@@ -1949,11 +1946,11 @@ async fn next_pass(
 
 /// In a namespace, on the paused clock of a current-thread runtime: the watch makes its passes at
 /// its start plus 10 seconds, 20 and so on, and the signal of a test carries the tick and the
-/// changes of each (reviews DG-P-005 and DG-X-103). Three UDP workers and the socket of a QUIC
+/// changes of each. Three UDP workers and the socket of a QUIC
 /// endpoint on `tdr-w1`, and a listener with no device. A listener removed says nothing more, and
 /// its sockets close once its tasks end. A listener added is read. A new bind of an address starts
 /// with nothing seen. A listener whose every handle expired keeps what was seen. A pass that panics
-/// sends nothing, and the next period passes (review DG-A-102).
+/// sends nothing, and the next period passes.
 #[test]
 fn the_watch_reads_each_listener_once_a_period() {
     in_namespace(
@@ -2119,7 +2116,7 @@ async fn watching() {
         assert_eq!(next_pass(&mut passes).await, (tick(k), Vec::new()), "{k}");
     }
     // The health keeps the last entry of a listener whose every handle expired, as the log keeps
-    // its state, and the entry of `quic` that is still made again (review DH-P-005).
+    // its state, and the entry of `quic` that is still made again.
     assert_eq!(
         report(&listeners),
         vec![

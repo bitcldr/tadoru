@@ -57,7 +57,7 @@ pub struct ZoneExpiry {
     /// estimate from the wall clock of the report and the time that the wait had left. Only with
     /// `Rule`, `CrossFile` or `Failed` (review ES22-A-011).
     pub retry_at: Option<i64>,
-    /// The version of the records of the zone that the scheduler read (ADR-095 Decision 7), from
+    /// The version of the records of the zone that the scheduler read, from
     /// the view of the same snapshot as the records; `None` where the two did not match. A reader
     /// of another version of the zone, or of none, reads no reason of this one (reviews ES22-P-003,
     /// ES22-001).

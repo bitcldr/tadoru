@@ -3,8 +3,6 @@
 //! `application/problem+json` (RFC 9457), carrying the setting and the line from a
 //! [`ConfigError`] when there is one. A validation failure that reaches a person
 //! through a web interface has to say which field, and a bare 400 cannot.
-//!
-//! See `docs/03-config-store-and-api/09-http-api.md`.
 
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -140,7 +138,7 @@ impl Problem {
     /// A log that still opens its database is 503 `query-log-starting`, and a log whose database
     /// did not open is the 503 of a part that is not running, with `off` as its detail. Neither
     /// is a broken store. No `Retry-After`: an upgrade takes as long as it takes, and the open
-    /// can fail (`10-web-console/06-query-log.md`).
+    /// can fail.
     pub fn query_log(title: &str, off: &str, error: &state::StoreError) -> Self {
         match error {
             state::StoreError::Starting => Self::new(
@@ -167,7 +165,7 @@ impl Problem {
     /// A configuration that will not do, with the setting and the line it names.
     pub fn invalid(error: &ConfigError) -> Self {
         // A rule with a name of its own gives its own type, so a client tells it from the other
-        // refusals of the same setting without reading `detail` (decision 388).
+        // refusals of the same setting without reading `detail`.
         let (kind, title) = match error.rule {
             None => (
                 "invalid-configuration",
@@ -202,7 +200,7 @@ impl Problem {
     ///
     /// The account version of `invalid`. That one carries the file, the setting and
     /// the line, because a configuration failure is about a file. An account is not
-    /// configuration (ADR-021), so there is no line to name and the detail is the
+    /// configuration, so there is no line to name and the detail is the
     /// whole of it.
     pub fn invalid_account(detail: impl Into<String>) -> Self {
         Self::new(
@@ -291,7 +289,7 @@ impl From<&CommandError> for Problem {
                 )
             },
             // The words name what was sent, and say what matches: the entity tag of a read of the
-            // revision that runs, which names that revision and its record (ADR-099). A tag of the
+            // revision that runs, which names that revision and its record. A tag of the
             // running number with another record is from before a restore, or from another node.
             CommandError::Stale { submitted, current } => Self::conflict(
                 current.parse().ok(),
@@ -362,7 +360,7 @@ impl From<&CommandError> for Problem {
 ///
 /// `axum::Json` refuses a body its own way: a bare status and a line of text. A client
 /// that matches on the problem type gets neither, and this API says every failure a
-/// handler raises is a problem document (`09-http-api.md`). So the extractor is ours, and
+/// handler raises is a problem document. So the extractor is ours, and
 /// it is a thin one: `Json` still does the work, and this turns its refusal into the shape
 /// the rest of the API answers with.
 ///
@@ -581,8 +579,8 @@ mod tests {
     }
 
     /// A new file name outside ASCII, and two names that differ in case alone, are a 422 of an
-    /// invalid configuration that names the file and the payload, as the write path refuses them
-    /// (task 17a3 of `12-zone-replication/01-serial-witness.md`). The control: a set of ASCII names
+    /// invalid configuration that names the file and the payload, as the write path refuses them.
+    /// The control: a set of ASCII names
     /// passes the same check.
     #[test]
     fn a_name_that_a_volume_can_fold_is_an_invalid_configuration() {

@@ -36,7 +36,7 @@ use tokio::time::Instant;
 use zone::ZoneId;
 
 /// The places of a target address, and of its prefix: the 2 places at once that a transfer gives
-/// one client (`02-axfr.md`).
+/// one client.
 pub(crate) const NOTIFY_PLACES: usize = 2;
 
 /// How long a round that a reply ended holds a place of its target: the time a secondary takes

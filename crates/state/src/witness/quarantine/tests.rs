@@ -580,8 +580,8 @@ fn fill_quarantine(store: &SerialWitness, rows: usize, until: i64) {
 }
 
 /// A full quarantine refuses a command that needs a new quarantine row, at step 2 and at the read
-/// of its intent before step 1, with a message that names the limit, and the witness row stays
-/// (ADR-177). The controls: an apex whose quarantine row stands takes the command, and so does a
+/// of its intent before step 1, with a message that names the limit, and the witness row stays.
+/// The controls: an apex whose quarantine row stands takes the command, and so does a
 /// new apex once a row has passed its deadline, which neither the intent nor step 2 counts
 /// (R5AA-001). The read of the intent keeps its prune of the passed row nowhere.
 #[test]
@@ -705,7 +705,7 @@ fn a_failed_command_writes_neither_its_rows_nor_its_quarantine() {
 }
 
 /// The preflight of a merge counts the witness rows alone: a reset of an apex with no zone frees
-/// its place for a merge at once, though its quarantine row stays (ADR-177). The control: the same
+/// its place for a merge at once, though its quarantine row stays. The control: the same
 /// merge before the reset is refused.
 #[test]
 fn a_reset_with_no_zone_frees_a_place_for_a_merge() {
@@ -774,7 +774,7 @@ fn the_prune_keeps_a_row_while_a_witness_row_stands() {
 }
 
 /// A row that the prune keeps counts against the limit of the quarantine: a quarantine full of
-/// rows past their deadline whose apexes hold witness rows refuses a new row (ADR-322 point 5).
+/// rows past their deadline whose apexes hold witness rows refuses a new row.
 /// The control: the same rows with no witness rows go, and the command lands.
 #[test]
 fn a_kept_row_counts_against_the_limit() {
@@ -872,7 +872,7 @@ fn uncovered(store: &SerialWitness, name: &str) -> bool {
 }
 
 /// A reset of a covered row takes its first and its last serial with the arc that stands, the
-/// shortest arc that holds both, with a zone and with none (ADR-322 point 2). The control: the
+/// shortest arc that holds both, with a zone and with none. The control: the
 /// first reset, with no arc standing, writes the first and the last serial of the row alone.
 #[test]
 fn a_reset_of_a_covered_row_takes_its_serials_with_the_arc_that_stands() {
@@ -939,7 +939,7 @@ fn a_reset_of_a_row_that_is_not_covered_writes_every_serial() {
 }
 
 /// `accept` and `raise` write every serial in place of the arc that stands, because they lift a
-/// fence or a lost history (ADR-322 point 2). The control: the arc that stood was a short one.
+/// fence or a lost history. The control: the arc that stood was a short one.
 /// Break: `accept` takes its arc with the one that stands, and keeps a short arc.
 #[test]
 fn accept_and_raise_write_every_serial() {
@@ -984,7 +984,7 @@ fn raise_stating(
 }
 
 /// A statement of `raise` writes its own arc in place of the arc that stands, which every serial
-/// held, also for a new row (ADR-322 point 2). The control: with no statement, every serial.
+/// held, also for a new row. The control: with no statement, every serial.
 /// Break: ignore the statement, and both rows hold every serial.
 #[test]
 fn a_statement_of_raise_writes_its_arc() {
@@ -1069,7 +1069,7 @@ fn a_statement_holds_the_ends_of_a_known_standing_arc() {
 }
 
 /// A statement of `raise` that spans 2^31 - 1 steps or more is refused, because no serial is ahead
-/// of it, and so is one that does not hold the last serial of the row before it (ADR-322 point 2).
+/// of it, and so is one that does not hold the last serial of the row before it.
 /// Neither writes anything. The controls: 2^31 - 2 steps, and an arc that holds that serial.
 #[test]
 fn a_statement_of_raise_holds_the_last_serial_and_can_be_passed() {

@@ -1,4 +1,4 @@
-//! The fold of the hours on a snapshot of its own, off the writer thread (ADR-325).
+//! The fold of the hours on a snapshot of its own, off the writer thread.
 //!
 //! A pass of the fold reads every row of each hour that it rebuilds: 11 to 16 s for an hour of
 //! 1,000,000 rows, and the writer takes no row off its queue while it reads. So every pass that the
@@ -83,7 +83,7 @@ pub(super) enum Cancel {
     Growth(u64),
     Time,
     Stop,
-    /// A store in memory has no room for a write that grows (task 16d): the snapshot would pin
+    /// A store in memory has no room for a write that grows: the snapshot would pin
     /// the log that a checkpoint gives back.
     Room,
 }
@@ -117,7 +117,7 @@ pub(super) struct Folding {
     /// `None` keeps the schedule as it is.
     after_release: Option<bool>,
     /// The hours that a pass reads: [`HOURS_PER_PASS`], fewer in memory after a publication too
-    /// large for the room (task 16d).
+    /// large for the room.
     hours: usize,
     /// Whether the last publication was refused for the room in memory.
     refused_for_room: bool,
@@ -229,7 +229,7 @@ impl Folding {
 
     /// A redaction, a purge or a fold of the writer comes: no pass that started before it writes,
     /// and the pass that runs is cancelled, so its snapshot does not keep in the log what a
-    /// redaction cleared. The redaction does not wait for its end; the scrub does (ADR-324).
+    /// redaction cleared. The redaction does not wait for its end; the scrub does.
     pub(super) fn moved(&mut self, why: Cancel) {
         self.generation = self.generation.wrapping_add(1);
         #[cfg(test)]
@@ -299,7 +299,7 @@ impl Folding {
     }
 
     /// Cancel the pass that reads, while a store in memory has no room for a write that grows, so
-    /// its snapshot does not pin the log that a checkpoint gives back (task 16d).
+    /// its snapshot does not pin the log that a checkpoint gives back.
     pub(super) fn cancel_for_room(&mut self) {
         if matches!(self.state, State::Reading(_)) {
             self.cancel(Cancel::Room);
@@ -492,7 +492,7 @@ impl Folding {
 
     /// Count a cancel for the log or the time from `watermark`, and warn once where the passes of
     /// one watermark are cancelled [`CANCELLED_IN_A_ROW`] times in a row: the hour is too large to
-    /// read within the allowance at the rate of the rows (decision 142).
+    /// read within the allowance at the rate of the rows.
     fn count_cancel(&mut self, watermark: i64) {
         let times = match self.cancelled {
             Some((at, times)) if at == watermark => times.saturating_add(1),
@@ -598,7 +598,7 @@ impl Folding {
             }
             Ok(Published::Dropped(why)) if std::mem::take(&mut self.refused_for_room) => {
                 // Not at once: a pass read again at once would hold the log while the room is
-                // short, and be refused again (review SR-A-002).
+                // short, and be refused again.
                 self.said(why);
                 self.quiet.get_or_insert_with(Instant::now);
                 self.more = false;
@@ -635,11 +635,11 @@ impl Folding {
     }
 
     /// The checks and the write, in one transaction of the writer. The lists count their pages
-    /// as the writer's file lays them out now (ADR-323).
+    /// as the writer's file lays them out now.
     /// Why a store in memory has no room for the publication of `read` now, or `None` where it
     /// has. Its bound counts the rows that it deletes too. A refusal cuts the hours of the next
     /// pass to those that the room left can take, down to one, and the next pass waits its
-    /// interval (reviews SR-X-004 to SR-X-006 and SR-A-002).
+    /// interval.
     fn room_for(&mut self, connection: &Connection, read: &Read) -> Option<&'static str> {
         let held = self.file.held()?;
         let room = held.room();

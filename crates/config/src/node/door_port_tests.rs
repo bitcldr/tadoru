@@ -17,7 +17,7 @@ fn parse(text: &str) -> Result<Node, ConfigError> {
 
 /// `console_listen = [door]` beside `list = [dns]`, and what the reader says of it: `None` where
 /// it loads, and the setting and the words of its refusal otherwise. It says the same with
-/// `console_http3` on and off, which this asserts (ADR-345 point 6).
+/// `console_http3` on and off, which this asserts.
 fn read(door: &str, list: &str, dns: &str) -> Option<(Option<String>, String)> {
     let [off, on] = ["", "console_http3 = true\n"].map(|http3| {
         let text =
@@ -118,8 +118,7 @@ fn listen_meets_a_door_in_each_spelling() {
 
 /// A link-local DNS entry with a device and no scope names a link that the reader cannot see, so
 /// it meets every scope of the same address and port: the rule fails closed. Another link-local
-/// address is the control. Break: compare the scopes alone, and the entry with a device loads
-/// (review HD-X-101).
+/// address is the control. Break: compare the scopes alone, and the entry with a device loads.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_link_local_entry_with_a_device_meets_every_scope_of_a_door() {

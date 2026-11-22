@@ -1,4 +1,4 @@
-//! Tests of `tadoru zone change` (ADR-095 Decision 11): the body that the options make, and the
+//! Tests of `tadoru zone change`: the body that the options make, and the
 //! key, the version, the retries and the words of a run against a server on the socket.
 
 use super::*;

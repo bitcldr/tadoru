@@ -6,11 +6,11 @@
 //! address of the upstream as it was built, or the name and port of one that a proxy reaches by its
 //! name, so the slot, the quiet of a refused certificate (`warned`) and the drain of a replaced
 //! stream (`dot::Releasing`) are each the peer's own. A query looks up the key of its own route,
-//! so it never takes a connection of another route or of an old password
-//! (`11-console-parity/08-outbound-proxy.md`, "The pools keep each route apart"). A slot is a
+//! so it never takes a connection of another route or of an old password.
+//! A slot is a
 //! handshake that every query for the key waits on, an open connection, or a key that is down for
 //! a while after a failed connect. The pool holds a `std::sync::Mutex` around a map, and no lock is
-//! held across an `await` (`08-encrypted-transports/04-encrypted-forwarders.md`).
+//! held across an `await`.
 //!
 //! The pool does not know the transports. A query hands it the function that connects, and the
 //! connection type is the transport's own. So DoT, DoH, DoQ and `tcp://` share these rules.
@@ -45,7 +45,7 @@ pub(crate) const CONNECT_LIMIT: Duration = Duration::from_secs(5);
 
 /// How long a connect through a proxy can take: the connect to the proxy, its handshake, the tunnel,
 /// TLS and HTTP/2. A connection to an onion service through Tor fetches a descriptor and meets the
-/// service through a rendezvous first, which often takes past 5 seconds (decision 338).
+/// service through a rendezvous first, which often takes past 5 seconds.
 pub(crate) const PROXIED_CONNECT_LIMIT: Duration = Duration::from_secs(30);
 
 /// The TLS client of one transport, DoT or DoH, as two connectors: one with the store of sessions
@@ -53,8 +53,8 @@ pub(crate) const PROXIED_CONNECT_LIMIT: Duration = Duration::from_secs(30);
 /// proxy. A ticket or a PSK identity goes in clear in the hello of TLS, so a tunnel that resumed a
 /// session of a direct connection, of another route or of another password would let the server,
 /// or anyone who watches it, link the tunnel to the address of the house, and the circuits of two
-/// credentials to each other (review PR-A-001). Each connection through a proxy is a full handshake,
-/// as each attempt of the DNS client is (decision 516).
+/// credentials to each other. Each connection through a proxy is a full handshake,
+/// as each attempt of the DNS client is.
 #[derive(Clone)]
 pub(crate) struct Connectors {
     direct: tokio_rustls::TlsConnector,
@@ -114,7 +114,7 @@ impl Key {
     /// The key of `address` under `protocol`, going by `way`. Every transport makes its key here,
     /// so a query and a check for an open connection name the same slot. The route and the stamp
     /// come from the way, which the connect of the slot reads too, so the key and the socket never
-    /// name two routes (review PR-A-007). The way is the address's own: no code builds a route
+    /// name two routes. The way is the address's own: no code builds a route
     /// again from the peer.
     pub(crate) fn of(protocol: UpstreamProtocol, address: &UpstreamAddress, way: &Way) -> Self {
         debug_assert_eq!(way.route(), address.route(), "a way of another address");
@@ -339,10 +339,10 @@ struct Slots<C> {
     /// that succeeded. A broken upstream then writes one warning, and not one per query. The set
     /// holds [`WARNED_MOST`] keys at most: past that it empties, and a broken key warns again
     /// once. A new route or a new password makes new keys, so without a bound the set grew for the
-    /// run (review PR-A-010).
+    /// run.
     warned: HashSet<Key>,
     /// The keys whose refusal by the proxy already logged a warning, by the same rule, apart from
-    /// `warned`, so neither kind of warning silences the other (review PR-A-010).
+    /// `warned`, so neither kind of warning silences the other.
     unreached: HashSet<Key>,
 }
 
@@ -724,7 +724,7 @@ pub(crate) fn handshake_category(error: &std::io::Error) -> String {
 /// Why a QUIC upstream refused a handshake for its certificate, from the alert of TLS that this
 /// client sent (RFC 8446 section 6.2), which is all that a QUIC close carries of it. The alert
 /// names fewer kinds than the error of rustls does, so a name that does not match reads as a bad
-/// certificate (task 8s, review LS3-A-003).
+/// certificate.
 pub(crate) fn alert_category(alert: u8) -> &'static str {
     match alert {
         42 => "a bad certificate, such as one for another name",
@@ -836,7 +836,7 @@ fn stream_error(route: &Route, peer: &Destination, refusal: outbound::Refusal) -
             source: rebuilt(*fact),
         },
         // A socket of this machine that could not bind is no fault of the proxy: no port left of
-        // `exclude_ports`, or a source that went away (review PR-A-003). It is the error of a
+        // `exclude_ports`, or a source that went away. It is the error of a
         // socket, as on a direct route.
         (
             Route::Proxy { .. },
@@ -1531,7 +1531,7 @@ mod tests {
     }
 
     /// A real DoQ upstream whose certificate this client refuses gives the category of the alert
-    /// that the client sent, and no name that the certificate presents (review LS3-A-003): a
+    /// that the client sent, and no name that the certificate presents: a
     /// certificate for another name, and one from an authority that the client does not trust.
     /// The warning of the pool names the same category, in the text and the JSON form (review
     /// LS3-F-001). Break: every QUIC refusal read as another certificate failure, or the warning

@@ -4,8 +4,7 @@
 //! The body names the question and the target alone. Each field is read here, so a refusal names
 //! its field in `setting`, and the checked [`DnsClientRequest`] holds the types of `core` that the
 //! task of the binary builds its query from. No message and no `Debug` shows the text of `server`
-//! as the caller wrote it: it can hold a user and a password, or a token in the path of a DoH URL
-//! (reviews CC-P-001 and CC-P-002).
+//! as the caller wrote it: it can hold a user and a password, or a token in the path of a DoH URL.
 
 use std::fmt;
 use std::time::Duration;
@@ -107,7 +106,7 @@ pub struct RequestEdns {
 /// A request that passed its checks. Each field holds its own rule by its type.
 ///
 /// Its `Debug` shows no name of the question and no host name of the target, because a log line
-/// holds neither where `store_names` is off (ADR-338 point 5, review CC-A-004).
+/// holds neither where `store_names` is off.
 #[derive(Clone, PartialEq, Eq)]
 pub struct DnsClientRequest {
     /// The question, in the case that the caller wrote.

@@ -126,7 +126,7 @@ pub(crate) enum Line {
     NoBatch(&'static str),
     /// A warning: the kind failed, with the error, at most once an hour.
     Failed(PruneKind, String),
-    /// An error: a batch panicked. It holds no text of the panic (task 8s).
+    /// An error: a batch panicked. It holds no text of the panic.
     Stopped,
 }
 

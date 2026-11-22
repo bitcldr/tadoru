@@ -551,7 +551,7 @@ async fn a_stalled_proxy_header_holds_a_place_of_its_own() {
 /// Strangers that hold all 64 places of the responder close no load balancer that relays a
 /// proxy: its header waits in a place of its own, and the DoH of the proxy gets 200. A header
 /// that names a stranger then finds no place of the responder and is closed, until a place comes
-/// back (review SH-A-001).
+/// back.
 #[tokio::test]
 async fn strangers_that_hold_the_responder_close_no_relayed_proxy() {
     let shared = start(Setup {

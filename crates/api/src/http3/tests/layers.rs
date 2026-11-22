@@ -52,7 +52,7 @@ async fn fail_login(asking: &mut Asking, forwarded: &[&str]) -> Answer {
 
 /// A write of a session with no forgery token, or with another one, is refused with 403
 /// `forgery-token` and changes nothing. With its token, the same write is answered and the revision
-/// moves (review H3-P-008).
+/// moves.
 #[tokio::test]
 async fn a_write_needs_the_forgery_token_of_its_session() {
     let (_dir, state, _manager, address, root) = console_door(Waits::SERVED);
@@ -177,7 +177,7 @@ async fn a_trusted_proxy_counts_each_client_on_one_connection() {
     }
 }
 
-/// A deny entry that holds the peer takes it out of `api_trust` (ADR-342): its header is not read,
+/// A deny entry that holds the peer takes it out of `api_trust`: its header is not read,
 /// and its failure counts under itself. The control, a deny entry of a neighbour, leaves the peer a
 /// proxy whose header names the client.
 #[tokio::test]

@@ -3,7 +3,7 @@
 //! `12-zone-replication/02-axfr.md`). Each test reads the change back from the file and from the
 //! revision that runs, never from a read of the API.
 //!
-//! Each test names the break of the code that fails it and its control (review ZRP-P-006).
+//! Each test names the break of the code that fails it and its control.
 
 use axum::http::StatusCode;
 use tadoru_core::Role;
@@ -73,7 +73,7 @@ fn default_rules(manager: &config::ConfigManager) -> Vec<Vec<String>> {
 
 /// `zones.transfer.allow` takes a list, `[]` and `null`, each in the file after every key of
 /// `[zones]`, with the comment above the first block kept, and in the revision. `[]` and `null`
-/// leave the same text (ADR-092 point 5, ADR-310 point 5). Break: the refusal of the list back in
+/// leave the same text. Break: the refusal of the list back in
 /// `settings_payload`. Control: `zones.query_from` beside it in one body.
 #[tokio::test]
 async fn a_patch_of_the_server_writes_the_rules_of_transfers() {
@@ -126,7 +126,7 @@ async fn a_patch_of_the_server_writes_the_rules_of_transfers() {
 }
 
 /// A key path in quotes names the list as the applier reads it, for a list, `[]` and `null` on
-/// both routes. Break: `tables_as_toml` finds the list by its text again (review ZRP-P-003).
+/// both routes. Break: `tables_as_toml` finds the list by its text again.
 /// Control: a list of objects at a key that holds no tables is still refused.
 #[tokio::test]
 async fn a_quoted_name_of_the_list_takes_its_rules() {
@@ -217,7 +217,7 @@ async fn the_table_of_the_rules_by_its_own_name_is_refused() {
 
 /// From each state of `[transfer]` in `zone.toml`, a list writes the blocks, `[]` leaves a table
 /// with no rule, which closes the zone, and `null` takes the table out, so the zone takes the
-/// rules of `[zones]`, each read back from the file and from the revision (ADR-310). Break:
+/// rules of `[zones]`, each read back from the file and from the revision. Break:
 /// `Emptied::BlocksGo` for `transfer.allow` fails each `[]`. Control: `[zones]` names a rule, which
 /// never becomes the zone's own.
 #[tokio::test]
@@ -614,8 +614,8 @@ async fn an_aname_zone_takes_rules_with_its_warning_and_a_viewer_does_not() {
 }
 
 /// The rules that `GET /api/zones/{id}` answers, sent back as `transfer.allow`, change nothing in
-/// each of the three states of `[transfer]`: no revision, and `zone.toml` stays byte for byte
-/// (review ZRP-P-002). `allow` goes back as the list, and a `transfer` of `null` as `null`.
+/// each of the three states of `[transfer]`: no revision, and `zone.toml` stays byte for byte.
+/// `allow` goes back as the list, and a `transfer` of `null` as `null`.
 /// Breaks: a read of `null` for a table with no rule, whose `null` then takes the table out, and
 /// a read that drops the last rule. Control: a list that differs spends one revision.
 #[tokio::test]

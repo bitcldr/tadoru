@@ -1,6 +1,6 @@
 //! The NS record of the apex with no expiry time through the write path: a hand edit, a turn on
 //! of the key, a rollback, an update of RFC 2136, a start over a bad journal and over bad files,
-//! and a cut (ADR-334 point 5, task 11 of `11-console-parity/01-zone-editing.md`, decision 391).
+//! and a cut.
 //! A revision that breaks the rule is made inside `zone::testing::without_apex_ns_expiry`, as the
 //! build of task 10 took it, and every check of the test runs outside it.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
@@ -202,7 +202,7 @@ fn a_turn_on_over_files_that_mark_every_ns_is_refused() {
 
 /// A hand edit that turns the key off and marks every NS of the apex in the same revision is
 /// `expiry-held`: read with the key on, its files hold those expiry times, so the turn off would
-/// leave them (decision 396, review NE-A-003). Break: let the refusal of the rule through the read
+/// leave them. Break: let the refusal of the rule through the read
 /// of a turn off in `record_expiry.rs`, and the rule is `apex-ns-expiry`.
 #[test]
 fn a_turn_off_over_files_that_mark_every_ns_is_expiry_held() {
@@ -315,7 +315,7 @@ fn alone(first: &Transaction, sequence: u64, server: &str, time: Option<u64>) ->
 }
 
 /// A start over a journal whose last frame gives `ns2` an expiry time stops that zone alone, for
-/// its journal, with the text of the rule. The other zone serves (decision 391). Break: drop the
+/// its journal, with the text of the rule. The other zone serves. Break: drop the
 /// check from `Zone::replay` and `Zone::folded`.
 #[cfg(debug_assertions)]
 #[test]
@@ -341,7 +341,7 @@ fn a_start_over_a_frame_that_breaks_the_rule_stops_its_zone_alone() {
 
 /// The cut of that journal drops the frame that breaks the rule and keeps the update before it, so
 /// the next start serves the zone, with the time of the files. A run whose later frame clears the
-/// time again folds, so the start serves it whole and the cut is refused (review NE-P-003). Break:
+/// time again folds, so the start serves it whole and the cut is refused. Break:
 /// judge the good frames of a cut one by one, in place of the fold, and the second start stops the
 /// zone.
 #[cfg(debug_assertions)]
@@ -381,7 +381,7 @@ fn a_cut_takes_the_frame_that_breaks_the_rule_and_a_mended_run_needs_none() {
 /// for the whole server: the snapshot of the running revision does not read. A hand edit of
 /// `records.zone` with the server stopped does not mend it, because the pass of the start refuses
 /// an edit over a running revision that does not read. A rollback with the server stopped, to the
-/// revision before, does, and the start then reads (decision 391). Breaks: take the check out of
+/// revision before, does, and the start then reads. Breaks: take the check out of
 /// `Zone::from_file`, and the first start reads; read the running revision in a rollback, and the
 /// rollback is refused.
 #[cfg(debug_assertions)]

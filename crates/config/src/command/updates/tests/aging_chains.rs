@@ -1,4 +1,4 @@
-//! The times of aging (ADR-156) over the journal commands: a cut, a cut of the cut chain, the crash
+//! The times of aging over the journal commands: a cut, a cut of the cut chain, the crash
 //! points of a cut, a rollback and a restore, each with a restart (A1a5 of
 //! `10-dynamic-updates-later.md`). The journal holds a carry of A1a4 and three changes of times
 //! alone, which no writer of this build writes (A3 will, after A2b). So the test writes those into

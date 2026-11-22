@@ -17,7 +17,7 @@ import type { Phrase } from "../../../lib/phrase.ts"
 import { english } from "../../helpers.ts"
 
 // A copy of the table "Words on the screen" of the design page "The Devices" of the console. The
-// design leaves this repository (decision 918), so the test reads no page of it. A change of the
+// design leaves this repository, so the test reads no page of it. A change of the
 // table changes the design page, this copy and common.json together.
 const WORDS: readonly (readonly [string, string])[] = [
   ["devices.title", "Devices"],

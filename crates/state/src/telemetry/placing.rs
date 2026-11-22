@@ -1,8 +1,8 @@
 //! The start of the store at the place that `telemetry.place` records (task 16b of
 //! `11-console-parity/04-logs-and-stats.md`, "The requested and the effective place"): the id of
 //! the directory in memory, a missing file at an upgrade, a damaged file, a reboot, and a change of
-//! place, which records the cleanup of its old place and deletes nothing (decision 662). The look
-//! at the old copy that a change leaves is in `old_copy.rs` (task 17).
+//! place, which records the cleanup of its old place and deletes nothing. The look
+//! at the old copy that a change leaves is in `old_copy.rs`.
 //!
 //! It all runs on the writer thread, after the gate point `settle`, so no read or write of the file
 //! holds the start. The server holds the lock of the state root for its whole run, so it is the one
@@ -28,7 +28,7 @@ pub(crate) struct Keeping {
     storage: Storage,
     id: StoreId,
     /// What the file holds now, or `None` where it is missing, or not bound to this state root, and
-    /// could not be written. Never a record of another state root (task 19a).
+    /// could not be written. Never a record of another state root.
     found: Option<Recorded>,
 }
 
@@ -52,7 +52,7 @@ pub(crate) struct Prepared {
 ///   write fails, the disk runs, and memory is off: a directory made with an id that nothing
 ///   records is left behind at each start.
 /// - A file that does not read deletes nothing and is not written over. The disk runs in the state
-///   root, and memory is off, since it has no id (decision 662).
+///   root, and memory is off, since it has no id.
 /// - A file that is not bound to this state root, by the identity of the state root
 ///   ([`Recorded::is_bound_to`]), is read as a missing file: it was written for another state root,
 ///   such as the original of a copy, or by a development build before the binding (task 19a,
@@ -61,9 +61,9 @@ pub(crate) struct Prepared {
 ///   in memory of another, and nothing of that store is touched. Only the new record of the state
 ///   root goes on. Where its write fails, memory is off, and so is the disk where the file named
 ///   the runtime root, before the rename and after a rename whose sync failed, since the durable
-///   file can still name it (reviews SB-A-101 and SB-Y-003).
+///   file can still name it.
 /// - A state root whose device and inode do not read writes nothing: the disk runs in the state
-///   root with the old copy not known, and memory is off (review SB-A-102).
+///   root with the old copy not known, and memory is off.
 pub(crate) fn prepare(asked: &Asked) -> Result<Prepared, Off> {
     if asked.id != IdFrom::PlaceFile {
         return Ok(Prepared {
@@ -86,8 +86,8 @@ pub(crate) fn prepare(asked: &Asked) -> Result<Prepared, Off> {
     let (id, found) = match place_file::read(state_root) {
         PlaceFile::Read(recorded) => {
             // A write before this start may have taken its rename and not the sync of the state
-            // root, and this start may write nothing, so the state root is synced here once
-            // (review SR-A-014). A sync that fails leaves the file not durable, and a loss of power
+            // root, and this start may write nothing, so the state root is synced here once.
+            // A sync that fails leaves the file not durable, and a loss of power
             // could bring back the one before it, so the log is off at this start (task 18b,
             // review PB-R-001).
             if let Err(error) = sync_root(state_root) {
@@ -154,7 +154,7 @@ pub(crate) fn prepare(asked: &Asked) -> Result<Prepared, Off> {
 }
 
 /// A start whose place is not known: the disk runs in the state root, with the old copy not known,
-/// and memory is off, since it has no id (decision 662).
+/// and memory is off, since it has no id.
 fn not_known(asked: &Asked, problem: String) -> Result<Prepared, Off> {
     match asked.storage {
         Storage::Disk => Ok(Prepared {
@@ -171,7 +171,7 @@ fn not_known(asked: &Asked, problem: String) -> Result<Prepared, Off> {
 }
 
 /// A start whose state root gives no identity, so it cannot tell whether `telemetry.place` is its
-/// own (review SB-A-102). Nothing is written. The disk runs in the state root, with the old copy
+/// own. Nothing is written. The disk runs in the state root, with the old copy
 /// not known, and memory is off, as where the place is not recorded: the next start tries again.
 /// The reason names the failure, and never asks a person to delete the file, which is not damaged.
 fn identity_unread(asked: &Asked, failure: &str) -> Result<Prepared, Off> {
@@ -254,8 +254,7 @@ fn anew(asked: &Asked, found: Option<Root>) -> Result<(StoreId, Option<Recorded>
             // come back with a loss of power, does not, so the log is off as in memory and no
             // command reads the store of the state root as the log (ADR-365 point 2, review
             // SB-A-101). In memory the id of the directory must be durable first: a rename whose
-            // sync failed can go with a loss of power, and a start after it would make a new id
-            // (task 18b, review PB-R-001).
+            // sync failed can go with a loss of power, and a start after it would make a new id.
             let disk_runs = asked.storage == Storage::Disk && found != Some(Root::Runtime);
             match (unwritten.renamed, disk_runs) {
                 (true, true) => Ok((
@@ -287,21 +286,21 @@ fn anew(asked: &Asked, found: Option<Root>) -> Result<(StoreId, Option<Recorded>
 /// - A change records the old place and its identity as the cleanup, and deletes nothing. A cleanup
 ///   that names the store that runs now is dropped: that place holds the store.
 /// - In memory, under a runtime root that replaced the one of the file in this boot, the store
-///   under the old root is the cleanup, and the record takes the new root (task 17e). The record
-///   keeps one old copy: one that it cannot keep is said once (review RE-P-002).
+///   under the old root is the cleanup, and the record takes the new root. The record
+///   keeps one old copy: one that it cannot keep is said once.
 /// - A write that fails where the file as found does not name the store that runs, by its root, and
 ///   in memory by its id, the identity of its directory and its boot, keeps the log off at this
 ///   start: [`Record::off`]. The next start reads the file again and takes the same steps, with
 ///   the same id, so no row is lost, and the commands that read the file never read an old copy as
-///   the store (task 18b, review PB-R-001). A write whose rename took and whose sync failed leaves
+///   the store. A write whose rename took and whose sync failed leaves
 ///   the new record in the file, with its pending record, so its look still reports the old copy
-///   while the log is off (review PB-X-102).
+///   while the log is off.
 /// - A write that changes no more than the file as found names, such as the pending record alone,
-///   and fails, is a warning, and the store runs: the file still names it (review PI-P-002). A
+///   and fails, is a warning, and the store runs: the file still names it. A
 ///   file of version 1 or 2 that names the runtime root never comes here: it is not bound to the
-///   state root, so the start read it as a missing file (task 19a).
+///   state root, so the start read it as a missing file.
 /// - A place in the runtime root records the identity of the state root that the file as found was
-///   bound to, which is the state root of this start (task 19a).
+///   bound to, which is the state root of this start.
 pub(crate) fn record(keeping: &Keeping, placed: &Placed) -> Record {
     let root = Root::of(keeping.storage);
     let identity = match placed.file.held() {
@@ -332,7 +331,7 @@ pub(crate) fn record(keeping: &Keeping, placed: &Placed) -> Record {
     let pending = pending_record(found, &runs);
     let cleanup = pending.cleanup;
     // The runtime root as the checks held it, so a later change carries it into the cleanup, and
-    // the look tells it from another directory at its path (task 17d).
+    // the look tells it from another directory at its path.
     let runtime_root = placed.file.held().map(super::mount::Held::runtime_root);
     let recorded = Recorded {
         place: Place::new(root, keeping.id),
@@ -359,7 +358,7 @@ pub(crate) fn record(keeping: &Keeping, placed: &Placed) -> Record {
     };
     // The lines of the old copies come once the file holds the new record, where its rename took:
     // before that the file is as it was found, and the next start takes the same steps and says
-    // them (review RE-P-005).
+    // them.
     say_pending(
         keeping,
         placed,
@@ -424,10 +423,10 @@ pub(crate) struct Pending {
     /// The pending record that the new record keeps.
     pub(crate) cleanup: Option<Cleanup>,
     /// An old copy that the record cannot keep, since it keeps one only: its record ends here,
-    /// and the server says so, since it reports that copy no more (task 17e, review RE-P-002).
+    /// and the server says so, since it reports that copy no more.
     pub(crate) unkept: Option<Cleanup>,
     /// The runtime root of the store in memory is not the one that held it in this boot, and the
-    /// directory of the store that runs is not the one that the file names (task 17e).
+    /// directory of the store that runs is not the one that the file names.
     pub(crate) replaced: bool,
 }
 
@@ -436,7 +435,7 @@ impl Runs {
     /// and in memory the directory that the checks held, or the path of that directory, where the
     /// cleanup has its id and the runtime root that holds it. The copy at that path is then gone,
     /// since the store that runs stands there, and no look could report it: its first look would
-    /// end the record as an overlap (review RE-A-101).
+    /// end the record as an overlap.
     fn holds(&self, cleanup: &Cleanup) -> bool {
         match (cleanup.place.root(), self.root, self.memory) {
             (Root::State, Root::State, _) => true,
@@ -458,7 +457,7 @@ impl Runs {
     }
 
     /// Whether `found`, a place in memory, was held by another runtime root than the one that holds
-    /// the store now, in this boot, and named another directory than the one that runs (task 17e).
+    /// the store now, in this boot, and named another directory than the one that runs.
     /// Where a boot is not known on either side, the root is not compared, as the look does not
     /// compare it: no reboot could then end the record.
     fn replaced(&self, found: &Recorded) -> bool {
@@ -477,15 +476,15 @@ impl Runs {
 }
 
 /// The pending record that a record of the place for `runs` keeps, from the file as it was found.
-/// One rule for a start and for a restore (task 18c). The record keeps one old copy only.
+/// One rule for a start and for a restore. The record keeps one old copy only.
 ///
 /// - Where the root changes: the place of before, with the identity, the boot and the runtime root
 ///   that the file held for it. The runtime root is the one that held the store while it ran, never
-///   the one of this start (task 17d). A pending record of before that is still an old copy, not
+///   the one of this start. A pending record of before that is still an old copy, not
 ///   the store that runs and not gone with a reboot, is unkept.
 /// - Where a store in memory runs under a runtime root that replaced the one of the file, in this
 ///   boot, in another directory: the place of before, so the store under the old root stays
-///   reported (task 17e). Where the file keeps an old copy already, that one stays, and the place of
+///   reported. Where the file keeps an old copy already, that one stays, and the place of
 ///   before is unkept.
 /// - Otherwise the pending record of before, unless it names the store that runs.
 pub(crate) fn pending_record(found: Option<&Recorded>, runs: &Runs) -> Pending {
@@ -549,10 +548,10 @@ pub(crate) fn old_copy_of(
 }
 
 /// The lines of a record of the place about the store of before: a reboot, a directory gone in this
-/// boot, a runtime root replaced in this boot (task 17e), and an old copy that the record cannot
-/// keep, where a look still finds it or cannot read it (review RE-P-002). The last two come only
+/// boot, a runtime root replaced in this boot, and an old copy that the record cannot
+/// keep, where a look still finds it or cannot read it. The last two come only
 /// where the file `held` the new record, and the line of a replaced root only where the record
-/// keeps the store under the old root (review RE-P-006).
+/// keeps the store under the old root.
 fn say_pending(
     keeping: &Keeping,
     placed: &Placed,
@@ -610,7 +609,7 @@ fn say_pending(
 }
 
 /// The warning of a start in memory under a runtime root that replaced the one of its store in
-/// this boot, where the record keeps the store under the old root (task 17e).
+/// this boot, where the record keeps the store under the old root.
 const REPLACED: &str = "the runtime root is another directory than the one that held \
      the query log in memory in this boot, so the store that it held can still be under the old \
      runtime root, or went with it. The server reports it as an old copy that it cannot read until \
@@ -624,10 +623,10 @@ const UNKEPT: &str = "the record of the query log keeps one old copy only, so th
 
 /// Whether the file as the start found it, `found`, durably names the store of `recorded`. On the
 /// disk the root alone counts: a command finds the store by the state root that it is given, and the
-/// identity and the boot of the state root prove nothing (decision 701, review PB-X-101). In memory
+/// identity and the boot of the state root prove nothing. In memory
 /// the place, the identity of the directory and the boot count, since a command finds the store by
-/// them (ADR-365). The runtime root does not count: a command finds the store by its path, and the
-/// root only serves the look at an old copy (task 17d). A missing file names the state root.
+/// them. The runtime root does not count: a command finds the store by its path, and the
+/// root only serves the look at an old copy. A missing file names the state root.
 fn names_the_store(found: Option<&Recorded>, recorded: &Recorded) -> bool {
     match (found, recorded.place.root()) {
         (None, root) => root == Root::State,
@@ -819,6 +818,6 @@ pub(crate) mod boot_for_tests {
 }
 
 /// A build without debug assertions holds no module above. A twin of its name makes such a build fail
-/// to compile where the gate is lost (`04-command-write-path.md`).
+/// to compile where the gate is lost.
 #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
 mod boot_for_tests {}

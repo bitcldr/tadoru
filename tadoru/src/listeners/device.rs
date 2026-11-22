@@ -12,8 +12,8 @@
 //! A socket keeps the index of the device of its bind, so a device that is deleted and made again
 //! under its name is not the device of the socket. The watch of [`watch_devices`] reads each
 //! socket of a served listener with a device every [`DEVICE_PERIOD`], and writes a line where
-//! what it reads changes (task 18). The same observation gives the entry of the listener in the
-//! health answer, which each pass and each commit publish (task 18b).
+//! what it reads changes. The same observation gives the entry of the listener in the
+//! health answer, which each pass and each commit publish.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -62,7 +62,7 @@ pub(super) struct Seen {
     /// The sockets of the last pass that are not `Same`. Empty at the bind.
     faults: Faults,
     /// The entry that a restart binds, which the last line named where it is not the entry of the
-    /// bind. A change of it is a change too, so a corrected advice is written (review DG-Z-001).
+    /// bind. A change of it is a change too, so a corrected advice is written.
     restart: Option<ListenEntry>,
     /// The entry of the health answer, built once from the observation of the last pass that
     /// gave `faults`, with the live sockets of that pass. `None` where `faults` is empty.
@@ -95,7 +95,7 @@ type Read = (Protocol, Option<io::Result<Held>>);
 
 /// What a pass prepares for one bind before it applies anything: what it saw, and its change. A
 /// pass that panics while it prepares changes neither what was seen nor the health, so the next
-/// pass finds every change that waited (review DH-P-001).
+/// pass finds every change that waited.
 struct Pending {
     key: (Kind, SocketAddr),
     seen: Seen,
@@ -153,9 +153,9 @@ fn transport(kind: Kind, udp: bool) -> &'static str {
 }
 
 /// The words of the sockets of `device` that the kernel shows in the state `held`. They say what
-/// the kernel shows, and nothing of what happened before (review DG-P-004). `restart` is the entry
+/// the kernel shows, and nothing of what happened before. `restart` is the entry
 /// that the revision in force names where its device is not `device`: a restart binds that one,
-/// so the advice names it (review DG-X-102).
+/// so the advice names it.
 fn words(held: &Held, device: &Device, restart: Option<&ListenEntry>) -> String {
     let advice = |own: &str| match restart {
         Some(entry) => format!(" A restart binds {entry}, which the revision in force names"),
@@ -275,7 +275,7 @@ fn fault_of(
 
 /// What a pass saw of a listener from the `reads` of its sockets, in the order of `last`, which
 /// the pass before saw. A socket whose read failed keeps the state of the pass before, so a failed
-/// read never reads as a recovery or lowers a count of a fault (review DG-X-101). A socket whose
+/// read never reads as a recovery or lowers a count of a fault. A socket whose
 /// handle expired keeps its state too, and is not counted. `None` where no handle is live: every
 /// task of the listener ended, which `stopped` reported already.
 fn fold(reads: Vec<Read>, last: &[Held]) -> Option<Observed> {
@@ -332,9 +332,9 @@ fn observe(look: &Look) -> Option<Observed> {
 /// What a pass makes of `observed`, the sockets of the bind of `look` in the list `list`, against
 /// `before`, what the pass before saw of that bind: what it sees now, and its change where its
 /// faults or its advice moved. `restart` is the entry that a restart binds, as in [`words`]. It
-/// changes nothing, so a pass applies all that it prepared or none of it (review DH-P-001). The
+/// changes nothing, so a pass applies all that it prepared or none of it. The
 /// entry of the health comes from the same observation as the lines, with the live sockets of this
-/// pass even where nothing else moved (review DH-P-005).
+/// pass even where nothing else moved.
 fn prepare(
     look: Look,
     list: ListenList,
@@ -376,7 +376,7 @@ fn report_of<'a>(entries: impl Iterator<Item = &'a DeviceFault>) -> Vec<DeviceFa
 
 /// Watch the devices of the served listeners: one pass every [`DEVICE_PERIOD`], the first one
 /// period after the start, on the blocking pool, because a read of the kernel has no bound on its
-/// time (review DG-P-002). One pass at a time. A pass that fails writes an error, and the watch
+/// time. One pass at a time. A pass that fails writes an error, and the watch
 /// goes on. The watch holds the listeners and no socket, and it ends with the runtime.
 pub(crate) fn watch_devices(
     runtime: &tokio::runtime::Handle,
@@ -469,7 +469,7 @@ impl Listeners {
     /// Under the lock, the pass prepares what it saw of each bind and the entries of the health,
     /// and then applies them together, with the health. The changes it gives come from the same
     /// observation, and the watch writes their lines after the lock is given back, so the health
-    /// can show a state before its line is in the log (reviews DH-P-001 and DH-P-002). The work
+    /// can show a state before its line is in the log. The work
     /// under the lock grows with the listeners with a device and the states that they hold.
     pub(super) fn check_devices(&self) -> Vec<Change> {
         let looks: Vec<Look> = {
@@ -511,13 +511,13 @@ impl Listeners {
         };
         // What the revision in force asks for each entry, for the advice of a restart. Read under
         // the lock of `running`, which the commit holds where it writes both, so the asks and the
-        // listeners are of one commit (review DG-Z-001).
+        // listeners are of one commit.
         let asked = match self.asked.lock() {
             Ok(asked) => asked.clone(),
             Err(poisoned) => poisoned.into_inner().clone(),
         };
         // Prepare first, and change nothing: a panic here leaves what was seen and the health as
-        // the pass before left them (review DH-P-001).
+        // the pass before left them.
         let mut pending: Vec<Pending> = Vec::with_capacity(observed.len());
         for (look, observed) in observed {
             let Some(served) = running.get(&look.key) else {
@@ -544,7 +544,7 @@ impl Listeners {
             }
         }
         // The keys of what was prepared, so the report takes each running listener once, in a time
-        // that grows with the listeners alone (review DH-X-101).
+        // that grows with the listeners alone.
         let prepared: std::collections::HashSet<(Kind, SocketAddr)> =
             pending.iter().map(|pending| pending.key).collect();
         let report = report_of(
@@ -608,7 +608,7 @@ impl Listeners {
 
     /// Probe each entry of the six lists of `node` whose device the binds of now do not hold: a
     /// new address that names a device, and a served address whose device the revision changes,
-    /// removes included (review LD-P-001). Each transport of its list is probed on port 0, and
+    /// removes included. Each transport of its list is probed on port 0, and
     /// the first that fails refuses the revision with its words. Nothing is bound that stays, and
     /// what an earlier preflight bound is left as it is.
     ///
@@ -617,7 +617,7 @@ impl Listeners {
     ///
     /// A change of the device of a served address that the revision in force asks for already
     /// passed its probe, and waits for a restart. It is not probed again, so a later revision, such
-    /// as an edit of a zone, is not refused for a device that went down since (review LD-A-004).
+    /// as an edit of a zone, is not refused for a device that went down since.
     pub(crate) fn probe_devices(&self, node: &config::Node) -> Result<(), String> {
         let served = self.devices();
         let asked = match self.asked.lock() {

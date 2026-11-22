@@ -1,5 +1,5 @@
 //! The routes that `tadoru config check`, `apply` and `edit` hold `server.toml` to with the server
-//! stopped (`11-console-parity/08-outbound-proxy.md`, task 15).
+//! stopped.
 
 use super::*;
 
@@ -46,7 +46,7 @@ fn the_check_with_the_server_stopped_takes_the_routes_of_the_active_generation()
 
 /// With no generation active, the node comes from the `node.toml` of the config root, and from
 /// the defaults where it holds none. One there that does not read is an error that names it, never
-/// the direct routes (review PW-P-001). Break: answer the defaults for a text that does not read.
+/// the direct routes. Break: answer the defaults for a text that does not read.
 #[test]
 fn with_no_generation_the_routes_come_from_the_config_root() {
     let dir = tempfile::tempdir().unwrap();
@@ -83,7 +83,7 @@ fn active_node_file(roots: &Roots) -> std::path::PathBuf {
 
 /// An active generation whose `node.toml` is gone, or holds other bytes than the ones its manifest
 /// records, is refused by the stopped check of `server.toml`, and never read as the defaults or as
-/// the bytes on the disk (reviews PW-X-102 and PW-A-104). Break: read the generation with
+/// the bytes on the disk. Break: read the generation with
 /// `Generations::files`, or take the defaults where it holds no `node.toml`.
 #[test]
 fn a_damaged_node_of_the_active_generation_is_refused() {
@@ -105,7 +105,7 @@ fn a_damaged_node_of_the_active_generation_is_refused() {
 
 /// `tadoru config check --alone` checks the file alone, with its routes deferred, as the check of
 /// a file that goes to a running server does: a named forwarder of a `server.toml` of another node
-/// is valid, whatever the routes of this one (review PW-X-103). Break: hold the file to the routes
+/// is valid, whatever the routes of this one. Break: hold the file to the routes
 /// of the active generation.
 #[test]
 fn a_check_alone_defers_the_routes() {
@@ -118,7 +118,7 @@ fn a_check_alone_defers_the_routes() {
 
 /// With the server stopped, `tadoru config check` of `server.toml` with no `--alone` checks the
 /// file alone, says that the routes of the forwarders wait for the write, and the write then
-/// refuses a named forwarder that the active routes do not take (review PW-Z-003). With
+/// refuses a named forwarder that the active routes do not take. With
 /// `--alone`, and for any other file, it says nothing of them. Break: drop the words, or hold the
 /// write to no routes.
 #[test]
@@ -162,7 +162,7 @@ fn socks_node(at: std::net::SocketAddr, more: &str) -> String {
 
 /// With the server stopped, a named forwarder is checked against the SOCKS5 proxy of the active
 /// generation, which takes it, whatever the checkout says, and an active generation with no proxy
-/// refuses it under a checkout with one (task 15, review PW-P-001). Break: read the routes of the
+/// refuses it under a checkout with one. Break: read the routes of the
 /// checkout.
 #[test]
 fn the_check_takes_a_named_forwarder_under_the_proxy_of_the_active_generation() {
@@ -220,7 +220,7 @@ fn stored(roots: &Roots, value: &str) {
 /// `tadoru acme rotate-account-key` with the server stopped, where the active generation names
 /// proxy A and the checkout proxy B: its request goes through A, by the name and port of the
 /// authority, with the user and the stored password, and B is asked nothing. With a password that
-/// does not read, A is asked nothing either, and the words say why (task 15, review AR-P-001).
+/// does not read, A is asked nothing either, and the words say why.
 /// Break: build the way with `Way::direct()` (A is asked nothing), or from the checkout (B is
 /// asked).
 #[test]
@@ -266,7 +266,7 @@ fn a_stopped_rotation_takes_the_routes_of_the_active_generation_and_the_stored_p
 
 /// `tadoru blocklist refresh` with the server stopped, where the active generation names proxy A
 /// and the checkout proxy B: the fetch of the list goes through A, by the name and port of its
-/// URL, and B is asked nothing (review PW-P-002). Break: build the snapshot of the pass with
+/// URL, and B is asked nothing. Break: build the snapshot of the pass with
 /// `Node::default()` (A is asked nothing), or from the checkout (B is asked).
 #[test]
 fn a_stopped_list_refresh_takes_the_routes_of_the_active_generation() {
@@ -396,8 +396,8 @@ fn swapped(at_opens: bool) {
 
 /// A swap of the state root after the routes are read and before the password is: the stopped
 /// rotation and the stopped refresh still send the password of the installation whose routes they
-/// read, because the files go through the descriptor of the root that they held from the start
-/// (review PW-X-101). Break: read the password, or open a store, by `roots.state.path`.
+/// read, because the files go through the descriptor of the root that they held from the start.
+/// Break: read the password, or open a store, by `roots.state.path`.
 #[test]
 fn a_stopped_command_sends_the_password_of_the_root_whose_routes_it_read() {
     swapped(false);
@@ -405,7 +405,7 @@ fn a_stopped_command_sends_the_password_of_the_root_whose_routes_it_read() {
 
 /// A swap of the state root by the time the databases of the claim and of the manager are open:
 /// the command refuses, names the path it was given, and asks no proxy, because those opens went
-/// by a path that may name the other installation (review PW-Z-001). Break: drop `Held::verify`.
+/// by a path that may name the other installation. Break: drop `Held::verify`.
 #[test]
 fn a_stopped_command_refuses_a_root_swapped_during_its_opens() {
     swapped(true);

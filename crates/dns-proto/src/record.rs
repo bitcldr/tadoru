@@ -10,7 +10,7 @@ use crate::{Class, Name, ProtoError, RData, RecordType, Ttl};
 /// There is deliberately no `record_type` field. The type is a property of the
 /// payload. A separate field lets the two disagree, so that a header claims A
 /// over a payload that holds a name. [`Record::record_type`] derives the type
-/// from the payload instead (ADR-011).
+/// from the payload instead.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record<'a> {
     pub name: Name<'a>,
@@ -74,7 +74,7 @@ impl<'a> Record<'a> {
 
     /// The steps of [`Record::parse`], where `payload` reads the payload of the class and the type
     /// in its range. The two readers of a record differ in `payload` alone, so the order and the
-    /// errors of every other step are the same in both (decision 501).
+    /// errors of every other step are the same in both.
     fn parse_with(
         message: &'a [u8],
         start: usize,

@@ -13,8 +13,6 @@
 //! disk that matches its hash is this server's own work. Anything that does not
 //! is somebody's, including a file that is recorded and now absent, which is a
 //! deletion rather than a missing write.
-//!
-//! See `docs/03-config-store-and-api/03-generations.md`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

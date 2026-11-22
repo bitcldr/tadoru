@@ -62,7 +62,7 @@ type ReplacedSetsProps = {
 
 // The sets that the draft replaces, each as its name and its type, with its
 // own "Undo", above "New records". A replace belongs to a whole set, as a new
-// TTL does (ADR-074).
+// TTL does.
 export function ReplacedSets({ replaces, apex, onUndo }: ReplacedSetsProps) {
   const { t } = useTranslation()
   if (replaces.length === 0) return null
@@ -107,7 +107,7 @@ type NewTtlsProps = {
 // The new TTL of each set that the draft changes. A TTL belongs to the whole
 // set and not to one row, so it has its own "Undo" here. Each row of the set
 // shows it in the table. The name, the TTL and the type each have their
-// label (03-design-system.md, "Words").
+// label.
 export function NewTtls({ ttls, apex, empty, onUndo }: NewTtlsProps) {
   const { t } = useTranslation()
   if (ttls.length === 0) return null

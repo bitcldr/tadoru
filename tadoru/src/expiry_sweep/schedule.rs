@@ -23,7 +23,7 @@ use tokio::time::Instant;
 /// nothing of the record.
 pub(crate) const FARTHEST: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// How long a due zone gives way to waiting updates at most, as a checkpoint does (ADR-081).
+/// How long a due zone gives way to waiting updates at most, as a checkpoint does.
 pub(crate) const GIVE_WAY: Duration = Duration::from_secs(10 * 60);
 
 /// How often a zone that gives way looks at the queue again.
@@ -83,7 +83,7 @@ pub(crate) struct ZoneRead {
     /// time. A change of an expiry time moves it where the serial stays, and a change of a comment
     /// does not (reviews SC21-F-002, SC21-G-001).
     pub(crate) expiries: u64,
-    /// The version of the records of the zone (ADR-095 Decision 7), for a reader of the report
+    /// The version of the records of the zone, for a reader of the report
     /// (review ES22-P-003).
     pub(crate) version: Option<String>,
 }
@@ -532,7 +532,7 @@ fn passed_state(passed: PassedOver) -> Option<ExpiryState> {
     }
 }
 
-/// The limit of the warnings: one for each key a day at most (decision 545). The time of the last
+/// The limit of the warnings: one for each key a day at most. The time of the last
 /// warning of each key is kept whatever the reason of the zone is now, so reasons that alternate
 /// do not repeat a warning within the day (review ES22-P-010).
 #[derive(Debug, Default)]

@@ -1,4 +1,4 @@
-//! Rules 9 to 11 and the hand-off (task 13): the kinds of bag, the one key, and the chain ordered by
+//! Rules 9 to 11 and the hand-off: the kinds of bag, the one key, and the chain ordered by
 //! the names of its certificates, read as the bytes of the file. The certificates of these tests are
 //! `cert.der` with other names and serials, so their signatures no longer hold, which the reader
 //! never checks. The chain of OpenSSL (`openssl3-chain-iter-8.p12`) is held to the DER that OpenSSL
@@ -963,7 +963,7 @@ impl Rules<'_> {
 }
 
 /// Holds the result of a generated set to the rules: a chain by its links, a refusal by its witness
-/// on the walk from the leaf (PB-P-005).
+/// on the walk from the leaf.
 fn holds_the_rules(made: &[Made], result: &Result<Opened, Unopened>) {
     let rules = Rules::of(made);
     let leaves = rules.leaves();

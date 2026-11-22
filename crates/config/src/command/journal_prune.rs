@@ -222,7 +222,7 @@ impl ConfigManager {
         let reads = {
             let _held = Held::take(self)?;
             // Where every zone owes the result of a change of records, nothing is read, not even
-            // the list of the zones (ADR-095 Decision 6).
+            // the list of the zones.
             if self.owes_for_every_zone() {
                 return None;
             }
@@ -500,10 +500,10 @@ impl ConfigManager {
                 ids
             }
         };
-        // A zone that owes the result of a change of records waits, before any read of it
-        // (ADR-095 Decision 6). Where every zone waits, nothing else is read. A zone that this
+        // A zone that owes the result of a change of records waits, before any read of it.
+        // Where every zone waits, nothing else is read. A zone that this
         // process holds stopped, as a try that the ledger disagrees with stops it, is held before
-        // any read of it too (task 7a3).
+        // any read of it too.
         // A zone that waits for its serial to move past its row is held so too, in each check of
         // the plans, so its head stays the head of the wait (W8-004).
         let held_stopped = |id: &zone::ZoneId| {
@@ -774,8 +774,8 @@ impl ConfigManager {
             let Some(held) = Held::take(self) else {
                 return Ok(Pruned::Changed);
             };
-            // A result that the zone came to owe during the copy is tried first, before any read
-            // (task 7a3), and one that stays owed leaves the zone as it is.
+            // A result that the zone came to owe during the copy is tried first, before any read,
+            // and one that stays owed leaves the zone as it is.
             if self.tried_barrier(id, &|| self.wall_now()) != super::record_submit::Barrier::Open {
                 return Ok(Pruned::Changed);
             }
@@ -839,7 +839,7 @@ impl ConfigManager {
             // The journal is the file that the checks read, before the head moves to it (ADR-151
             // point 4 step 6). Review found the head moved on what the copy kept alone (JFR-003).
             // Otherwise the zone stops in this process under this hold, with its head unsettled at
-            // its place (ADR-172 point 1). A head left unsettled alone would let the next
+            // its place. A head left unsettled alone would let the next
             // generation replay the file and serve it. Review found the octets of another file
             // served so after the check found it (RJGA-001).
             match crate::journal::rewrite::check_renamed(&zones, id, &new_header, checked) {

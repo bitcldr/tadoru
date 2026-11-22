@@ -9,11 +9,11 @@
 //! with `config::pkcs12::open_noting` three times: with `secret`, the password of most seeds, with
 //! the empty text, which tries both forms of the empty password, and with `another-password`, the
 //! password of one seed. Each open says how far it went: whether its preflight passed, and whether
-//! its MAC passed (decision 668). A fuzz build (`cfg(fuzzing)`) bounds each KDF to 16 iterations
+//! its MAC passed. A fuzz build (`cfg(fuzzing)`) bounds each KDF to 16 iterations
 //! and a file to 64 iterations in all, so an input costs little. The seeds come from
 //! `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p config seeds` (`src/pkcs12/tests/seeds.rs`).
 //!
-//! What the reader must hold (`11-console-parity/07-web-service.md`, task 11c):
+//! What the reader must hold:
 //!
 //! - It never panics.
 //! - A file past 64 KiB is refused as too large, with its size. No other file is refused so, and
@@ -28,7 +28,7 @@
 //! - A file that opens is refused with one more byte after it, or with its last byte cut.
 //! - A file that opens hands on a key and a chain of at least one certificate. The places of the
 //!   chain and of the certificates left out are each place from 1 to their count once. A copy
-//!   names an earlier place that is not itself a copy (task 13).
+//!   names an earlier place that is not itself a copy.
 
 use config::pkcs12::{self, LeftOut, MAX_FILE, Opened, Reached, Unopened};
 use tadoru_core::Secret;

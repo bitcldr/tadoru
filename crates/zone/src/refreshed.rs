@@ -1,4 +1,4 @@
-//! The time of a record that ages (ADR-156 point 1): whole seconds since 1970, from
+//! The time of a record that ages: whole seconds since 1970, from
 //! 1970-01-01T00:00:01Z to 9999-12-31T23:59:59Z, the range of a `;refreshed=` mark (point 5).
 //!
 //! A zone and a change hold a time only as a [`Refreshed`], so a time that no mark can hold never
@@ -13,7 +13,7 @@ pub struct Refreshed(NonZeroU64);
 
 impl Refreshed {
     /// The last moment that a `;refreshed=` mark can hold, 9999-12-31T23:59:59Z, in seconds since
-    /// 1970 (ADR-156 point 5). Review asked for the bound of the type on the type (B1N-004).
+    /// 1970. Review asked for the bound of the type on the type (B1N-004).
     pub const MAX: u64 = 253_402_300_799;
 
     /// `seconds` since 1970 as a time of a record, or `None` for 0 and for a time past

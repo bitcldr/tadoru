@@ -50,12 +50,12 @@ fn record(line: &str) -> Record<'static> {
 }
 
 /// The lifetime that the set of each add of `lists` has in `after`, where the change applied,
-/// read from the request and the zone before alone (ADR-095 Decision 3, ADR-334 point 9): the
+/// read from the request and the zone before alone: the
 /// `set_ttl` item of the set, else the lifetime that `before` serves it with, else the lifetime
 /// that an add of the set states, else 600 for an NS set and 300 for any other. A set that a turn
 /// on names is passed over, because the `;off` line gives its lifetime. A replaced set takes the
-/// lifetime that an add states before the lifetime served, and a turn on states none there
-/// (ADR-334 point 8). The answer counts the NS sets checked by the rule that gave each:
+/// lifetime that an add states before the lifetime served, and a turn on states none there.
+/// The answer counts the NS sets checked by the rule that gave each:
 /// `set_ttl`, served, stated, and the lifetime of NS.
 fn check_lifetimes(before: &Zone, lists: &Lists, after: &Zone, seed: u64) -> [usize; 4] {
     let mut counted = [0; 4];
@@ -222,7 +222,7 @@ fn plain(zone: &Zone, key: &crate::RecordKey) -> Option<Plain> {
 
 /// The notes of each record of `lists`, applied, against a model of keep, clear and set over the
 /// notes before, which shares no code with the planner: a note gives its record the result, and a
-/// record that an add brings as new and no note names has none (ADR-334 point 8).
+/// record that an add brings as new and no note names has none.
 fn check_notes(before: &Zone, lists: &Lists, after: &Zone, seed: u64) {
     for note in &lists.notes {
         let key = note.item.key();
@@ -370,7 +370,7 @@ fn drawn_lists(draw: &mut Draw, zone: &Zone) -> Lists {
         }
     }
     // A replace of the set of a line, of a served record, or now and then of the NS set of the
-    // apex, in about a third of the requests (ADR-334 point 8).
+    // apex, in about a third of the requests.
     if draw.below(3) == 0 {
         let apex = zone.apex().clone();
         let named: Vec<(Name<'static>, RecordType)> = lists
@@ -560,7 +560,7 @@ fn edit_of(zone: &Zone, edit: &Edit) -> Result<Edited, EditError> {
 /// same change, zone and outcome of each line. Where it changes nothing, every outcome is in
 /// effect and the serial stays; where it changes the zone, the change is not empty, the serial
 /// moves once, the replay of the change gives the zone after, and the same request again on the
-/// zone after is unchanged (ADR-095 Decision 3).
+/// zone after is unchanged.
 #[test]
 fn a_record_change_gives_one_result_in_every_order_and_holds_again() {
     let (mut applied_count, mut unchanged_count, mut refused_count) = (0, 0, 0);
@@ -569,7 +569,7 @@ fn a_record_change_gives_one_result_in_every_order_and_holds_again() {
     for seed in 1..=1200u64 {
         let mut draw = Draw(seed.wrapping_mul(0xD1B5_4A32_D192_ED03) | 1);
         // An ANAME, which no line of a request touches, and which the change and its replay keep,
-        // and two records with a time, which a request can touch (ADR-156).
+        // and two records with a time, which a request can touch.
         let before = drawn_zone_with_aliases(
             &mut draw,
             serial_of(seed),
@@ -615,7 +615,7 @@ fn a_record_change_gives_one_result_in_every_order_and_holds_again() {
                     *sum += count;
                 }
                 // The serial moves once, by the scheme in use (RZ7-004), and a change of notes
-                // alone keeps it (ADR-334 point 3).
+                // alone keeps it.
                 let change = &applied.change;
                 let records = !(change.removed.is_empty()
                     && change.added.is_empty()
@@ -640,7 +640,7 @@ fn a_record_change_gives_one_result_in_every_order_and_holds_again() {
                 let replayed = before.replay(&transaction).unwrap();
                 assert_eq!(replayed, applied.zone, "seed {seed}");
                 // The bound of the text after is the bound before, carried by the change, with
-                // the mark of each timed record (ADR-094, ADR-156 point 5).
+                // the mark of each timed record.
                 assert_eq!(
                     applied
                         .change
@@ -748,7 +748,7 @@ const AFTER_THE_PLANNER: [&str; 4] = [
 ];
 
 /// The rule of the NS record of the apex with no expiry time, against a model that shares no code
-/// with the planner (ADR-334 point 5). Each drawn request runs on a drawn zone with the NS records
+/// with the planner. Each drawn request runs on a drawn zone with the NS records
 /// `ns0.example.net.` and `ns1.example.net.` at its apex and `ns2.example.net.` turned off there,
 /// and on the same zone where every one of them but `ns0` has an expiry time. The zone without
 /// the times is the oracle. Where it applies the request, the model reads the NS records that the
@@ -788,7 +788,7 @@ fn a_record_change_keeps_one_ns_of_the_apex_without_an_expiry_time() {
         let mut timed = plain.clone();
         timed.keep_notes(notes, plain.soa_comment().cloned());
         // The zone without the times is no oracle for a note, which clears a time in one zone and
-        // not in the other (review ZR-P-002), so this test sends none.
+        // not in the other, so this test sends none.
         let mut lists = drawn_lists(&mut draw, &plain);
         lists.notes.clear();
         let Ok(edit) = Edit::new(lists.clone()) else {
@@ -910,7 +910,7 @@ fn seeds_for_the_zone_edit_target() {
             "applied",
         ),
         // A delegation to the name server of the apex, and an add of the NS record of the apex
-        // that the zone serves, which is in effect (review NT-C-002).
+        // that the zone serves, which is in effect.
         (
             "ns-in-zone",
             "acut IN NS ns.home.arpa.\na@ IN NS ns\n",
@@ -975,7 +975,7 @@ fn seeds_for_the_zone_edit_target() {
     ];
     // A zone with `record_expiry`, as the target reads a text with the line `;record_expiry`: its
     // NS `ns` and the NS `ns3` turned off have an expiry time, so `ns2` is the last NS of the
-    // apex without one (ADR-334 point 5).
+    // apex without one.
     const KEYED: &str = ";record_expiry\n$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n\
                          @ IN NS ns ;expires=2027-01-15T08:00:00Z\n@ IN NS ns2\n\
                          ns IN A 192.0.2.1\nns2 IN A 192.0.2.2\n\
@@ -994,7 +994,7 @@ fn seeds_for_the_zone_edit_target() {
             "apex-ns-expiry",
         ),
         ("expiry-timed-ns", "r@ IN NS ns\n", "applied"),
-        // The rule answers before a CNAME beside data, a rule of the engine (review NE-A-002).
+        // The rule answers before a CNAME beside data, a rule of the engine.
         (
             "expiry-before-cname",
             "ans IN CNAME ns2\nr@ IN NS ns2\n",
@@ -1014,13 +1014,13 @@ fn seeds_for_the_zone_edit_target() {
             "apex-ns-expiry",
         ),
         // A note that times the last NS without one, a note that clears the time of the other,
-        // which acts with the key and is in effect without it (review ZR-P-002), and a time
+        // which acts with the key and is in effect without it, and a time
         // before now.
         ("note-times-last-ns", "Nks@ IN NS ns2\n", "apex-ns-expiry"),
         ("note-clears-ns", "Nkx@ IN NS ns\n", "applied"),
         ("note-past", "Nko@ IN NS ns\n", "expiry-time"),
         // A note that moves the time of `ns` beside the removal of `ns2`: the refusal names no
-        // note, because none gives an NS its first time (review ZR-A-001).
+        // note, because none gives an NS its first time.
         (
             "note-moves-time",
             "Nss@ IN NS ns ; moved\nr@ IN NS ns2\n",

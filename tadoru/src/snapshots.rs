@@ -1,12 +1,11 @@
-//! The cache snapshot on disk: the task that writes it, loads it, and deletes it
-//! (`06-advanced-cache/03-persistent-cache.md`).
+//! The cache snapshot on disk: the task that writes it, loads it, and deletes it.
 //!
 //! The format lives in `cache::snapshot` and the configuration identity in `pipeline`. This module
 //! owns the file and the clock, which is the split the blocklist artifact makes. One task does every
 //! job in turn, a write, a deletion or the load, so a write that started before a deletion cannot
 //! rename its file over it. The owner lock of the state root means one process runs it.
 //!
-//! The task reads the clock gate too (`07-dnssec-validation/05-clock-sanity-gate.md`). The load
+//! The task reads the clock gate too. The load
 //! waits for a clock the gate trusts, because a clock behind the true time gives every entry the
 //! time it is behind. Nothing is written before the load or while the clock is wrong.
 
@@ -40,7 +39,7 @@ enum Job {
         deadline: Instant,
         done: oneshot::Sender<()>,
     },
-    /// Delete the file after a flush, and say whether it is gone (`06-advanced-cache/04-cache-api.md`).
+    /// Delete the file after a flush, and say whether it is gone.
     /// A job like the others, so a write that started before the flush cannot rename its file over
     /// the deletion: the deletion runs after it.
     Delete { done: oneshot::Sender<bool> },

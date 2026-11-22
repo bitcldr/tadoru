@@ -401,8 +401,7 @@ impl Newest {
     }
 }
 
-/// Why a release name or a run number does not fit the version that Cargo declares
-/// (`18-ops-polish/01-packaging-final.md`, "The version rules").
+/// Why a release name or a run number does not fit the version that Cargo declares.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ReleaseNameProblem {
     /// The declared version holds build metadata, and a release tag holds none.

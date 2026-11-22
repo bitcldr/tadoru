@@ -1,4 +1,4 @@
-//! The marks that a new generation records of the journal of each zone (ADR-070, ADR-074, ADR-079):
+//! The marks that a new generation records of the journal of each zone:
 //! where each journal stood, or that the generation cannot mark it. It is the generation's view of
 //! the journals: it reads each journal and the ledger's chain of it, and the files, the marks and
 //! the manifest of the parent generation, and writes nothing.
@@ -52,7 +52,7 @@ pub type ChainOf<'a> = dyn Fn(
     ) -> Result<Option<ChainReading>, String>
     + 'a;
 
-/// What the ledger says of the journal of a zone under the parent: the chain (ADR-079), the pairs
+/// What the ledger says of the journal of a zone under the parent: the chain, the pairs
 /// that the ledger and this process know, and whether the current journal is in place and a
 /// waiting command names the zone.
 pub struct ChainReading {
@@ -74,7 +74,7 @@ impl ChainFile {
     fn read(zone: &ZoneId, path: &Path) -> Self {
         let read = std::fs::read(path);
         // A link to nothing in place of the journal, of the directory of the zone or of `zones/`
-        // makes a file that does not read, not a missing one (ADR-079): the target can come back
+        // makes a file that does not read, not a missing one: the target can come back
         // with the journal.
         let dangling = |at: Option<&Path>| {
             at.is_some_and(|at| {
@@ -117,7 +117,7 @@ impl ChainFile {
 }
 
 /// Why the current journal of zone `zone`, at `path`, is lost under the parent, for a rollback
-/// that lists such a zone (ADR-079). A ledger that cannot answer over a missing journal of a zone
+/// that lists such a zone. A ledger that cannot answer over a missing journal of a zone
 /// whose directory is there counts as lost. `None` where it is not lost, where the zone has no
 /// anchor, and where the ledger cannot answer otherwise, which the rollback reads as the rules
 /// of today.
@@ -127,7 +127,7 @@ fn lost_under(zone: &ZoneId, path: &Path, chain_of: &ChainOf<'_>) -> Option<Stri
     let found = match chain_of(zone, None, false, header) {
         Ok(found) => found?,
         // A missing journal of a zone whose directory is there can be one that the ledger knows
-        // in place, so it counts as lost, as for a generation that follows the parent (ADR-080).
+        // in place, so it counts as lost, as for a generation that follows the parent.
         Err(why)
             if file.missing
                 && path
@@ -144,7 +144,7 @@ fn lost_under(zone: &ZoneId, path: &Path, chain_of: &ChainOf<'_>) -> Option<Stri
     Some(reason.to_string())
 }
 
-/// What the chain decides for a zone that the parent holds and does not mark (ADR-079).
+/// What the chain decides for a zone that the parent holds and does not mark.
 enum ByChain {
     Mark(ZoneMarks),
     List,
@@ -152,7 +152,7 @@ enum ByChain {
 }
 
 /// What the chain decides for zone `zone`, whose journal is at `path`, where the parent holds the
-/// zone and does not mark it (ADR-079). `None` where the zone has no anchor under the parent, or
+/// zone and does not mark it. `None` where the zone has no anchor under the parent, or
 /// the ledger cannot answer: the zone then keeps the rules of ADR-074, ADR-076 and ADR-077.
 ///
 /// A journal that is lost or does not read keeps the anchor as base and head, where the records
@@ -162,7 +162,7 @@ enum ByChain {
 /// answer lists a zone whose journal is missing and whose directory is there. Any other journal
 /// takes the first marking from its
 /// floor, which it must hold, onto records that match the parent's. A journal with nothing past
-/// its floor is marked whatever the records hold, because it replays nothing (ADR-077).
+/// its floor is marked whatever the records hold, because it replays nothing.
 fn unmarked_by_chain(
     zone: &ZoneId,
     path: &Path,
@@ -184,7 +184,7 @@ fn unmarked_by_chain(
         // A missing journal of a zone whose directory is there can be one that the ledger knows
         // in place, and the old rules record nothing for it. So the zone is listed, and takes no
         // update over that journal until a generation reads the ledger. A zone with no directory
-        // never had a journal (ADR-080).
+        // never had a journal.
         Err(why)
             if missing && directory.is_some_and(|at| std::fs::symlink_metadata(at).is_ok()) =>
         {
@@ -234,7 +234,7 @@ fn unmarked_by_chain(
             return keep_anchor("the header of the journal is cut short, and it is in place");
         }
         // The files hold every known transaction, and a remake made under a listing parent bound
-        // the zone again (ADR-079), so the generation records nothing for it, listed or not.
+        // the zone again, so the generation records nothing for it, listed or not.
         if file == lost::FileReading::HeaderCutShort {
             tracing::warn!(
                 path = %path.display(),
@@ -257,7 +257,7 @@ fn unmarked_by_chain(
         return keep_anchor("the journal does not hold the point that its files start from");
     }
     // A journal with nothing past its floor replays nothing, so it is marked onto whatever files
-    // the generation holds (ADR-077). The lost reading above already refused a pair past its end.
+    // the generation holds. The lost reading above already refused a pair past its end.
     let past_floor = reading
         .frames
         .iter()
@@ -287,7 +287,7 @@ fn unmarked_by_chain(
     }))
 }
 
-/// The base that the marks of a marked zone move to (ADR-079): the floor of the current journal.
+/// The base that the marks of a marked zone move to: the floor of the current journal.
 /// The file must hold the current journal, which is not lost, and hold the floor and each mark of
 /// the parent whose pair counts. Otherwise the reason, and the zone keeps the parent's marks.
 fn moved_base(
@@ -328,7 +328,7 @@ fn moved_base(
 }
 
 /// The marks of the zones of a new generation (`docs/09-authoritative-zones/05-dynamic-updates.md`,
-/// ADR-070), and the zones whose journal it cannot mark (ADR-074).
+/// ADR-070), and the zones whose journal it cannot mark.
 ///
 /// Where a rollback or a restore puts back other files, each zone that the parent marked or listed
 /// is unmarked, whatever its journal holds, and so is each zone whose current journal under the
@@ -339,8 +339,8 @@ fn moved_base(
 /// - Where the parent does not hold the zone, the journal is unmarked, empty or not. No journal is
 ///   made for a zone that does not exist, so the journal is left from a state that the parent knows
 ///   nothing about: a zone made again over a kept journal, or a lineage that is `Unknown`.
-/// - Where the parent marked it, the marks move along the chain under the parent's base mark
-///   (ADR-079): the base to the floor of the current journal, and the head to its last
+/// - Where the parent marked it, the marks move along the chain under the parent's base mark:
+///   the base to the floor of the current journal, and the head to its last
 ///   transaction. The file must hold the current journal, which is not lost, and hold the floor
 ///   and each mark of the parent whose pair counts, each with its checksum. A journal that is lost
 ///   or disagrees, and a ledger that cannot answer, keep the parent's marks.
@@ -358,7 +358,7 @@ fn moved_base(
 ///   parent's, gets the base of its header and its last transaction: the journal was made since the
 ///   parent, onto those records. This is the ordinary first marking, because an update makes no
 ///   generation. The ledger must also say that the applier made the journal while the parent was
-///   served (ADR-076). A journal made before the parent, missing when the parent was made and back
+///   served. A journal made before the parent, missing when the parent was made and back
 ///   since, holds history of other records, and it is unmarked. So is a journal made after the
 ///   publish of a generation did not return, before the next generation published: the live
 ///   snapshot still served the revision before the parent, whose records can differ from the
@@ -415,7 +415,7 @@ pub fn marks(
             .join(crate::zones::META);
         let held =
             parent.is_some_and(|parent| parent.manifest.iter().any(|entry| entry.path == meta));
-        // A rollback also lists a zone whose current journal under the parent is lost (ADR-079):
+        // A rollback also lists a zone whose current journal under the parent is lost:
         // its files are put back, and its journal holds updates that they can lack.
         if let Lineage::PutBack { chain_of, .. } = &lineage
             && held
@@ -430,7 +430,7 @@ pub fn marks(
             continue;
         }
         // A zone that the parent holds and does not mark, with an anchor under the parent, is
-        // marked by its chain (ADR-079). With no anchor it keeps the rules below.
+        // marked by its chain. With no anchor it keeps the rules below.
         if let Lineage::Follow {
             unchanged,
             chain_of,

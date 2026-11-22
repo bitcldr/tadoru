@@ -18,7 +18,7 @@
 //! - It gives the page exactly where a second reader, written here, says so: a GET that passes
 //!   the checks of trust, path, method and client, with no variable that decodes to `dns`, whose
 //!   `Accept` gives the representation of the page a weight above zero and at least that of a DNS
-//!   message (`11-console-parity/07-web-service.md`, "The help page of DoH").
+//!   message.
 
 #![no_main]
 

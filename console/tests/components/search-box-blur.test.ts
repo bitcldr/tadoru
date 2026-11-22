@@ -1,4 +1,4 @@
-// The dim behind the search box has no blur (decision 264). The overlay of the
+// The dim behind the search box has no blur. The overlay of the
 // dialog primitive blurs, and a rule of app/globals.css outside the layers turns
 // the blur off. The test reads the style sheet, which happy-dom does not apply.
 // The rendered tests of the box are in tests/components/shell/search-box.test.tsx.

@@ -99,7 +99,7 @@ export function innerPhrase(inner: InnerSwitch): Phrase | null {
 
 // The toast after a change works: its words and its kind. The words come from
 // the answer, not from the change alone, because the state of the bar can be
-// 15 seconds old (ADR-020). While the setting of blocking.toml is off, the
+// 15 seconds old. While the setting of blocking.toml is off, the
 // toast says that blocking stays off, as an info toast.
 export type Changed = { phrase: Phrase; kind: "saved" | "info" }
 

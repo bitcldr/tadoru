@@ -1,5 +1,5 @@
-//! `tadoru secret set`, `clear` and `list` through the built binary, beside a real server
-//! (`11-console-parity/07-web-service.md`, tasks 9 and 10): the commands over the socket while the
+//! `tadoru secret set`, `clear` and `list` through the built binary, beside a real server:
+//! the commands over the socket while the
 //! server runs, the command that holds the state root while it asks, a start that then reads the
 //! value, and the signals at the prompt of a terminal. Every wait has a deadline.
 
@@ -341,7 +341,7 @@ fn wait_for(main: &OwnedFd, shown: &mut Vec<u8>, until: &[u8], count: usize) {
 /// prompt.
 fn asking(roots: &Roots, main: &OwnedFd, other: &OwnedFd, shown: &mut Vec<u8>) -> Running {
     let twice = || Stdio::from(other.try_clone().expect("the terminal again"));
-    // Standard output into a file of its own, which [`printed`] reads (review SS-A-008).
+    // Standard output into a file of its own, which [`printed`] reads.
     let out = std::fs::File::create(roots.dir.path().join("secret.out")).expect("a file for it");
     let mut command = roots.command();
     command
@@ -362,7 +362,7 @@ fn printed(roots: &Roots) -> String {
 }
 
 /// The helper of the commands kills and reaps a child that does not end, and is not held by its
-/// open streams (review SS-X-004). Break: the streams read before the deadline runs.
+/// open streams. Break: the streams read before the deadline runs.
 #[test]
 fn a_command_that_does_not_end_is_killed_and_reaped() {
     // A child that holds its streams open, and a grandchild of it that keeps them past its kill.
@@ -411,7 +411,7 @@ fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
 /// The order server first: with the server running, `set`, `list` and `clear` go to it over the
 /// socket, with the word of the kernel alone. The server writes the file and clears it, the list
 /// says so, and the line of each change names the uid of the command. No output and no line of the
-/// log holds the value (task 9). Break: take the socket from the rows of the secrets.
+/// log holds the value. Break: take the socket from the rows of the secrets.
 #[test]
 fn a_running_server_takes_the_commands_over_the_socket() {
     let roots = Roots::new();
@@ -592,7 +592,7 @@ fn a_signal_at_the_prompt_puts_the_terminal_back() {
     assert!(!echo(&other), "the echo is off again at the second prompt");
     rustix::io::write(&main, format!("{MARKER}\n").as_bytes()).expect("the value goes");
     assert!(asking.ended().success());
-    // What the terminal shows after the end holds no marker either (review SS-Y-003).
+    // What the terminal shows after the end holds no marker either.
     let mut chunk = [0u8; 256];
     while let Ok(read @ 1..) = rustix::io::read(&main, &mut chunk) {
         shown.extend_from_slice(&chunk[..read]);

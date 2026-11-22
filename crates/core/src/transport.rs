@@ -15,8 +15,8 @@ pub enum Transport {
     /// DNS over HTTPS on HTTP/2 or HTTP/1.1, and on `doh.sock`.
     Https,
     Quic,
-    /// DNS over HTTPS on HTTP/3, over QUIC (RFC 9114). Its own label, apart from `https`
-    /// (decision 678): a query log row and a metric that an older build wrote say `https` for it.
+    /// DNS over HTTPS on HTTP/3, over QUIC (RFC 9114). Its own label, apart from `https`:
+    /// a query log row and a metric that an older build wrote say `https` for it.
     Http3,
 }
 
@@ -54,8 +54,7 @@ impl Transport {
 
     /// Whether the transport is DNS over HTTPS, on HTTP/2 or on HTTP/3. Every rule of DoH reads
     /// this, rather than a comparison with [`Transport::Https`] that a new transport would pass
-    /// quietly: an update over DoH is refused, because a proxy in front can name its sender
-    /// (ADR-071).
+    /// quietly: an update over DoH is refused, because a proxy in front can name its sender.
     pub const fn is_http(self) -> bool {
         matches!(self, Self::Https | Self::Http3)
     }

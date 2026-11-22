@@ -6,11 +6,11 @@
 //! the `Age` off the lifetimes. Two rules are new: the header section of a response and of its
 //! trailers is at most 16 KiB, decoded, and a query that its resolution drops resets its request
 //! stream (`http3_quic.rs`). The client offers `h3` alone and never falls back to HTTP/2 or to plain
-//! DNS (`11-console-parity/05-resolver-and-forwarders.md`, "DoH over HTTP/3").
+//! DNS.
 //!
 //! A GOAWAY ends new requests on its connection. `h3` 0.0.8 does not give a client the ID of a
 //! GOAWAY, so a request at or above it fails where the server resets it, as RFC 9114 section 5.2
-//! asks, or where the connection closes, and otherwise at its deadline (decision 660). A request
+//! asks, or where the connection closes, and otherwise at its deadline. A request
 //! that waits for the credit of a stream when the GOAWAY comes opens none and moves to a new
 //! connection.
 
@@ -339,7 +339,7 @@ impl H3Connection {
     }
 
     /// Whether a GOAWAY came or the connection ended: by the watch of the driver, or by the flag of
-    /// `h3`, which it sets in the poll of the driver before the watch changes (review H3C-A-002).
+    /// `h3`, which it sets in the poll of the driver before the watch changes.
     fn going_away(&self) -> bool {
         *self.state.borrow() != Driven::Open || self.sender.is_closing()
     }
@@ -382,7 +382,7 @@ impl H3Connection {
         let mut open = pin!(opened.scope(sender.send_request(request)));
         // Each poll of the start, while its stream is not open, reads the flag of `h3` first: `h3`
         // sets it when it reads a GOAWAY, before the driver tells the watch, and a credit that
-        // wakes the start then opens nothing (review H3C-K-001).
+        // wakes the start then opens nothing.
         let mut start = pin!(std::future::poll_fn(|cx| {
             if !opened.is_set() && self.going_away() {
                 return std::task::Poll::Ready(None);
@@ -394,7 +394,7 @@ impl H3Connection {
                 biased;
                 // A GOAWAY, or the end of the connection, while the request waits for the credit
                 // of a stream: it drops its open, so no HEADERS leave after the GOAWAY. First, so
-                // a credit that comes with the GOAWAY opens nothing (review H3C-X-001).
+                // a credit that comes with the GOAWAY opens nothing.
                 _ = state.wait_for(|driven| *driven != Driven::Open), if !opened.is_set() => {
                     if !opened.is_set() {
                         return Err(Refusal::Closed);
@@ -410,8 +410,7 @@ impl H3Connection {
         let mut stream = match started {
             Ok(stream) => stream,
             // Nothing left before the stream opened, whatever the error: a GOAWAY that `h3` saw
-            // first, or a connection that ended in the wait for credit. The request moves once
-            // (reviews H3C-X-002, H3C-A-002).
+            // first, or a connection that ended in the wait for credit. The request moves once.
             Err(_) if !opened.is_set() => return Err(Refusal::Closed),
             Err(error) => return Err(self.refused(error, served, target)),
         };
@@ -451,7 +450,7 @@ impl H3Connection {
                 tests::took(answer.0.len());
             }
             // `None` ends the body, at the end of the stream or at trailers. The trailers pass the
-            // bound of a header section, and the stream must end after them (review H3C-P-004).
+            // bound of a header section, and the stream must end after them.
             stream
                 .recv_trailers()
                 .await
@@ -492,7 +491,7 @@ impl H3Connection {
             })
         };
         // The close of a cut DATA frame reaches the other requests as a local close of quinn,
-        // which `h3` does not record as a fault (review HP-X-001).
+        // which `h3` does not record as a fault.
         if self.broke.load(Ordering::SeqCst) {
             return broke("a connection that broke HTTP/3");
         }
@@ -503,7 +502,7 @@ impl H3Connection {
                 error: LocalError::Application { code, .. },
             }) if code != Code::H3_NO_ERROR => broke("a connection that broke HTTP/3"),
             // Only the glue raises an internal error: a stream past its bound of octets, which
-            // closes the connection (review H3C-A-001).
+            // closes the connection.
             StreamError::ConnectionError(ConnectionError::Remote(
                 ConnectionErrorIncoming::InternalError(_),
             )) => broke("a stream past its bound of octets"),

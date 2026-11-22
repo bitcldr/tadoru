@@ -1,7 +1,7 @@
 //! The level 1 cache: answers held in memory so one question is not asked
 //! upstream twice.
 //!
-//! Concrete and synchronous (ADR-003). A memory lookup takes a few hundred
+//! Concrete and synchronous. A memory lookup takes a few hundred
 //! nanoseconds and cannot fail, be cancelled, or time out. A trait that also
 //! had to describe a network call would give every caller the failure modes of
 //! the slowest implementation, on the path where the fast one is the point.
@@ -9,8 +9,6 @@
 //! Every method takes the current time as an argument. That removes a hidden
 //! dependency on the clock and makes a 24 hour maximum time to live (TTL)
 //! testable in microseconds.
-//!
-//! See `docs/02-forwarder-and-cache/02-l1-cache.md`.
 
 mod shard;
 mod sketch;
@@ -50,7 +48,7 @@ pub use spans::{Fill, MAX_SPAN_TTL, Span, ZoneSpans};
 /// The longest an Indeterminate answer lives, and the longest a Secure one lives while the clock is
 /// unconfirmed: 30 seconds. The cause is this server's own and ends soon. A longer life keeps data
 /// nobody could judge after the cause ends, and a shorter one sends every query upstream while it
-/// lasts (`07-dnssec-validation/01-chain-of-trust.md`).
+/// lasts.
 pub const INDETERMINATE_TTL: Duration = Duration::from_secs(30);
 
 /// A clamped TTL, capped by the lifetime the chase allows and by [`INDETERMINATE_TTL`] for a
@@ -135,7 +133,7 @@ pub struct TtlLimits {
     /// its mind, and after a configuration change.
     pub maximum: Ttl,
     /// The longest a bare denial lives: an NXDOMAIN or a NODATA with no SOA, which gives it no
-    /// lifetime of its own (`11-console-parity/05-resolver-and-forwarders.md`). Zero keeps none,
+    /// lifetime of its own. Zero keeps none,
     /// which is what RFC 2308 section 5 advises and the default. `maximum` caps it, and `minimum`
     /// never raises it.
     pub denial_without_soa: Ttl,
@@ -148,7 +146,7 @@ impl TtlLimits {
     /// Apply both bounds to a TTL as it arrived.
     ///
     /// Public for the store of tailored answers in `pipeline`, which holds its answers apart from
-    /// this cache and owes them the same bounds (`05-recursive-resolver/08-ecs.md`).
+    /// this cache and owes them the same bounds.
     pub fn clamp(&self, ttl: Ttl) -> Ttl {
         ttl.max(self.minimum).min(self.maximum)
     }
@@ -201,8 +199,7 @@ impl Default for TtlLimits {
 /// both, a reload writes both, and two atomics let a lookup read a pair that
 /// never held together. The fields are private, unlike those of `TtlLimits`,
 /// because a window with an answer time to live of zero is a pair RFC 8767
-/// section 4 forbids, and ADR-011 asks for a type that cannot hold it
-/// (`06-advanced-cache/01-serve-stale.md`).
+/// section 4 forbids, and ADR-011 asks for a type that cannot hold it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StaleLimits {
     /// How long past its time to live an answer is kept. Zero turns serve-stale
@@ -282,8 +279,8 @@ pub struct Cached {
     /// that races with another is not a problem here: both are timestamps of a
     /// real use, and either is a truthful answer.
     last_used: AtomicU64,
-    /// Whether a prefetch was started for this entry, which allows one per life
-    /// (`06-advanced-cache/02-prefetch.md`). False on every write, because a
+    /// Whether a prefetch was started for this entry, which allows one per life.
+    /// False on every write, because a
     /// write stores a new `Cached`. Swapped under the shard's read lock, so a
     /// hit stays on it. A stale read ignores it.
     claimed: AtomicBool,
@@ -307,7 +304,7 @@ impl Cached {
     ///
     /// A bare denial has no window, so its life ends the window too. This one test is what serving
     /// stale, the sweep, the browse and the snapshot read, so none of them keeps a bare denial
-    /// past its lifetime (`11-console-parity/05-resolver-and-forwarders.md`). The prefetch reads
+    /// past its lifetime. The prefetch reads
     /// [`Cache::peek`] and [`Cache::claim`], which read the life and not the window.
     fn within(&self, now: Instant, window: Duration) -> bool {
         let window = match self.is_bare() {
@@ -380,8 +377,8 @@ pub struct NameEntry {
     /// Questions at this name that could not be answered (RFC 9520 section 3.2).
     ///
     /// Beside the data rather than in its place. A failure stored under its type in `types` threw
-    /// away the expired record set there, which is the stale answer serve-stale answers with
-    /// (`06-advanced-cache/01-serve-stale.md`). A `Vec`, because a name holds one or two at most
+    /// away the expired record set there, which is the stale answer serve-stale answers with.
+    /// A `Vec`, because a name holds one or two at most
     /// and an empty one allocates nothing.
     failures: Vec<(RecordType, Cached)>,
     /// How many types the allocation of `types` holds before it must resize, kept as the shard
@@ -601,7 +598,7 @@ impl NameEntry {
     }
 
     /// The values a snapshot writes: the data of each type and the denial, live or inside the
-    /// stale window, and never a failure (`06-advanced-cache/03-persistent-cache.md`). `kept` says
+    /// stale window, and never a failure. `kept` says
     /// which entries to write, which is where the caller applies the window and the moment
     /// `store_names` came on.
     fn saved(
@@ -701,7 +698,7 @@ impl NameEntry {
     /// entry past its TTL is absent to a lookup and gone on the next write.
     ///
     /// A record set and a denial are kept for `window` past their TTL, which is
-    /// the stale window of serve-stale (`06-advanced-cache/01-serve-stale.md`).
+    /// the stale window of serve-stale.
     /// A lookup of fresh data still reads them as absent. A failure is not data
     /// about the name, so it has no window and goes where its own lifetime ends.
     fn expire(&mut self, now: Instant, window: Duration) {
@@ -726,7 +723,7 @@ impl NameEntry {
     /// Take out what answers the names below this one: the denial of the whole name (RFC 8020)
     /// and a DNAME, which rewrites every name below its owner. True where either went. A flush of
     /// a name below calls it, because either of them otherwise answers that name the same after
-    /// the flush (`06-advanced-cache/04-cache-api.md`).
+    /// the flush.
     fn trim_above(&mut self) -> bool {
         let denied = self.denial.take().is_some();
         // A positive set alone. A NODATA for the DNAME type answers nothing below the name.
@@ -889,7 +886,7 @@ impl NameEntry {
     }
 }
 
-/// Whether a hit was inside its time to live (`06-advanced-cache/01-serve-stale.md`).
+/// Whether a hit was inside its time to live.
 ///
 /// An enum rather than a flag, because `stale: false` at a call site says
 /// nothing, and ADR-011 asks for the type.
@@ -912,7 +909,7 @@ pub struct Hit {
     /// `Fresh` from every reader but [`Cache::get_or_stale`].
     pub freshness: Freshness,
     /// The time to live the entry was stored with, after the clamps, which is how
-    /// long it lives. The prefetch rule reads it (`06-advanced-cache/02-prefetch.md`).
+    /// long it lives. The prefetch rule reads it.
     pub stored: Ttl,
     /// When the entry's time to live ends. The prefetch rule reads what is left,
     /// and [`Cache::claim`] names the entry by it.
@@ -949,7 +946,7 @@ pub struct Peek {
     pub asked: bool,
 }
 
-/// What a restore did, name by name (`06-advanced-cache/03-persistent-cache.md`).
+/// What a restore did, name by name.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Restored {
     /// Names filed.
@@ -964,7 +961,7 @@ pub struct Restored {
     pub flushed: usize,
 }
 
-/// What a flush removed from the cache (`06-advanced-cache/04-cache-api.md`). The other stores
+/// What a flush removed from the cache. The other stores
 /// count what they removed themselves.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Removed {
@@ -1050,7 +1047,7 @@ pub struct Cache {
     ///
     /// Atomic rather than fixed at construction, because changing them must not
     /// mean building a new cache: a new cache is an empty one, and emptying the
-    /// cache is what hot reload exists to avoid (`07-hot-reload.md`).
+    /// cache is what hot reload exists to avoid.
     limits: AtomicU64,
     /// [`TtlLimits::denial_without_soa`], in seconds, beside the word of the pair, because three
     /// do not fit in one. [`Cache::insert_bare_denial`] reads both under the lock of its shard.
@@ -1069,8 +1066,8 @@ pub struct Cache {
     /// lock. The maps inside the shards randomize their own hashing; this is
     /// the choice of shard, which they do not cover.
     hasher: NameHasher,
-    /// The NSEC and NSEC3 spans of proven denials, by zone
-    /// (`07-dnssec-validation/03-denial-of-existence.md`). A sixteenth of the bytes, beside the
+    /// The NSEC and NSEC3 spans of proven denials, by zone.
+    /// A sixteenth of the bytes, beside the
     /// shards of answers rather than inside them, because a span answers names that no entry holds.
     spans: spans::Spans,
     /// The highest generation that [`Cache::next_generation`] gave.
@@ -1097,7 +1094,7 @@ enum Point {
 }
 
 /// What a test runs at each [`Point`]. Private to the tests of this crate, so no build of the
-/// server holds it (`03-config-store-and-api/04-command-write-path.md`).
+/// server holds it.
 #[cfg(test)]
 #[derive(Default)]
 struct Pause(std::sync::Mutex<Option<Hook>>);
@@ -1137,8 +1134,8 @@ impl Pause {
 }
 
 /// The parts of the cache that a browse shows: the shared part of the current generation, and the
-/// part of each stub and of each forward at its trust epoch
-/// (`09-authoritative-zones/07-zone-types.md`). Hashed by the apex of the stub and by the suffix of
+/// part of each stub and of each forward at its trust epoch.
+/// Hashed by the apex of the stub and by the suffix of
 /// the forward, so a key is held to its part in one lookup while a shard is read.
 #[derive(Debug, Clone, Default)]
 pub struct Shown {
@@ -1300,8 +1297,8 @@ impl Cache {
         )
     }
 
-    /// The largest snapshot a load reads, in bytes: four times the budget this cache runs with
-    /// (`06-advanced-cache/03-persistent-cache.md`). The shard count times the budget of one shard,
+    /// The largest snapshot a load reads, in bytes: four times the budget this cache runs with.
+    /// The shard count times the budget of one shard,
     /// and not the setting, because a small setting on many cores gives a larger cache.
     pub fn snapshot_limit(&self) -> u64 {
         let shard = match self.shards.first().map(RwLock::read) {
@@ -1314,8 +1311,7 @@ impl Cache {
             .saturating_mul(4)
     }
 
-    /// The bytes of a snapshot of `generation`, one shard at a time under its read lock
-    /// (`06-advanced-cache/03-persistent-cache.md`).
+    /// The bytes of a snapshot of `generation`, one shard at a time under its read lock.
     ///
     /// Lookups run beside the walk, and an insert into a shard waits for the walk of that shard
     /// alone. The wall clock and the monotonic clock are read once, as a pair, and each expiry
@@ -1366,10 +1362,10 @@ impl Cache {
                     }
                     // A Bogus answer is a failure entry, and the snapshot writes no failure. An
                     // Indeterminate one is a fact about one moment of this server: the clock it did
-                    // not trust, or the trust point it had lost
-                    // (`07-dnssec-validation/01-chain-of-trust.md`). A negative trust anchor's
+                    // not trust, or the trust point it had lost.
+                    // A negative trust anchor's
                     // answer was never proved, and the entry that let it through can be gone from
-                    // the file the next start reads (`07-dnssec-validation/04-trust-anchors.md`).
+                    // the file the next start reads.
                     if matches!(
                         entry.validation,
                         Validation::Bogus(_)
@@ -1433,7 +1429,7 @@ impl Cache {
         })
     }
 
-    /// File each name of `snapshot` under `generation` (`06-advanced-cache/03-persistent-cache.md`).
+    /// File each name of `snapshot` under `generation`.
     /// A name of the part of a forward goes into the part of the same suffix in `forwards`, the
     /// forwards that run, at its trust epoch. A name of a suffix that no forward runs at is counted
     /// `not_admitted`, because no query would read it.
@@ -1511,7 +1507,7 @@ impl Cache {
                 };
                 // A Secure set keeps its signatures, and a signature ends at its expiration (RFC
                 // 4035 section 5.3.3). So a set past its earliest one is dropped, and the rest are
-                // capped by what is left of it (`07-dnssec-validation/01-chain-of-trust.md`).
+                // capped by what is left of it.
                 // Wrapping, as the serial time of RFC 1982 does, rather than stopping at 2106.
                 let seconds = wall.as_secs() as u32;
                 let signed = signed_left(&value, saved.validation, seconds);
@@ -1570,7 +1566,7 @@ impl Cache {
 
     /// Put new bounds and a new size in force, keeping what is stored.
     ///
-    /// Called when a generation activates (`07-hot-reload.md`). Entries already
+    /// Called when a generation activates. Entries already
     /// held keep the TTL they were stored with: a bound applies to what arrives
     /// after it, and rewriting the expiry of what is already cached would mean
     /// walking every shard to enforce a number that was not in force when the
@@ -1590,7 +1586,7 @@ impl Cache {
     /// reads the new limits, and what a store wrote before the pass, by any limits, goes with it.
     /// The two atomics can tear, and a store can read the new limit with the old `maximum`. That
     /// is why either one going down drops them: with neither going down, each value a store can
-    /// read is at or below the new one (`11-console-parity/05-resolver-and-forwarders.md`).
+    /// read is at or below the new one.
     ///
     /// One writer at a time. The binary calls it from the commit of a revision, under the lock of
     /// the write path, and the drop compares with the limits of the reload before. Two at once
@@ -1611,7 +1607,7 @@ impl Cache {
         #[cfg(test)]
         self.pause.at(Point::Published);
         // With no limit before or after, no bare denial is held and none can come during this
-        // reload, so the walk is skipped (review BD-A-005). A limit of 0 before alone does not do:
+        // reload, so the walk is skipped. A limit of 0 before alone does not do:
         // a store between the two stores can read the new limit with the old `maximum`.
         let none = before.denial_without_soa == Ttl::ZERO && limits.denial_without_soa == Ttl::ZERO;
         let lowered = !none
@@ -1649,8 +1645,8 @@ impl Cache {
     /// TTL of zero is not stored at all: RFC 2181 section 8 makes that "use
     /// this for the transaction in hand and do not remember it".
     ///
-    /// `kept` is the DNSSEC state of the set, which no ordinary write can make Bogus
-    /// (`07-dnssec-validation/01-chain-of-trust.md`). A Secure set with no signatures is refused,
+    /// `kept` is the DNSSEC state of the set, which no ordinary write can make Bogus.
+    /// A Secure set with no signatures is refused,
     /// unless `kept` marks it as a CNAME that a DNAME made. The lifetime the chase allows caps the
     /// TTL after the clamp, so no minimum lifts a set past its signatures, and an Indeterminate set
     /// lives [`INDETERMINATE_TTL`] at most.
@@ -1769,7 +1765,7 @@ impl Cache {
     ) -> bool {
         let partition = partition.into();
         // A bare denial has no SOA to give it a lifetime (RFC 2308 section 5), so this call stores
-        // none (`11-console-parity/05-resolver-and-forwarders.md`).
+        // none.
         if answer.ttl == Ttl::ZERO || answer.denial.soa.is_none() {
             return false;
         }
@@ -1799,8 +1795,7 @@ impl Cache {
         )
     }
 
-    /// Store a bare denial: an NXDOMAIN or a NODATA with no SOA
-    /// (`11-console-parity/05-resolver-and-forwarders.md`).
+    /// Store a bare denial: an NXDOMAIN or a NODATA with no SOA.
     ///
     /// No SOA gives it a lifetime (RFC 2308 section 5), so `answer.ttl` is not read. It lives
     /// [`TtlLimits::denial_without_soa`], capped by `maximum` and by what `kept` allows: the
@@ -1899,8 +1894,8 @@ impl Cache {
         )
     }
 
-    /// Store an answer that failed validation, whole, as the failure of its question
-    /// (`07-dnssec-validation/01-chain-of-trust.md`). RFC 9520 section 3.4 requires the failure to
+    /// Store an answer that failed validation, whole, as the failure of its question.
+    /// RFC 9520 section 3.4 requires the failure to
     /// be cached, and RFC 4035 section 3.2.2 gives the data to a client with CD set. Every other
     /// client meets a failure, as [`Cache::fail`] writes one, and gets SERVFAIL. The lifetime has
     /// the bounds of a failure, and the entry has no stale window.
@@ -1995,7 +1990,7 @@ impl Cache {
     ///
     /// The one way stale data leaves the cache. Every other reader answers only
     /// what is inside its time to live, and keeps the meaning it had before
-    /// serve-stale (`06-advanced-cache/01-serve-stale.md`). A stale hit carries
+    /// serve-stale. A stale hit carries
     /// the stale answer time to live, which RFC 8767 section 4 asks for. It is
     /// never a failure: a failure is not data, and a stale answer stands in for
     /// the data a failure hides. A stale read counts as a use of the name, so a
@@ -2003,7 +1998,7 @@ impl Cache {
     ///
     /// `wall` is the time signatures are judged against, in seconds since 1970. The stale window of
     /// a Secure set ends at the earliest Signature Expiration it holds, and a set past that is not
-    /// served at all (`07-dnssec-validation/01-chain-of-trust.md`). A stale answer served as
+    /// served at all. A stale answer served as
     /// Insecure was the other choice, and it is a quiet downgrade of a name that was signed.
     pub fn get_or_stale(
         &self,
@@ -2039,8 +2034,7 @@ impl Cache {
         })
     }
 
-    /// Claim the one prefetch of an entry's life, and answer whether this call got it
-    /// (`06-advanced-cache/02-prefetch.md`).
+    /// Claim the one prefetch of an entry's life, and answer whether this call got it.
     ///
     /// True once per entry, only while the entry is live, and only for the entry
     /// the caller read: `expires_at` is the expiry of that hit, and another entry
@@ -2066,8 +2060,8 @@ impl Cache {
         })
     }
 
-    /// Mark the live entries of `rtypes` at a name as asked for by a client in their life
-    /// (`06-advanced-cache/02-prefetch.md`). The pipeline calls it after a client's hit, for the name
+    /// Mark the live entries of `rtypes` at a name as asked for by a client in their life.
+    /// The pipeline calls it after a client's hit, for the name
     /// the client asked: the type asked for, and an alias there. Not inside `get`, because the walk
     /// and the second reads of a query read through `get` too, and a mark there counted a name as
     /// asked the moment a first query reached it. Found by review.
@@ -2087,7 +2081,7 @@ impl Cache {
     }
 
     /// What the cache holds under one type at one name, live or past its time to live, with the
-    /// claim and whether a client asked for it in its life (`06-advanced-cache/02-prefetch.md`).
+    /// claim and whether a client asked for it in its life.
     ///
     /// It counts nothing and touches nothing: a look that counted would make every name look
     /// asked. It answers an entry past its time to live that the cache still holds, because the
@@ -2129,7 +2123,7 @@ impl Cache {
     /// A bare denial, with no SOA, is not given. Every caller asks about a name above the one a
     /// client asked, so a bare NXDOMAIN answers its own name alone, through [`Cache::get`], and
     /// the cache does not reuse it for a name below. One reply with no SOA then cannot deny a whole
-    /// tree for the time the operator set (`11-console-parity/05-resolver-and-forwarders.md`). A
+    /// tree for the time the operator set. A
     /// walk can still meet a live denial above the name on its way down, and a proven span can
     /// still answer a name below: those come from a reply, not from this entry.
     pub fn denial(&self, key: &CacheKey, now: Instant) -> Option<Hit> {
@@ -2149,7 +2143,7 @@ impl Cache {
     }
 
     /// Remove what `flush` asks for, in every generation and every class, and say how many names
-    /// lost something and how many zones lost their spans (`06-advanced-cache/04-cache-api.md`).
+    /// lost something and how many zones lost their spans.
     ///
     /// A name alone is one shard. `Below` and `All` take each shard's write lock in turn. Each name
     /// above the one flushed also loses its denial of the whole name and its DNAME, because either
@@ -2215,14 +2209,14 @@ impl Cache {
     }
 
     /// What the cache holds at `name` in `part`, the part of the route of the name, in the class
-    /// IN, with each name below it counted into `below` where the caller passes one
-    /// (`06-advanced-cache/04-cache-api.md`). A denial above is read in `part` too, and for the
+    /// IN, with each name below it counted into `below` where the caller passes one.
+    /// A denial above is read in `part` too, and for the
     /// part of a stub or a forward no higher than its apex or its suffix, because the names above
     /// go to another route.
     ///
     /// The names below and the totals read every part of `shown`: the shared part, and the part of
-    /// each stub and each forward at its trust epoch
-    /// (`09-authoritative-zones/07-zone-types.md`). The totals count each owner name once: `names`
+    /// each stub and each forward at its trust epoch.
+    /// The totals count each owner name once: `names`
     /// where a part of `shown` holds it, and `older` where another part holds it, an older
     /// generation or an older trust epoch of a stub or a forward. The bytes are those of the whole
     /// cache.
@@ -2274,7 +2268,7 @@ impl Cache {
         answers
     }
 
-    /// Keep the spans of one proof that held (`07-dnssec-validation/03-denial-of-existence.md`).
+    /// Keep the spans of one proof that held.
     ///
     /// `now` is when the proof arrived, and `wall` is the time its signatures were judged against,
     /// in seconds since 1970. The operator's `maximum` bounds each span, as it bounds an answer.
@@ -4808,7 +4802,7 @@ mod tests {
 
     /// A failure sits beside the data of its type rather than in its place, so the
     /// expired answer that serve-stale reads survives it. Before, the failure took
-    /// the slot of that answer (`06-advanced-cache/01-serve-stale.md`).
+    /// the slot of that answer.
     ///
     /// A test of `NameEntry` alone. Through the cache, the sweep before each
     /// write keeps the answer only while a stale window is on, which
@@ -6860,8 +6854,7 @@ mod tests {
         assert!(cache.get(&in_chaos, RecordType::CNAME, now).is_some());
     }
 
-    /// The store of a bare denial, its lifetime, its drop and its races
-    /// (`11-console-parity/05-resolver-and-forwarders.md`, task 12).
+    /// The store of a bare denial, its lifetime, its drop and its races.
     mod bare_denial {
         use super::*;
         use std::sync::mpsc::{Receiver, Sender, channel};
@@ -7138,7 +7131,7 @@ mod tests {
                 now
             ));
             // `Cache::denial` gives no bare denial at all, so the read of another type says whether
-            // the denial of the name is gone (review BT-A-001).
+            // the denial of the name is gone.
             assert!(held(&cache, &gone, None, now).is_none());
             assert!(
                 cache
@@ -7383,7 +7376,7 @@ mod tests {
 
         /// With a limit of 0 before and after, a reload that lowers `maximum_ttl` walks no shard:
         /// the planted bare denial stays. With a limit above 0 before, the same reload walks and
-        /// drops it (review BD-A-005).
+        /// drops it.
         #[test]
         fn a_reload_with_no_limit_on_either_side_walks_nothing() {
             for (before, walked) in [(0, false), (10, true)] {
@@ -7400,7 +7393,7 @@ mod tests {
         }
 
         /// `Cache::limits` gives back the three limits the cache was built with, and those of a
-        /// reload after it (review BD-A-004).
+        /// reload after it.
         #[test]
         fn the_limits_read_back_as_they_were_set() {
             let first = limits(30, 86_400, 300);
@@ -7860,7 +7853,7 @@ mod tests {
         }
     }
 
-    /// The route of a stub (`09-authoritative-zones/07-zone-types.md`).
+    /// The route of a stub.
     mod stub_route {
         use super::*;
 
@@ -8127,8 +8120,7 @@ mod tests {
         }
     }
 
-    /// The part of a `[[forward]]`, at its trust epoch
-    /// (`09-authoritative-zones/07-zone-types.md`).
+    /// The part of a `[[forward]]`, at its trust epoch.
     mod forward_route {
         use super::*;
 
@@ -8276,7 +8268,7 @@ mod tests {
         /// A snapshot holds the part of each forward it is given at its trust epoch,
         /// beside the shared part, and no older epoch of it. A load files each name of a forward
         /// in the part of the same forward at the epoch that runs then, and a name of a suffix
-        /// where no forward runs is not filed (`09-authoritative-zones/07-zone-types.md`).
+        /// where no forward runs is not filed.
         #[test]
         fn a_snapshot_keeps_the_part_of_a_forward_at_its_epoch() {
             let cache = snapshot_cache();

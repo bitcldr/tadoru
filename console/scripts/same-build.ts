@@ -5,7 +5,7 @@
 // that app/globals.css names, so the two builds must give the same files and the same digest.
 // Both builds run with the Node of this machine, not in the Docker stage of the image. The check
 // needs node_modules/ and two full builds, so it is a script that a person runs by hand, not a
-// unit test. CI is to run it later, in the console job (decision 471). It leaves out/ as it was.
+// unit test. CI is to run it later, in the console job. It leaves out/ as it was.
 import { type ChildProcess, spawn, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import {

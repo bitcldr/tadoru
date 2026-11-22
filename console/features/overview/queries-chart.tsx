@@ -27,7 +27,7 @@ type QueriesChartProps = {
 
 // "Queries per hour, by answer": stacked bars with one axis, and a legend
 // with words, so a color is never alone. Recharts writes style attributes,
-// which the content security policy refuses in the HTML (ADR-017). So the
+// which the content security policy refuses in the HTML. So the
 // chart draws only in the browser, after its data arrives. The prerendered
 // page holds the gray bars of the loading state. The chart has the title of
 // its panel as its name, and a line for a screen reader sums it up. A gray

@@ -1,4 +1,4 @@
-//! The judgment of the start and the sweep of the drain (ADR-307 Decisions 7 and 9, task 3): which
+//! The judgment of the start and the sweep of the drain: which
 //! points the start keeps, which zones a change sends unrepaired, and what a panic stops.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -67,7 +67,7 @@ fn row(at: u64) -> TimedRow {
 }
 
 /// A zone with no point in the store starts known with no rows; a manager that no start opened,
-/// as the command line with the server stopped, writes no store (review RT3-P-002). Break: open
+/// as the command line with the server stopped, writes no store. Break: open
 /// the store with the live pointer.
 #[test]
 fn a_zone_with_no_point_starts_with_no_rows_and_no_start_writes_nothing() {
@@ -193,7 +193,7 @@ fn a_zone_that_the_start_stops() {
 }
 
 /// A change of a setting keeps every row and moves the point in the store to the new revision, in
-/// one statement, sharing the rows (review RT3-P-007). Breaks: leave the point behind; copy the
+/// one statement, sharing the rows. Breaks: leave the point behind; copy the
 /// rows.
 #[test]
 fn a_change_of_a_setting_moves_the_point_alone() {

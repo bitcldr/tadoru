@@ -1,5 +1,5 @@
 //! The answers of a change of records through the API, in the bytes that a row keeps and the
-//! route sends (ADR-095 Decisions 4 and 6), and the classifier of a repeat of a key.
+//! route sends, and the classifier of a repeat of a key.
 //!
 //! Every body is JSON with its fields in a fixed order, and no field that its class does not name.
 //! A row keeps the body of a settled answer, so the bytes are permanent once a row holds them.
@@ -137,7 +137,7 @@ pub enum ChangeResult<'a> {
 /// of the fingerprint, of `"applied"` or `"in_effect"` in the order sent. The five lists of a build
 /// before `replace` and `notes` are always there, an empty one as `[]`. `replace` and then `notes`
 /// follow `set_ttl`, each only where the change holds a line of it, so the body of a change with
-/// neither keeps the octets of that build (ADR-334 point 8).
+/// neither keeps the octets of that build.
 ///
 /// The body of a merge of a zone file, whose outcomes are its counts, is `RecordsImported`:
 /// `{"command","result","version","serial","added","removed","in_effect","skipped"}`. So each
@@ -252,7 +252,7 @@ pub struct Stored {
     pub body: Vec<u8>,
 }
 
-/// What the row of a key says of a request of `caller` with `fingerprint` (ADR-095 Decision 4).
+/// What the row of a key says of a request of `caller` with `fingerprint`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Repeat {
     /// No row answers: the request is new.

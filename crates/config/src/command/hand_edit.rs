@@ -1,4 +1,4 @@
-//! The refusal of a hand edit that a zone cannot take (`09-authoritative-zones/06-freeze-thaw.md`).
+//! The refusal of a hand edit that a zone cannot take.
 //!
 //! A dynamic zone lives in its files and in the transactions of its journal after the base. An edit
 //! of its records by hand starts from a file that can lack those transactions, and the replay of
@@ -131,7 +131,7 @@ impl ConfigManager {
                     ));
                 }
                 // A zone whose freeze state is in doubt can be frozen, so a command meets the hold
-                // of its files as it meets a freeze, before and after the replay (decision 93).
+                // of its files as it meets a freeze, before and after the replay.
                 Held::Doubted(way_out) => {
                     let what = match stays {
                         true => "takes no change of its files",
@@ -155,7 +155,7 @@ impl ConfigManager {
     ///
     /// For a route whose change is the same files again, which [`ConfigManager::submit_on`]
     /// answers as no change before it makes either check: the import of the same text into a
-    /// zone (ADR-150). Review found such an import of a frozen zone, and of a zone that takes
+    /// zone. Review found such an import of a frozen zone, and of a zone that takes
     /// updates, answered 200 rather than refused.
     pub fn check_zone_edit_on(&self, payload: &Payload, base: u64) -> Result<(), CommandError> {
         let _applying = self.hold_applying()?;
@@ -248,7 +248,7 @@ impl ConfigManager {
         Ok(())
     }
 
-    /// The rule of a stub zone for `payload` and zone `id` (decisions 14 and 130), or `None` where
+    /// The rule of a stub zone for `payload` and zone `id`, or `None` where
     /// it does not apply and the checks of any zone follow. It applies where the payload deletes
     /// the zone whole, or changes its settings alone, as the routes of settings make it, and the
     /// zone runs as a stub: in the running generation `parent`, or where that record does not
@@ -290,7 +290,7 @@ impl ConfigManager {
 
     /// Refuse an edit of the files of zone `id` by hand where the running generation `parent` runs
     /// it as a stub: any change of a stub's files that neither deletes it whole nor changes its
-    /// settings alone, which [`ConfigManager::stub_rule`] takes first (ADR-332 point 4). It comes
+    /// settings alone, which [`ConfigManager::stub_rule`] takes first. It comes
     /// before the freeze state, so the refusal is one before the replay and after it, and names no
     /// thaw, which takes no stub. A stub with a trace of a journal gets the words of decision 14,
     /// and one with none the ways that a stub changes. With no `parent`, the checks of any zone
@@ -497,7 +497,7 @@ impl ConfigManager {
     /// say. Its zones are read from the directory of the running generation, and a directory that
     /// does not list refuses the rollback, because a frozen zone can be among them.
     ///
-    /// A stub of the running generation comes first (ADR-332): a rollback that drops it passes, and
+    /// A stub of the running generation comes first: a rollback that drops it passes, and
     /// one that changes it, or turns it into a primary, is refused where a journal left a trace
     /// under its id. With no `parent`, a stub of the running directory with a trace refuses it.
     fn check_rollback(
@@ -552,7 +552,7 @@ impl ConfigManager {
                 Err(refused) => return Err(listed(refused)),
             }
             // Zone by zone, from the `zone.toml` of the running directory, so a zone whose files
-            // do not read hides no other (review SR-A-002). A stub with a trace refuses it, and so
+            // do not read hides no other. A stub with a trace refuses it, and so
             // does a zone whose `zone.toml` does not read, which can be one.
             for id in &ids {
                 let kind = match kind_in_directory(&generation, id) {
@@ -641,7 +641,7 @@ impl ConfigManager {
             }
         }
         for id in ids {
-            // A stub of the running generation (ADR-332 point 4): a rollback that drops it passes
+            // A stub of the running generation: a rollback that drops it passes
             // and keeps its journal, as its deletion does, and any other change of it meets the
             // traces of a journal first, so no freeze of a stub names a thaw, which takes no stub.
             match self.kind_in(parent, &id) {
@@ -714,7 +714,7 @@ impl ConfigManager {
     /// journal holds changes past the base of the parent, or does not read. A zone that the parent
     /// lists in `unmarked` serves its files with no replay, so it takes the edit. A change of the
     /// settings alone of a stub zone that runs passes, as [`ConfigManager::check_frozen`] let it
-    /// through (decisions 14 and 130), and any other edit of a stub's files is refused, because
+    /// through, and any other edit of a stub's files is refused, because
     /// a stub does not read as a zone with records. With no parent, nothing runs, and nothing is
     /// refused.
     pub(super) fn check_hand_edit(
@@ -746,7 +746,7 @@ impl ConfigManager {
             // A change of the settings of a stub zone, which [`ConfigManager::check_frozen`] let
             // through only where no journal left a trace under its id. A stub holds no records of
             // this server and takes no update, so a change of its settings repeats or undoes none.
-            // Its new files meet every check of a revision all the same (review ZRP-P-001).
+            // Its new files meet every check of a revision all the same.
             if settings_alone(payload, &id) && self.runs_as_stub(parent, &id) {
                 continue;
             }
@@ -900,7 +900,7 @@ impl ConfigManager {
     /// Whether the journal of zone `id` holds a change transaction past the point that its files
     /// hold under the running generation `parent` ([`ConfigManager::changes_in`]). A missing
     /// journal holds none. A zone that `listed` says the parent lists in `unmarked` is
-    /// [`Changes::Unbound`] where the ledger gives it no anchor (ADR-079), and is read as any
+    /// [`Changes::Unbound`] where the ledger gives it no anchor, and is read as any
     /// other zone where a remake or a cut anchored it.
     fn journal_changes(
         &self,
@@ -1011,7 +1011,7 @@ fn refusal(manager: &ConfigManager, id: &zone::ZoneId, problem: &str) -> Command
     CommandError::Invalid(refused(manager, id, problem))
 }
 
-/// The words of a refusal of zone `id`, whose freeze state is in doubt (decision 93): `what` it
+/// The words of a refusal of zone `id`, whose freeze state is in doubt: `what` it
 /// takes not, then the way out of its stop, `way_out`.
 fn doubted(id: &zone::ZoneId, what: &str, way_out: &str) -> String {
     format!("zone {id} {what} while its freeze state is not certain: {way_out}")

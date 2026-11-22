@@ -1,6 +1,5 @@
 //! Where the certificate of the encrypted listeners comes from: two PEM files the operator names,
-//! a PKCS #12 file the operator names, or an ACME authority that the server orders it from
-//! (`08-encrypted-transports/06-acme.md`, `11-console-parity/07-web-service.md`).
+//! a PKCS #12 file the operator names, or an ACME authority that the server orders it from.
 //!
 //! One certificate serves every name and every encrypted listener, so it comes from one source.
 //! The checked type makes that one value: no code holds two at once.
@@ -35,7 +34,7 @@ pub enum CertificateSource<'a> {
     /// Two PEM files the operator names.
     Files(&'a TlsFiles),
     /// A PKCS #12 file the operator names, which holds the chain and its key. Its password is a
-    /// secret of the node, which the binary reads (`11-console-parity/07-web-service.md`).
+    /// secret of the node, which the binary reads.
     Pkcs12(&'a Path),
     /// An ACME authority, which the server orders the certificate from and renews it with.
     Acme(&'a Acme),
@@ -128,8 +127,8 @@ pub enum AcmeChallenge {
     Http01 { listen: Vec<SocketAddr> },
     /// TLS-ALPN-01, answered on the TLS listeners.
     TlsAlpn01,
-    /// DNS-01, answered by a TXT record in a zone of this server
-    /// (`09-authoritative-zones/09-acme-dns01.md`). The wait for the name servers asks no address
+    /// DNS-01, answered by a TXT record in a zone of this server.
+    /// The wait for the name servers asks no address
     /// of `skip`.
     Dns01 { skip: Vec<IpAddr> },
 }
@@ -200,8 +199,7 @@ pub(crate) fn settings(
 pub const MAX_DNS01_SKIP: usize = 16;
 
 /// `acme_dns01_skip`, checked: IP addresses with no port, none twice, no wildcard, 16 at most, and
-/// only with dns-01, because no other challenge waits for a name server
-/// (`09-authoritative-zones/09-acme-dns01.md`).
+/// only with dns-01, because no other challenge waits for a name server.
 fn dns01_skip(
     file: &Path,
     entries: &[String],
@@ -303,8 +301,7 @@ pub(crate) fn active(
             ));
         }
         ChallengeKind::TlsAlpn01 => match listeners.door_on_443 {
-            // The authority asks on port 443, and a door of the API answers no challenge
-            // (`10-web-console/01-console-listener.md`).
+            // The authority asks on port 443, and a door of the API answers no challenge.
             Some(door) => {
                 return Err(ConfigError::invalid(
                     file,

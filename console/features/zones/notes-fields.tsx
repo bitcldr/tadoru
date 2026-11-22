@@ -36,8 +36,7 @@ export function NotesFields({ read, fields, onChange, errors, full, now, expiry 
   const value = expiryValue(read, fields.expiry)
   const input = useRef<HTMLInputElement>(null)
   // A half-typed field holds a value of "" for the browser. Its clear empties
-  // the input, and the focus stays on the field, because the button goes
-  // (review RN7-A-006).
+  // the input, and the focus stays on the field, because the button goes.
   const clear = () => {
     if (input.current) input.current.value = ""
     onChange({ ...fields, expiry: expiryFromText(read, "") })

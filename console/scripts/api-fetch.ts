@@ -1,5 +1,5 @@
 // Reads the OpenAPI document of a running server into tests/fixtures/openapi.json, the one input
-// of the generator (07-server-state.md, "The generator"). `pnpm api:fetch && pnpm api:types`
+// of the generator. `pnpm api:fetch && pnpm api:types`
 // makes the API types again. TADORU_OPENAPI names the address. Without it, the script reads the
 // dev address. The script refuses an answer that is not 200, and a body that is not an OpenAPI
 // document, and then leaves the fixture as it was.

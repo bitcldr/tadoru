@@ -1,5 +1,5 @@
 //! `resolver::assemble` on a warm cache: the step that turns what the cache holds into the answer
-//! of a query (audit finding PERF-6).
+//! of a query.
 //!
 //! `a/hit` asks for a name that holds one A record. `alias/hit` asks for a name that holds a CNAME
 //! to a name that holds one A record, so the answer takes two lookups and two sets. Prefetch is on

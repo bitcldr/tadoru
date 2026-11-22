@@ -1,4 +1,4 @@
-//! The decode of the query and the page of JSON (task 8a). Each test names the break that it
+//! The decode of the query and the page of JSON. Each test names the break that it
 //! catches.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -337,7 +337,7 @@ fn a_cut_poll_names_the_last_line_written() {
 }
 
 /// A poll filtered by its level across 20,000 lines that it does not take moves its cursor past
-/// them, and never sees a gap (review LG-A-002). Break: `newer` as the last line that matched.
+/// them, and never sees a gap. Break: `newer` as the last line that matched.
 #[test]
 fn a_filtered_poll_gives_no_false_gap() {
     let (mut writer, reader) = ring(10_000);

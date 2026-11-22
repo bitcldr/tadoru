@@ -30,7 +30,7 @@ import {
 } from "../../../lib/drafts/lists-draft.ts"
 
 // The sources of blocking.toml: a list that the user reorders, whose
-// entries keep their id (ADR-042).
+// entries keep their id.
 const SOURCE: ListSpec = { name: "source", nameOf: (entry) => String(entry.id ?? ""), moves: true, id: "id" }
 
 const TAG = '"41.0123456789abcdef0123456789abcdef"'

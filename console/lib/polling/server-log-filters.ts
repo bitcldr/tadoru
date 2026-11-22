@@ -1,7 +1,7 @@
-// The address of the Server log page: `?level=`, `?range=` and `?size=`
-// (docs/07-parity/05-server-log.md, "The address"). The rules are in the
+// The address of the Server log page: `?level=`, `?range=` and `?size=`.
+// The rules are in the
 // core, beside those of the query log, because the range control of the core
-// links to each range (ADR-048).
+// links to each range.
 import type { LogLevel } from "../api/logs.ts"
 
 export type ServerLogLevel = LogLevel

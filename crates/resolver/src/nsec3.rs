@@ -16,7 +16,7 @@ use crate::signature::CryptoBudget;
 use crate::telemetry;
 
 /// Past this many iterations a proof is `Iterations`: Insecure, with Extended DNS Error 27, and the
-/// hash is never computed (ADR-050). Unbound's default, which breaks no zone that works elsewhere.
+/// hash is never computed. Unbound's default, which breaks no zone that works elsewhere.
 pub const MAX_ITERATIONS: u16 = 150;
 
 /// How many names one resolution remembers the hash of. A proof of a real name hashes about a dozen,

@@ -311,7 +311,7 @@ async fn serve(config: Arc<ServerConfig>, plans: Vec<Plan>) -> (SocketAddr, Arc<
             serve_one(&listener, &config, &serving, plan).await;
         }
         // Count every later connection too, and keep it open, so a second connect after a failure
-        // is seen (review DD-A-004).
+        // is seen.
         let mut kept = Vec::new();
         while let Ok((tcp, _)) = listener.accept().await {
             serving.accepted.fetch_add(1, Ordering::SeqCst);
@@ -343,7 +343,7 @@ fn address_of(reply: &Answer) -> [u8; 4] {
 
 /// An answer over DoT, on a clock that only the test moves. The server holds its handshake 40 ms
 /// and then its answer 70 ms, so the handshake took 40 ms of the 110 ms of the attempt (review
-/// DD-P-004). The server got `dns.example.test` as the server name (review DD-P-005).
+/// DD-P-004). The server got `dns.example.test` as the server name.
 #[test]
 fn an_answer_over_dot_comes_with_the_time_of_its_handshake() {
     watchdog(10, true, || async {
@@ -526,7 +526,7 @@ fn an_address_must_be_in_the_certificate() {
 
 /// The DNS client resumes no session that the forwarders hold: after a handshake of the client of the
 /// forwarders, which a second handshake of that client resumes, the control, the attempt of the DNS
-/// client makes a full handshake (decision 516, review DD-P-002).
+/// client makes a full handshake.
 #[test]
 fn the_dns_client_resumes_no_session_of_the_forwarders() {
     watchdog(10, false, || async {
@@ -573,7 +573,7 @@ fn the_dns_client_resumes_no_session_of_the_forwarders() {
 /// A handshake that stalls ends at the deadline, on a clock that only the test moves. The server has
 /// the ClientHello and the attempt holds its place before the clock moves. At 299 ms it still waits,
 /// and at 300 ms it times out silent, with no handshake. The server sees the close, and the place
-/// comes back (review DD-P-003).
+/// comes back.
 #[test]
 fn a_handshake_that_stalls_ends_at_the_deadline() {
     watchdog(10, true, || async {
@@ -613,7 +613,7 @@ fn a_handshake_that_stalls_ends_at_the_deadline() {
 
 /// One deadline holds the handshake and the exchange: the handshake takes 150 ms, the reply would
 /// take another 150 ms, and the attempt has 250 ms. At 249 ms it still waits, and at 250 ms it ends
-/// silent (review DD-P-003).
+/// silent.
 #[test]
 fn one_deadline_holds_the_handshake_and_the_exchange() {
     watchdog(10, true, || async {
@@ -663,7 +663,7 @@ async fn saw(closed: oneshot::Receiver<()>) -> bool {
 /// its part: the server sends its first flight, then holds the one thread of the runtime 2 s past the
 /// deadline, so the client reads that flight only at a poll where the deadline passed. The attempt
 /// is `Silent` with no time of a handshake, the server ended its handshake and got no query, the
-/// stream closes, and the place comes back (reviews DD-P-003 and DD-A-005). The real clock decides
+/// stream closes, and the place comes back. The real clock decides
 /// only that the client sends its ClientHello within the 2 s before the deadline. A write of the
 /// server that gives `Pending` first leaves the hold armed (review DD-003).
 #[test]
@@ -701,7 +701,7 @@ fn a_handshake_that_the_client_ends_after_the_deadline_sends_no_query() {
 // The failures of the handshake.
 
 /// A peer that ends the handshake with no TLS octet, by a close or by a reset, and one that answers
-/// with HTTP, are each `tls`, with no query, and the place comes back (review DD-P-006).
+/// with HTTP, are each `tls`, with no query, and the place comes back.
 #[test]
 fn a_peer_that_ends_the_handshake_is_tls() {
     watchdog(20, false, || async {
@@ -759,7 +759,7 @@ fn no_trust_store_sends_nothing() {
 }
 
 /// The pure mapping of a failed handshake: an error of rustls and a peer that ends the stream are
-/// `tls`, and another kind reads as for any socket (review DD-A-003).
+/// `tls`, and another kind reads as for any socket.
 #[test]
 fn each_failure_of_the_handshake_has_its_outcome() {
     let heard = Heard::default();
@@ -829,7 +829,7 @@ fn a_tls_stream_that_ends_early_is_malformed_with_what_came() {
 }
 
 /// A server over TLS 1.3 that asks for a certificate of the client refuses the client with an alert
-/// after the handshake, at the first read: `tls`, with the time of the handshake (review DD-A-002).
+/// after the handshake, at the first read: `tls`, with the time of the handshake.
 #[test]
 fn a_server_that_requires_a_client_certificate_is_tls() {
     watchdog(10, false, || async {
@@ -867,7 +867,7 @@ fn a_server_that_requires_a_client_certificate_is_tls() {
 }
 
 /// A record that the server writes on the raw TCP after the handshake, past TLS, is an error of TLS
-/// at the read: `tls` (review DD-A-002).
+/// at the read: `tls`.
 #[test]
 fn a_bad_record_after_the_handshake_is_tls() {
     watchdog(10, false, || async {
@@ -1050,7 +1050,7 @@ fn a_server_that_is_not_dot_sends_nothing() {
 }
 
 /// A stream that takes the octets of a write and sends them only at a flush: its write gives
-/// `Pending` once, after the handshake, so rustls keeps the records of the query (review DD-P-001).
+/// `Pending` once, after the handshake, so rustls keeps the records of the query.
 struct HoldsWrites {
     inner: TcpStream,
     hold: Arc<AtomicBool>,
@@ -1090,7 +1090,7 @@ impl AsyncWrite for HoldsWrites {
 }
 
 /// The exchange flushes the TLS records of the query: over a stream that holds the first write after
-/// the handshake, the answer still comes (review DD-P-001).
+/// the handshake, the answer still comes.
 #[test]
 fn the_exchange_flushes_its_query_over_tls() {
     watchdog(10, false, || async {

@@ -26,7 +26,7 @@ type PasswordProps = {
 // What the form opens with, so a close asks only after a change.
 const OPENED = { password: "", again: "" }
 
-// "Set the password of bob" in the form drawer (ADR-049): the password twice.
+// "Set the password of bob" in the form drawer: the password twice.
 // The title names the account, so the admin sees whose password changes. The
 // admin sends no current password. Every session of the account ends.
 export function PasswordDialog({ account, onClose }: PasswordProps) {

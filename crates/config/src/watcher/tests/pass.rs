@@ -1,7 +1,7 @@
 //! A pass of the watcher makes one command for each file, and the projection after one command
 //! leaves the files of every other command of the pass, which that command decides. So a stop
 //! between two commands loses no file of the pass, and the next start takes the rest. A list of
-//! bytes whose source the pass took away is the business of `owed.rs` (task 10d). Task 10c of
+//! bytes whose source the pass took away is the business of `owed.rs`. Task 10c of
 //! `11-console-parity/02-allow-and-block-lists.md`, reviews LY-P-001, WP-P-002 and WP-P-003.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -353,8 +353,8 @@ fn a_refused_deletion_beside_an_applied_edit_comes_back_once() {
 
 /// A save of a file after the walk and before the projection of its own command: the command
 /// writes the bytes that the walk read, keeps the later save as a copy and says so, as for any
-/// edit that a command beats (ADR-014). Break: carry the paths of the command itself too, and the
-/// later save stays with no copy (review WP-P-003).
+/// edit that a command beats. Break: carry the paths of the command itself too, and the
+/// later save stays with no copy.
 #[test]
 fn a_save_before_the_projection_of_its_own_command_is_kept_as_a_copy() {
     let (dir, manager, reconciler) = setup();
@@ -383,7 +383,7 @@ fn a_save_before_the_projection_of_its_own_command_is_kept_as_a_copy() {
 
 /// A save of a file whose command applied already, before a later command of the same pass: the
 /// later projection leaves it, and the next pass takes it. So does a file made again after its
-/// deletion applied (review WP-P-003). Break: carry the files of the later commands alone, and the
+/// deletion applied. Break: carry the files of the later commands alone, and the
 /// projection of `server.toml` writes over the save and keeps a copy.
 #[test]
 fn a_save_of_an_applied_file_before_a_later_command_waits_for_the_next_pass() {
@@ -419,7 +419,7 @@ fn a_save_of_an_applied_file_before_a_later_command_waits_for_the_next_pass() {
 /// list as Latin-1 bytes and takes the source away. The walk finds the list named by the running
 /// source, and the commands keep the order of their paths: the deletion, `blocking.toml`, then the
 /// list, which needs no source to apply. A deletion can be what makes room for the list under a
-/// bound of the whole set, so it stays before the list (review WP-C-001). The pass refuses nothing,
+/// bound of the whole set, so it stays before the list. The pass refuses nothing,
 /// and after a restart and another pass the list still runs. Break: every list of bytes first, and
 /// the list comes before the deletion.
 #[test]
@@ -485,7 +485,7 @@ pub(super) fn api_blocking(manager: &ConfigManager, text: &str) {
 /// The running source names an absent `blocklists/X.txt`. One save corrects the path to
 /// `blocklists/x.txt` and adds that list as Latin-1 bytes. Only the changed `blocking.toml` names
 /// the list, which comes after `blocking.toml` in the order of the paths, and meets the source that
-/// names it. Both enter in one pass, with no refusal (review WP-C-001). Break: every list of bytes
+/// names it. Both enter in one pass, with no refusal. Break: every list of bytes
 /// first,
 /// and the check refuses the list, because the running source names it in another case.
 #[test]

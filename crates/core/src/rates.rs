@@ -7,11 +7,11 @@ use dns_proto::IpNet;
 /// The limits one client is held to, and the clients no limit applies to.
 ///
 /// The access list says who may ask. This says how much. A client past a limit is dropped rather
-/// than answered (`05-recursive-resolver/07-rate-limiting.md`).
+/// than answered.
 ///
 /// Queries have one count and two bars: a query over plain UDP passes under
 /// [`RateLimits::udp_queries_per_minute`], and a query over any other transport under
-/// [`RateLimits::queries_per_minute`] (`11-console-parity/06-transport-settings.md`, decision 313).
+/// [`RateLimits::queries_per_minute`].
 ///
 /// In `core` for the reason [`crate::Recursion`] is: `config` reads the numbers from `server.toml`
 /// and the bypass list from `node.toml`, `pipeline` holds a client to them, and neither crate can

@@ -9,8 +9,6 @@
 //! This is the counting half of TinyLFU. Naming it is useful because the
 //! failure modes are written down: it over-counts, never under-counts, and it
 //! forgets what was popular a long time ago.
-//!
-//! See `docs/02-forwarder-and-cache/02-l1-cache.md`.
 
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 

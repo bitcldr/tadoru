@@ -1,5 +1,5 @@
 //! The cost of the digest of the content of a zone, `Zone::digest`, on zones of 1,000, 10,000 and
-//! 100,000 records (ADR-194 Decision 3, `docs/12-zone-replication/01-serial-witness.md`).
+//! 100,000 records.
 //!
 //! The digest runs once for each zone that a writer publishes, and once for each zone at a start.
 //! It writes the wire form of each record, sorts the forms and hashes them with BLAKE3. A first

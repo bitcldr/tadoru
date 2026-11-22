@@ -51,8 +51,7 @@ pub struct Query {
 pub enum Wanted<'a> {
     /// A DNS query, for the pipeline.
     Query(Query),
-    /// The help page, for a browser: a `GET` with no variable `dns`, whose `Accept` prefers HTML
-    /// (`11-console-parity/07-web-service.md`, "The help page of DoH").
+    /// The help page, for a browser: a `GET` with no variable `dns`, whose `Accept` prefers HTML.
     Page(&'a Page),
 }
 

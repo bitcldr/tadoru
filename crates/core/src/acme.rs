@@ -1,12 +1,12 @@
 //! The words of a command of an ACME DNS-01 record that `config` and `acme` both speak: how the
-//! command ended, and the id that names it (ADR-082).
+//! command ended, and the id that names it.
 //!
 //! The record itself, its zone and its owner stay with the command applier of `config`, which alone
 //! makes and reads one. The ACME task only sends a command and reads how it ended.
 
 use crate::CommandId;
 
-/// How a command of the record of a challenge ended (ADR-082). No DNS response code stands for
+/// How a command of the record of a challenge ended. No DNS response code stands for
 /// one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AcmeOutcome {
@@ -52,8 +52,7 @@ mod tests {
     use super::*;
 
     /// Each call of `acme_id` gives another id of the form that `submit_acme_record` takes: 128
-    /// random bits, so two commands never share the digest of their journal transaction
-    /// (`10-dynamic-updates-later.md`).
+    /// random bits, so two commands never share the digest of their journal transaction.
     #[test]
     fn each_acme_id_is_another() {
         let ids: std::collections::BTreeSet<CommandId> = (0..64).map(|_| acme_id()).collect();

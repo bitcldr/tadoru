@@ -44,8 +44,8 @@ type ImportProps = {
   download: ReactNode
 }
 
-// "Import records from a file", in the form drawer beside the records
-// (ADR-049, ADR-075): the file and the box, then the review of the import in
+// "Import records from a file", in the form drawer beside the records:
+// the file and the box, then the review of the import in
 // the same drawer (ADR-069.2). The review takes the place of the form, so the
 // title says "Review your changes" then. The design is in
 // docs/06-serve/02-zone-files-and-stubs.md, under "Import records into a

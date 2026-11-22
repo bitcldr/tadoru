@@ -1,6 +1,5 @@
 //! The checks of the console files: the rules of a name, the bounds, the table of types, the
-//! files that every console has, the digest of the set and the content security policy
-//! (`docs/10-web-console/01-console-listener.md`).
+//! files that every console has, the digest of the set and the content security policy.
 //!
 //! Pure: the caller hands over each file with its bytes. `build.rs` walks the directory that
 //! `just build-console` built and calls these, so nothing here may panic, whatever that directory holds.
@@ -8,7 +7,7 @@
 //! control characters escaped.
 //!
 //! These checks keep the build machine, the binary and the policy safe from a bad directory. They
-//! do not prove that the directory is the build of this tree (ADR-351).
+//! do not prove that the directory is the build of this tree.
 //!
 //! The rules of a name are for a build on Linux or macOS. A build on Windows would also need to
 //! refuse, among others, a drive prefix, the characters `:`, `"`, `<`, `>`, `|` and `*`, a segment

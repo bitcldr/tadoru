@@ -1,5 +1,4 @@
-//! What one revision changed: each file, and the settings of each
-//! (`docs/10-web-console/04-revision-history.md`, "What each revision changed").
+//! What one revision changed: each file, and the settings of each.
 //!
 //! Two pure functions. [`changes_between`] makes the bounded record that the row of a command
 //! keeps, and [`file_change`] gives one file with no bound, for the difference of a rollback. The

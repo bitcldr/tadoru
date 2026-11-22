@@ -23,7 +23,7 @@ pub struct OldSerials {
 }
 
 impl OldSerials {
-    /// Every serial: the old serials are not known (ADR-322 point 2).
+    /// Every serial: the old serials are not known.
     pub const EVERY: Self = Self { first: 1, last: 0 };
 
     /// The arc from `first` forward to `last`. An arc that spans the whole circle is

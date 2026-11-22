@@ -180,7 +180,7 @@ test("a save that asks for a read reads the zone and the first page of the recor
   stop()
 })
 
-// 07.07 task 9 (UI-7): the page of a zone reads the records itself. In one render, it gives the
+// 07.07 task 9: the page of a zone reads the records itself. In one render, it gives the
 // save the tag of the read that it shows and puts that read into the state (withShownRead). So a
 // save right after a new first page sends the tag of that page, not the tag of the page before.
 test("a save right after a new page of records sends the tag of that page in If-Match", async () => {

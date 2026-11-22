@@ -19,7 +19,7 @@ pub(crate) fn logged(run: impl FnOnce()) -> String {
         }
     }
     // A second dispatcher first, so a callsite that another test met first is not read as never
-    // wanted (decision 607).
+    // wanted.
     static SECOND: std::sync::LazyLock<tracing::Dispatch> = std::sync::LazyLock::new(|| {
         tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())
     });
@@ -119,7 +119,7 @@ fn a_change_of_the_password_reaches_every_handle() {
 }
 
 /// Each set of the password moves the stamp of the forwarders, so the next tunnel opens with the
-/// password of now and an open one keeps its own (task 11). Break: keep one handle of the
+/// password of now and an open one keeps its own. Break: keep one handle of the
 /// forwarders per revision.
 #[test]
 fn a_set_of_the_password_moves_the_stamp_of_the_forwarders() {

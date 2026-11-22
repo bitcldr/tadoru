@@ -11,8 +11,8 @@ use tadoru_core::Routes;
 /// handles that the clones share.
 ///
 /// A revision writes the routes, and the secret store the password. Each page of the check reads
-/// both again before it opens its connection, so a change between two pages reaches the next page
-/// (decision 357). The check keeps no connection, so it needs no generation of the password: each
+/// both again before it opens its connection, so a change between two pages reaches the next page.
+/// The check keeps no connection, so it needs no generation of the password: each
 /// page opens a new tunnel with the password of now.
 #[derive(Clone)]
 pub(crate) struct Way {

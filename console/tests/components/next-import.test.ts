@@ -1,6 +1,6 @@
 // 06-single-page-app.md: Vite builds the console and TanStack Router routes
 // it, so no file imports next or a path under next/, and no package brings it
-// back by mistake (ADR-045).
+// back by mistake.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { join, relative } from "node:path"

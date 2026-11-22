@@ -25,8 +25,8 @@ type PagerProps<Size extends number> = {
   busy: boolean
 }
 
-// The pager under a list that walks its pages with the cursors of the server
-// (ADR-053), as the pager of the records of a zone: the size of a page at the
+// The pager under a list that walks its pages with the cursors of the server,
+// as the pager of the records of a zone: the size of a page at the
 // left, and the moves at the right. After a move, the panel sends the focus
 // to the rows one frame later. Until then, a button that turns off keeps the
 // focus.

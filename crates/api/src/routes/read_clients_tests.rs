@@ -1,5 +1,5 @@
 //! `GET /api/clients`: the policy, the selectors and the file as JSON, the text, an absent and a
-//! damaged file, and who may read it (`10-web-console/05-blocking-and-clients.md`, ADR-093).
+//! damaged file, and who may read it.
 
 use std::path::PathBuf;
 
@@ -146,7 +146,7 @@ fn running_copy(manager: &config::ConfigManager) -> PathBuf {
 
 /// The policy names every client with its group, and every group with the sources it resolves
 /// to. The point of the route: "which policy is this machine under" is one read rather than two
-/// files and the resolution in a person's head (`06-client-groups.md`).
+/// files and the resolution in a person's head.
 #[tokio::test]
 async fn the_clients_answer_names_every_group_and_what_it_uses() {
     let (_dir, state, manager, token) = crate::testing::served();

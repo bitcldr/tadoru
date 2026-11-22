@@ -353,9 +353,9 @@ pub enum Source {
     Answer,
 }
 
-/// What this cut says about DNSSEC (ADR-009). The reader of a referral fills it from the authority
+/// What this cut says about DNSSEC. The reader of a referral fills it from the authority
 /// section, which carries the child's DS set or the proof that it has none now that every walk query
-/// carries DO (`07-dnssec-validation/01-chain-of-trust.md`).
+/// carries DO.
 ///
 /// A closed enum rather than an optional record set, because "there are no DS records" and
 /// "nobody looked" are different facts. A validator has to tell them apart, and an option cannot
@@ -367,8 +367,8 @@ pub enum Signer {
     /// The parent published DS records for the child, with their signatures inside the set, and
     /// with the set's own lifetime. A DS set often lives an hour while its NS set lives two days.
     Signed { ds: Known<RecordSet> },
-    /// The parent's records that deny a DS set, whose check is not done yet
-    /// (`07-dnssec-validation/03-denial-of-existence.md`). Named `evidence` and not `proof`,
+    /// The parent's records that deny a DS set, whose check is not done yet.
+    /// Named `evidence` and not `proof`,
     /// because `Proof` there is a result that passed. Several sets can be needed: an NSEC3 match
     /// and a second record for an opt-out span.
     Unsigned { evidence: Known<Evidence> },

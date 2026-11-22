@@ -182,7 +182,7 @@ thread_local! {
 }
 
 // A build without debug assertions holds no hook above. A twin of its name makes such a build
-// fail to compile where the gate is lost (`04-command-write-path.md`).
+// fail to compile where the gate is lost.
 #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
 thread_local! {
     #[allow(dead_code)]
@@ -666,7 +666,7 @@ pub fn check_renamed(
         Err(HeaderReadError::Io(source)) => return Err(read(&path, source)),
     }
     // The name last. Only a Unix target gives a file a device and an inode here, so the compare
-    // of the two holds there alone, and a link is refused on every target (ADR-172 point 1). The
+    // of the two holds there alone, and a link is refused on every target. The
     // docs name no other target. A check that fails closed elsewhere would stop every zone at each
     // prune, because a failed check stops the zone (RJG-001).
     let named = std::fs::symlink_metadata(&path)

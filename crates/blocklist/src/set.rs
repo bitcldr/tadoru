@@ -6,8 +6,8 @@
 //! a terminator or a length of its own.
 //!
 //! One allocation per set rather than one per name. A list of two million names costs about
-//! 46 megabytes this way, at the 23.1 bytes per name measured against Hagezi's own files
-//! (`docs/99-reference/benchmarks.md`). Two million `String` values cost their bytes again in
+//! 46 megabytes this way, at the 23.1 bytes per name measured against Hagezi's own files.
+//! Two million `String` values cost their bytes again in
 //! pointers and capacity.
 //!
 //! A search over the buffer is a binary search, and every comparison is a byte comparison
@@ -18,8 +18,7 @@ use crate::BlocklistError;
 
 /// The most bytes one set holds, which is what a `u32` offset addresses.
 ///
-/// A gate refuses a source before this, rather than the type failing quietly at the edge
-/// (`02-atomic-list-compilation.md`).
+/// A gate refuses a source before this, rather than the type failing quietly at the edge.
 const MAX_BYTES: usize = u32::MAX as usize;
 
 /// Names with reversed length-prefixed labels, in one buffer, sorted.
@@ -71,7 +70,7 @@ impl Names {
     ///
     /// One merge over two sorted arrays, so it costs one pass over each rather than a search per
     /// name. The continuity gate is what needs it: how many of the rules a source had are still in
-    /// the body that just arrived (`02-atomic-list-compilation.md`).
+    /// the body that just arrived.
     pub fn overlap(&self, other: &Self) -> usize {
         let mut found = 0;
         let mut here = 0;
@@ -105,8 +104,7 @@ impl Names {
     ///
     /// Every check the matcher's safety rests on happens here, because the file was on disk
     /// where anything can happen to it. A checksum that matches says this server wrote the file
-    /// and says nothing about the shape inside it, so the shape is checked
-    /// (`02-atomic-list-compilation.md`).
+    /// and says nothing about the shape inside it, so the shape is checked.
     ///
     /// The order of the entries is checked as well as the offsets. `find` is a binary search, so
     /// entries in another order answer "not listed" for a name that is listed. That is not a
@@ -275,7 +273,7 @@ impl Building {
     ///
     /// A list holding one name twice holds one rule, so the count of names is taken after
     /// this. The number of repeats is what an operator compares against the count the
-    /// publisher declares (`01-blocklist-engine.md`).
+    /// publisher declares.
     pub fn build(self) -> (Names, u32) {
         let (names, duplicates, _) = self.build_without(&Names::empty());
         (names, duplicates)
@@ -285,7 +283,7 @@ impl Building {
     ///
     /// The third number is how many names were taken out, which is not the same as how many
     /// cancellations there were: a cancellation can name a rule this source never held, and one name
-    /// written twice is cancelled once (`03-abp-syntax.md`).
+    /// written twice is cancelled once.
     ///
     /// The names go out during the sort rather than before it, because that is the one pass over the
     /// arena. A body of two million names is one sort and one lookup per name.

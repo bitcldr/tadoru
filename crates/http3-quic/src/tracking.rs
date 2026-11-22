@@ -38,15 +38,15 @@ pub struct Tracking<T> {
     #[cfg(all(debug_assertions, feature = "test-support"))]
     pub skip: std::sync::atomic::AtomicBool,
     /// A twin of the name of the hook above, which makes a build fail to compile where its gate on
-    /// debug assertions is lost (`03-config-store-and-api/04-command-write-path.md`).
+    /// debug assertions is lost.
     #[cfg(all(not(debug_assertions), feature = "test-support"))]
     #[allow(dead_code)]
     skip: (),
 }
 
 /// The count of the drivers that hold a value, which several [`Tracking`]s can share, so a test
-/// reads the drivers of several endpoints at one instant (review DB-X-104). It keeps the most it
-/// ever held too, set where the count rises, so no rise slips between two reads (review DQ-P-005).
+/// reads the drivers of several endpoints at one instant. It keeps the most it
+/// ever held too, set where the count rises, so no rise slips between two reads.
 #[derive(Debug, Clone, Default)]
 pub struct Drivers {
     live: Arc<AtomicUsize>,
@@ -133,7 +133,7 @@ impl<T: Send + 'static> Tracking<T> {
 }
 
 /// A value lent to the next spawn, taken back when this drops, so a value that no spawn took
-/// never waits for a later one, also where the accept panicked (review DB-P-007).
+/// never waits for a later one, also where the accept panicked.
 struct Lent<'a, T>(&'a Mutex<Option<T>>);
 
 impl<'a, T> Lent<'a, T> {
@@ -156,7 +156,7 @@ impl<T> Drop for Lent<'_, T> {
 
 /// The driver of one connection and the value tied to it. The fields drop in their order: the
 /// driver first, with the state of the connection, then the count of the live drivers, then the
-/// value, also where the runtime drops the future before its end (review DB-P-011).
+/// value, also where the runtime drops the future before its end.
 struct Driven<T> {
     driver: Pin<Box<dyn Future<Output = ()> + Send>>,
     _alive: Alive,

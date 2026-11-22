@@ -1,4 +1,4 @@
-//! The DNS client, `POST /api/dns-client` (`11-console-parity/03-dns-client.md`, ADR-338): the
+//! The DNS client, `POST /api/dns-client`: the
 //! checks of its request ([`DnsClientQuery::check`]), its admission and its channel to the task of
 //! the binary ([`DnsClientControl`]), and the answer.
 //!

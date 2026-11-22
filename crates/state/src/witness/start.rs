@@ -198,7 +198,7 @@ impl SerialWitness {
 
     /// Open the witness under `state_root` for the merge of a restore, after the restore put its
     /// files in place, with the mark `witness_since` of `control`, the ledger that now stands, at
-    /// `now` (ADR-317). `copy` says whether the archive carries a copy of the witness.
+    /// `now`. `copy` says whether the archive carries a copy of the witness.
     ///
     /// It opens as [`SerialWitness::open_at_start`] does, a loss included: the mark first where
     /// none stands, then the move aside, then the new store with the mark of a lost history. A
@@ -312,7 +312,7 @@ impl SerialWitness {
 }
 
 /// What `tadoru zone witness list` finds under the name of the store, read with no write of a
-/// schema and no remake (ADR-312).
+/// schema and no remake.
 #[derive(Debug)]
 pub enum WitnessLook {
     /// No file, and no log of one.

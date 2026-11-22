@@ -2,7 +2,7 @@
 // bound of the file, why the import waits, the identity and the key of a
 // send, the review, what the page does with each answer, and the toast. The
 // design is in docs/06-serve/02-zone-files-and-stubs.md, under "Import
-// records into a zone" (ADR-075). The component calls `t`, so this file gives
+// records into a zone". The component calls `t`, so this file gives
 // keys of common.json and the problems of the server.
 import type { WriteFact } from "../../components/forms/write-review.tsx"
 import type { Problem } from "../../lib/api/problem.ts"
@@ -47,7 +47,7 @@ export function importWaits(
 }
 
 // The wait line of the review. "Read again" is in the form alone, because
-// the review has no slot for a button (decision 566), so the line of a
+// the review has no slot for a button, so the line of a
 // failed read there says to go back to the form first.
 export function reviewWaits(waits: Phrase | null): Phrase | null {
   if (waits?.key !== "zones.importRecords.waitsReadFailed") return waits
@@ -103,8 +103,8 @@ export type PendingImport = PendingWrite<ImportIdentity> & { etag: string; seria
 export type PendingImports = readonly PendingImport[]
 
 // The key, the tag and the serial of the next send. A send of the identity
-// of a pending import keeps its key, its first tag and its first serial
-// (ADR-072). The first try can land later, and with the box on, a new key
+// of a pending import keeps its key, its first tag and its first serial.
+// The first try can land later, and with the box on, a new key
 // with a newer tag could then remove a record that another session added
 // since. With the first tag, the server gives the first outcome, or 409
 // version-moved where the first try did not land. Any other send takes a new
@@ -122,7 +122,7 @@ export function importSend(
 }
 
 // The pending imports after the outcome of `sent`. An outcome that the key
-// rule of a change of records settles (ADR-038) drops it, and any other
+// rule of a change of records settles drops it, and any other
 // keeps it. The other pending imports stay as they were.
 export function importsAfter(
   pending: PendingImports,

@@ -738,10 +738,10 @@ fn migration_18_adds_the_origin_witness_to_the_two_indexes_alone() {
 }
 
 /// Migration 24 makes the two partial indexes again with the origin `expiry`, and changes no row
-/// of any table (ADR-334 point 7, task 20). Taken back to version 23, the used ledger has the
+/// of any table. Taken back to version 23, the used ledger has the
 /// schema that migrations 1 to 23 make on a new file. After migration 24 every table reads the
 /// same, `journal_highest`, `journals`, `journal_links` and the places of the used ledger among
-/// them (review SW-A-007), `schema_version` gains 24 alone, and the two indexes name the five
+/// them, `schema_version` gains 24 alone, and the two indexes name the five
 /// origins. Break: a migration 24 that leaves the indexes of migration 18.
 #[test]
 fn migration_24_adds_the_origin_expiry_to_the_two_indexes_alone() {
@@ -803,7 +803,7 @@ fn migration_24_adds_the_origin_expiry_to_the_two_indexes_alone() {
 }
 
 /// A build that knows migration 23 alone refuses a ledger at 24, and changes nothing of it: no row
-/// and no object of its schema (ADR-334 point 10).
+/// and no object of its schema.
 #[test]
 fn a_build_before_24_refuses_a_ledger_at_24_and_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();

@@ -1,8 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 //! The zone clock of a running server, with the binary: its start, `dns_zone_clock_held`,
-//! `tadoru zone clock resume` over the socket and with the server stopped, and the clean stop
-//! (task 18 of `11-console-parity/01-zone-editing.md`).
+//! `tadoru zone clock resume` over the socket and with the server stopped, and the clean stop.
 
 mod common;
 

@@ -45,8 +45,8 @@ type RollBackProps = {
 
 // The question of "Roll back to this", with what the rollback changes. It
 // reads the preview as it opens, through differenceQuery. "Roll back" waits
-// until the preview compared with the running revision of the list
-// (ADR-039). The page gives a new key to each question, so each one starts
+// until the preview compared with the running revision of the list.
+// The page gives a new key to each question, so each one starts
 // with a new read. Closing the question stops the read.
 export function RollBack({ revision, open, onOpenChange, listed, onConfirm, onReadList }: RollBackProps) {
   const { t } = useTranslation()

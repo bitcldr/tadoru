@@ -20,8 +20,6 @@
 //! publisher wrote, so a line that is not a name is counted rather than repaired. Reading
 //! it lossily first turns a broken byte into a question mark and then into a name nobody
 //! published.
-//!
-//! See `docs/04-blocking-and-first-deploy/01-blocklist-engine.md`.
 
 use std::net::IpAddr;
 
@@ -67,7 +65,7 @@ pub enum Format {
     /// Classify each line on its own.
     ///
     /// A plain name, a hosts line and an Adblock rule are all read, each as what it is. A list that
-    /// mixes them is real, and this is what reads it (`03-abp-syntax.md`).
+    /// mixes them is real, and this is what reads it.
     #[default]
     Auto,
     /// Read the Adblock Plus forms and count everything else.
@@ -81,7 +79,7 @@ pub enum Format {
 ///
 /// A shape rather than a sentence, so the counts are a fixed set and every source answers the same
 /// fields. One number called `unsupported` cannot say "nine modifier rules and 22 regular
-/// expressions", which is the answer an operator needs (`03-abp-syntax.md`).
+/// expressions", which is the answer an operator needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unread {
     /// A rule carrying a modifier this build does not read: `$important`, `$dnstype`, `$client`,
@@ -161,7 +159,7 @@ pub struct Reading {
     /// The compile applies it, not the line reader. A line still answers with the side it
     /// wrote, so a plain name reads as a block here too, and `Compiler` moves it. A list of
     /// names to allow is a list of plain names, so the action decides what a rule does, not the
-    /// form of the line (`11-console-parity/02-allow-and-block-lists.md`).
+    /// form of the line.
     pub action: crate::Action,
 }
 
@@ -183,7 +181,7 @@ impl Default for Reading {
 ///
 /// A detail enum, not the crate error: reading a line is not a `Result`, and the crate has
 /// one error type (`BlocklistError`). It carries a `Display` for the message an import shows
-/// about one line (`06-rust-style.md`).
+/// about one line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Invalid {
     /// The name in it is not a name.
@@ -197,8 +195,7 @@ pub enum Invalid {
     /// A line in a source read as Adblock that is not one of the Adblock forms.
     ///
     /// Only where the source names `format = "abp"`. A hosts line in the middle of an Adblock list is
-    /// counted rather than read, which is how somebody notices the list changed shape
-    /// (`03-abp-syntax.md`).
+    /// counted rather than read, which is how somebody notices the list changed shape.
     NotAdblock,
 }
 
@@ -240,7 +237,7 @@ pub enum Line {
     ///
     /// What `||name^$badfilter` is, and `@@||name^$badfilter` beside it. It cancels a rule the same
     /// list holds somewhere else, and reading it as a rule would turn a cancellation into the thing
-    /// it was cancelling (`03-abp-syntax.md`).
+    /// it was cancelling.
     ///
     /// `allow` says which side it cancels. The design read only the block form, on the grounds that a
     /// modified exception must not be read as an exception. Review pointed out that cancelling an
@@ -311,7 +308,7 @@ pub fn read_each(line: &[u8], reading: Reading, mut emit: impl FnMut(Line)) {
     }
     // The Adblock forms, which say their own shape. A line that carries one of the marks of that
     // syntax is read as that syntax, whichever format the source names: the marks are not name
-    // characters, so nothing else can hold them (`03-abp-syntax.md`).
+    // characters, so nothing else can hold them.
     if adblock_shaped(trimmed) {
         emit(read_abp(trimmed, reading.format));
         return;
@@ -416,7 +413,7 @@ fn adblock_shaped(line: &[u8]) -> bool {
 ///
 /// Three forms are read: `||name^`, `||name`, and either of those behind `@@`. A fourth,
 /// `||name^$badfilter`, is a cancellation. Everything else is counted with its shape, because a name
-/// lookup cannot honor a rule about a path, an element or a pattern (`03-abp-syntax.md`).
+/// lookup cannot honor a rule about a path, an element or a pattern.
 ///
 /// `||` anchors the pattern at a name boundary, which is what makes the rule about a name rather than
 /// about a substring. Without the caret the syntax means a prefix, so `||example.com` also matches
@@ -741,7 +738,7 @@ mod tests {
     ///
     /// `||name^` and `||name` are one rule about one name and the names under it. Without the caret
     /// the syntax means a prefix, and this reads it narrower on purpose: blocking a stranger's name
-    /// because a list mentioned a prefix of it is a rule nobody wrote (`03-abp-syntax.md`).
+    /// because a list mentioned a prefix of it is a rule nobody wrote.
     #[test]
     fn the_adblock_forms_this_build_reads() {
         for rule in ["||ads.example.com^", "||ads.example.com"] {
@@ -790,7 +787,7 @@ mod tests {
             }
         );
         // And the same for an exception. Cancelling one can only make this server block more, which
-        // is the safe direction (`03-abp-syntax.md`). Found by review.
+        // is the safe direction. Found by review.
         assert_eq!(
             read("@@||pl.ua^$badfilter"),
             Line::Cancel {
@@ -866,7 +863,7 @@ mod tests {
     /// A source read as Adblock counts a hosts line rather than reading it.
     ///
     /// That is what naming the format buys: a list that changed shape is visible instead of half
-    /// read (`03-abp-syntax.md`).
+    /// read.
     #[test]
     fn a_source_read_as_adblock_reads_nothing_else() {
         let abp = Reading {

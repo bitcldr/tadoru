@@ -1,5 +1,5 @@
-//! The backup and the restore of the secrets of a node: `secrets/node/` and `pki/self-signed/`
-//! (decision 326, ADR-343 and ADR-344). Neither exists in use yet, so these tests hold what the
+//! The backup and the restore of the secrets of a node: `secrets/node/` and `pki/self-signed/`.
+//! Neither exists in use yet, so these tests hold what the
 //! backup does with them before the code that writes them lands.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]

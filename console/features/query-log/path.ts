@@ -262,7 +262,7 @@ export function answerMeaning(row: Query): PathLine | null {
 }
 
 // The codes of a query whose description has an example of when it comes, in
-// common.json under `queries.path.rcodeExample` (decision 241).
+// common.json under `queries.path.rcodeExample`.
 const RCODE_EXAMPLES = new Set(["FORMERR", "SERVFAIL", "NXDOMAIN", "NOTIMP", "REFUSED"])
 
 // The line under the description of a response code, with an example of when

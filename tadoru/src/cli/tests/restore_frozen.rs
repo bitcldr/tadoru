@@ -387,7 +387,7 @@ fn damaged_orphan(restored_holds: bool) -> (tempfile::TempDir, Roots, PathBuf) {
     (dir, roots, archive)
 }
 
-/// R-W14-003 (task 19a). A damaged frozen journal of a zone that neither the running revision nor
+/// R-W14-003. A damaged frozen journal of a zone that neither the running revision nor
 /// the restored one holds says that the restore goes on and the journal stays, and that a zone
 /// made again at that id stops, in the dry run and with `--yes`. It does not say that the start
 /// stops the zone, since no start reads it. The control: an archive whose revision holds the zone
@@ -427,7 +427,7 @@ fn a_damaged_journal_of_no_zone_says_what_the_start_does_with_it() {
     }
 }
 
-/// Task 19b (decision 105). Where the dry run cannot write its scratch copies, as on a full
+/// Task 19b. Where the dry run cannot write its scratch copies, as on a full
 /// staging disk, it says so of the serial witness and of each frozen journal, in one wording that
 /// names the staging directory under TMPDIR, and that it could not judge them. No line says that
 /// a refusal stops `--yes`, and `--yes`, which makes no such copy, goes on. The copy of the ledger
@@ -723,14 +723,14 @@ fn a_change(roots: &Roots, id: &str) {
         .unwrap();
 }
 
-/// Task 19e (decisions 117 and 118, ADR-321). A restore whose revision records a thaw that the
+/// Task 19e. A restore whose revision records a thaw that the
 /// journal here does not hold is refused before its mark, in the dry run and with `--yes`, where a
 /// journal of the zone is here:
 /// - on the node where the append of the thaw failed, an archive of that revision says to start
 ///   the server first, and changes nothing; after a start appends the thaw, the same archive
 ///   restores, and the mark clears.
 ///
-/// A machine with no journal of the zone takes the archive (ADR-321): the same archive restores on
+/// A machine with no journal of the zone takes the archive: the same archive restores on
 /// a new machine, and so does one of that revision taken after the append. The zone starts from its
 /// restored files, no thaw waits after the restore, a change of the configuration lands, and a
 /// start runs.
@@ -879,7 +879,7 @@ fn a_record_that_does_not_read_stops_the_dry_run_before_the_frozen_journals() {
     }
 }
 
-/// A-19CD-002 (task 19e). Whether a restore puts back the revision of a thaw that waits is the
+/// A-19CD-002. Whether a restore puts back the revision of a thaw that waits is the
 /// answer of the check of its record, and not the number of the revision, which repeats across
 /// nodes: an archive of another node at the same revision number, whose record holds no thaw,
 /// gives the words of a revision that the restore replaces, and never that the thaw waits for the

@@ -591,7 +591,7 @@ fn no_body_or_header_makes_the_reader_panic() {
 
 /// `replace` and `notes` read into their lists: the owner and the type of a replace item, and the
 /// record of a note with its lifetime dropped, and for each field of a note absent as a keep,
-/// `null` as a clear and a value as a set (task 14).
+/// `null` as a clear and a value as a set.
 #[test]
 fn replace_and_notes_read_into_their_lists() {
     let submission = sent(

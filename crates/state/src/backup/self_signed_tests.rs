@@ -310,7 +310,7 @@ fn backed_with(
 
 /// A file of the store replaced by another regular file between the listing and its read is
 /// refused, and so is one replaced after its read, before the end: `current`, a key and a
-/// certificate. No archive is written (review BL-X-001). Break: read any regular file under the
+/// certificate. No archive is written. Break: read any regular file under the
 /// name, or check only the directories at the end.
 #[test]
 fn a_file_of_the_store_replaced_after_the_listing_refuses_the_backup() {
@@ -354,7 +354,7 @@ fn a_file_of_the_store_replaced_after_the_listing_refuses_the_backup() {
 
 /// A key replaced at its read and put back before the next read: the backup reads the file that
 /// the listing opened, so the archive holds the key as the listing found it, and at the end the
-/// name names that file again (reviews BL-X-001 and BL-Y-001). Break: read the file by its name.
+/// name names that file again. Break: read the file by its name.
 #[test]
 fn a_file_swapped_at_its_read_and_back_reads_as_the_listing_found_it() {
     let (dir, what) = a_server();
@@ -422,7 +422,7 @@ fn holds_unlinked(path: &Path) -> Option<bool> {
 
 /// `current` unlinked after the listing and made again, which names a generation that the archive
 /// does not hold, refuses the backup, also where the file system gives the new file the inode of
-/// the old one, as ext4 does for an inode that nothing holds (review BL-Y-001). The backup holds
+/// the old one, as ext4 does for an inode that nothing holds. The backup holds
 /// the old file open from its listing, so the old inode stays its own: on Linux the test sees the
 /// open file of the unlinked `current`, whether or not another file took the inode meanwhile, so
 /// it does not hang on the reuse. Break: let the listed file go after its `stat`, read by the name
@@ -464,7 +464,7 @@ fn current_unlinked_and_made_again_refuses_the_backup() {
 }
 
 /// A generation swapped for another directory between the `stat` of the listing and its open is
-/// refused, and nothing of the other directory goes in (review BL-Y-002). Break: no check of the
+/// refused, and nothing of the other directory goes in. Break: no check of the
 /// open directory against the `stat`.
 #[test]
 fn a_generation_swapped_between_its_stat_and_its_open_refuses_the_backup() {
@@ -496,7 +496,7 @@ fn a_generation_swapped_between_its_stat_and_its_open_refuses_the_backup() {
 }
 
 /// A lock replaced after the listing holds no change off, so the backup refuses at the next read
-/// and names the lock, and writes no archive (review BL-X-002). Break: no check of the lock after
+/// and names the lock, and writes no archive. Break: no check of the lock after
 /// the hold.
 #[test]
 fn a_lock_replaced_after_the_listing_refuses_the_backup() {
@@ -523,7 +523,7 @@ fn a_lock_replaced_after_the_listing_refuses_the_backup() {
 
 /// `pki/` is opened once: swapped for a link to another directory right after its open and put
 /// back before the store is opened, so after its listing and its reads, the archive holds the files of `pki/` as they were, and
-/// nothing of the other directory (review BL-X-003). Break: list or read `pki/` by its path.
+/// nothing of the other directory. Break: list or read `pki/` by its path.
 #[test]
 fn a_swap_of_pki_and_its_restore_send_no_read_elsewhere() {
     let (dir, what) = a_server();
@@ -565,7 +565,7 @@ fn a_swap_of_pki_and_its_restore_send_no_read_elsewhere() {
 }
 
 /// A store that the listing of `pki/` found, and that is gone at its open, refuses the backup,
-/// rather than leaving the store out as if it never was (review BL-A-003). Break: copy no store
+/// rather than leaving the store out as if it never was. Break: copy no store
 /// where its open finds none.
 #[test]
 fn a_store_gone_after_the_listing_of_pki_refuses_the_backup() {
@@ -589,7 +589,7 @@ fn a_store_gone_after_the_listing_of_pki_refuses_the_backup() {
 }
 
 /// A backup that waits for the lock, and finds another file under its name, held too, waits for
-/// that one, and says that it waits once (review BL-X-004). Break: call the caller at each wait.
+/// that one, and says that it waits once. Break: call the caller at each wait.
 #[test]
 fn a_backup_says_once_that_it_waits_also_for_a_replaced_lock() {
     let (dir, what) = a_server();

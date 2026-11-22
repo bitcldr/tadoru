@@ -1,5 +1,4 @@
-//! The refresh of the stub zones that learn their servers from primaries
-//! (`docs/09-authoritative-zones/07-zone-types.md`).
+//! The refresh of the stub zones that learn their servers from primaries.
 //!
 //! A refresh asks one primary, with recursion clear, the questions that `zone::Learning` gives it
 //! in order: the SOA of the apex, the NS set, then the addresses of each server inside the zone.
@@ -111,7 +110,7 @@ async fn ask(
         // The tries are one question to one address, so they share one allowance: three queries
         // over each transport (RFC 9520 section 3.1). Each try could otherwise send five.
         // They share one offer too, so a try after a lost datagram of more than 1232 bytes offers
-        // 1232 (task 9e of `11-console-parity/06-transport-settings.md`). An offer for each try
+        // 1232. An offer for each try
         // asked the same size again, and a path that drops fragments lost each try.
         let mut allowance = resolver::Allowance::FULL;
         let offer = resolver::Offer::default();
@@ -122,7 +121,7 @@ async fn ask(
             }
             // Each copy waits the timeout of the client, the `upstream_timeout` of the revision,
             // and the refresh as a whole waits no longer than `until`. Only a copy whose wait
-            // `until` did not cut can mark its primary as losing large datagrams (decision 433).
+            // `until` did not cut can mark its primary as losing large datagrams.
             let whole = tokio::time::Instant::now() + client.timeout();
             let attempt = until.min(whole);
             let sends = resolver::client::Sends::within(allowance)
@@ -474,7 +473,7 @@ impl Task {
 /// [`REFRESH_LIMIT`], and what it learned is settled with [`settle`]. A revision wakes the task,
 /// so a new stub is refreshed at once, and the client is built again for it with `client_of`.
 /// The client reads and writes the servers that lost a large datagram that `service` keeps, so a
-/// primary that the walk of its stub asks too is offered 1232 by both (task 9f).
+/// primary that the walk of its stub asks too is offered 1232 by both.
 /// The task takes over from `start` with the stubs of the last commit, so a revision that lands
 /// after it is followed from what the start loaded. Gives the count of the refreshes that ended,
 /// which a test waits on.
@@ -847,7 +846,7 @@ pub(crate) mod tests {
 
     /// Behind a path that drops each answer to a query that offers more than 1232 bytes, the first
     /// try of each question offers 4096 and is lost, and the second offers 1232 and is answered:
-    /// the tries of a question share one offer (task 9e). The client keeps no memory of servers,
+    /// the tries of a question share one offer. The client keeps no memory of servers,
     /// so only the offer of the question can lower the second try. The next question starts at
     /// 4096 again. The control, a path that carries 4096, hears each question once at 4096.
     /// Break: an offer for each try, and every try offers 4096, is lost, and the refresh fails.
@@ -1067,7 +1066,7 @@ pub(crate) mod tests {
 
     /// A refresh whose time ends before the timeout of its client cuts the wait of its first try,
     /// so its loss marks no primary, though it turns the offer of its question. A refresh with the
-    /// time for a whole wait marks the primary (decision 433, review EM-A-003). Break: give each
+    /// time for a whole wait marks the primary. Break: give each
     /// try `uncut` whatever `until` leaves, and the cut refresh marks the primary.
     #[tokio::test]
     async fn a_refresh_whose_time_cuts_the_wait_marks_no_primary() {
@@ -1094,7 +1093,7 @@ pub(crate) mod tests {
     }
 
     /// The client of the task reads and writes the servers that lost a large datagram that the
-    /// service keeps (task 9f). Behind a path that drops each answer to a query that offers more
+    /// service keeps. Behind a path that drops each answer to a query that offers more
     /// than 1232, the first try of the SOA is lost at 4096 and marks the primary, and every later
     /// question of the refresh offers 1232 at once. The mark is in the table of the service.
     /// Break: build the client of the task without the table, and each question is lost at 4096

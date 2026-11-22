@@ -1,5 +1,5 @@
-// The reads of the page of one zone on the cache of queries
-// (07-server-state.md, "Query keys"). Each read keeps its time, because the time of a freeze is
+// The reads of the page of one zone on the cache of queries.
+// Each read keeps its time, because the time of a freeze is
 // counted from it. Tests give their own fetch and clock. The list is zonesQuery of lib/api/zones.ts,
 // because the search box of the shell reads it too.
 import {
@@ -121,7 +121,7 @@ export async function loadNextRecords(
   return RECORDS_MOVED
 }
 
-// One save of the records draft (ADR-038): the body, the version in If-Match and the key of the
+// One save of the records draft: the body, the version in If-Match and the key of the
 // draft, the signal of the page, and the step that puts the outcome into the page. The step says
 // whether the zone and its records read again.
 export type RecordsSend = {
@@ -132,7 +132,7 @@ export type RecordsSend = {
   settle: (outcome: SentOutcome<RecordsChanged>) => boolean
 }
 
-// The save of the records, with the resends of a save (ADR-023), so it never throws. It keeps the
+// The save of the records, with the resends of a save, so it never throws. It keeps the
 // session of its start (startChange). The page takes the outcome first. Then, where the step asks
 // for it, the zone, the list and the first page of the records read again ("records" of keys.ts),
 // and the draft stays. The variables hold the step and the signal of the page (gcTime 0).
@@ -153,7 +153,7 @@ export function recordsChange(id: string, send?: typeof fetch) {
   }
 }
 
-// One import of a zone file into the records (ADR-075): the text and the box, the version in
+// One import of a zone file into the records: the text and the box, the version in
 // If-Match and the key of the pending import, the signal of the page, and the step that puts the
 // outcome into the page. The step says whether the zone and its records read again.
 export type ImportSendVars = {
@@ -165,7 +165,7 @@ export type ImportSendVars = {
   settle: (outcome: SentOutcome<RecordsImported>) => boolean
 }
 
-// The import of records, with the resends of a save (ADR-023), so it never throws. It reads as the
+// The import of records, with the resends of a save, so it never throws. It reads as the
 // save of the draft does: the zone, the list and the first page of the records, where the step
 // asks for it. The variables hold the text of the file, so the mutation leaves the cache as soon
 // as no page watches it (gcTime 0), and the page lets it go after the outcome.

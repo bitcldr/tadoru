@@ -1,5 +1,5 @@
 //! The room that the checkpoint of each zone needs, which every writer of a zone counts before it
-//! appends (ADR-094, `09-authoritative-zones/05-dynamic-updates.md`).
+//! appends.
 //!
 //! A checkpoint writes the zone at its head as `records.zone` in a generation, and the generation
 //! holds one master file to [`crate::MAX_ZONE_FILE_BYTES`] and the whole configuration to
@@ -163,7 +163,7 @@ pub(super) type Running<'a> = (
 pub(super) enum Check<'a> {
     Write(&'a super::Payload),
     Recovery,
-    /// A dry run of a hand edit (`10-web-console/03-settings-forms.md`): refused as `Write` is, and
+    /// A dry run of a hand edit: refused as `Write` is, and
     /// it notes no zone due for room and keeps no bound of a text, so the next save finds the
     /// state that it would have found with no dry run.
     Dry,
@@ -568,7 +568,7 @@ impl ConfigManager {
         // after, which a checkpoint falls back to, fits one file and the set. A zone past a cap by
         // its export takes none, and an edit of its files makes room. A change of times alone that
         // does not grow the bound, a new time or a clear, also passes where its export is no
-        // longer (ADR-156 point 3): a refresh of a zone past a cap writes a mark of the same
+        // longer: a refresh of a zone past a cap writes a mark of the same
         // length. Its export must still fit, so a zone past a cap by its export takes no refresh
         // either. Review found a refresh that passed every cap planned (A1BP-001).
         if no_room.is_some() {
@@ -663,7 +663,7 @@ impl ConfigManager {
             staged(&path)
         };
         // Whether the generation reads the records of `zone` as `parent` does: unchanged, and with
-        // the same `zone.toml`, whose `record_expiry` decides how a mark reads (RE-C-001).
+        // the same `zone.toml`, whose `record_expiry` decides how a mark reads.
         let same_reading = |zone: &zone::ZoneId| {
             let meta = path_of(zone, crate::zones::META);
             unchanged(zone)
@@ -874,7 +874,7 @@ impl ConfigManager {
     /// refuses each update that grows a zone until there is room again. A checkpoint is not
     /// counted at all. It never leaves the count past the whole configuration: it keeps a text
     /// only where it fits what the others leave, and otherwise writes the export, which its bound
-    /// holds (ADR-096).
+    /// holds.
     pub(super) fn check_generation_room(
         &self,
         check: Check<'_>,

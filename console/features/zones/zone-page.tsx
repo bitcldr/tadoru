@@ -78,8 +78,8 @@ import { splitRecord, withoutFinalDot } from "@/lib/record-line"
 import { canChangeRecords } from "@/lib/zone-rights"
 
 // The page of one zone, /zones/<id>/: its header, its records page by page,
-// and "Download zone file". The id comes from the path (ADR-047). The page
-// does not poll (ADR-009). It reads on open and on "Read again". The design
+// and "Download zone file". The id comes from the path. The page
+// does not poll. It reads on open and on "Read again". The design
 // is a draft in docs/06-serve/01-zones.md.
 export function ZonePage() {
   const { id } = useParams({ from: "/dashboard/zones/$id" })
@@ -97,7 +97,7 @@ function ZoneBody({ id }: { id: string }) {
   const zone = query.data ?? null
   const role = useSession()?.identity.role ?? null
   // The pending change of each action: after an unknown outcome, the same
-  // action sends the same key (ADR-023).
+  // action sends the same key.
   const pending = useRef<ZonePending>(new Map())
   // "Read again" and a landed change read the zone, and the records from the
   // first page with no older page. The records show their loading rows then.
@@ -120,8 +120,8 @@ function ZoneBody({ id }: { id: string }) {
     pendingRef: pending,
     onRecordsReset: () => setRecordsNotice(null),
   })
-  // The changes of the records that the review sends as one request
-  // (ADR-038), and the dialog that adds or edits one record.
+  // The changes of the records that the review sends as one request,
+  // and the dialog that adds or edits one record.
   const [dialog, setDialog] = useState<RecordDialogMode | null>(null)
   // The records page by page, once the zone has loaded and is no stub. The
   // page reads them itself, so the tag of If-Match and the read of the draft
@@ -142,8 +142,8 @@ function ZoneBody({ id }: { id: string }) {
   const save = useRecordsSave({ id, name: withoutFinalDot(zone?.data.name ?? id), etag: view.etag, read, reload })
   const { draft, setDraft } = save
   // The lines that "Add to a zone" of the DNS client handed to this zone go into the draft once, as
-  // adds, under "New records", once the zone has loaded and the role can change its records
-  // (ADR-080). Otherwise a line says why they did not go in. Either way the handoff lets them go.
+  // adds, under "New records", once the zone has loaded and the role can change its records.
+  // Otherwise a line says why they did not go in. Either way the handoff lets them go.
   const handoff = useRecordsHandoff()
   const [taken, setTaken] = useState<RecordsHanded | null>(null)
   const step = handoffStep(handoff.held, taken, id, zone?.data ?? null, gone, role)
@@ -156,7 +156,7 @@ function ZoneBody({ id }: { id: string }) {
   useEffect(() => {
     if (taken !== null) release(taken)
   }, [taken, release])
-  // "Import records from a file" of the menu (ADR-075).
+  // "Import records from a file" of the menu.
   const imports = useRecordsImport({
     id,
     name: withoutFinalDot(zone?.data.name ?? id),

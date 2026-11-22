@@ -1,5 +1,5 @@
-//! The notes of records (ADR-334 point 4) over a restart, a cut, a checkpoint, a prune and a
-//! rollback, each with a restart (task 8 of `11-console-parity/01-zone-editing.md`). No writer of
+//! The notes of records over a restart, a cut, a checkpoint, a prune and a
+//! rollback, each with a restart. No writer of
 //! this build writes a note yet, so the test writes three frames of notes alone into the journal by
 //! hand, in the places of updates, as `aging_chains` writes its frames of times alone.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
@@ -271,7 +271,7 @@ fn expiry_in(live: &Live) -> Option<u64> {
 /// `record_expiry`, which no writer of this build gives one. The checkpoint reads its text back
 /// with the key of the zone, which is off, so no text reads as the head, and the checkpoint is
 /// refused rather than lose the time: `records.zone` keeps its text, the prune takes no frame, and
-/// a restart still serves the time (review NR-A-003). `expiry_key` holds the checkpoint of a zone
+/// a restart still serves the time. `expiry_key` holds the checkpoint of a zone
 /// with the key, which writes the mark. Break: compare no expiry time in `same_checkpoint_state`, and the
 /// kept text, which has no mark, passes, so the checkpoint drops the time.
 #[cfg(debug_assertions)]

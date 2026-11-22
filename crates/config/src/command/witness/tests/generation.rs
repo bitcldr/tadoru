@@ -1,4 +1,4 @@
-//! The serve gate of a generation (task 9 of `01-serial-witness.md`).
+//! The serve gate of a generation.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
@@ -525,7 +525,7 @@ fn a_change_that_does_not_name_a_zone_stops_it_at_the_bound() {
 /// A rollback is the way out of a bad revision, so a serial at the bound never refuses it: the
 /// rollback lands and its zone stops with `witness-bound` (R-W9A-007). Its row lies at the last
 /// serial inside the bound, so the serial that the rollback moves to passes it. The stop logs the
-/// line of a stop at the bound, with its fields (task 12a): the serial of the row, 2^31, since the
+/// line of a stop at the bound, with its fields: the serial of the row, 2^31, since the
 /// zone put back at 1 lies inside the bound and the move past the row has no room. The control: a row ten serials short
 /// of the last, and the rollback serves past it with no such line.
 #[test]
@@ -967,7 +967,7 @@ fn an_adoption_writes_a_text_whole_where_it_cannot_take_its_serial() {
 
 /// A plain thaw whose thawed zone would serve behind the serial that its apex served is refused,
 /// and the zone stays frozen: the refusal names `--serial-bump` with the serial that it writes, and
-/// a serial to write by hand (task 10d). The control: the same thaw with the row where the freeze
+/// a serial to write by hand. The control: the same thaw with the row where the freeze
 /// left it lands, and writes the row of the thawed serial.
 #[test]
 fn a_thaw_that_would_need_a_move_is_refused() {
@@ -1439,7 +1439,7 @@ pub(super) fn kept_frozen_journal(dir: &tempfile::TempDir, id: &str, serial: u32
         .unwrap();
     std::fs::write(zones.join(crate::journal::FILE), bytes).unwrap();
     // The ledger records the journal in place, as the writer of a first journal leaves it: a
-    // journal that the ledger does not hold is a doubt of the freeze state of its zone (ADR-309).
+    // journal that the ledger does not hold is a doubt of the freeze state of its zone.
     let control = ControlStore::open(&state_root(dir)).unwrap();
     control.record_journal([4; 16], id, 0, [0; 32], 1).unwrap();
     control.record_in_place([4; 16]).unwrap();

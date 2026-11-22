@@ -5,7 +5,7 @@
 //! it to the profile of RFC 1996 section 4.7. [`Received`] reads a request that this server gets,
 //! and holds it to the profile of section 4.5. The round, its socket and its retries belong to
 //! `resolver`, the plan of the rounds to `tadoru`, and the answer to a request to `pipeline`. No IO
-//! here, as in the rest of the crate (`docs/12-zone-replication/04-notify.md`).
+//! here, as in the rest of the crate.
 //!
 //! The order of the checks of [`Notify::check_reply`]:
 //!

@@ -5,8 +5,6 @@
 //! request is a claim. What another store says about the address is a lookup.
 //! Only the first one exists in phase 04, and the other two are in the type so
 //! that whoever adds one has to say which kind it is.
-//!
-//! See `docs/04-blocking-and-first-deploy/05-client-identity.md`.
 
 use std::net::{IpAddr, SocketAddr};
 
@@ -70,8 +68,7 @@ pub struct Observed {
 /// client in the mapped form. A peer in that form is an IPv6 packet whose source was written to
 /// look like an IPv4 address. Unmapping it would give that source the rules of the IPv4 address,
 /// so [`PeerAddress::new`] refuses it, and a transport drops it at the read. Every rule that reads
-/// the peer reads this type, so none of them can meet the mapped form
-/// (`04-blocking-and-first-deploy/05-client-identity.md`).
+/// the peer reads this type, so none of them can meet the mapped form.
 ///
 /// Only that range is refused. The NAT64 prefixes `64:ff9b::/96` and `64:ff9b:1::/48`, the
 /// translated form `::ffff:0:0:0/96` and the deprecated compatible form `::a.b.c.d` are IPv6
@@ -125,13 +122,12 @@ pub struct Delegated {
     /// The client subnet a trusted sender claimed in an EDNS Client Subnet option (RFC 7871).
     client_subnet: Option<dns_proto::IpNet>,
     /// The client address a trusted proxy claimed in an HTTP header, or a PROXY protocol header
-    /// named (`08-encrypted-transports/02-doh.md`, `07-proxy-protocol.md`).
+    /// named.
     client_address: Option<IpAddr>,
 }
 
 impl Delegated {
-    /// The same, with a claim of `subnet` from a sender the operator trusts
-    /// (`05-recursive-resolver/08-ecs.md`).
+    /// The same, with a claim of `subnet` from a sender the operator trusts.
     #[must_use]
     pub const fn with_client_subnet(mut self, subnet: dns_proto::IpNet) -> Self {
         self.client_subnet = Some(subnet);

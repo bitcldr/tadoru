@@ -6,7 +6,7 @@
 //! publishes only under the epoch of now, and each step of its check starts only under it. So a
 //! task that a revision stopped can neither publish nor start a request of HTTP, even where it runs
 //! on past the abort to the end of its poll. Through a proxy, no new write of a tunnel request
-//! reaches the socket after the stop (review RC-A-001).
+//! reaches the socket after the stop.
 
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -179,7 +179,7 @@ impl ReleaseCheck {
     /// wait for IO. Once it returns with `None`, nothing of the old task is published, and no
     /// lookup, connection, handshake or request of HTTP of it starts. Through a proxy, no new
     /// write of a tunnel request reaches the socket after it returns, and bytes of the tunnel
-    /// request that the system already took can still reach the proxy (review RC-A-001).
+    /// request that the system already took can still reach the proxy.
     ///
     /// - Off to on: a new epoch, `waiting`, and a new task.
     /// - On to off: the epoch moves, the report goes, and the task is aborted.
@@ -214,8 +214,8 @@ impl ReleaseCheck {
     }
 
     /// Close the check for the stop of the server: as `apply(None)`, and no later `apply` turns it
-    /// on again. So a revision that a writer commits while the stop waits for it starts no check
-    /// (review UC-P-003). A lookup of the name that already runs on the blocking pool can finish
+    /// on again. So a revision that a writer commits while the stop waits for it starts no check.
+    /// A lookup of the name that already runs on the blocking pool can finish
     /// there, and nothing reads its answer.
     pub(crate) fn close(&self) {
         // One hold of the lock, so no `apply` of another thread comes between the stop and the

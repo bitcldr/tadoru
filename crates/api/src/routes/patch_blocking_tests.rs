@@ -1,5 +1,5 @@
 //! `PATCH /api/blocking`: who may change the file, the headers of a change, the lists, an absent
-//! file, two writers, and a read sent back (`10-web-console/05-blocking-and-clients.md`, ADR-093).
+//! file, two writers, and a read sent back.
 
 use std::path::PathBuf;
 
@@ -704,7 +704,7 @@ async fn a_read_sent_back_to_the_shipped_file_uncomments_its_defaults() {
         }
     }
     assert!(woken >= 5, "{written}");
-    // `enabled` is one of them: the read gives it as a bool, so it is written (decision 406).
+    // `enabled` is one of them: the read gives it as a bool, so it is written.
     assert!(
         written.lines().any(|line| line == "enabled = true"),
         "{written}"
@@ -734,7 +734,7 @@ async fn enabled_of(socket: &axum::Router) -> (serde_json::Value, serde_json::Va
     (read["enabled"].clone(), state["enabled"].clone())
 }
 
-/// The setting `enabled` reads as a bool, `true` where the file leaves it out (decision 406). Over
+/// The setting `enabled` reads as a bool, `true` where the file leaves it out. Over
 /// the shipped file: a `PATCH` of `false`, `true` and `null`, each a revision, with the file, the
 /// read and the state route after each. `false` and `true` write their line, and `null` takes it
 /// out, so the commented line of the shipped file stays. A whole JSON read sent back with `PATCH`

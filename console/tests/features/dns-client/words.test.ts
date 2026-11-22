@@ -35,7 +35,7 @@ test("each key of the table has the text of the table", () => {
 
 // server-box.tsx builds the keys of a provider, a transport and what a service does in template
 // literals, which the scan of t("dnsClient...") does not find. Each such key has its text and its
-// row (C77-A-209).
+// row.
 test("each key that the list of Server builds has its text and its row", () => {
   const table = new Map(rows())
   const local = localServers({
@@ -285,7 +285,7 @@ test("each pattern of the scan catches its lines, and none catches the code of a
   }
 })
 
-// The files of the handoff to the page of a zone, which hold the lines of a reply too (ADR-080).
+// The files of the handoff to the page of a zone, which hold the lines of a reply too.
 const HANDOFF_FILES = ["contexts/records-handoff.tsx", "lib/records-handoff.ts"]
 
 test("the source of the DNS client keeps nothing of a query outside the state of its page", () => {
@@ -337,7 +337,7 @@ test("the browser keeps no list of what the user types in Server, and does not c
 // ADR-079 and ADR-081: no hidden input of the form holds the text of Server, and the list never
 // takes it in. A name on the root of the Autocomplete gives the form a hidden input.
 // The opening tag of a JSX element, from its < to the > that ends it. A > inside braces, such as
-// the arrow of a callback, or inside a string, does not end the tag (C77-A-207).
+// the arrow of a callback, or inside a string, does not end the tag.
 function openingTag(source: string, name: string): string {
   const start = source.indexOf(`<${name}`)
   assert.ok(start >= 0, `the source has no ${name}`)
@@ -448,7 +448,7 @@ test("message.tsx shows each word of the message that it names, and reply.ts giv
   }
 })
 
-// The handoff to the page of a zone (ADR-080): its type holds the id of the zone and the lines
+// The handoff to the page of a zone: its type holds the id of the zone and the lines
 // alone, and the drawer gives it the zone lines of the picked records and nothing else.
 test("the handoff carries the id of the zone and the lines for it alone", () => {
   const rules = withoutComments(readFileSync(join(ROOT, "lib", "records-handoff.ts"), "utf8"))

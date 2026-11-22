@@ -4,24 +4,24 @@
 //! The server never deletes, renames or writes a file at the old place (decision 702 of the
 //! maintainer). It looks there, through `lstat`, `openat` with no link followed and `fstat`, and
 //! says what stays: the absolute directory, the names of the files and their room. It gives no
-//! command (decision 707): a person checks the directory and deletes the files by hand. The
+//! command: a person checks the directory and deletes the files by hand. The
 //! pending record of `telemetry.place` (its cleanup) ends once the copy is gone.
 //!
 //! - An old copy in the state root is judged by the state root of this start. Its boot proves
-//!   nothing about a disk directory, and its device number can change at a reboot (decision 701).
+//!   nothing about a disk directory, and its device number can change at a reboot.
 //! - An old copy in the runtime root is judged by the identity and the boot that the record keeps.
 //!   It was on a tmpfs that the start checked before it ran there, so a reboot took it. In the same
 //!   boot, a runtime root that is another directory than the one that held the copy keeps the
-//!   record, so a root renamed aside or swapped on the same mount is not taken for the old one
-//!   (task 17d, review PC-Y-002). A record of version 1 holds no such root, and keeps the rule of
+//!   record, so a root renamed aside or swapped on the same mount is not taken for the old one.
+//!   A record of version 1 holds no such root, and keeps the rule of
 //!   before: the device alone. A start in memory under a runtime root that replaced the one of its
-//!   store keeps that store as its old copy, with the same id as the store that runs (task 17e), so
+//!   store keeps that store as its old copy, with the same id as the store that runs, so
 //!   a report names a directory in the runtime root only where the look proved it the one of the
-//!   record, apart from the store that runs (review RE-P-001).
+//!   record, apart from the store that runs.
 //! - The look never reports an old place that is, holds, or sits inside the state root or the
-//!   directory of the store that runs (reviews PC-X-001 and PC-A-005).
+//!   directory of the store that runs.
 //! - Only a name that is not found is absent. Any other refusal of the system is a place that does
-//!   not read, and the record stays (reviews PC-X-004 and PC-A-007).
+//!   not read, and the record stays.
 
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
@@ -46,7 +46,7 @@ const STORE_FILES: [&str; 4] = [
 
 /// Whether `name` in the state root belongs to the telemetry store: one of [`STORE_FILES`], the
 /// copy of a rewrite, its side files, or a file that a rewrite held aside. The start sweeps those
-/// only at the effective place (review PC-X-008), so at an old place they are part of the copy.
+/// only at the effective place, so at an old place they are part of the copy.
 pub(crate) fn is_store_name(name: &str) -> bool {
     let rewrite = format!("{}{}", super::FILE, crate::open::COPY_SUFFIX);
     STORE_FILES.contains(&name)
@@ -72,10 +72,10 @@ pub enum OldCopy {
         place: Place,
         /// The old directory, or `None` where the runtime root is not the one that held the copy:
         /// the path under it is then known not to be the copy, and could even sit inside the state
-        /// root, so no report names it for a person to delete (task 17d, review PI-A-102). In the
+        /// root, so no report names it for a person to delete. In the
         /// runtime root it is named only where the look read the directory of the record there,
         /// apart from the store that runs and the state root, since the store that runs can have
-        /// the same id (task 17e, review RE-P-001).
+        /// the same id.
         directory: Option<PathBuf>,
         problem: String,
     },
@@ -197,7 +197,7 @@ pub(crate) enum Verdict {
         boot_unknown: bool,
     },
     /// The runtime root is missing, or is not the one that held the copy, in the same boot: the
-    /// copy can still be at the old path, which the server no longer finds (review PC-A-008).
+    /// copy can still be at the old path, which the server no longer finds.
     RootMoved(Moved),
 }
 
@@ -207,7 +207,7 @@ pub(crate) enum Moved {
     Missing,
     /// It is on another device than the directory of the copy, in the same boot.
     OtherMount,
-    /// It is another directory on the same device (task 17d).
+    /// It is another directory on the same device.
     OtherDirectory,
 }
 
@@ -276,7 +276,7 @@ pub(crate) fn judge(facts: &Facts) -> Verdict {
             }
             // Anything else at the name says nothing of a copy under another root, so a root that
             // is another directory than the one that held the copy keeps the record, before an
-            // overlap of what is at the name ends it (task 17d, review PI-P-001). Where a boot is
+            // overlap of what is at the name ends it. Where a boot is
             // not known, the root is not compared, as the device is not: no reboot could end the
             // record then.
             if boots_known && recorded_root.is_some_and(|held| held != *root) {
@@ -316,8 +316,7 @@ impl Watch {
         let given = cleanup
             .place
             .directory(&self.state_root, &self.runtime_root);
-        // Absolute, with no link followed, so the path names the same directory from anywhere
-        // (reviews PC-X-002 and PC-A-006).
+        // Absolute, with no link followed, so the path names the same directory from anywhere.
         let directory = std::path::absolute(&given).unwrap_or(given);
         let read = match cleanup.place.root() {
             Root::State => self.state_facts(&directory).map_err(|problem| Unreadable {
@@ -340,7 +339,7 @@ impl Watch {
             Verdict::Gone(gone) => Looked::Gone(gone),
             Verdict::Overlaps => Looked::Overlaps,
             // The path under the runtime root of now is not where the copy was, so the report
-            // names none (review PI-A-102).
+            // names none.
             Verdict::RootMoved(moved) => Looked::Unread {
                 place: cleanup.place,
                 directory: None,
@@ -386,7 +385,7 @@ impl Watch {
         files.sort_by(|a, b| a.name.cmp(&b.name));
         let state_root = identity_of(directory).map_err(shown)?;
         // The state root is the old place itself, so only the directory of the store that runs
-        // counts here (review PC-Y-001).
+        // counts here.
         let overlaps = self.overlaps(directory, state_root, false)?;
         Ok((
             Facts::State {
@@ -400,8 +399,7 @@ impl Watch {
     /// The facts of an old copy in the runtime root. A read that fails names the directory at the
     /// name only where the look proved it the directory that the record keeps, and apart from the
     /// store that runs and the state root: that store can have the same id under another runtime
-    /// root, so a failure before that proof never offers its directory to a person to delete
-    /// (task 17e, review RE-P-001).
+    /// root, so a failure before that proof never offers its directory to a person to delete.
     fn runtime_facts(&self, cleanup: &Cleanup) -> Result<(Facts, Vec<Found>), Unreadable> {
         let name = cleanup.place.id().directory_name();
         let unnamed = |problem: String| Unreadable {
@@ -420,7 +418,7 @@ impl Watch {
         };
         // A reboot emptied every tmpfs, so a copy of another boot is judged gone before any read:
         // no failure of a read, and no identity that the system gave again, can name a directory
-        // of this boot as that copy (review RE-X-101).
+        // of this boot as that copy.
         if cleanup.boot.is_some() && boot.is_some() && cleanup.boot != boot {
             return Ok((facts(RuntimeRoot::Missing, AtName::Missing), Vec::new()));
         }
@@ -469,7 +467,7 @@ impl Watch {
         let identity = super::mount::identity_of(&stat);
         let overlaps = self.overlaps(&directory, identity, true).map_err(unnamed)?;
         // Another directory at the name, or one that overlaps, is judged with no listing: what it
-        // holds says nothing of the copy (review RE-P-001).
+        // holds says nothing of the copy.
         if identity != cleanup.identity || overlaps {
             return Ok((
                 facts(
@@ -673,7 +671,7 @@ const GONE: &str = "the old copy of the query log is gone";
 
 /// Say what changed between two reports: the warning of a copy that is there, or of an old place
 /// that does not read, where it changed, and the end once it is gone. Each value is given for
-/// display, so no path is escaped (reviews PC-X-003 and PC-A-001).
+/// display, so no path is escaped.
 pub(crate) fn tell(before: Option<&OldCopy>, now: &Looked) {
     match now {
         Looked::Left(left) if before != Some(&OldCopy::Left(left.clone())) => {

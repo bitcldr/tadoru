@@ -1,5 +1,5 @@
 //! The update check: the request of the pages of the release feed of the project, and the reader
-//! of its answer (`11-console-parity/09-update-check.md`, ADR-347 and ADR-357).
+//! of its answer.
 //!
 //! [`Feed::check`] asks up to five pages of the releases of `bitcldr/tadoru`, each on the route of
 //! the kind `updates` that it selects before the page, and gives the releases whose tag passed the

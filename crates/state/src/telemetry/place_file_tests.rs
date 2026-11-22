@@ -1,4 +1,4 @@
-//! `telemetry.place`, the file (task 16a of `11-console-parity/04-logs-and-stats.md`): its one
+//! `telemetry.place`, the file: its one
 //! text, the damage that reads as damage, and its atomic write.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -55,7 +55,7 @@ fn in_memory() -> Recorded {
 }
 
 /// A store in memory with its runtime root and the state root that wrote it, as a start in memory
-/// writes it now: a text of version 3 (task 19a).
+/// writes it now: a text of version 3.
 fn bound() -> Recorded {
     Recorded {
         state_root: Some((2049, 2)),
@@ -76,7 +76,7 @@ fn with_cleanup() -> Recorded {
 }
 
 /// Each shape reads back as itself, and its text is the one that the manual can quote. The texts
-/// of version 1 keep their bytes, the header included (review PI-P-005). Break: write the cleanup
+/// of version 1 keep their bytes, the header included. Break: write the cleanup
 /// keys in another order than they read, or write version 2 where no runtime root is written.
 #[test]
 fn each_shape_reads_back_as_itself() {
@@ -110,7 +110,7 @@ fn each_shape_reads_back_as_itself() {
         assert_eq!(parse(recorded.to_text().as_bytes()), Ok(recorded));
     }
     // The whole text, the header included: it is part of the one form of version 1, so a change
-    // of its words makes every file of version 1 read as damage (review SR-A-013).
+    // of its words makes every file of version 1 read as damage.
     assert_eq!(
         with_cleanup().to_text(),
         "# The place of the telemetry store of this state root (ADR-340). The server writes it at\n\
@@ -145,7 +145,7 @@ fn each_shape_reads_back_as_itself() {
          complete = true\n"
     );
     // The text of version 3: the state root that wrote the place in memory, after its runtime
-    // root, and before a cleanup (task 19a).
+    // root, and before a cleanup.
     assert_eq!(
         Recorded {
             cleanup: with_cleanup().cleanup,
@@ -166,7 +166,7 @@ fn each_shape_reads_back_as_itself() {
 
 /// The state root that a record is bound to: the identity of its directory for a place in the
 /// state root, and the state root that wrote a place in the runtime root, which a text of version
-/// 1 or 2 does not hold (review SB-P-001). Break: read a place in memory with no state root as
+/// 1 or 2 does not hold. Break: read a place in memory with no state root as
 /// bound, or compare the identity of its directory.
 #[test]
 fn a_record_is_bound_to_the_state_root_that_wrote_it() {
@@ -229,7 +229,7 @@ fn a_runtime_root_of_the_state_root_is_not_written() {
 }
 
 /// The damage of version 2: a version that does not match the keys, a key of a runtime root for
-/// the state root or with no cleanup, half of a runtime root, and one key twice (review PI-P-004).
+/// the state root or with no cleanup, half of a runtime root, and one key twice.
 /// Break: drop the check of the one form, and the texts of the first four read; drop the check of
 /// a whole pair, and the half reads.
 #[test]
@@ -422,7 +422,7 @@ fn each_damage_reads_as_damage() {
 }
 
 /// Every proper prefix of a valid text is damage: the last line `complete = true` is the mark of
-/// a whole file, so a base record before its cleanup lines does not read either (review SR-P-008).
+/// a whole file, so a base record before its cleanup lines does not read either.
 /// Break: make `complete` optional.
 #[test]
 fn every_prefix_of_a_text_is_damage() {
@@ -491,13 +491,12 @@ fn random_recorded(rng: &mut rand::rngs::StdRng) -> Recorded {
             .then(|| BootId::from_bytes(rng.random()))
     };
     // A runtime root only where the writer gives one: for a place in the runtime root, and not
-    // from a file of version 1 (review PI-P-005).
+    // from a file of version 1.
     let runtime_root = |rng: &mut rand::rngs::StdRng, place: Place| match place.root() {
         Root::Runtime => rng.random::<bool>().then(|| identity(rng)),
         Root::State => None,
     };
-    // A state root only for a place in the runtime root, and not from a file of version 1 or 2
-    // (task 19a).
+    // A state root only for a place in the runtime root, and not from a file of version 1 or 2.
     let at = place(rng);
     let cleanup = rng.random::<bool>().then(|| {
         let old = place(rng);

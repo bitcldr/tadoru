@@ -1,6 +1,6 @@
 // RefusalLines and ListsReview of components/forms/list-parts.tsx, rendered: a refusal of a list
 // shows the words of the server, then the file and the setting that it names, each with its label,
-// so the two values never show as a bare line (03-design-system.md, "Words"). The review shows a
+// so the two values never show as a bare line. The review shows a
 // refusal that names no line of its list that way, above the list. Each assert compares a text or
 // a boolean, never an element.
 import assert from "node:assert/strict"

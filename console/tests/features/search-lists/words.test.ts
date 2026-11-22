@@ -14,7 +14,7 @@ import { PARITY_BLOCKLISTS_WORDS } from "../../fixtures/words/parity-blocklists.
 import { english, laterWord } from "../../helpers.ts"
 
 // A copy of the table "Words on the screen" of the search of the lists of the design page "The
-// Tools" of the console. The design leaves this repository (decision 918), so the test reads no
+// Tools" of the console. The design leaves this repository, so the test reads no
 // page of it. A change of the table changes the design page, this copy and common.json together.
 const WORDS: readonly (readonly [string, string])[] = [
   ["nav.tools", "Tools"],

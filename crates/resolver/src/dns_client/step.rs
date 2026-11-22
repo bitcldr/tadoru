@@ -1,6 +1,5 @@
 //! The steps that the attempts of the DNS client share: the deadline of each step, the count of
-//! what the attempt dropped, and the outcome of an error of a socket
-//! (`11-console-parity/03-dns-client.md`, tasks 6 and 7).
+//! what the attempt dropped, and the outcome of an error of a socket.
 
 use std::future::Future;
 use std::io::{self, ErrorKind};
@@ -56,7 +55,7 @@ pub(super) fn judged(
 
 /// Where the send ends the attempt, or `None` where the query went out in time. A send that the
 /// deadline cut, or that returned at the deadline or after it, is the timeout of the attempt, with
-/// what it dropped so far (reviews DU-A-002 and DT-A-001, decision 515). [`Timeout::NoTimeLeft`] is
+/// what it dropped so far. [`Timeout::NoTimeLeft`] is
 /// for an attempt that the deadline stops before its first step, and never for a step that it cuts.
 pub(super) fn after_send<T>(step: Within<io::Result<T>>, heard: &Heard) -> Option<AttemptOutcome> {
     match step {
@@ -120,7 +119,7 @@ pub(super) fn datagram_read_failed(kind: ErrorKind, heard: &Heard) -> AttemptOut
 
 /// The outcome of a connect of a stream that failed with `kind`. The kinds of a bind, a port in use
 /// or an address that this machine does not hold, are [`Local::Bind`], as the bind of a datagram
-/// socket gives them (review DT-A-007). The rest is [`socket_failed`].
+/// socket gives them. The rest is [`socket_failed`].
 pub(super) fn connect_failed(kind: ErrorKind, heard: &Heard) -> AttemptOutcome {
     match kind {
         ErrorKind::AddrInUse | ErrorKind::AddrNotAvailable => {

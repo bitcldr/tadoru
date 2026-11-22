@@ -1,5 +1,4 @@
-//! `PUT /api/blocking/sources/{id}/list`: the upload of a list file
-//! (`11-console-parity/02-allow-and-block-lists.md`, "The upload").
+//! `PUT /api/blocking/sources/{id}/list`: the upload of a list file.
 //!
 //! The route takes the text of a list, checks it as the pass reads it, and writes it into the config
 //! root as `blocklists/<id>.txt`, with its `[[source]]`, in one revision. It runs the parts of this
@@ -33,7 +32,7 @@ use crate::{ApiState, auth};
 /// The path of the route, as its row in the guard names it.
 pub const PATH: &str = "/api/blocking/sources/{id}/list";
 
-/// The largest body of an upload: the bound of a list file under `blocklists/` (ADR-337 point 2).
+/// The largest body of an upload: the bound of a list file under `blocklists/`.
 /// Its row in the guard bounds it, so a body one byte longer is a `413` before the handler.
 #[allow(clippy::cast_possible_truncation)]
 pub const UPLOAD_BODY: usize = config::MAX_LIST_FILE_BYTES as usize;
@@ -285,7 +284,7 @@ pub async fn upload(
     drop(snapshot);
     // With `accept`, the list is the one that `list-shrinks` named, and the continuity gate is not
     // asked again. Every other gate still is. Without it, the list is held to the set that serves
-    // the source now, as the pass holds it (decision 6).
+    // the source now, as the pass holds it.
     let continuity = match &asked.accept {
         Some(accepted) if accepted != text.checksum() => {
             return refused(&request, &asked.source, mismatch(accepted, text.checksum())).await;
@@ -414,7 +413,7 @@ async fn running_accept(
 
 /// The `422` of the upload is a `ListUnusable`, or a problem with no `gate` from the check of the
 /// configuration or of `accept`, and the `409` is a `ListShrinks` or another conflict, which the
-/// derive cannot say (review UR-A-001). `anyOf`, not `oneOf`: each of the two is a problem too, so
+/// derive cannot say. `anyOf`, not `oneOf`: each of the two is a problem too, so
 /// it matches both, and `oneOf` would refuse it.
 pub struct RefusalsAreEither;
 
@@ -480,7 +479,7 @@ async fn plan(
     let planning = tokio::task::spawn_blocking(move || {
         let owner = owner_of(&snapshot.blocking, &asked.source).map_err(|_| {
             // The route asked the same snapshot already, so this is a defect of this build. The
-            // refusal is not named, because its origin can be a URL (decision 478).
+            // refusal is not named, because its origin can be a URL.
             Problem::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal",

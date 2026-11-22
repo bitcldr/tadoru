@@ -6,7 +6,7 @@
 //! of the answer section is checked with them. Every revocation the set makes is read too. Each
 //! input runs twice, once under each `dnssec_sha1` word, so the SHA-1 algorithms reach the crypto.
 //!
-//! Besides never panicking, the check holds its bounds (ADR-048): no set spends more than
+//! Besides never panicking, the check holds its bounds: no set spends more than
 //! `per_set` crypto calls, and no resolution more than `calls` in all or `failures` that failed.
 
 #![no_main]

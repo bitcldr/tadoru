@@ -4,13 +4,13 @@
 //! where either names something, and else the bundle and the directories that `openssl-probe`
 //! finds. The read is this module's own, because the crate opens a file by its path with no
 //! check of its kind and reads it with no bound, so a FIFO in `SSL_CERT_FILE` stops the start of
-//! the server (review DG-Y-001). Here each file is opened without waiting, its kind and, on Linux,
+//! the server. Here each file is opened without waiting, its kind and, on Linux,
 //! its file system are read from the descriptor, and the read stops at a cap. A regular file of a
 //! file system of the kernel, such as sysfs, is refused, because its read can wait whatever the
-//! open said (review TB-X-001).
+//! open said.
 //!
 //! This module reads certificates and judges none. The TLS clients and their checks stay with
-//! the callers (`08-encrypted-transports/04-encrypted-forwarders.md`, "The trust store").
+//! the callers.
 //!
 //! On macOS and Windows with neither variable set, the store is the one of the platform, which
 //! `rustls-native-certs` reads with its trust settings. That read opens no PEM file, and the
@@ -375,7 +375,7 @@ impl Reading<'_> {
                 return;
             }
             // A file whose file system cannot be told could be one of those, so it is not read
-            // either (review TB-Y-001).
+            // either.
             Err(error) => {
                 self.problem(format!(
                     "the trust store file {} is not read, because its file system cannot be \
@@ -423,8 +423,7 @@ impl Reading<'_> {
     ///
     /// The words of a problem are a fixed kind and the number of the section, and never the
     /// error of the parser: it can hold the bytes of the line, such as those of a private key
-    /// in a file named by mistake, and the problems go to the log and to standard error
-    /// (review TB-Y-002).
+    /// in a file named by mistake, and the problems go to the log and to standard error.
     fn certificates(&mut self, path: &Path, contents: &[u8]) {
         for (at, section) in CertificateDer::pem_reader_iter(contents).enumerate() {
             match section {
@@ -528,7 +527,7 @@ fn open(path: &Path) -> std::io::Result<std::fs::File> {
 
 /// The name of the file system of the kernel that holds `opened`, where it is one. A regular
 /// file there can be anything the kernel makes it: a read of `/sys/power/wakeup_count` waits for
-/// the wakeup events to end, whatever `O_NONBLOCK` says (review TB-X-001). The descriptor is
+/// the wakeup events to end, whatever `O_NONBLOCK` says. The descriptor is
 /// asked, so a link such as `/proc/self/fd/3` to an ordinary file still reads.
 ///
 /// The magic numbers are those of `linux/magic.h`. A file system that a process serves, such as

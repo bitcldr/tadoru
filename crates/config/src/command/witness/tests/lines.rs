@@ -1,5 +1,5 @@
-//! The lines that the commands of `tadoru zone witness` print (task 13g of `01-serial-witness.md`),
-//! and the exit status of `accept` (ADR-312 Decision 3).
+//! The lines that the commands of `tadoru zone witness` print,
+//! and the exit status of `accept`.
 
 use state::{PastBoundRow, QuarantineRow, SettledCommand, WitnessFile, WitnessRows};
 
@@ -472,7 +472,7 @@ fn a_command_and_a_restore_each_name_who_settled() {
     );
 }
 
-/// The binary can open the witness while zone transfers stay shut (decision 91), so no line of a
+/// The binary can open the witness while zone transfers stay shut, so no line of a
 /// command says that an IXFR answers or that a secondary transfers: the whole-zone time is the
 /// deadline that the quarantine row records, and a fresh transfer is named only where a secondary
 /// transfers the zone from this node. Break: the words of B1 before review, "an IXFR answers with

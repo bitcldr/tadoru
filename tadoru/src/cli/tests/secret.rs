@@ -1,4 +1,4 @@
-//! Tests of `tadoru secret` with the server stopped (11.07 task 10): the lock and its words, the
+//! Tests of `tadoru secret` with the server stopped: the lock and its words, the
 //! owner rule, the bound state root, and the clear. The write, its reader and the terminal have
 //! their own files below.
 
@@ -76,7 +76,7 @@ fn names(path: &Path) -> Vec<String> {
 }
 
 /// A held lock with nobody on the socket is refused before anything is changed, and the words say
-/// what was seen (review SK-P-004). A server on the socket takes the change instead
+/// what was seen. A server on the socket takes the change instead
 /// (`secret_online.rs`). Break: the files changed under a held lock.
 #[test]
 fn a_held_lock_is_refused_with_what_was_seen() {
@@ -433,7 +433,7 @@ fn swap_link_after_the_check(roots: &Roots, to: &Path) {
 /// A descriptor of the lock file of the checked root that this process held before the lock, as
 /// one inherited on standard input, and a server that holds that root, are no proof: with the link
 /// of the state root moved to another root after the check, the lock is taken there, the clear is
-/// refused, and neither root changes (review SS-X-001). The control: with no swap, the held lock of
+/// refused, and neither root changes. The control: with no swap, the held lock of
 /// the server refuses it. Break: the proof by any descriptor of the lock file.
 #[test]
 fn a_descriptor_of_the_lock_file_held_before_is_no_proof() {
@@ -455,7 +455,7 @@ fn a_descriptor_of_the_lock_file_held_before_is_no_proof() {
 }
 
 /// A state root that root owns is refused to another user before anything is opened in it, by
-/// the descriptor that the command opened (review SS-A-009). It runs as another user only.
+/// the descriptor that the command opened. It runs as another user only.
 #[test]
 fn a_state_root_of_root_is_refused_to_another_user() {
     if rustix::process::geteuid().is_root() {

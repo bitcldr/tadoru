@@ -134,7 +134,7 @@ fn a_renewal_during_a_backup_keeps_the_certificate_that_serves() {
 }
 
 /// A `current` with two newlines at its end serves through `acme::Store`, so a backup takes it as a
-/// `current` at a whole certificate, with no report, and a restore serves it (review AB-X-104).
+/// `current` at a whole certificate, with no report, and a restore serves it.
 /// Break: take one newline off alone in the check of `current`; the backup then reports a
 /// `current` at nothing.
 #[test]

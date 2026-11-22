@@ -1,8 +1,8 @@
 //! The known lists: the table of published lists that the console offers in "Add a known list".
 //!
 //! The table is built into the server, and a release changes it. Nothing here fetches a list or
-//! reads a file, so whoever controls a host cannot choose the addresses that the console offers
-//! (ADR-337, decision 250). The route `GET /api/blocking/catalog` gives the table, with the id of a
+//! reads a file, so whoever controls a host cannot choose the addresses that the console offers.
+//! The route `GET /api/blocking/catalog` gives the table, with the id of a
 //! running source that reads each address.
 //!
 //! A test holds the rules that a test can hold: each entry is a `[[source]]` that
@@ -11,8 +11,7 @@
 //! and a real date that is not ahead, an allow list and no other list has the topic `fixes`, no
 //! text names a rival product, and the table holds [`MAX_LISTS`] entries at most. A test cannot prove that a list is a DNS list,
 //! that its publisher keeps it, or that its license lets a server read it. So the comment above
-//! each entry records the evidence, and the review of a change to the table reads it
-//! (`docs/11-console-parity/02-allow-and-block-lists.md`, "The catalog").
+//! each entry records the evidence, and the review of a change to the table reads it.
 //!
 //! Beside it, [`FORWARDERS`] is the table of public forwarders that the console offers in "Add a
 //! public forwarder", with its own rules (`forwarders.rs`).
@@ -169,7 +168,7 @@ pub const BLOCKLISTS: &[KnownList] = &[
     // - The license: https://github.com/hagezi/dns-blocklists/blob/main/LICENSE, the page that the
     //   header names. Zeus read it on 2026-11-09 with a web fetch: the GNU GPL version 3 of
     //   29 June 2007, with no notice of the project, no grant of a later version and no other terms.
-    //   So `GPL-3.0-only` (decisions 440 and 441).
+    //   So `GPL-3.0-only`.
     // - `subtree`: the same list written as `*.name` is `crates/blocklist/tests/lists/hagezi-pro.txt`,
     //   whose line 11 says "Syntax: Domains Wildcard (without subdomains)", and
     //   `crates/blocklist/tests/real_lists.rs` (about line 185) holds that the two spellings hold the
@@ -201,7 +200,7 @@ pub const BLOCKLISTS: &[KnownList] = &[
     // - The license: https://github.com/sjhgvr/oisd/blob/main/LICENSE, the page that the header
     //   names. Zeus read it on 2026-11-09 with a web fetch: the GNU GPL version 3 of 29 June 2007,
     //   with no notice of the project, no grant of a later version and no other terms. So
-    //   `GPL-3.0-only` (decisions 440 and 441).
+    //   `GPL-3.0-only`.
     // - `subtree`: lines 12 and 13 of the header say "All domains and their subdomains should be
     //   blocked", with the example of `example.com`, and `crates/blocklist/tests/real_lists.rs`
     //   (about line 204) holds that promise in the words of the header.

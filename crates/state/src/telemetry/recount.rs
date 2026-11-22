@@ -1,5 +1,5 @@
-//! The measure of the lists of the hours where their count is not known, off the writer thread
-//! (ADR-323): after the migration that adds the count, after a `VACUUM`, and after a count that
+//! The measure of the lists of the hours where their count is not known, off the writer thread:
+//! after the migration that adds the count, after a `VACUUM`, and after a count that
 //! fell below zero.
 //!
 //! `dbstat` reads every page of the lists, minutes of them at the top of `retention_mib`, and the
@@ -109,7 +109,7 @@ impl Recount {
     }
 
     /// Whether a recount reads on its own thread now, so its snapshot holds the write-ahead log:
-    /// it runs and has not ended (review LS-Y-001).
+    /// it runs and has not ended.
     pub(super) fn holds_the_log(&self) -> bool {
         self.running.is_some() && !self.ended()
     }

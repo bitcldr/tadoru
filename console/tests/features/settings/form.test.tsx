@@ -1,10 +1,10 @@
-// The settings form of features/settings/form.tsx, on the DNS page (docs/04-server/01-forms.md).
+// The settings form of features/settings/form.tsx, on the DNS page.
 // The focus: a refusal of a field opens the tab of the field and gives it the focus, a merge gives
 // the focus to the first choice of its first conflict, and a later click on another tab stays there.
 // The rule of the target is focusTarget of features/settings/focus.ts, with its own tests. These
 // tests hold the one effect of the form that runs it: the tab, the focus, and the ask that took the
 // focus last. Then the picker of the public forwarders, which no probe of the OpenAPI document holds
-// back (ADR-089).
+// back.
 import assert from "node:assert/strict"
 
 import { screen, waitFor, within } from "@testing-library/react"
@@ -25,7 +25,7 @@ import {
   serve,
 } from "../../render-page.tsx"
 
-// Each assert compares a text, never an element (06-typescript-style.md, "Tests").
+// Each assert compares a text, never an element.
 
 const words = (key: string) => String(english(key))
 const label = (key: string) => words(`settingsFields.server.${key}.label`)

@@ -1,5 +1,5 @@
-//! The check of `TADORU_COMMIT`, the commit that a build names for itself
-//! (`docs/10-web-console/02-session-and-node.md`). `build.rs` takes this file with `#[path]`, and
+//! The check of `TADORU_COMMIT`, the commit that a build names for itself.
+//! `build.rs` takes this file with `#[path]`, and
 //! the binary compiles it only for its tests, so the tests test the code that the build runs.
 
 /// The commit of the build, from the text of `TADORU_COMMIT`.

@@ -8,19 +8,16 @@
 //! client is in. A [`GroupName`] and a [`GroupId`] are the same pair for a group.
 //!
 //! The group names are here and what a group blocks is in `config`. A group carries
-//! compiled rules and a list of source ids, and `core` cannot name those types
-//! (`04-blocking-and-first-deploy/06-client-groups.md`).
+//! compiled rules and a list of source ids, and `core` cannot name those types.
 //!
 //! In `core` because `config` builds the table and `pipeline` reads it, and neither
-//! crate can name a type inside the other (`00-project/01-architecture.md`). The
+//! crate can name a type inside the other. The
 //! table is here and the file is in `config`, which is the same split `blocking.toml`
 //! already has with `blocklist`: the reader must not need to know the shape of a TOML
 //! file.
 //!
 //! What this file holds is the lookup and its invariants. What `config` holds is the
 //! refusals, because a message names the file, the setting and the clients.
-//!
-//! See `docs/04-blocking-and-first-deploy/05-client-identity.md`.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -34,8 +31,7 @@ use crate::Observed;
 /// One enum for the two, because the two names have one alphabet and one length. A
 /// caller says which kind it was reading, and this says what was wrong with it.
 ///
-/// A detail enum rather than a crate error, the same as `blocklist::IdProblem`
-/// (`06-rust-style.md`).
+/// A detail enum rather than a crate error, the same as `blocklist::IdProblem`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NameProblem {
     Empty,
@@ -62,7 +58,7 @@ impl core::fmt::Display for NameProblem {
 /// What a client is called.
 ///
 /// One word an operator reads: it names the client in `clients.toml`, the group it
-/// joins (`06-client-groups.md`), and the column a query log row carries. So it is
+/// joins, and the column a query log row carries. So it is
 /// checked like a name rather than kept as a string.
 ///
 /// The same alphabet as a blocklist source id, for one reason: a reader of a log
@@ -181,8 +177,8 @@ impl Default for ClientId {
 
 /// What a group of clients is called.
 ///
-/// A group is a policy with a name, and a client belongs to one
-/// (`06-client-groups.md`). The name reaches an operator in three places: the
+/// A group is a policy with a name, and a client belongs to one.
+/// The name reaches an operator in three places: the
 /// `[[group]]` block that declares it, the `group` key of a client that joins it, and
 /// the column a blocked query's log row carries.
 ///
@@ -320,7 +316,7 @@ pub struct WrittenTwice {
 /// addresses sorted. The fields are private, so a value always holds that order.
 ///
 /// Each list is empty for the `default` client, which is every query that no selector
-/// picks (`10-web-console/05-blocking-and-clients.md`).
+/// picks.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Selectors {
     addresses: Vec<IpAddr>,
@@ -349,7 +345,7 @@ impl Selectors {
 ///
 /// The fields are private, and the three `claim` methods refuse a key that is taken.
 /// So a value of this type holds one client per key in each table and a name for
-/// every id, however it was built (`06-rust-style.md`).
+/// every id, however it was built.
 ///
 /// A name for every id holds because [`ClientId::at`] is private to this crate. The
 /// ids another crate has are [`ClientId::FALLBACK`], which [`Default`] names, and what
@@ -381,7 +377,7 @@ pub struct Clients {
     /// Here rather than in a table of its own, because the two vectors have to be the
     /// same length and one owner is what makes that true. [`add`](Self::add) grows
     /// both, so every id this table names has a group, and a client that joins
-    /// nothing is in [`GroupId::DEFAULT`] (`06-client-groups.md`).
+    /// nothing is in [`GroupId::DEFAULT`].
     groups: Vec<GroupId>,
 }
 
@@ -427,7 +423,7 @@ impl Clients {
     /// subnet. `None` where neither holds it.
     ///
     /// Public for the blocking search, which has an address and no listener, so it reads no
-    /// `arrived_on` selector (`10-web-console/05-blocking-and-clients.md`).
+    /// `arrived_on` selector.
     pub fn of_address(&self, address: IpAddr) -> Option<ClientId> {
         if let Some(id) = self.exact.get(&address) {
             return Some(*id);
@@ -442,7 +438,7 @@ impl Clients {
     ///
     /// A resolver in front of this one sends every query from its own address, so every query
     /// from it looks like one client. A subnet it claimed, and this server trusts it to claim, is
-    /// the client behind it (ADR-033). The claim selects an exact address where it covers one
+    /// the client behind it. The claim selects an exact address where it covers one
     /// address, and otherwise a subnet at least as wide as the claim: a claimed `/24` falls in a
     /// written `/16` or `/24`, and not in a `/28`, because the claim does not say which `/28` it
     /// is. Then the client address that a trusted proxy or a load balancer named, by an exact
@@ -505,7 +501,7 @@ impl Clients {
     /// outside this crate cannot build the id of the third name, because
     /// [`ClientId::at`] is private to it, so a slice would make every caller zip two of
     /// them. A zip of two lists that drifted apart answers the shorter one and says
-    /// nothing, and the two lists here grow in one place (`06-client-groups.md`).
+    /// nothing, and the two lists here grow in one place.
     pub fn pairs(&self) -> impl Iterator<Item = (&ClientName, GroupId)> {
         self.names.iter().zip(self.groups.iter().copied())
     }
@@ -911,7 +907,7 @@ mod tests {
     }
 
     /// `default` is a name this type reads. The file is what refuses it, because
-    /// the refusal names the file and the client (`05-client-identity.md`).
+    /// the refusal names the file and the client.
     #[test]
     fn the_fallback_name_is_a_name_this_type_reads() {
         let name = ClientName::new(ClientName::FALLBACK).expect("a name");

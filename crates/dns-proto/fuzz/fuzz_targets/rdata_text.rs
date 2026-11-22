@@ -1,4 +1,4 @@
-//! Fuzz the text form of record data (RFC 1035 section 5.1), which a zone file holds (ADR-066).
+//! Fuzz the text form of record data (RFC 1035 section 5.1), which a zone file holds.
 //!
 //! The first two bytes of each input choose the type, and the rest is the text of the data, cut
 //! into words the way the tokenizer of `zone` cuts them: a space between words, a quote around a

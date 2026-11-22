@@ -1,6 +1,6 @@
-//! The reads of `auth.sqlite`, on blocking threads and a few at a time (ADR-336).
+//! The reads of `auth.sqlite`, on blocking threads and a few at a time.
 //!
-//! The store has one connection under one lock. A write, the cut of its log (ADR-328), a slow
+//! The store has one connection under one lock. A write, the cut of its log, a slow
 //! disk or a `tadoru accounts` command beside the server can hold that lock for seconds. A read
 //! on a worker of the runtime then holds the worker too, and DNS answers on the same workers. So
 //! every read of the store by the API goes through [`read`]: it waits for one of a few places,
@@ -50,7 +50,7 @@ impl Reads {
     /// store, so more places give no more reads a second, only more threads that wait.
     pub const AT_ONCE: usize = 16;
 
-    /// How long the reads of one request may wait, all together (ADR-336 point 4).
+    /// How long the reads of one request may wait, all together.
     ///
     /// It fits with the body and the change in [`crate::REQUEST_TIMEOUT`].
     pub const BUDGET: Duration = Duration::from_secs(3);

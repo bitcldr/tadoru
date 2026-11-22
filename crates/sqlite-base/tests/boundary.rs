@@ -1,6 +1,6 @@
 //! The crates that may name `sqlite-base`: `state` and `query-log` alone, the two crates that own a
 //! store. The open of this crate hands out a raw `rusqlite::Connection`, so a crate that names it
-//! could read or write a store that it does not own (ADR-378). Every manifest of the repository is
+//! could read or write a store that it does not own. Every manifest of the repository is
 //! read, the tables of the tests and of the fuzz workspaces included.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]

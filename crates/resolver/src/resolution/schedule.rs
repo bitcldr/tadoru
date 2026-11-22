@@ -18,8 +18,6 @@
 //!    for an exchange that was dropped before it ended.
 //!
 //! [`Schedule::finish`] says what the resolution answers where no attempt ended it.
-//!
-//! See `docs/11-console-parity/05-resolver-and-forwarders.md`, "The scheduler of a route".
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -173,7 +171,7 @@ pub(super) struct Schedule<'a> {
     /// the moved-to upstream twice and skipped the next one (R-UF-002).
     cursor: usize,
     /// Where the next attempt goes instead of the turn order, with the turn of its address,
-    /// after a connect found no socket left (`08-encrypted-transports/04-encrypted-forwarders.md`).
+    /// after a connect found no socket left.
     /// One place, because one attempt at a time can meet the shortage. Where two exchanges are out
     /// at once, the second move takes the place of the first.
     moved: Option<usize>,
@@ -276,7 +274,7 @@ impl<'a> Schedule<'a> {
         // share on a query that only takes one of the answers.
         //
         // Every upstream of the route rests and its probe is out, or not due: nothing is asked,
-        // and the question fails at once (`05-latency-based-selection.md`).
+        // and the question fails at once.
         let Some(mut order) = health.order(upstreams, started, Some(resolution.client.timeout()))
         else {
             return Err(UpstreamError::Resting);
@@ -619,10 +617,10 @@ impl<'a> Schedule<'a> {
             // So does each error of the peer of an encrypted upstream: a failed handshake, a
             // refused certificate, a lost connection, a key still down after a failed connect,
             // a broken DoQ stream and an HTTP failure. So does a refusal of the proxy of its route,
-            // which the pool rests for 5 seconds as it rests a failed connect
-            // (`11-console-parity/08-outbound-proxy.md`). Without a sample, an upstream with a bad
-            // certificate keeps none, and `choose` puts it first in every resolution
-            // (`08-encrypted-transports/04-encrypted-forwarders.md`). `Busy` and
+            // which the pool rests for 5 seconds as it rests a failed connect.
+            // Without a sample, an upstream with a bad
+            // certificate keeps none, and `choose` puts it first in every resolution.
+            // `Busy` and
             // `NoSocketsLeft` are shortages on this machine, and they record nothing.
             Err(
                 UpstreamError::TimedOut { .. }
@@ -648,7 +646,7 @@ impl<'a> Schedule<'a> {
             // A route that this transport does not take: a name on a direct route, or a route
             // through a proxy for UDP, the TCP of one query, DoQ or HTTP/3. Nothing was sent, so
             // there is no sample and no rest, but the attempt is counted against its upstream, so
-            // the refusal shows in `dns_upstream_chosen_total` (`08-outbound-proxy.md`).
+            // the refusal shows in `dns_upstream_chosen_total`.
             Err(UpstreamError::Unrouted { .. }) => health.count(target, protocol.label()),
             // Everything else says nothing about how fast this upstream is.
             Err(_) => {}
@@ -755,7 +753,7 @@ impl<'a> Schedule<'a> {
     /// It takes `exchange`, the future of the attempt, and drops it first, so the count of what
     /// left is read after every query the drop gives back went back, and never before. Before the
     /// drop it marks the exchange settled, so a DoT connection that holds its written query does
-    /// not count it toward its drain before the timeout of the attempt (task 6).
+    /// not count it toward its drain before the timeout of the attempt.
     pub(super) fn lose(
         &mut self,
         attempt: &Attempt<'a>,
@@ -957,7 +955,7 @@ mod tests {
     }
 
     /// An attempt marks its upstream as losing large datagrams only where its wait was a whole
-    /// timeout (decision 433). Under a bound of 150 ms from the caller, as a later half of a chase
+    /// timeout. Under a bound of 150 ms from the caller, as a later half of a chase
     /// has, the attempt of 300 ms is cut, the question fails, and the silent upstream is not
     /// marked. With no bound, its first attempt waits the whole 300 ms and marks it. Break: give
     /// every attempt `uncut`, and the cut attempt marks the upstream.

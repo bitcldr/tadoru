@@ -1,8 +1,7 @@
 //! The TLS clients of the encrypted upstreams, one per application protocol.
 //!
 //! The binary reads the trust store of the machine and hands the roots here, so this crate reads
-//! no file. Feature 01 made the same split for the server certificate
-//! (`08-encrypted-transports/04-encrypted-forwarders.md`).
+//! no file. Feature 01 made the same split for the server certificate.
 
 use std::sync::Arc;
 

@@ -17,7 +17,7 @@ fn stops(decision: &Decision, part: &str) -> bool {
 }
 
 /// Each case of a pending row at sequence 3 of journal 1, against a journal that holds the frames
-/// 1 and 2 of another command and then what the case says (ADR-095 Decision 6 step 1, ADR-170).
+/// 1 and 2 of another command and then what the case says.
 /// A journal that the running revision does not read keeps the row for a later build. A cut below
 /// the place settles it `unknown` before a file that does not read keeps it pending (R8AA-006 g).
 #[test]

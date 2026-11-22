@@ -25,8 +25,6 @@
 //! The text here is the source of the documentation, not a serialization of a
 //! struct: a serialized struct loses the comments, and the comments are the
 //! reason to open the file.
-//!
-//! See `docs/03-config-store-and-api/01-storage-roots.md`.
 
 /// A config file this server writes on a first boot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2217,7 +2215,7 @@ mod tests {
     /// above it, so a paragraph of a setting with no line of its own, such as
     /// `forwarder_retries`, is not read as the prose of the setting below it. A paragraph of one
     /// setting is one run of `#:` lines, `#:` alone between its parts. Review found the prose of
-    /// `latency_alpha` holding the ranges of the two paragraphs above it (FT-A-005).
+    /// `latency_alpha` holding the ranges of the two paragraphs above it.
     fn prose_above(text: &str, setting: &str) -> Option<String> {
         let lines: Vec<&str> = text.lines().collect();
         let at = lines

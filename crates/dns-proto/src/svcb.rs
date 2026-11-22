@@ -306,8 +306,8 @@ fn bounded_len(start: usize, lens: impl IntoIterator<Item = usize>) -> Option<us
 /// `params` rise by key, which the reader and [`ServiceBinding::new`] hold, and so do the keys of
 /// `mandatory`, which [`untyped_fits`] holds. So one walk over both lists finds each listed key,
 /// and the work is linear in the data. A search of every parameter for each listed key was
-/// quadratic: 10,000 parameters, all listed, took 50 million steps for one record of a reply
-/// (review RL-P-001). A listed key out of order is reported as unlisted, so a list that breaks the
+/// quadratic: 10,000 parameters, all listed, took 50 million steps for one record of a reply.
+/// A listed key out of order is reported as unlisted, so a list that breaks the
 /// order fails closed.
 fn consistent(priority: u16, params: &[SvcParam<'_>]) -> Result<(), SvcbError> {
     if priority == 0 {
@@ -1334,7 +1334,7 @@ mod tests {
 
     /// A `mandatory` that lists each of 10,000 keys of a record of 60,007 octets is checked in one
     /// walk of both lists: at most a step for each parameter and each listed key, 20,001 in all. A
-    /// search of every parameter for each listed key took about 50 million (review RL-P-001). The
+    /// search of every parameter for each listed key took about 50 million. The
     /// reader and the constructor each walk once, and a last key that the record lacks is still
     /// found.
     #[test]
@@ -1386,7 +1386,7 @@ mod tests {
     }
 
     /// An HTTPS record whose `ipv4hint` fills the data, 16,382 addresses in 65,535 octets, writes a
-    /// text of about 236,000 octets that reads back to the same record (review RL-A-002).
+    /// text of about 236,000 octets that reads back to the same record.
     #[test]
     fn a_full_ipv4hint_reads_back_from_its_text() {
         let addresses: Vec<Ipv4Addr> = (0..16_382_u32)
@@ -1565,7 +1565,7 @@ mod tests {
     fn seeds_for_the_svcb_parse_target() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/svcb_parse");
         // The long `mandatory` of the walk in linear steps, so a campaign starts from the largest
-        // record that the check of self-consistency walks (review RL-P-001).
+        // record that the check of self-consistency walks.
         let long = ("mandatory_long", long_mandatory(10_000));
         let seeds = vectors()
             .into_iter()

@@ -1,13 +1,12 @@
-//! `DELETE /api/blocking/sources/{id}/list`: the delete of an uploaded list and of its source
-//! (`11-console-parity/02-allow-and-block-lists.md`, "The list file of a source: read and delete").
+//! `DELETE /api/blocking/sources/{id}/list`: the delete of an uploaded list and of its source.
 //!
 //! One command of the write path, named by the id alone, against the revision that the route read:
 //! the `DeleteFile` of `blocklists/<id>.txt` and the `[[source]]` array without the source, in one
 //! revision. [`deletion`] builds the change from the snapshot and touches no file, and the applier
-//! checks the configuration that it makes, the groups of `clients.toml` among it (review LD-P-002).
+//! checks the configuration that it makes, the groups of `clients.toml` among it.
 //! Every refusal of the route goes through the keyed refusal of the write path, so a retry of its
 //! key gets the same words. The route answers from [`Landed`] alone, as the upload does, and no
-//! answer names the config root or the state root (review LD-P-004).
+//! answer names the config root or the state root.
 
 use std::path::PathBuf;
 
@@ -140,7 +139,7 @@ pub async fn delete_list_file(
     client: crate::guard::Client,
     path: Result<Path<String>, PathRejection>,
 ) -> Response {
-    // The id, for the words that the delete built itself on a keyed repeat (review LD-H-001).
+    // The id, for the words that the delete built itself on a keyed repeat.
     let id = path
         .as_ref()
         .ok()
@@ -234,13 +233,13 @@ fn applied_answer(applied: &config::Applied) -> Response {
 
 /// The words of a refusal of the check of the configuration or of the binary, first time: they
 /// can name any file of the machine, such as a certificate under `/etc` (review LD-001). The
-/// history of the revisions keeps them with no root (decision 539), and no log line quotes them
-/// (task 8s). The `setting` of the answer still says which setting refused it.
+/// history of the revisions keeps them with no root, and no log line quotes them.
+/// The `setting` of the answer still says which setting refused it.
 const CHECK_REFUSED: &str = "the check of the configuration refused the configuration without \
                              this list. The setting of this answer names what refused it, and \
                              GET /api/revisions shows why";
 
-/// The words of a keyed repeat of a refusal that the delete did not word itself (decision 543).
+/// The words of a keyed repeat of a refusal that the delete did not word itself.
 const REFUSED_BEFORE: &str = "a delete with this Idempotency-Key was refused before. \
                               GET /api/revisions shows why. Send it again with a new key, or with \
                               none, to read the refusal again";
@@ -287,7 +286,7 @@ fn without_roots(mut problem: Problem, state: &ApiState, id: Option<&SourceId>) 
 }
 
 /// Whether `words`, of a refusal that the ledger kept, are whole words that the delete built itself
-/// for source `id`, with each field what the delete puts there (review LD-H-001). Three forms, those
+/// for source `id`, with each field what the delete puts there. Three forms, those
 /// of [`deletion`] and of `owner::Unowned::problem` for a delete:
 ///
 /// - `revision <digits> names no source <id> and holds no file at blocklists/<id>.txt`

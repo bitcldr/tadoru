@@ -1,10 +1,9 @@
-//! The branch of opcode 5: an RFC 2136 update, read and judged before it reaches the zone
-//! (`09-authoritative-zones/05-dynamic-updates.md`).
+//! The branch of opcode 5: an RFC 2136 update, read and judged before it reaches the zone.
 //!
 //! `DnsService::handle` sends an update here before `Message::parse`, which refuses an A record
 //! with no data, the record that every deletion of class ANY carries. This module reads the update,
 //! finds the zone of its zone section, and checks the policy and the transport. A zone that is
-//! stopped or frozen answers here too (`09-authoritative-zones/06-freeze-thaw.md`). The channel to
+//! stopped or frozen answers here too. The channel to
 //! the command applier takes an update that passes every check, over the channel that the binary
 //! sets with `DnsService::with_updates`. Without one, such an update is answered NOTIMP.
 
@@ -75,7 +74,7 @@ pub struct UpdateAnswer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpdateExtended {
     /// The zone was frozen when the applier took the update, after the query path let it in: code
-    /// 18 with the text [`FROZEN`], as the refusal before the queue (`06-freeze-thaw.md`).
+    /// 18 with the text [`FROZEN`], as the refusal before the queue.
     Frozen,
 }
 
@@ -492,7 +491,7 @@ impl UpdateQueue {
     }
 
     /// How many updates of `zone` hold a place: sent, waiting in the channel, or being applied. A
-    /// freeze of the zone waits until it is none (`06-freeze-thaw.md`).
+    /// freeze of the zone waits until it is none.
     pub fn waiting(&self, zone: &ZoneId) -> usize {
         held_queues(&self.queues)
             .waiting
@@ -621,11 +620,11 @@ pub(crate) enum Verdict {
     /// The zone is held and names the sender in a rule, and the policy or the transport refuses
     /// the update. Code 18 names the reason over a connection.
     Prohibited,
-    /// The policy lets the update in, and the zone is stopped (ADR-078), so it takes no update in
+    /// The policy lets the update in, and the zone is stopped, so it takes no update in
     /// this process. The answer is SERVFAIL, the code that the command applier gives such an
     /// update, and the update never reaches the channel, so the applier writes no row for it.
     Stopped,
-    /// The policy lets the update in, and the zone is frozen (`06-freeze-thaw.md`), so it takes no
+    /// The policy lets the update in, and the zone is frozen, so it takes no
     /// update until its thaw. The answer is REFUSED, with code 18 and the text [`FROZEN`] over a
     /// connection. The update never reaches the channel, so the applier writes no row for it.
     Frozen,
@@ -657,7 +656,7 @@ impl Verdict {
 /// names it: NOTAUTH below the apex, and code 18 at it. Every other sender gets the REFUSED of a
 /// name outside every zone. Review found code 18 going to every sender at a held apex.
 ///
-/// A sender outside `query_from` (`08-zone-defaults.md`) is a stranger whatever the rules say: it
+/// A sender outside `query_from` is a stranger whatever the rules say: it
 /// may not ask the zone, so it learns nothing of it from an update either. Review found the update
 /// path answering such a sender NOTAUTH, code 18 and the results of its prerequisites.
 fn zone_verdict(
@@ -671,7 +670,7 @@ fn zone_verdict(
     }
     // A zone turned off at the name of the zone section is held and answers no name, so the update
     // is one of a name outside every zone. Before the zone above it, whose rule would otherwise
-    // read the update as one below its apex (`09-authoritative-zones/07-zone-types.md`). Review
+    // read the update as one below its apex. Review
     // found NOTAUTH there.
     if zones.turned_off_at(&section.name).is_some() {
         return Err(Verdict::Refused);
@@ -691,7 +690,7 @@ fn zone_verdict(
     }
 }
 
-/// Whether `client` may ask `zone`, by `query_from` (`09-authoritative-zones/08-zone-defaults.md`):
+/// Whether `client` may ask `zone`, by `query_from`:
 /// inside the list of the zone's own `zone.toml`, and else inside `query_from`, the list of
 /// `[zones]`. The address is read canonical, as the access list and the table of clients read it,
 /// so an IPv4 client that a dual-stack socket gives as `::ffff:192.0.2.1` is `192.0.2.1`. The
@@ -742,7 +741,7 @@ pub(crate) fn unread(
 ///
 /// The zone section decides first ([`zone_verdict`]). At a held zone, a sender that a rule names
 /// is held to the policy. An update over DNS over HTTPS is refused, because the address of its
-/// sender can come from a header of a proxy, which is a claim rather than a handshake (ADR-071).
+/// sender can come from a header of a proxy, which is a claim rather than a handshake.
 /// An update that the policy lets in gets SERVFAIL where the zone is stopped, and REFUSED where it
 /// is frozen, in the order of the command applier. A stopped zone is never frozen
 /// (`Zone::with_frozen`), so the order of the two only follows the applier.
@@ -822,7 +821,7 @@ pub(crate) fn result_of(verdict: Verdict, rcode: Rcode) -> UpdateResult {
 /// update that did not read. Type 6, SOA, which is the type of every zone section that reads, and
 /// the code and the Extended DNS Errors of the answer. `source` is `local`, because this server
 /// answered, and `policy` is `applied`, which means nothing for an update: blocking reads no
-/// update. The redaction happens here, as for a question (`12-privacy-levels.md`).
+/// update. The redaction happens here, as for a question.
 pub(crate) fn row(
     update: Option<&Update<'_>>,
     answer: &[u8],
@@ -1640,7 +1639,7 @@ mod tests {
     }
 
     /// The answer of an UPDATE over UDP offers `edns_answer_payload` in its OPT record, under the
-    /// cap of the listener, as every answer does (`11-console-parity/06-transport-settings.md`).
+    /// cap of the listener, as every answer does.
     #[tokio::test]
     async fn the_answer_of_an_update_offers_the_setting() {
         let service = DnsService::new().with_zones(zones());
@@ -2369,7 +2368,7 @@ mod tests {
     }
 
     /// An update that the policy lets in over TCP, TLS and DoQ is refused over DoH on HTTP/2 and on
-    /// HTTP/3 alike, because a proxy in front names its sender (ADR-071, decision 678). Break: the
+    /// HTTP/3 alike, because a proxy in front names its sender. Break: the
     /// refusal of `judge` that reads `== Transport::Https`, and HTTP/3 is let in.
     #[test]
     fn an_update_over_either_version_of_doh_is_prohibited() {

@@ -5,8 +5,7 @@
 //! ask `dig` skip where it is not on the path, and fail there where `TADORU_REQUIRE_DIG` is set.
 //!
 //! The zone holds 24 hosts beside its SOA and NS: a difference fits only where the zone outweighs
-//! two SOA records and twice what it deletes, and a zone of three records holds none
-//! (`03-ixfr.md`, "The bounds").
+//! two SOA records and twice what it deletes, and a zone of three records holds none.
 
 // A test panics where a program would answer, and that is the point of `expect` here: the message
 // says which step of the setup failed.
@@ -447,7 +446,7 @@ fn a_hand_edit_while_the_server_runs_gives_one_difference() {
 /// The history of `lab.test` in a data directory at serials 100 and 101, one start each, with the
 /// server stopped after it. Where `covered`, the first start runs with no zone, so the witness
 /// exists before the zone first serves, and its row is covered (IX15-P-001); else the zone is in
-/// the config root at the first start, which seeds its row and marks it uncovered (decision 122).
+/// the config root at the first start, which seeds its row and marks it uncovered.
 fn served_twice(covered: bool) -> (tempfile::TempDir, String) {
     let dir = data_dir();
     let mut run = 1;

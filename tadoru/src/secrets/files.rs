@@ -410,7 +410,7 @@ impl Files {
             Err(failed) => return Err(failed),
         };
         // A directory is judged on the descriptor that was opened, whoever made it, and never
-        // changed (decision 610). One that a umask narrowed, or that another process put at the
+        // changed. One that a umask narrowed, or that another process put at the
         // name after the mkdir, is refused with its word and left as it is.
         let directory = File::from(descriptor);
         let metadata = directory

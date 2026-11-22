@@ -1,7 +1,7 @@
-//! The file of the zone clock, `STATE_ROOT/aging.clock`, at version 1 (ADR-156 point 10).
+//! The file of the zone clock, `STATE_ROOT/aging.clock`, at version 1.
 //!
 //! It holds the time of the file, the running mark and the hold. The time is the start of an open
-//! outage of expiry, and otherwise the last time of the clock (ADR-355). The server writes it whole:
+//! outage of expiry, and otherwise the last time of the clock. The server writes it whole:
 //! `aging.clock.new`, a sync, a rename over the file and a sync of the directory. The name of the
 //! `.new` is fixed, because a start reads one that it finds as a crash during a write. The graces of
 //! aging add their fields as version 2 (task A6a of `10-dynamic-updates-later.md`).
@@ -29,7 +29,7 @@ pub const DAMAGED: &str = "aging.clock.damaged";
 /// The one version that this build reads and writes.
 const VERSION: i64 = 1;
 
-/// The mode of the file: no secret is in it (`05-storage-layout.md`).
+/// The mode of the file: no secret is in it.
 const MODE: u32 = 0o644;
 
 /// The longest file that reads. A file of version 1 is about 200 bytes.
@@ -306,7 +306,7 @@ pub fn write(state_root: &Path, stored: &Stored) -> Result<(), Unwritten> {
         .map_err(|error| Unwritten::new(Failed::DirectorySync, error))
 }
 
-/// A write of the file of the clock that failed, and the step where it failed (review ZC3-P-004).
+/// A write of the file of the clock that failed, and the step where it failed.
 #[derive(Debug, thiserror::Error)]
 #[error("{error}")]
 pub struct Unwritten {
@@ -384,7 +384,7 @@ impl Unwritten {
     }
 
     /// The sentence of a refused resume, the same in the answer of the route and in the command
-    /// with the server stopped (review ZC3-A-007).
+    /// with the server stopped.
     pub fn still_held(&self) -> String {
         format!(
             "{}, so the zone clock still holds until a resume",
@@ -450,8 +450,8 @@ fn stage(state_root: &Path, new: &Path, bytes: &[u8]) -> Result<(), FileError> {
 }
 
 /// Move a file that did not read to `aging.clock.damaged`, replacing an older copy, and sync the
-/// directory. A file that is already gone has nothing to move, so the sync and the write go on
-/// (review ZC2-A-001). A failure of the rename moves nothing, and names the copy where the copy is
+/// directory. A file that is already gone has nothing to move, so the sync and the write go on.
+/// A failure of the rename moves nothing, and names the copy where the copy is
 /// in the way. A failure of the sync comes after the rename: the file is then aside, and a power
 /// loss can bring it back.
 pub(super) fn set_aside(state_root: &Path) -> Result<(), Aside> {
@@ -543,7 +543,7 @@ fn step(step: WriteStep, state_root: &Path) -> std::io::Result<()> {
 }
 
 /// The failures of a test that hold for one state root alone, so a write on another thread, such
-/// as the blocking pool of a route, meets them, and a test beside it does not (review ZC3-P-006).
+/// as the blocking pool of a route, meets them, and a test beside it does not.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub(super) mod by_root {
     use std::path::{Path, PathBuf};

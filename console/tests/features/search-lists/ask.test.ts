@@ -27,7 +27,7 @@ test("searchParams keeps the tab of the rules, and drops a tab that the page doe
 })
 
 // "Search" with the fields of the address searches again in place. It drops the tab, so the new
-// answer opens on the tab of its own rule (decision 214).
+// answer opens on the tab of its own rule.
 test("searchMove searches the same fields again, and drops the tab of the address", () => {
   const view = { name: "ads.example.com", device: "192.168.1.20", tab: "lists" as const }
   assert.deepEqual(searchMove(view, { name: "ads.example.com", device: "192.168.1.20" }), {

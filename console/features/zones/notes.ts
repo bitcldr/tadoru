@@ -46,7 +46,7 @@ export function notesOfLine(line: RecordLine | undefined): Notes {
 // keeps the value of the read.
 export function notesAfter(read: Notes, notes: NoteChange | undefined, carried: boolean): Notes {
   const base = carried ? NO_NOTES : read
-  // An edit of data with no notes gives its new line none (review RN4-A-001).
+  // An edit of data with no notes gives its new line none.
   if (notes === undefined) return base
   return {
     comment: notes.comment === undefined ? base.comment : notes.comment,
@@ -119,7 +119,7 @@ export function expirySeconds(text: string): number | null {
 // The expiry time that the fields give, over the read. The field shows
 // minutes, and a time of the read can hold seconds. A local time can also
 // come twice when the clock goes back. So a text that is the text of the read
-// keeps the time of the read, to the second (review RN-A-005).
+// keeps the time of the read, to the second.
 function expiryOf(read: Notes, field: ExpiryField): number | null {
   switch (field.kind) {
     case "keep":
@@ -129,7 +129,7 @@ function expiryOf(read: Notes, field: ExpiryField): number | null {
     case "set":
       if (read.expiresAt !== null && field.text === expiryFieldText(read.expiresAt)) return read.expiresAt
       // A text that does not read is never a clear: it keeps the time of the
-      // read, and noteErrors refuses it (review RN7-A-001).
+      // read, and noteErrors refuses it.
       return expirySeconds(field.text) ?? read.expiresAt
   }
 }
@@ -169,7 +169,7 @@ export function noteErrors(read: Notes, fields: NoteFields, full: boolean, now: 
   const field = fields.expiry
   if (field.kind === "set" && expirySeconds(field.text) === null && !keepsRead(read, field.text)) {
     // A half-typed field gives no text, and a time that the clock of this
-    // computer does not hold gives no seconds (reviews RN7-A-001, RN7-A-002).
+    // computer does not hold gives no seconds.
     errors.expiry = phraseOf(field.text === "" ? "zones.notes.expiryIncomplete" : "zones.notes.expiryUnread")
   } else if (typeof change?.expires_at === "number") {
     if (change.expires_at > MAX_EXPIRY) errors.expiry = phraseOf("zones.notes.expiryFar")
@@ -214,7 +214,7 @@ export type NoteLine =
 // the read, in seconds since 1970. `gone` is a row whose notes leave with it:
 // a removal, a replace, or new data that another served record has, which
 // keeps its own notes. Its values of the read show struck through, and
-// nothing new (reviews RN6-A-004 and RN6-A-005).
+// nothing new.
 export function noteLines(read: Notes, edit: RecordEdit | undefined, readAt: number, gone = false): NoteLine[] {
   if (gone) {
     const lines: NoteLine[] = []
@@ -249,7 +249,7 @@ export function utcText(seconds: number): string {
 // True where the record dialog takes a comment and an expiry time. A row that
 // leaves with a replace of its set takes them only with new data: the add of
 // the new data keeps the new record, so its notes go with it, and each value
-// is judged as any carried one (review RN4-A-002). Without new data, the row
+// is judged as any carried one. Without new data, the row
 // leaves, and a note of it would be refused as `absent`.
 export function takesNotes(leaves: boolean, full: boolean): boolean {
   return !leaves || full
@@ -257,7 +257,7 @@ export function takesNotes(leaves: boolean, full: boolean): boolean {
 
 // The blanks of the server between the words of a comment: a space, a tab
 // and a carriage return. Other white space, such as a no-break space, is text
-// of the comment (review RN4-A-007).
+// of the comment.
 const BLANKS = /[ \t\r]+/
 
 // The comment without the spaces at its ends, which the server refuses. Other

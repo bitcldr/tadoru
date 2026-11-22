@@ -9,9 +9,7 @@
 //! leaves the file's comments and layout alone, and `PUT` with the file's text
 //! replaces the whole thing. There is no `PUT` of a JSON object, and that is
 //! deliberate: writing every setting out actively would stop an upgrade's improved
-//! default from ever reaching anybody (`01-storage-roots.md`).
-//!
-//! See `docs/03-config-store-and-api/09-http-api.md`.
+//! default from ever reaching anybody.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -120,7 +118,7 @@ pub fn router() -> Router<ApiState> {
             "/blocking/sources/{id}/accept",
             post(accept_blocklist_source),
         )
-        // One list file, which no other route of the blocking takes (ADR-337 point 9).
+        // One list file, which no other route of the blocking takes.
         .route(
             "/blocking/sources/{id}/list",
             put(crate::list_upload::route::upload)
@@ -172,7 +170,7 @@ pub fn router() -> Router<ApiState> {
             post(crate::zone_records::import::merge),
         )
         .route("/zones/{id}/export", get(crate::zones::export))
-        // One master file, which no other route takes (ADR-150).
+        // One master file, which no other route takes.
         .route(
             "/zones/{id}/import",
             put(crate::zone_import::import)
@@ -282,24 +280,24 @@ pub struct Health {
     /// It does not depend on `blocking`, which is absent where no task keeps the lists current.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocking_disabled: Option<BlockingState>,
-    /// What DNSSEC validation is doing, where it is on
-    /// (`07-dnssec-validation/01-chain-of-trust.md`). Absent where no route validates, and before
+    /// What DNSSEC validation is doing, where it is on.
+    /// Absent where no route validates, and before
     /// the first probe of a start finishes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dnssec: Option<DnssecHealth>,
-    /// How far the server trusts the wall clock for DNSSEC
-    /// (`07-dnssec-validation/05-clock-sanity-gate.md`). Present on every running server, in
+    /// How far the server trusts the wall clock for DNSSEC.
+    /// Present on every running server, in
     /// every state, whether or not anything validates.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clock: Option<ClockHealth>,
-    /// Each certificate that the encrypted listeners serve, or wait for
-    /// (`08-encrypted-transports/01-dot.md`, `06-acme.md`). Absent where `node.toml` names no
+    /// Each certificate that the encrypted listeners serve, or wait for.
+    /// Absent where `node.toml` names no
     /// certificate files and no ACME names.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub certificates: Vec<CertificateHealth>,
     /// The encrypted endpoints this node names to a client that asks plain DNS for
-    /// `_dns.resolver.arpa`, and why it names none where it does not
-    /// (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`). Absent where
+    /// `_dns.resolver.arpa`, and why it names none where it does not.
+    /// Absent where
     /// `node.toml` names no `tls_server_name`, turns `advertise_encrypted` off, or names no
     /// address in `tls_listen`, `https_listen`, `quic_listen` or `http3_listen`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -324,8 +322,8 @@ pub struct Health {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<SecretHealth>,
     /// Each served listener with a device whose sockets do not all hold the index of the device
-    /// of the name of its entry, as the server last read them, every 10 seconds
-    /// (`11-console-parity/06-transport-settings.md`). It lists the faults that a read saw, not
+    /// of the name of its entry, as the server last read them, every 10 seconds.
+    /// It lists the faults that a read saw, not
     /// every listener. A socket on an index that no device has takes no query. A restart binds the
     /// device of the name, once a device has it.
     /// It gives the kernel index of the device of the sockets, the index of the device that has
@@ -335,12 +333,12 @@ pub struct Health {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub listener_devices: Vec<crate::listener_device_health::ListenerDeviceHealth>,
     /// The state of the query log: `opening` while the database opens, `ready` once it is open,
-    /// and `off` when it did not open or this build has no query log
-    /// (`10-web-console/06-query-log.md`). The server answers DNS in all three. A write that
+    /// and `off` when it did not open or this build has no query log.
+    /// The server answers DNS in all three. A write that
     /// fails after `ready` shows as lost rows in the server log, not in this field.
     pub query_log: QueryLogHealth,
     /// Where the query log is asked to run and where it runs, and why it is off, full,
-    /// unmeasured, started empty or beside an old copy (`11-console-parity/04-logs-and-stats.md`).
+    /// unmeasured, started empty or beside an old copy.
     /// Absent on the answer that needs no credential, and where this build has no query log.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
@@ -519,7 +517,7 @@ pub enum ZoneHealthState {
     /// files.
     Unsettled,
     /// As before: a freeze stands, so the operator can edit its files, and it takes no update
-    /// until its thaw (`09-authoritative-zones/06-freeze-thaw.md`).
+    /// until its thaw.
     Frozen,
 }
 
@@ -913,7 +911,7 @@ pub struct Liveness {
 /// server is up. On a TCP door, a caller with no credential gets `Liveness` alone, and the
 /// whole report needs a credential of any role. A credential that proves nobody is 401 there,
 /// and a dead session cookie is cleared, so a monitor with a revoked token fails loudly. The
-/// socket answers the whole report to every caller (`10-web-console/01-console-listener.md`).
+/// socket answers the whole report to every caller.
 #[utoipa::path(
     get,
     path = "/api/health",
@@ -958,8 +956,7 @@ async fn health(
     let snapshot = state.live.snapshot();
 
     // On a blocking thread, because SQLite is synchronous. One row, found by an
-    // index, so a monitoring system polling this costs almost nothing
-    // (`08-state-stores.md`).
+    // index, so a monitoring system polling this costs almost nothing.
     let config = std::sync::Arc::clone(&state.config);
     let refused = tokio::task::spawn_blocking(move || config.last_failure()).await;
     let last_failure = match refused {
@@ -1009,7 +1006,7 @@ async fn health(
         .map(|gate| seconds(gate.report(wall, instant).floor));
     let zones = with_frozen(&snapshot.zones, zones, seconds(wall), floor);
     // The state of the query log and its reports in one read, so `query_log` and `telemetry`
-    // never disagree (review QP-X-101).
+    // never disagree.
     let reports = state.queries.as_deref().map(state::TelemetryStore::reports);
     Json(Health {
         live: true,
@@ -1575,7 +1572,7 @@ async fn blocking_sources(
     drop(snapshot);
 
     // No entity tag: the reports move with each pass and with no new revision, and a strong tag
-    // says that the bytes stay the same (ADR-099). A tag carried the revision here before.
+    // says that the bytes stay the same. A tag carried the revision here before.
     Json(reports).into_response()
 }
 
@@ -1653,7 +1650,7 @@ pub(crate) fn last_attempt_of(attempt: &blocklist::record::Attempt) -> LastAttem
 ///
 /// One pass at a time, so a refresh asked for while a sweep runs is refused rather than queued: a
 /// caller who waited would hold this request open for as long as a sweep takes, and the pass that is
-/// running is doing what they asked (ADR-031).
+/// running is doing what they asked.
 ///
 /// The answer is the row this source has afterwards, which is the same shape `GET
 /// /api/blocking/sources` gives. A caller that asked for a refresh wants to know what it did.
@@ -1768,7 +1765,7 @@ async fn pass_over_one(
     asked: Asked,
 ) -> axum::response::Response {
     // A change rather than a read: it fetches, it publishes, and it writes a record. So the role has
-    // to be one that may write, and the kernel's word on the socket counts for that here (ADR-031).
+    // to be one that may write, and the kernel's word on the socket counts for that here.
     let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
@@ -1828,7 +1825,7 @@ async fn pass_over_one(
     let (blocking, refresher) = running;
 
     // Who asked, in the log. An accept publishes a body no gate approved, so the line that says it
-    // happened says who wanted it (ADR-031). The audit trail is for configuration commands, and a
+    // happened says who wanted it. The audit trail is for configuration commands, and a
     // refresh is not one: it changes no file an operator wrote.
     match &accept {
         Some(body) => tracing::info!(
@@ -1948,13 +1945,13 @@ async fn pass_over_one(
         next_at,
     );
     drop(snapshot);
-    // No entity tag, as for the list of the sources (ADR-099).
+    // No entity tag, as for the list of the sources.
     Json(report).into_response()
 }
 
 /// The switch, the setting `enabled` of `blocking.toml`, and whether blocking is in force.
 ///
-/// Not tagged with a revision: the switch is runtime state a restart forgets, not a generation, so it has no entity tag to send back in `If-Match` (`04-blocking-responses.md`). The setting is part of the running revision, and `GET /api/blocking` carries its tag.
+/// Not tagged with a revision: the switch is runtime state a restart forgets, not a generation, so it has no entity tag to send back in `If-Match`. The setting is part of the running revision, and `GET /api/blocking` carries its tag.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct BlockingState {
     /// The switch in memory of `tadoru blocking disable`: `on` or `off`.
@@ -1982,7 +1979,7 @@ pub struct BlockingState {
 /// route's work.
 ///
 /// `enabled` is the setting of the running revision. `in_force` is the two together, as the
-/// query path reads them (`11-console-parity/02-allow-and-block-lists.md`).
+/// query path reads them.
 fn blocking_state_of(
     switch: tadoru_core::Switch,
     enabled: bool,
@@ -2027,7 +2024,7 @@ fn blocking_disabled_of(
 ///
 /// A reader's credentials, the same as the blocklist reads beside it. The switch is not a
 /// secret: `/api/health` carries it too, and that route is open. What this rule buys is one
-/// answer to "who reads this API", rather than a route with its own (ADR-032).
+/// answer to "who reads this API", rather than a route with its own.
 #[utoipa::path(
     get,
     path = "/api/blocking/state",
@@ -2086,9 +2083,9 @@ const MAX_DISABLE_SECONDS: u64 = 86400;
 ///
 /// Runtime state rather than configuration: it lives in memory, and a restart brings the switch
 /// back on whatever this asked for. What makes an untimed disable safe is that it is loud, and this
-/// route is one of the four places that say so (`04-blocking-responses.md`).
+/// route is one of the four places that say so.
 /// The audit trail for a disable is the log line with the caller's id and the length asked for.
-/// The switch is not a revision, so it has no audit row of its own (ADR-032).
+/// The switch is not a revision, so it has no audit row of its own.
 #[utoipa::path(
     put,
     path = "/api/blocking/state",
@@ -2180,15 +2177,14 @@ fn unusable_switch(detail: impl Into<String>) -> Problem {
     )
 }
 
-/// A read, with the revision it answered from and the record of that revision as its entity tag
-/// (ADR-099).
+/// A read, with the revision it answered from and the record of that revision as its entity tag.
 ///
 /// This is where a client gets the value it sends back in `If-Match`. Reading it
 /// from somewhere else, such as a second call to `/health`, races with whatever
 /// else is changing the configuration. Found by review.
 ///
 /// Only a read whose body is the configuration carries it: the settings and the text of a file,
-/// the clients, and one zone (ADR-099). A read of state that moves with no new revision, such as
+/// the clients, and one zone. A read of state that moves with no new revision, such as
 /// `/health`, carries none, because a strong tag says that the bytes are the same. Where the
 /// record of the revision does not read, the answer carries no tag, and the log says why, once
 /// for each revision.
@@ -2237,7 +2233,7 @@ async fn openapi() -> impl IntoResponse {
 ///
 /// The command line is the caller this exists for. `tadoru config edit` against a
 /// running server has to start from what is running, and the generation is where that
-/// lives (`06-config-cli.md`).
+/// lives.
 fn wants_text(headers: &HeaderMap) -> bool {
     headers
         .get(header::ACCEPT)
@@ -2249,7 +2245,7 @@ fn wants_text(headers: &HeaderMap) -> bool {
 ///
 /// From the generation and not from the config root. The config root is an editable
 /// checkout, so it can hold an edit nobody adopted; the generation is what the server
-/// runs (ADR-013).
+/// runs.
 ///
 /// The one file, read alone and held to the manifest recorded for the revision
 /// (`ConfigManager::file_of`). Reading the whole generation for it held up to
@@ -2330,7 +2326,7 @@ fn running_bytes(
         Err(error) => {
             // The summary of the error goes to the log, which the console shows, and the answer
             // names the file and the way out, and no path of the state root, which is not the
-            // caller's to know (task 8s). Review found the path in the answer and no way out.
+            // caller's to know. Review found the path in the answer and no way out.
             tracing::error!(
                 error = %error.logged(),
                 file = name,
@@ -2397,7 +2393,7 @@ fn clients_file_of(contents: &[u8]) -> Result<config::raw::Clients, String> {
 ///
 /// Two answers, and `Accept` picks one. The settings as JSON is what a dashboard reads.
 /// The file's own text is what an editor needs. `PUT` takes the text, and a JSON object
-/// carries no comments (`06-config-cli.md`).
+/// carries no comments.
 ///
 /// Role: any role.
 #[utoipa::path(
@@ -2499,7 +2495,7 @@ async fn read_node(
 /// Two answers, and `Accept` picks one, the same as `/api/server`. A generation without the file
 /// runs every default, so the JSON is the defaults and the text is empty.
 ///
-/// Role: any role. On the socket, the server's own uid or root needs no credential (ADR-093).
+/// Role: any role. On the socket, the server's own uid or root needs no credential.
 #[utoipa::path(
     get,
     path = "/api/blocking",
@@ -2548,7 +2544,7 @@ async fn read_blocking(
 /// Change the settings and the lists of `blocking.toml` that this names, and leave the rest of the
 /// file alone.
 ///
-/// Role: `operator` or `admin`. On the socket, the server's own uid or root needs none (ADR-093).
+/// Role: `operator` or `admin`. On the socket, the server's own uid or root needs none.
 #[utoipa::path(
     patch,
     path = "/api/blocking",
@@ -2610,7 +2606,7 @@ async fn patch_blocking(
 
 /// Replace `blocking.toml` with the text in the body.
 ///
-/// Role: `operator` or `admin`. On the socket, the server's own uid or root needs none (ADR-093).
+/// Role: `operator` or `admin`. On the socket, the server's own uid or root needs none.
 #[utoipa::path(
     put,
     path = "/api/blocking",
@@ -2686,7 +2682,7 @@ async fn read_accounts(
     client: crate::guard::Client,
 ) -> axum::response::Response {
     // Never a verifier. The rows carry who exists and what they may do, and nothing
-    // that proves an identity: no endpoint reads a verifier out (ADR-012, ADR-021).
+    // that proves an identity: no endpoint reads a verifier out.
     let caller = match auth::reader(&state, &headers, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
@@ -2775,8 +2771,8 @@ async fn create_account(
     let now = now_seconds();
     // Off the request thread, like every write to this store. A write takes the
     // database's write lock and waits for another writer up to
-    // `state::open::BUSY_TIMEOUT`, and the command line is a second writer now
-    // (ADR-026). A wait that long on a worker thread is a worker thread nobody else can
+    // `state::open::BUSY_TIMEOUT`, and the command line is a second writer now.
+    // A wait that long on a worker thread is a worker thread nobody else can
     // use. Found by review.
     let auth = std::sync::Arc::clone(&state.auth);
     let made = {
@@ -2971,7 +2967,7 @@ async fn delete_account(
     // tokens and the sessions go with the row by the cascade. The earlier design
     // removed a name from a configuration file and a credential from the store in two
     // writes that could not share a transaction, and a failure between them left a
-    // credential that came back to life when the name was reused (ADR-021).
+    // credential that came back to life when the name was reused.
     let now = now_seconds();
     let auth = std::sync::Arc::clone(&state.auth);
     let root = state.config.roots().state.path.clone();
@@ -3009,8 +3005,8 @@ async fn delete_account(
 
 /// End one session, off the request thread.
 ///
-/// A write, so it waits for another writer like every other write to this store
-/// (ADR-026). The answer is the store's, and a blocking task that did not run is a
+/// A write, so it waits for another writer like every other write to this store.
+/// The answer is the store's, and a blocking task that did not run is a
 /// failure to end the session rather than a session that ended.
 async fn forgetting(state: &ApiState, id: &str) -> Result<bool, state::StoreError> {
     let auth = std::sync::Arc::clone(&state.auth);
@@ -3051,8 +3047,8 @@ async fn account_history(
         axum::extract::rejection::QueryRejection,
     >,
 ) -> axum::response::Response {
-    // An account is not configuration, so its history is not in the revisions
-    // (ADR-021). It is here instead, beside the object it describes.
+    // An account is not configuration, so its history is not in the revisions.
+    // It is here instead, beside the object it describes.
     let caller = match auth::reader(&state, &headers, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
@@ -3138,7 +3134,7 @@ impl AccountHistoryPage {
 /// The identifier and not the name. A name moves: a rename plus a name that comes back
 /// means a request written against the old name reaches whoever holds it now, and a
 /// client that read a list and then acted on a row would act on a different account.
-/// The identifier never moves and is never reused (ADR-021). Found by review.
+/// The identifier never moves and is never reused. Found by review.
 async fn found(state: &ApiState, id: &str) -> Result<state::Account, Problem> {
     let asked = id.to_string();
     match auth::read(state, move |store| store.account(&asked)).await? {
@@ -3203,7 +3199,7 @@ fn actor(caller: &auth::Caller) -> state::Actor {
 /// The answer for a change to an account the store refused.
 ///
 /// One function per outcome rather than one per operation. Each operation has its own
-/// outcome type now (ADR-011), so what is shared is the wording for a refusal and not a
+/// outcome type now, so what is shared is the wording for a refusal and not a
 /// list of everything that can go wrong. Found by review.
 fn no_such_account(name: &str) -> Problem {
     Problem::not_found(format!("{name} has no account"))
@@ -3246,7 +3242,7 @@ fn not_the_password_being_replaced() -> Problem {
 /// where the way back in has to be written. Found by review.
 ///
 /// On the blocking thread of the change, after it committed, so the answer comes after it and a
-/// client that goes away while the change runs does not skip it (ADR-336 point 8). It never fails
+/// client that goes away while the change runs does not skip it. It never fails
 /// the change.
 fn settle_setup_token(state_root: &std::path::Path, auth: &state::AuthStore) {
     setup_token::after_a_change(state_root, auth, now_seconds());
@@ -3416,7 +3412,7 @@ async fn patch_server(
     };
     // Which settings this change turns off, decided before it applies because that
     // is when the old value is still readable. The counting happens after, so a row
-    // written in between is in the number (`12-privacy-levels.md`).
+    // written in between is in the number.
     let turned_off = turning_off(&state, &body);
     let keep = charge.map(|axum::Extension(charge)| charge);
     patch_file(
@@ -3508,7 +3504,7 @@ async fn still_carried(
                 Err(error) => {
                     // A log that opens, or that is off, has a count nobody knows yet. That is not
                     // a fault of the count, and the open logs its own failure, so no warning
-                    // here (`10-web-console/06-query-log.md`).
+                    // here.
                     if matches!(error, state::StoreError::Starting | state::StoreError::Off) {
                         tracing::debug!(%error, "the query log cannot count what it carries now");
                     } else {
@@ -3715,7 +3711,7 @@ pub(crate) fn replace_payload(file: SettingsFile, body: &[u8]) -> Result<Payload
 
 /// What a first boot is asked for: the token, and who the first administrator is.
 // Its `Debug` shows neither the token, nor the name, nor the password (task 8s, kind K9). The
-// name is text of the caller, which can be a password typed into the wrong field (LS4-A-004).
+// name is text of the caller, which can be a password typed into the wrong field.
 #[derive(serde::Deserialize, utoipa::ToSchema)]
 pub struct Setup {
     /// The token from the file in the state root.
@@ -3761,7 +3757,7 @@ pub struct Identity {
     pub expires_at: Option<i64>,
 }
 
-/// Create the first administrator, once, with the setup token (ADR-008).
+/// Create the first administrator, once, with the setup token.
 ///
 /// Open: no credentials, because the token is the credential and it works once.
 #[utoipa::path(
@@ -3825,12 +3821,12 @@ async fn setup(
     // 401 and the role was already in `users.toml`. Found by review, and it was the
     // worst defect in this file.
     // Through the places of the reads, before the permit of the hash: the route is open, so a
-    // stranger chooses how many of these arrive at once (ADR-336).
+    // stranger chooses how many of these arrive at once.
     let checked = {
         let id = token.id.clone();
         let secret = token.secret.clone();
         // The read holds the token of the body and can run past `accounts-busy`, so it keeps the
-        // charge of the body too (review SC-A-001).
+        // charge of the body too.
         let kept = charge
             .as_ref()
             .map(|axum::Extension(charge)| Arc::clone(charge));
@@ -3867,7 +3863,7 @@ async fn setup(
     // The identity and the credential are one row and one transaction, so there is
     // no order to get right and nothing to leave half done. The earlier design wrote
     // the identity through the configuration write path and the verifier to the
-    // store, and had to reason about which order left the safer wreckage (ADR-021).
+    // store, and had to reason about which order left the safer wreckage.
     //
     // Hashing is deliberately slow, so it goes to a blocking thread, and it takes a
     // permit first: argon2id asks for 19 MiB a time, and a caller who can start any
@@ -4170,10 +4166,10 @@ async fn log_in(
         return problem.into_response();
     }
 
-    // One read, of one row. The role and the verifier are the same object now
-    // (ADR-021), so a login cannot see one of them and miss the other. It goes through the
+    // One read, of one row. The role and the verifier are the same object now,
+    // so a login cannot see one of them and miss the other. It goes through the
     // places of the reads before the permit of the hash, so a stalled store answers 503 and
-    // holds no permit of the hash (ADR-336). Every name is read, so the time tells nothing.
+    // holds no permit of the hash. Every name is read, so the time tells nothing.
     let user = name.clone();
     let account = match auth::read(&state, move |store| store.account_named(&user)).await {
         Ok(Ok(account)) => account,
@@ -4254,7 +4250,7 @@ async fn log_in(
         attempt.failed();
         // The client on a TCP door, and the uid on the socket. Never the password, and never
         // the typed name: the name of the stored account where the login found one, and "an
-        // unknown name" where it found none (decision 475).
+        // unknown name" where it found none.
         let uid = from.map(|local| local.uid);
         tracing::info!(
             ?door,
@@ -4353,7 +4349,7 @@ async fn log_in(
 /// The session of the cookie, read back, so a page that reloads keeps its session.
 ///
 /// Role: any role, with a session cookie. The read does not move the end of the session. A bearer
-/// token is refused, because it has no session, and the socket proves nobody here (ADR-091).
+/// token is refused, because it has no session, and the socket proves nobody here.
 #[utoipa::path(
     get,
     path = "/api/session",
@@ -4541,7 +4537,7 @@ pub struct ClientGroup {
     /// `mode`.
     //
     // Review found the field missing from a route that otherwise described a group whole. A plain
-    // comment, because the generated page is for whoever runs the server (ADR-028).
+    // comment, because the generated page is for whoever runs the server.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cname_blocking: Option<bool>,
     /// Whether `use-application-dns.net` is answered NXDOMAIN for this group, which tells Firefox
@@ -4565,7 +4561,7 @@ pub struct ClientGroup {
 /// Two answers, and `Accept` picks one, the same as `/api/server`. Both read the file of the
 /// running revision from the disk, so a copy of `clients.toml` that is damaged fails both.
 ///
-/// Role: any role. On the socket, the server's own uid or root needs no credential (ADR-093). Any
+/// Role: any role. On the socket, the server's own uid or root needs no credential. Any
 /// role sees the addresses, the subnets and the listening addresses that pick each client, in the
 /// lists and in `file`. It is policy rather than content: no query and no address that asked.
 #[utoipa::path(
@@ -4710,7 +4706,7 @@ async fn clients(
 /// Change the clients or the groups of `clients.toml` that this names, and leave the rest of the
 /// file alone.
 ///
-/// Role: `operator` or `admin`. On the socket, the server's own uid or root needs none (ADR-093).
+/// Role: `operator` or `admin`. On the socket, the server's own uid or root needs none.
 #[utoipa::path(
     patch,
     path = "/api/clients",
@@ -4772,7 +4768,7 @@ async fn patch_clients(
 
 /// Replace `clients.toml` with the text in the body.
 ///
-/// Role: `operator` or `admin`. On the socket, the server's own uid or root needs none (ADR-093).
+/// Role: `operator` or `admin`. On the socket, the server's own uid or root needs none.
 #[utoipa::path(
     put,
     path = "/api/clients",
@@ -4975,7 +4971,7 @@ pub struct Query {
     pub upstream: Option<String>,
     /// Which group's policy applied to a blocked query, and `default` where no group claims
     /// the client. On a row that migration 11 or later wrote, it repeats `client_group`. An older blocked row has this and no `client_group`. Absent where the operator asked not to store which machine asked, because a
-    /// group of one machine is that machine's name (`06-client-groups.md`).
+    /// group of one machine is that machine's name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub block_group: Option<String>,
     /// Which kind of rule blocked it: `source` for a list, `baseline` for a top-level entry of
@@ -5164,8 +5160,7 @@ async fn queries(
     client: crate::guard::Client,
     asked: Result<axum::extract::Query<Range>, axum::extract::rejection::QueryRejection>,
 ) -> axum::response::Response {
-    // Every role reads the log, including `viewer`. That is what `viewer` is for
-    // (`10-auth-tokens.md`).
+    // Every role reads the log, including `viewer`. That is what `viewer` is for.
     if let Err(problem) = auth::reader(&state, &headers, client, now_seconds).await {
         return problem.into_response();
     }
@@ -5209,8 +5204,7 @@ async fn queries(
     // A read that `Filter::scans` names can read up to the bound of a page in rows that it does
     // not give. [`crate::SCANNING_AT_ONCE`] run at once. One that finds no place free waits in
     // turn for [`crate::SCANNING_WAIT`], then answers 429. The permit goes into the read and ends
-    // with it, so a caller that goes away holds it until its page is read, one page at most
-    // (reviews NC-P-003, NC-A-006 and RL-P-001).
+    // with it, so a caller that goes away holds it until its page is read, one page at most.
     let scanning = if filter.scans(from, to, order, cursor) {
         match std::sync::Arc::clone(&state.scanning).try_acquire_owned() {
             Ok(permit) => Some(permit),
@@ -5228,8 +5222,7 @@ async fn queries(
     };
 
     // On a blocking thread, and through the read-only connection: a month of
-    // history is a slow query and it must not stall ingestion
-    // (`08-state-stores.md`).
+    // history is a slow query and it must not stall ingestion.
     let read = tokio::task::spawn_blocking(move || {
         let _scanning = scanning;
         store
@@ -5315,7 +5308,7 @@ pub struct Redact {
     /// Also drop the aggregates built from that column. Off by default.
     ///
     /// A cleared row and a kept top list leave the value readable in the list. Somebody
-    /// asking for a value to be gone means the list too (`13-stats.md`).
+    /// asking for a value to be gone means the list too.
     ///
     /// A redaction of `client`, with or without `purge`, keeps the `devices` and `transports`
     /// counts of `GET /api/stats/hourly`. A count names no address, so the counts of an hour stay
@@ -5339,7 +5332,7 @@ pub struct Redacted {
 
 /// Clear a column in the rows already written.
 ///
-/// Turning a privacy setting off stops new rows carrying a value (`12-privacy-levels.md`).
+/// Turning a privacy setting off stops new rows carrying a value.
 /// This clears the rows that are already there. It is written
 /// down in the query log's own record, because clearing a column is a thing somebody
 /// did.
@@ -5451,7 +5444,7 @@ async fn redact(
             .into_response()
         }
         // The fold of a redaction of `client` needs the privacy switches, which the first reload
-        // of the configuration gives. It refused before it wrote anything (decision 237). The
+        // of the configuration gives. It refused before it wrote anything. The
         // server serves the API only after that reload, so this answer is a guard.
         Ok(Err(state::StoreError::PrivacyNotRead)) => Problem::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -5477,7 +5470,7 @@ async fn redact(
 }
 
 /// The 507 of a redaction that found too little room for what it can write, with both figures
-/// and without the path of the file (ADR-333). `None` for any other error.
+/// and without the path of the file. `None` for any other error.
 fn no_room(error: &state::StoreError) -> Option<Problem> {
     let detail = match error {
         state::StoreError::NoRoomToRedact {
@@ -5791,7 +5784,7 @@ pub const MAX_RANKED: usize = 1000;
 /// What happened, hour by hour.
 ///
 /// From the buckets, which are kept for five years (1826 days) after the hour they count, so they
-/// outlive the rows they were folded from (`13-stats.md`). The hour that holds now, and the hour before it in
+/// outlive the rows they were folded from. The hour that holds now, and the hour before it in
 /// the minutes after it ended, are counted from the query log where the buckets do not hold all of
 /// it yet, and `counting` marks them. One count of them answers every read of the statistics for
 /// 10 seconds, so they can be that far behind the log. Such an hour that the read did not count
@@ -6430,7 +6423,7 @@ async fn set_password(
         Err(problem) => return problem.into_response(),
     };
     // By identifier, not by name: the caller's name could have been changed to
-    // somebody else's old one, and the identifier is what does not move (ADR-021).
+    // somebody else's old one, and the identifier is what does not move.
     let own = account.id == caller.id;
     if !own && !caller.role.may_manage_accounts() {
         return Problem::forbidden(format!(
@@ -6615,8 +6608,7 @@ async fn list_tokens(
                 .filter(|token| token.kind == state::TokenKind::Api)
                 .filter(|token| {
                     // By identifier. A name can be renamed, and a token belongs to
-                    // the account rather than to whatever it is called today
-                    // (ADR-021).
+                    // the account rather than to whatever it is called today.
                     caller.role.may_manage_accounts()
                         || token.account.as_deref() == Some(caller.id.as_str())
                 })
@@ -6709,7 +6701,7 @@ async fn create_token(
         account: Some(caller.id.clone()),
         created_at: now_seconds(),
         // Deliberately none. A token that expires breaks an automation at a moment
-        // nobody chose, so rotation is an operator's decision (`10-auth-tokens.md`).
+        // nobody chose, so rotation is an operator's decision.
         expires_at: None,
         spent_at: None,
     };
@@ -6859,7 +6851,7 @@ pub struct Revision {
     /// rollback and for a change that was refused.
     pub revision: u64,
     /// The command that asked for it. A client whose change timed out with no key to
-    /// retry with looks for this (`09-http-api.md`).
+    /// retry with looks for this.
     pub command: String,
     /// What the change was, in words.
     pub summary: String,
@@ -6878,7 +6870,7 @@ pub struct Revision {
     /// When it was recorded, in seconds since the Unix epoch.
     pub at: i64,
     /// The entity tag of this revision, as a read of it carries in `ETag`, quotes and all: the
-    /// value that `If-Match` takes (ADR-099). Absent for a change that made no generation, such as
+    /// value that `If-Match` takes. Absent for a change that made no generation, such as
     /// a refused one, and where the record does not read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tag: Option<String>,
@@ -6985,7 +6977,7 @@ async fn revisions(
         Err(problem) => return problem.into_response(),
     };
     // On a blocking thread, because SQLite is synchronous and a transaction must
-    // never span an `await` (`08-state-stores.md`).
+    // never span an `await`.
     // The tag of each row reads its record, so it is made on the same thread. The listing of the
     // kept directories comes after the rows, once for the page, so a prune in between reads as
     // what a rollback would find.
@@ -6994,7 +6986,7 @@ async fn revisions(
         let rows = config.revisions(before, limit).map(|rows| {
             rows.into_iter()
                 // A record that names a file under a name the walk skips is one a rollback
-                // refuses, so the row is not restorable (`04-command-write-path.md`).
+                // refuses, so the row is not restorable.
                 // A row that failed is read after the rows, so a refusal that this process could
                 // not write before the check reads false. One after it reads true for this answer,
                 // and the rollback, under the lock, refuses it (`ConfigManager::row_failed`).
@@ -7082,7 +7074,7 @@ fn changed_of(row: &state::Recorded) -> Option<config::changes::Changes> {
     }
 }
 
-/// Put an older revision's content back, as a new revision (ADR-019).
+/// Put an older revision's content back, as a new revision.
 ///
 /// The revisions that a rollback reaches are the rows of `GET /api/revisions` that read
 /// `restorable`: a revision whose record and configuration are kept, that does not run, and whose
@@ -7151,8 +7143,7 @@ pub struct Applied {
     /// privacy setting off.
     ///
     /// Turning `store_names` off stops new rows carrying the name. It does not erase
-    /// the ones already there, so this field names what is left
-    /// (`12-privacy-levels.md`).
+    /// the ones already there, so this field names what is left.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub still_stored: Vec<StillStored>,
     /// The settings of `node.toml` whose change waits for a restart, as they stand when the answer
@@ -7270,7 +7261,7 @@ impl utoipa::ToSchema for ServerPatch {
 /// applier's to decide, under its lock, so two writers that race see one outcome.
 ///
 /// `keep` is the charge of the body. The payload is a copy of the body, so the write keeps the
-/// charge until it ends, also past a `503 still-writing` (review IR-K-001).
+/// charge until it ends, also past a `503 still-writing`.
 pub(crate) async fn patch_file(
     state: &ApiState,
     headers: &HeaderMap,
@@ -7336,7 +7327,7 @@ pub fn settings_payload(headers: &HeaderMap, file: &str, body: &str) -> Result<P
             )));
         }
         // A list of objects is the whole of an array of tables, such as `forward`, and goes to
-        // no other setting (ADR-092).
+        // no other setting.
         if let Some(items) = value.as_array()
             && items.iter().any(serde_json::Value::is_object)
         {
@@ -7390,7 +7381,7 @@ pub fn settings_payload(headers: &HeaderMap, file: &str, body: &str) -> Result<P
 /// list by its own name: a list of objects, an empty list or `null`, which the table alone cannot
 /// say. Without this, `null` would reach the applier as the unset of a table, which it refuses
 /// with no word of the list. The setting is read as a TOML key path, as the applier reads it, so
-/// `"transfer"` and `'transfer'` are refused too (review ZRP-P-003). A key that does not read is
+/// `"transfer"` and `'transfer'` are refused too. A key that does not read is
 /// the applier's to refuse.
 fn held_table_refusal(file: &str, setting: &str) -> Option<Problem> {
     let array = config::rules::array_inside(std::path::Path::new(file), setting)?;
@@ -7411,7 +7402,7 @@ fn tables_as_toml(
     items: &[serde_json::Value],
 ) -> Result<String, Problem> {
     // By the key path, as the applier reads it, so a quoted spelling of the name takes its tables
-    // as an empty list and `null` of it reach the writer (review ZRP-P-003).
+    // as an empty list and `null` of it reach the writer.
     let takes_tables = config::rules::array_named(std::path::Path::new(file), setting).is_some();
     if !takes_tables {
         return Err(Problem::bad_request(match own_lists(file) {
@@ -7814,7 +7805,7 @@ pub(crate) struct Change<'a> {
     /// the payload carries, its bytes and, for a large body, its place ([`crate::guard::Charge`]).
     /// `None` only where nothing of the body reaches the payload, such as a payload of the path.
     /// Review found every settings write passing `None`, so a write held past its answer kept a
-    /// copy of its body that the budget called free (review IR-K-001).
+    /// copy of its body that the budget called free.
     pub(crate) keep: Option<Arc<Charge>>,
 }
 
@@ -7932,7 +7923,7 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
 
     // The client's key, or one derived from what is being applied. A client that
     // retries after a timeout gets the first attempt's answer, and the header is
-    // how it asks for that (`04-command-write-path.md`).
+    // how it asks for that.
     //
     // A key is hashed **with** the change rather than used as the identifier, so
     // one key cannot answer for two different changes. Without a key, the
@@ -7942,8 +7933,8 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
     // did not happen. Both found by review.
     // A caller that chose a key promises itself exact replay, and that promise needs
     // every attempt in the ledger. A caller that chose none gets the other rule: writing
-    // what is already there is not a change and spends no revision number
-    // (`04-command-write-path.md`). Found by review.
+    // what is already there is not a change and spends no revision number.
+    // Found by review.
     let keyed = headers.contains_key("idempotency-key");
     let id = match keyed_id(headers, identity, caller) {
         Ok(Some(id)) => id,
@@ -7984,7 +7975,7 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
         let _place = place;
         let _keep = keep;
         // Without a key, a repeat of a refused change is judged again as a new attempt, and a
-        // repeat of one that landed or has not settled gets its first answer (ADR-200).
+        // repeat of one that landed or has not settled gets its first answer.
         match (keyed, base) {
             (true, Some(base)) => config.submit_on(command, base, false, now),
             (true, None) => config.submit(command, now),
@@ -8340,8 +8331,8 @@ pub struct ApiDoc;
 /// What the document says about credentials, which the derive cannot say by itself.
 ///
 /// Two ways in, and they are not interchangeable: a program sends a bearer token, and a
-/// browser sends the session cookie plus the forgery header on every change
-/// (`10-auth-tokens.md`). A document that names neither describes an API that looks
+/// browser sends the session cookie plus the forgery header on every change.
+/// A document that names neither describes an API that looks
 /// unauthenticated, so a client generator produces calls that cannot work and a reader
 /// cannot tell which routes need what. Found by review.
 pub struct HowToAuthenticate;
@@ -8407,7 +8398,7 @@ impl utoipa::Modify for HealthIsEither {
 
 /// The number a client checks to know what shape it is talking to.
 ///
-/// The path carries no version (ADR-020), so this field is the whole
+/// The path carries no version, so this field is the whole
 /// discriminator. It goes up on a change that breaks a client, and never for a
 /// release that does not. The crate version cannot do this job: it moves for every
 /// release and it does not move during development, so a client watching it learns
@@ -8416,9 +8407,9 @@ impl utoipa::Modify for HealthIsEither {
 ///
 /// - 2: the entity tag of a read names the revision and its record, `If-Match` takes a list of
 ///   such tags and a bare revision matches nothing, only the reads of the configuration carry a
-///   tag, and a row of `/api/revisions` carries the tag of its revision (ADR-099).
+///   tag, and a row of `/api/revisions` carries the tag of its revision.
 /// - 3: `GET /api/stats/top` answers an object, with the list in `ranks`, where it answered the
-///   list alone, and both top lists carry `names_since` (ADR-320).
+///   list alone, and both top lists carry `names_since`.
 pub const CONTRACT_VERSION: &str = "3";
 
 #[cfg(test)]
@@ -8529,8 +8520,8 @@ mod tests {
 
     /// A request that carries the test server's token.
     ///
-    /// Every route but `/health`, `/openapi.json` and `/setup` needs credentials
-    /// (`10-auth-tokens.md`), so the default here is to have them. The tests that
+    /// Every route but `/health`, `/openapi.json` and `/setup` needs credentials,
+    /// so the default here is to have them. The tests that
     /// are about not having them build their own request.
     fn signed() -> axum::http::request::Builder {
         Request::builder().header("authorization", format!("Bearer {}", crate::testing::TOKEN))
@@ -8630,7 +8621,7 @@ mod tests {
     }
 
     /// The schema carries the contract version, because the path no longer carries
-    /// one (ADR-020). A client with no discriminator anywhere cannot tell what it is
+    /// one. A client with no discriminator anywhere cannot tell what it is
     /// talking to.
     #[tokio::test]
     async fn the_schema_says_which_contract_it_is() {
@@ -8639,7 +8630,7 @@ mod tests {
         let document: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(document["info"]["version"], CONTRACT_VERSION);
         // ADR-099 changed the entity tag and `If-Match`, and ADR-320 the answer of
-        // `GET /api/stats/top`, which each break a client (ADR-020).
+        // `GET /api/stats/top`, which each break a client.
         assert_eq!(CONTRACT_VERSION, "3");
     }
 
@@ -9430,7 +9421,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         // The revision it answered under names its record, like every other read here. Revision 7
         // of this test has no record in the ledger, so the answer carries no tag, and the read
-        // still answers (ADR-099).
+        // still answers.
         assert_eq!(response.headers().get(header::ETAG), None);
         let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
             .await
@@ -9575,7 +9566,7 @@ mod tests {
     ///
     /// The checksum is what makes an accept about one body rather than about an address. A route that
     /// took the id alone would take whatever is refused when it runs, which is not what the operator
-    /// read (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+    /// read.
     #[tokio::test]
     async fn an_accept_names_the_body_it_accepts() {
         let (_dir, state, _manager, _token) = crate::testing::served();
@@ -10346,7 +10337,7 @@ mod tests {
     /// A change with no key against a tag of another record is refused, and the same change
     /// against the tag of a read then applies: the two are two commands, because the identifier of
     /// a change with no key names its tags and not the revision alone. The test over the socket
-    /// found the second refused as the repeat of the first (ADR-099).
+    /// found the second refused as the repeat of the first.
     #[tokio::test]
     async fn a_refused_tag_does_not_answer_the_change_against_a_new_read() {
         let (_dir, router, manager) = served();
@@ -10544,7 +10535,7 @@ mod tests {
 
     /// The pages cover the list once: 450 revisions, refused ones among them, come in pages of
     /// 200, 200 and 50 by `before`, each once and newest first, and then an empty page. A revision
-    /// that lands between two reads moves no row of the next page (`04-revision-history.md`).
+    /// that lands between two reads moves no row of the next page.
     #[tokio::test]
     async fn the_pages_cover_the_history_once() {
         let (dir, router, _) = served();
@@ -10658,7 +10649,7 @@ mod tests {
     }
 
     /// The pages of the account history cover each change once by `seq`, and a change written
-    /// between two reads moves no row of the next page (`04-revision-history.md`).
+    /// between two reads moves no row of the next page.
     #[tokio::test]
     async fn the_pages_cover_the_account_history_once() {
         let (_dir, state, _, _) = crate::testing::served();
@@ -11359,7 +11350,7 @@ mod tests {
         assert_eq!((first, second), (StatusCode::OK, StatusCode::OK));
         // The second one changed nothing, so it spent no revision number. Not because of
         // the identifier, which differs without a key: because the content it would
-        // write is the content that is running (`04-command-write-path.md`). The answer
+        // write is the content that is running. The answer
         // names the revision holding the change either way, which is what a retry after
         // a timeout needs to read.
         assert!(
@@ -11399,7 +11390,7 @@ mod tests {
 
     /// A body this server cannot read answers with a problem document.
     ///
-    /// Every failure a handler raises is `application/problem+json` (`09-http-api.md`),
+    /// Every failure a handler raises is `application/problem+json`,
     /// and an extractor's refusal used to be the exception: a bare status and a line of
     /// text, which a client matching on the problem type cannot use. Found by review.
     #[tokio::test]
@@ -11500,7 +11491,7 @@ mod tests {
     /// A key promises exact replay, and a command that was never recorded cannot keep
     /// that promise: after the content moved on, the same key would apply rather than
     /// answer with the first outcome. So the no-op rule is asked for by a caller without
-    /// a key, and a keyed request spends its revision (`04-command-write-path.md`).
+    /// a key, and a keyed request spends its revision.
     /// Found by review.
     #[tokio::test]
     async fn a_keyed_change_is_recorded_even_when_it_changes_nothing() {
@@ -11608,7 +11599,7 @@ mod tests {
                 "{path} answered without the revision it answered from and its record"
             );
         }
-        // A read of state that moves with no new revision carries no tag (ADR-099).
+        // A read of state that moves with no new revision carries no tag.
         for path in ["/api/health", "/api/blocking/sources"] {
             let response = router.clone().oneshot(get(path)).await.unwrap();
             assert_eq!(response.headers().get("etag"), None, "{path}");
@@ -11765,7 +11756,7 @@ mod tests {
     }
 
     /// The health answer carries no entity tag on any door, with a credential and without one: its
-    /// body moves with no new revision (ADR-099).
+    /// body moves with no new revision.
     #[tokio::test]
     async fn health_carries_no_tag_on_any_door() {
         for door in [crate::Door::Socket, crate::Door::Api, crate::Door::Console] {
@@ -11851,7 +11842,7 @@ mod tests {
     /// The health answer gives each entry of `listen` as `node.toml` writes it back, with the
     /// port that an entry left out, and with its device after `@` on Linux, where a device reads.
     /// Elsewhere the entry with a device is refused with 422 under its setting, and the answer
-    /// keeps the list before it (`11-console-parity/06-transport-settings.md`, task 14b).
+    /// keeps the list before it.
     #[tokio::test]
     async fn health_gives_each_listen_entry_as_written() {
         let (_dir, router, _) = served();
@@ -12273,7 +12264,7 @@ mod tests {
 
     /// A token that does not exist, or one whose account is gone, is not a way in.
     /// The account and what proves it are one row, so a token that names a row which
-    /// is not there names nobody (ADR-021).
+    /// is not there names nobody.
     #[tokio::test]
     async fn a_token_that_names_nobody_is_refused() {
         let (_dir, router, _) = served();
@@ -12344,7 +12335,7 @@ mod tests {
             StatusCode::FORBIDDEN
         );
         // The setting change was a revision. The refused account change was not one
-        // at all, because an account is not configuration (ADR-021).
+        // at all, because an account is not configuration.
         assert_eq!(manager.generations().current().unwrap(), Some(2));
     }
 
@@ -12377,12 +12368,12 @@ mod tests {
             .find(|row| row["name"] == "bob")
             .expect("bob is listed");
         assert_eq!(bob["display"], "Bob");
-        // Nothing a read answers with proves an identity (ADR-012).
+        // Nothing a read answers with proves an identity.
         for word in ["password", "argon2", "verifier"] {
             assert!(!read.contains(word), "{word} is in the answer: {read}");
         }
 
-        // And no revision, because an account is not configuration (ADR-021).
+        // And no revision, because an account is not configuration.
         assert_eq!(manager.generations().current().unwrap(), Some(1));
 
         // The change is in the accounts' own history instead.
@@ -12493,8 +12484,8 @@ mod tests {
         let (again, body) = call(&router, redeem(token.expose().to_string())).await;
         assert_eq!(again, StatusCode::UNAUTHORIZED, "{body}");
 
-        // The identity and the verifier are one row, and one transaction made both
-        // (ADR-021). Nothing about the account is in the configuration.
+        // The identity and the verifier are one row, and one transaction made both.
+        // Nothing about the account is in the configuration.
         let account = auth.account_named("alice").unwrap().expect("the account");
         assert_eq!(account.role, Role::Admin);
         assert!(account.can_log_in());
@@ -13607,7 +13598,7 @@ mod tests {
             .unwrap();
     }
 
-    /// A deny entry that holds the TCP peer `192.0.2.9` takes it out of `api_trust` (ADR-342):
+    /// A deny entry that holds the TCP peer `192.0.2.9` takes it out of `api_trust`:
     /// whatever its client header says, a valid address, the mapped form, a malformed entry or
     /// none, its request is the request of a client, never 400 `proxy-header`, and each failure
     /// counts under the peer. Control: a deny entry of a neighbour leaves the peer a proxy, and
@@ -13667,7 +13658,7 @@ mod tests {
     }
 
     /// A `PATCH` of `api_trust` whose allow entries hold every public IPv4 address gets 422, a
-    /// deny entry inside or not (ADR-342 point 4), and the list of before stays.
+    /// deny entry inside or not, and the list of before stays.
     #[tokio::test]
     async fn a_patch_of_a_whole_family_with_a_deny_entry_is_refused() {
         let (_dir, router, _manager) = served();
@@ -14369,7 +14360,7 @@ mod tests {
         let (refused, body) = call(&router, change(None)).await;
         assert_eq!(refused, StatusCode::FORBIDDEN, "{body}");
         // Still the adopted generation. Redeeming the token made an account and not a
-        // revision, because an account is not configuration (ADR-021).
+        // revision, because an account is not configuration.
         assert_eq!(manager.generations().current().unwrap(), Some(1));
 
         let (allowed, body) = call(&router, change(Some(&csrf))).await;
@@ -14525,7 +14516,7 @@ mod tests {
             "a spent token made another account"
         );
         assert_eq!(auth.accounts().unwrap().len(), 1);
-        // And nothing about it was a configuration change (ADR-021).
+        // And nothing about it was a configuration change.
         assert_eq!(manager.generations().current().unwrap(), Some(1));
     }
 
@@ -14569,14 +14560,13 @@ mod tests {
     }
 
     /// The last administrator who can log in cannot be demoted or removed, because
-    /// the way back is a setup token rather than a file to edit (ADR-021).
+    /// the way back is a setup token rather than a file to edit.
     #[tokio::test]
     async fn the_last_administrator_cannot_be_demoted() {
         let (_dir, state, _manager, _) = crate::testing::served();
         let auth = std::sync::Arc::clone(&state.auth);
         let router = crate::testing::router(state, crate::Door::Socket);
-        // By identifier: a request names an account by the thing a rename does not move
-        // (ADR-021).
+        // By identifier: a request names an account by the thing a rename does not move.
         let demote = |name: &str| {
             let id = auth
                 .account_named(name)
@@ -14761,7 +14751,7 @@ mod tests {
     /// This used to be a rule that a pass applied after every configuration change,
     /// because the identity was in a file and the credential was in a database. A
     /// failure between the two left a credential that came back to life when the
-    /// name was reused. There is nothing to chase now (ADR-021).
+    /// name was reused. There is nothing to chase now.
     #[tokio::test]
     async fn removing_an_account_takes_away_what_proved_it() {
         let (_dir, state, _manager, _) = crate::testing::served();
@@ -15212,7 +15202,7 @@ mod tests {
     }
 
     /// Each parameter of the cursor, on the two rows of the test server: ids 1 and 2, at 1000
-    /// and 2000 (`06-query-log.md`, "The cursor"). Break: a route that drops the ceiling of
+    /// and 2000. Break: a route that drops the ceiling of
     /// `before`, or reads `limit` past the reader's bound, fails here.
     #[tokio::test]
     async fn the_query_log_answers_each_cursor_parameter() {
@@ -15566,7 +15556,7 @@ mod tests {
         let labels: Vec<&str> = transports.map(tadoru_core::Transport::label).to_vec();
         // The three enums of a transport of the answers: of a row of the query log, of an attempt
         // of the DNS client, and of an entry of the catalog of forwarders. Each writes `h3` for
-        // HTTP/3, the word of the rows and the metrics (decision 678), and not `http3`, which
+        // HTTP/3, the word of the rows and the metrics, and not `http3`, which
         // `rename_all` makes of the variant. Break: leave out the `rename` of one.
         for schema in ["QueryTransport", "DnsClientTransport", "ForwarderTransport"] {
             let words = &document["components"]["schemas"][schema]["enum"];
@@ -15863,7 +15853,7 @@ mod tests {
 
     /// While the query log opens its database, each of its routes answers 503
     /// `query-log-starting` and does not wait for the open: the gate still holds it when they
-    /// answer (`10-web-console/06-query-log.md`). Break: a route that answers the error of the
+    /// answer. Break: a route that answers the error of the
     /// store as `storage`, and 500.
     #[cfg(debug_assertions)]
     #[tokio::test]
@@ -16015,7 +16005,7 @@ mod tests {
     /// both places held, each read that scans waits `SCANNING_WAIT` and answers 429 `busy` with
     /// `Retry-After: 1`. Each read that takes no place answers 200 meanwhile: nothing frees a
     /// place, so it took none and waited for none. Breaks: give `qtype` no place, judge a
-    /// `before` as the first page (review RL-A-001) or an `after` by its filter alone, read `from`
+    /// `before` as the first page or an `after` by its filter alone, read `from`
     /// or `to` as no range, or refuse at once, and a row fails.
     #[tokio::test]
     async fn which_reads_take_a_place() {
@@ -16159,7 +16149,7 @@ mod tests {
     /// one at a time: an older waiter, then a page, then the count of new rows of the same
     /// filter. Each is in the queue before a place is freed, and two places held by the test
     /// between them show the order. A read that gave up left the queue and took no place, and
-    /// every place comes back (reviews RL-P-003 and RL-P-005). Breaks: refuse at once where no
+    /// every place comes back. Breaks: refuse at once where no
     /// place is free, and the older read answers 429. Give `qtype` no place, as task 21 did, and
     /// the first read answers 200.
     #[tokio::test]
@@ -16233,7 +16223,7 @@ mod tests {
     /// Two reads that scan hold both places while they read, on real readers that wait at the
     /// gate of the reader: one with a filter that took no place before task 22, and one with
     /// `name_contains`. A third waits and is refused. A caller that goes away keeps its place
-    /// until its read ends: the blocking read is not stopped (reviews NC-C-001 and RL-P-005).
+    /// until its read ends: the blocking read is not stopped.
     /// Breaks: drop the place before the read, and a place is free while the gate holds; give
     /// `qtype` no place, and the third read answers.
     #[cfg(debug_assertions)]
@@ -16347,7 +16337,7 @@ mod tests {
     }
 
     /// A redaction with too little room for what it can write answers 507 `no-room`, with both
-    /// figures in its detail and no path of a file, and clears nothing (ADR-333). With room, the
+    /// figures in its detail and no path of a file, and clears nothing. With room, the
     /// same redaction clears. Break: answer the refusal through `Problem::query_log`, and the
     /// status is 500.
     #[cfg(debug_assertions)]
@@ -16402,7 +16392,7 @@ mod tests {
     /// the same redaction clears that row. The document declares the type on the 503 of the
     /// route. Breaks: answer the refusal through `Problem::query_log`, and the status is 500.
     /// Leave out both checks of the store, and the first redaction clears the row. Leave the type
-    /// out of the declaration, and the document does not name it (decision 237).
+    /// out of the declaration, and the document does not name it.
     #[tokio::test]
     async fn a_redaction_of_clients_before_the_privacy_settings_answers_privacy_not_read() {
         let (_dir, mut state, _manager, _, writer) =

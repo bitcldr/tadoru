@@ -21,10 +21,10 @@ type NewTokenProps = {
   onOpenChange: (open: boolean) => void
 }
 
-// "New token" in the form drawer (ADR-049): an optional label, then the token
+// "New token" in the form drawer: an optional label, then the token
 // once. The server shows the token this once only, and the token acts as the
 // user. So the token lives in the state of the form only: it goes to no
-// storage, no address, no log and no toast (ADR-003). Closing the drawer
+// storage, no address, no log and no toast. Closing the drawer
 // drops it, as the drawer drops its form when it has slid out.
 export function NewTokenDialog({ open, onOpenChange }: NewTokenProps) {
   const { t } = useTranslation()
@@ -78,7 +78,7 @@ function NewTokenForm({ open, busy, setBusy }: NewTokenFormProps) {
   // until "Copy" worked.
   const edited = newTokenEdited(label, token, copied)
   // Each view has its own key, so a change of view mounts a new Cancel, and
-  // its armed state ends (ADR-052).
+  // its armed state ends.
   if (token !== null)
     return <ShownToken key="token" token={token} edited={edited} copied={copied} onCopied={() => setCopied(true)} />
 
@@ -106,8 +106,8 @@ function NewTokenForm({ open, busy, setBusy }: NewTokenFormProps) {
   )
 }
 
-// The token in a read-only input in the mono face, under its label "Token"
-// (03-design-system.md, "Words"), with "Copy" where the browser has a
+// The token in a read-only input in the mono face, under its label "Token",
+// with "Copy" where the browser has a
 // clipboard. The clipboard needs a secure context, so a page over plain HTTP
 // has no "Copy", and the user selects the text instead.
 // The shown token counts as a change (`edited`) until "Copy" worked: Escape,

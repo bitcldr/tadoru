@@ -3,7 +3,7 @@
 //!
 //! The rules live here rather than in `config` because two crates read them: `config` checks them
 //! as it reads a revision, and `pipeline` asks them for each transfer. Neither depends on the
-//! other, and both reach `zone` (ADR-073).
+//! other, and both reach `zone`.
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -44,7 +44,7 @@ pub struct TransferRule {
 }
 
 impl TransferRule {
-    /// The most networks that the `from` of one rule holds (ADR-190 point 2).
+    /// The most networks that the `from` of one rule holds.
     pub const MAX_NETWORKS: usize = 64;
 
     /// A rule, or `None` where `from` names no network, which would allow nobody, or more than
@@ -78,7 +78,7 @@ pub struct TransferRules {
 }
 
 impl TransferRules {
-    /// The most rules that one file holds (ADR-190 point 2).
+    /// The most rules that one file holds.
     pub const MAX_RULES: usize = 16;
 
     /// These rules, or `None` past [`TransferRules::MAX_RULES`]. No rule is a list too: `allow =
@@ -131,7 +131,7 @@ impl Zone {
 impl Zones {
     /// The operator's zone that answers at `name`, its apex, behind the `Arc` that the set shares.
     /// A transfer keeps that `Arc` and sends the version it started with, whatever the set
-    /// publishes after it (ADR-190 point 7).
+    /// publishes after it.
     ///
     /// `None` for a name below an apex, for a zone turned off, and for a zone that this build
     /// serves itself. A stopped zone is given, because it answers, with SERVFAIL. One probe of the
@@ -149,7 +149,7 @@ impl Zones {
     }
 
     /// Each operator's zone of this set that answers and whose apex is strictly below the apex of
-    /// `zone`, at a cut of `zone` or not, at any depth, in the order of the set (ADR-303). The
+    /// `zone`, at a cut of `zone` or not, at any depth, in the order of the set. The
     /// transfer of `zone` holds every record of `zone` below such an apex, which the query path
     /// answers from the zone below. So a client that one of them refuses is refused the transfer.
     ///

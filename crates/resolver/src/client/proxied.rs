@@ -1,4 +1,4 @@
-//! The queries of a forwarder whose route is a proxy (`11-console-parity/08-outbound-proxy.md`).
+//! The queries of a forwarder whose route is a proxy.
 //!
 //! Each proxied entry is an address of TEST-NET, of its own test, where no server of this machine
 //! listens. The fake proxy maps every destination to an origin on loopback, so an answer proves the
@@ -393,7 +393,7 @@ async fn dot_doh_and_tcp_go_through_a_socks5_proxy_with_the_address_sent() {
 /// `Proxy-Authorization`, and the answer comes back. The peer of an IPv4-mapped entry stays raw in
 /// the key, `[::ffff:192.0.2.22]:853`, and `outbound` writes it on the wire in its IPv4 form, to
 /// both kinds: `CONNECT 192.0.2.22:853`, and ATYP 1 with its four bytes. Q7 of the plan is B,
-/// because `outbound` already writes the form that the selection reads (decision 709).
+/// because `outbound` already writes the form that the selection reads.
 #[tokio::test]
 async fn dot_goes_through_an_http_proxy_and_a_mapped_address_goes_in_its_ipv4_form() {
     let origin = Origin::start(Serving::default()).await;
@@ -500,7 +500,7 @@ async fn a_plain_forwarder_through_a_proxy_sends_no_datagram() {
 }
 
 /// An open direct connection, and a direct handshake that ends after the change of route, are
-/// taken by no proxied query, and the other way round (review PR-P-003). One `Encrypted`, and one
+/// taken by no proxied query, and the other way round. One `Encrypted`, and one
 /// peer on loopback with a direct upstream and a proxied one, made with explicit routes because
 /// the selector sends loopback direct: every other field of their keys is the same. The fake
 /// proxy tunnels to the same peer.
@@ -594,7 +594,7 @@ async fn heard(fake: &Fake, case: &str) {
 /// A new count of the password opens a new tunnel with the new password; two queries before it
 /// share one tunnel. Two handles made apart, each at the count 0 with a password of its own, on one
 /// `Encrypted`, each open their own tunnel, with an open connection and with a handshake that is
-/// still pending; two clones of one handle share one (review PR-P-001). Each login is compared by
+/// still pending; two clones of one handle share one. Each login is compared by
 /// value and never printed. Break: leave the stamp out of the key (the third query rides the old
 /// tunnel), or the handle out of the stamp (the second client rides the first one's tunnel).
 #[tokio::test]
@@ -786,7 +786,7 @@ fn failure(exchange: Exchange, case: &str) -> UpstreamError {
     }
 }
 
-/// Each failure of the proxy fails the query and sends nothing direct (review PR-P-004): a proxy
+/// Each failure of the proxy fails the query and sends nothing direct: a proxy
 /// that is down, a refused login, a refused `CONNECT`, and a setup that fails after the tunnel.
 /// Each refusal names the proxy and the destination, with the label `proxy`; the failure after the
 /// tunnel is the handshake's. The next query finds the key down, with the copy of the failure.
@@ -849,8 +849,8 @@ async fn a_failure_of_the_proxy_sends_nothing_direct() {
             &routes(ProxyKind::Socks5, at, user),
         );
         let exchange = ask(&client, &upstream).await;
-        // A refusal of the proxy spent the time of the client, so it is a step of the path
-        // (review PR-A-002), as a failed handshake is.
+        // A refusal of the proxy spent the time of the client, so it is a step of the path,
+        // as a failed handshake is.
         assert!(crate::resolution::is_step(&exchange), "{case}: no step");
         let error = failure(exchange, &case);
         assert_eq!(error.label(), label, "{case}: {error}");
@@ -908,7 +908,7 @@ async fn a_resend_of_an_unanswered_query_goes_through_the_proxy() {
 
 /// The replacement of a pooled connection that closed goes through the proxy: the origin closes
 /// after its first answer, the test waits until the client saw the close, and the next query moves
-/// to a new tunnel with one send, and no socket is opened for the destination (review PR-X-001).
+/// to a new tunnel with one send, and no socket is opened for the destination.
 /// Break: as above.
 #[tokio::test]
 async fn a_closed_slot_is_replaced_through_the_proxy() {
@@ -961,7 +961,7 @@ async fn doh_server(close: crate::doh::tests::Close) -> crate::doh::tests::Serve
 
 /// The resend loop of DoH goes through the proxy too: the server answers the first request, and
 /// drops the connection at the second with no answer, so the client sends it again on a new tunnel,
-/// and no socket is opened for the destination (review PR-X-001). Break: as above.
+/// and no socket is opened for the destination. Break: as above.
 #[tokio::test]
 async fn a_resend_over_doh_goes_through_the_proxy() {
     let server = doh_server(crate::doh::tests::Close::AtSecondRequest).await;
@@ -986,7 +986,7 @@ async fn a_resend_over_doh_goes_through_the_proxy() {
 
 /// The retry of a plain forwarder over TCP without the OPT record, after a FORMERR, goes through
 /// the proxy on the pooled tunnel: two sends of TCP, none of UDP, no datagram socket asked for, and
-/// no socket opened for the destination (review PR-P-004). The case retry has a test of its own,
+/// no socket opened for the destination. The case retry has a test of its own,
 /// `a_case_retry_of_a_plain_forwarder_goes_through_the_proxy`. Break: as above.
 #[tokio::test]
 async fn a_retry_without_edns_goes_through_the_proxy() {
@@ -1079,7 +1079,7 @@ async fn a_setup_past_its_deadline_times_out_at_each_stage() {
 /// up. QUIC, HTTP/3, UDP and the TCP of one query on such a route fail with `Unrouted`, before
 /// anything is taken. Each is refused twice, by `routable` and by the `direct` of its transport, so
 /// the break that fails this test lets QUIC through both; `routable_takes_tcp_alone_on_a_proxy`
-/// holds `routable` alone (review PR-A-012).
+/// holds `routable` alone.
 #[tokio::test]
 async fn a_route_through_a_proxy_takes_tcp_alone_and_a_name_goes_as_a_name() {
     let origin = Origin::start(Serving::default()).await;
@@ -1198,7 +1198,7 @@ impl std::io::Write for Kept {
     }
 }
 
-/// No output holds the credential (review PR-P-008): a refused login of SOCKS5 and of HTTP with a
+/// No output holds the credential: a refused login of SOCKS5 and of HTTP with a
 /// marker user and a marker password, through the pool and its copy for the next query. The text
 /// and the JSON logs hold the warning of the refusal first, and then neither marker nor the base64
 /// of `user:password` that Basic sends; nor does the `Display`, the `Debug` or the chain of
@@ -1293,7 +1293,7 @@ async fn no_output_holds_the_credential() {
 /// `routable` alone, for each protocol on a route through a proxy: DoT, DoH and the pooled TCP of
 /// a `tcp://` upstream pass, to an address or to a name, and UDP, the TCP of one query, DoQ and
 /// HTTP/3 fail with `Unrouted`. On a direct route, an address passes and a name fails, and through
-/// an HTTP proxy too. Written by hand from the design (review PR-A-012). Break: let QUIC through in
+/// an HTTP proxy too. Written by hand from the design. Break: let QUIC through in
 /// `routable`, or a name through an HTTP proxy.
 #[test]
 fn routable_takes_tcp_alone_on_a_proxy() {
@@ -1338,8 +1338,7 @@ fn routable_takes_tcp_alone_on_a_proxy() {
         routable(&plain, &named.addresses()[0], UpstreamProtocol::Tls),
         Err(UpstreamError::Unrouted { .. })
     ));
-    // Through an HTTP proxy, an address passes and a name fails: a name goes through SOCKS5 alone
-    // (review PF-A-007).
+    // Through an HTTP proxy, an address passes and a name fails: a name goes through SOCKS5 alone.
     let http = route(ProxyKind::Http, socket("127.0.0.1:3128"), None);
     let named = rustls::pki_types::ServerName::try_from("dns.test").unwrap();
     let address = Upstream::tls(named, [at]).routed_for_tests(&http);
@@ -1361,8 +1360,8 @@ fn routable_takes_tcp_alone_on_a_proxy() {
 }
 
 /// A socket to the proxy that this machine cannot bind, because `exclude_ports` leaves one port
-/// and a listener holds it, is the error of a socket, label `socket`, and no fault of the proxy
-/// (review PR-A-003). Nothing reaches the proxy. Break: map every `Io` through a proxy to
+/// and a listener holds it, is the error of a socket, label `socket`, and no fault of the proxy.
+/// Nothing reaches the proxy. Break: map every `Io` through a proxy to
 /// `UpstreamError::Proxy` in `stream_error`.
 #[tokio::test]
 async fn a_socket_that_cannot_bind_is_no_fault_of_the_proxy() {
@@ -1393,7 +1392,7 @@ async fn a_socket_that_cannot_bind_is_no_fault_of_the_proxy() {
 }
 
 /// No tunnel resumes a TLS session of another way, so no ticket links it to a direct connection,
-/// or to a tunnel of another password (review PR-A-001). `origin` issues tickets, and the control
+/// or to a tunnel of another password. `origin` issues tickets, and the control
 /// proves it: `direct` and `other_direct`, two direct peers of one name, the second resumed. Then
 /// each on an `Encrypted` of its own: a direct connection then a tunnel, a tunnel then a direct
 /// connection, and the tunnels of two password handles. Each tunnel, and the direct connection
@@ -1476,7 +1475,7 @@ async fn a_tunnel_of_dot_never_resumes_a_session_of_another_way() {
     no_session_crosses_a_way(&origin, &direct, &Upstream::tls(name, [two])).await;
 }
 
-/// No DoH tunnel resumes a session of another way, on the connectors of DoH (review PR-Y-002).
+/// No DoH tunnel resumes a session of another way, on the connectors of DoH.
 /// Break: let DoH take the connector of the direct ways in `Doh::ask`.
 #[tokio::test]
 async fn a_tunnel_of_doh_never_resumes_a_session_of_another_way() {
@@ -1492,7 +1491,7 @@ async fn a_tunnel_of_doh_never_resumes_a_session_of_another_way() {
     no_session_crosses_a_way(&origin, &direct, &Upstream::https(name, path, [two])).await;
 }
 
-/// The case retry of a plain forwarder goes through the proxy (review PR-Y-001). The client
+/// The case retry of a plain forwarder goes through the proxy. The client
 /// randomises the case, as `with_case_marks` turns on for a forwarder, and the origin flips one
 /// letter of the question in its first answer. The reply in another case marks the server, and the
 /// retry in the caller's case answers: two sends over TCP, none over UDP, no datagram socket asked
@@ -1524,5 +1523,5 @@ async fn a_case_retry_of_a_plain_forwarder_goes_through_the_proxy() {
     assert_eq!(dialed::count(target), 0);
 }
 
-/// The upstreams of the named form, which a SOCKS5 proxy reaches by their name (task 12).
+/// The upstreams of the named form, which a SOCKS5 proxy reaches by their name.
 mod named;

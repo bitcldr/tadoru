@@ -16,7 +16,7 @@ const features = tableFeatures({})
 const deviceHelper = createColumnHelper<typeof features, DeviceRow>()
 const groupHelper = createColumnHelper<typeof features, GroupRow>()
 
-// The class of the mark at the left edge of a changed row (ADR-040). A
+// The class of the mark at the left edge of a changed row. A
 // refusal of the server takes the error mark.
 const MARK_CLASS: Readonly<Record<Mark, string>> = {
   new: "border-l-primary",
@@ -270,7 +270,7 @@ function GroupActionsCell({ group }: { group: GroupRow }) {
 }
 
 // The count of devices of a group. A count above 0 opens the tab "Devices" with the devices of
-// the group alone (decision 487).
+// the group alone.
 function GroupDevicesCell({ group }: { group: GroupRow }) {
   const { t, i18n } = useTranslation()
   const { devicesLink, onDevicesLink } = useGroupParts()

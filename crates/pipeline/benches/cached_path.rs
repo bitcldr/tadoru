@@ -1,7 +1,7 @@
 //! `DnsService::handle` on a warm cache: a plain query for an A record that the cache holds.
 //!
 //! This is the path that most queries of a real server take, so it is the one a change must not
-//! slow without saying so (audit finding PERF-6). The query comes in over UDP from a private
+//! slow without saying so. The query comes in over UDP from a private
 //! address, goes through the gates, the blocking test, the zones and the cache, and the answer
 //! is written into the buffer. No socket, no upstream, no query log: the sender of the query log
 //! is not attached, so its cost is not in the number.

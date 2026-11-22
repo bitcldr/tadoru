@@ -1,5 +1,5 @@
-//! The cost of `Zone::footprint`, the charge of one version of a zone that a transfer retains
-//! (`docs/12-zone-replication/02-axfr.md`, "The retained memory"), on zones of 1,000, 10,000 and
+//! The cost of `Zone::footprint`, the charge of one version of a zone that a transfer retains,
+//! on zones of 1,000, 10,000 and
 //! 100,000 records, and on zones of SVCB and APL records of the worst shape, whose nested parts the
 //! charge walks one by one.
 //!

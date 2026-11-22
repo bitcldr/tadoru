@@ -1,4 +1,4 @@
-//! The thaw against the serial witness (task 10 of `01-serial-witness.md`, ADR-304).
+//! The thaw against the serial witness.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::generation::{

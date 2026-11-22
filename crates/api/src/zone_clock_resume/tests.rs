@@ -152,7 +152,7 @@ type Case = (
 );
 
 /// A caller with no role, at each door, and each credential that wins over the kernel's word on
-/// the socket (review ZC3-P-007). Each refusal leaves the clock held and its file as it was. The
+/// the socket. Each refusal leaves the clock held and its file as it was. The
 /// controls: an operator over TCP, and the kernel's word alone on the socket, end the hold.
 #[tokio::test]
 async fn a_caller_with_no_role_is_refused() {
@@ -222,7 +222,7 @@ async fn a_caller_with_no_role_is_refused() {
 }
 
 /// A session cookie on the socket without its forgery token is refused, though the kernel's word
-/// is there too: the cookie wins (review ZC3-P-007).
+/// is there too: the cookie wins.
 #[tokio::test]
 async fn a_session_without_its_forgery_token_is_refused_on_the_socket() {
     let (_dirs, state, _controls, dir, _) = held(Role::Operator);
@@ -237,7 +237,7 @@ async fn a_session_without_its_forgery_token_is_refused_on_the_socket() {
     let (status, _, body) = call(&router, request).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert_eq!((clock.held(), text(&dir)), (Some(true), before));
-    // The control: the same session with its forgery token resumes (review ZC3-A-008).
+    // The control: the same session with its forgery token resumes.
     let mut request = local(None);
     request
         .headers_mut()
@@ -287,7 +287,7 @@ async fn a_broken_clock_answers_clock_broken() {
 }
 
 /// A write that fails at the sync of the directory answers `clock-unwritten`, and the detail says
-/// so in the words of the server (review ZC3-P-004). The hook of the state root fails the write on
+/// so in the words of the server. The hook of the state root fails the write on
 /// the blocking pool, and the clock stays held until a resume.
 ///
 /// The hook is in a build with debug assertions alone.

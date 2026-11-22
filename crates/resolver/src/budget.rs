@@ -6,8 +6,7 @@
 //! coalescing in `04-request-coalescing.md` is what keeps the real number far below it.
 //!
 //! An open DoT or DoH connection holds one permit for the life of its socket, and a DoQ endpoint
-//! holds one. A query on an open connection takes none
-//! (`08-encrypted-transports/04-encrypted-forwarders.md`).
+//! holds one. A query on an open connection takes none.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

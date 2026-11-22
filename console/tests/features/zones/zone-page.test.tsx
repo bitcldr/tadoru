@@ -1,10 +1,10 @@
-// The page of one zone, features/zones/zone-page.tsx, as the route /zones/<id>/ draws it
-// (docs/06-serve/01-zones.md). ZoneBody reads the records itself and gives the tag of the first
+// The page of one zone, features/zones/zone-page.tsx, as the route /zones/<id>/ draws it.
+// ZoneBody reads the records itself and gives the tag of the first
 // page that it shows to the save of the draft, so a save sends the version of the records that
-// the page shows in If-Match (ADR-038). The pure parts, recordsView and withShownRead, have their
+// the page shows in If-Match. The pure parts, recordsView and withShownRead, have their
 // own tests in reads.test.ts and records-save.test.ts. The panels "NS records" and "Transfers and
 // NOTIFY" take the limits of their drawers from the OpenAPI document, so they show gray rows while
-// it loads, show once it is in, and do not show where its read failed (ADR-089 point 3).
+// it loads, show once it is in, and do not show where its read failed.
 import assert from "node:assert/strict"
 
 import { act, screen, waitFor } from "@testing-library/react"
@@ -26,7 +26,7 @@ import {
   serve,
 } from "../../render-page.tsx"
 
-// Each assert compares a text, never an element (06-typescript-style.md, "Tests").
+// Each assert compares a text, never an element.
 
 const words = (key: string, values: Record<string, string> = {}) =>
   Object.entries(values).reduce((text, [name, value]) => text.replace(`{{${name}}}`, value), String(english(key)))

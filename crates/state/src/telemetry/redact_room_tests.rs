@@ -224,7 +224,7 @@ fn a_refused_redaction_of_clients_folds_nothing() {
 /// writer still refuses at once at its fold, rather than fold nothing, and the transaction keeps
 /// every row and writes no record. Control: with the switches known, the same call clears. Break:
 /// let `fold_pending` return at once where the switches are not known, as it did, and the first
-/// call clears the rows (decision 237).
+/// call clears the rows.
 #[test]
 fn a_redaction_of_clients_before_the_switches_refuses() {
     let log = filled(100);
@@ -323,8 +323,7 @@ fn an_unread_temporary_disk_is_not_the_disk_of_the_log() {
 }
 
 /// A second reading of the free space that fails, after a first that is short, decides on the
-/// first: the redaction refuses. Break: run unchecked where the second reading fails, and it clears
-/// (review RC-A-006).
+/// first: the redaction refuses. Break: run unchecked where the second reading fails, and it clears.
 #[test]
 fn a_failed_second_reading_decides_on_the_first() {
     let log = filled(300);
@@ -347,7 +346,7 @@ fn a_failed_second_reading_decides_on_the_first() {
 
 /// Where only the temporary disk is short and no fold is part of its files, the exact measure does
 /// not run: it cannot narrow the files of the `UPDATE`. Break: run the exact measure whenever a
-/// disk is short, and the figure is the exact one (review RC-A-008).
+/// disk is short, and the figure is the exact one.
 #[test]
 fn a_short_temporary_disk_alone_skips_the_exact_measure() {
     let log = filled(300);
@@ -367,7 +366,7 @@ fn a_short_temporary_disk_alone_skips_the_exact_measure() {
 
 /// The steps of a redaction come in order: the decision, then the fold of `client`, then the
 /// `UPDATE`; a refusal stops at the decision, before any fold. Break: fold before the check of the
-/// room, inside the transaction, and the fold comes first (review RC-A-010).
+/// room, inside the transaction, and the fold comes first.
 #[test]
 fn the_fold_comes_after_the_decision() {
     let order = |free: u64| -> Vec<Step> {
@@ -769,7 +768,7 @@ fn child_measures_the_peak_of_a_redaction() {
 /// figure, at pages of 4, 8 and 16 KiB, each part under its own term: the frames at the commit, the
 /// growth of the file at the first cut, the log of a chunk of the scrub, and the temporary files.
 /// Breaks: a term of 0 for the scrub, the growth or the temporary files, or the index left out of
-/// the frames, and a peak passes its term (review RC-A-002).
+/// the frames, and a peak passes its term.
 #[test]
 fn the_peak_of_a_redaction_stays_under_its_figure() {
     for page_size in [4096, 8192, 16384] {

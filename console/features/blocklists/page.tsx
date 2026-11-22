@@ -70,13 +70,13 @@ const DRAWERS = ["source"] as const
 
 // The blocklists page: the header line with the totals, "Read again", and
 // the table of the sources of blocking.toml, each with its state. The design
-// is in docs/03-filter/02-blocklists.md. The page does not poll (ADR-009).
+// is in docs/03-filter/02-blocklists.md. The page does not poll.
 // It reads the file and the state on open, on "Read again", and after each
 // save. It reads the state after each refresh or accept. The state is the
 // query of sourcesQuery, and the passes are the changes of
 // features/blocklists/reads.ts. Only an operator
 // and an admin see "Refresh", "Refresh all", "Accept this copy", "Add a
-// list" and the save bar (ADR-007, ADR-040). The menu of a row gives each
+// list" and the save bar. The menu of a row gives each
 // role its items (rowMenu), so a viewer gets "Download the file" alone.
 export function Blocklists() {
   const { t } = useTranslation()
@@ -107,7 +107,7 @@ export function Blocklists() {
     readAgain()
     edit.readAgain()
   }
-  // The rows give their elements to the focus targets of the page (UI-9).
+  // The rows give their elements to the focus targets of the page.
   const focus = useFocusTarget()
   // The row whose menu button takes the focus when the review closes on a
   // refusal of the check that names it.

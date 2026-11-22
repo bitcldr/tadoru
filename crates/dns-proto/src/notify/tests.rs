@@ -126,7 +126,7 @@ fn long_soa(last: usize) -> Record<'static> {
     soa("example.com.", &mname, &rname, 7)
 }
 
-/// The edge of 512 octets (ADR-313). An RNAME label of 30 makes the request 61 + 226 + 225 = 512
+/// The edge of 512 octets. An RNAME label of 30 makes the request 61 + 226 + 225 = 512
 /// octets, and it keeps its SOA. One of 31 makes it 513, and the answer section is empty.
 #[test]
 fn the_soa_goes_in_where_the_request_fits_in_512_octets() {

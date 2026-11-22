@@ -1,5 +1,5 @@
 // The tooltips of the top bar of components/shell/blocking-switch.tsx and node-name.tsx,
-// rendered (AL-A-001 of task 14 of docs/07-parity/07-audit-fixes.md). Each trigger is a button
+// rendered. Each trigger is a button
 // that the keyboard reaches. Enter or Space on it is a click, and the click keeps its tooltip
 // open, so a keyboard user who presses the button still reads the problem. The state of blocking
 // is a stand-in of useBlocking, and the name of the node a stand-in of useNodeName.

@@ -3,7 +3,7 @@
 //! The whole point of the socket path is that a change lands without stopping the
 //! server, so this test runs the built binary twice: once as the server, and once as the
 //! command. Nothing here reaches inside the crates, because what is being tested is the
-//! thing an operator types (ADR-025, `06-config-cli.md`). One test runs a start alone, which
+//! thing an operator types. One test runs a start alone, which
 //! must refuse a state root that lost its pointer.
 
 // A test panics where a program would answer, and that is the point of `expect` here:
@@ -228,8 +228,8 @@ fn query_from(dir: &Path, runtime: &Path, config: &Path, ranges: &str) {
 }
 
 /// `query_from` of `[zones]` reaches the query path of a running server: a list without the
-/// client hides the zone, and a list with it gets the answer again, with no restart
-/// (`09-authoritative-zones/08-zone-defaults.md`). The zone `example.test` sits under the built-in
+/// client hides the zone, and a list with it gets the answer again, with no restart.
+/// The zone `example.test` sits under the built-in
 /// zone `test`, so a client outside the list gets the NXDOMAIN of that zone, as where no zone of
 /// the operator is.
 #[test]
@@ -593,7 +593,7 @@ fn making_an_administrator_settles_the_setup_token() {
 ///
 /// The state root's lock is about configuration generations, which no database orders
 /// for us. An account is a few statements in `auth.sqlite`, and SQLite orders those, so
-/// these commands take no lock at all (ADR-021, `06-config-cli.md`). Found by the
+/// these commands take no lock at all. Found by the
 /// maintainer.
 #[test]
 fn accounts_change_while_the_server_runs() {
@@ -680,7 +680,7 @@ fn accounts_change_while_the_server_runs() {
 ///
 /// The lock used to be the quiesce, so a backup meant stopping DNS. It does not need the
 /// state root to itself: the databases go through SQLite's own backup interface, and a
-/// generation never changes after it is written (ADR-027). Found by the maintainer, who
+/// generation never changes after it is written. Found by the maintainer, who
 /// did not want to stop the server to take a backup.
 #[test]
 fn a_backup_runs_while_the_server_runs() {
@@ -1156,7 +1156,7 @@ fn queries_are_answered_while_a_backup_runs() {
 /// A restore beside a running server is refused, and it says to stop the server.
 ///
 /// The way out differs per command: a `config` change has a path through the running server
-/// (ADR-025) and a restore has none. One sentence for both told an operator to use an API route
+/// and a restore has none. One sentence for both told an operator to use an API route
 /// that does not exist. Found by reading what the command prints beside what `manual/cli.md`
 /// promises.
 #[test]
@@ -1245,7 +1245,7 @@ fn zone_export_reads_the_running_server() {
     );
 }
 
-/// `zone import` beside a running server goes over the socket (ADR-150): `--name` makes the zone,
+/// `zone import` beside a running server goes over the socket: `--name` makes the zone,
 /// which the server serves at once, `--replace` replaces its records, and the same `--name` again
 /// is refused with the note that no try of that run made it. The command sends a key, so the same
 /// file again is a revision of its own. An import whose standard output is gone still lands and
@@ -1362,8 +1362,7 @@ fn zone_export_beside_a_stopped_zone_gives_the_answer_of_the_server() {
 /// `tadoru health` exits zero against a running server, and non-zero with none.
 ///
 /// The exit code is the interface, because a container health check and a systemd
-/// `ExecStartPost` read a code rather than a line
-/// (`04-blocking-and-first-deploy/13-packaging-basics.md`).
+/// `ExecStartPost` read a code rather than a line.
 #[test]
 fn health_reads_a_running_server_and_says_so() {
     let dir = tempfile::tempdir().expect("a temporary directory");
@@ -1402,8 +1401,7 @@ fn health_reads_a_running_server_and_says_so() {
 /// A change refused in the past does not make the health check fail.
 ///
 /// The endpoint carries the newest refusal and keeps carrying it after the server recovers. A
-/// check that failed on it would call a server unhealthy for ever, because of one bad edit
-/// (`04-blocking-and-first-deploy/13-packaging-basics.md`).
+/// check that failed on it would call a server unhealthy for ever, because of one bad edit.
 #[test]
 fn a_refused_change_in_the_past_does_not_fail_the_health_check() {
     let dir = tempfile::tempdir().expect("a temporary directory");
@@ -1587,7 +1585,7 @@ fn change_over_the_socket(
 /// record of the revision by its nonce, so the page of a cursor from before is refused rather than
 /// read as the same records (RC1-002, RCN1-01, RV1-003). The entity tag of a read names the
 /// record as well, so a change written against a tag from before the restore is the conflict of a
-/// stale tag, and one written against a read after it applies (ADR-099).
+/// stale tag, and one written against a read after it applies.
 #[test]
 fn a_version_from_before_a_restore_is_a_conflict_after_it() {
     let dir = tempfile::tempdir().expect("a temporary directory");
@@ -1644,7 +1642,7 @@ fn a_version_from_before_a_restore_is_a_conflict_after_it() {
 
     let (status, after, body) = over_the_socket(&runtime, "/api/zones/example-test");
     assert_eq!(status, 200, "{body}");
-    // The entity tag names the revision and its record (ADR-099): the same number, another record.
+    // The entity tag names the revision and its record: the same number, another record.
     let revision_of = |tag: &Option<String>| {
         let tag = tag.as_deref().expect("an entity tag");
         let (revision, _) = tag
@@ -1703,7 +1701,7 @@ fn a_version_from_before_a_restore_is_a_conflict_after_it() {
 /// `zone change` beside a running server reads the version, lands the change under a key of its
 /// own, and `zone records` shows it. A change written against the version from before it is a
 /// `409 version-moved`, and a second run makes a new key: it lands another change, where one key
-/// for two bodies would be a `422 key-reused` (ADR-095 Decision 11).
+/// for two bodies would be a `422 key-reused`.
 #[test]
 fn zone_change_lands_while_the_server_runs() {
     let dir = tempfile::tempdir().expect("a temporary directory");
@@ -1797,7 +1795,7 @@ fn zone_change_lands_while_the_server_runs() {
 /// `zone change --replace` takes the record of a set that no line of the run names, and
 /// `--comment` with `--expires` of one record land as one note, which the page of the records
 /// shows. The same note again is in effect already, and `--no-comment` with `--no-expires` clears
-/// both (11.01 task 26a). Break: the options make no item, or two notes of one record.
+/// both. Break: the options make no item, or two notes of one record.
 #[test]
 fn zone_change_replaces_a_set_and_notes_a_record() {
     let dir = tempfile::tempdir().expect("a temporary directory");
@@ -1866,8 +1864,8 @@ fn zone_change_replaces_a_set_and_notes_a_record() {
 
 /// `zone import --merge` beside a running server adds the records of a file and keeps the other
 /// records of the zone, the same file again is in effect already, and `--replace-sets` takes the
-/// record of a set that the file does not hold. A refusal at a record of the file names its line
-/// (11.01 task 26b). Break: the merge goes to the route without `replace`, or reads no counts.
+/// record of a set that the file does not hold. A refusal at a record of the file names its line.
+/// Break: the merge goes to the route without `replace`, or reads no counts.
 #[test]
 fn zone_import_merges_while_the_server_runs() {
     let dir = tempfile::tempdir().expect("a temporary directory");
@@ -2007,7 +2005,7 @@ fn run_editing(dir: &Path, runtime: &Path, editor: &Path, arguments: &[&str]) ->
 }
 
 /// `edit`, `apply`, `validate` and `show` of `blocking.toml` and `clients.toml` on a running server
-/// whose configuration holds neither file (`10-web-console/05-blocking-and-clients.md`). The edit
+/// whose configuration holds neither file. The edit
 /// starts from the empty text and adds the file, and the same apply twice is one revision.
 #[test]
 fn the_two_files_change_while_the_server_runs() {

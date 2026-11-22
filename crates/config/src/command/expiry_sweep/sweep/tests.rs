@@ -46,7 +46,7 @@ fn host(label: &str, last: u8) -> dns_proto::Record<'static> {
 }
 
 /// The id of a sweep is `expiry:` and 32 hex digits, 128 fresh random bits, so two sweeps never
-/// share one (ADR-157).
+/// share one.
 #[test]
 fn the_id_of_a_sweep_holds_128_random_bits() {
     let (one, other) = (sweep_id(), sweep_id());
@@ -82,7 +82,7 @@ fn the_limit_takes_whole_seconds_within_the_range_of_a_mark() {
 }
 
 /// The count of a change leaves out the SOA that it removes and adds again, and counts the
-/// records turned off (review SW-P-006).
+/// records turned off.
 #[test]
 fn the_count_leaves_the_soa_out() {
     let mut change = zone::Change::default();
@@ -94,7 +94,7 @@ fn the_count_leaves_the_soa_out() {
 }
 
 /// A sweep with nothing due writes nothing. A sweep with due records that no frame holds, and
-/// nothing else, is refused for the bound (review SW-P-005, decision 522), with the count that it
+/// nothing else, is refused for the bound, with the count that it
 /// keeps. A refusal of a rule keeps the records of its change, the SOA left out. The control: the
 /// removals give their change.
 #[test]

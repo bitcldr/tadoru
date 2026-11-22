@@ -44,7 +44,7 @@ pub const ENTRIES: &str = "dns_cache_entries";
 
 /// Answers served stale, labelled by `reason`: `waited` where the wait ended first, `failed` where
 /// the refresh failed inside it, `held` where the failure recheck entry held the question, and
-/// `refused` where no refresh started (`06-advanced-cache/01-serve-stale.md`). A stale answer
+/// `refused` where no refresh started. A stale answer
 /// counts here alone, and not as a hit.
 pub const STALE_SERVED: &str = "dns_cache_stale_served_total";
 
@@ -54,18 +54,15 @@ pub const REFRESHES: &str = "dns_cache_refreshes_total";
 
 /// Prefetches that did not start, labelled by `trigger` and `reason`: `limited` where the payer's
 /// half of its budget is spent, `capacity` where the server's half is, `busy` where the table of
-/// questions in flight is full, and `joined` where a flight for that question is open already
-/// (`06-advanced-cache/02-prefetch.md`).
+/// questions in flight is full, and `joined` where a flight for that question is open already.
 pub const PREFETCH_SKIPPED: &str = "dns_cache_prefetch_skipped_total";
 
 /// Misses auto prefetch would have prevented: a miss whose chain reaches a positive, eligible link
 /// past its time to live that a client asked for in its life. Counted while prefetch is on. The
-/// measurement that decides whether auto prefetch is built reads it
-/// (`06-advanced-cache/02-prefetch.md`).
+/// measurement that decides whether auto prefetch is built reads it.
 pub const PREFETCH_LATE: &str = "dns_cache_prefetch_late_total";
 
-/// Writes of the cache snapshot, labelled `outcome`: `written` or `failed`
-/// (`06-advanced-cache/03-persistent-cache.md`).
+/// Writes of the cache snapshot, labelled `outcome`: `written` or `failed`.
 pub const SNAPSHOT_WRITES: &str = "dns_cache_snapshot_writes_total";
 
 /// The size of the last snapshot written, in bytes.
@@ -85,8 +82,8 @@ pub const SNAPSHOT_REFUSED: &str = "dns_cache_snapshot_refused_total";
 /// the load drops every name at or below a negative trust anchor whole.
 pub const RESTORED: &str = "dns_cache_restored_total";
 
-/// Flushes of the cache, labelled `reach`: [`REACH_NAME`], [`REACH_BELOW`] or [`REACH_ALL`]
-/// (`06-advanced-cache/04-cache-api.md`). No label carries a name.
+/// Flushes of the cache, labelled `reach`: [`REACH_NAME`], [`REACH_BELOW`] or [`REACH_ALL`].
+/// No label carries a name.
 pub const FLUSHES: &str = "dns_cache_flushes_total";
 
 /// What each flush removed, labelled `store`: [`STORE_ANSWERS`] counts names of the answer cache,
@@ -109,12 +106,10 @@ pub const STORE_TAILORED: &str = "tailored";
 /// The `store` of the zone cuts of the recursive mode.
 pub const STORE_DELEGATIONS: &str = "delegations";
 
-/// The label of the links a chain of trust proved, in [`FLUSHED`]
-/// (`07-dnssec-validation/01-chain-of-trust.md`).
+/// The label of the links a chain of trust proved, in [`FLUSHED`].
 pub const STORE_LINKS: &str = "links";
 
-/// The label of the zones of the span store, in [`FLUSHED`]
-/// (`07-dnssec-validation/03-denial-of-existence.md`).
+/// The label of the zones of the span store, in [`FLUSHED`].
 pub const STORE_SPANS: &str = "spans";
 
 /// Bytes the entries and the shards' own tables account for.

@@ -1,7 +1,7 @@
 //! What a publisher says about their own file, read from the comments at the top of it.
 //!
-//! Both publishers this crate is built against declare the same three facts, in their own words
-//! (`01-blocklist-engine.md`). HaGeZi writes `# Number of entries: 224572` and oisd writes
+//! Both publishers this crate is built against declare the same three facts, in their own words.
+//! HaGeZi writes `# Number of entries: 224572` and oisd writes
 //! `# Entries: 56071`. Both write `# Expires: 8 hours`. Both write a title and a version.
 //!
 //! What each one is for is `02-atomic-list-compilation.md`. The count is a gate: a body that reads

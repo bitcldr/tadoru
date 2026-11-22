@@ -58,7 +58,7 @@ type Stream = Noted<TlsStream<TcpStream>>;
 ///
 /// `deadline` is the absolute end of this attempt. The one deadline covers the connect, the TLS
 /// handshake, the handshake of HTTP/2, the head of the reply, each frame of its body and the judge
-/// of the whole, and a step that is ready at it does not count (decision 515).
+/// of the whole, and a step that is ready at it does not count.
 ///
 /// The steps, and where each ends:
 ///

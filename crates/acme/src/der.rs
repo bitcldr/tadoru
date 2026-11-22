@@ -211,9 +211,9 @@ pub fn challenge_certificate(
 }
 
 /// The organizational unit in the subject of a certificate of the node whose dates come from the
-/// clock floor, because the clock gate did not trust the clock when it was made (ADR-053). The
+/// clock floor, because the clock gate did not trust the clock when it was made. The
 /// server makes such a certificate again once the gate trusts the clock, and a restart or an
-/// upgrade, whose floor differs, still finds the mark (review SR-P-003).
+/// upgrade, whose floor differs, still finds the mark.
 pub const FLOOR_MARK: &str = "dates from the clock floor";
 
 /// The common name of a certificate of the node whose first name is an address alone, or is
@@ -239,8 +239,8 @@ pub struct NodeCertificate<'a> {
     pub from_floor: bool,
 }
 
-/// The certificate of a node, signed by `key`, which the caller gives so a renewal keeps it
-/// (ADR-344 point 5): the names of `node` in `subjectAltName`, `basicConstraints` with no
+/// The certificate of a node, signed by `key`, which the caller gives so a renewal keeps it:
+/// the names of `node` in `subjectAltName`, `basicConstraints` with no
 /// authority, `keyUsage` for signatures alone, and `extKeyUsage` for a server (RFC 5280 sections
 /// 4.2.1.3, 4.2.1.6, 4.2.1.9 and 4.2.1.12). A browser takes an exception only for a leaf that is
 /// no authority.
@@ -434,7 +434,7 @@ pub fn read_leaf(certificate: &[u8]) -> Result<Leaf, DerError> {
         }
     }
     // The signature algorithm and the signature close the certificate. The reader checks no
-    // signature, and rustls is what judges a chain (ADR-061).
+    // signature, and rustls is what judges a chain.
     whole.read(tag::SEQUENCE)?;
     whole.read(tag::BIT_STRING)?;
     whole.finish()?;
@@ -677,7 +677,7 @@ fn dns_names(names: &[String]) -> Result<Vec<u8>, DerError> {
 /// hyphen at either end of a label, and 253 octets in all (RFC 1123 section 2.1). One leading `*.`
 /// label makes the name a wildcard, which the certificate names as it is (RFC 8555 section 7.1.4).
 /// The checked configuration refuses an address before a name gets here, and takes a wildcard with
-/// dns-01 alone (`09-authoritative-zones/09-acme-dns01.md`).
+/// dns-01 alone.
 fn is_host_name(name: &str) -> bool {
     let host = name.strip_prefix("*.").unwrap_or(name);
     !host.is_empty()
@@ -1095,8 +1095,8 @@ mod tests {
         assert_eq!(parsed.tbs_certificate.raw_serial().len(), 16);
     }
 
-    /// `keyUsage` is the literal `03 02 07 80`: the one named bit with its trailing zeros removed
-    /// (review SR-P-006). The writer of a BIT STRING of whole octets gives `03 02 00 80`.
+    /// `keyUsage` is the literal `03 02 07 80`: the one named bit with its trailing zeros removed.
+    /// The writer of a BIT STRING of whole octets gives `03 02 00 80`.
     #[test]
     fn the_key_usage_of_the_node_certificate_is_in_its_canonical_form() {
         let (key, _) = CertificateKey::generate().unwrap();
@@ -1179,7 +1179,7 @@ mod tests {
     }
 
     /// An address alone, or a valid host name of 200 octets, gives the short fixed common name,
-    /// and the whole name stays in `subjectAltName` (review SR-P-006).
+    /// and the whole name stays in `subjectAltName`.
     #[test]
     fn a_name_that_cannot_be_the_common_name_gives_the_fixed_one() {
         let (key, _) = CertificateKey::generate().unwrap();

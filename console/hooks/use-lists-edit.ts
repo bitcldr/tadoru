@@ -14,7 +14,7 @@ import { initialEdit, type ListsAction, type ListsStep, listsStep, nextLists, sa
 import type { SaveOutcome } from "@/lib/drafts/save"
 import { panelOf } from "@/lib/polling/panel"
 
-// The draft of lists of tables of a file and its save (ADR-040, ADR-062), such
+// The draft of lists of tables of a file and its save, such
 // as the sources or the names of the Rules page in blocking.toml, or the
 // devices and the groups of clients.toml. `specs`, `keys` and `file` are the
 // same for the whole life of the page. The steps are listsStep of
@@ -60,7 +60,7 @@ export function useListsEdit(specs: readonly ListSpec[], keys: string, file: Lis
   const fresh = query.isFetchedAfterMount
   const panel = panelOf(fresh ? { data: read, error: query.error } : { data: undefined, error: null })
 
-  // The dry run, as the review opens (ADR-036). A closed review stops it and
+  // The dry run, as the review opens. A closed review stops it and
   // drops its answer.
   const runCheck = useCallback(async (): Promise<void> => {
     checking.current?.abort()

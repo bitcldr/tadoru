@@ -113,8 +113,7 @@ function PathBody({ row, rowOpen, range, sort, devices, now, onFormShown }: Path
   const { t, i18n } = useTranslation()
   const path = pathOf(row, devices, i18n.language)
   const decisionColor = resultOf(row).color
-  // Only a role that may write sees "Allow this name" or "Block this name"
-  // (ADR-007).
+  // Only a role that may write sees "Allow this name" or "Block this name".
   const session = useSession()
   const rule = ruleActionOf(row, session?.identity.role ?? null)
   const search = searchTargetOf(row, devices)
@@ -160,7 +159,7 @@ function PathBody({ row, rowOpen, range, sort, devices, now, onFormShown }: Path
               {t("queries.path.byDevice")}
             </NavLink>
           ) : null}
-          {/* A name or an address that privacy hides gives no search (decision 181). */}
+          {/* A name or an address that privacy hides gives no search. */}
           {search === null ? null : (
             <NavLink {...searchHref(search)} className={cn(buttonVariants({ variant: "outline" }))}>
               {t("queries.path.searchLists")}
@@ -203,7 +202,7 @@ function Facts({ row, now }: { row: Query; now: number }) {
         />
         {t(result.key, result.values)}
       </dd>
-      {/* What the result means, in plain words (decision 241). A phone has no column names, so this
+      {/* What the result means, in plain words. A phone has no column names, so this
           is where it reads what its result means. */}
       <dd className="text-muted-foreground col-start-2">{t(resultInfoKey(result))}</dd>
     </dl>

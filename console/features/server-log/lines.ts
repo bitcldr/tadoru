@@ -1,4 +1,4 @@
-// One page of the server log, and the rule of the poll (ADR-073). reads.ts runs the reads on the
+// One page of the server log, and the rule of the poll. reads.ts runs the reads on the
 // cache of queries, and lib/page-walk.ts holds the walk of the pages. Only the newest page takes
 // new lines, while the reader sees its top. Anywhere else the lines do not move, and the poll
 // counts the new lines. The design is in docs/07-parity/05-server-log.md.
@@ -155,8 +155,7 @@ export function pollPlan(newest: LogPage | undefined, filters: ServerLogFilters,
 // A probe adds no line to the count: a line back says that more lines wait than the count holds.
 //
 // Each count also carries the notes of the log into the newest page: the largest `lost`, and
-// `stopped` once it is true. So the notes are those of the newest answer wherever the reader is
-// (SL4-A-007).
+// `stopped` once it is true. So the notes are those of the newest answer wherever the reader is.
 export function applyCount(page: LogPage, step: CountStep, answer: LogAnswer): LogPage {
   const { fresh } = page
   if (fresh.after !== step.after) return page

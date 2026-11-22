@@ -20,7 +20,7 @@ export const RESULT_KEYS: Readonly<Record<LogResult, string>> = {
   stale: "queries.result.stale",
 }
 
-// The meaning of each result, in the list of the header Result (decision 241).
+// The meaning of each result, in the list of the header Result.
 // Local says that it holds the dynamic updates too, because the server has no
 // filter by the kind of a row.
 export const RESULT_INFO_KEYS: Readonly<Record<LogResult, string>> = {

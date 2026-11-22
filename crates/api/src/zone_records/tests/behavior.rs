@@ -1,6 +1,6 @@
 //! Tests of the handler of the record route: the bound of the readings, the lookups and the
 //! admission of writers, a row that does not read, `If-Match`, a pending row of another writer,
-//! and the deadline (task 10h).
+//! and the deadline.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::sync::Arc;

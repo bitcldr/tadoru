@@ -1,4 +1,4 @@
-// The reads and the changes of a settings form on the cache of queries (07-server-state.md). A new
+// The reads and the changes of a settings form on the cache of queries. A new
 // answer of the query of the file lands under the draft ("A page opened again, and drafts"): the
 // first read gives the draft, and a later read, such as "Read again", a rollback or the read after a
 // save, keeps the edits on top of the new answer, by the merge after a conflict. The save and the
@@ -95,16 +95,15 @@ export function saveChange(file: SettingsFile, send?: typeof fetch) {
 // One dry run: the body and the guard that the save would send.
 export type DryRun = { body: SettingsBody; guard: Guard }
 
-// The dry run of the review (ADR-036). It changes nothing, so it has no action. The token of
+// The dry run of the review. It changes nothing, so it has no action. The token of
 // lib/drafts/check.ts drops the answer of a check that an edit, a read or a save ended.
 export function checkChange(file: SettingsFile, send?: typeof fetch) {
   return { mutationFn: ({ body, guard }: DryRun) => CHECKS[file](body, guard, send) }
 }
 
 // The public forwarders of "Add a public forwarder". The picker reads them only while it is open,
-// and does not poll (ADR-009). A save of server.toml or of node.toml marks them stale: `in_use`
-// follows server.toml, and the mark of decision 360 follows the proxy of node.toml
-// (docs/07-parity/02-forwarders.md, "The read").
+// and does not poll. A save of server.toml or of node.toml marks them stale: `in_use`
+// follows server.toml, and the mark of decision 360 follows the proxy of node.toml.
 export function forwarderCatalogQuery(send?: typeof fetch) {
   return {
     queryKey: keys.forwarderCatalog,
@@ -112,7 +111,7 @@ export function forwarderCatalogQuery(send?: typeof fetch) {
   }
 }
 
-// Which secrets of the node are set (docs/07-parity/01-new-settings.md, "The secret"). It reads with
+// Which secrets of the node are set. It reads with
 // the form, and after each write or clear. No answer holds a value.
 export function nodeSecretsQuery(send?: typeof fetch) {
   return {

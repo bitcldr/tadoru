@@ -1,5 +1,5 @@
 //! `GET /api/blocking`: the file as JSON and as text, an absent and a damaged file, and who may
-//! read it (`10-web-console/05-blocking-and-clients.md`, ADR-093).
+//! read it.
 
 use std::path::PathBuf;
 

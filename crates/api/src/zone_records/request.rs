@@ -270,7 +270,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Lines<T> {
 /// The request of a change of records of zone `zone` by `caller`, read alone, in the order of the
 /// checks: the key, `If-Match`, the type of the body, the JSON, the count of the lines, the form
 /// of each line and item in the order of the lists, `aname` and `signer-type`, and then the rules
-/// of the request alone (`zone::Edit::new`). Each refusal records nothing (ADR-095 Decision 3).
+/// of the request alone (`zone::Edit::new`). Each refusal records nothing.
 pub fn read(
     zone: zone::ZoneId,
     headers: &HeaderMap,
@@ -524,7 +524,7 @@ fn refusal_of(refused: RequestRefusal) -> RecordProblem {
 }
 
 /// The `Idempotency-Key` of a request: one field line of visible ASCII, 1 to 255 octets, taken as
-/// it is sent, as the other routes of the API take it. A request needs one (ADR-095 Decision 4).
+/// it is sent, as the other routes of the API take it. A request needs one.
 /// The key is never echoed in an answer, so no answer here quotes it.
 pub fn key_of(headers: &HeaderMap) -> Result<IdempotencyKey, RecordProblem> {
     let mut lines = headers.get_all("idempotency-key").iter();
@@ -591,7 +591,7 @@ pub fn precondition_of(headers: &HeaderMap) -> Result<Option<Precondition>, Reco
 }
 
 /// The caller id of `caller`, which never changes: the account id, or `uid:<n>` for a peer of the
-/// socket (ADR-095 Decision 1). An account id that a row cannot keep is a defect of this server.
+/// socket. An account id that a row cannot keep is a defect of this server.
 pub fn caller_of(caller: &auth::Caller) -> Result<CallerId, RecordProblem> {
     CallerId::new(caller.id.clone()).ok_or_else(|| {
         RecordProblem::new(
@@ -604,8 +604,7 @@ pub fn caller_of(caller: &auth::Caller) -> Result<CallerId, RecordProblem> {
 }
 
 /// Which quotas a change of `caller` counts against: a caller of the socket and an account with
-/// the role `admin` count against their own quotas alone, never against a zone or the server
-/// (ADR-095 Decision 10).
+/// the role `admin` count against their own quotas alone, never against a zone or the server.
 pub fn scope_of(caller: &auth::Caller) -> QuotaScope {
     match (caller.how, caller.role) {
         (auth::How::Local, _) | (_, Role::Admin) => QuotaScope::CallerOnly,

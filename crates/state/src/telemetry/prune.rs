@@ -7,7 +7,7 @@
 //! them, and the next pass reads the new ones.
 //!
 //! The lists go before the rows. The rows give way by size only after a measure has found the
-//! lists within their share, so a row never goes to make room for lists past it (ADR-320). The
+//! lists within their share, so a row never goes to make room for lists past it. The
 //! one exception is a measure or a cut that failed: the rows then give way by size, because the
 //! size protects the machine, and the lists are tried again a minute later.
 
@@ -30,7 +30,7 @@ use super::{
 /// `manual/observability.md` names.
 const TARGET: &str = "state::telemetry::prune";
 
-/// The write-ahead log that the snapshot of a fold holds (ADR-325, decision 141): its smallest
+/// The write-ahead log that the snapshot of a fold holds: its smallest
 /// size in the pass, and how much of its growth from there the prune by size does not count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct HeldLog {
@@ -51,7 +51,7 @@ pub(super) enum Pruned {
     Lists,
     /// The count of the pages of the lists was not known, and a measure on a snapshot of its own
     /// runs, so the rows waited to give way by size. The next pass comes at its minute, or when
-    /// the measure ends (ADR-323).
+    /// the measure ends.
     Counting,
     /// Still over the size, with no row and no gap record left to remove. What is left is the
     /// hourly counts, their lists and the write-ahead log, so another pass at once removes
@@ -74,7 +74,7 @@ pub(super) struct Swept {
     pub(super) removed: upkeep::Removed,
 }
 
-/// The upkeep of one pass, which the prune of the rows and the give-back share (ADR-364): its
+/// The upkeep of one pass, which the prune of the rows and the give-back share: its
 /// budget, the data that the last pass ended with where it ended over its size, and the give-back
 /// that goes on across passes.
 #[derive(Debug)]
@@ -85,7 +85,7 @@ pub(super) struct Upkeep<'a> {
 }
 
 /// A give-back of free pages across passes of the writer: the pages that it gave back so far, and
-/// when it may try again after a reader held the log or a checkpoint failed (review LS-P-005).
+/// when it may try again after a reader held the log or a checkpoint failed.
 #[derive(Debug, Default)]
 pub(super) struct GiveBacks {
     freed: Option<u64>,
@@ -212,16 +212,16 @@ pub(super) fn pass(
         (lists, true)
     } else if !super::admit::steps::may_run(connection, path) {
         // In memory, a cut of the lists with no room for its step waits for the next turn, and
-        // the rows wait with it, as for a measure (review SR-A-003).
+        // the rows wait with it, as for a measure.
         (Known::Unmeasured, false)
     } else {
         match share::hold_lists(connection, retention, path, recount) {
             Ok(Lists::Within) => (Known::Within { share }, true),
             Ok(Lists::Cut) => (Known::Unmeasured, false),
             // In memory no row of the oldest hour has room for its cut now: the rows give way by
-            // size, which gives the room back that the cut needs (review SR-K-002).
+            // size, which gives the room back that the cut needs.
             Ok(Lists::Refused) => (Known::Unmeasured, true),
-            // Not yet measured, and not failed: the rows wait, as for any measure (ADR-323).
+            // Not yet measured, and not failed: the rows wait, as for any measure.
             Ok(Lists::Counting) => {
                 counting = true;
                 (Known::Unmeasured, false)
@@ -299,12 +299,11 @@ pub(super) struct Pruning {
     recount: Recount,
     /// What the log last said about a write-ahead log that stays large.
     wal: WalSaid,
-    /// The data that the last pass over its size ended with, so the next pass never ends with more
-    /// (ADR-364 point 4). It stays through a pass that fails or waits for the lists, and goes when
-    /// the data is under its size or nothing is left to remove (review LS-A-004).
+    /// The data that the last pass over its size ended with, so the next pass never ends with more.
+    /// It stays through a pass that fails or waits for the lists, and goes when
+    /// the data is under its size or nothing is left to remove.
     catch_up: Option<u64>,
-    /// The last pass left old rows or gap records for the prune by age, so the next follows at once
-    /// (review LS-A-001).
+    /// The last pass left old rows or gap records for the prune by age, so the next follows at once.
     age_left: bool,
     /// The give-back of free pages that goes on across passes.
     give_backs: GiveBacks,
@@ -385,7 +384,7 @@ impl Pruning {
     /// minute past its own deadline (review R-RET3-002).
     ///
     /// And when a measure of the lists on its own snapshot ended, so the rows that waited for it
-    /// give way without a minute more (ADR-323). Not while a failed step of the lists waits its
+    /// give way without a minute more. Not while a failed step of the lists waits its
     /// minute: the pass would not take the answer, and would run on every turn of the writer
     /// (review A-LM-003).
     pub(super) fn due(&self) -> bool {
@@ -419,7 +418,7 @@ impl Pruning {
     }
 
     /// [`Self::run_beside`] with the bounds of the pass that the writer read once, for its check
-    /// of the counts and for this prune (review QP-P-002). `None` while no generation gave any.
+    /// of the counts and for this prune. `None` while no generation gave any.
     pub(super) fn run_with(
         &mut self,
         connection: &Connection,
@@ -428,7 +427,7 @@ impl Pruning {
         held: Option<HeldLog>,
     ) {
         let may_try_lists = self.lists_retry.is_none_or(|retry| Instant::now() >= retry);
-        // The upkeep waits for no lock of another writer, and has its budget (ADR-364).
+        // The upkeep waits for no lock of another writer, and has its budget.
         let _no_wait = NoWait::on(connection);
         let deadline = Deadline::after(upkeep::UPKEEP_BUDGET, path);
         let passed = pass(
@@ -458,7 +457,7 @@ impl Pruning {
         self.age_left = passed.is_some_and(|passed| passed.age_left);
         self.removed = passed.map(|passed| passed.removed).unwrap_or_default();
         let pruned = passed.map(|passed| passed.pruned);
-        // On the disk the prune does not count the log (ADR-364), so its size is said here. In
+        // On the disk the prune does not count the log, so its size is said here. In
         // memory the room of the mount says it.
         if let Some(passed) = passed
             && !super::admit::steps::in_memory()
@@ -498,12 +497,12 @@ impl Pruning {
 /// warning.
 ///
 /// A connection can hold the log for hours, and while it does the log grows with every write, with
-/// no bound (decision 733). No row goes for it. The log says so once the log passes the larger of
+/// no bound. No row goes for it. The log says so once the log passes the larger of
 /// an eighth of the size bound and the allowance of a fold, and again each time it doubles or its
 /// cause changes. The cause is what a checkpoint finds: another connection holds it, or the
-/// checkpoint failed (ADR-364). Nothing is said while a fold or a recount of the lists of the
-/// server holds the log: a fold has its allowance and its cancel (ADR-325), a recount ends with its
-/// read, and neither is another program (reviews LS-A-006 and LS-Y-001).
+/// checkpoint failed. Nothing is said while a fold or a recount of the lists of the
+/// server holds the log: a fold has its allowance and its cancel, a recount ends with its
+/// read, and neither is another program.
 #[derive(Debug, Default)]
 pub(super) struct WalSaid {
     warned: Option<(u64, WalCause)>,

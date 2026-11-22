@@ -1,4 +1,4 @@
-//! The filters of a page of the query log (`docs/10-web-console/06-query-log.md`, "The filters").
+//! The filters of a page of the query log.
 //!
 //! Each filter is one fixed fragment of SQL, and each value of it a bound parameter. No text of a
 //! request goes into a statement.

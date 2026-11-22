@@ -1,4 +1,4 @@
-// The pages of the query log (ADR-053). The server walks the rows with the
+// The pages of the query log. The server walks the rows with the
 // cursor `before`: the same `before` gives the same rows, and each row comes
 // once across the pages of one walk. The walk itself is in lib/page-walk.ts.
 import { BAD_CURSOR_PROBLEM_TYPE, type Problem } from "../../lib/api/problem.ts"
@@ -13,7 +13,7 @@ import { type LogFilters, type LogResult, newestFirst, RANGE_MS } from "../../li
 // of the range at `now`, the clock of the browser in epoch milliseconds. A
 // sort other than newest first sends its `sort` and `order`. Newest first
 // sends neither. Each filter goes with every page and every count, so the
-// server filters the rows, never the browser (ADR-015).
+// server filters the rows, never the browser.
 export function pageRead(filters: LogFilters, before: string | null, now: number) {
   const { range, device, sort, order, size } = filters
   const length = RANGE_MS[range]

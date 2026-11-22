@@ -1,7 +1,7 @@
 //! The whole-zone time at run time (`docs/12-zone-replication/03-ixfr.md`, tasks 11a and 11b,
 //! ADR-195 point 6). After `reset`, `accept` or `raise`, each publish of the apex before the
 //! `until` of its quarantine row starts its list empty with the reason `whole-zone-time`, so
-//! `Zones::in_whole_zone_time` holds, which the pipeline reads (task 13). The clock of the
+//! `Zones::in_whole_zone_time` holds, which the pipeline reads. The clock of the
 //! publishes is the wall clock of the manager, which each test sets on its own thread.
 
 use std::cell::Cell;
@@ -69,7 +69,7 @@ fn stopped(dir: &tempfile::TempDir) -> ConfigManager {
 
 /// Take every mark of the table `uncovered` in `dir` out by hand, with the server stopped. The
 /// first start seeds the zones of these tests, which marks them, so a reset would count every
-/// serial (decision 122). A test of the arc of a reset takes them out, as for a zone that was
+/// serial. A test of the arc of a reset takes them out, as for a zone that was
 /// first served after the witness, whose history the witness knows whole.
 fn known(dir: &tempfile::TempDir) {
     rusqlite::Connection::open(dir.path().join("state").join("serials.sqlite"))
@@ -362,7 +362,7 @@ fn a_zone_made_again_after_a_reset_with_no_zone_waits_for_the_deadline() {
 
 /// After a lost witness, the run of `accept` with `max_expire`, then the arc of the serial that it
 /// wrote, by hand, as `raise --old-serials` states one, then a start at `NOW + 60`, with the
-/// directory that holds them. The arc of `accept` alone holds every serial (ADR-322).
+/// directory that holds them. The arc of `accept` alone holds every serial.
 fn accepted(max_expire: Option<u32>) -> (tempfile::TempDir, Arc<ConfigManager>, Arc<Live>) {
     let (dir, manager, live) = kept();
     drop((manager, live));
@@ -450,7 +450,7 @@ fn the_seeds_of_a_first_start_are_uncovered() {
 }
 
 /// Write the arc of old serials of the quarantine row of `example.test` in `dir` by hand, with the
-/// server stopped, as `raise --old-serials` writes it (ADR-322 point 2).
+/// server stopped, as `raise --old-serials` writes it.
 fn example_old_at(dir: &tempfile::TempDir, old: state::OldSerials) {
     let apex = Name::from_text("example.test").unwrap().wire().to_vec();
     let changed = rusqlite::Connection::open(dir.path().join("state").join("serials.sqlite"))

@@ -1,5 +1,5 @@
 //! The way from a panic message, and from the last error line of a start that fails, to standard
-//! error, with a bound on the wait (ADR-327).
+//! error, with a bound on the wait.
 //!
 //! The default panic hook of std writes standard error on the thread that panics, before the
 //! unwind, while that thread still holds every lock that it took, and it holds the backtrace lock
@@ -310,7 +310,7 @@ impl Errors {
                 .unwrap_or("<unnamed>"),
             tid: thread_id(),
             // The id of the task of tokio that panicked, which the log line of its end names, so
-            // the two can be read together (task 8s, review LS3-A-007).
+            // the two can be read together.
             task: tokio::task::try_id().and_then(|id| id.to_string().parse().ok()),
             location: info.location(),
             payload: info.payload_as_str().unwrap_or("Box<dyn Any>"),

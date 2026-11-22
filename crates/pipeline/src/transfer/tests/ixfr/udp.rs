@@ -1,4 +1,4 @@
-//! IXFR over UDP behind the gate `Incremental` (`03-ixfr.md`, "IXFR over UDP", ADR-195 point 10):
+//! IXFR over UDP behind the gate `Incremental`:
 //! the checks and the codes of TCP, the SOA alone in place of a transfer, and no work that depends
 //! on the differences.
 

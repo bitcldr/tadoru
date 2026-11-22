@@ -26,7 +26,7 @@
 //! The command trusts its own process and the folders of the state root and above it (ADR-330,
 //! decision 191). The checks of the identities of the root, the source and the copy find an
 //! accident and another command of this server, and refuse. A hostile process that can write those
-//! folders, the user of the service or root (ADR-172), is outside the promise.
+//! folders, the user of the service or root, is outside the promise.
 
 use std::io::Read as _;
 use std::os::fd::OwnedFd;
@@ -229,7 +229,7 @@ impl Root {
     /// descriptor holds, wherever that directory went, so the file opened under it is the one in
     /// the pinned root (RW-R2-002). Linux, as the server is. Nothing else uses it: a lock file is
     /// opened under the descriptor itself ([`Self::take_accounts_waiting`]), because the open of
-    /// this path with nothing under it was refused in some runs (decision 621).
+    /// this path with nothing under it was refused in some runs.
     pub fn descriptor_path(&self) -> PathBuf {
         use std::os::fd::AsRawFd as _;
         PathBuf::from(format!("/proc/self/fd/{}", self.handle.as_raw_fd()))
@@ -737,7 +737,7 @@ fn sort_out(root: &Root, file: &str, name: String) -> Result<Swept, String> {
 
 /// Delete what a rewrite of `file` that stopped left: the copy and its side files, each a link as
 /// a link, and a file that its publication held aside. A copy of `auth.sqlite` holds verifiers, so
-/// this runs whether the store is there or not (RW-P-005).
+/// this runs whether the store is there or not.
 ///
 /// A file held aside is the old file of the store, which goes; the copy, which goes where nobody
 /// wrote it since; or a file that another process put at the name of the store while the rewrite
@@ -778,7 +778,7 @@ pub(crate) fn sweep_copies(root: &Root, file: &'static str) -> Result<Vec<Swept>
 }
 
 /// Look at the store of `spec` before any write, with no SQLite connection, so a refusal here
-/// leaves every byte as it was (RW-P-004). `None` where it has no file.
+/// leaves every byte as it was. `None` where it has no file.
 pub(crate) fn look_at(root: &Root, spec: &Spec) -> Result<Option<Look>, StoreError> {
     let file = spec.file;
     let unchanged = |problem: String| refusal(file, Left::Unchanged, problem);

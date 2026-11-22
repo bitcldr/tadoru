@@ -4,7 +4,7 @@
 //! [`Routes::select`], gives one route for a whole [`Target`]. The check of a revision and each
 //! connection call it on the same target, so the two cannot disagree (plan review OP-P-005). This
 //! module does no IO and looks up no name. The reader of `node.toml` in `config` makes its four
-//! settings into a [`Routes`] (task 14), with [`Proxy::parse`], [`Bypass::parse`] and
+//! settings into a [`Routes`], with [`Proxy::parse`], [`Bypass::parse`] and
 //! [`ProxyKind::carries_user`].
 
 use std::fmt;
@@ -151,7 +151,7 @@ impl Proxy {
     /// address and a port, with an IPv6 address in brackets. Nothing else: no user part, so a
     /// password never sits in the file, no path, no query and no fragment, and no default port.
     /// A host name is refused, because a lookup of this machine can loop to this server at a cold
-    /// start (ADR-346 point 8). No refusal holds a byte of `text`, which can hold a password.
+    /// start. No refusal holds a byte of `text`, which can hold a password.
     pub fn parse(text: &str) -> Result<Self, ProxyProblem> {
         let Some((scheme, rest)) = text.split_once("://") else {
             return Err(ProxyProblem::NoScheme);
@@ -420,7 +420,7 @@ impl Target {
     /// at its port, the transport's own where it names none. It is the target of the entry that
     /// [`Forwarder::parse_by_proxy`] makes of the same text. The check across the files selects the
     /// route on it before it makes the entry, so an entry whose route is not SOCKS5 keeps the
-    /// refusal of no list, whatever else it holds (reviews PS-X-001 and PS-Y-001).
+    /// refusal of no list, whatever else it holds.
     ///
     /// It reads the scheme, the name and the port alone. The path, and the rules of a port for its
     /// transport, are checked where the entry is made. The refusal of a name or a port that does not
@@ -481,7 +481,7 @@ impl Target {
 /// How a connection goes: direct, or through the proxy with its user.
 ///
 /// A fact of the revision. It holds no password and no generation of one: the pool adds the
-/// generation (`08-outbound-proxy.md`, "The pools keep each route apart").
+/// generation.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub enum Route {
     /// A connection of this machine to the destination.
@@ -496,7 +496,7 @@ pub enum Route {
 }
 
 /// The proxy, and whether a user is set, never the user. A route travels in the key of a pool and
-/// in a refusal, and no output of a connection holds a part of the credential (task 6).
+/// in a refusal, and no output of a connection holds a part of the credential.
 impl fmt::Debug for Route {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

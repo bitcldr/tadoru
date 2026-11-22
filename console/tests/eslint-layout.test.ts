@@ -136,7 +136,7 @@ test("the config of the repository refuses an import of app/ in lib/", async () 
 })
 
 // The rule of query keys checks every value of a query function except the
-// fetch, the clock and the deadline of a test (decision 891). The text imports
+// fetch, the clock and the deadline of a test. The text imports
 // from @tanstack/query-core, as a read of the console does.
 const QUERY_HEAD = 'import type { QueryFunctionContext } from "@tanstack/query-core"\n\n'
 

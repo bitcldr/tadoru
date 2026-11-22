@@ -199,10 +199,10 @@ impl Ask {
 /// (`Listeners::reload_password`). The proxy of `outbound_proxy` reads `outbound_proxy_password`:
 /// its try asks whether the kind of the revision in force at the try carries the value, and tests
 /// nothing on the network. Its reload is `next_request` where the revision in force at the reload
-/// sets a user, because each request through the proxy reads the password of now
-/// (`08-outbound-proxy.md`, "A change of the password"), and `none` where it sets none. The two
+/// sets a user, because each request through the proxy reads the password of now,
+/// and `none` where it sets none. The two
 /// read the revision apart, so a revision that adds or takes away a user between them gives the
-/// answer of the revision that the next request meets (review PW-P-008).
+/// answer of the revision that the next request meets.
 enum Readers {
     /// No source reads the name, or the task has no listeners, as in a test of the files.
     Nothing,

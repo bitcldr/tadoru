@@ -400,7 +400,7 @@ fn empty_data_gives_a_line_where_its_type_takes_it() {
 }
 
 /// Data that no zone line reads gives no line: data that stays opaque for a type with a variant,
-/// and data that breaks a rule of its type (ADR-066). The record of the same type in `EACH_HELD`
+/// and data that breaks a rule of its type. The record of the same type in `EACH_HELD`
 /// is the control, which gives its line.
 #[test]
 fn data_that_no_zone_line_reads_is_data() {
@@ -638,7 +638,7 @@ fn records_from_any_wire_data_read_back_or_say_data() {
                     "{generic} reads, and {made:?} gave data"
                 );
                 // The data is the reason, not the owner or the lifetime: the owner reads back as
-                // itself, and the same data at a plain owner gives data too (review RL-A-001).
+                // itself, and the same data at a plain owner gives data too.
                 let owner = crate::master::read_owner(&made.name.to_string());
                 assert!(
                     owner.is_ok_and(|owner| owner.eq_exact(&made.name)),

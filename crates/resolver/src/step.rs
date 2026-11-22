@@ -27,7 +27,7 @@ pub(crate) const MAX_ALIASES: usize = 12;
 /// Which of the two kinds of query went out.
 ///
 /// A query that carries a shortened name asks whether a zone cut is there, rather than asking the
-/// question (`03-qname-minimization.md`). So an alias or an answer at that name says "stop
+/// question. So an alias or an answer at that name says "stop
 /// shortening" rather than "follow" or "done". Reading the two alike restarts the walk at an
 /// alias of a name the client never asked about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,8 +56,7 @@ pub enum Step {
     /// A server of the zone answered for the name, with AA set. `records` is the answer as the
     /// client reads it: each alias this reply led through, then the records of the type asked for,
     /// each with the RRSIG records over it. `evidence` is the NSEC and NSEC3 sets of the authority
-    /// section, which prove a wildcard answer where a signature says it is one
-    /// (`07-dnssec-validation/03-denial-of-existence.md`).
+    /// section, which prove a wildcard answer where a signature says it is one.
     Answered {
         records: Vec<Record<'static>>,
         evidence: Evidence,
@@ -80,7 +79,7 @@ pub enum Step {
     },
     /// The walk can stop shortening the name and ask the real question. Only a shortened query
     /// gets this, and it carries what the reply said about the outbound name so the walk can
-    /// store it under that name and the fixed type (`03-qname-minimization.md`).
+    /// store it under that name and the fixed type.
     StopShortening(Intermediate),
     /// A DNAME rewrites the name into one past 255 octets. The answer is YXDOMAIN, with the DNAME
     /// and the aliases that led to it (RFC 6672 section 2.2).
@@ -130,16 +129,15 @@ pub struct Denial {
     /// Whether the reply that said it is a bare denial that the cache can keep: an empty answer
     /// section, no SOA of any kind, and no referral (`cacheable::is_bare`). `false` for one whose
     /// reply held an SOA that the reader refused. The reply of the walk drops what the reader
-    /// refused, so this is what keeps the shape of the reply the server sent
-    /// (`11-console-parity/05-resolver-and-forwarders.md`, "A bare denial"). Read through
+    /// refused, so this is what keeps the shape of the reply the server sent.
+    /// Read through
     /// [`Denial::is_bare`], which also asks that `soa` is `None`.
     pub(crate) bare: bool,
 }
 
 impl Denial {
     /// Whether this is a bare denial that the cache can keep: no SOA, and a reply that its server
-    /// sent with no SOA of any kind and no referral. A denial with an SOA is never bare
-    /// (review BT-A-005).
+    /// sent with no SOA of any kind and no referral. A denial with an SOA is never bare.
     pub fn is_bare(&self) -> bool {
         self.bare && self.soa.is_none()
     }
@@ -501,7 +499,7 @@ fn authoritative(
     // From the zone of the SOA, which holds the denied name, rather than from the zone asked. A
     // server of `com` that also answers for `example.com` must not attach its proof of `bank.com`.
     // With no SOA, from the zone asked, so a signed bare denial keeps its proof: the first version
-    // kept none, and the chase then read a missing proof (review BT-P-002).
+    // kept none, and the chase then read a missing proof.
     let evidence = match &soa {
         Some(soa) => evidence_in(reply, soa.name()),
         None => evidence_in(reply, asked.zone),
@@ -840,8 +838,7 @@ fn referral(reply: &Message<'_>, asked: Asked<'_>, now: Instant) -> Step {
     }
 }
 
-/// What the authority section of a referral says about signing at the cut
-/// (`07-dnssec-validation/01-chain-of-trust.md`).
+/// What the authority section of a referral says about signing at the cut.
 ///
 /// The child's DS set, with the signatures over it, where the parent sent one. Otherwise the sets
 /// that can prove it has none: the NSEC at the child's apex, which is the parent's NSEC of the
@@ -3285,7 +3282,7 @@ mod tests {
 
     /// A denial whose server sent no SOA is marked bare, and keeps the NSEC sets owned inside the
     /// zone asked, so a signed bare denial keeps its proof. A set of another zone stays out. Breaks:
-    /// keep no evidence without an SOA (review BT-P-002), or never mark one bare.
+    /// keep no evidence without an SOA, or never mark one bare.
     #[test]
     fn a_bare_denial_is_marked_and_keeps_the_proof_of_the_zone_asked() {
         let nsec = |owner: &str| {
@@ -3325,7 +3322,7 @@ mod tests {
 
     /// An NXDOMAIN of the walk with the NS set of a cut below the zone asked is not bare: those are
     /// the servers of a delegation, not of the zone that denied the name, which the answer of type
-    /// 4 of RFC 2308 section 2.1 carries (review BT-A-004). The NS set of the zone asked is.
+    /// 4 of RFC 2308 section 2.1 carries. The NS set of the zone asked is.
     /// Break: drop the bound of the zone asked in `cacheable::is_bare`.
     #[test]
     fn the_servers_of_a_cut_below_the_zone_asked_are_no_type_4_answer() {
@@ -3349,7 +3346,7 @@ mod tests {
 
     /// A denial whose reply held an SOA that the reader refused is not bare: its SOA is of another
     /// zone, or of another class, or the name's own for an NXDOMAIN. The reply of the walk drops
-    /// that SOA, so this mark is what keeps it out of the cache (review BT-P-001). A denial with
+    /// that SOA, so this mark is what keeps it out of the cache. A denial with
     /// its SOA is not bare either. Break: mark each denial with no SOA bare.
     #[test]
     fn a_denial_with_a_refused_soa_is_not_bare() {

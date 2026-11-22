@@ -1,5 +1,4 @@
-//! The import of a master file as the records of a zone: `PUT /api/zones/{id}/import`
-//! (`09-authoritative-zones/04-zone-files.md`, ADR-150).
+//! The import of a master file as the records of a zone: `PUT /api/zones/{id}/import`.
 //!
 //! The route sends the change that `tadoru zone import` sends with the server stopped
 //! (`config::zone_import`), through the command write path. With `name` it makes the zone, and
@@ -489,7 +488,7 @@ fn replaced(
 }
 
 /// The title of `invalid-import`, which the merge of a file and the import of the entries of
-/// `blocking.toml` share, so one type has one title (review IR-A-001).
+/// `blocking.toml` share, so one type has one title.
 pub(crate) const INVALID_IMPORT: &str = "That file is not one this import can take";
 
 /// The answer to a text that is no zone.
@@ -858,7 +857,7 @@ mod tests {
             ),
             (text("static.test", 8, "printer IN A 300.1.1.1\n"), "line 5"),
             // A backslash at the very end that escapes nothing, which a zone that runs loads with
-            // a warning, and which a new text never holds (ADR-173).
+            // a warning, and which a new text never holds.
             (
                 text("static.test", 8, "note IN TXT a\\"),
                 "line 5: the file ends in a backslash that escapes nothing",
@@ -995,8 +994,8 @@ mod tests {
 
     /// The body is up to one master file, exactly: a zone padded to 16 MiB lands, and one byte
     /// more is a 413, with a declared length and streamed alike. A caller with no credential gets
-    /// 401 before any byte is read, however large the body says it is, and a viewer 403
-    /// (ADR-150). Review found a body that the guard let through and the applier refused.
+    /// 401 before any byte is read, however large the body says it is, and a viewer 403.
+    /// Review found a body that the guard let through and the applier refused.
     #[tokio::test]
     async fn the_body_is_read_after_the_credential_and_up_to_one_master_file() {
         assert_eq!(
@@ -1151,7 +1150,7 @@ mod tests {
     }
 
     /// The server's own uid on the socket proves an operator, with no credential, and so does
-    /// root. The change records the uid as its actor (ADR-150).
+    /// root. The change records the uid as its actor.
     #[tokio::test]
     async fn the_socket_proves_an_operator() {
         let (_dir, router, manager) = four_zones_as(Role::Viewer);
@@ -1262,7 +1261,7 @@ mod tests {
 
     /// Without a key, the same text again is no change. With a key, every request is recorded, so
     /// the same text again is a revision of its own, with the same files, and the key answers it
-    /// later (ADR-150).
+    /// later.
     #[tokio::test]
     async fn the_same_text_with_a_key_is_a_revision_of_its_own() {
         let (_dir, router, manager) = four_zones_as(Role::Operator);
@@ -1548,7 +1547,7 @@ mod tests {
     }
 
     /// On a TCP door of phase 10, an account alone proves a caller: a request with no credential
-    /// is a 401, whatever kernel's word it carries, and the token of an operator passes (ADR-150).
+    /// is a 401, whatever kernel's word it carries, and the token of an operator passes.
     #[tokio::test]
     async fn a_tcp_door_takes_an_account_alone() {
         let (_dir, state, manager) = crate::zones::tests::four_zones_state(Role::Operator);

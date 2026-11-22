@@ -1,6 +1,6 @@
 //! Fuzz one expiry sweep: any zone with expiry times, any limit, any serial scheme and any time of
 //! the serial in, and `Zone::remove_expired` gives the sweep that a model of its own of "The expiry
-//! sweep" gives (task 19 of `11-console-parity/01-zone-editing.md`, decision 496).
+//! sweep" gives.
 //!
 //! The input is twelve bytes and then the text of `records.zone` in the zone `home.arpa`:
 //!
@@ -40,19 +40,19 @@
 //! - `Refused`: its change is that of the whole prefix that the bound takes, with no note and no
 //!   time and the octets that the model counts, and its own frame replays into the same error
 //!   (review ZE-002). Where the bound left groups, every shorter prefix of the groups breaks a
-//!   rule too, as the scan of decision 507 tries each (review ZE-F-001). The same sweep again gives
+//!   rule too, as the scan of decision 507 tries each. The same sweep again gives
 //!   the same refusal. Where the bound takes more than 64 groups, the target replays a sample of
 //!   the prefixes, the 16 longest, the shortest and every 64th, because each is a rebuild, and a
 //!   large refusal whose bound left groups runs once, with no sweep after it.
 //! - `Removes`: it takes a prefix of whole groups. Where the prefix is shorter than the one that
 //!   the bound takes, the bound left groups, and each longer prefix up to the whole one breaks a
-//!   rule, so the sweep took the longest prefix that passes (reviews ZE-A-004 and ZE-F-001).
+//!   rule, so the sweep took the longest prefix that passes.
 //!   `left` counts the groups that it gives back. Its change replays, and the zone after is that
 //!   replay. Each record that went has no notes, no expiry time and no time of aging. Each other
 //!   record keeps its notes and its time as before, and the SOA its comment. The frame has the
 //!   octets that the model counts, the serial moved once, and the bound of the text that the
 //!   change carries is the bound of the zone after. A second sweep of the zone after is held to
-//!   the model the same way, and takes nothing where the first left nothing (review ZE-P-002).
+//!   the model the same way, and takes nothing where the first left nothing.
 //! - A sweep at an earlier limit removes a part of what this one removes, where this one took its
 //!   whole prefix.
 //! - Two zones read from one input give one sweep.
@@ -74,7 +74,7 @@ use zone::{
 /// The text of one input at most, well inside the limits of a zone.
 const MAX_TEXT: usize = 64 * 1024;
 
-/// The bounds of one sweep (ADR-156 point 8), written here apart from the crate.
+/// The bounds of one sweep, written here apart from the crate.
 const MOST_RECORDS: usize = 1_000;
 const MOST_OCTETS: usize = 1 << 20;
 
@@ -570,7 +570,7 @@ fn check(
             };
             assert_eq!(error, &broken, "the error of a refusal");
             // Where the bound left groups, the scan of decision 507 found no prefix: every shorter
-            // prefix breaks a rule too (reviews ZE-A-004 and ZE-F-001).
+            // prefix breaks a rule too.
             if expected.left > 0 {
                 for count in prefixes(1, expected.taken - 1) {
                     assert!(
@@ -607,7 +607,7 @@ fn check(
             );
             if count < expected.taken {
                 // A shrink: the bound left groups, and each longer prefix, the whole one included,
-                // breaks a rule, so the sweep took the longest prefix that passes (decision 507).
+                // breaks a rule, so the sweep took the longest prefix that passes.
                 unshrunk = false;
                 assert!(expected.left > 0, "a shrink where every group fits");
                 for longer in prefixes(count + 1, expected.taken) {
@@ -646,7 +646,7 @@ fn check(
                 "the bound of the text after"
             );
             // The records that went have no notes and no time, and the others keep theirs, judged
-            // apart from the replay (review ZE-P-003).
+            // apart from the replay.
             let (served, off) = expected.records(count);
             for record in served.iter().chain(&off) {
                 assert!(

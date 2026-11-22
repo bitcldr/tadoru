@@ -3,8 +3,7 @@
 //!
 //! A message on an encrypted transport still shows its length, and the length of an answer says a
 //! lot about the name it answers. Padding to a block hides it. The writer adds the option, because
-//! only the writer knows the final length of the message
-//! (`08-encrypted-transports/05-padding.md`).
+//! only the writer knows the final length of the message.
 
 use std::num::NonZeroU16;
 

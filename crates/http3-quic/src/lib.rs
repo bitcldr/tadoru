@@ -1,5 +1,5 @@
 //! The server side of HTTP/3 over QUIC: the traits of `h3::quic` over quinn, with bounds on what
-//! `h3` holds (`11-console-parity/07-web-service.md`, task 18a, ADR-367).
+//! `h3` holds.
 //!
 //! [`frames`] is the reader of the heads of frames, pure, which sees each octet of a stream of the
 //! peer before `h3` does. [`head`] reads the pseudo-header fields of the head of a request before
@@ -7,7 +7,7 @@
 //! connection and the rules of a request stream. [`DataReader`] reads the data of a request to its
 //! true end. [`builder`] is the builder of a server of `h3` for it. [`tracking`] is the runtime of
 //! quinn that ties a value to the driver of each connection, for the QUIC listeners of `server` and
-//! `api` (task 20b).
+//! `api`.
 
 #[cfg(feature = "glue")]
 mod data;
@@ -29,7 +29,7 @@ pub use glue::{
 /// The builder of a server of `h3` on [`Connection`]: a field section of at most
 /// [`Limits::FIELD_SECTION_MOST`] octets, and no grease. `h3` 0.0.8 drops the frame of the control
 /// stream that it just read while its own grease stream waits for credit, so a peer that grants
-/// three unidirectional streams would make it lose a GOAWAY (review H3-Q-007).
+/// three unidirectional streams would make it lose a GOAWAY.
 #[cfg(feature = "glue")]
 #[must_use]
 pub fn builder() -> h3::server::Builder {

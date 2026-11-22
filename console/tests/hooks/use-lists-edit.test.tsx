@@ -157,7 +157,7 @@ test("a read of a new revision with the same lists keeps a delete, and takes the
   assert.equal(edit().count, 1)
 })
 
-// "Keep your list" keeps the list of the draft whole over the new read (ADR-042). So the entry that
+// "Keep your list" keeps the list of the draft whole over the new read. So the entry that
 // the new revision added shows as a removal too.
 test("a read of other entries over a delete waits for a pick, and Keep your list keeps the delete", async () => {
   const { server, calls, edit } = await opened({ client: [LAPTOP, PHONE], group: [KIDS] })

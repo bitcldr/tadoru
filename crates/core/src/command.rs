@@ -5,8 +5,6 @@
 //! and applies them; `state` records them and answers questions about them
 //! afterwards. What they share is an identifier, an origin and an outcome, and
 //! that is all of it.
-//!
-//! See `docs/03-config-store-and-api/04-command-write-path.md`.
 
 use std::fmt;
 
@@ -28,7 +26,7 @@ impl CommandId {
     ///
     /// Empty is refused, because an empty identifier makes every command look like a retry of
     /// every other. An identifier is letters, digits and `-`, `_`, `.` and `:`, so a log line that
-    /// names it holds no space, no control character and no other text (decision 490). One
+    /// names it holds no space, no control character and no other text. One
     /// suffix is the exception: `#` followed by digits ends the name of a later attempt of a
     /// command ([`CommandId::attempt`], ADR-200). So the ledger refuses to record a chosen
     /// identifier that holds `#`, and [`CommandId::is_attempt_of`] is the one place that reads
@@ -58,7 +56,7 @@ impl CommandId {
         &self.0
     }
 
-    /// The name of a later attempt of this command, the one that takes `revision` (ADR-200):
+    /// The name of a later attempt of this command, the one that takes `revision`:
     /// `<id>#<revision>`. A revision is given once, so no two attempts share a name. `None` where
     /// the name would pass [`CommandId::MAX_LEN`].
     ///
@@ -80,7 +78,7 @@ impl CommandId {
     }
 }
 
-/// What a submitter asks for where the newest attempt of its identifier was refused (ADR-200).
+/// What a submitter asks for where the newest attempt of its identifier was refused.
 ///
 /// A row that landed answers with its first answer, and a row that has not settled is joined,
 /// whatever this says. Only a refusal can be judged again: it applied nothing, so a new judgment
@@ -115,7 +113,7 @@ impl fmt::Display for CommandId {
 pub enum ChangeOrigin {
     /// Through the management API, by this user.
     Api { user: String },
-    /// Somebody edited a file, and the watcher noticed (ADR-014).
+    /// Somebody edited a file, and the watcher noticed.
     Filesystem,
     /// Replicated from another node in the cluster.
     Cluster { node: String },
@@ -123,13 +121,13 @@ pub enum ChangeOrigin {
     /// that a command writes is the one its payload names, and nothing checks the two agree.
     DynamicUpdate { zone: String },
     /// The record of an ACME DNS-01 challenge that the server writes into this zone for itself, a
-    /// command of its own kind and no update of RFC 2136 (ADR-082).
+    /// command of its own kind and no update of RFC 2136.
     Acme { zone: String },
     /// A move of the serial of this zone past the serial that its apex served, which the server
-    /// writes into its journal for itself: a `SerialMove` of the serial witness (ADR-194).
+    /// writes into its journal for itself: a `SerialMove` of the serial witness.
     Witness { zone: String },
     /// A sweep that removes the records of this zone at their expiry times, which the server
-    /// writes into its journal for itself: a `RecordExpiry` (ADR-334 point 7).
+    /// writes into its journal for itself: a `RecordExpiry`.
     Expiry { zone: String },
 }
 
@@ -367,7 +365,7 @@ mod tests {
         assert!(ChangeOrigin::from_parts("expiry", None).is_none());
     }
 
-    /// A move of the serial witness is its own origin, with the zone as its actor (ADR-194).
+    /// A move of the serial witness is its own origin, with the zone as its actor.
     #[test]
     fn a_move_of_the_serial_witness_names_its_zone() {
         let moved = ChangeOrigin::Witness {
@@ -380,7 +378,7 @@ mod tests {
         assert_eq!(moved.to_string(), "witness example-net");
     }
 
-    /// A sweep of expiry times is its own origin, with the zone as its actor (ADR-334 point 7).
+    /// A sweep of expiry times is its own origin, with the zone as its actor.
     #[test]
     fn a_sweep_of_expiry_times_names_its_zone() {
         let swept = ChangeOrigin::Expiry {
@@ -394,7 +392,7 @@ mod tests {
     }
 
     /// The record of an ACME challenge is its own origin, apart from an update, so the audit and
-    /// the ledger tell the two apart (ADR-082).
+    /// the ledger tell the two apart.
     #[test]
     fn an_acme_record_is_not_a_dynamic_update() {
         let acme = ChangeOrigin::Acme {

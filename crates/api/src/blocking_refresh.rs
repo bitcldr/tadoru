@@ -1,5 +1,4 @@
-//! `POST /api/blocking/refresh`: one pass over every blocklist source, now
-//! (`10-web-console/05-blocking-and-clients.md`).
+//! `POST /api/blocking/refresh`: one pass over every blocklist source, now.
 //!
 //! The run holds the pass guard from its first source to its last, so the timer cannot start a
 //! sweep in the middle of it. The run itself is `blocklist_sources::Refresher::all`. This module
@@ -59,8 +58,8 @@ pub enum SourceRunOutcome {
 /// Read every source now, one after the other, whatever their intervals say.
 ///
 /// One pass at a time, so a refresh asked for while any other pass runs is refused rather than
-/// queued (ADR-031). It takes no credential from the socket's own uid, because no command of the
-/// command line asks for it (ADR-093).
+/// queued. It takes no credential from the socket's own uid, because no command of the
+/// command line asks for it.
 #[utoipa::path(
     post,
     path = "/api/blocking/refresh",
@@ -149,7 +148,7 @@ pub(crate) async fn refresh_all(
         &blocking.next_reads(),
     );
     drop(snapshot);
-    // No entity tag, as for the list of the sources (ADR-099).
+    // No entity tag, as for the list of the sources.
     Json(answer).into_response()
 }
 

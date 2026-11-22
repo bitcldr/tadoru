@@ -280,7 +280,7 @@ fn the_first_field_in_the_order_of_the_checks_answers() {
     }
     assert_eq!(checked(fields).attempt_time.value(), Duration::from_secs(1));
     // The text of the class is read before the rule of the question, and `dnssec` before
-    // `payload_size` (review CC-A-006).
+    // `payload_size`.
     assert_eq!(refused(json!({"type": "AXFR", "class": "HS"})).0, "class");
     assert_eq!(refused(json!({"type": "AXFR", "class": "CH"})).0, "type");
     assert_eq!(
@@ -404,7 +404,7 @@ fn each_bound_holds_at_its_edges() {
         QueryRefusal::DnssecWithoutEdns
     );
     assert!(checked(json!({"dnssec": true})).edns.unwrap().dnssec);
-    // No OPT record, and no payload size: no refusal, and no OPT record (review DC-P-015). A
+    // No OPT record, and no payload size: no refusal, and no OPT record. A
     // `null` reads as left out.
     assert_eq!(checked(json!({"edns": false})).edns, None);
     assert_eq!(
@@ -440,7 +440,7 @@ fn a_secret_of_the_server_never_comes_back() {
              over plain TCP, which is not encrypted, and tls://, https://, quic:// and h3:// are \
              the encrypted forms",
         ),
-        // A `(` in the userinfo does not start the list (review CC-A-001).
+        // A `(` in the userinfo does not start the list.
         (
             "https://admin:SECRET(@dns.example/dns-query",
             "server: https://dns.example opens a list of addresses and does not close it. End the \
@@ -473,8 +473,8 @@ fn a_secret_of_the_server_never_comes_back() {
              https://192.0.2.1/dns-query (192.0.2.1)",
         ),
         // The scheme and the host of a refused `h3://` target are shown, as for the other
-        // encrypted forms (11.05 task 17, review H3-A-002). The address form keeps the refusal of
-        // its `https://` twin (review H3-C-001).
+        // encrypted forms. The address form keeps the refusal of
+        // its `https://` twin.
         (
             "h3://dns.example:0/SECRET",
             "server: h3://dns.example:0 names port 0, which no server listens on",
@@ -484,7 +484,7 @@ fn a_secret_of_the_server_never_comes_back() {
             "server: h3://dns.example names a port that does not read, and a port is a number \
              from 1 to 65535",
         ),
-        // A refused `tcp://` target with a name shows its scheme and host too (11.05 task 21).
+        // A refused `tcp://` target with a name shows its scheme and host too.
         (
             "tcp://user:SECRET@dns.example",
             "server: tcp://dns.example names a port that does not read, and a port is a number \
@@ -528,7 +528,7 @@ fn a_secret_of_the_server_never_comes_back() {
 }
 
 /// The `Debug` of a request shows no name of the question and no host name of the target, which a
-/// log line holds only where `store_names` is on (ADR-338 point 5, review CC-A-004). The control:
+/// log line holds only where `store_names` is on. The control:
 /// the request holds both.
 #[test]
 fn the_debug_of_a_request_shows_no_name() {
@@ -549,7 +549,7 @@ fn the_debug_of_a_request_shows_no_name() {
     assert_eq!(named.name().as_str(), "resolver.example");
 }
 
-/// `server` and `name` are required in the schema, and neither is `null` there (review CC-A-006).
+/// `server` and `name` are required in the schema, and neither is `null` there.
 #[test]
 fn the_schema_requires_the_server_and_the_name() {
     use utoipa::PartialSchema as _;

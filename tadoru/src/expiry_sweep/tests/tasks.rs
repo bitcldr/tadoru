@@ -328,7 +328,7 @@ async fn a_step_during_a_long_sleep_is_seen_at_the_next_tick() {
     ticking.abort();
 }
 
-/// A busy queue holds a due sweep for 10 minutes at most, and then it goes (ADR-081).
+/// A busy queue holds a due sweep for 10 minutes at most, and then it goes.
 #[tokio::test(start_paused = true)]
 async fn a_busy_queue_holds_a_due_sweep_for_ten_minutes() {
     let (_dir, manager, live) = serving(&format!("old 60 IN A 192.0.2.10 {}\n", mark(T - 5)));

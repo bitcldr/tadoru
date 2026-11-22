@@ -1,6 +1,6 @@
 // The target of RuleRows of features/rules/rule-list.tsx, rendered: the list scrolls to the row
 // that a refusal names, and the render that draws it moves the focus to its menu button, with no
-// wait of frames (UI-9). The row comes through useFocusTarget of the page.
+// wait of frames. The row comes through useFocusTarget of the page.
 import assert from "node:assert/strict"
 
 import { render, screen, waitFor } from "@testing-library/react"

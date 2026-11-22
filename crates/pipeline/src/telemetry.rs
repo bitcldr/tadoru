@@ -26,7 +26,7 @@ pub const RESPONSES: &str = "dns_responses_total";
 pub const QUERY_DURATION: &str = "dns_query_duration_seconds";
 
 /// Dynamic updates, one that did not read included, labelled by `result`: `applied`, `unchanged`,
-/// `refused` or `failed` (`09-authoritative-zones/05-dynamic-updates.md`).
+/// `refused` or `failed`.
 ///
 /// The label says what the server did with the update, and the query log says what the client
 /// was told. An update that the applier applies after the deadline of its query counts `applied`
@@ -36,7 +36,7 @@ pub const QUERY_DURATION: &str = "dns_query_duration_seconds";
 pub const UPDATES: &str = "dns_updates_total";
 
 /// Packets we cannot read, which get no answer, and updates that do not read, which get the
-/// header alone (`09-authoritative-zones/05-dynamic-updates.md`). Labelled by transport.
+/// header alone. Labelled by transport.
 pub const MALFORMED: &str = "dns_malformed_packets_total";
 
 /// Answers that did not fit the budget and carry the TC bit.
@@ -44,8 +44,7 @@ pub const TRUNCATED: &str = "dns_truncated_responses_total";
 
 /// Answers that went out with a padding option, labelled by transport. Only DoT, DoH and DoQ pad,
 /// and only an answer to a query with an OPT record. The gap to the encrypted rows of
-/// [`RESPONSES`] is mostly the answers to queries without one
-/// (`08-encrypted-transports/05-padding.md`).
+/// [`RESPONSES`] is mostly the answers to queries without one.
 pub const PADDED: &str = "dns_padded_responses_total";
 
 /// Questions we could not forward, labelled by the reason. The upstream side
@@ -57,8 +56,7 @@ pub const FORWARD_FAILURES: &str = "dns_forward_failures_total";
 /// Forwarded questions that raced two upstreams, two of whose exchanges went out at once, by how
 /// the race ended: `first` where the first usable reply to arrive passed the checks, `later` where it
 /// failed them and a later one passed, and `none` where none passed. A failure code or a timeout is
-/// no usable reply, so it never makes `first` or `later`
-/// (`11-console-parity/05-resolver-and-forwarders.md`).
+/// no usable reply, so it never makes `first` or `later`.
 pub const FORWARD_RACES: &str = "dns_forward_races_total";
 
 /// Questions the recursive mode could not walk to an answer, labelled by the reason: `unresolvable`
@@ -68,10 +66,10 @@ pub const RECURSION_FAILURES: &str = "dns_recursion_failures_total";
 
 /// Queries this server refused to serve, labelled by the reason.
 ///
-/// Three labels (`04-blocking-and-first-deploy/11-first-deploy-safety.md`). `recursion` is a
+/// Three labels. `recursion` is a
 /// client outside `allow_recursion`, `rebinding` is an answer from outside that points at a
-/// private address, and `zone` is a client outside `query_from` of a zone
-/// (`09-authoritative-zones/08-zone-defaults.md`). The first makes a scan visible: a resolver on a public address gets found,
+/// private address, and `zone` is a client outside `query_from` of a zone.
+/// The first makes a scan visible: a resolver on a public address gets found,
 /// and without this an operator reads a busy server and cannot tell whose queries those are.
 /// The response counter beside it says the response code without saying why, and a refusal that
 /// is a protocol rule is a different event from a refusal that is somebody probing.
@@ -89,13 +87,11 @@ pub const REFUSED_RECURSION: &str = "recursion";
 /// name, or of a zone that an alias led into.
 pub const REFUSED_ZONE: &str = "zone";
 
-/// The reason label of [`REFUSED`] for a REFUSED or NOTAUTH answer to a zone transfer
-/// (`12-zone-replication/02-axfr.md`).
+/// The reason label of [`REFUSED`] for a REFUSED or NOTAUTH answer to a zone transfer.
 pub const REFUSED_TRANSFER: &str = "transfer";
 
 /// Zone transfers, by `kind` (`axfr` or `ixfr`) and by `outcome`: `sent` whole, `cut` before their
-/// last message, `busy` past a limit, or `failed` at a stopped zone
-/// (`12-zone-replication/02-axfr.md`).
+/// last message, `busy` past a limit, or `failed` at a stopped zone.
 pub const TRANSFERS: &str = "dns_transfers_total";
 
 /// Zone transfers that stream now. A gauge.
@@ -106,8 +102,7 @@ pub const TRANSFER_BYTES: &str = "dns_transfer_bytes_total";
 
 /// IXFR answers, by `transport` (`tcp` or `udp`), `kind` (`ixfr-incremental`, `ixfr-whole`,
 /// `ixfr-current` or `ixfr-over-tcp`) and `reason` (why the whole zone goes, or `none`): the form
-/// that the decision chose, once admitted. It does not prove that a stream ended
-/// (`12-zone-replication/03-ixfr.md`).
+/// that the decision chose, once admitted. It does not prove that a stream ended.
 pub const IXFR_ANSWERS: &str = "dns_ixfr_answers_total";
 
 /// The differences that the lists of the zones in force hold. A gauge.
@@ -118,7 +113,7 @@ pub const ZONE_DIFFERENCES_BYTES: &str = "dns_zone_differences_bytes";
 
 /// NOTIFY rounds that ended, by `outcome`: `answered`, `notimp`, `refused`, `unanswered`,
 /// `unreachable`, `failed`, `dropped` past the REFRESH of the zone, or `cancelled` where the zone
-/// or the target left (`12-zone-replication/04-notify.md`). The binary records it, in its task of
+/// or the target left. The binary records it, in its task of
 /// NOTIFY.
 pub const NOTIFY_ROUNDS: &str = "dns_notify_rounds_total";
 
@@ -132,16 +127,15 @@ pub const NOTIFY_WAITING: &str = "dns_notify_waiting";
 ///
 /// Two shapes of the same protection, under one label. An answer that points at a private address,
 /// and an answer whose alias leads at a name this server answers privately itself. One setting turns
-/// both off and one list excuses a name from both, so one counter is what an operator reads
-/// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+/// both off and one list excuses a name from both, so one counter is what an operator reads.
 pub const REFUSED_REBINDING: &str = "rebinding";
 
-/// Queries a rate limit refused, by `limit` and by `scope`, which is `address` or `prefix`
-/// (`05-recursive-resolver/07-rate-limiting.md`). Over UDP such a query gets no answer, so this
+/// Queries a rate limit refused, by `limit` and by `scope`, which is `address` or `prefix`.
+/// Over UDP such a query gets no answer, so this
 /// counter is the only place an operator sees it.
 pub const RATE_LIMITED: &str = "dns_rate_limited_total";
 
-/// Resolutions running right now, across every client (`09-outbound-network.md`).
+/// Resolutions running right now, across every client.
 pub const RESOLUTIONS_IN_FLIGHT: &str = "dns_resolutions_in_flight";
 
 /// Queries answered SERVFAIL because the server ran as many resolutions as its cap allows.
@@ -166,26 +160,26 @@ pub const TLS_HANDSHAKE_FAILURES: &str = "dns_tls_handshake_failures_total";
 /// `transport`, `tls` or `https`, and by `reason`: `capacity_new` where a full store dropped a new
 /// session, `capacity_resumed` where it dropped a resumed one, `address` where an address that
 /// held its limit dropped a new one, `address_resumed` where it held resumed ones alone and
-/// dropped one of them, and `prefix` and `prefix_resumed` the same for a prefix (ADR-305). It
+/// dropped one of them, and `prefix` and `prefix_resumed` the same for a prefix. It
 /// counts these evictions alone. A session that it counts may be one its client had already left,
 /// so it costs a full handshake only where the client comes back. A restart and a new certificate
-/// drop every session and count nothing (`08-encrypted-transports/01-dot.md`).
+/// drop every session and count nothing.
 pub const TLS_SESSIONS_EVICTED: &str = "dns_tls_sessions_evicted_total";
 
 /// Responses of the DNS over HTTPS listeners, by HTTP `status` and by `version`: `1.1`, `2` or `3`.
 /// A run of 403 or 400 is most often a client or a proxy set up wrong, and 408 a client too slow to
-/// send its body (`08-encrypted-transports/02-doh.md`).
+/// send its body.
 pub const HTTPS_RESPONSES: &str = "dns_https_responses_total";
 
 /// QUIC connections served right now, by `protocol`: `doq` or `h3`. A connection counts from its
 /// admission, after the handshake and the client's permit, to its end. One that the client cap
-/// refuses after its handshake closes at once and never counts (`08-encrypted-transports/03-doq.md`).
+/// refuses after its handshake closes at once and never counts.
 pub const QUIC_CONNECTIONS: &str = "dns_quic_connections_open";
 
 /// QUIC connection attempts refused, by `reason`: `budget` where the DoQ and DoH3 listeners hold
 /// their 1000 connections together, closed ones that quinn has not dropped yet included, `client`
 /// where the client is at its connection cap, and `untracked` for every new attempt once the
-/// listeners cannot see when quinn drops a connection (`08-encrypted-transports/03-doq.md`).
+/// listeners cannot see when quinn drops a connection.
 pub const QUIC_REFUSED: &str = "dns_quic_connections_refused_total";
 
 /// QUIC connection attempts answered with a Retry, which makes the client prove its address. A
@@ -217,7 +211,7 @@ pub const ACME_NEXT_ATTEMPT: &str = "dns_acme_next_attempt_seconds";
 pub const TCP_REFUSED: &str = "dns_tcp_connections_refused_total";
 
 /// PROXY protocol headers read, by `version`: `1` or `2`, and `local` for a header that named no
-/// client (`08-encrypted-transports/07-proxy-protocol.md`).
+/// client.
 pub const PROXY_HEADERS: &str = "dns_proxy_headers_total";
 
 /// PROXY protocol headers refused, by `reason`: `missing` for a listed source that sent something
@@ -227,19 +221,17 @@ pub const PROXY_HEADER_FAILURES: &str = "dns_proxy_header_failures_total";
 
 /// Peers dropped because the address a socket reported is in the IPv4-mapped form, by `transport`.
 /// Every IPv6 listener is IPv6 only, so no real client arrives in that form, and each one is a
-/// forged source: a datagram, a TCP connection, or a QUIC connection or path
-/// (`04-blocking-and-first-deploy/05-client-identity.md`).
+/// forged source: a datagram, a TCP connection, or a QUIC connection or path.
 pub const FORGED_PEERS: &str = "dns_forged_peers_total";
 
 /// Reads and accepts that failed, by `transport`.
 ///
 /// A listener goes on after one of these, so nothing else says they happened. A
 /// run of them is a machine out of descriptors or out of buffers, and that is a
-/// server about to answer nothing (`01-wire-format-and-transports/05-udp-transport.md`).
+/// server about to answer nothing.
 pub const LISTENER_ERRORS: &str = "dns_listener_errors_total";
 
-/// Connections that a timeout ended, by `transport` (`tcp` or `tls`) and by `kind`
-/// (`01-wire-format-and-transports/06-tcp-transport.md`).
+/// Connections that a timeout ended, by `transport` (`tcp` or `tls`) and by `kind`.
 ///
 /// `idle` is a connection that sent no query for the idle timeout, one that sent none at all
 /// included. `read` is a message whose body did not arrive within the read timeout. `write` is a
@@ -251,8 +243,7 @@ pub const TCP_TIMEOUTS: &str = "dns_tcp_timeouts_total";
 
 /// Datagrams that a UDP worker read from its socket, by `address` of the listener and by `worker`,
 /// its number from 0 among the workers of that address. It counts each datagram once, before
-/// anything is checked, so the drops are a share of it
-/// (`01-wire-format-and-transports/05-udp-transport.md`).
+/// anything is checked, so the drops are a share of it.
 pub const UDP_DATAGRAMS: &str = "dns_udp_datagrams_received_total";
 
 /// Datagrams that a UDP worker read and then dropped, by `address`, `worker` and `reason`:
@@ -279,7 +270,7 @@ pub const RUNNING_REVISION: &str = "dns_config_running_revision";
 
 /// Log lines that a sink of the log lost, standard output or the ring of recent lines, labelled by
 /// `reason`: `stdout_full`, `queue_full`, `too_large`, `write_failed`, `writer_gone` or
-/// `ring_busy` (ADR-326, ADR-339). The binary sets it every ten seconds from the counts of the
+/// `ring_busy`. The binary sets it every ten seconds from the counts of the
 /// queues of its log.
 pub const LOG_DROPPED: &str = "dns_log_dropped_total";
 
@@ -288,13 +279,11 @@ pub const LOG_DROPPED: &str = "dns_log_dropped_total";
 pub const BLOCKING_DISABLED: &str = "dns_blocking_disabled";
 
 /// 1 while the setting `enabled` of `blocking.toml` is false, 0 while it is true. Blocking is in
-/// force where this and [`BLOCKING_DISABLED`] both read 0
-/// (`11-console-parity/02-allow-and-block-lists.md`).
+/// force where this and [`BLOCKING_DISABLED`] both read 0.
 pub const BLOCKING_SETTING_DISABLED: &str = "dns_blocking_setting_disabled";
 
 /// Answers judged by the chain of trust, one per answer, labelled by `state`: `secure`,
-/// `insecure`, `bogus`, `indeterminate` or `unchecked`
-/// (`07-dnssec-validation/01-chain-of-trust.md`).
+/// `insecure`, `bogus`, `indeterminate` or `unchecked`.
 pub const DNSSEC_VALIDATIONS: &str = "dns_dnssec_validations_total";
 
 /// Answers that failed validation, labelled by `fault`, with the word of each `Fault` variant. A
@@ -302,7 +291,7 @@ pub const DNSSEC_VALIDATIONS: &str = "dns_dnssec_validations_total";
 pub const DNSSEC_BOGUS: &str = "dns_dnssec_bogus_total";
 
 /// Extended DNS Errors sent, one per code the writer kept, labelled by `code`, the number of the
-/// code (`07-dnssec-validation/06-extended-dns-errors.md`). The server sends a fixed set of codes,
+/// code. The server sends a fixed set of codes,
 /// so the label set is bounded. A rising count on code 6 or 9 is a validation problem.
 pub const EXTENDED_ERRORS: &str = "dns_extended_errors_total";
 
@@ -310,8 +299,7 @@ pub const EXTENDED_ERRORS: &str = "dns_extended_errors_total";
 /// `forward`). It says what the chain of trust costs in queries.
 pub const DNSSEC_CHAIN_QUESTIONS: &str = "dns_dnssec_chain_questions_total";
 
-/// Answers a grace name got without validation, because the clock gate does not trust the clock
-/// (`07-dnssec-validation/05-clock-sanity-gate.md`).
+/// Answers a grace name got without validation, because the clock gate does not trust the clock.
 pub const CLOCK_GRACED: &str = "dns_dnssec_clock_graced_total";
 
 /// SERVFAILs the clock caused. Under `unconfirmed` and `wrong` these are the names outside the grace
@@ -325,7 +313,7 @@ pub const CLOCK_STATE: &str = "dns_clock_state";
 
 /// The negative trust anchors that act now, which is the length of the list the NTA task publishes.
 /// An entry acts before its `until`, while no probe lifted it, and on a clock the gate trusts. The
-/// binary samples the list every ten seconds (`07-dnssec-validation/04-trust-anchors.md`).
+/// binary samples the list every ten seconds.
 pub const NTA_ACTIVE: &str = "dns_nta_active";
 
 /// Probes of a negative trust anchor, labelled by `outcome`: `fixed`, `broken`, `failed` or
@@ -342,12 +330,11 @@ pub const NTA_ANSWERS: &str = "dns_nta_answers_total";
 /// Answers at `_dns.resolver.arpa` that the pipeline built with the encrypted endpoints of this
 /// node, labelled by `transport`. An answer of the built-in zone, which names none, is not counted.
 /// The count is taken before the writer fits the answer to the size the client allows, so an
-/// answer cut to TC over UDP counts too
-/// (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
+/// answer cut to TC over UDP counts too.
 pub const DESIGNATION_ANSWERS: &str = "dns_designation_answers_total";
 
 /// Refreshes of the root's key set by the anchor task, labelled by `outcome`: `validated`,
-/// `unvalidated`, `failed`, `budget` or `skipped` (`07-dnssec-validation/04-trust-anchors.md`).
+/// `unvalidated`, `failed`, `budget` or `skipped`.
 /// `failed` is a refresh that got no set back, and `skipped` is one the resolver was too busy to
 /// send, so the total is not a count of queries. A panic in the tracker counts nothing. A panic
 /// in the anchors change comes after the count, so its retry counts a second time.
@@ -361,7 +348,7 @@ pub const TRUST_ANCHOR_KEYS: &str = "dns_trust_anchor_keys";
 /// Lookups of the flattening task, one per lookup of an ANAME owner, labelled by `result`: `ok` for
 /// a lookup that read a set, `failed` for one where a target failed or the lookup panicked, and
 /// `skipped` for one that stopped because one of its questions found no place for background work
-/// or a full table of questions in flight (`09-authoritative-zones/03-aname.md`).
+/// or a full table of questions in flight.
 pub const ANAME_REFRESHES: &str = "dns_aname_refreshes_total";
 
 /// The ANAME owners by the state of their set, labelled by `state`: `fresh`, `stale` and `missing`.
@@ -371,15 +358,15 @@ pub const ANAME_SETS: &str = "dns_aname_sets";
 
 /// The transactions of the journal of each zone past its base, labelled by `zone`, the id of the
 /// zone: what the next start replays, and what the limits of a checkpoint count. The binary samples
-/// it every ten seconds (`09-authoritative-zones/10-dynamic-updates-later.md`). A zone that the
+/// it every ten seconds. A zone that the
 /// running revision no longer holds reads 0 until the process ends, because the exporter removes no
 /// series by name.
 pub const JOURNAL_TRANSACTIONS: &str = "dns_journal_transactions";
 
 /// Rows that the prunes of the record changes deleted, labelled by `kind`: `window` for the rows
 /// of `record_changes` past their window of 24 hours, and `audit` for the commands of the audit
-/// past their age or their bound (ADR-095 Decision 10). Counted from each batch after its commit
-/// alone (`09-authoritative-zones/07-zone-types.md`, task 9b).
+/// past their age or their bound. Counted from each batch after its commit
+/// alone.
 pub const RECORD_CHANGES_PRUNED: &str = "dns_record_changes_pruned_total";
 
 /// Batches of the prunes of the record changes that failed, labelled by `kind`, `window` or
@@ -387,24 +374,24 @@ pub const RECORD_CHANGES_PRUNED: &str = "dns_record_changes_pruned_total";
 pub const RECORD_CHANGES_PRUNE_FAILURES: &str = "dns_record_changes_prune_failures_total";
 
 /// Commands that the prune of the ledger deleted: finished dynamic updates, ACME records and
-/// sweeps of aging that made no revision, 7 days and 1 hour or more after a batch stamped them
-/// (ADR-157, ADR-166). Counted from each batch after its commit alone
+/// sweeps of aging that made no revision, 7 days and 1 hour or more after a batch stamped them.
+/// Counted from each batch after its commit alone
 /// (`09-authoritative-zones/10-dynamic-updates-later.md`, task L2b2).
 pub const LEDGER_ROWS_PRUNED: &str = "dns_ledger_rows_pruned_total";
 
 /// Finished commands of the ledger that a batch stamped with its frame time, the start of their 7
-/// days and 1 hour (ADR-166 point 3). Counted after the commit alone.
+/// days and 1 hour. Counted after the commit alone.
 pub const LEDGER_ROWS_STAMPED: &str = "dns_ledger_rows_stamped_total";
 
-/// Stamps of an earlier process past the frame time of this one, which a batch brought down to it
-/// (ADR-166 point 3). Counted after the commit alone.
+/// Stamps of an earlier process past the frame time of this one, which a batch brought down to it.
+/// Counted after the commit alone.
 pub const LEDGER_ROWS_CAPPED: &str = "dns_ledger_rows_capped_total";
 
 /// Batches of the prune of the ledger that failed before they committed, so they changed nothing.
 pub const LEDGER_PRUNE_FAILURES: &str = "dns_ledger_prune_failures_total";
 
 /// 1 while the start hold of the prune of the ledger is in force, the first 7 days and 1 hour of a
-/// process, in which it deletes no row, and 0 after it (ADR-166 point 4). Set by each batch that
+/// process, in which it deletes no row, and 0 after it. Set by each batch that
 /// commits; a failed batch leaves it as it was.
 pub const LEDGER_PRUNE_START_HOLD: &str = "dns_ledger_prune_start_hold";
 

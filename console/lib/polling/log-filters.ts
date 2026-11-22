@@ -1,5 +1,5 @@
 // The filters of the query log and their place in the query string. The
-// server filters the rows, never the browser (ADR-015).
+// server filters the rows, never the browser.
 import { DAY_MS, floorToUtcHour, HOUR_MS } from "../hours.ts"
 import type { QueryPolicy } from "../api/queries.ts"
 import { QUERY_TYPES, rcodeName, RESPONSE_CODES } from "../query-rows.ts"
@@ -25,8 +25,7 @@ export type LogOrder = "desc" | "asc"
 const LOG_SORTS: readonly LogSort[] = ["time", "duration"]
 const LOG_ORDERS: readonly LogOrder[] = ["desc", "asc"]
 
-// The counts of rows on one page that the user can pick, and the default
-// (ADR-053).
+// The counts of rows on one page that the user can pick, and the default.
 export const PAGE_SIZES = [50, 100, 250] as const
 export type PageSize = (typeof PAGE_SIZES)[number]
 const DEFAULT_SIZE: PageSize = 100
@@ -146,7 +145,7 @@ export function isNamePart(text: string): boolean {
 }
 
 // Whether the rows come newest first, the default. Only that order takes new
-// rows into the newest page (ADR-053). Any other order only counts them.
+// rows into the newest page. Any other order only counts them.
 export function newestFirst({ sort, order }: Pick<LogFilters, "sort" | "order">): boolean {
   return sort === "time" && order === "desc"
 }

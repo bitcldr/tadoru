@@ -1,5 +1,5 @@
 //! The field `listener_devices` of the full health: its JSON for each state, its schema, and who
-//! gets it (task 18b, reviews DH-P-003 and DH-P-006).
+//! gets it.
 
 use super::*;
 use serde_json::json;

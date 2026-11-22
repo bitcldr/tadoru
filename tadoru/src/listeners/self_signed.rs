@@ -10,7 +10,7 @@
 //!   fails, or the commit of the store fails, the generation waits in the slots as `Deferred`, and
 //!   the renewal task commits it, with the flock taken before the slots.
 //! - Every path ends in [`Listeners::settle`]: the slots serve the generation that the durable
-//!   `current` names, so no path serves an older one than the store (review SR-P-001).
+//!   `current` names, so no path serves an older one than the store.
 //!
 //! The lock order is that of the store: the flock, the publishing mutex, the slots, the mutex of
 //! the store. No wait for the flock happens under the publishing mutex or the slots.
@@ -129,7 +129,7 @@ impl Maker {
         let opened = Store::open_within(&setup.state_root, within);
         let (store, opened) = opened.map_err(|error| match error {
             // Something else holds the store for now, or a call failed that can work the next
-            // time: nothing to remove (review SR-A-103).
+            // time: nothing to remove.
             StoreError::Busy { .. } => format!(
                 "the store of the certificate is busy: {error}. Apply the revision again once the \
                  backup or the change that holds it ends"
@@ -254,7 +254,7 @@ impl Listeners {
             format!("the new certificate cannot be stored: {error}")
         };
         // One deadline for the open of the store and the hold of its write, so the preflight
-        // waits for a backup at most once the bound (review SR-Y-004).
+        // waits for a backup at most once the bound.
         let deadline = Instant::now() + self.self_signed.bound();
         let store = self.self_signed.open(deadline)?;
         #[cfg(test)]
@@ -334,7 +334,7 @@ impl Listeners {
         match certificate {
             Certificate::SelfSigned(Plan::Keep(prepared)) => {
                 // The revision keeps what serves, so a generation that waits for other names
-                // goes, and so does the problem that it left (review SR-X-102).
+                // goes, and so does the problem that it left.
                 if deferred.take().is_some() {
                     problem_of(served, None);
                 }
@@ -404,10 +404,10 @@ impl Listeners {
     /// SR-Y-001). The rename of `current`, its sync and the prune run under the slots, as ADR-344
     /// point 4 chose, so a disk that stalls in that write delays the commit of a revision, which
     /// waits for the slots, until the write ends; nothing serves a certificate that the store does
-    /// not name meanwhile (decision 823, review SR-Z-001). The run decides
+    /// not name meanwhile. The run decides
     /// by the slots, which the commit of a revision moves before it wakes the task and before its
     /// snapshot is in place: a run that reads the snapshot of the revision before never drops
-    /// what that commit left waiting (review SR-X-101). It commits what waits under the slots
+    /// what that commit left waiting. It commits what waits under the slots
     /// where its source generation is still that of the slots. Otherwise it makes a new
     /// generation where one is due, with the flock alone, and commits it under the slots where
     /// the source and its generation are still those that it was made under. `live` gives only
@@ -440,7 +440,7 @@ impl Listeners {
                     return;
                 }
                 // It waits for a source generation that is over: it goes, and its problem with
-                // it, and the run looks at the generation that serves (review SR-X-102).
+                // it, and the run looks at the generation that serves.
                 if let Some(served) = slots.served.as_mut() {
                     problem_of(served, None);
                 }
@@ -546,7 +546,7 @@ impl Listeners {
     /// Note `problem` where the source in force is the certificate that the server makes, and,
     /// where `generation` is given, where it is still that source generation. A run whose source
     /// went to another one notes nothing, so it never puts a report of this source over that of
-    /// the files or of ACME (review SR-Y-002).
+    /// the files or of ACME.
     fn note_self_signed(&self, generation: Option<u64>, problem: Option<String>) {
         let mut guard = self.slots();
         let slots = &mut *guard;

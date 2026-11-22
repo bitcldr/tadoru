@@ -308,7 +308,7 @@ pub fn decide(
     let sha = plan.sha.as_str();
     let marks = marks(plan)?;
     once_each(history.releases)?;
-    // C8, before every other rule: a pruned dev version never comes back (ADR-366).
+    // C8, before every other rule: a pruned dev version never comes back.
     let releases = history
         .releases
         .iter()

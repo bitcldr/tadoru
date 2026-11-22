@@ -1,4 +1,4 @@
-//! `tadoru zone journal remake` (ADR-079), for a run with the server stopped: the decision of
+//! `tadoru zone journal remake`, for a run with the server stopped: the decision of
 //! whether a zone takes a remake, which journal it replaces, and what it names, and the steps that
 //! make it.
 
@@ -9,7 +9,7 @@ use zone::journal::Header;
 use super::{CommandError, ConfigManager};
 use crate::journal::FILE;
 
-/// A remake of the journal of a zone, decided before any of its steps (ADR-079).
+/// A remake of the journal of a zone, decided before any of its steps.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Remake {
     /// The zone.
@@ -23,15 +23,15 @@ pub struct Remake {
     pub waiting: Vec<CommandId>,
     /// What the zone loses.
     pub gone: Gone,
-    /// What the remake read of the journal that it replaces (ADR-309), which the ledger keeps:
+    /// What the remake read of the journal that it replaces, which the ledger keeps:
     /// `read` where it read that journal whole, that journal was certain, and it ended thawed.
     pub freeze_read: state::FreezeRead,
 }
 
 impl Remake {
     /// The line that `tadoru zone journal remake` prints where the remake records `unread`: the
-    /// freeze state of the zone is not certain, and the statement to make before the next start
-    /// (ADR-309, task 15e). `None` where it records `read`.
+    /// freeze state of the zone is not certain, and the statement to make before the next start.
+    /// `None` where it records `read`.
     pub fn freeze_line(&self) -> Option<String> {
         unread_line(&self.zone, "remake", self.freeze_read)
     }
@@ -60,7 +60,7 @@ pub(super) fn unread_line(
     }
 }
 
-/// What a remake takes from a zone, as the command names it (ADR-079).
+/// What a remake takes from a zone, as the command names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gone {
     /// The zone has an anchor. Its files hold the floor of the current journal, and `count`
@@ -127,13 +127,13 @@ impl From<state::StoreError> for JournalCommandError {
     }
 }
 
-/// What a journal command makes (ADR-079), which says when the finish of an earlier writer left
+/// What a journal command makes, which says when the finish of an earlier writer left
 /// its work done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Work {
     Remake,
     Cut,
-    /// A statement of a freeze state, which makes no journal (ADR-315).
+    /// A statement of a freeze state, which makes no journal.
     Statement,
 }
 
@@ -221,7 +221,7 @@ impl ConfigManager {
             }))
     }
 
-    /// What a journal command reads of zone `id` before it decides (ADR-079), with the server
+    /// What a journal command reads of zone `id` before it decides, with the server
     /// stopped and its root claimed.
     ///
     /// It finishes first what an earlier writer left, as the applier does: a `.new` that holds the
@@ -247,7 +247,7 @@ impl ConfigManager {
         // The zones at their files, unchecked. The files can break a rule that a journal mends, so
         // the rules of a set run on the set that the next start serves after the command
         // ([`ConfigManager::check_after`]), and only for new work: a retry of a command that an
-        // earlier run left finishes here first (ADR-079).
+        // earlier run left finishes here first.
         let unserved = self.snapshot_of(revision)?;
         let Some(served) = unserved
             .zones
@@ -294,7 +294,7 @@ impl ConfigManager {
                 }
             }
         }
-        // A command whose work is finished this way stops there, before its refusals (ADR-079),
+        // A command whose work is finished this way stops there, before its refusals,
         // where the start does not stop the zone. Work damaged or lost since is made again.
         if let Some(journal) = placed
             && self.read_of_start(&read).is_ok()
@@ -393,8 +393,8 @@ impl ConfigManager {
     ) -> Result<(), JournalCommandError> {
         let refused = |problem: String| Err(JournalCommandError::Refused(problem));
         let directory = read.zones_dir.join(id.as_str());
-        // A remake of a frozen journal would drop its freeze, and thaw the zone without a thaw
-        // (`06-freeze-thaw.md`). So would a cut, but for one case: the anchored current journal
+        // A remake of a frozen journal would drop its freeze, and thaw the zone without a thaw.
+        // So would a cut, but for one case: the anchored current journal
         // whose whole frames end in the freeze, cut at the freeze (`decide_cut`), which keeps it.
         // Every other journal command over a freeze that stands is refused here, as before.
         if let Some(frozen) = self.standing_freeze(id, read.bytes.as_deref())? {
@@ -406,7 +406,7 @@ impl ConfigManager {
                 .map(|(header, _)| header.id.octets());
             let cut_keeps = current.is_some() && file == current;
             match work {
-                // A statement decides on a freeze that stands itself (ADR-315).
+                // A statement decides on a freeze that stands itself.
                 Work::Statement => {}
                 Work::Cut if cut_keeps => {}
                 Work::Cut => {
@@ -614,8 +614,7 @@ impl ConfigManager {
         Ok(waiting)
     }
 
-    /// Decide a remake of the journal of zone `id`, with the server stopped and its root claimed
-    /// (ADR-079).
+    /// Decide a remake of the journal of zone `id`, with the server stopped and its root claimed.
     ///
     /// It reads the zone through [`ConfigManager::prepare_journal_command`], which finishes what
     /// an earlier writer left and refuses what every journal command refuses. It refuses a zone
@@ -650,7 +649,7 @@ impl ConfigManager {
         let Some((chain, journals)) = &read.anchored else {
             // With no anchor, the remake replaces the journal of the zone that the file holds,
             // where that has no link out, or else the last journal that the ledger records for
-            // the zone, where that has no link out (ADR-079). A damaged file still names its
+            // the zone, where that has no link out. A damaged file still names its
             // journal.
             let open = |journal: [u8; 16]| -> Result<bool, JournalCommandError> {
                 Ok(self.control.successor(journal)?.is_none())
@@ -690,7 +689,7 @@ impl ConfigManager {
                 },
                 None => Gone::Nothing,
             };
-            // A remake that replaces no journal of the zone loses nothing of it (ADR-309).
+            // A remake that replaces no journal of the zone loses nothing of it.
             let freeze_read = match from {
                 Some(journal) => self.remake_read(id, journal, bytes),
                 None => state::FreezeRead::Read,
@@ -709,7 +708,7 @@ impl ConfigManager {
         if let Err(super::updates::Stop::Failed(reason)) = reading {
             return Err(JournalCommandError::Unreadable(reason));
         }
-        // Only a zone that the start does not stop for its journal can be read whole (ADR-309).
+        // Only a zone that the start does not stop for its journal can be read whole.
         let journal_read = reading.is_ok();
         // The recovery of the start stops the zone for a change of records, and a remake is a way
         // out (ADR-170, R8AA-002).
@@ -770,8 +769,8 @@ impl ConfigManager {
 }
 
 impl ConfigManager {
-    /// What a remake of journal `from` of zone `id`, whose file holds `bytes`, records of it
-    /// (ADR-309): `read` where `bytes` hold that journal whole to its known end, the ledger gives it
+    /// What a remake of journal `from` of zone `id`, whose file holds `bytes`, records of it:
+    /// `read` where `bytes` hold that journal whole to its known end, the ledger gives it
     /// no doubt, and no freeze stands at its end, or one stands that a thaw of the running
     /// generation follows, which `standing_freeze` reads as none. A remake starts thawed, so a
     /// freeze at the end of the old journal would be lost.
@@ -989,7 +988,7 @@ pub fn fail_journal_step_for_tests(step: u8) {
 }
 
 /// A build without debug assertions holds no hook above. A twin of its name makes such a build
-/// fail to compile where the gate is lost (`04-command-write-path.md`).
+/// fail to compile where the gate is lost.
 #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
 #[allow(dead_code)]
 fn fail_journal_step_for_tests() {}

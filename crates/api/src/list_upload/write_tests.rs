@@ -86,7 +86,7 @@ async fn a_body_that_is_not_text_is_a_bad_request() {
 }
 
 /// A thread that panics is answered with its task id and fixed words: the answer does not hold
-/// the text of the panic (decision 469, review UR-P-003). The route test of a panic in the write
+/// the text of the panic. The route test of a panic in the write
 /// holds the same for the thread of the write.
 #[tokio::test]
 async fn a_thread_that_panics_never_puts_its_text_in_the_answer() {
@@ -156,7 +156,7 @@ async fn an_if_match_of_another_revision_is_stale() {
 }
 
 /// A read of the record that does not end by the deadline is `503 out-of-time`, at the deadline,
-/// and nothing is submitted (review UR-P-002). The control: the same read let go in time passes.
+/// and nothing is submitted. The control: the same read let go in time passes.
 #[tokio::test]
 async fn a_record_read_past_the_deadline_is_out_of_time() {
     let (_dir, _state, manager, _token) = crate::testing::served();
@@ -415,7 +415,7 @@ async fn a_refusal_stands_is_recorded_under_its_key_or_meets_a_repeat() {
 
 /// `confirm` holds a base and an `If-Match` under the lock of the applier, and records nothing:
 /// the base that runs passes, a base that moved is the `409` of the route, and an `If-Match` of a
-/// revision that no longer runs is `409 stale-revision` (reviews IR-P-001 and IR-A-006).
+/// revision that no longer runs is `409 stale-revision`.
 #[tokio::test]
 async fn confirm_holds_the_base_and_the_tag_and_records_nothing() {
     let (_dir, state, manager, _token) = crate::testing::served();

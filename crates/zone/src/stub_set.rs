@@ -1,5 +1,4 @@
-//! The stub zones of one revision, beside the zones of the set, and the rules between the two
-//! (`09-authoritative-zones/07-zone-types.md`, ADR-067, ADR-072).
+//! The stub zones of one revision, beside the zones of the set, and the rules between the two.
 //!
 //! A stub zone holds no data. It names the servers that a walk starts at, so the set of stubs is
 //! apart from [`Zones`], whose zones answer from their records. The route of a name reads both and
@@ -100,8 +99,7 @@ impl StubZone {
 
 /// Why a set of stub zones does not go with the zones of a revision.
 ///
-/// A detail enum beside the crate error, [`crate::ZoneError`], as [`crate::ReplayError`] is
-/// (`06-rust-style.md`).
+/// A detail enum beside the crate error, [`crate::ZoneError`], as [`crate::ReplayError`] is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StubSetError {
     /// A stub zone at the root.
@@ -131,7 +129,7 @@ pub enum StubSetError {
         name: Name<'static>,
     },
     /// A stub zone inside a zone of an operator, at no cut of it. The zone answers that name
-    /// itself, so a stub for it is a second answer (ADR-067).
+    /// itself, so a stub for it is a second answer.
     InZone {
         id: ZoneId,
         zone: ZoneId,
@@ -224,8 +222,7 @@ impl Stubs {
 
     /// The set of `stubs`, checked against each other alone: more than [`MAX_STUBS`], and two stubs
     /// at one apex, are refused. The checks against the zones wait for the zones as they are
-    /// served, with their journals replayed, because an update can add or remove a cut
-    /// (`09-authoritative-zones/07-zone-types.md`).
+    /// served, with their journals replayed, because an update can add or remove a cut.
     pub fn without_zones(stubs: Vec<StubZone>) -> Result<Self, StubSetError> {
         if stubs.len() > MAX_STUBS {
             return Err(StubSetError::TooManyStubs {
@@ -254,7 +251,7 @@ impl Stubs {
     }
 
     /// Check each stub against `zones`. Refused: a stub at the apex of a zone of an operator, and a
-    /// stub inside such a zone at no cut of it (ADR-067). A stub at or below a cut of a zone is
+    /// stub inside such a zone at no cut of it. A stub at or below a cut of a zone is
     /// allowed, because the zone delegates the name. A stopped zone is held to its name alone, as a
     /// forward reads it: a stub at its name is refused, and one inside it is not, because its files
     /// can lack a cut that its journal holds. A stub that is off is checked as any stub, and kept
@@ -324,7 +321,7 @@ impl Stubs {
 }
 
 /// The stub zones whose routes the query path has in force, as it built them, for a reader beside
-/// it: the zone routes of the API (`09-authoritative-zones/07-zone-types.md`). A plain value, which
+/// it: the zone routes of the API. A plain value, which
 /// the query path publishes with each policy that it puts in force.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StubsInForce {

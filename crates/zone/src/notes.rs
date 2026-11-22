@@ -20,22 +20,22 @@ mod tests;
 #[cfg(test)]
 thread_local! {
     /// How many times this thread made a comment, since a test set it to zero, so a test sees that
-    /// a reader of the journal that keeps no record copies no comment (review JN-A-002).
+    /// a reader of the journal that keeps no record copies no comment.
     pub(crate) static COMMENTS_MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many times this thread copied a comment, since a test set it to zero, so a test sees
-    /// how many copies of the notes a fold makes (review NR-A-001).
+    /// how many copies of the notes a fold makes.
     pub(crate) static COMMENTS_COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The comment of one record: the text after the marks of the comment on the line where the
-/// record ends, with the blanks at both ends removed (ADR-334 point 1). Never empty, never with a
+/// record ends, with the blanks at both ends removed. Never empty, never with a
 /// space, a tab or a CR at either end, and never with a line feed, which ends the line of its
 /// record. The reader takes a comment of any length, so a file that loads today keeps loading.
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct RecordComment {
     text: Box<str>,
     /// How many words of the text start `;refreshed=`, each of which the export writes as
-    /// `; refreshed=` on a line with a mark (decision 269).
+    /// `; refreshed=` on a line with a mark.
     mark_words: usize,
     /// How many words of the text start `;expires=`, each of which the export of a zone with
     /// `record_expiry` writes as `; expires=` on a line with a mark.
@@ -46,7 +46,7 @@ impl RecordComment {
     /// The comment whose text is `text` as it stands, or `None` where the reader of a file would
     /// keep other text: `text` is empty, starts or ends with a blank of a comment, or holds a line
     /// feed. The journal reads a comment by it, so a comment that it reads writes again to its
-    /// octets (ADR-334 point 4).
+    /// octets.
     pub fn new(text: &str) -> Option<Self> {
         match Self::stands(text) {
             true => Self::read(text),
@@ -55,7 +55,7 @@ impl RecordComment {
     }
 
     /// Whether [`RecordComment::new`] takes `text`, checked in place with nothing made, so a reader
-    /// of the journal that keeps no record checks a comment without a copy of it (ADR-171 point 4).
+    /// of the journal that keeps no record checks a comment without a copy of it.
     pub(crate) fn stands(text: &str) -> bool {
         let blank = |byte: Option<&u8>| byte.is_none_or(crate::master::comment_blank);
         let bytes = text.as_bytes();
@@ -66,7 +66,7 @@ impl RecordComment {
     /// text holds a line feed. The blanks are those of a comment ([`crate::master::comment_blank`]).
     /// The reader of a file never gives a line feed, because a comment ends at the end of its line.
     /// Refused here too, every comment holds the form that [`RecordComment::new`] takes, so the
-    /// journal never writes a comment that its reader refuses (review JN-A-001).
+    /// journal never writes a comment that its reader refuses.
     pub(crate) fn read(text: &str) -> Option<Self> {
         #[cfg(test)]
         COMMENTS_MADE.with(|made| made.set(made.get() + 1));
@@ -93,7 +93,7 @@ impl RecordComment {
     /// The text of the comment as the export writes it on a line with a mark: each word that
     /// starts `;refreshed=`, and where `expiry` says that the zone reads the mark `;expires=` each
     /// word that starts `;expires=` too, with a space after its `;`. So the reader reads it as text
-    /// of the comment and not as a second mark (decision 269). The words are those that blanks
+    /// of the comment and not as a second mark. The words are those that blanks
     /// delimit, as the reader cuts them. The text itself where it has no such word.
     pub fn after_a_mark(&self, expiry: bool) -> Cow<'_, str> {
         let expiry = expiry && self.expiry_words > 0;
@@ -155,8 +155,8 @@ impl core::fmt::Display for RecordComment {
 }
 
 /// The expiry time of a record, in whole seconds since 1970, from 1970-01-01T00:00:01Z to
-/// 9999-12-31T23:59:59Z: the range of the mark `;expires=`, which is the range of `;refreshed=`
-/// (ADR-334 point 1, ADR-156 point 5). Built only by [`Expiry::new`].
+/// 9999-12-31T23:59:59Z: the range of the mark `;expires=`, which is the range of `;refreshed=`.
+/// Built only by [`Expiry::new`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Expiry(NonZeroU64);
 
@@ -225,8 +225,8 @@ impl Notes {
 }
 
 /// What a comment adds to the line of its record in [`Zone::export`] at most: its octets and 3
-/// more for ` ; ` (ADR-334 point 5), and one more for each word that the export writes as
-/// `; refreshed=` or `; expires=` after a mark (decision 269). After a mark, the export writes one
+/// more for `; `, and one more for each word that the export writes as
+/// `; refreshed=` or `; expires=` after a mark. After a mark, the export writes one
 /// blank alone.
 pub(crate) fn comment_text_bound(comment: Option<&RecordComment>) -> u64 {
     comment.map_or(0, |comment| {
@@ -239,7 +239,7 @@ pub(crate) fn comment_text_bound(comment: Option<&RecordComment>) -> u64 {
 
 impl Zone {
     /// The notes of `record`, served or turned off, by its identity: its owner in any case, its
-    /// type and its canonical data, whatever its lifetime (ADR-307 point 1). `None` for a record
+    /// type and its canonical data, whatever its lifetime. `None` for a record
     /// with none, for a record that the zone does not hold, and for the SOA, whose comment is
     /// [`Zone::soa_comment`].
     pub fn notes_of(&self, record: &Record<'_>) -> Option<&Notes> {
@@ -258,21 +258,21 @@ impl Zone {
         }
     }
 
-    /// The expiry time of `record`, served or turned off, by its identity, where it has one
-    /// (ADR-334 point 2). The SOA has none.
+    /// The expiry time of `record`, served or turned off, by its identity, where it has one.
+    /// The SOA has none.
     pub fn expiry_of(&self, record: &Record<'_>) -> Option<Expiry> {
         self.notes_of(record).and_then(Notes::expiry)
     }
 
     /// The comment of the SOA of the zone, apart from the notes by identity, because each move of
-    /// the serial gives the SOA another identity (ADR-334 point 1).
+    /// the serial gives the SOA another identity.
     pub fn soa_comment(&self) -> Option<&RecordComment> {
         self.soa_comment.as_ref()
     }
 
     /// The comment of `record` as [`Zone::export`] writes it: [`RecordComment::after_a_mark`] on
     /// a record with a time or an expiry time, whose line ends in its marks, and the comment itself
-    /// on any other (decision 269). A word `;expires=` reads as a mark only in a zone with
+    /// on any other. A word `;expires=` reads as a mark only in a zone with
     /// `record_expiry`, so only there does it go out with a space.
     pub fn comment_as_written(&self, record: &Record<'_>) -> Option<Cow<'_, str>> {
         let comment = self.comment_of(record)?;
@@ -284,8 +284,8 @@ impl Zone {
     }
 
     /// Each record whose comment the export writes otherwise than the zone holds it: a record with
-    /// a mark whose comment has a word that [`RecordComment::after_a_mark`] writes with a space
-    /// (decision 269). A file holds such a comment only on a record with no mark, which an update
+    /// a mark whose comment has a word that [`RecordComment::after_a_mark`] writes with a space.
+    /// A file holds such a comment only on a record with no mark, which an update
     /// then gave a time.
     pub fn respaced(&self) -> Vec<&Record<'static>> {
         self.notes()
@@ -316,8 +316,8 @@ impl Zone {
         noted
     }
 
-    /// The notes that take the notes of this zone to those of `after`, as a frame states them
-    /// (ADR-334 point 4): one for each record that `after` holds, served or off, whose notes
+    /// The notes that take the notes of this zone to those of `after`, as a frame states them:
+    /// one for each record that `after` holds, served or off, whose notes
     /// differ by its identity, with its notes in `after`, or none for a clear. The records with
     /// notes in `after` come first, in canonical DNS order. The comment of the SOA is apart, and
     /// follows the SOA. The checkpoint gives them to `Document::apply` (rule 11).
@@ -390,7 +390,7 @@ impl Zone {
     /// by its identity, and one with neither a comment nor an expiry time takes them away (ADR-334
     /// point 4). The caller ran [`Zone::onto`] on the same frame, which refuses a note of a record
     /// that this zone does not hold, served or off, and `Zone::alone`, which refuses a note of the
-    /// SOA (review NR-A-002). The map is settled again, as [`Zone::keep_notes`] settles it.
+    /// SOA. The map is settled again, as [`Zone::keep_notes`] settles it.
     pub(crate) fn take_noted(&mut self, noted: &[Noted]) {
         if noted.is_empty() {
             return;
@@ -428,7 +428,7 @@ impl Zone {
     }
 
     /// In a build with debug assertions, that each note of the zone is of a record that it holds,
-    /// served or off, and none of the SOA, as [`Zone::keep_notes`] keeps them (review NR-A-002).
+    /// served or off, and none of the SOA, as [`Zone::keep_notes`] keeps them.
     fn debug_assert_notes_held(&self) {
         if cfg!(debug_assertions) {
             let held: HashSet<RecordKey> = self
@@ -451,7 +451,7 @@ impl Zone {
     }
 
     /// The canonical data of each NS record that the apex serves with an expiry time, which the
-    /// working sets of an update read (ADR-334 point 5). Empty in a zone with no note.
+    /// working sets of an update read. Empty in a zone with no note.
     pub(crate) fn timed_apex_ns(&self) -> HashSet<Vec<u8>> {
         if self.notes.is_empty() {
             return HashSet::new();
@@ -465,7 +465,7 @@ impl Zone {
     }
 
     /// Refuse a zone whose apex serves no NS record without an expiry time, as
-    /// [`ZoneError::ApexNsExpiry`] says (ADR-334 point 5). Every builder of a zone runs it on the
+    /// [`ZoneError::ApexNsExpiry`] says. Every builder of a zone runs it on the
     /// zone with its notes final: the read of its files, and each change of its records, after the
     /// notes of the change. A zone with no note, a stopped zone and a zone of this build hold no
     /// expiry time, so they pass at once.
@@ -537,7 +537,7 @@ pub fn without_apex_ns_expiry<T>(run: impl FnOnce() -> T) -> T {
 }
 
 /// A build without debug assertions holds no hook above. A twin of its name makes such a build
-/// fail to compile where the gate is lost (`04-command-write-path.md`).
+/// fail to compile where the gate is lost.
 #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
 #[allow(dead_code)]
 fn without_apex_ns_expiry() {}

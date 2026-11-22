@@ -1,6 +1,6 @@
 // What the page of a zone does after a save of its records draft, and the key
 // rule of that route. The route keeps its refusals under the key, so the key
-// stays only where the server kept nothing (ADR-038). The design is in
+// stays only where the server kept nothing. The design is in
 // docs/06-serve/01-zones.md, under "Change the records". The component calls
 // `t`, so this file gives keys of common.json and the problem of the server.
 import type { Problem } from "../../lib/api/problem.ts"
@@ -86,7 +86,7 @@ function savedStep(answer: RecordsChanged, name: string): RecordsStep {
   const lines = [...records, ...(notes ?? [])]
   const inEffect = lines.filter((line) => line === "in_effect")
   // Where only notes acted, the server keeps the serial, so the toast names
-  // no new one (docs/06-serve/05-replace-and-notes.md).
+  // no new one.
   const notesAlone = records.every((line) => line === "in_effect")
   return {
     kind: "saved",
@@ -127,12 +127,12 @@ function toast(problem: Problem, reload: "zone" | "records" | null): RecordsStep
   return { kind: "toast", notice: { kind: "failed", problem }, reload }
 }
 
-// The pending save after an outcome (ADR-038). The key stays only where the
+// The pending save after an outcome. The key stays only where the
 // server kept nothing under it: no known outcome, a closed page, and a
 // failure with a status of KEPT_NOWHERE. After any other answer, a save of
 // the same body sent with the same key would get the same stored answer, so
 // the next save takes a new key. The save of the draft and the import of a
-// file share the rule, each with its own pending send (ADR-075).
+// file share the rule, each with its own pending send.
 export function recordsPendingAfter<Sent = Pending<RecordChange>>(
   outcome: SentOutcome<unknown>,
   pending: Sent | null,

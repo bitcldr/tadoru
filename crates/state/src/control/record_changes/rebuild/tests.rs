@@ -103,7 +103,7 @@ fn others(connection: &Connection) -> Vec<Vec<String>> {
 }
 
 /// One row of `sqlite_master` apart from the page where it is: its type, its name, its table and
-/// its text (review RC-P-001).
+/// its text.
 type Entry = (String, String, String, Option<String>);
 
 /// The rows of `sqlite_master` that `filter` takes, by type and name.
@@ -521,8 +521,7 @@ fn the_schema_after_the_rebuild_is_the_schema_before_it() {
 
 /// An update of a command of a pending row that breaks the prefix rule of migration 12 and the
 /// state rule of migration 10 is refused before and after the rebuild. The rebuild makes the
-/// rule of migration 10 again after that of migration 12, so the message is the other one now
-/// (review RC-P-001).
+/// rule of migration 10 again after that of migration 12, so the message is the other one now.
 #[test]
 fn an_update_that_breaks_two_rules_is_still_refused() {
     let dir = tempfile::tempdir().unwrap();
@@ -803,7 +802,7 @@ fn an_older_build_refuses_the_ledger() {
 
 /// A `record_changes_new` that a hand edit made, with the columns of the new table and a row of
 /// its own, stops the migration. The ledger stays at 22, whole, with that table and its row. Once
-/// it goes, the next open migrates (review RC-P-005).
+/// it goes, the next open migrates.
 /// Breaks: `CREATE TABLE IF NOT EXISTS record_changes_new`, which takes the hand-made table.
 #[test]
 fn a_table_in_the_way_stops_the_migration_and_leaves_22_whole() {
@@ -946,7 +945,7 @@ fn a_kill_before_the_commit_leaves_22_whole() {
 
 /// A row that breaks a `CHECK` of today, as a hand edit or damage leaves it, comes across as it
 /// is, with its rowid. The start names it as before: by its key where its key reads, and by its
-/// rowid where it does not (review RC-P-003). The pragma that lets the copy take it is off after
+/// rowid where it does not. The pragma that lets the copy take it is off after
 /// the migration, on the connection that ran it.
 /// Breaks: the copy with the `CHECK`s on, which stops the migration; the pragma left on.
 #[test]
@@ -1017,7 +1016,7 @@ fn a_row_that_breaks_a_check_comes_across_as_it_is() {
 }
 
 /// A value of another class than its column stops the migration before the copy, with a message
-/// that names its row and its column, so `STRICT` never changes it in silence (review RC-A-003):
+/// that names its row and its column, so `STRICT` never changes it in silence:
 /// a flag of `REAL` 0.0, which counts against the shared quotas and would become a 0 that does
 /// not, a `TEXT` era, and a `REAL` era of 1.0, which would become a 1 that reads. The ledger stays
 /// at 22, whole, and once the value is mended the next open migrates.
@@ -1150,7 +1149,7 @@ fn size(dir: &Path, name: &str) -> u64 {
 }
 
 /// After migration 23, the open gives the pages of the old table back and cuts the log, so the
-/// file keeps about its size of before and the log holds nothing (review RC-A-002). A ledger made
+/// file keeps about its size of before and the log holds nothing. A ledger made
 /// without `auto_vacuum = INCREMENTAL` keeps the free pages, and its log is cut. A reader that
 /// holds the log stops the give-back, and the start goes on.
 /// Breaks: no give-back after the step, so the file is about twice its size and the log as large.

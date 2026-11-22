@@ -278,7 +278,7 @@ export function serverMatches(
 
 // What a change of the text of the field does, by the reason that the Autocomplete of Base UI
 // gives. Escape on a closed list asks Base UI to empty the text ("escape-key"), and the field
-// keeps it, so a second Escape loses nothing that the user typed (C77-A-201). A pick of an entry
+// keeps it, so a second Escape loses nothing that the user typed. A pick of an entry
 // ("item-press") puts the text of the entry, and every other reason is the text as typed.
 export type TextChange = "keep" | "pick" | "type"
 

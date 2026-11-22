@@ -17,7 +17,7 @@ import { zoneRows } from "@/features/zones/view"
 
 // The Zones page: the local zones of the server, with their kind, state,
 // records and serial. The design is a draft in docs/06-serve/01-zones.md.
-// The page does not poll (ADR-009). It reads on open and on "Read again".
+// The page does not poll. It reads on open and on "Read again".
 export function Zones() {
   const { t, i18n } = useTranslation()
   const role = useSession()?.identity.role ?? null
@@ -29,7 +29,7 @@ export function Zones() {
   const rows = useMemo(() => (read ? zoneRows(read.data, read.at, lang) : null), [read, lang])
 
   // The pending change of each zone and action: after an unknown outcome, the
-  // same action sends the same key (ADR-023).
+  // same action sends the same key.
   const pending = useRef<ZonePending>(new Map())
   const [adding, setAdding] = useState(false)
   const alive = useUnmountSignal()

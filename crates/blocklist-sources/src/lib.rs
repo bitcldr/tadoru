@@ -2,8 +2,7 @@
 //!
 //! The pure half is the `blocklist` crate: the reader, the compiler, the matcher, the compiled
 //! sets. This crate is the world it meets. The HTTP client, the timer and the files are here,
-//! so the crates the request path depends on carry no socket
-//! (`04-blocking-and-first-deploy/01-blocklist-engine.md`).
+//! so the crates the request path depends on carry no socket.
 //!
 //! `pipeline` depends on `blocklist` and never on this. The binary wires the two together: it
 //! spawns the task here and hands the query path the pointer the task writes to.

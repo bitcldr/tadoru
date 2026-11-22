@@ -1,4 +1,4 @@
-//! Tests of the names of a set (task 17a3 of `12-zone-replication/01-serial-witness.md`): the rule
+//! Tests of the names of a set: the rule
 //! alone, then through the write path, a hand edit and a first boot.
 
 use super::super::tests::{command, id, manager, replace};
@@ -37,7 +37,7 @@ fn a_new_name_outside_ascii_is_refused() {
 /// held directory outside ASCII. A rename to another spelling outside ASCII is refused, and so is
 /// a held file outside ASCII taken as a directory. The documented gap: a held `ſ.md` beside a new
 /// ASCII `s.md` is taken, because telling them apart needs the Unicode tables that the check does
-/// without (decision 106). Break: hold every path to ASCII, and the held names are refused.
+/// without. Break: hold every path to ASCII, and the held names are refused.
 #[test]
 fn a_held_name_outside_ascii_stays() {
     let held = ["notes-é.md", "notes-é/a.md", "ſ.md"];

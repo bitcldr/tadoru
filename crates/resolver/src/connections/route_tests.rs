@@ -67,7 +67,7 @@ fn timed_out(outcome: &Result<Pooled<Held>, PoolError>) -> bool {
 
 /// Keys that differ by one fact of the route alone are slots of their own: the kind of the proxy,
 /// its address, its port, the user, and the stamp of the password. The protocol, the raw peer, the
-/// name and the path stay the same (review PR-P-005). An open connection of one key is taken by no
+/// name and the path stay the same. An open connection of one key is taken by no
 /// query of another: each opens its own. Break: build the key without the route in `Key::of`.
 #[tokio::test(start_paused = true)]
 async fn one_fact_of_the_route_makes_a_slot_of_its_own() {
@@ -240,7 +240,7 @@ async fn a_setup_just_before_its_deadline_opens() {
 }
 
 /// A setup that fails at or after its deadline fails with the timeout, whatever its error was, and
-/// the key is down with it: no open slot, and the place in the budget comes back (review PR-X-002).
+/// the key is down with it: no open slot, and the place in the budget comes back.
 /// A shortage of sockets that comes that late counts as the timeout too, and marks the key down.
 /// Through a proxy at 30 seconds, and direct at 5. The control, a setup that fails just before its
 /// deadline, keeps its own error. Break: refuse only a late connection in `settle` (the late error

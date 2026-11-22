@@ -4,7 +4,7 @@
 //! A batch holds the lock of the applier for itself alone and reads the clock right after it takes
 //! the lock. A request of a record change reads its clock under the same lock after its barrier,
 //! so the two read the clock in the order of the lock, and a row that a prune deleted answers no
-//! request after it (ADR-161). A repeat that answers before the lock reads its row in one read of
+//! request after it. A repeat that answers before the lock reads its row in one read of
 //! the store, which comes wholly before or wholly after the transaction of a batch.
 
 use super::ConfigManager;
@@ -214,7 +214,7 @@ pub(super) mod tests {
     /// A prune and a writer of one process read the clock in the order of the lock. A writer
     /// holds the lock; a prune waits for it; the clock moves past the edge of a row's window; the
     /// writer, which stands for a request that still answers the row at its time, lets go. The
-    /// prune that read the clock after it deletes the row (ADR-161).
+    /// prune that read the clock after it deletes the row.
     #[test]
     fn a_prune_reads_the_clock_after_the_writer_that_held_the_lock() {
         let (_dir, manager) = super::super::tests::manager();
@@ -370,7 +370,7 @@ pub(super) mod tests {
     }
 
     /// Thirty days of record changes, one an hour, with a tick of the rounds each hour on a clock
-    /// of the test, keep about one day of rows: those still in their window (task 9b). Break: a
+    /// of the test, keep about one day of rows: those still in their window. Break: a
     /// window that the clock does not move.
     #[cfg(debug_assertions)]
     #[test]

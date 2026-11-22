@@ -14,7 +14,7 @@ use crate::nsec3::Memo;
 use crate::serial_time::{SerialTime, Window};
 use crate::telemetry;
 
-/// The bounds on the crypto work of one resolution (ADR-048).
+/// The bounds on the crypto work of one resolution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CryptoLimits {
     /// Crypto calls for one set. An algorithm rollover during a key rollover gives four valid
@@ -86,7 +86,7 @@ impl CryptoBudget {
 
     /// Whether nothing was spent of this budget yet: no call, no failure, no hash, no bound
     /// reached. A chase across routes reads it to tell a share that an earlier half reduced from a
-    /// fresh one (ADR-179).
+    /// fresh one.
     pub fn is_untouched(&self) -> bool {
         self.calls == 0 && self.failures == 0 && self.hashes == 0 && self.stopped.is_none()
     }
@@ -215,7 +215,7 @@ pub struct Verified {
     /// now to the expiration.
     pub ttl: Ttl,
     /// The expiration of the signature that verified, so a stale answer is never served as secure
-    /// past it (`06-advanced-cache/01-serve-stale.md`).
+    /// past it.
     pub expiration: SerialTime,
     /// Whether a wildcard made this set, which `03-denial-of-existence.md` proves.
     pub expansion: Expansion,

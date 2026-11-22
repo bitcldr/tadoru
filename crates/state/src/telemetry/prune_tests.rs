@@ -316,7 +316,7 @@ fn the_fold_of_the_log_after_a_prune_of_buckets_does_not_wait_for_a_reader() {
 /// The same reader, with a store one page over its size by its data. It has no old buckets, because
 /// their prune frees more than a page and brings the store under on its own. The rows give way by
 /// size, a thousand at a time, and the fold of the log after each thousand does not wait for the
-/// reader. The log that the reader pins does not count (ADR-364), so one chunk brings the store
+/// reader. The log that the reader pins does not count, so one chunk brings the store
 /// under its size, and the pass returns at once with the busy wait as it was. Breaks: the
 /// checkpoint that waits back in the loop of the rows, and the chunk costs five seconds; count the
 /// log, and the rows that it pins give way past the one chunk.

@@ -1,5 +1,5 @@
 //! The input of the fuzz target `head_read`, the rules that its run is held to, and the writer of
-//! field sections that its seeds come from (ADR-369).
+//! field sections that its seeds come from.
 //!
 //! The input is a field section of QPACK, the payload of a HEADERS frame. The target reads it as
 //! the head of a request, through `http3_quic::head`, and takes the same octets as a string in the

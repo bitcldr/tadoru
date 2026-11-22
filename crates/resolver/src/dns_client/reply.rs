@@ -48,7 +48,7 @@ pub enum Broken {
     /// of a stream, and 65537 with the length field over DoQ.
     TooLong {
         /// The octets that came: the length of the datagram or of the length field, and over DoQ
-        /// the octets read when the count passed `most`, a lower bound (review DQ9-A-005).
+        /// the octets read when the count passed `most`, a lower bound.
         length: usize,
         /// The most that the transport takes.
         most: usize,
@@ -176,12 +176,11 @@ impl Sent {
     /// 4. QR is set.
     /// 5. The opcode is QUERY.
     /// 6. The question count is 1. Over TCP, TLS, HTTPS and QUIC it can also be 0, where the ID or
-    ///    the stream ties the reply to the query, such as a FORMERR (decision 493). Over UDP a reply
+    ///    the stream ties the reply to the query, such as a FORMERR. Over UDP a reply
     ///    with no question is dropped, because only the question ties it to the query.
     /// 7. The question reads, and 8 to 10 it has the type, the class and the name asked. The name
     ///    is compared without case, and the octets keep the case of the server.
-    /// 11. The message reads as a whole, with the data of a record outside class IN kept as octets
-    ///     (decision 495).
+    /// 11. The message reads as a whole, with the data of a record outside class IN kept as octets.
     /// 12. Over QUIC, the reply carries no option of TCP keepalive (RFC 9250 section 5.5.2).
     ///
     /// [`Broken::Framing`] is the rule of the length field of a stream, which the attempt reads
@@ -232,7 +231,7 @@ impl Sent {
         }
         // RFC 1035 section 4.1.3 makes the form of the data depend on the class, so the data of a
         // record outside class IN is kept as octets, with each name of a type of RFC 1035 written
-        // out in full (decision 495, 11.03 task 11b).
+        // out in full.
         let message = Message::parse_keeping_classes(octets).map_err(Broken::Unreadable)?;
         let keepalive = message
             .edns

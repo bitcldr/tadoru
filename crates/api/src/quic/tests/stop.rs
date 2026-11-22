@@ -33,7 +33,7 @@ async fn stalled_setup(
 /// A door whose task is aborted while a connection waits in the setup of HTTP/3 closes it with
 /// `H3_NO_ERROR`. Once its setup ended, `h3` closes with `H3_NO_ERROR` when it drops, but before
 /// that only the handle that the task holds does, before the last one drops. Break: no `Closer`,
-/// and quinn closes it with code 0 (reviews HD-Y-104, DB-P-003).
+/// and quinn closes it with code 0.
 #[tokio::test]
 async fn an_aborted_door_closes_its_connections_with_no_error() {
     let (certified, root) = certificate();
@@ -55,7 +55,7 @@ async fn an_aborted_door_closes_its_connections_with_no_error() {
 /// A stop with a request that never ends closes the connection with `H3_NO_ERROR` by the one
 /// deadline of the stop, and the door never reaches its abort. The client sees the close within
 /// the drain of 300 ms and a tolerance for a loaded machine. Break: the drain of the connection
-/// after its GOAWAY, on its own clock, and the door aborts at the deadline (review DB-P-002).
+/// after its GOAWAY, on its own clock, and the door aborts at the deadline.
 #[tokio::test]
 async fn a_stop_closes_by_its_deadline_without_an_abort() {
     let (certified, root) = certificate();

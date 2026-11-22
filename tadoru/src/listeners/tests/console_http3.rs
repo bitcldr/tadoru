@@ -1,6 +1,6 @@
 //! The UDP doors of `console_http3` in the listener set: the bind and the serve with a revision,
 //! the stop with one, the certificate of a revision, the tickets apart from DoH3, and `api_listen`
-//! with no QUIC (task 20 of `11-console-parity/07-web-service.md`).
+//! with no QUIC.
 
 use std::time::Duration;
 
@@ -340,7 +340,7 @@ async fn a_new_certificate_serves_the_next_handshake_of_the_udp_door() {
 }
 
 /// A ticket of DoH3 opens nothing on a UDP door of the same certificate, though both speak `h3`
-/// with the same name: the doors have a ticketer of their own (decision 348). The control: a
+/// with the same name: the doors have a ticketer of their own. The control: a
 /// ticket of the door resumes on it. One store and one verifier serve both clients, because
 /// rustls offers a ticket only to a client of the verifier that stored it. Break: the doors built
 /// with the keys of DoQ and DoH3.

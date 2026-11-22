@@ -27,7 +27,7 @@ pub struct DnsClientReply {
     /// - `malformed` from the conversion: why the octets do not read.
     /// - `timeout` of the conversion: "no time was left to convert the reply".
     /// - `unresolved` and `refused` of a host name: what the lookup gave, and the rule of each
-    ///   address (task 15).
+    ///   address.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
     pub attempts: Vec<DnsClientAttempt>,

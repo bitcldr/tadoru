@@ -1,7 +1,7 @@
 // The older pages of a list that the server gives newest first, as pure
 // functions. The first page holds the newest rows, and a button adds the
 // page below the smallest number loaded. Each list that the server gives
-// in pages this way uses these rules (ADR-034).
+// in pages this way uses these rules.
 import type { Problem } from "./api/problem.ts"
 
 // What the table shows. `more` offers the button. `oldest` says that an
@@ -15,8 +15,7 @@ export function smallest<Row>(rows: readonly Row[], number: (row: Row) => number
   return Math.min(...rows.map(number))
 }
 
-// The `pages` below are the pages that an infinite query read, the first page first
-// (07-server-state.md).
+// The `pages` below are the pages that an infinite query read, the first page first.
 
 // The `before` of the page below the rows loaded, or undefined at the end of the list: a list that
 // gives no pages, an empty first page, or an older page that adds no row.

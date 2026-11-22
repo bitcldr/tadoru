@@ -1,5 +1,5 @@
-// SwitchField of components/forms/switch-field.tsx: a switch with its label and its help beside it
-// (ADR-086), with the look of its box. The forms that use it are in switch-field-forms.test.tsx.
+// SwitchField of components/forms/switch-field.tsx: a switch with its label and its help beside it,
+// with the look of its box. The forms that use it are in switch-field-forms.test.tsx.
 import assert from "node:assert/strict"
 
 import { render, screen } from "@testing-library/react"
@@ -65,7 +65,7 @@ test("Space on the focused switch turns it on", async () => {
 
 // The switch sits in the middle of a box as high as the first line of its label: the box and the
 // line are both 1.25rem high, so their middles meet. The label and the help stand after the
-// switch, in one column, so the help starts under the label (03-design-system.md, "Layout").
+// switch, in one column, so the help starts under the label.
 test("the switch sits in a box as high as the first line of its label, and the help starts under the label", () => {
   render(<Form help="Blocks the names of the lists." />)
   const toggle = screen.getByRole("switch", { name: "Blocking" })
