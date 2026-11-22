@@ -12,10 +12,11 @@ cannot come back quietly between fuzz runs.
 - `broken-last`: no crash. The first transaction of `mended-break` alone, so the run ends at its
   break. The fold and the replay one by one both refuse it. A fold that served the zone it started
   from, or skipped the rules at the head, would pass it.
-- `off-line-added-again-timed`: a crash of the check of the text bound, a defect of the target
-  and not of the replay. The frame deletes the line `;off old` while off, and adds the same
-  record again as new with a time. The replay serves it with its time, and the bound of the zone
-  counts its mark (ADR-156 point 2). The target read the frame as a change, and a change reads
-  that line and that add as a turn on, which has no time, so it judged a bound 32 octets short.
-  No change writes that add, so `tests/support/replay_rules.rs` keeps it out of the change and
-  counts its line and its mark by hand. `every_journal_folds_as_it_replays` runs that rule on it.
+- `off-line-added-again-timed`: a crash of the check of the text bound, a defect of the target and
+  not of the replay. The frame deletes the line `;off old` while off, and adds the same record again
+  as new with a time. A new record of the journal carries its time, so the replay serves it with its
+  time, and the bound of the zone counts its mark. The target read the frame as a change, and a
+  change reads that line and that add as a turn on, which has no time, so it judged a bound 32
+  octets short. No change writes that add, so `tests/support/replay_rules.rs` keeps it out of the
+  change and counts its line and its mark by hand. `every_journal_folds_as_it_replays` runs that
+  rule on it.
