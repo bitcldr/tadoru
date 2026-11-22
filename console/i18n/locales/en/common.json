@@ -74,7 +74,7 @@
     "grants": {
       "private": "The change lets the list {{id}} reach an address inside your network.",
       "proxied": "The change reads the list {{id}} from a web address that is not a known list, through the outbound proxy.",
-      "proxy": "The change sends the list {{id}} through an outbound proxy that no list used before.",
+      "proxy": "The change sends the list {{id}} through an outbound proxy that no list goes through now.",
       "other": "The change gives the list {{id}} a reach that only an admin gives: {{grant}}."
     },
     "network": "The console cannot reach the server.",
