@@ -5675,11 +5675,26 @@ pub(super) mod tests {
         Update::parse(&bytes).unwrap().into_owned()
     }
 
+    /// The line of [`ZONE_META`] that lets every address ask the zone.
+    const EVERY_ADDRESS: &str = "query_from = [\"0.0.0.0/0\", \"::/0\"]\n";
+
+    /// `server` as `server.toml`, and [`ZONE_META`] with no `query_from` of its own, so the list of
+    /// `[zones]` that `server` writes decides for the zone.
+    fn narrowed_table(server: &str) -> Payload {
+        Payload::Batch(vec![
+            super::super::tests::replace("server.toml", server),
+            super::super::tests::replace(
+                "zones/example-test/zone.toml",
+                &ZONE_META.replacen(EVERY_ADDRESS, "", 1),
+            ),
+        ])
+    }
+
     /// The `zone.toml` of a zone at `apex`, whose policy lets [`sender`] change every type at every
-    /// name of the zone.
+    /// name of the zone. It answers every address, so that sender is inside its `query_from`.
     fn meta(apex: &str) -> String {
         format!(
-            "name = \"{apex}\"\nkind = \"primary\"\n[[update.allow]]\nfrom = [\"192.0.2.1\"]\n\
+            "name = \"{apex}\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n[[update.allow]]\nfrom = [\"192.0.2.1\"]\n\
              names = [\"{apex}\", \"*.{apex}\"]\ntypes = [\"*\"]\n"
         )
     }
@@ -5909,10 +5924,7 @@ pub(super) mod tests {
         generation(
             &manager,
             "narrow",
-            super::super::tests::replace(
-                "server.toml",
-                "[zones]\nquery_from = [\"198.51.100.0/24\"]\n",
-            ),
+            narrowed_table("[zones]\nquery_from = [\"198.51.100.0/24\"]\n"),
             300,
         );
         assert_eq!(
@@ -13098,8 +13110,8 @@ pub(super) mod tests {
         std::fs::write(
             dir.path().join("config/zones/example-test/zone.toml"),
             ZONE_META.replacen(
-                "kind = \"primary\"\n",
-                "kind = \"primary\"\nserial = \"increment\"\n",
+                "kind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n",
+                "kind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\nserial = \"increment\"\n",
                 1,
             ),
         )
@@ -13129,7 +13141,10 @@ pub(super) mod tests {
             &manager,
             "add-inc",
             Payload::Batch(vec![
-                file("zone.toml", "name = \"inc.test\"\nkind = \"primary\"\n"),
+                file(
+                    "zone.toml",
+                    "name = \"inc.test\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n",
+                ),
                 file("records.zone", &records(1)),
                 file("extra.zone", "ns IN A 192.0.2.1\n"),
             ]),
@@ -13327,7 +13342,7 @@ pub(super) mod tests {
             "static",
             super::super::tests::replace(
                 "zones/example-test/zone.toml",
-                "name = \"example.test\"\nkind = \"primary\"\n",
+                "name = \"example.test\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n",
             ),
             210,
         );
@@ -13424,7 +13439,7 @@ pub(super) mod tests {
             "static",
             super::super::tests::replace(
                 "zones/example-test/zone.toml",
-                "name = \"example.test\"\nkind = \"primary\"\n",
+                "name = \"example.test\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n",
             ),
             610,
         );
@@ -13661,7 +13676,10 @@ pub(super) mod tests {
             manager,
             "static",
             Payload::Batch(vec![
-                file("zone.toml", "name = \"static.test\"\nkind = \"primary\"\n"),
+                file(
+                    "zone.toml",
+                    "name = \"static.test\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n",
+                ),
                 file("records.zone", &records),
             ]),
             300,
@@ -13717,7 +13735,7 @@ pub(super) mod tests {
         assert!(refused_edit(&manager, "gone", records_gone).contains(frozen));
         let meta = super::super::tests::replace(
             "zones/static-test/zone.toml",
-            "name = \"static.test\"\nkind = \"primary\"\n# a note\n",
+            "name = \"static.test\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n# a note\n",
         );
         assert!(refused_edit(&manager, "meta", meta.clone()).contains(frozen));
         let batch = Payload::Batch(vec![note(), meta]);
@@ -14190,7 +14208,9 @@ pub(super) mod tests {
         let (_dir, manager, _live) = serving();
         let exists = Payload::CreateFile {
             path: zone_file("example-test", "zone.toml"),
-            content: String::from("name = \"other.test\"\nkind = \"primary\"\n"),
+            content: String::from(
+                "name = \"other.test\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n",
+            ),
         };
         let error = manager
             .submit(super::super::tests::command("exists", exists), 300)
@@ -14712,7 +14732,7 @@ pub(super) mod tests {
         let zone_dir = dir.path().join("config/zones/example-test");
         std::fs::write(
             zone_dir.join("zone.toml"),
-            "name = \"other.test\"\nkind = \"primary\"\n",
+            "name = \"other.test\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n",
         )
         .unwrap();
         std::fs::write(
@@ -14761,7 +14781,10 @@ pub(super) mod tests {
             &manager,
             "add-inc",
             Payload::Batch(vec![
-                file("zone.toml", "name = \"inc.test\"\nkind = \"primary\"\n"),
+                file(
+                    "zone.toml",
+                    "name = \"inc.test\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n",
+                ),
                 file("records.zone", &records(1)),
                 file("extra.zone", "ns IN A 192.0.2.1\n"),
             ]),
@@ -16313,7 +16336,7 @@ pub(super) mod tests {
             "no-policy",
             super::super::tests::replace(
                 "zones/example-test/zone.toml",
-                "name = \"example.test\"\nkind = \"primary\"\n",
+                "name = \"example.test\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n",
             ),
             now,
         );
@@ -17313,19 +17336,11 @@ pub(super) mod tests {
         let zone_list = |list: &str| {
             super::super::tests::replace(
                 "zones/example-test/zone.toml",
-                &ZONE_META.replacen(
-                    "kind = \"primary\"\n",
-                    &format!("kind = \"primary\"\nquery_from = [\"{list}\"]\n"),
-                    1,
-                ),
+                &ZONE_META.replacen(EVERY_ADDRESS, &format!("query_from = [\"{list}\"]\n"), 1),
             )
         };
-        let table_list = |list: &str| {
-            super::super::tests::replace(
-                "server.toml",
-                &format!("[zones]\nquery_from = [\"{list}\"]\n"),
-            )
-        };
+        let table_list =
+            |list: &str| narrowed_table(&format!("[zones]\nquery_from = [\"{list}\"]\n"));
         for (name, narrowing) in [
             ("zone", zone_list("198.51.100.0/24")),
             ("table", table_list("198.51.100.0/24")),
@@ -17362,8 +17377,8 @@ pub(super) mod tests {
     fn the_serial_of_zone_toml_wins_over_the_table() {
         let with_serial = |word: &str| {
             ZONE_META.replacen(
-                "kind = \"primary\"\n",
-                &format!("kind = \"primary\"\nserial = \"{word}\"\n"),
+                "kind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n",
+                &format!("kind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\nserial = \"{word}\"\n"),
                 1,
             )
         };
@@ -18676,10 +18691,7 @@ pub(super) mod tests {
                 generation(
                     &manager,
                     "narrow",
-                    super::super::tests::replace(
-                        "server.toml",
-                        "[zones]\nquery_from = [\"198.51.100.0/24\"]\n",
-                    ),
+                    narrowed_table("[zones]\nquery_from = [\"198.51.100.0/24\"]\n"),
                     120,
                 );
             }
@@ -24294,7 +24306,10 @@ pub(super) mod tests {
         };
         let zone = || {
             Payload::Batch(vec![
-                other("zone.toml", "name = \"other.test\"\nkind = \"primary\"\n"),
+                other(
+                    "zone.toml",
+                    "name = \"other.test\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n",
+                ),
                 other(
                     "records.zone",
                     "$TTL 300\n@ IN SOA ns.other.test. admin.other.test. (1 3600 600 604800 300)\n\
@@ -26026,7 +26041,8 @@ pub(super) mod tests {
     /// REFUSED, its row records that refusal, and no journal is made.
     #[test]
     fn a_rule_removed_while_an_update_waits_refuses_it() {
-        let plain = "name = \"example.test\"\nkind = \"primary\"\n";
+        let plain =
+            "name = \"example.test\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n";
         let rule = |names: &str| {
             format!(
                 "{plain}[[update.allow]]\nfrom = [\"192.0.2.0/24\"]\nnames = [{names}]\n\
@@ -26066,7 +26082,7 @@ pub(super) mod tests {
     /// `n` from 192.0.2.1 is refused. The control: the same deletion before the TXT add applies.
     #[test]
     fn a_deletion_of_a_name_reads_the_types_it_holds_under_the_lock() {
-        let rules = "name = \"example.test\"\nkind = \"primary\"\n\
+        let rules = "name = \"example.test\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n\
                      [[update.allow]]\nfrom = [\"192.0.2.1\"]\nnames = [\"*.example.test\"]\n\
                      types = [\"A\"]\n\
                      [[update.allow]]\nfrom = [\"192.0.2.2\"]\nnames = [\"*.example.test\"]\n\

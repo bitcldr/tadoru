@@ -302,7 +302,7 @@ mod tests {
         let mut files = vec![
             file(
                 "zones/example-test/zone.toml",
-                "name = \"example.test\"\nkind = \"primary\"\n".into(),
+                "name = \"example.test\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n".into(),
             ),
             file("zones/example-test/records.zone", records),
             Payload::ReplaceFile {
@@ -313,7 +313,7 @@ mod tests {
         if !target.is_empty() {
             files.push(file(
                 "zones/challenges-example-org/zone.toml",
-                "name = \"challenges.example.org\"\nkind = \"primary\"\n".into(),
+                "name = \"challenges.example.org\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n".into(),
             ));
             files.push(file(
                 "zones/challenges-example-org/records.zone",

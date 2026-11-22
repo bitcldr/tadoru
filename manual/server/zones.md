@@ -316,7 +316,8 @@ How long a resolver remembers a denial is the smaller of the SOA's own lifetime 
 minimum. Lower the minimum while you are changing the zone, and raise it afterwards.
 
 A question of type ANY over plain UDP gets one record set of the name: the smallest, with its
-signatures where the client set the DO bit. Over TCP, DoT, DoH and DoQ it gets every set. A large
+signatures where the client set the DO bit. Over TCP, DoT, DoH, DoQ and DoH over HTTP/3 it gets
+every set. A large
 answer to a small query over UDP is what lets a forged query flood somebody else, so the server
 keeps that answer small (RFC 8482). The same holds for an answer from the cache or an upstream.
 
@@ -604,12 +605,14 @@ name gives the zone its answer back.
 ## A private zone on a public listener
 
 A server that answers the internet and holds `home.arpa` must not answer the internet from that
-zone. Set `query_from` in the `[zones]` table of `server.toml` to the networks of your house
+zone. The default of `query_from` holds the private ranges alone, so a zone that writes no list
+already answers your house and nothing else. Name the networks of your house yourself where they are
+not all private, such as the IPv6 prefix of your provider, in the `[zones]` table of `server.toml`
 ([Configuration](configuration.md)):
 
 ```toml
 [zones]
-query_from = ["192.168.1.0/24", "fd00::/8"]
+query_from = ["192.168.1.0/24", "2001:db8:1234::/48"]
 ```
 
 A client outside the list gets REFUSED for every name of your zones, and the refusal over UDP looks

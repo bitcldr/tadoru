@@ -228,7 +228,8 @@ async fn the_gate_is_whole_by_default() {
     assert_eq!(run_of(&set, 2).1.len(), 2);
     let service = DnsService::new()
         .with_transfer_limits(roomy())
-        .with_zones(Arc::clone(&set));
+        .with_zones(Arc::clone(&set))
+        .open_to_every_address();
     let settings = crate::Settings {
         zone_transfer: rules(&[&[CLIENT]]),
         ..service.settings()
@@ -252,7 +253,8 @@ fn gated_under(
 ) -> DnsService {
     let service = DnsService::new()
         .with_transfer_limits(limits)
-        .with_zones(Arc::clone(set));
+        .with_zones(Arc::clone(set))
+        .open_to_every_address();
     let settings = crate::Settings {
         zone_transfer: rules(&[&[CLIENT]]),
         ixfr,

@@ -63,6 +63,40 @@ pub const RULES: &[Rule] = &[
 /// text of a new zone stays a few lines long.
 pub const MAX_ADDRESSES: usize = 16;
 
+/// The networks of `query_from` of `[zones]`, and whether the table wrote them.
+///
+/// Two values are equal where they hold the same networks, whether a file wrote them or not: the
+/// flag feeds one line of the log, and the server answers the same clients either way. So a table
+/// read back from `GET /api/server`, which writes every key, equals the table it came from.
+#[derive(Debug, Clone, Eq)]
+struct QueryFrom {
+    nets: Vec<dns_proto::IpNet>,
+    written: bool,
+}
+
+impl PartialEq for QueryFrom {
+    fn eq(&self, other: &Self) -> bool {
+        self.nets == other.nets
+    }
+}
+
+impl Default for QueryFrom {
+    /// The ranges that `allow_recursion` takes by default, [`tadoru_core::Recursion::DEFAULTS`]:
+    /// loopback, the private IPv4 ranges, the IPv4 and IPv6 link-local ranges, and the unique local
+    /// IPv6 range. So a zone answers the house and nothing beyond it until an operator widens the
+    /// list. A range this build cannot read is dropped, and a test holds the count, so a typo fails
+    /// the build rather than narrowing the default.
+    fn default() -> Self {
+        Self {
+            nets: tadoru_core::Recursion::DEFAULTS
+                .iter()
+                .filter_map(|net| dns_proto::IpNet::parse(net))
+                .collect(),
+            written: false,
+        }
+    }
+}
+
 /// The checked `[zones]` table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ZoneDefaults {
@@ -76,7 +110,7 @@ pub struct ZoneDefaults {
     retry: u32,
     expire: u32,
     minimum: u32,
-    query_from: Vec<dns_proto::IpNet>,
+    query_from: QueryFrom,
     notify: zone::NotifyTargets,
     transfer: zone::TransferRules,
 }
@@ -94,10 +128,7 @@ impl Default for ZoneDefaults {
             retry: 900,
             expire: 1_209_600,
             minimum: 300,
-            query_from: ["0.0.0.0/0", "::/0"]
-                .iter()
-                .filter_map(|net| dns_proto::IpNet::parse(net))
-                .collect(),
+            query_from: QueryFrom::default(),
             notify: zone::NotifyTargets::default(),
             transfer: zone::TransferRules::default(),
         }
@@ -155,9 +186,16 @@ impl ZoneDefaults {
         ]
     }
 
-    /// The networks whose clients get answers from a zone.
+    /// The networks whose clients get answers from a zone: the list of `[zones]`, or the private
+    /// and local ranges of [`QueryFrom::default`] where the table writes none.
     pub fn query_from(&self) -> &[dns_proto::IpNet] {
-        &self.query_from
+        &self.query_from.nets
+    }
+
+    /// Whether `[zones]` writes `query_from`. Where it does not, every zone that writes no list of
+    /// its own answers the private and local ranges alone, and the start says so in its log.
+    pub fn query_from_written(&self) -> bool {
+        self.query_from.written
     }
 
     /// Whom a zone that names no list of its own notifies when its serial changes. Nobody by
@@ -238,7 +276,10 @@ impl ZoneDefaults {
         }
         let query_from = match raw.query_from {
             None => defaults.query_from,
-            Some(entries) => crate::node::client_ranges(file, "zones.query_from", &entries)?,
+            Some(entries) => QueryFrom {
+                nets: crate::node::client_ranges(file, "zones.query_from", &entries)?,
+                written: true,
+            },
         };
         let notify = match raw.notify {
             None => defaults.notify,
@@ -622,7 +663,14 @@ impl From<&ZoneDefaults> for raw::ZoneDefaults {
             retry: Some(zones.retry),
             expire: Some(zones.expire),
             minimum: Some(zones.minimum),
-            query_from: Some(zones.query_from.iter().map(ToString::to_string).collect()),
+            query_from: Some(
+                zones
+                    .query_from
+                    .nets
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+            ),
             // `[]` where no target is written, as the default file writes it.
             notify: Some(
                 zones
@@ -680,7 +728,55 @@ mod tests {
         assert_eq!(defaults.soa_times(), [3600, 3600, 900, 1_209_600, 300]);
         assert_eq!(defaults.serial(), zone::SerialScheme::Increment);
         assert_eq!(defaults.name_server(), None);
-        assert_eq!(defaults.query_from().len(), 2);
+        assert_eq!(
+            defaults.query_from().len(),
+            tadoru_core::Recursion::DEFAULTS.len()
+        );
+        assert!(!defaults.query_from_written());
+    }
+
+    /// The default holds the eight ranges of `allow_recursion` and nothing else, each read as it is
+    /// written. A file that writes the list, even the world or the default itself, reads as
+    /// written. Breaks: the world as the default, or a dropped range.
+    #[test]
+    fn the_default_of_query_from_is_the_private_and_local_ranges() {
+        let defaults = ZoneDefaults::default();
+        let written: Vec<String> = defaults
+            .query_from()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            written,
+            [
+                "127.0.0.0/8",
+                "::1",
+                "10.0.0.0/8",
+                "172.16.0.0/12",
+                "192.168.0.0/16",
+                "169.254.0.0/16",
+                "fe80::/10",
+                "fc00::/7",
+            ]
+        );
+        for outside in ["192.0.2.1", "8.8.8.8", "2001:db8::1", "172.32.0.1"] {
+            let address: std::net::IpAddr = outside.parse().unwrap();
+            assert!(
+                !defaults
+                    .query_from()
+                    .iter()
+                    .any(|net| net.contains(address)),
+                "{outside}"
+            );
+        }
+        for text in [
+            "[zones]\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n",
+            "[zones]\nquery_from = [\"127.0.0.0/8\", \"::1\", \"10.0.0.0/8\", \"172.16.0.0/12\", \
+             \"192.168.0.0/16\", \"169.254.0.0/16\", \"fe80::/10\", \"fc00::/7\"]\n",
+            "[zones]\nquery_from = []\n",
+        ] {
+            assert!(read(text).unwrap().query_from_written(), "{text}");
+        }
     }
 
     /// The table is part of `server.toml`: the server settings carry what it holds, a value out

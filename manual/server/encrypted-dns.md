@@ -334,7 +334,8 @@ In most homes, this server is the one name server of the zone. Then make sure of
 2. The registrar of the domain lists the same name servers.
 3. The router forwards UDP and TCP port 53 from the outside to this server.
 
-The zone must also be turned on, and its `query_from` must hold every address, as its default does.
+The zone must also be turned on, and its `query_from` must hold every address. The default holds the
+private ranges alone, so write `query_from = ["0.0.0.0/0", "::/0"]` in the `zone.toml` of the zone.
 The record name must not be at or below a delegation, or below a DNAME. TXT records that stand at
 the record name stay, and the record joins them. Each of them must have a lifetime of 60 seconds,
 because a set keeps one lifetime and the record of the challenge has 60. The rows of
@@ -1232,8 +1233,12 @@ use the server as you do. That gives them three things:
 - The resolver. They can ask any name, and the cache answers them as it answers you.
 - Your blocking. A name you block is blocked for them too, and what the server answers for it
   tells them which lists you use.
-- Your local zones. The server answers its own zones to every client, so a stranger can ask for the
-  names of the machines on your network.
+- Your local zones, where `query_from` holds them. By default `query_from` holds the private
+  ranges alone, so a stranger, and your phone away from home too, gets REFUSED for the names of
+  your zones. To let the phone read them, write its networks, or every address, in `query_from` of
+  `[zones]` in `server.toml`, and every client on that list can then ask for the names of the
+  machines on your network. The start warns while `encrypted_allow_recursion` holds a network that
+  the default of `query_from` leaves out.
 
 The rate limits apply to every client, so one stranger cannot make the server do much work. Nobody
 can forge an address over TLS or HTTPS, because the TCP handshake proves the address first. So

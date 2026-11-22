@@ -22,10 +22,26 @@ pub(crate) fn zones() -> Arc<zone::Zones> {
          @  IN A   127.0.0.1\n\
          ns IN A   127.0.0.1\n",
     )
-    .expect("a zone this fixture wrote");
+    .expect("a zone this fixture wrote")
+    .with_overrides(every_address());
     // Upstream, so the set holds the one zone and the built-in served ones stay out of a
     // transport test. A transport test is about the socket rather than about which names exist.
     Arc::new(zone::Zones::new(vec![read], zone::Served::Upstream).expect("one zone is one name"))
+}
+
+/// Every address, for the `query_from` of a test zone: the clients of the transport tests are
+/// documentation addresses (RFC 5737), which the default of `query_from` leaves out.
+pub(crate) fn every_address() -> zone::Overrides {
+    zone::Overrides::new(
+        None,
+        None,
+        Some(
+            ["0.0.0.0/0", "::/0"]
+                .iter()
+                .filter_map(|net| dns_proto::IpNet::parse(net))
+                .collect(),
+        ),
+    )
 }
 
 /// One certificate for every test of an encrypted transport, made at test time.

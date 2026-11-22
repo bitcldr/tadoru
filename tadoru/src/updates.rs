@@ -374,7 +374,7 @@ mod tests {
             path: std::path::PathBuf::from(format!("zones/home-arpa/{file}")),
             content: content.into(),
         };
-        let zone_toml = "name = \"home.arpa\"\nkind = \"primary\"\n[[update.allow]]\n\
+        let zone_toml = "name = \"home.arpa\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n[[update.allow]]\n\
                          from = [\"192.0.2.1\"]\nnames = [\"*.home.arpa\"]\ntypes = [\"A\"]\n";
         let records = "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
                        ns IN A 192.168.1.1\n";

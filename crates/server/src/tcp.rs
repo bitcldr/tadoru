@@ -2694,7 +2694,8 @@ mod tests {
             dns_proto::Name::from_text("example.test.").unwrap(),
             &text,
         )
-        .unwrap();
+        .unwrap()
+        .with_overrides(crate::testing::every_address());
         Arc::new(zone::Zones::new(vec![read], zone::Served::Upstream).unwrap())
     }
 

@@ -500,7 +500,7 @@ mod tests {
             Payload::Batch(vec![
                 file(
                     "zones/example-test/zone.toml",
-                    "name = \"example.test\"\nkind = \"primary\"\n",
+                    "name = \"example.test\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n",
                 ),
                 file("zones/example-test/records.zone", records),
             ]),
@@ -1020,7 +1020,7 @@ mod tests {
 
         let (_dir, manager, live) = serving();
         let add = added(&manager, &live, VALUE);
-        let off = "name = \"example.test\"\nkind = \"primary\"\nenabled = false\n";
+        let off = "name = \"example.test\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\nenabled = false\n";
         let zone_toml = "zones/example-test/zone.toml";
         let replace = Payload::ReplaceFile {
             path: std::path::PathBuf::from(zone_toml),
@@ -1327,7 +1327,9 @@ mod tests {
         let moved = Payload::Batch(vec![
             Payload::ReplaceFile {
                 path: std::path::PathBuf::from("zones/example-test/zone.toml"),
-                content: "name = \"test\"\nkind = \"primary\"\n".into(),
+                content:
+                    "name = \"test\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n"
+                        .into(),
             },
             Payload::ReplaceFile {
                 path: std::path::PathBuf::from("zones/example-test/records.zone"),
@@ -1383,7 +1385,7 @@ mod tests {
         let (_dir, manager, live) = serving_with(&format!("{ZONE_RECORDS}{alias}"));
         let target_zone = "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
                            ns IN A 192.0.2.2\n";
-        let zone_toml = "name = \"challenges.example.org\"\nkind = \"primary\"\n";
+        let zone_toml = "name = \"challenges.example.org\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n";
         let target_files = Payload::Batch(vec![
             file("zones/challenges-example-org/zone.toml", zone_toml),
             file("zones/challenges-example-org/records.zone", target_zone),
@@ -1431,7 +1433,7 @@ mod tests {
         };
         change(&manager, "alias-back", back);
         let record = AcmeRecord::add(&live.load(), "example.test", OTHER).unwrap();
-        let off = "name = \"example.test\"\nkind = \"primary\"\nenabled = false\n";
+        let off = "name = \"example.test\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\nenabled = false\n";
         let turn_off = Payload::ReplaceFile {
             path: std::path::PathBuf::from("zones/example-test/zone.toml"),
             content: off.into(),
@@ -1455,8 +1457,9 @@ mod tests {
             ("date", 1_970_010_100, 1_970_010_101),
         ] {
             let (_dir, manager, live) = serving();
-            let zone_toml =
-                format!("name = \"example.test\"\nkind = \"primary\"\nserial = \"{scheme}\"\n");
+            let zone_toml = format!(
+                "name = \"example.test\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\nserial = \"{scheme}\"\n"
+            );
             let replace = Payload::ReplaceFile {
                 path: std::path::PathBuf::from("zones/example-test/zone.toml"),
                 content: zone_toml,

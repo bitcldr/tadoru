@@ -40,7 +40,8 @@ pub(super) fn open(text: &str, from: &[&str]) -> DnsService {
         Name::from_text("example.test.").unwrap(),
         text,
     )
-    .unwrap();
+    .unwrap()
+    .with_overrides(crate::testing::every_address());
     let zones = Arc::new(zone::Zones::new(vec![read], zone::Served::Upstream).unwrap());
     let rule = zone::TransferRule::new(
         from.iter()

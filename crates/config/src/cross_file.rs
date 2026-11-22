@@ -1509,10 +1509,85 @@ mod tests {
         node("allow_recursion = [\"0.0.0.0/0\", \"::/0\"]\n")
     }
 
-    /// A `server.toml` holding the forwards this text writes.
+    /// A `server.toml` holding the forwards this text writes. Where the text names no `query_from`,
+    /// `[zones]` gets every address, as the default was before it narrowed, so a test of another
+    /// rule meets the lists it writes alone. [`server_as_written`] keeps the default.
     fn server(text: &str) -> Server {
+        let open = "query_from = [\"0.0.0.0/0\", \"::/0\"]\n";
+        let text = match (text.contains("query_from"), text.find("[zones]\n")) {
+            (true, _) => text.to_owned(),
+            (false, Some(at)) => {
+                let (before, after) = text.split_at(at + "[zones]\n".len());
+                format!("{before}{open}{after}")
+            }
+            (false, None) => format!("{text}\n[zones]\n{open}"),
+        };
+        server_as_written(&text)
+    }
+
+    /// A `server.toml` of this text alone.
+    fn server_as_written(text: &str) -> Server {
         let raw: crate::raw::Server = toml::from_str(text).expect("valid TOML");
         Server::validate(raw, Path::new(crate::server::FILE)).expect("valid server.toml")
+    }
+
+    /// Since the default narrowed, a zone that writes no `query_from` answers the private ranges
+    /// alone, so dns-01 into it is refused with the words that name the fix, and so is an ANAME
+    /// whose own zone writes every address while the zone of its target takes the default. Every
+    /// address in `[zones]` or in the `zone.toml` of the zone passes. Break: the world as the
+    /// default.
+    #[test]
+    fn the_default_of_query_from_refuses_dns01_and_a_wider_aname_owner() {
+        let world: &[&str] = &["0.0.0.0/0", "::/0"];
+        let zones = |list: Option<&[&str]>| {
+            Zones::new(
+                vec![listed_zone("example.net", "", list)],
+                zone::Served::Upstream,
+            )
+            .expect("the zone this test wrote")
+        };
+        let dns01 = |server: &Server, zones: &Zones| {
+            acme_dns01(root(), server, &dns01_node(r#""example.net""#), zones)
+        };
+        let refused = dns01(&server_as_written(""), &zones(None))
+            .expect_err("the default answers the private ranges")
+            .to_string();
+        assert!(
+            refused.contains("answers only the networks of its query_from")
+                && refused.contains("query_from = [\"0.0.0.0/0\", \"::/0\"]"),
+            "{refused}"
+        );
+        assert!(dns01(&server_as_written(""), &zones(Some(world))).is_ok());
+        let open = "[zones]\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n";
+        assert!(dns01(&server_as_written(open), &zones(None)).is_ok());
+
+        let set = |target: Option<&[&str]>| {
+            Zones::new(
+                vec![
+                    listed_zone("home.arpa", "@ IN ANAME web.lab.example.\n", Some(world)),
+                    listed_zone("lab.example", "web IN A 192.0.2.20\n", target),
+                ],
+                zone::Served::Upstream,
+            )
+            .expect("the zones this test wrote")
+        };
+        let checked = |zones: &Zones| {
+            check_zones(
+                root(),
+                Some(&open_node()),
+                &server_as_written(""),
+                zones,
+                &zone::Stubs::default(),
+            )
+        };
+        let said = checked(&set(None))
+            .expect_err("a target of the default under an owner of every address")
+            .to_string();
+        assert!(
+            said.contains("reaches the zone lab-example") && said.contains("query_from"),
+            "{said}"
+        );
+        assert!(checked(&set(Some(world))).is_ok());
     }
 
     /// A zone set with one zone of an operator's own at `apex`, and the built-in zones beside it.

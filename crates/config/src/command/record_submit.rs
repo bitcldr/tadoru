@@ -3447,7 +3447,10 @@ pub(super) mod tests {
             content: content.to_owned(),
         };
         let other = Payload::Batch(vec![
-            file("zone.toml", "name = \"other.test\"\nkind = \"primary\"\n"),
+            file(
+                "zone.toml",
+                "name = \"other.test\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n",
+            ),
             file(
                 "records.zone",
                 "$TTL 300\n@ IN SOA ns.other.test. admin.other.test. ( 1 3600 600 604800 300 )\n\

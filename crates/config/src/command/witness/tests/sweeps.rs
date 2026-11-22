@@ -974,10 +974,11 @@ fn a_panic_inside_a_sweep_leaves_the_clock_whole() {
 /// records; a settled head and a zone turned on again sweep.
 #[test]
 fn a_zone_at_its_files_unsettled_or_off_is_passed_over() {
-    // A zone that takes updates, so an update can clear the state at its files.
+    // A zone that takes updates, so an update can clear the state at its files. Every address may
+    // ask it, as every zone let it before the default narrowed, so the sender is inside.
     let dynamic = format!(
-        "{META}[[update.allow]]\nfrom = [\"192.0.2.1\"]\nnames = [\"example.test\", \
-         \"*.example.test\"]\ntypes = [\"*\"]\n"
+        "{META}query_from = [\"0.0.0.0/0\", \"::/0\"]\n[[update.allow]]\nfrom = [\"192.0.2.1\"]\n\
+         names = [\"example.test\", \"*.example.test\"]\ntypes = [\"*\"]\n"
     );
     let (dir, manager) = crate::command::tests::manager();
     let manager = manager.with_live(Arc::new(Live::starting()));

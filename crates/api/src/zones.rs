@@ -1259,7 +1259,9 @@ pub(crate) mod tests {
             (
                 "dynamic-zone",
                 "dynamic.test",
-                "[[update.allow]]\nfrom = [\"192.0.2.1\"]\nnames = [\"dynamic.test\"]\ntypes = [\"*\"]\n",
+                // Every address may ask it, so its sender at 192.0.2.1 is inside query_from.
+                "query_from = [\"0.0.0.0/0\", \"::/0\"]\n[[update.allow]]\nfrom = [\"192.0.2.1\"]\n\
+                 names = [\"dynamic.test\"]\ntypes = [\"*\"]\n",
                 "",
             ),
             ("frozen-zone", "frozen.test", "", ""),
@@ -2484,10 +2486,18 @@ pub(crate) mod tests {
                     id: config::CommandId::new("dns-01").unwrap(),
                     origin: config::ChangeOrigin::Filesystem,
                     revision: None,
-                    payload: config::Payload::ReplaceFile {
-                        path: std::path::PathBuf::from("node.toml"),
-                        content: node.into(),
-                    },
+                    // The zone of the record answers every address, as the authority asks from
+                    // the internet and the default of query_from holds the private ranges alone.
+                    payload: config::Payload::Batch(vec![
+                        config::Payload::ReplaceFile {
+                            path: std::path::PathBuf::from("node.toml"),
+                            content: node.into(),
+                        },
+                        config::Payload::ReplaceFile {
+                            path: std::path::PathBuf::from("server.toml"),
+                            content: "[zones]\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n".into(),
+                        },
+                    ]),
                 },
                 400,
             )

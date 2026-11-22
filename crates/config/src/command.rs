@@ -7990,11 +7990,13 @@ mod tests {
     use super::*;
     use crate::roots::{Decided, Source};
 
-    /// A zone that reads, as the two files of it. The write path builds a zone out of the
-    /// pair, so a test about a zone needs both halves to be real.
-    /// The `zone.toml` of `example.test`, whose policy lets 192.0.2.1 change every type at every
-    /// name of the zone, so the updates of the tests pass the policy under the lock.
+    /// A zone that reads, as the two files of it. The write path builds a zone out of the pair, so
+    /// a test about a zone needs both halves to be real. The `zone.toml` of `example.test`, whose
+    /// policy lets 192.0.2.1 change every type at every name of the zone, so the updates of the
+    /// tests pass the policy under the lock. The zone answers every address, as every zone did
+    /// before the default narrowed, so that sender is inside its `query_from`.
     pub(super) const ZONE_META: &str = "name = \"example.test\"\nkind = \"primary\"\n\
+                                        query_from = [\"0.0.0.0/0\", \"::/0\"]\n\
                                         [[update.allow]]\nfrom = [\"192.0.2.1\"]\n\
                                         names = [\"example.test\", \"*.example.test\"]\n\
                                         types = [\"*\"]\n";

@@ -113,13 +113,12 @@ fn any_at_host() -> Vec<u8> {
     query_with_edns(&wire_of("host.open.test"), RecordType::ANY, 1232)
 }
 
-/// Whether `out` is the empty answer with TC set: NOERROR, the question of `query`, and no record
-/// in any section.
+/// Whether `out` is the empty answer with TC set: the question of `query`, and no record in any
+/// section. Its code is that of the answer it replaces, which the tests of the code read.
 fn is_slip(out: &[u8], query: &[u8]) -> bool {
     let reply = Message::parse(out).expect("a reply");
     let asked = Message::parse(query).expect("a query");
     reply.flags.truncated()
-        && reply.rcode() == Rcode::NOERROR
         && reply.answers.is_empty()
         && reply.authorities.is_empty()
         && reply.additionals.is_empty()
@@ -431,11 +430,15 @@ async fn a_reload_shapes_the_table_of_strangers() {
 /// The strangers count in a table of their own. A table of strangers of 32 keys, the address and
 /// the prefix of 16 strangers, holds 16 addresses pinned at their bar, at a time this test fixes.
 /// Ten thousand more strangers do not evict them, and the next stranger is held to the shared
-/// bucket. A client of the house, charged at the same time, passes under its own bar. Break: charge
-/// strangers to the table of the house.
+/// bucket. A client of the house, charged at the same time in a table of the same small size,
+/// passes under its own bar. The control floods the table of the house with the same strangers,
+/// which is what one table would do: the house client then lands in the spent shared bucket and is
+/// refused. Break: charge strangers to the table of the house.
 #[test]
 fn a_flood_of_strangers_fills_only_their_own_table() {
-    let service = reflecting().with_strangers(rate::RateTable::holding(32, 1));
+    let service = reflecting()
+        .with_strangers(rate::RateTable::holding(32, 1))
+        .with_rates_table(rate::RateTable::holding(32, 1));
     let rates = tadoru_core::RateLimits::new(1, Vec::new());
     let now = Instant::now();
     let stranger =
@@ -468,6 +471,20 @@ fn a_flood_of_strangers_fills_only_their_own_table() {
             .charge_query(house, Transport::Udp, &rates, now)
             .is_ok()
     );
+    // The control: the same flood in the table of the house refuses the house client.
+    let one_table = reflecting().with_rates_table(rate::RateTable::holding(32, 1));
+    for n in 0..10_016 {
+        let _ = one_table
+            .rates
+            .charge_query(stranger(n), Transport::Udp, &rates, now);
+    }
+    assert!(
+        one_table
+            .rates
+            .charge_query(house, Transport::Udp, &rates, now)
+            .is_err(),
+        "one table would refuse the house"
+    );
 }
 
 /// A prefix that the recursion list covers in part: strangers of 192.0.2.11 to 192.0.2.18 spend
@@ -496,5 +513,188 @@ fn strangers_of_a_partly_trusted_prefix_spend_their_own_count() {
             .charge_query(house, Transport::Udp, &rates, now)
             .is_ok(),
         "the house client lost its count to strangers"
+    );
+}
+
+/// The default of `Settings::zone_query_from` is the ranges of `allow_recursion`, as in `config`. A
+/// zone that writes no list refuses a stranger from a documentation address, and answers a client
+/// of the house. Break: the world as the default.
+#[tokio::test]
+async fn a_zone_answers_the_private_ranges_by_default() {
+    let defaults = Settings::default().zone_query_from;
+    assert_eq!(defaults.len(), tadoru_core::Recursion::DEFAULTS.len());
+    let service = DnsService::new().built_with(Settings {
+        zone_query_from: defaults,
+        ..settings_with(tadoru_core::RateLimits::off())
+    });
+    let query = query_for(&wire_of("host.open.test"), RecordType::A);
+    let (_, out) = ask_from(&service, &query, STRANGER, Transport::Udp).await;
+    assert_eq!(
+        Message::parse(&out).expect("a reply").rcode(),
+        Rcode::REFUSED
+    );
+    let (_, out) = ask_from(&service, &query, "192.168.1.20", Transport::Udp).await;
+    let reply = Message::parse(&out).expect("a reply");
+    assert_eq!(reply.rcode(), Rcode::NOERROR);
+    assert_eq!(reply.answers.len(), 1);
+}
+
+/// Two strangers of one /56 share the count of their prefix in the table of strangers, eight times
+/// the bar of an address, and a stranger of another /56 has its own. At a time this test fixes.
+/// Break: count IPv6 strangers by their address alone.
+#[test]
+fn ipv6_strangers_of_one_56_share_its_count() {
+    let service = reflecting().with_strangers(rate::RateTable::default());
+    let rates = tadoru_core::RateLimits::new(1, Vec::new());
+    let now = Instant::now();
+    let in_56 = |host: u16| -> std::net::IpAddr {
+        std::net::Ipv6Addr::new(0x2001, 0xdb8, 0x1234, 0x5600 + host, 0, 0, 0, 1).into()
+    };
+    for host in 0..8 {
+        assert!(service.charge_stranger(in_56(host), &rates, now).is_ok());
+    }
+    assert!(
+        service.charge_stranger(in_56(8), &rates, now).is_err(),
+        "the ninth address of the /56 meets the bar of the prefix"
+    );
+    let other: std::net::IpAddr = "2001:db8:1234:5700::1".parse().expect("an address");
+    assert!(service.charge_stranger(other, &rates, now).is_ok());
+}
+
+/// With the bar of UDP at 0, a stranger is held to the other bar: the bar of the window is 60, and
+/// the next answer is the empty one. Only both bars at 0, or the bypass list, leave strangers
+/// unbounded, which `a_bypassed_stranger_and_a_server_with_no_bar_never_truncate` holds. Break:
+/// charge strangers against the bar of UDP alone.
+#[tokio::test]
+async fn with_the_bar_of_udp_off_a_stranger_meets_the_other_bar() {
+    let service = DnsService::new().built_with(settings_with(
+        tadoru_core::RateLimits::new(1, Vec::new()).with_udp_queries(0),
+    ));
+    let query = any_at_host();
+    for _ in 0..BAR {
+        let (_, out) = ask_from(&service, &query, STRANGER, Transport::Udp).await;
+        assert!(!Message::parse(&out).expect("a reply").flags.truncated());
+    }
+    let (_, out) = ask_from(&service, &query, STRANGER, Transport::Udp).await;
+    assert!(is_slip(&out, &query));
+}
+
+/// An answer with no record and no extended code is not counted and keeps its own code past the
+/// bar: a NOTIFY (NOTIMP or REFUSED), a question of class CH, and a message of no question and of
+/// two (FORMERR). Each is the answer that a service with no count gives. An answer that is counted
+/// keeps its code in the slip: a NXDOMAIN past the bar is the empty answer with NXDOMAIN. Breaks:
+/// count every answer, or write NOERROR in the slip.
+#[tokio::test]
+async fn answers_with_nothing_in_them_are_not_counted_and_a_slip_keeps_its_code() {
+    let name = wire_of("host.open.test");
+    let notify = {
+        let mut query = query_for(&name, RecordType::SOA);
+        query[2] = (4 << 3) | 0x04; // the opcode NOTIFY, and AA
+        query
+    };
+    let chaos = {
+        let mut query = query_for(&wire_of("version.bind"), RecordType::TXT);
+        let at = query.len() - 2;
+        query[at..].copy_from_slice(&3u16.to_be_bytes()); // class CH
+        query
+    };
+    let none = {
+        let mut query = query_for(&name, RecordType::A);
+        query[4..6].copy_from_slice(&0u16.to_be_bytes());
+        query.truncate(12);
+        query
+    };
+    let two = {
+        let mut query = query_for(&name, RecordType::A);
+        query[4..6].copy_from_slice(&2u16.to_be_bytes());
+        let question = query[12..].to_vec();
+        query.extend_from_slice(&question);
+        query
+    };
+    let service = reflecting();
+    let any = any_at_host();
+    for _ in 0..BAR {
+        ask_from(&service, &any, STRANGER, Transport::Udp).await;
+    }
+    assert!(is_slip(
+        &ask_from(&service, &any, STRANGER, Transport::Udp).await.1,
+        &any
+    ));
+    for (case, query) in [
+        ("NOTIFY", notify),
+        ("CH", chaos),
+        ("QDCOUNT 0", none),
+        ("QDCOUNT 2", two),
+    ] {
+        let (_, past) = ask_from(&service, &query, STRANGER, Transport::Udp).await;
+        let (_, fresh) = ask_from(&reflecting(), &query, STRANGER, Transport::Udp).await;
+        assert_eq!(past, fresh, "{case}");
+        let reply = Message::parse(&past).expect("a reply");
+        assert!(!reply.flags.truncated(), "{case}");
+        assert_ne!(reply.rcode(), Rcode::NOERROR, "{case}");
+    }
+    let missing = query_with_edns(&wire_of("missing.open.test"), RecordType::A, 1232);
+    let (_, out) = ask_from(&service, &missing, STRANGER, Transport::Udp).await;
+    assert!(is_slip(&out, &missing));
+    assert_eq!(
+        Message::parse(&out).expect("a reply").rcode(),
+        Rcode::NXDOMAIN
+    );
+}
+
+/// A bare REFUSED that comes out longer than its query, as a question that points into the header
+/// makes it, is counted once written, and past the bar it is dropped, since the empty answer is as
+/// long. Under the bar it goes out. Break: count a bare refusal never.
+#[tokio::test]
+async fn a_bare_refusal_longer_than_its_query_is_counted() {
+    // The identifier 0x0162 reads as the label `b`, and the question points at offset 0: 18
+    // octets that write out to 19. No zone holds `b.`, so the answer is a bare REFUSED.
+    let short: Vec<u8> = vec![
+        0x01, 0x62, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00, 0x00,
+        0x01, 0x00, 0x01,
+    ];
+    let service = reflecting();
+    for sent in 0..BAR {
+        let (response, out) = ask_from(&service, &short, STRANGER, Transport::Udp).await;
+        assert_eq!(response, Response::Answered, "query {sent}");
+        assert_eq!(
+            Message::parse(&out).expect("a reply").rcode(),
+            Rcode::REFUSED
+        );
+        assert!(out.len() > short.len());
+    }
+    let (response, out) = ask_from(&service, &short, STRANGER, Transport::Udp).await;
+    assert_eq!(response, Response::Drop);
+    assert!(out.is_empty());
+}
+
+/// A network that `allow_recursion` names outside the default of `query_from` gets recursion and is
+/// refused for a zone that takes the default: an IPv6 prefix of the house, 2001:db8:1234::/48, over
+/// UDP, and a roaming client of `encrypted_allow_recursion` of every address, 198.51.100.7, over
+/// DoT. That is what the warning of the start names. Break: the default of `query_from` read from
+/// the recursion list.
+#[tokio::test]
+async fn a_recursion_network_outside_the_default_is_refused_by_a_zone_of_the_default() {
+    let service = DnsService::new().built_with(Settings {
+        zones: zones(),
+        recursion: allowing(vec![net("2001:db8:1234::/48")]),
+        encrypted_recursion: allowing(vec![net("0.0.0.0/0"), net("::/0")]),
+        rates: tadoru_core::RateLimits::off(),
+        ..Settings::default()
+    });
+    let query = query_with_edns(&wire_of("host.open.test"), RecordType::A, 1232);
+    for (client, transport) in [
+        ("2001:db8:1234::5", Transport::Udp),
+        (STRANGER, Transport::Tls),
+    ] {
+        let (_, out) = ask_from(&service, &query, client, transport).await;
+        let reply = Message::parse(&out).expect("a reply");
+        assert_eq!(reply.rcode(), Rcode::REFUSED, "{client} over {transport:?}");
+        assert!(reply.answers.is_empty(), "{client}");
+    }
+    let (_, out) = ask_from(&service, &query, "192.168.1.20", Transport::Udp).await;
+    assert_eq!(
+        Message::parse(&out).expect("a reply").rcode(),
+        Rcode::NOERROR
     );
 }

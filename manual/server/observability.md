@@ -614,7 +614,7 @@ a point in time is a Unix time in seconds.
 | `dns_notify_rounds_total`        | counter   | `outcome`             | NOTIFY sent to a secondary that ended: `answered`, `notimp`, `refused`, `unanswered`, `unreachable`, `failed`, `dropped` past the refresh time of the zone, or `cancelled` where a revision took the zone or the secondary out |
 | `dns_notify_messages_total`      | counter   |                       | NOTIFY datagrams that went out, each copy counted |
 | `dns_notify_waiting`             | gauge     |                       | NOTIFY that wait for their turn or run now |
-| `dns_rate_limited_total`         | counter   | `limit`, `scope`      | Queries a rate limit dropped. Over UDP they get no answer, so this is the only record |
+| `dns_rate_limited_total`         | counter   | `limit`, `scope`      | Queries a rate limit stopped. Over UDP a client of `allow_recursion` gets no answer, and a client outside it gets an empty answer with the TC bit, so this is the only record |
 | `dns_capacity_refused_total`     | counter   |                       | Queries answered SERVFAIL because the server already ran as many resolutions as it allows |
 | `dns_resolutions_in_flight`      | gauge     |                       | Resolutions that run now                                        |
 | `dns_forward_failures_total`     | counter   | `reason`              | Questions the forwarders did not answer, which the client got as a failure |

@@ -467,6 +467,10 @@ ways, apart from how the new binary arrives.
    first start" above says how long that can take).
 4. Check with the health command of your way below.
 
+Before the first upgrade to a build with the narrow default of `query_from`, read
+[Zones answer the private ranges](#zones-answer-the-private-ranges) below: a zone that answered
+clients outside your network can stop doing so.
+
 **A container.** The directory `data/` keeps your files. Take the backup inside the container,
 into `data/`, and then pull the new version, stop and remove the container, and start a new one on
 the same directory. The passphrase file is a file that you wrote, with one line of text in it ([The
@@ -541,6 +545,39 @@ says what to do: it takes the older binary and a restore of an archive that the 
 Each change after that archive is lost. So keep the backup of step 1 until the new build has run
 well for a while.
 
+### Zones answer the private ranges
+
+A zone used to answer every address where nobody wrote `query_from`. From this build, such a zone
+answers the default ranges of `allow_recursion` alone, not the list you wrote there: `127.0.0.0/8`,
+`::1`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `fe80::/10` and
+`fc00::/7`. The start logs one line while a zone takes that default. The start and each change of
+the configuration also warn about each network of `allow_recursion` that the default leaves out,
+and of `encrypted_allow_recursion` where the node has an encrypted listener.
+
+1. Write into `query_from` of `[zones]` in `server.toml` each network that may ask your zones and
+   that the default leaves out: the IPv6 prefix of your provider, a VPN range, and the addresses of
+   phones that roam over TLS.
+2. For a zone that the internet asks, write this line in its `zone.toml`, or in `[zones]` for every
+   zone:
+
+   ```toml
+   query_from = ["0.0.0.0/0", "::/0"]
+   ```
+
+What else follows the same list, for a zone that writes none:
+
+- A node with `acme_challenge = "dns-01"`, whose record goes into such a zone, does not start. The
+  error names the zone and the line to write. Write it with the server stopped, then start it.
+- An ANAME whose own zone writes a wider list than the zone of its target is refused the same way,
+  and the server does not start. Write the same list in the zone of the target.
+- A secondary outside the list can no longer transfer the zone. The NOTIFY to it still goes out,
+  without the SOA, and the transfer that follows is refused. The start warns about each such target.
+- A dynamic update from outside the list gets REFUSED.
+
+Over plain UDP, a client outside `allow_recursion` that asks your zones too often now gets empty
+answers with the TC bit set, and asks again over TCP. An answer to ANY over UDP holds one record
+set. [When something is refused](troubleshooting.md) has both.
+
 ## Who the server resolves for
 
 The server resolves names for the machine it runs on and for the private ranges. Every other
@@ -559,8 +596,9 @@ address, and this server sends the answer to the victim.
 If your internet provider gives you IPv6, add your own prefix. The default list holds the
 private IPv6 ranges, and a provider gives you global addresses that no default can guess.
 
-A name in a zone of your own is answered for any client, because that answer needs no
-recursion.
+A name in a zone of your own needs no recursion, so `allow_recursion` does not decide it.
+`query_from` does, and by default it holds the same private ranges
+([Zones answer the private ranges](#zones-answer-the-private-ranges)).
 
 This list is not a firewall rule. A client that asks another resolver never reaches this
 server, and the rule that stops that client belongs on your router.

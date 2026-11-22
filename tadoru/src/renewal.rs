@@ -344,7 +344,7 @@ mod tests {
                 Payload::Batch(vec![
                     file(
                         "zones/example-test/zone.toml",
-                        "name = \"example.test\"\nkind = \"primary\"\n",
+                        "name = \"example.test\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n",
                     ),
                     file("zones/example-test/records.zone", records),
                 ]),
@@ -589,7 +589,7 @@ mod tests {
                 Payload::Batch(vec![
                     Payload::CreateFile {
                         path: std::path::PathBuf::from("zones/example-org/zone.toml"),
-                        content: "name = \"example.org\"\nkind = \"primary\"\n".into(),
+                        content: "name = \"example.org\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n".into(),
                     },
                     Payload::CreateFile {
                         path: std::path::PathBuf::from("zones/example-org/records.zone"),

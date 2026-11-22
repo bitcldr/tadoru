@@ -29,6 +29,12 @@ enum Verdict {
 /// The `server.toml` of the config test: one rule of `[zones]`, which allows A.
 const ZONES_ALLOW_A: &str = "[[zones.transfer.allow]]\nfrom = [\"192.0.2.0/24\"]\n";
 
+/// [`ZONES_ALLOW_A`] where every address may ask the zones, as every zone let it before the default
+/// narrowed to the private ranges, so the rules of the transfers decide alone.
+fn open_zones_allow_a() -> String {
+    format!("[zones]\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n\n{ZONES_ALLOW_A}")
+}
+
 /// A service that runs the settings the binary builds from a config root with `server` as its
 /// `server.toml` and four zones:
 /// - `open.example`, with no rule of its own;
@@ -159,7 +165,7 @@ async fn verdict(service: &DnsService, apex: &str, client: &str) -> Verdict {
 /// `[zones]` allows, so both fields of the settings reach the decision.
 #[tokio::test]
 async fn the_rules_that_the_binary_builds_decide_each_transfer() {
-    let (_dir, service) = service_of(ZONES_ALLOW_A);
+    let (_dir, service) = service_of(&open_zones_allow_a());
     // By hand, as the table of `the_rules_of_a_zone_replace_those_of_the_table_whole` in
     // `config` reads: whether A, then B, can transfer each zone.
     for (apex, wanted) in [
@@ -219,7 +225,7 @@ async fn the_shipped_server_toml_allows_nobody() {
 /// secondary: the SOA, and the two records of the file, written here by hand.
 #[tokio::test]
 async fn an_allowed_client_reads_the_zone_back_whole() {
-    let (_dir, service) = service_of(ZONES_ALLOW_A);
+    let (_dir, service) = service_of(&open_zones_allow_a());
     let context = QueryContext {
         client: pipeline::PeerAddress::new(SocketAddr::new(A.parse().unwrap(), 53535)).unwrap(),
         arrived_on: "192.0.2.1:53".parse().unwrap(),

@@ -294,3 +294,43 @@ async fn over_udp_inside_the_whole_zone_time_every_ixfr_goes_to_tcp() {
         assert_eq!(reads(), before);
     }
 }
+
+/// A stranger's IXFR over UDP with an OPT record gets REFUSED with code 18, which is an answer with
+/// an Extended DNS Error, so it counts against the stranger's bar: past it the answer is the empty
+/// one with TC set and the code REFUSED. The same IXFR with no OPT record gets the bare REFUSED,
+/// which never counts. Break: count by the records of the answer alone.
+#[tokio::test]
+async fn a_stranger_ixfr_with_opt_is_counted() {
+    let limited = || {
+        let service = gated(&listed(&versions()), crate::Ixfr::Incremental);
+        let running = service.settings();
+        service.reload(
+            2,
+            crate::Settings {
+                rates: tadoru_core::RateLimits::new(1, Vec::new()),
+                rate_window: crate::rate::Window::of_minutes(60),
+                ..running
+            },
+        );
+        service
+    };
+    let service = limited();
+    for sent in 0..60 {
+        let answer = over_udp(&service, &ixfr(2), "198.51.100.7").await;
+        assert_eq!(codes_of(&answer), prohibited(), "query {sent}");
+        assert!(!answer.flags.truncated(), "query {sent}");
+    }
+    let past = over_udp(&service, &ixfr(2), "198.51.100.7").await;
+    assert!(past.flags.truncated());
+    assert_eq!(codes_of(&past), (Rcode::REFUSED, Vec::new()));
+    let bare = limited();
+    for sent in 0..120 {
+        let answer = over_udp(&bare, &ixfr_bare(2), "198.51.100.7").await;
+        assert_eq!(
+            codes_of(&answer),
+            (Rcode::REFUSED, Vec::new()),
+            "query {sent}"
+        );
+        assert!(!answer.flags.truncated(), "query {sent}");
+    }
+}

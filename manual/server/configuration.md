@@ -433,7 +433,8 @@ The server refuses these values:
   does a zone of yours that a built-in zone answers ahead of, such as `arpa` for a name under
   `resolver.arpa`.
 - With `acme_challenge = "dns-01"`, a zone of the record that the authority cannot read: one turned
-  off, one whose `query_from` does not hold every address, and an owner at or below a delegation or
+  off, one whose `query_from` does not hold every address, which is the default, and an owner at
+  or below a delegation or
   below a DNAME. A zone that `$INCLUDE` splits is refused too, because the server cannot write a
   record back into it.
 - With `acme_challenge = "dns-01"`, an owner that holds a record of another type than TXT, turned
@@ -929,17 +930,19 @@ A client outside `allow_recursion` is counted on what your zones answer it over 
 source of a datagram can be forged, and a zone answer goes to the address that the datagram names,
 so without a count your zones send large answers to somebody else for small queries. The count is
 of its own, in a second table of the same size, so strangers who fill it never take the counts of
-the clients of your network. It uses the same settings: `rate_udp_queries_per_minute` (or
-`rate_queries_per_minute`), `rate_window_minutes`, `rate_prefix` and `rate_bypass`. Past the bar,
-such a client gets an empty answer with the TC bit set, so a real client asks again over TCP and
-gets its answer there. A REFUSED with no record in it is not counted, because it is no larger than
-the query. Over TCP, DoT, DoH, DoQ and DoH over HTTP/3 such a client is not counted per query: a
-handshake proves its address, and the caps on connections hold.
+the clients of your network. It uses the same settings: `rate_udp_queries_per_minute`, or
+`rate_queries_per_minute` where the bar of UDP is 0, `rate_window_minutes`, `rate_prefix` and
+`rate_bypass`. Past the bar, such a client gets an empty answer with the TC bit set and the code of
+the answer it would have got, so a real client asks again over TCP and gets its answer there. An
+answer with no record and no Extended DNS Error in it, such as a bare REFUSED, FORMERR or NOTIMP, is
+not counted, because it is about the size of the query. Where such an answer comes out longer than
+the query, it is counted. Over TCP, DoT, DoH, DoQ and DoH over HTTP/3 such a client is not counted
+per query: a handshake proves its address, and the caps on connections hold.
 
 This bounds what a forged query can make your server send. It does not remove it. Under the bar, a
 zone answer can still be larger than the query: a long TXT set, a NXDOMAIN with its SOA, or a
 delegation with its glue. The zones that this build serves itself answer every client, and they
-are counted the same way. A client in `rate_bypass`, and a server with both bars at 0, are not
+are counted the same way. Only a client in `rate_bypass`, and a server with both bars at 0, are not
 bounded at all. `query_from` decides who reads your zones at all.
 
 `rate_prefix = "32/128"` makes the subnet the address, so two addresses are never counted together,
@@ -971,7 +974,7 @@ its transports:
 | Bar of `rate_queries_per_minute` | Bar of `rate_udp_queries_per_minute` | What the server does                                           |
 | -------------------------------- | ------------------------------------ | -------------------------------------------------------------- |
 | on                               | on                                   | Counts every query, and holds each transport to its bar        |
-| on                               | 0                                    | Counts every query, and drops none over UDP                    |
+| on                               | 0                                    | Counts every query, and drops none over UDP from a client of `allow_recursion`. A client outside it is held to the other bar over UDP |
 | 0                                | on                                   | Counts every query, and refuses none over the other transports |
 | 0                                | 0, or not set                        | Counts nothing                                                 |
 
@@ -1948,26 +1951,26 @@ default_ttl = 3600
 serial = "increment"
 name_server = "ns1.example.net"
 responsible = "hostmaster"
-query_from = ["0.0.0.0/0", "::/0"]
+query_from = ["192.168.1.0/24", "fd00::/8"]
 ```
 
-| Setting          | Default                    | Range                                     | What it does                                             |
-| ---------------- | -------------------------- | ----------------------------------------- | -------------------------------------------------------- |
-| `zones`          |                            | A table                                   | The values a zone gets where nobody wrote one            |
-| `default_ttl`    | `3600`                     | 0 to 2147483647 seconds                   | The lifetime of a record that the API adds without one   |
-| `ns_ttl`         | The value of `default_ttl` | 0 to 2147483647 seconds                   | The lifetime of an NS set that the server writes         |
-| `serial`         | `"increment"`              | `increment`, `unixtime` or `date`         | How the server moves the serial on each change it makes  |
-| `name_server`    |                            | A host name, not an IP                    | The primary name server of a zone that the API creates   |
-| `responsible`    | `"hostmaster"`             | A local part, or an address               | The mailbox of the person responsible for a created zone |
-| `soa_ttl`        | `3600`                     | 0 to 2147483647 seconds                   | The lifetime of the SOA record of a created zone         |
-| `refresh`        | `3600`                     | 60 to 2147483647 seconds                  | How often a secondary checks the serial                  |
-| `retry`          | `900`                      | 0 to 2147483647 seconds                   | How long a secondary waits after a failed check          |
-| `expire`         | `1209600`                  | `refresh` + `retry` to 2147483647 seconds | How long a secondary serves the zone without a check     |
-| `minimum`        | `300`                      | 0 to 2147483647 seconds                   | The lifetime of a negative answer (RFC 2308)             |
-| `query_from`     | `["0.0.0.0/0", "::/0"]`    | Up to 64 entries                          | The networks whose clients get answers from a zone       |
-| `notify`         | `[]`                       | Up to 16 addresses                        | The secondaries that a zone notifies of a change         |
-| `transfer`       |                            | A table that holds `allow`                | Who can transfer a zone. Without a rule, nobody          |
-| `transfer.allow` |                            | Up to 16 rules                            | The rules, one `[[zones.transfer.allow]]` each           |
+| Setting          | Default                                                                                                              | Range                                     | What it does                                             |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- | -------------------------------------------------------- |
+| `zones`          |                                                                                                                      | A table                                   | The values a zone gets where nobody wrote one            |
+| `default_ttl`    | `3600`                                                                                                               | 0 to 2147483647 seconds                   | The lifetime of a record that the API adds without one   |
+| `ns_ttl`         | The value of `default_ttl`                                                                                           | 0 to 2147483647 seconds                   | The lifetime of an NS set that the server writes         |
+| `serial`         | `"increment"`                                                                                                        | `increment`, `unixtime` or `date`         | How the server moves the serial on each change it makes  |
+| `name_server`    |                                                                                                                      | A host name, not an IP                    | The primary name server of a zone that the API creates   |
+| `responsible`    | `"hostmaster"`                                                                                                       | A local part, or an address               | The mailbox of the person responsible for a created zone |
+| `soa_ttl`        | `3600`                                                                                                               | 0 to 2147483647 seconds                   | The lifetime of the SOA record of a created zone         |
+| `refresh`        | `3600`                                                                                                               | 60 to 2147483647 seconds                  | How often a secondary checks the serial                  |
+| `retry`          | `900`                                                                                                                | 0 to 2147483647 seconds                   | How long a secondary waits after a failed check          |
+| `expire`         | `1209600`                                                                                                            | `refresh` + `retry` to 2147483647 seconds | How long a secondary serves the zone without a check     |
+| `minimum`        | `300`                                                                                                                | 0 to 2147483647 seconds                   | The lifetime of a negative answer (RFC 2308)             |
+| `query_from`     | `["127.0.0.0/8", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fe80::/10", "fc00::/7"]` | Up to 64 entries                          | The networks whose clients get answers from a zone       |
+| `notify`         | `[]`                                                                                                                 | Up to 16 addresses                        | The secondaries that a zone notifies of a change         |
+| `transfer`       |                                                                                                                      | A table that holds `allow`                | Who can transfer a zone. Without a rule, nobody          |
+| `transfer.allow` |                                                                                                                      | Up to 16 rules                            | The rules, one `[[zones.transfer.allow]]` each           |
 
 Each time is a number of seconds, and at most 2147483647, the largest lifetime a record can carry
 (RFC 2181). The timers of a SOA are 32-bit numbers, and this table holds them to the same bound by
@@ -2003,6 +2006,18 @@ mailbox outside ASCII are refused, because a domain name has no plain form for t
 `name_server` has no default: no name is right for every network, and a wrong NS set breaks a
 public zone. `query_from` takes addresses and subnets, as `allow_recursion` does, but no deny entry:
 an entry that starts with `!` is refused here. An entry named twice is refused.
+
+`query_from` holds the default ranges of `allow_recursion` by default, not the list you wrote
+there: `127.0.0.0/8`, `::1`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`,
+`fe80::/10` and `fc00::/7`. So a zone answers the machine and the private networks of the house, and
+nothing beyond them, until you widen the list. Write into `query_from` each network that you added
+to `allow_recursion` or `encrypted_allow_recursion` and that may ask your zones: the IPv6 prefix of
+your provider, a VPN range, and the addresses of phones that roam over TLS. A zone that the internet
+asks needs `query_from = ["0.0.0.0/0", "::/0"]`: a public zone, a zone that a secondary outside
+those ranges copies, and the zone that holds the record of a dns-01 check. While a zone of yours
+takes the default, the start says so in one line of the log, and it warns for each network of the
+two recursion lists that the default leaves out. A build before this one let every address ask, so
+[the upgrade](install.md#upgrade) can narrow a zone that answered the internet.
 
 `query_from` here is the fallback. It covers every zone of yours under `zones/` whose `zone.toml`
 names no `query_from` of its own. A zone that names one follows its own list

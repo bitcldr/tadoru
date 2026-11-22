@@ -1126,7 +1126,9 @@ mod tests {
 
     /// The bytes of the response to `query` under `ctx`.
     async fn bytes(query: &[u8], ctx: QueryContext) -> Vec<u8> {
-        let service = DnsService::new().with_zones(zones());
+        let service = DnsService::new()
+            .with_zones(zones())
+            .open_to_every_address();
         let mut out = Vec::new();
         let response = service.handle(query, ctx, &mut out).await;
         assert_eq!(response, Response::Answered);
@@ -1303,7 +1305,9 @@ mod tests {
         let below = update("sub.example.test", RecordType::SOA, &[], true);
         let unread = broken("example.test");
         for (list, named) in [("198.51.100.0/24", false), ("192.0.2.0/24", true)] {
-            let service = DnsService::new().with_zones(zones());
+            let service = DnsService::new()
+                .with_zones(zones())
+                .open_to_every_address();
             let settings = crate::Settings {
                 zone_query_from: vec![dns_proto::IpNet::parse(list).unwrap()],
                 ..service.policy.load().settings.clone()
@@ -1334,6 +1338,57 @@ mod tests {
             };
             assert_eq!(answers, expected, "{list}");
         }
+    }
+
+    /// The default of `query_from` holds the private ranges alone, so the sender 192.0.2.1, which
+    /// the rule of the zone names, is a stranger to a zone that writes no list: REFUSED. The same
+    /// zone with its own list of every address takes the update, and so does a reload that writes
+    /// every address in `[zones]`. Break: the world as the default.
+    #[tokio::test]
+    async fn the_default_of_query_from_refuses_a_public_sender_and_a_list_lets_it_in() {
+        let inside = update(
+            "example.test",
+            RecordType::SOA,
+            &[add("laptop.example.test", address())],
+            true,
+        );
+        let world = vec![
+            dns_proto::IpNet::parse("0.0.0.0/0").unwrap(),
+            dns_proto::IpNet::parse("::/0").unwrap(),
+        ];
+        let ask = |service: &DnsService| {
+            let service = service.clone();
+            let inside = inside.clone();
+            async move {
+                let mut out = Vec::new();
+                service
+                    .handle(&inside, context("192.0.2.1", Transport::Tcp), &mut out)
+                    .await;
+                Message::parse(&out).unwrap().rcode()
+            }
+        };
+        let service = DnsService::new().with_zones(zones());
+        assert_eq!(ask(&service).await, Rcode::REFUSED, "the default");
+        let own: Vec<Zone> = zones()
+            .iter()
+            .filter(|zone| zone.origin() == zone::Origin::Operator)
+            .map(|zone| {
+                zone.clone()
+                    .with_overrides(zone::Overrides::new(None, None, Some(world.clone())))
+            })
+            .collect();
+        let listed = DnsService::new()
+            .with_zones(Arc::new(Zones::new(own, zone::Served::Upstream).unwrap()));
+        assert_eq!(ask(&listed).await, Rcode::NOTIMP, "the list of the zone");
+        let running = service.settings();
+        service.reload(
+            2,
+            crate::Settings {
+                zone_query_from: world,
+                ..running
+            },
+        );
+        assert_eq!(ask(&service).await, Rcode::NOTIMP, "the list of [zones]");
     }
 
     /// A frozen zone answers a stranger as every other zone does: a sender outside `query_from`,
@@ -1370,7 +1425,7 @@ mod tests {
                       list: &'static str,
                       sender: &'static str,
                       query: Vec<u8>| async move {
-            let service = DnsService::new().with_zones(zones);
+            let service = DnsService::new().with_zones(zones).open_to_every_address();
             let settings = crate::Settings {
                 zone_query_from: vec![dns_proto::IpNet::parse(list).unwrap()],
                 ..service.policy.load().settings.clone()
@@ -1453,7 +1508,9 @@ mod tests {
             out
         };
         let below = update("sub.example.test", RecordType::SOA, &[], true);
-        let service = DnsService::new().with_zones(zones());
+        let service = DnsService::new()
+            .with_zones(zones())
+            .open_to_every_address();
         let settings = crate::Settings {
             zone_query_from: vec![dns_proto::IpNet::parse("192.0.2.0/24").unwrap()],
             ..service.policy.load().settings.clone()
@@ -1642,7 +1699,9 @@ mod tests {
     /// cap of the listener, as every answer does.
     #[tokio::test]
     async fn the_answer_of_an_update_offers_the_setting() {
-        let service = DnsService::new().with_zones(zones());
+        let service = DnsService::new()
+            .with_zones(zones())
+            .open_to_every_address();
         let running = service.settings();
         service.reload(
             1,
@@ -1671,7 +1730,9 @@ mod tests {
         let mut query = update("example.test", RecordType::SOA, &[], false);
         query[2] |= 0x80;
         assert!(!is_update(&query));
-        let service = DnsService::new().with_zones(zones());
+        let service = DnsService::new()
+            .with_zones(zones())
+            .open_to_every_address();
         let mut out = Vec::new();
         let ctx = context("192.0.2.1", Transport::Udp);
         assert_eq!(service.handle(&query, ctx, &mut out).await, Response::Drop);
@@ -1689,7 +1750,10 @@ mod tests {
     /// A service of [`zones`] whose updates go to the returned receiver.
     fn served() -> (DnsService, mpsc::UnboundedReceiver<UpdateRequest>) {
         let (channel, requests) = mpsc::unbounded_channel();
-        let service = DnsService::new().with_zones(zones()).with_updates(channel);
+        let service = DnsService::new()
+            .with_zones(zones())
+            .open_to_every_address()
+            .with_updates(channel);
         (service, requests)
     }
 
@@ -1744,7 +1808,10 @@ mod tests {
             .with_enabled(false);
         let zones = Arc::new(Zones::new(vec![parent, child], zone::Served::Upstream).unwrap());
         let (channel, mut requests) = mpsc::unbounded_channel();
-        let service = DnsService::new().with_zones(zones).with_updates(channel);
+        let service = DnsService::new()
+            .with_zones(zones)
+            .open_to_every_address()
+            .with_updates(channel);
         for query in [inside("lab.example.test"), broken("lab.example.test")] {
             let mut out = Vec::new();
             let ctx = context("192.0.2.1", Transport::Tcp);
@@ -1768,7 +1835,10 @@ mod tests {
             .collect();
         let zones = Arc::new(Zones::new(held, zone::Served::Upstream).unwrap());
         let (channel, mut requests) = mpsc::unbounded_channel();
-        let service = DnsService::new().with_zones(zones).with_updates(channel);
+        let service = DnsService::new()
+            .with_zones(zones)
+            .open_to_every_address()
+            .with_updates(channel);
         let mut out = Vec::new();
         let ctx = context("192.0.2.1", Transport::Tcp);
         service.handle(&inside("example.test"), ctx, &mut out).await;
@@ -1956,6 +2026,7 @@ mod tests {
         for (zones, client, transport, rcode, codes) in cases {
             let (channel, mut requests) = mpsc::unbounded_channel();
             let service = DnsService::new()
+                .open_to_every_address()
                 .with_zones(Arc::new(zones))
                 .with_updates(channel);
             let mut out = Vec::new();
@@ -2008,7 +2079,10 @@ mod tests {
         transport: Transport,
     ) -> (Vec<u8>, Rcode, Option<Vec<(u16, String)>>, bool) {
         let (channel, mut requests) = mpsc::unbounded_channel();
-        let service = DnsService::new().with_zones(zones).with_updates(channel);
+        let service = DnsService::new()
+            .with_zones(zones)
+            .open_to_every_address()
+            .with_updates(channel);
         let mut out = Vec::new();
         service
             .handle(query, context(client, transport), &mut out)
@@ -2097,7 +2171,10 @@ mod tests {
             (Transport::Udp, vec![], vec![]),
         ] {
             let (channel, mut requests) = mpsc::unbounded_channel();
-            let service = DnsService::new().with_zones(zones()).with_updates(channel);
+            let service = DnsService::new()
+                .with_zones(zones())
+                .open_to_every_address()
+                .with_updates(channel);
             let asked = query.clone();
             let task = tokio::spawn(async move {
                 let mut out = Vec::new();
@@ -2426,6 +2503,7 @@ mod tests {
                     store_names: names,
                     ..crate::Settings::default()
                 })
+                .open_to_every_address()
                 .with_query_log(telemetry.log.clone());
             let text = add(
                 "laptop.example.test",
@@ -2517,6 +2595,7 @@ mod tests {
         let (channel, requests) = mpsc::unbounded_channel();
         let service = DnsService::new()
             .built_with(settings)
+            .open_to_every_address()
             .with_query_log(telemetry.log.clone())
             .with_updates(channel);
         (telemetry, service, requests)
