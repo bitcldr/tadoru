@@ -208,9 +208,9 @@ async fn the_loop_writes_the_time_once_an_hour() {
 }
 
 /// A step whose write and repair both fail before their rename leaves the file as it was, and a
-/// later tick writes the hold of the resume, before the hourly write is due (review ZC3-001). So
-/// the write comes from the retry of a failed write alone: a loop with no retry never writes it.
-/// The hook is in a build with debug assertions alone.
+/// later tick writes the hold of the resume, before the hourly write is due. So the write comes
+/// from the retry of a failed write alone: a loop with no retry never writes it. The hook is in a
+/// build with debug assertions alone.
 #[cfg(debug_assertions)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_loop_writes_again_after_a_failed_write() {
@@ -309,9 +309,8 @@ fn a_daily_warning_goes_once_a_day() {
 }
 
 /// A write of `aging.clock` that fails at each tick warns once, though the tick tries it again and
-/// again (review ES22-P-010). The control: the failures are used up, so the tick did try again.
-/// Break: the limit left out, and each failed try warns. The hook is in a build with debug
-/// assertions alone.
+/// again. The control: the failures are used up, so the tick did try again. Break: the limit left
+/// out, and each failed try warns. The hook is in a build with debug assertions alone.
 #[cfg(debug_assertions)]
 #[tokio::test]
 async fn a_write_that_keeps_failing_warns_once() {
@@ -341,9 +340,9 @@ async fn a_write_that_keeps_failing_warns_once() {
 }
 
 /// A write that takes ends the limit of the warning: a failure, a resume that writes, and a new
-/// failure within the day give two warnings, and each names the way out of its step (review
-/// ES22-A-006, ES22-005). Break: the limit kept across the heal, and the second failure is quiet.
-/// The hook is in a build with debug assertions alone.
+/// failure within the day give two warnings, and each names the way out of its step. Break: the
+/// limit kept across the heal, and the second failure is quiet. The hook is in a build with debug
+/// assertions alone.
 #[cfg(debug_assertions)]
 #[tokio::test]
 async fn a_write_that_takes_ends_the_limit_of_the_warning() {

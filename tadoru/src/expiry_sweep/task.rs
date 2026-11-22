@@ -12,8 +12,8 @@ use super::schedule::{ClockRead, POLL, Parked, Read, Schedule, Trigger, Warnings
 use tadoru_core::{ExpiryBlocked, ExpiryReport, ExpiryTask};
 
 /// How long a publish waits for the read that it causes, at most, from the first publish that
-/// waits: so many publishes in a row cost one read a second (Q6 of the plan pass). The stop, the
-/// clock and the timers do not wait for it.
+/// waits: so many publishes in a row cost one read a second. The stop, the clock and the timers do
+/// not wait for it.
 const COALESCE: Duration = Duration::from_secs(1);
 
 /// What the task sweeps with.
@@ -26,20 +26,19 @@ pub(crate) struct Sweeper {
     pub(crate) busy: Arc<dyn Fn() -> bool + Send + Sync>,
     /// Where the task publishes what it knows, for the API.
     pub(crate) report: Arc<arc_swap::ArcSwap<ExpiryReport>>,
-    /// A test runs it inside the blocking closure of each sweep, before the writer, so a hook of
-    /// a thread arms on the thread of the writer (review SC21-P-006).
+    /// A test runs it inside the blocking closure of each sweep, before the writer, so a hook of a
+    /// thread arms on the thread of the writer.
     #[cfg(test)]
     pub(crate) before_sweep: Option<BeforeSweep>,
-    /// A test runs it at the top of each loop, right after the task took the counts of the
-    /// clock and of the publishes, with the number of the loop (review SC21-F-001).
+    /// A test runs it at the top of each loop, right after the task took the counts of the clock
+    /// and of the publishes, with the number of the loop.
     #[cfg(test)]
     pub(crate) after_seen: Option<Arc<dyn Fn(usize) + Send + Sync>>,
-    /// A test runs it at the start of the blocking read, before the sample of the clock (review
-    /// ES22-F-003).
+    /// A test runs it at the start of the blocking read, before the sample of the clock.
     #[cfg(test)]
     pub(crate) before_read: Option<Arc<dyn Fn() + Send + Sync>>,
-    /// A test runs it inside the blocking read, between the read of the zones and the read of
-    /// their versions (review ES22-001).
+    /// A test runs it inside the blocking read, between the read of the zones and the read of their
+    /// versions.
     #[cfg(test)]
     pub(crate) between_reads: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The reads and the sweeps of the task, for a test.
@@ -86,7 +85,7 @@ pub(crate) type BeforeSweep = Arc<dyn Fn(&zone::ZoneId) + Send + Sync>;
 pub(crate) struct Counts {
     pub(crate) reads: std::sync::atomic::AtomicUsize,
     pub(crate) sweeps: std::sync::atomic::AtomicUsize,
-    /// The outcome of each sweep that returned, in order (review SC21-F-003).
+    /// The outcome of each sweep that returned, in order.
     pub(crate) outcomes: std::sync::Mutex<Vec<ExpiryOutcome>>,
 }
 
@@ -100,15 +99,14 @@ pub(crate) struct Running {
 pub(crate) fn start(sweeper: Sweeper) -> Running {
     let (stop, stopped) = tokio::sync::watch::channel(false);
     // Made before the spawn and moved into the task, so an abort before its first poll still
-    // publishes its end (review ES22-P-006).
+    // publishes its end.
     let watch = Watch::new(Arc::clone(&sweeper.report));
     let task = tokio::spawn(run(sweeper, stopped, watch));
     Running { stop, task }
 }
 
-/// What the task publishes, and the one path of its end (review ES22-P-006): the report, the
-/// gauge of each zone and the warnings once a day. Its drop publishes the end, an unwind and an
-/// abort included.
+/// What the task publishes, and the one path of its end: the report, the gauge of each zone and the
+/// warnings once a day. Its drop publishes the end, an unwind and an abort included.
 struct Watch {
     report: Arc<arc_swap::ArcSwap<ExpiryReport>>,
     /// The reason of each zone that the gauge says now.
@@ -146,8 +144,8 @@ impl Watch {
     }
 
     /// Set the gauge of each zone of `report` to its reason, and to 0 the reason that a zone had
-    /// before, or a zone that left (review ES22-P-011). Each report sets every current gauge
-    /// again, so a recorder that comes later reads it.
+    /// before, or a zone that left. Each report sets every current gauge again, so a recorder that
+    /// comes later reads it.
     fn gauge(&mut self, report: &ExpiryReport) {
         let set = |zone: &str, reason: &'static str, value: f64| {
             metrics::gauge!(config::telemetry::EXPIRY_BLOCKED, "zone" => zone.to_owned(), "reason" => reason)
@@ -171,8 +169,8 @@ impl Watch {
     }
 
     /// The warnings that `report` is due, once a day for each zone and reason of `rule`,
-    /// `cross-file` and `failed`, and once a day for the node for the gate and the clock (decision
-    /// 545). A state and the outage give none.
+    /// `cross-file` and `failed`, and once a day for the node for the gate and the clock. A state
+    /// and the outage give none.
     fn warn(&mut self, report: &ExpiryReport, now: Instant) {
         let mut node: Option<&'static str> = None;
         for (zone, expiry) in &report.zones {
@@ -255,7 +253,7 @@ impl Drop for Watch {
 
 impl Running {
     /// The task and its stop, for a test that waits for the task to end by itself while the stop
-    /// stays alive (review SC21-004).
+    /// stays alive.
     #[cfg(test)]
     pub(crate) fn parts_for_tests(
         self,
@@ -266,8 +264,8 @@ impl Running {
         (self.stop, self.task)
     }
 
-    /// The stop: no sweep starts after it, and it returns once the sweep in flight has returned,
-    /// so the zone clock can stop after it (review SC21-P-005).
+    /// The stop: no sweep starts after it, and it returns once the sweep in flight has returned, so
+    /// the zone clock can stop after it.
     pub(crate) async fn stop(self) {
         let _ = self.stop.send(true);
         if let Err(error) = self.task.await {
@@ -307,8 +305,7 @@ async fn looped(
         // Each count is taken and marked seen in one step, before the read, so a change after it
         // wakes the select below, and one before it is taken here: a publish or an event of the
         // clock that came during a round, or while a timer woke the task, is taken as what it is,
-        // so a zone that waits for one is looked at again (reviews SC21-001, SC21-A-001 and
-        // SC21-F-001).
+        // so a zone that waits for one is looked at again.
         let clock_count = *clock_changes.borrow_and_update();
         let zones_count = *zones_changed.borrow_and_update();
         let clock_moved = clock_count != clock_seen;
@@ -329,12 +326,11 @@ async fn looped(
         }
         // The states of the zones are read at the start, at a publish, at an event of the clock and
         // after a round that swept, and not at a timer alone, such as the poll of a zone that gives
-        // way (review SC21-A-007).
+        // way.
         let states = trigger != Trigger::Timer || swept;
         let (read, versioned, seen) = read(sweeper, states).await?;
         // A read with no versions looks again after a second, once, so the reasons show once the
-        // view of the snapshot is out; a view that stays apart waits for the next wake (review
-        // ES22-001).
+        // view of the snapshot is out; a view that stays apart waits for the next wake.
         let again = (!versioned && versioned_before).then(|| Instant::now() + POLL);
         versioned_before = versioned;
         if let ClockRead::Gone(gone) = read.clock {
@@ -374,9 +370,9 @@ async fn looped(
 /// sweep ran.
 ///
 /// `seen` is the snapshot whose zones the read took. The writer judges the zone as it is when it
-/// runs, so its outcome keeps the version of the read only where the live set is still `seen`
-/// after it: no publish came between, so it judged those records (review ES22-F-001). Else the
-/// zone has no version until the next read, which the publish wakes.
+/// runs, so its outcome keeps the version of the read only where the live set is still `seen` after
+/// it: no publish came between, so it judged those records. Else the zone has no version until the
+/// next read, which the publish wakes.
 async fn round(
     sweeper: &Sweeper,
     schedule: &mut Schedule,
@@ -418,12 +414,12 @@ async fn round(
                 if !Arc::ptr_eq(&sweeper.live.snapshot(), seen) {
                     schedule.unversion(&id);
                 }
-                // Each outcome shows before the later zones of the round run (review ES22-P-005).
+                // Each outcome shows before the later zones of the round run.
                 watch.publish(schedule, Instant::now());
             }
             Err(error) => {
-                // A panic is a bug, so it is an error each time, as the fold of ES22-P-010 says
-                // (review ES22-A-007). The daily warning of the failure follows too.
+                // A panic is a bug, so it is an error each time. The daily warning of the failure
+                // follows too.
                 tracing::error!(
                     zone = %id,
                     error = %crate::ended(&error),
@@ -477,7 +473,7 @@ async fn sleep(
                 changed.ok()?;
                 return Some(Trigger::Clock);
             }
-            // A publish that waits is taken with the timer that comes first (SC21-A-001).
+            // A publish that waits is taken with the timer that comes first.
             () = sleep_until(until), if until.is_some() => {
                 return Some(match published.is_some() {
                     true => Trigger::Publish,
@@ -501,10 +497,9 @@ async fn sleep_until(until: Option<Instant>) {
     }
 }
 
-/// Read the clock, then the zones, on the blocking pool (review SC21-P-004). The lock of the clock
-/// goes before the manager is read, and the instant of the runtime is taken beside the sample.
-/// With the read, whether the versions of the zones came from the view of the same snapshot, and
-/// that snapshot.
+/// Read the clock, then the zones, on the blocking pool. The lock of the clock goes before the
+/// manager is read, and the instant of the runtime is taken beside the sample. With the read,
+/// whether the versions of the zones came from the view of the same snapshot, and that snapshot.
 /// `None` where the read panicked, which ends the task with an error line.
 async fn read(
     sweeper: &Sweeper,
@@ -529,17 +524,17 @@ async fn read(
         }
         let read = clock.with_limit_and_wall(|limit, wall| (limit, wall, Instant::now()));
         // The wall time of the report is the wall clock of the sample, also where the zone clock
-        // runs apart from it: the API says wall time (review ES22-004). The schedule judges the
-        // records by the limit alone.
+        // runs apart from it: the API says wall time. The schedule judges the records by the limit
+        // alone.
         let (clock, wall) = match read {
             Ok((Ok(limit), wall, at)) => (ClockRead::Runs { limit, at }, wall),
             Ok((Err(blocked), wall, _)) => (ClockRead::Blocks(blocked), wall),
             Err(gone) => (ClockRead::Gone(gone), std::time::SystemTime::now()),
         };
-        // The versions come from the view of the very snapshot whose zones the read takes, or
-        // there are none: where a publish lands between the two reads, or the view of the new
-        // snapshot is not out yet, no reader matches a version, so no reason shows on records
-        // that the scheduler did not read (reviews ES22-P-003, ES22-001, ES22-A-003).
+        // The versions come from the view of the very snapshot whose zones the read takes, or there
+        // are none: where a publish lands between the two reads, or the view of the new snapshot is
+        // not out yet, no reader matches a version, so no reason shows on records that the
+        // scheduler did not read.
         let snapshot = live.snapshot();
         #[cfg(test)]
         if let Some(between_reads) = &between_reads {
@@ -612,8 +607,8 @@ async fn read(
 }
 
 /// A digest of the expiry times of `zone`: each record with one, in canonical DNS order, and its
-/// time (review SC21-G-001). The hasher is the one of the standard library with its fixed keys, so
-/// one zone gives one digest within a process, which is all that the schedule compares.
+/// time. The hasher is the one of the standard library with its fixed keys, so one zone gives one
+/// digest within a process, which is all that the schedule compares.
 fn expiries_of(zone: &zone::Zone) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -626,7 +621,7 @@ fn expiries_of(zone: &zone::Zone) -> u64 {
     hasher.finish()
 }
 
-/// One sweep of zone `id` on the blocking pool, through the writer of task 20.
+/// One sweep of zone `id` on the blocking pool, through the writer.
 async fn sweep(
     sweeper: &Sweeper,
     id: zone::ZoneId,

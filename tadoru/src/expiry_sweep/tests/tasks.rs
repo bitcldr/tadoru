@@ -1,5 +1,5 @@
 //! The task of the expiry sweep on paused time, with a fake host under the zone clock and a real
-//! manager over a zone of `record_expiry` (the tests of the task line of task 21).
+//! manager over a zone of `record_expiry`.
 
 use super::*;
 
@@ -137,7 +137,7 @@ pub(super) async fn until(what: &str, done: impl Fn() -> bool) -> Duration {
     start.elapsed()
 }
 
-/// The stop of `running`, which must end within a minute of the runtime (review SC21-F-004).
+/// The stop of `running`, which must end within a minute of the runtime.
 pub(super) async fn stopped(running: super::super::task::Running) {
     tokio::time::timeout(Duration::from_secs(60), running.stop())
         .await
@@ -145,8 +145,7 @@ pub(super) async fn stopped(running: super::super::task::Running) {
 }
 
 /// A record leaves within a second of its time, with no tick and no publish between, and the
-/// journal holds its frame (the task line, review SC21-P-001). The record is due two seconds after
-/// the start.
+/// journal holds its frame. The record is due two seconds after the start.
 #[tokio::test(start_paused = true)]
 async fn a_record_leaves_within_a_second_of_its_time() {
     let (dir, manager, live) = serving(&format!("old 60 IN A 192.0.2.10 {}\n", mark(T + 2)));
@@ -169,9 +168,9 @@ async fn a_record_leaves_within_a_second_of_its_time() {
     stopped(running).await;
 }
 
-/// A failed sweep with a past record tries again once after one minute, with no try between (the
-/// task line, review SC21-P-006). The first journal of the zone fails on the thread of the writer,
-/// through a hook that a build with debug assertions alone holds.
+/// A failed sweep with a past record tries again once after one minute, with no try between. The
+/// first journal of the zone fails on the thread of the writer, through a hook that a build with
+/// debug assertions alone holds.
 #[cfg(debug_assertions)]
 #[tokio::test(start_paused = true)]
 async fn a_failed_sweep_tries_again_once_after_a_minute() {
@@ -249,8 +248,7 @@ async fn a_frozen_zone_wakes_the_task_once_a_tick_and_its_record_goes_after_the_
 }
 
 /// At a start after a stop of ten minutes, a record due before the outage leaves at once, and one
-/// due inside it stays until the quiet hour of `Synchronized` ends the outage at a tick (the task
-/// line, review SC21-P-010).
+/// due inside it stays until the quiet hour of `Synchronized` ends the outage at a tick.
 #[tokio::test(start_paused = true)]
 async fn a_record_inside_the_outage_waits_for_its_end_and_one_before_it_goes() {
     let (_dir, manager, live) = serving(&format!(
@@ -312,8 +310,7 @@ async fn a_step_during_a_long_sleep_is_seen_at_the_next_tick() {
     host.pass(Duration::from_secs(30)).await;
     host.step(Duration::from_secs(600));
     host.pass(Duration::from_secs(30)).await;
-    // The tick wakes the task, rather than the timer of the record half an hour later (review
-    // SC21-A-002).
+    // The tick wakes the task, rather than the timer of the record half an hour later.
     let took = until("the read of the tick", || reads(&counts) == 2).await;
     assert!(took < Duration::from_secs(1), "{took:?}");
     assert_eq!(clock.held(), Some(true));
@@ -346,8 +343,8 @@ async fn a_busy_queue_holds_a_due_sweep_for_ten_minutes() {
     stopped(running).await;
 }
 
-/// The stop during a sweep returns once the sweep has returned, and no second zone starts after
-/// it (review SC21-P-005). The sweep of the first zone waits at a barrier in its blocking closure.
+/// The stop during a sweep returns once the sweep has returned, and no second zone starts after it.
+/// The sweep of the first zone waits at a barrier in its blocking closure.
 #[tokio::test(start_paused = true)]
 async fn the_stop_waits_for_the_sweep_in_flight_and_starts_no_other() {
     let (_dir, manager, live) = serving(&format!("old 60 IN A 192.0.2.10 {}\n", mark(T - 5)));
@@ -383,8 +380,7 @@ async fn the_stop_waits_for_the_sweep_in_flight_and_starts_no_other() {
 }
 
 /// A clock that a panic broke ends the task: every zone is parked behind a timer a day ahead, a
-/// tick panics, and the task reads the clock once more and ends, while its stop stays alive
-/// (reviews SC21-P-011, SC21-004).
+/// tick panics, and the task reads the clock once more and ends, while its stop stays alive.
 #[tokio::test(start_paused = true)]
 async fn the_task_ends_at_a_broken_clock() {
     let (_dir, manager, live) = serving(&format!("old 60 IN A 192.0.2.10 {}\n", mark(T + 99_999)));
@@ -424,7 +420,7 @@ async fn the_task_ends_at_a_broken_clock() {
 }
 
 /// A resume of a held clock wakes the task, which sweeps the record that the hold kept, with no
-/// tick between (Q1 of the plan pass). The clock of a lost file holds until the resume.
+/// tick between. The clock of a lost file holds until the resume.
 #[tokio::test(start_paused = true)]
 async fn a_resume_of_the_clock_wakes_the_task() {
     let (_dir, manager, live) = serving(&format!("old 60 IN A 192.0.2.10 {}\n", mark(T - 5)));
@@ -453,8 +449,7 @@ async fn a_resume_of_the_clock_wakes_the_task() {
     stopped(running).await;
 }
 
-/// A stop sent before the task reads anything ends it with no read and no sweep (review
-/// SC21-P-005).
+/// A stop sent before the task reads anything ends it with no read and no sweep.
 #[tokio::test(start_paused = true)]
 async fn a_stop_before_the_first_read_ends_the_task() {
     let (_dir, manager, live) = serving(&format!("old 60 IN A 192.0.2.10 {}\n", mark(T - 5)));
@@ -470,8 +465,8 @@ async fn a_stop_before_the_first_read_ends_the_task() {
 
 /// A publish during a round is not lost: the sweep of a record finds nothing, because a hand edit
 /// moved its time five seconds on right before the writer, and the record still leaves at its new
-/// time, with no tick between (reviews SC21-001, SC21-A-001 and SC21-F-003). The test waits for
-/// the edit and for the outcome `Nothing` before the time moves.
+/// time, with no tick between. The test waits for the edit and for the outcome `Nothing` before the
+/// time moves.
 #[tokio::test(start_paused = true)]
 async fn a_publish_during_a_round_wakes_the_zone_that_waits() {
     let (_dir, manager, live) = serving(&format!("old 60 IN A 192.0.2.10 {}\n", mark(T - 5)));
@@ -507,11 +502,11 @@ async fn a_publish_during_a_round_wakes_the_zone_that_waits() {
     stopped(running).await;
 }
 
-/// A publish right after the task took its counts wakes it again, so a zone that waits for an
-/// event is looked at again with no tick between (review SC21-F-001). The writer finds the gate
-/// wrong where the read found it set, so the zone waits; the gate is set again, and a publish lands
-/// right after the counts of the next loop. The control of the order: the publish lands after the
-/// count of the zones was taken, which a count read before the mark would lose.
+/// A publish right after the task took its counts wakes it again, so a zone that waits for an event
+/// is looked at again with no tick between. The writer finds the gate wrong where the read found it
+/// set, so the zone waits; the gate is set again, and a publish lands right after the counts of the
+/// next loop. The control of the order: the publish lands after the count of the zones was taken,
+/// which a count read before the mark would lose.
 #[tokio::test(start_paused = true)]
 async fn a_publish_after_the_counts_wakes_the_task_again() {
     let (_dir, manager, live) = serving(&format!("old 60 IN A 192.0.2.10 {}\n", mark(T - 5)));
@@ -581,9 +576,8 @@ pub(super) fn served(live: &config::Live) -> zone::Zone {
 
 /// A change of records of `example-test` through the record command of the API, under `key`, that
 /// sets the notes of the record of `owner` of type `kind` with `comment` and `expires_at`. It runs
-/// on a thread of its own, and the test waits for its answer 30 s at most, so a command that
-/// stalls fails the test and leaves no blocking task for the end of the runtime (review
-/// SC21-G-003).
+/// on a thread of its own, and the test waits for its answer 30 s at most, so a command that stalls
+/// fails the test and leaves no blocking task for the end of the runtime.
 pub(super) async fn noted(
     manager: &Arc<config::ConfigManager>,
     live: &config::Live,
@@ -633,11 +627,10 @@ pub(super) async fn noted(
     );
 }
 
-/// An expiry time that a change of records gives a DS lets the timed NS of its cut go, at once:
-/// the change keeps the serial and the next due time of the zone, and its expiry times end the
-/// wait of the refusal (reviews SC21-F-002, SC21-G-002). The change goes through the record command
-/// of the API. The sweep after it waits at a barrier while the test reads the zone that the change
-/// left.
+/// An expiry time that a change of records gives a DS lets the timed NS of its cut go, at once: the
+/// change keeps the serial and the next due time of the zone, and its expiry times end the wait of
+/// the refusal. The change goes through the record command of the API. The sweep after it waits at
+/// a barrier while the test reads the zone that the change left.
 #[tokio::test(start_paused = true)]
 async fn an_expiry_time_that_the_record_command_gives_ends_the_wait_of_a_refusal() {
     let (_dir, manager, live) = serving(&refused_cut());
@@ -710,8 +703,8 @@ async fn an_expiry_time_that_the_record_command_gives_ends_the_wait_of_a_refusal
 }
 
 /// A change of a comment alone keeps the wait of a refusal: three comments on the timed NS of a
-/// refused cut add no sweep in the hour of the wait (review SC21-G-001). The control is the test
-/// above, where an expiry time ends the wait.
+/// refused cut add no sweep in the hour of the wait. The control is the test above, where an expiry
+/// time ends the wait.
 #[tokio::test(start_paused = true)]
 async fn a_comment_alone_keeps_the_wait_of_a_refusal() {
     let (_dir, manager, live) = serving(&refused_cut());
@@ -745,8 +738,7 @@ async fn a_comment_alone_keeps_the_wait_of_a_refusal() {
 }
 
 /// The stop during the sweep of the first of three due zones lets that sweep end, and starts no
-/// other (reviews SC21-P-005, SC21-003): the first zone by id loses its record, and the other two
-/// keep theirs.
+/// other: the first zone by id loses its record, and the other two keep theirs.
 #[tokio::test(start_paused = true)]
 async fn the_stop_between_zones_starts_no_other_sweep() {
     let record = format!("old 60 IN A 192.0.2.10 {}\n", mark(T - 5));
@@ -784,9 +776,8 @@ async fn the_stop_between_zones_starts_no_other_sweep() {
     assert!(holds_in(&live, "c", "old"));
 }
 
-/// A zone that falls due while the sweep of another waits for its writer waits for that sweep,
-/// and goes right after it (review SC21-002): the bound of a second is of the task, after the
-/// sweep before.
+/// A zone that falls due while the sweep of another waits for its writer waits for that sweep, and
+/// goes right after it: the bound of a second is of the task, after the sweep before.
 #[tokio::test(start_paused = true)]
 async fn a_zone_due_during_a_slow_sweep_goes_right_after_it() {
     let (_dir, manager, live) = serving_zones(&[
@@ -823,8 +814,8 @@ async fn a_zone_due_during_a_slow_sweep_goes_right_after_it() {
     stopped(running).await;
 }
 
-/// A storm of publishes costs one read a second: 100 publishes in one second wake the task for
-/// two reads at most (Q6 of the plan pass).
+/// A storm of publishes costs one read a second: 100 publishes in one second wake the task for two
+/// reads at most.
 #[tokio::test(start_paused = true)]
 async fn a_storm_of_publishes_costs_one_read_a_second() {
     let (_dir, manager, live) = serving(&format!("old 60 IN A 192.0.2.10 {}\n", mark(T + 99_999)));
@@ -847,7 +838,7 @@ async fn a_storm_of_publishes_costs_one_read_a_second() {
 
 /// A fix of the zone ends the wait of a refusal: a rule refuses the sweep of a timed NS whose DS
 /// has no time, a hand edit removes the DS, and the record leaves at the next read, not an hour
-/// later (review SC21-A-006).
+/// later.
 #[tokio::test(start_paused = true)]
 async fn a_fix_of_the_zone_ends_the_wait_of_a_refusal() {
     let cut = |ds: bool| {

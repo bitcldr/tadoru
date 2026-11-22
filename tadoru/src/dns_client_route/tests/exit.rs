@@ -364,8 +364,8 @@ async fn the_zone_lines_of_an_answer_go_into_a_zone() {
             }
         }
     }
-    // Each line as the design writes it, by hand: the text form of each type that a zone reads as
-    // text, the generic form of the unknown type, and the TTL of the answer.
+    // Each line as it is written, by hand: the text form of each type that a zone reads as text,
+    // the generic form of the unknown type, and the TTL of the answer.
     assert_eq!(
         lines,
         [

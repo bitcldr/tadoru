@@ -416,9 +416,9 @@ async fn saying(stop: &mut Option<oneshot::Receiver<()>>) {
 
 /// `task` over the zones of `live`, which ends at `stop` after every round of it has ended.
 ///
-/// The stop wins over every other wake (review R-NTB-002). Each turn looks at it first, so a
-/// turn, and the rounds that it starts, never runs once the stop is said, and the select takes
-/// it before a wake of the plan, the end of a round or a change of the zones that came with it.
+/// The stop wins over every other wake. Each turn looks at it first, so a turn, and the rounds that
+/// it starts, never runs once the stop is said, and the select takes it before a wake of the plan,
+/// the end of a round or a change of the zones that came with it.
 fn spawned(
     mut task: Task,
     service: pipeline::DnsService,

@@ -1,5 +1,5 @@
-//! The handles of the outbound proxy for the run (`11-console-parity/08-outbound-proxy.md`, task
-//! 15): what the routes of a commit and a change of the password reach.
+//! The handles of the outbound proxy for the run: what the routes of a commit and a change of the
+//! password reach.
 
 use tadoru_core::{ProxyKind, Secret, SecretFault};
 

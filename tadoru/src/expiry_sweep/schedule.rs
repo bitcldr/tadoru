@@ -1,14 +1,12 @@
 //! The schedule of the expiry sweep, with no IO and no task: what each zone waits for, when it is
-//! due, in which order the due zones go, and when the task wakes next (task 21 of
-//! `11-console-parity/01-zone-editing.md`, "The wakes", and its plan pass SC21-P-001 to
-//! SC21-P-011).
+//! due, in which order the due zones go, and when the task wakes next.
 //!
 //! The task reads the zone clock and the zones on the blocking pool and gives the schedule a
 //! [`Read`] that it owns. Times of the zone clock become instants of the runtime once per read,
 //! from the instant that the limit was sampled at.
 //!
-//! The same facts give the timer of each zone and the reason that task 22 shows for it
-//! ([`Schedule::report`], review ES22-P-004), so the two never disagree.
+//! The same facts give the timer of each zone and the reason that the report shows for it
+//! ([`Schedule::report`]), so the two never disagree.
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, SystemTime};
@@ -19,8 +17,7 @@ use tadoru_core::{ExpiryBlocked, ExpiryGate, ExpiryReport, ExpiryState, ExpiryTa
 use tokio::time::Instant;
 
 /// The longest that a timer of a zone reaches ahead. A record due later wakes the task at this
-/// bound, which reads the clock again (Q3 of the plan pass): it bounds the arithmetic, and says
-/// nothing of the record.
+/// bound, which reads the clock again: it bounds the arithmetic, and says nothing of the record.
 pub(crate) const FARTHEST: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// How long a due zone gives way to waiting updates at most, as a checkpoint does.
@@ -33,7 +30,7 @@ pub(crate) const POLL: Duration = Duration::from_secs(1);
 pub(crate) const REFUSED: Duration = Duration::from_secs(60 * 60);
 
 /// The waits after the first, second and later failures in a row: 1, 2, 4, 8, 16, 32, then 60
-/// minutes (SC21-P-003). The count of failures stops at the last.
+/// minutes. The count of failures stops at the last.
 const FAILED: [Duration; 7] = [
     Duration::from_secs(60),
     Duration::from_secs(2 * 60),
@@ -44,8 +41,7 @@ const FAILED: [Duration; 7] = [
     Duration::from_secs(60 * 60),
 ];
 
-/// How often one warning of a zone and a reason, or of the node, goes to the log at most
-/// (decision 545, in place of the hour of decision 535).
+/// How often one warning of a zone and a reason, or of the node, goes to the log at most.
 pub(crate) const WARN_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// A state of a zone that takes no sweep now, as the live set and the manager say at a read.
@@ -64,7 +60,7 @@ pub(crate) enum Parked {
 pub(crate) enum ClockRead {
     /// The clock runs: the limit, and the instant of the runtime beside its sample.
     Runs { limit: Limit, at: Instant },
-    /// The gate, a hold or an incoherent sample lets no sweep run, and which (review ES22-P-004).
+    /// The gate, a hold or an incoherent sample lets no sweep run, and which.
     Blocks(Blocked),
     /// The clock is stopped, or a panic broke it.
     Gone(ClockGone),
@@ -79,12 +75,11 @@ pub(crate) struct ZoneRead {
     pub(crate) next: Option<zone::Expiry>,
     /// The serial that the zone serves, which a change of its records moves.
     pub(crate) serial: u32,
-    /// A digest of the expiry times of the zone: each record with one, served or off, and its
-    /// time. A change of an expiry time moves it where the serial stays, and a change of a comment
-    /// does not (reviews SC21-F-002, SC21-G-001).
+    /// A digest of the expiry times of the zone: each record with one, served or off, and its time.
+    /// A change of an expiry time moves it where the serial stays, and a change of a comment does
+    /// not.
     pub(crate) expiries: u64,
-    /// The version of the records of the zone, for a reader of the report
-    /// (review ES22-P-003).
+    /// The version of the records of the zone, for a reader of the report.
     pub(crate) version: Option<String>,
 }
 
@@ -94,11 +89,10 @@ pub(crate) struct Read {
     pub(crate) clock: ClockRead,
     pub(crate) zones: Vec<ZoneRead>,
     /// Whether the read took the states of the zones from the manager. Where it did not, a zone
-    /// keeps the state of the read before, but a freeze, which the zone itself says (review
-    /// SC21-A-007).
+    /// keeps the state of the read before, but a freeze, which the zone itself says.
     pub(crate) states: bool,
-    /// The wall time of the host in the sample of the read, for the times of the report, which
-    /// say wall time even where the zone clock runs apart from it (reviews ES22-P-009, ES22-004).
+    /// The wall time of the host in the sample of the read, for the times of the report, which say
+    /// wall time even where the zone clock runs apart from it.
     pub(crate) wall: SystemTime,
 }
 
@@ -139,8 +133,8 @@ struct Entry {
     since: Option<Instant>,
     /// The next look at the queue of a zone that gives way.
     poll: Option<Instant>,
-    /// What the zone was when a check refused it. A change of it ends the wait of the refusal,
-    /// so the fix of an operator goes at once (reviews SC21-A-006, SC21-F-002).
+    /// What the zone was when a check refused it. A change of it ends the wait of the refusal, so
+    /// the fix of an operator goes at once.
     refused: Option<Shape>,
     /// What the zone was at the last read.
     shape: Shape,
@@ -161,9 +155,9 @@ enum Held {
     Failed,
 }
 
-/// What a read says of the records of a zone: its serial, the digest of its expiry times, which
-/// an expiry time moves where the serial stays, and its next due time. A comment is not in it, so
-/// an edit of a comment alone keeps the wait of a refusal (review SC21-G-001).
+/// What a read says of the records of a zone: its serial, the digest of its expiry times, which an
+/// expiry time moves where the serial stays, and its next due time. A comment is not in it, so an
+/// edit of a comment alone keeps the wait of a refusal.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Shape {
     serial: u32,
@@ -206,8 +200,7 @@ impl Schedule {
         };
         self.runs = limit.is_some();
         self.clock = Some(read.clock);
-        // The wall time of the sample, with the instant beside it where the clock runs (review
-        // ES22-004).
+        // The wall time of the sample, with the instant beside it where the clock runs.
         self.read_at = Some((read.wall, at));
         // The time against which a group is past: the clock where it runs, the wall otherwise.
         let clock_now = limit.map_or(read.wall, |limit| limit.now);
@@ -250,7 +243,7 @@ impl Schedule {
             kept.insert(zone.id.clone(), entry);
         }
         self.entries = kept;
-        // A zone that is no longer due ends its wait for the updates (SC21-P-002).
+        // A zone that is no longer due ends its wait for the updates.
         for entry in self.entries.values_mut() {
             if !self.runs || entry.timer(true).is_none_or(|timer| timer > now) {
                 entry.since = None;
@@ -299,7 +292,7 @@ impl Schedule {
             return;
         };
         // A backlog that the bound cuts into several sweeps gives way to the updates once, for 10
-        // minutes from when it first did, and then drains (review SC21-A-005).
+        // minutes from when it first did, and then drains.
         if !matches!(outcome, ExpiryOutcome::Removed { left, .. } if *left > 0) {
             entry.since = None;
         }
@@ -330,7 +323,7 @@ impl Schedule {
     }
 
     /// Forget the version of the records of `id`, where its last outcome cannot be bound to the
-    /// records that the read gave (review ES22-F-001): no reader then matches its reason.
+    /// records that the read gave: no reader then matches its reason.
     pub(crate) fn unversion(&mut self, id: &zone::ZoneId) {
         if let Some(entry) = self.entries.get_mut(id) {
             entry.version = None;
@@ -363,8 +356,8 @@ impl Schedule {
 
 impl Entry {
     /// The instant at which the zone is due, after its retry, or at which it looks at the queue
-    /// again where it gives way; `None` where it is parked or waits for an event (SC21-P-002).
-    /// `by_records` leaves the poll out, for the test of whether the zone is still due.
+    /// again where it gives way; `None` where it is parked or waits for an event. `by_records`
+    /// leaves the poll out, for the test of whether the zone is still due.
     fn timer(&self, by_records: bool) -> Option<Instant> {
         if self.parked.is_some() || self.waits.is_some() {
             return None;
@@ -381,9 +374,8 @@ impl Entry {
 }
 
 impl Schedule {
-    /// The report of the last read and the outcomes since, at `now` (task 22, "What blocks a
-    /// sweep"). The reason of a zone with a group past its time comes from the same facts as its
-    /// timer, first match:
+    /// The report of the last read and the outcomes since, at `now`. The reason of a zone with a
+    /// group past its time comes from the same facts as its timer, first match:
     /// 1. `gate` or `clock`: the clock read blocked, or the clock is gone;
     /// 2. `outage`: the outage holds the group;
     /// 3. `state`: the zone is parked, or its last sweep passed over it;
@@ -414,8 +406,8 @@ impl Schedule {
                     .past
                     .then(|| self.reason(entry, retry.is_some()))
                     .flatten();
-                // A retry is said only where a refusal or a failure is the reason: under the gate or
-                // a state nothing is tried at it (review ES22-A-011).
+                // A retry is said only where a refusal or a failure is the reason: under the gate
+                // or a state nothing is tried at it.
                 let retried = matches!(
                     blocked,
                     Some(ExpiryBlocked::Rule | ExpiryBlocked::CrossFile | ExpiryBlocked::Failed)
@@ -432,7 +424,7 @@ impl Schedule {
             .collect();
         let holds = |reason: ExpiryBlocked| zones.values().any(|zone| zone.blocked == Some(reason));
         // The verdict of the gate and an incoherent sample, from the read or from what a sweep met
-        // since, and only where they hold a zone (reviews ES22-002, ES22-A-001).
+        // since, and only where they hold a zone.
         let waits = || {
             self.entries
                 .values()
@@ -532,9 +524,9 @@ fn passed_state(passed: PassedOver) -> Option<ExpiryState> {
     }
 }
 
-/// The limit of the warnings: one for each key a day at most. The time of the last
-/// warning of each key is kept whatever the reason of the zone is now, so reasons that alternate
-/// do not repeat a warning within the day (review ES22-P-010).
+/// The limit of the warnings: one for each key a day at most. The time of the last warning of each
+/// key is kept whatever the reason of the zone is now, so reasons that alternate do not repeat a
+/// warning within the day.
 #[derive(Debug, Default)]
 pub(crate) struct Warnings {
     last: HashMap<(String, &'static str), Instant>,

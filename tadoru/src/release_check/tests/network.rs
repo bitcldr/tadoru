@@ -621,7 +621,7 @@ async fn a_body_is_held_to_4_mib() {
 #[tokio::test]
 async fn a_length_past_the_bound_in_a_list_is_body_before_any_byte() {
     // hyper takes a list of lengths that agree. The feed then sends a part and stalls, so a check
-    // that polled the body would end at the timeout and not at once (review UF-001).
+    // that polled the body would end at the timeout and not at once.
     for lengths in ["5000000, 5000000", "5000000,5000000"] {
         let head = format!(
             "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {lengths}\r\n\r\n[{{"

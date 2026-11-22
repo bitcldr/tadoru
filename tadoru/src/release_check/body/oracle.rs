@@ -2,8 +2,8 @@
 //! [`page`] must answer for any bytes, held against a second reader.
 //!
 //! It names its items through `super`, which is `body` under `cargo test` and the root of the fuzz
-//! target there. The bounds below are the ones that `09-update-check.md` states, and not the
-//! constants of the reader, so a change of a constant fails here.
+//! target there. The bounds below are the bounds of the update check, and not the constants of the
+//! reader, so a change of a constant fails here.
 //!
 //! The second reader takes the body as an array of raw elements with `serde_json`, and each
 //! element as a list of its members, which keeps a member that comes twice. The reader of the

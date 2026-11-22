@@ -252,8 +252,8 @@ async fn no_answer_of_the_proxy_holds_a_value() {
 
 /// The kind that a write is held to is that of the revision in force at the write, which the
 /// handles of the run hold, never one fixed at the spawn: 256 bytes are refused under SOCKS5, and
-/// pass once a revision moves the proxy to HTTP. A revision with no proxy holds no kind (task 15
-/// of `08-outbound-proxy.md`). Break: read the proxy once, at the spawn.
+/// pass once a revision moves the proxy to HTTP. A revision with no proxy holds no kind. Break:
+/// read the proxy once, at the spawn.
 #[tokio::test]
 async fn a_write_is_held_to_the_kind_of_the_revision_in_force() {
     let dir = tempfile::tempdir().unwrap();

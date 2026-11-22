@@ -1081,9 +1081,9 @@ async fn a_silent_upstream_is_a_timeout_of_the_lookup() {
 
 /// The route joins lookups of AAAA and A of a silent upstream that other questions started. Their
 /// resolutions run out of their deadline of 400 ms before the cut of the route, which reads a
-/// deadline of 10 s, so its own cut cannot come first. The query is `timeout`, its problem says that
-/// no upstream answered in time, and the upstream saw no question of the route: it joined (task
-/// 15c, review CN-Y-001). Break: read a lookup that ran out of time as its SERVFAIL.
+/// deadline of 10 s, so its own cut cannot come first. The query is `timeout`, its problem says
+/// that no upstream answered in time, and the upstream saw no question of the route: it joined.
+/// Break: read a lookup that ran out of time as its SERVFAIL.
 #[tokio::test]
 async fn a_joined_resolution_that_runs_out_of_time_is_a_timeout() {
     let silent = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -1280,9 +1280,8 @@ async fn a_chase_that_runs_out_of_time_is_a_timeout() {
 /// The upstream of [`chainless_upstream`], with one attempt of 200 ms, no retry and a resolution
 /// deadline of 5 s. Each chain question times out on its own attempt while the chase still has
 /// time. The query is `timeout`: both types answer SERVFAIL because no upstream answered in time,
-/// and neither is the cut of the route, with no hint of the rebinding check (task 15d, review
-/// CR-Y-001). Break: map a timeout of the upstreams to `Unjudged::Unknown` in `ask_unjudged` in
-/// `pipeline`.
+/// and neither is the cut of the route, with no hint of the rebinding check. Break: map a timeout
+/// of the upstreams to `Unjudged::Unknown` in `ask_unjudged` in `pipeline`.
 #[tokio::test]
 async fn a_chain_question_that_times_out_is_a_timeout() {
     let (local, chain_asked, validator) = chainless_upstream().await;

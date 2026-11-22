@@ -156,7 +156,7 @@ fn a_200_is_read_only_as_json_with_no_encoding_and_no_length_past_the_bound() {
         reason(200, &[JSON, ("content-length", b"4194305")]).0,
         Err(Reason::Body)
     );
-    // Every value of a list and every field (reviews UF-001 and UF-002).
+    // Every value of a list and every field.
     let length = |value: &'static [u8]| ("content-length", value);
     assert_eq!(
         reason(200, &[JSON, length(b"5000000, 5000000")]).0,

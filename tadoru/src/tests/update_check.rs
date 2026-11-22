@@ -1,6 +1,6 @@
-//! The update check through the commit of a revision and the start (`11-console-parity/
-//! 09-update-check.md`, task 7): the settings turn it on and off, the routes of the revision reach
-//! each page, and the order of the routes and the check in a commit.
+//! The update check through the commit of a revision and the start: the settings turn it on and
+//! off, the routes of the revision reach each page, and the order of the routes and the check in a
+//! commit.
 //!
 //! The runtime runs on one thread, and the commits run outside it, as the commit of the start runs
 //! outside `runtime.enter()`. The clock stands still only while the task waits for its next check,

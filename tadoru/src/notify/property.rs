@@ -1,6 +1,6 @@
 //! A property test of [`Rounds`]: random publishes, ends of rounds, places of transfers, revisions
-//! and times, from seeded generators, against a model that checks each invariant of
-//! `12-zone-replication/04-notify.md` at each step.
+//! and times, from seeded generators, against a model that checks each invariant of the NOTIFY
+//! rounds at each step.
 //!
 //! The model keeps the rounds in flight, the claims, the starts of each address and prefix, and
 //! for each entry the moment that its latest serial began to wait. At the end the run stops
@@ -73,9 +73,9 @@ const REFRESHES: &[u64] = &[0, 20, 60, 300, 3600];
 
 const ZONES: u32 = 12;
 
-/// The values of the design table, written here, so that a change of a constant of the plan
-/// fails the property (review C-002): 2 places, a claim of 30 seconds, 16 rounds in flight, and a
-/// recheck of a transfer after one second.
+/// The values of the rules of the plan, written here, so that a change of a constant of the plan
+/// fails the property: 2 places, a claim of 30 seconds, 16 rounds in flight, and a recheck of a
+/// transfer after one second.
 const PLACES: usize = 2;
 const CLAIM: Duration = Duration::from_secs(30);
 const AT_ONCE: usize = 16;
@@ -621,8 +621,8 @@ fn a_plan_that_cuts_a_round_at_a_newer_serial_fails_the_property() {
     assert!(cut >= 40, "{cut} of 50 runs caught the cut");
 }
 
-/// The control of the other arm of the last invariant (review A-001): a plan that ends a round in
-/// flight before the model ends it, which the model still holds, fails it in most runs.
+/// The control of the other arm of the last invariant: a plan that ends a round in flight before
+/// the model ends it, which the model still holds, fails it in most runs.
 #[test]
 fn a_plan_that_ends_a_round_early_fails_the_property() {
     let early = caught(Control::EndEarly, "ended early");

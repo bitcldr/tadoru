@@ -1,12 +1,11 @@
 //! The body of a page: its bounded read, and the reader of the releases in it.
 //!
-//! The reader keeps three fields of each release, `tag_name`, `draft` and `prerelease`, and
-//! nothing else. It builds no tree of the body. A scan of the bytes bounds the nesting first,
-//! because the skip of a value of `serde_json` has no bound of its own. Then `serde_json` reads
-//! the array: each element is a borrowed `RawValue`, which it skips by the grammar alone, with no
-//! number turned into a value, so `1e400` in a field that is not read is no failure. Each element
-//! is then read again as an object of the three fields (`09-update-check.md`, "The request and
-//! the answer", review UF-P-002).
+//! The reader keeps three fields of each release, `tag_name`, `draft` and `prerelease`, and nothing
+//! else. It builds no tree of the body. A scan of the bytes bounds the nesting first, because the
+//! skip of a value of `serde_json` has no bound of its own. Then `serde_json` reads the array: each
+//! element is a borrowed `RawValue`, which it skips by the grammar alone, with no number turned
+//! into a value, so `1e400` in a field that is not read is no failure. Each element is then read
+//! again as an object of the three fields.
 
 use std::fmt;
 
@@ -27,7 +26,7 @@ pub(crate) const DEPTH_MAX: usize = 32;
 
 /// The body, read frame by frame, and never past [`BODY_MAX`]: the read stops at the first frame
 /// that passes it, and polls no frame after it. A body whose least size is past the bound, which
-/// hyper sets from the length that it read, is refused before its first poll (review UF-001).
+/// hyper sets from the length that it read, is refused before its first poll.
 pub(super) async fn read<B: Body<Data = Bytes> + Unpin>(mut body: B) -> Result<Vec<u8>, Failure> {
     if body.size_hint().lower() > BODY_MAX {
         return Err(too_large());

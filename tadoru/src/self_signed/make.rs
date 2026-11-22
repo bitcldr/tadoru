@@ -1,6 +1,5 @@
 //! A new certificate of the node: its dates from the clock gate, the key it keeps, the reason for
-//! it, and its fingerprints (`11-console-parity/07-web-service.md`, "A certificate that the server
-//! makes", ADR-344 points 3, 5 and 6).
+//! it, and its fingerprints.
 //!
 //! While the gate does not trust the clock, the dates start at the floor, and the subject carries
 //! [`acme::der::FLOOR_MARK`]. Once the gate trusts the clock, the leaf with the mark is made again

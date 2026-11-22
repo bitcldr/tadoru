@@ -1,7 +1,6 @@
-//! `recursion_parallel` through the binary (`11-console-parity/05-resolver-and-forwarders.md`,
-//! task 10): the setting reaches the walk from the root and the walk of each stub zone, in both
-//! modes, a query with a client subnet goes alone, and a walk that runs keeps the setting it
-//! started with across a reload.
+//! `recursion_parallel` through the binary: the setting reaches the walk from the root and the walk
+//! of each stub zone, in both modes, a query with a client subnet goes alone, and a walk that runs
+//! keeps the setting it started with across a reload.
 //!
 //! The name servers are on loopback, and the routes of the walk reach them, which needs debug
 //! assertions. Each reply of a server waits until the servers of its set heard the question
@@ -414,10 +413,10 @@ async fn the_walk_from_the_root_asks_a_group() {
 }
 
 /// With `recursion_parallel = 2` and `ecs_send` on, a query to `example.org`, below a top-level
-/// domain, carries the subnet of a client with a public address, so it goes alone: one query,
-/// with the option. Control: the same zone in `ecs_exclude` hears no option, and gets a group of
-/// two (review RP10-P-005). Break: let a query with a subnet go in a group (the reply waits for
-/// one query, two come, and the count reads two).
+/// domain, carries the subnet of a client with a public address, so it goes alone: one query, with
+/// the option. Control: the same zone in `ecs_exclude` hears no option, and gets a group of two.
+/// Break: let a query with a subnet go in a group (the reply waits for one query, two come, and the
+/// count reads two).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_query_with_a_client_subnet_goes_alone() {
     let client = IpAddr::V4(Ipv4Addr::new(9, 9, 9, 9));
@@ -444,11 +443,11 @@ async fn a_query_with_a_client_subnet_goes_alone() {
     }
 }
 
-/// With `recursion_parallel = 2` and `ecs_network` set, a query of a client on a private address
-/// to `example.org`, below a top-level domain, carries the declared network, so it goes alone: one
-/// query, with that network (11.05 task 18, decision 547 Q1). Control: with `ecs_network` empty,
-/// the same client sends no option and gets a group of two. Break: leave `with_network` out of
-/// `build_settings` (no option goes, and the count reads two).
+/// With `recursion_parallel = 2` and `ecs_network` set, a query of a client on a private address to
+/// `example.org`, below a top-level domain, carries the declared network, so it goes alone: one
+/// query, with that network. Control: with `ecs_network` empty, the same client sends no option and
+/// gets a group of two. Break: leave `with_network` out of `build_settings` (no option goes, and
+/// the count reads two).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_query_with_the_declared_network_goes_alone() {
     let client = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 5));
@@ -544,12 +543,11 @@ async fn the_lookups_of_a_stub_follow_the_setting() {
     }
 }
 
-/// A walk that runs keeps the setting of its revision (review RP10-002). The referral of the root
-/// for a question is held while the walk runs under `recursion_parallel = 1`, the service reloads
-/// to 3, and the referral is released. The next exchange of that walk, its first with
-/// `example.org`, still asks one address. The next question, under the new revision, asks all
-/// three servers at once. Break: read the setting of the running policy before each exchange (the
-/// held walk asks three).
+/// A walk that runs keeps the setting of its revision. The referral of the root for a question is
+/// held while the walk runs under `recursion_parallel = 1`, the service reloads to 3, and the
+/// referral is released. The next exchange of that walk, its first with `example.org`, still asks
+/// one address. The next question, under the new revision, asks all three servers at once. Break:
+/// read the setting of the running policy before each exchange (the held walk asks three).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_walk_keeps_its_setting_across_a_reload() {
     let world = World::new(1).await;
