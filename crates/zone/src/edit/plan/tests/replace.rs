@@ -1,5 +1,4 @@
-//! The list `replace` of a record change (ADR-334 point 8, task 12a of
-//! `11-console-parity/01-zone-editing.md`): what a replace takes, what it keeps, the lifetime of a
+//! The list `replace` of a record change: what a replace takes, what it keeps, the lifetime of a
 //! replaced set, and its refusals.
 
 use super::*;
@@ -191,10 +190,9 @@ fn a_replaced_set_takes_its_set_ttl_else_the_lifetime_served() {
     assert_eq!(at(&after, "www"), ids(&[a("www", 14, 600)]));
 }
 
-/// Level 2, decision 479: an add that states a lifetime sets the lifetime of the replaced set. The
-/// replace acts and retimes the set where every record stays, and each add stays in effect.
-/// Without the replace, the same add is `lifetime-differs`. Break: leave the replace in effect
-/// where it takes nothing.
+/// Level 2: an add that states a lifetime sets the lifetime of the replaced set. The replace acts
+/// and retimes the set where every record stays, and each add stays in effect. Without the replace,
+/// the same add is `lifetime-differs`. Break: leave the replace in effect where it takes nothing.
 #[test]
 fn a_replace_whose_records_all_stay_retimes_its_set() {
     let lists = || Lists {
@@ -239,9 +237,9 @@ fn a_replace_whose_records_all_stay_retimes_its_set() {
 }
 
 /// Level 4: a replaced set that the zone does not serve takes the default of its type, `ns` for an
-/// NS set. Q2: a turn on in a replaced set states no lifetime, so two records off at 300 and 600
-/// come on at the default, where without the replace they are `two-lifetimes`. Break: let a turn
-/// on state the lifetime of a replaced set.
+/// NS set. A turn on in a replaced set states no lifetime, so two records off at 300 and 600 come
+/// on at the default, where without the replace they are `two-lifetimes`. Break: let a turn on
+/// state the lifetime of a replaced set.
 #[test]
 fn a_new_replaced_set_takes_the_default_and_a_turn_on_states_none() {
     let lists = Lists {

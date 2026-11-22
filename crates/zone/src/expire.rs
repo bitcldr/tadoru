@@ -1,10 +1,9 @@
-//! The sweep of aging: which timed records of a zone are stale, and which of them
-//! a sweep never removes (`09-authoritative-zones/05-dynamic-updates.md`, the aging tasks of
-//! `10-dynamic-updates-later.md`).
+//! The sweep of aging: which timed records of a zone are stale, and which of them a sweep never
+//! removes.
 //!
 //! Pure: the zone, the intervals of its aging and one time of the clock of aging in, the stale
 //! groups and the bounded change of one sweep out ([`Zone::expire`]). The clock, the graces and the
-//! writer of the sweep are other tasks (A6a to A6c).
+//! writer of the sweep are not here.
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::SystemTime;
@@ -17,14 +16,12 @@ use crate::{
     canonical_order, key_of, record_key,
 };
 
-/// The bounds of one sweep: the bound of ADR-156 point 8, 1,000 removed records and 1 MiB of the
-/// frame, its header and the SOA before and after included, and the hard limit of a journal frame.
-/// The journal format holds a count of a u32, and the writer holds a whole frame to
-/// [`crate::journal::MAX_FRAME`], its length and the check of its length included. So a group past
-/// what the writer takes is kept as `bound`, and never selected for a frame that the append then
-/// refuses (review SW-002 of task 20 of `11-console-parity/01-zone-editing.md`, in place of the
-/// limit of a u32 that review A4P-002 chose). The tests give a smaller limit, which no zone of this
-/// build reaches (A4N-007).
+/// The bounds of one sweep: 1,000 removed records and 1 MiB of the frame, its header and the SOA
+/// before and after included, and the hard limit of a journal frame. The journal format holds a
+/// count of a u32, and the writer holds a whole frame to [`crate::journal::MAX_FRAME`], its length
+/// and the check of its length included. So a group past what the writer takes is kept as `bound`,
+/// and never selected for a frame that the append then refuses. The tests give a smaller limit,
+/// which no zone of this build reaches.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Limits {
     records: usize,
@@ -66,16 +63,15 @@ pub enum SweepOutcome {
     Nothing,
     /// The removals, with the SOA before and after, and the zone after them.
     Removes { change: Change, zone: Box<Zone> },
-    /// The zone after the removals breaks a rule of a zone, so the sweep removes nothing (ADR-156
-    /// point 8, all or nothing). `change` is the change that it meant to make, the SOA before and
-    /// after included: the writer counts its other records as kept for the reason `rule`. Review
-    /// found the counts lost in an error (A4P-003), and a refusal that a test could not tell from
-    /// another (A4C-004).
+    /// The zone after the removals breaks a rule of a zone, so the sweep removes nothing (all or
+    /// nothing). `change` is the change that it meant to make, the SOA before and after included:
+    /// the writer counts its other records as kept for the reason `rule`. Review found the counts
+    /// lost in an error, and a refusal that a test could not tell from another.
     Refused { error: ZoneError, change: Change },
 }
 
-/// The stale records that a sweep keeps, each in one reason (ADR-156 point 18,
-/// `dns_aging_kept`). `bound` and `left` together are the reason `bound` of the gauge.
+/// The stale records that a sweep keeps, each in one reason (`dns_aging_kept`). `bound` and `left`
+/// together are the reason `bound` of the gauge.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Kept {
     /// An NS record of the apex, or an address of a server that one names inside the zone.
@@ -102,7 +98,7 @@ pub enum NotSwept {
     /// The change of the sweep does not replay onto the zone: a removal or the SOA after does not
     /// take. Every record comes from the zone, so this is a defect of this build, as
     /// `UpdateError::Unreplayable` is for an update. Review found it caught by a debug assertion
-    /// alone (A4N-002).
+    /// alone.
     #[error("the change of the sweep does not replay onto the zone, a defect of this build")]
     Unreplayable,
     /// The zone does not turn its expiry times on (`record_expiry`), so no record of it goes at
@@ -116,10 +112,9 @@ pub enum NotSwept {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
 
-/// The group that a record ages with (ADR-156 point 7 and 8): the A, AAAA, PTR and DHCID records at
-/// one owner are one group, as RFC 4703 keeps them together, and every record of another type is a
-/// group of its own, by its identity. The refresh of an update (A3) and the sweep read this one
-/// key.
+/// The group that a record ages with: the A, AAAA, PTR and DHCID records at one owner are one
+/// group, as RFC 4703 keeps them together, and every record of another type is a group of its own,
+/// by its identity. The refresh of an update and the sweep read this one key.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum GroupKey {
     /// The records of RFC 4703 at the owner of this key, in any case.
@@ -138,8 +133,8 @@ pub(crate) fn group_of(record: &Record<'_>) -> GroupKey {
     }
 }
 
-/// Why a sweep keeps a record (ADR-156 point 8, the reasons of `dns_aging_kept`). A record that two
-/// rules protect takes the first.
+/// Why a sweep keeps a record (the reasons of `dns_aging_kept`). A record that two rules protect
+/// takes the first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Protection {
     /// An NS record of the apex, or an address of a server that one names inside the zone.
@@ -179,13 +174,12 @@ pub(crate) fn record_octets(record: &Record<'_>) -> Option<u64> {
 
 impl Limits {
     /// Whether `records` removed records in a frame of `octets` octets fit the bound of one sweep,
-    /// both bounds taken in (A4P-013).
+    /// both bounds taken in.
     fn within(self, records: usize, octets: u64) -> bool {
         records <= self.records && octets <= self.octets
     }
 
-    /// Whether the journal format holds a frame of `removed` removed records and `octets` octets
-    /// (ADR-156 point 8, "the hard limit of a journal frame").
+    /// Whether the journal format holds a frame of `removed` removed records and `octets` octets.
     fn representable(self, removed: usize, octets: u64) -> bool {
         u64::try_from(removed).is_ok_and(|removed| removed <= self.format_records)
             && octets
@@ -205,11 +199,11 @@ pub(crate) struct Selection {
 }
 
 /// The selection of one sweep from `groups`, each its count of records and their octets in the
-/// frame, in the order of the sweep, where `base` is the octets of the frame with no group. A
-/// group that the format cannot hold in a frame of its own is kept, and the sweep goes on: the
-/// check comes before the bound, so such a group never stops the groups after it (A4C-005). The
-/// groups go whole while the bound holds. The first that does not fit waits, with every group
-/// after it, but where it is the first group taken it goes alone, in a sweep of its own.
+/// frame, in the order of the sweep, where `base` is the octets of the frame with no group. A group
+/// that the format cannot hold in a frame of its own is kept, and the sweep goes on: the check
+/// comes before the bound, so such a group never stops the groups after it. The groups go whole
+/// while the bound holds. The first that does not fit waits, with every group after it, but where
+/// it is the first group taken it goes alone, in a sweep of its own.
 pub(crate) fn select(groups: &[(usize, u64)], base: u64, limits: Limits) -> Selection {
     let mut selection = Selection::default();
     let (mut records, mut octets, mut done) = (0usize, base, false);
@@ -252,7 +246,7 @@ impl Zone {
     /// of the owner, the type, the canonical data), so the frame does not depend on their ages.
     /// Where the zone after breaks a rule of a zone, the sweep removes nothing
     /// ([`SweepOutcome::Refused`]). The graces, a held clock and the check across files are the
-    /// caller's (A6b).
+    /// caller's.
     pub fn expire(
         &self,
         aging: &Aging,
@@ -285,9 +279,9 @@ impl Zone {
                 candidates.push(group);
             }
         }
-        // The oldest first by the newest member, then by the least record of the whole group,
-        // its protected members included. Review found the least record that the
-        // group removes taken in its place (A4C-003).
+        // The oldest first by the newest member, then by the least record of the whole group, its
+        // protected members included. Review found the least record that the group removes taken in
+        // its place.
         candidates.sort_by(|one, other| {
             one.newest
                 .cmp(&other.newest)
@@ -379,13 +373,13 @@ impl Zone {
     }
 
     /// The protection of each record that a sweep never removes, by its identity, judged on this
-    /// zone, the zone before the sweep. The SOA never has a time, so it needs no
-    /// entry. The NS records of the apex, and the A and AAAA records at the owner of a server that
-    /// one of them names inside the zone, are `NsAddress`. The NS records of each cut, and the
-    /// address records of a server that one of them names inside the zone, glue or not, are `Glue`
-    /// where no other rule took them. The DS records of a cut are not protected: they can age.
-    /// Review found that removing an NS record of a cut can leave its glue below no cut,
-    /// which the zone refuses, so every sweep after it failed (A4P-001).
+    /// zone, the zone before the sweep. The SOA never has a time, so it needs no entry. The NS
+    /// records of the apex, and the A and AAAA records at the owner of a server that one of them
+    /// names inside the zone, are `NsAddress`. The NS records of each cut, and the address records
+    /// of a server that one of them names inside the zone, glue or not, are `Glue` where no other
+    /// rule took them. The DS records of a cut are not protected: they can age. Review found that
+    /// removing an NS record of a cut can leave its glue below no cut, which the zone refuses, so
+    /// every sweep after it failed.
     pub(crate) fn protection(&self) -> HashMap<RecordKey, Protection> {
         let mut protected: HashMap<RecordKey, Protection> = HashMap::new();
         let mut protect = |records: &mut dyn Iterator<Item = &Record<'static>>, why: Protection| {
@@ -420,11 +414,11 @@ impl Zone {
         protected
     }
 
-    /// The stale groups of this zone at `now`, by the intervals of `aging` (ADR-156 points 6 and
-    /// 8), in the order of their keys. A group is stale where `now` is at or past the deadline of
-    /// its newest timed member, the protected members included: so a fresh member that a sweep
-    /// keeps keeps its group too. A time in the future, and a deadline that overflows, are never
-    /// stale. A stale group removes its timed members that no protection keeps.
+    /// The stale groups of this zone at `now`, by the intervals of `aging`, in the order of their
+    /// keys. A group is stale where `now` is at or past the deadline of its newest timed member,
+    /// the protected members included: so a fresh member that a sweep keeps keeps its group too. A
+    /// time in the future, and a deadline that overflows, are never stale. A stale group removes
+    /// its timed members that no protection keeps.
     pub(crate) fn stale(&self, aging: &Aging, now: Refreshed) -> Vec<Stale> {
         if self.times.is_empty() {
             return Vec::new();

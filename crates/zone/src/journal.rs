@@ -51,19 +51,18 @@ mod layout {
 ///
 /// It follows from the largest transaction that a writer of today makes, as an argument. A frame
 /// removes records of the zone before and adds records of the zone after, and its other writers
-/// hold 1 MiB at most (an edit, ADR-095) or no record (a mark). The room holds the zone after a
-/// change to a text bound of 16 MiB, with every name in full. A zone read from its files
-/// holds 32 MiB of text and 100,000 records at most. A record in wire form takes at most 16/3
-/// octets for each octet of its text, which a list of `::` in an `ipv6hint` gives (16 octets for
-/// `::,`), and 832 more: 256 for each of its three names at most, which its text can leave out or
-/// write relative, and its fixed fields. A test holds the ratio over the widest text of each type.
-/// So a frame holds about 16/3 x 16 MiB + 16/3 x 32 MiB + 100,000 x 832 octets, 335 MiB. A note
-/// writes a record of the zone after again, with its comment, which the text bound of the zone
-/// after counts, and 12 octets (ADR-334 points 4 and 5). So the notes of every record of the zone
-/// after add about 16/3 x 16 MiB more, and 12 octets for each note, and a frame holds about
-/// 450 MiB. A comment says its length in four octets, and the bound holds it. A legal change past
-/// the bound, such as the shrink of a zone that an older build let grow past its room, is refused
-/// with nothing written.
+/// hold 1 MiB at most (an edit) or no record (a mark). The room holds the zone after a change to a
+/// text bound of 16 MiB, with every name in full. A zone read from its files holds 32 MiB of text
+/// and 100,000 records at most. A record in wire form takes at most 16/3 octets for each octet of
+/// its text, which a list of `::` in an `ipv6hint` gives (16 octets for `::,`), and 832 more: 256
+/// for each of its three names at most, which its text can leave out or write relative, and its
+/// fixed fields. A test holds the ratio over the widest text of each type. So a frame holds about
+/// 16/3 x 16 MiB + 16/3 x 32 MiB + 100,000 x 832 octets, 335 MiB. A note writes a record of the
+/// zone after again, with its comment, which the text bound of the zone after counts, and 12
+/// octets. So the notes of every record of the zone after add about 16/3 x 16 MiB more, and 12
+/// octets for each note, and a frame holds about 450 MiB. A comment says its length in four octets,
+/// and the bound holds it. A legal change past the bound, such as the shrink of a zone that an
+/// older build let grow past its room, is refused with nothing written.
 pub const MAX_FRAME: usize = 512 * 1024 * 1024;
 
 // A frame at the most says its length in four octets, on every target.
@@ -86,12 +85,11 @@ thread_local! {
     static WRITER_BOUND: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
-/// Run `run` with the writer of this thread held to `bound` octets of a frame, or to
-/// [`MAX_FRAME`] where `bound` is larger, and give the bound before it back when `run` returns or
-/// panics. For a test of another crate that needs a frame past the bound of the writer without a
-/// frame of 512 MiB, such as the cut of `config` (review JFFP-008). The feature `test-support`
-/// turns it on in a build with debug assertions, which a crate names in its `[dev-dependencies]`
-/// alone.
+/// Run `run` with the writer of this thread held to `bound` octets of a frame, or to [`MAX_FRAME`]
+/// where `bound` is larger, and give the bound before it back when `run` returns or panics. For a
+/// test of another crate that needs a frame past the bound of the writer without a frame of 512
+/// MiB, such as the cut of `config`. The feature `test-support` turns it on in a build with debug
+/// assertions, which a crate names in its `[dev-dependencies]` alone.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub fn with_writer_bound<T>(bound: usize, run: impl FnOnce() -> T) -> T {
     /// Gives the bound before it back on its drop, a panic included.
@@ -251,8 +249,8 @@ pub struct Transaction {
     pub removed: Vec<Removed>,
     pub added: Vec<Added>,
     /// The notes of the records that the transaction notes, which the replay applies after the
-    /// removals and the adds. A frame with none writes no section of notes, so it is the frame of
-    /// a build before ADR-334, octet for octet.
+    /// removals and the adds. A frame with none writes no section of notes, so it is the frame of a
+    /// build before notes, octet for octet.
     pub noted: Vec<Noted>,
 }
 
@@ -260,7 +258,7 @@ pub struct Transaction {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum JournalError {
     /// A record with no wire form, named by its owner and its type, so the caller reports the
-    /// record that failed where an owner holds records of more than one type (RZ7-002).
+    /// record that failed where an owner holds records of more than one type.
     #[error("the record {name} {rtype} does not write: {reason}")]
     Record {
         name: Name<'static>,
@@ -280,8 +278,8 @@ pub enum JournalError {
     #[error("a freeze records one serial, and this one moves it from {before} to {after}")]
     FreezeMovesSerial { before: u32, after: u32 },
     /// A time of the change that no `Addition::New` of the frame carries: a time on a record that
-    /// the change turns on, or on a record that it does not add. The frame would
-    /// drop it, so it is refused. Review found such a time dropped without a word (B3C-003).
+    /// the change turns on, or on a record that it does not add. The frame would drop it, so it is
+    /// refused. Review found such a time dropped without a word.
     #[error("the time of {name} {rtype} goes on no new record of the frame")]
     TimeUnwritten {
         name: Name<'static>,
@@ -310,21 +308,20 @@ impl Transaction {
     /// The change at `sequence` that holds `change`, from the first serial of `serials` to the
     /// second, made at `time` by the command whose digest is `command`.
     ///
-    /// A record of `change` goes with the flag that says how it moved. A
-    /// record removed and added off as written is turned off, because the replay moves the record
-    /// removed to the list. A record removed off and added with the same owner in any case, type
-    /// and canonical data is turned on, whatever its lifetime, because the replay takes a record of
-    /// the list by that identity and serves the one added. A record removed off alone is deleted
-    /// while off, and one added off alone is added off. The records deleted come first, in the
-    /// order of `change.removed`, then those turned off, in the order of `change.off_added`, which
-    /// is the order that the replay gives the list of records turned off, then those deleted while
-    /// off. Review found the records turned off in the order of the zone, which a record change
-    /// does not keep (RZ1-002). The records added come in the order of `change.added`, then those
-    /// added off. Only an `Addition::New` takes a refresh time, the one that `change.times` holds
-    /// for that record. A record turned on or added off has none, so a change that gives
-    /// one a time, or gives a time to a record that it does not add, is refused with
-    /// [`JournalError::TimeUnwritten`] rather than written without it (B3C-003). The notes of
-    /// `change` are the notes of the frame, in their order.
+    /// A record of `change` goes with the flag that says how it moved. A record removed and added
+    /// off as written is turned off, because the replay moves the record removed to the list. A
+    /// record removed off and added with the same owner in any case, type and canonical data is
+    /// turned on, whatever its lifetime, because the replay takes a record of the list by that
+    /// identity and serves the one added. A record removed off alone is deleted while off, and one
+    /// added off alone is added off. The records deleted come first, in the order of
+    /// `change.removed`, then those turned off, in the order of `change.off_added`, which is the
+    /// order that the replay gives the list of records turned off, then those deleted while off.
+    /// Review found the records turned off in the order of the zone, which a record change does not
+    /// keep. The records added come in the order of `change.added`, then those added off. Only an
+    /// `Addition::New` takes a refresh time, the one that `change.times` holds for that record. A
+    /// record turned on or added off has none, so a change that gives one a time, or gives a time
+    /// to a record that it does not add, is refused with [`JournalError::TimeUnwritten`] rather
+    /// than written without it. The notes of `change` are the notes of the frame, in their order.
     pub fn change(
         sequence: u64,
         (serial_before, serial_after): (u32, u32),
@@ -785,7 +782,7 @@ impl Transaction {
     /// record, the length of its comment in four octets and its octets, and its expiry time in
     /// seconds since 1970. A length of 0 is no comment and a time of 0 no expiry time. A
     /// transaction with no note writes no section, so its frame is the frame of a build before
-    /// ADR-334.
+    /// notes.
     pub fn write(&self, out: &mut Vec<u8>) -> Result<[u8; 32], JournalError> {
         self.write_within(out, writer_bound())
     }
@@ -1733,9 +1730,9 @@ mod tests {
         bytes[end - layout::CHECKSUM..end].copy_from_slice(&checksum);
     }
 
-    /// A record with no wire form is named by its owner and its type. An owner with an address
-    /// that writes and a record of another type that does not names the second one, so the caller
-    /// reports the record that failed (RZ7-002).
+    /// A record with no wire form is named by its owner and its type. An owner with an address that
+    /// writes and a record of another type that does not names the second one, so the caller
+    /// reports the record that failed.
     #[test]
     fn a_record_that_does_not_write_is_named_by_its_type() {
         let data = vec![7u8; 70_000];
@@ -2174,7 +2171,7 @@ mod tests {
     );
 
     /// A transaction with no note writes no section of notes, so its frame is the frame of the
-    /// build before ADR-334, octet for octet: a change with a record of each list, and a freeze,
+    /// build before notes, octet for octet: a change with a record of each list, and a freeze,
     /// against the octets that the writer of that build wrote for them.
     #[test]
     fn a_frame_with_no_note_is_the_frame_of_today() {
@@ -2187,7 +2184,7 @@ mod tests {
         assert_eq!(hex, TODAY);
     }
 
-    /// The frames of [`a_frame_with_no_note_is_the_frame_of_today`], as the writer before ADR-334
+    /// The frames of [`a_frame_with_no_note_is_the_frame_of_today`], as the writer before notes
     /// wrote them: a change of length 194 and a freeze of length 81.
     const TODAY: &str = concat!(
         "000000c2939e49b000000000000000002a0000000700000008000000006ac6344005050505050505",
@@ -2870,9 +2867,9 @@ mod tests {
         assert_eq!(extent(&bytes).unwrap().end, expected);
     }
 
-    /// A frame past the bound of the writer reads in each reader alike, as ADR-168 says, and the
-    /// oracle takes its length from the journal and not from the writer (review RAU-001). Under a
-    /// bound of 100 octets the writer refuses both frames of the journal, which read whole.
+    /// A frame past the bound of the writer reads in each reader alike, and the oracle takes its
+    /// length from the journal and not from the writer. Under a bound of 100 octets the writer
+    /// refuses both frames of the journal, which read whole.
     #[test]
     fn a_frame_past_the_bound_of_the_writer_reads_in_each_reader() {
         let (bytes, starts) = journal();
@@ -2909,8 +2906,8 @@ mod tests {
         assert_eq!(read.end, expected);
     }
 
-    /// The check of form as it was before ADR-171, the oracle of the check record by record: the
-    /// fields read with each record owned, then the whole transaction written again and held to
+    /// The check of form as the earlier reader had it, the oracle of the check record by record:
+    /// the fields read with each record owned, then the whole transaction written again and held to
     /// the frame, octet for octet.
     fn written_again(frame: &[u8], sequence: u64) -> Result<(Transaction, [u8; 32]), Damage> {
         let split = frame
@@ -2936,8 +2933,8 @@ mod tests {
         Ok((transaction, checksum))
     }
 
-    /// The fields of a transaction as the reader before ADR-171 read them, each record owned, with
-    /// the section of notes of ADR-334.
+    /// The fields of a transaction as the earlier reader read them, each record owned, with the
+    /// section of notes.
     fn fields_owned(bytes: &[u8]) -> Option<Transaction> {
         let mut at = Cursor { bytes, pos: 0 };
         let owned = |at: &mut Cursor<'_>| {
@@ -3147,12 +3144,11 @@ mod tests {
         }
     }
 
-    /// Hold the outline, the extent and the decoded reading of `journal` to its reading, worked
-    /// out here: the same refusal of its header, or a summary of each frame of the reading, the
-    /// last sequence and the end. The length of each frame comes from its length field in
-    /// `journal`, and never from the writer, whose bound a frame can pass (review RAU-001). The
-    /// lengths add up to where the reading stopped. Gives the outline, or `None` where the header
-    /// does not read.
+    /// Hold the outline, the extent and the decoded reading of `journal` to its reading, worked out
+    /// here: the same refusal of its header, or a summary of each frame of the reading, the last
+    /// sequence and the end. The length of each frame comes from its length field in `journal`, and
+    /// never from the writer, whose bound a frame can pass. The lengths add up to where the reading
+    /// stopped. Gives the outline, or `None` where the header does not read.
     fn held_to_reading(journal: &[u8], name: &str) -> Option<Outline> {
         let reading = match read(journal) {
             Ok(reading) => reading,
@@ -3758,7 +3754,7 @@ mod tests {
     /// whole frame again: a field that does not read comes before the sequence, and the sequence
     /// before a record that writes again to other octets, a mark with a record, and a freeze that
     /// moves its serial. A record is read from its own octets, so a name at its start that points
-    /// into the record before it does not read (JFFP-001).
+    /// into the record before it does not read.
     #[test]
     fn the_kind_of_damage_keeps_its_order() {
         let (cases, control) = two_faults();
@@ -3836,7 +3832,7 @@ mod tests {
     /// A count that a frame says takes no memory before its records are there: a change whose
     /// removed count is `u32::MAX`, with three records, and a change of 4 MiB whose first record
     /// does not read, both behind a checksum that holds, are damage of their fields, and the lists
-    /// of the second hold nothing (JFFP-002). The control: the change of three records says three.
+    /// of the second hold nothing. The control: the change of three records says three.
     #[test]
     fn a_count_of_the_frame_takes_no_memory_before_its_records() {
         let address = wire(&record("a.home.arpa", 1));
@@ -3891,7 +3887,7 @@ mod tests {
     /// The reader checks a frame with no bound of the writer: with the writer held to 100 octets,
     /// which refuses each frame of [`journal`] now, the journal still reads whole. Review found a
     /// reader that took the bound of the writer passing every test, because no frame of a test
-    /// passed the bound (JFF-004). The reader now writes each record again on its own.
+    /// passed the bound. The reader now writes each record again on its own.
     #[test]
     fn the_reader_takes_a_frame_past_the_bound_of_the_writer() {
         let (bytes, starts) = journal();
@@ -3913,7 +3909,7 @@ mod tests {
     /// (`with_writer_bound`). The small change of [`FIXTURE`] takes 130 octets, so it is written
     /// under a bound of 130 and refused under 129. The bound before comes back when the closure
     /// returns, nested or after a panic. A bound past [`MAX_FRAME`] holds [`MAX_FRAME`], so no test
-    /// raises it (review JFFP-008, plan pass CBP-006).
+    /// raises it.
     #[test]
     fn a_test_of_another_crate_runs_under_a_smaller_bound() {
         let mut small = transaction(42);
@@ -4145,8 +4141,8 @@ mod tests {
     /// The buffer of the reader grows to the length of the frame and no further: a frame of three
     /// records of 65,535 octets, 196,736 octets in all, leaves a buffer of that many and less than
     /// the 262,144 of a doubling, though its chunks double from 64 KiB. A smaller frame after it
-    /// keeps the buffer as it is, so the buffer is the largest frame read so far (JFF-003). A
-    /// length that asks for more than the source holds grows it to what the source holds.
+    /// keeps the buffer as it is, so the buffer is the largest frame read so far. A length that
+    /// asks for more than the source holds grows it to what the source holds.
     #[test]
     fn the_buffer_of_the_reader_is_the_frame_and_no_more() {
         let data: &'static [u8] = Box::leak(vec![7u8; 65_535].into_boxed_slice());
@@ -4399,7 +4395,7 @@ mod tests {
         }
         let times_alone = marked(&[alone]);
         // A change of a thousand short records, about 18 KB: a frame whose records decode to
-        // several times their octets (JFF-002), as it is and as fields to seal.
+        // several times their octets, as it is and as fields to seal.
         let mut short = transaction(42);
         short.added = Vec::new();
         short.removed = (0..1_000)

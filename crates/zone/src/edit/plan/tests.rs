@@ -563,9 +563,9 @@ fn the_planner_keeps_one_ns_record_at_the_apex() {
     assert!(plan_of(replaced).is_ok());
 }
 
-/// The NS set of the apex keeps a record turned on in the same request: every served NS removed,
-/// or turned off, and one turned on; and one served NS removed beside the deletion of one held
-/// off, or beside a set_ttl of the set, leaves the other (RZ4-002, RZN4-003).
+/// The NS set of the apex keeps a record turned on in the same request: every served NS removed, or
+/// turned off, and one turned on; and one served NS removed beside the deletion of one held off, or
+/// beside a set_ttl of the set, leaves the other.
 #[test]
 fn the_apex_keeps_an_ns_record_turned_on_in_the_request() {
     let zone = zone();
@@ -615,7 +615,7 @@ fn the_apex_keeps_an_ns_record_turned_on_in_the_request() {
 }
 
 /// An add and a turn on of a new set at two lifetimes are refused, the turn on named, as it ranks
-/// after the add; at one lifetime, or with a set_ttl item, they apply (RZ4-003).
+/// after the add; at one lifetime, or with a set_ttl item, they apply.
 #[test]
 fn an_add_and_a_turn_on_of_a_new_set_at_two_lifetimes_are_refused() {
     let lists = |stated: u32, timed: Option<u32>| Lists {
@@ -639,8 +639,8 @@ fn an_add_and_a_turn_on_of_a_new_set_at_two_lifetimes_are_refused() {
     assert_eq!(at(&after, "m"), ids(&[a("m", 21, 60), a("m", 23, 60)]));
 }
 
-/// Turns on into a served set take the lifetime that the zone served it with, whatever their
-/// `;off` lines hold, and an add at that lifetime beside them applies (RZN4-002).
+/// Turns on into a served set take the lifetime that the zone served it with, whatever their `;off`
+/// lines hold, and an add at that lifetime beside them applies.
 #[test]
 fn turns_on_into_a_served_set_take_its_lifetime() {
     let (after, _) = applied(
@@ -659,7 +659,7 @@ fn turns_on_into_a_served_set_take_its_lifetime() {
     );
 }
 
-/// A set_ttl item outside the zone is `outside-zone` on its line (RZN4-004).
+/// A set_ttl item outside the zone is `outside-zone` on its line.
 #[test]
 fn a_set_ttl_item_outside_the_zone_is_refused() {
     let lists = Lists {
@@ -678,8 +678,7 @@ fn a_set_ttl_item_outside_the_zone_is_refused() {
     );
 }
 
-/// The NS and DS records of a cut count as served: an add of one is in effect, and a removal
-/// acts (RZN4-005).
+/// The NS and DS records of a cut count as served: an add of one is in effect, and a removal acts.
 #[test]
 fn the_records_of_a_cut_count_as_served() {
     let zone = zone();
@@ -718,7 +717,7 @@ fn the_records_of_a_cut_count_as_served() {
 
 /// A removal of a record held off at a set that the zone serves, beside a set_ttl item of that set:
 /// both act, the record served takes the lifetime, and the `;off` line goes. The set does not end
-/// empty, because the record removed was not served (RZ5-001).
+/// empty, because the record removed was not served.
 #[test]
 fn a_set_ttl_beside_the_removal_of_a_record_held_off_acts() {
     let lists = Lists {
@@ -913,7 +912,7 @@ fn a_change_that_breaks_a_rule_of_a_zone_is_broken() {
         EditRefusal::Broken(error) => error,
         other => panic!("{other:?}"),
     };
-    // A refusal of the rules of a zone names no line, through both types (RZ6-004).
+    // A refusal of the rules of a zone names no line, through both types.
     let refusal = EditRefusal::Broken(crate::ZoneError::NoSoa {
         id: ZoneId::new("home-arpa").unwrap(),
         apex: name("home.arpa"),
@@ -1184,8 +1183,8 @@ fn blobs(sizes: &[usize]) -> Lists {
 }
 
 /// A frame of exactly [`MAX_CHANGE_OCTETS`] octets fits, and one octet more is refused with the
-/// octets that it takes (RZ6-003). The test measures the frame of a first change below the cap,
-/// and grows the data of its last record by the octets left.
+/// octets that it takes. The test measures the frame of a first change below the cap, and grows the
+/// data of its last record by the octets left.
 #[test]
 fn a_frame_of_exactly_the_cap_fits() {
     let mut sizes = vec![60_000; 17];
@@ -1214,7 +1213,7 @@ fn a_frame_of_exactly_the_cap_fits() {
             octets: Some(MAX_CHANGE_OCTETS + 1)
         })
     );
-    // The text names the cap of octets that it passed, and not the cap of records (RZ7-001).
+    // The text names the cap of octets that it passed, and not the cap of records.
     let EditError::Refused(refusal) = refused else {
         panic!("a refusal");
     };
@@ -1229,7 +1228,7 @@ fn a_frame_of_exactly_the_cap_fits() {
 /// A turn on of a CNAME, a DNAME or a WKS record that replaces a served record of its set is
 /// `replaces-record`, at the planner alone, with the owner in any case. A turn on acts where the
 /// served record goes in the same request, an add beside a record held off acts, because a record
-/// held off is not served, and a WKS record of another address replaces nothing (RZ6-001).
+/// held off is not served, and a WKS record of another address replaces nothing.
 #[test]
 fn a_turn_on_that_replaces_a_served_record_is_refused() {
     let zone = matrix();

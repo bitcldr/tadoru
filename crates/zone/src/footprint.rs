@@ -1,6 +1,5 @@
 //! The octets that one version of a zone holds, for the budget of the versions that transfers keep
-//! after the live set moved on (`docs/12-zone-replication/02-axfr.md`, "The retained memory",
-//! ADR-190 point 8).
+//! after the live set moved on.
 //!
 //! The charge is by structure, and conservative. Each heap block that the zone owns counts at its
 //! capacity, rounded the way an allocator rounds it ([`dns_proto::heap_block`]), and each hash
@@ -23,8 +22,7 @@ mod tests;
 
 /// The share of the blocks of a version that the charge adds for the room that glibc keeps between
 /// them: one 32nd. The blocks alone read up to 0.6 percent below the rise of resident memory of a
-/// version in `docs/99-reference/benchmarks.md`, for zones of cuts and of times, so the blocks alone
-/// would undercount.
+/// version in the benchmarks, for zones of cuts and of times, so the blocks alone would undercount.
 const SLACK: usize = 32;
 
 impl Zone {
