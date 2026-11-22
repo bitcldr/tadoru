@@ -10,9 +10,8 @@
 //! when they differ, and `TADORU_WRITE_API_REFERENCE=1 cargo test -p api` writes the
 //! file again.
 //!
-//! It goes in `manual/`, which is what somebody running this server reads. A doc comment should not
-//! cite the design docs. A citation that slips in is taken out on the way here, so the page never
-//! points into the design docs.
+//! It goes in `manual/`, which is what somebody running this server reads. A doc comment cites no
+//! design doc, and a test fails where the page names a design file or a decision.
 
 use std::collections::BTreeMap;
 
@@ -20,9 +19,6 @@ use serde_json::Value;
 
 /// Where the rendered page lives, from the workspace root.
 pub const PAGE: &str = "manual/server/api.md";
-
-/// How a decision is cited in a doc comment.
-const MARKER: &str = "ADR-";
 
 /// The reference page for the schema this build serves.
 pub fn page() -> String {
@@ -114,7 +110,7 @@ fn render(document: &Value) -> String {
         }
     }
     out.push_str(&schemas(document));
-    plain(&out)
+    out
 }
 
 /// Every schema the routes name, with its fields.
@@ -646,157 +642,6 @@ fn sentence(text: &str) -> String {
     format!("{trimmed}.")
 }
 
-/// The page with the citations of the design docs taken out.
-///
-/// A doc comment should not cite the design docs, but one that does is cleaned here: the reader of
-/// the manual does not have the tree that a citation names. `manual/` points into the design docs
-/// nowhere, so a citation stops here.
-///
-/// The pass runs over the whole page rather than per field, because the same citation
-/// arrives through a summary, a parameter and a schema field. It takes a parenthesis whose
-/// whole content is citations, and the space before it. Anything else it leaves alone, and
-/// `the_page_names_no_design_file` fails on what is left, so a doc comment that cites the
-/// design in the middle of a sentence is reworded rather than mangled here.
-///
-/// A line inside a fenced example is left alone. Rewriting a command a reader copies would
-/// break it. Found by review.
-fn plain(page: &str) -> String {
-    let mut out = String::new();
-    let mut fenced = false;
-    for line in page.split_inclusive('\n') {
-        // Both fences markdown has. A `~~~` block held an example this pass rewrote.
-        // Found by review.
-        let fence = line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~");
-        if fence {
-            fenced = !fenced;
-            out.push_str(line);
-            continue;
-        }
-        if fenced {
-            out.push_str(line);
-            continue;
-        }
-        out.push_str(&without_citations(line));
-    }
-    out
-}
-
-/// One line, with every citation-only parenthesis removed.
-fn without_citations(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut rest = line;
-    while let Some(open) = rest.find('(') {
-        let after = &rest[open + 1..];
-        let Some(close) = after.find(')') else {
-            out.push_str(&rest[..=open]);
-            rest = after;
-            continue;
-        };
-        // A link's target is a parenthesis too, and `[see]` would
-        // lose the target and keep the text. So a parenthesis right after a closing
-        // square bracket is left alone. Found by review.
-        let target = rest[..open].ends_with(']');
-        let before = &rest[..open];
-        if !target && all_citations(&after[..close]) {
-            // A citation that opens the line takes the space after it instead of the one
-            // in front of it, and the indentation in front of it stays: a list
-            // continuation moved out of its list without this. Found by review.
-            if out.is_empty() && before.trim().is_empty() {
-                out.push_str(before);
-                rest = after[close + 1..]
-                    .strip_prefix(' ')
-                    .unwrap_or(&after[close + 1..]);
-                continue;
-            }
-            // The space before it goes too, or the sentence keeps a gap where the
-            // citation was.
-            out.push_str(before.trim_end_matches(' '));
-        } else {
-            // `close` is an index into `after`, which starts one past the opening
-            // bracket. So the closing bracket is at `open + 1 + close`.
-            out.push_str(&rest[..=open + 1 + close]);
-        }
-        rest = &after[close + 1..];
-    }
-    out.push_str(rest);
-    out
-}
-
-/// True when a parenthesis holds nothing but citations, such as `ADR-013`,
-/// `` `11-query-log.md` `` or `` `07-dnssec-validation/04-trust-anchors.md` ``, alone or in
-/// a comma-separated list.
-fn all_citations(inside: &str) -> bool {
-    let mut any = false;
-    for piece in inside.split(',') {
-        let piece = piece.trim();
-        if piece.is_empty() {
-            return false;
-        }
-        let file = piece
-            .strip_prefix('`')
-            .and_then(|piece| piece.strip_suffix('`'))
-            .is_some_and(design_path);
-        if !file && !decision(piece) {
-            return false;
-        }
-        any = true;
-    }
-    any
-}
-
-/// True for a feature file, with or without its phase directory in front, such as
-/// `04-trust-anchors.md` or `07-dnssec-validation/04-trust-anchors.md`.
-///
-/// A phase directory has the shape of a feature file without the `.md`. The page test found the
-/// directory form walking past a check that took the bare file name alone.
-fn design_path(path: &str) -> bool {
-    match path.rsplit_once('/') {
-        None => feature_file(path),
-        Some((directory, file)) => {
-            !directory.contains('/')
-                && feature_file(&format!("{directory}.md"))
-                && feature_file(file)
-        }
-    }
-}
-
-/// True for a phase feature file, such as `12-privacy-levels.md`.
-///
-/// Two digits, then one or more lower-case words joined by single hyphens. A name that
-/// only looks close, such as `12--name.md`, is not a file this repository has.
-fn feature_file(name: &str) -> bool {
-    let Some(stem) = name.strip_suffix(".md") else {
-        return false;
-    };
-    let mut pieces = stem.split('-');
-    let numbered = pieces.next().is_some_and(|number| {
-        number.len() == 2 && number.chars().all(|digit| digit.is_ascii_digit())
-    });
-    let mut words = 0;
-    for piece in pieces {
-        if piece.is_empty()
-            || !piece
-                .chars()
-                .all(|character| character.is_ascii_lowercase() || character.is_ascii_digit())
-        {
-            return false;
-        }
-        words += 1;
-    }
-    numbered && words > 0
-}
-
-/// True for a decision marker on its own, such as `ADR-013`.
-///
-/// Three digits, and nothing after them. `ADR-024draft` is a word, not a citation. Found
-/// by review.
-fn decision(piece: &str) -> bool {
-    let Some(digits) = piece.strip_prefix(MARKER) else {
-        return false;
-    };
-    digits.len() == 3 && digits.chars().all(|digit| digit.is_ascii_digit())
-}
-
 fn yes_or_no(required: bool) -> String {
     String::from(if required { "yes" } else { "no" })
 }
@@ -959,9 +804,8 @@ mod tests {
 
     /// The page names no design file and no decision.
     ///
-    /// `manual/` never points into the design docs. A doc comment that cites the design loses the
-    /// citation on the way here, and one this pass cannot take out cleanly fails here instead. The
-    /// fix is to reword that doc comment.
+    /// `manual/` never points into the design docs, and a doc comment of a route or a type is a line
+    /// of the page. The fix is to reword that doc comment.
     #[test]
     fn the_page_names_no_design_file() {
         let rendered = page();
@@ -971,14 +815,13 @@ mod tests {
             around(&rendered, "docs/")
         );
         assert!(
-            !rendered.contains(MARKER),
+            !rendered.contains("ADR"),
             "the page cites a decision: {}",
-            around(&rendered, MARKER)
+            around(&rendered, "ADR")
         );
 
         // A numbered design file with no path in front of it is a pointer too, and
-        // neither check above sees one. `feature_file` is the same rule the pass uses to
-        // recognize a citation. Found by review.
+        // neither check above sees one. Found by review.
         let named = rendered.split_whitespace().find(|word| {
             let bare = word.trim_matches(|character: char| {
                 !character.is_ascii_alphanumeric() && character != '-' && character != '.'
@@ -990,21 +833,39 @@ mod tests {
             "the page names a design file: {}",
             named.unwrap_or_default()
         );
+        // A page with routes, so the checks above read something.
+        assert!(rendered.contains("\n### GET /api/health"));
+    }
 
-        // A sentence a citation came out of, so this proves the pass ran rather than
-        // that the page is empty. Found by review of a test that counted nothing.
-        assert!(
-            rendered.contains("the socket gives its owner. Empty by default."),
-            "the sentence a citation was taken out of is gone, so this proves nothing"
-        );
+    /// Whether `name` has the form of a numbered design file: two digits, a hyphen, small words
+    /// and digits joined by single hyphens, then `.md`.
+    fn feature_file(name: &str) -> bool {
+        let Some(stem) = name.strip_suffix(".md") else {
+            return false;
+        };
+        let mut pieces = stem.split('-');
+        let numbered = pieces.next().is_some_and(|number| {
+            number.len() == 2 && number.chars().all(|digit| digit.is_ascii_digit())
+        });
+        let mut words = 0;
+        for piece in pieces {
+            if piece.is_empty()
+                || !piece
+                    .chars()
+                    .all(|character| character.is_ascii_lowercase() || character.is_ascii_digit())
+            {
+                return false;
+            }
+            words += 1;
+        }
+        numbered && words > 0
     }
 
     /// No line of the page starts with punctuation that belongs to the line above it.
     ///
-    /// A citation that opens a line takes the space after it, so a doc comment wrapped as
-    /// "a value\n. This clears" left a period alone on its own line.
-    /// The pass cannot join lines, so the answer is to reword the comment. This test is what
-    /// says which comment. Found by review of a page that shipped one.
+    /// A doc comment wrapped as "a value\n. This clears" leaves a period alone on its own line. The
+    /// answer is to reword the comment, and this test says which comment. Found by review of a page
+    /// that shipped one.
     #[test]
     fn no_line_of_the_page_starts_with_a_stranded_mark() {
         let rendered = page();
@@ -1020,7 +881,7 @@ mod tests {
             }
             assert!(
                 !trimmed.starts_with(['.', ',', ';', ':', '!', '?']),
-                "line {} begins with a mark the line above it lost a citation from: {line}",
+                "line {} begins with a mark that belongs to the line above it: {line}",
                 number + 1
             );
         }
@@ -1055,70 +916,6 @@ mod tests {
         anchors.dedup();
         assert_eq!(written, anchors.len(), "two schemas share an anchor");
         assert!(written > 1, "the appendix wrote no anchors");
-    }
-
-    /// An example is copied and run, so the pass must not touch a fenced line.
-    #[test]
-    fn a_fenced_line_is_left_alone() {
-        let page = "a rule (ADR-018) here\n```bash\ncurl x (ADR-018) y\n```\nand (`09-http-api.md`) after\n";
-        let rendered = plain(page);
-        assert!(rendered.contains("curl x (ADR-018) y"), "{rendered}");
-        assert!(rendered.contains("a rule here"), "{rendered}");
-        assert!(rendered.contains("and after"), "{rendered}");
-    }
-
-    /// A citation goes with the space before it, and the sentence still reads.
-    #[test]
-    fn a_citation_goes_and_the_sentence_stays() {
-        assert_eq!(
-            plain("what is left (`12-privacy-levels.md`).\n"),
-            "what is left.\n"
-        );
-        assert_eq!(
-            plain("never on a port (ADR-018). Every example\n"),
-            "never on a port. Every example\n"
-        );
-        assert_eq!(
-            plain("both (ADR-013, `03-generations.md`) hold\n"),
-            "both hold\n"
-        );
-        assert_eq!(
-            plain("went before (`07-dnssec-validation/04-trust-anchors.md`).\n"),
-            "went before.\n"
-        );
-    }
-
-    /// A link keeps its target, and a citation that opens a line takes the space after it.
-    #[test]
-    fn a_link_target_and_a_line_that_opens_with_a_citation() {
-        assert_eq!(
-            plain("[see](`06-config-cli.md`) for more\n"),
-            "[see](`06-config-cli.md`) for more\n"
-        );
-        assert_eq!(plain("(ADR-013) says why\n"), "says why\n");
-    }
-
-    /// A parenthesis that says something is left alone, and so is a near miss.
-    #[test]
-    fn a_near_miss_is_not_a_citation() {
-        assert_eq!(
-            plain("a note (which explains it)\n"),
-            "a note (which explains it)\n"
-        );
-        assert_eq!(
-            plain("mixed (ADR-013 and more)\n"),
-            "mixed (ADR-013 and more)\n"
-        );
-        assert_eq!(plain("(ADR-024draft)\n"), "(ADR-024draft)\n");
-        assert_eq!(plain("(ADR-12)\n"), "(ADR-12)\n");
-        assert_eq!(plain("(`12--name.md`)\n"), "(`12--name.md`)\n");
-        assert_eq!(plain("(`readme.md`)\n"), "(`readme.md`)\n");
-        assert_eq!(plain("(`src/04-x.md`)\n"), "(`src/04-x.md`)\n");
-        assert_eq!(plain("(`a/07-b/04-c.md`)\n"), "(`a/07-b/04-c.md`)\n");
-        assert!(feature_file("09-http-api.md"));
-        assert!(!feature_file("9-http-api.md"));
-        assert!(decision("ADR-013"));
-        assert!(!decision("ADR-13"));
     }
 
     /// The call of each route holds each header that the route requires, so a call runs as the page
