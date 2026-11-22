@@ -244,7 +244,8 @@ fn same_effect(one: &NegativeAnchor, other: &NegativeAnchor) -> bool {
     one.suffix() == other.suffix() && one.until() == other.until() && one.probe() == other.probe()
 }
 
-/// Put `active` in force, with a flush before the publish and one after it.
+/// Put `active` in force, with the flushes in the order each change needs: before and after the
+/// publish at an end, after it alone at a start.
 ///
 /// At an end, the tree holds Insecure entries that no proof stands behind. So the tree is flushed,
 /// the list is published, and the tree is flushed again. A query before the publish still runs

@@ -279,9 +279,9 @@ pub fn doh_template(path: &str) -> Option<String> {
     Some(format!("{path}{{?dns}}"))
 }
 
-/// One SVCB record: `target` at the priority of `endpoint`, with the keys of the designation part
-/// of the feature file. `template` is the `dohpath` of a DoH record. `None` where the value cannot
-/// be built, which no input of `node.toml` reaches.
+/// One SVCB record: `target` at the priority of `endpoint`, with the keys of the designation.
+/// `template` is the `dohpath` of a DoH record. `None` where the value cannot be built, which no
+/// input of `node.toml` reaches.
 fn record(
     target: &Name<'static>,
     address: IpAddr,

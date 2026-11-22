@@ -306,9 +306,9 @@ async fn a_bare_nodata_is_kept_for_its_type_alone() {
 
 /// An alias with nothing at its end, NOERROR or NXDOMAIN, and no SOA, denies nothing. The alias is
 /// kept, and neither its owner nor its target holds a denial, so a question for the target goes
-/// upstream. (Across routes on a route with validation, the walk chases the target on its own
-/// route, which `a_denial_of_the_ordinary_route_at_a_name_of_a_forward_is_chased` holds.) Break:
-/// drop the check of the empty answer section of `resolver::cacheable::is_bare`.
+/// upstream. (Across routes on a route with validation, the chase of validation asks the route of
+/// the target, which `a_denial_of_the_ordinary_route_at_a_name_of_a_forward_is_chased` holds.)
+/// Break: drop the check of the empty answer section of `resolver::cacheable::is_bare`.
 #[tokio::test]
 async fn an_alias_with_nothing_at_its_end_is_no_denial() {
     for rcode in [Rcode::NOERROR, Rcode::NXDOMAIN] {

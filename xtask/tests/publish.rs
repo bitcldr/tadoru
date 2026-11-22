@@ -72,7 +72,7 @@ fn publish(stage: &str, event: &str, attempt: Option<&str>) -> (bool, String, bo
 }
 
 #[test]
-fn a_refusal_of_w4_comes_before_any_copy_or_program() {
+fn a_refusal_of_the_stop_on_purpose_comes_before_any_copy_or_program() {
     let cases = [
         (
             "final",

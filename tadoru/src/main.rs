@@ -390,7 +390,7 @@ impl Args {
 /// The mark is read before the claim, for a clear refusal, and again after it. A restore can claim
 /// the state root between the first read and the claim, replace files and stop, and then the claim
 /// succeeds over the mixture. Under the claim no restore runs, so the second read holds until this
-/// process ends (found by its plan pass).
+/// process ends (the plan pass found it).
 fn owned_and_whole(roots: &config::Roots) -> Result<config::Owner, String> {
     let half_way = || {
         format!(
@@ -432,18 +432,18 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Seconds since the Unix epoch, for the rows the command log stamps.
-///
-/// Before 1970 is not a time this server runs at, so a clock that says so gets zero rather than a
-/// panic: a wrong timestamp in an audit row is better than a server that will not start. A line at
-/// debug of target `tadoru::start` that names a step of the start, so a test reads their order from
-/// the log: the recovery done, the pass over the config root done, the revision published, the
-/// moves of the serial witness run, the prunes of the start run, the updates answered, the timer of
-/// the checkpoints started.
+/// A line at debug of target `tadoru::start` that names a step of the start, so a test reads their
+/// order from the log: the recovery done, the pass over the config root done, the revision
+/// published, the moves of the serial witness run, the prunes of the start run, the updates
+/// answered, the timer of the checkpoints started.
 fn start_step(step: &'static str) {
     tracing::debug!(target: "tadoru::start", step, "the start reached a step");
 }
 
+/// Seconds since the Unix epoch, for the rows the command log stamps.
+///
+/// Before 1970 is not a time this server runs at, so a clock that says so gets zero rather than a
+/// panic: a wrong timestamp in an audit row is better than a server that will not start.
 fn unix_time() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2367,7 +2367,9 @@ fn build_groups(snapshot: &config::Snapshot) -> pipeline::Groups {
 }
 
 /// How this server answers an IXFR. Every server of this build is one node, so it sends the
-/// differences that it published. A cluster keeps `Whole` and keeps no list of differences.
+/// differences that it published. A cluster keeps `Whole` and keeps no list of differences, because
+/// a cluster does not carry the apex, the serial and the digest of each change, nor the whole-zone
+/// time with the witness.
 const IXFR: pipeline::Ixfr = pipeline::Ixfr::Incremental;
 
 /// The lists of differences that the gate `ixfr` reads: kept where it answers with them, so a

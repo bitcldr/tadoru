@@ -16,8 +16,8 @@
 //!    the zone that the question names. Any other answer section gives no hint, and the
 //!    request still reads (section 3.7).
 //! 7. The authority section is not read (section 3.9). Of the additional section, an OPT record
-//!    reads as in any query, and a TSIG record sets [`Received::signed`], which the TSIG check
-//!    reads. The rest is not read.
+//!    reads as in any query, and a TSIG record sets [`Received::signed`], which nothing outside the
+//!    tests and the fuzz target reads. The rest is not read.
 
 use crate::message::MAX_MESSAGE_LEN;
 use crate::notify::{NotifyError, stray_bits};
@@ -104,7 +104,8 @@ impl Received {
         self.edns.as_ref()
     }
 
-    /// Whether the additional section holds a TSIG record, which the TSIG check reads.
+    /// Whether the additional section holds a TSIG record. Nothing outside the tests and the fuzz
+    /// target reads it.
     pub fn signed(&self) -> bool {
         self.signed
     }

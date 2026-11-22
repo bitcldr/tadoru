@@ -1745,7 +1745,7 @@ mod tests {
     }
 
     #[test]
-    fn a_release_listed_twice_is_refused_before_c8() {
+    fn a_release_listed_twice_is_refused_before_the_floor_rule() {
         // 19 dev releases, 31 to 49, and 49 again: read as 20, the floor would be 31 and refuse
         // run 30. Read as 19, there is no floor.
         let mut repeated = devs(31..=49);

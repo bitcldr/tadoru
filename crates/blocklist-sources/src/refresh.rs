@@ -2563,10 +2563,12 @@ async fn read_and_publish(
     // The read and the compile are on a blocking thread. Two million names is a sort that
     // takes seconds, and this runs beside the query path.
     //
-    // The cheap gate is inside, between the read and the sort. That is the order, and the reason is
-    // that an HTML error page must not reach a sort. Running it after `finish` paid for the compile
-    // of every body that was never going to be used. Found by review. What the publisher says about
-    // their own file. It goes in the record an operator reads, and the count is a gate.
+    // The cheap gate is inside, between the read and the sort. That order keeps an HTML error page
+    // away from the sort. Running it after `finish` paid for the compile of every body that was
+    // never going to be used. Found by review.
+
+    // What the publisher says about their own file. It goes in the record an operator reads, and
+    // the count is a gate.
     let declared = blocklist::header::read(&body);
     record.declared = declared.declared;
     record.expires = declared.expires;

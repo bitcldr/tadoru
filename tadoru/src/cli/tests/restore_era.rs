@@ -396,7 +396,7 @@ fn an_archive_with_no_ledger_over_a_linked_ledger_is_refused() {
 /// the check of the frozen zones opens the state root and before the mark, with a frozen journal
 /// here and with none. The preview names the refusal and goes on. Nothing outside the state root
 /// changes: the files beside a real target stay as they were, and a dangling target is not made.
-/// Review found the open of the frozen zones following the link (restore-link).
+/// Review found the open of the frozen zones following the link.
 #[test]
 fn an_archive_with_a_ledger_over_a_linked_ledger_is_refused() {
     for (frozen, dangling) in [(true, false), (true, true), (false, false), (false, true)] {

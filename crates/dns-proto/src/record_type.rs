@@ -119,8 +119,8 @@ impl RecordType {
     // in a question but never as the type of a stored record.
 
     /// Transaction signature ([RFC 8945](https://datatracker.ietf.org/doc/html/rfc8945)). A meta
-    /// record that goes last in the additional section, and that a TSIG check reads. The truncating
-    /// writer sets TC rather than drop one without a word.
+    /// record that goes last in the additional section, and that nothing of this server reads. The
+    /// truncating writer sets TC rather than drop one without a word.
     pub const TSIG: Self = Self(250);
     /// Transaction key ([RFC 2930](https://datatracker.ietf.org/doc/html/rfc2930)). A meta record
     /// of a message, which no build reads.

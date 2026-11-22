@@ -96,7 +96,7 @@ fn a_start_reads_the_mark_again_under_its_claim() {
 
 /// A restore with the passphrase that stops before its credentials, and a run of the same archive
 /// without it, which would leave `auth.sqlite` as it was and clear the mark over that mixture: the
-/// second run is refused, and a run with the passphrase finishes. Found by its plan pass.
+/// second run is refused, and a run with the passphrase finishes. The plan pass found it.
 #[cfg(debug_assertions)]
 #[test]
 fn a_run_without_the_passphrase_does_not_finish_a_run_with_it() {

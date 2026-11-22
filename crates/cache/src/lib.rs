@@ -392,7 +392,8 @@ impl NameEntry {
     /// 2181 section 10.1), so storing one clears the rest and storing anything else clears the
     /// CNAME. Without that, a name that changed from an address to an alias would keep answering
     /// with the old address until the old entry expired. DNSSEC lets signatures and denial records
-    /// sit beside a CNAME, and this rule makes no exception for them.
+    /// sit beside a CNAME. Signatures travel inside each set and denials live in the span store, so
+    /// the rule needs no exception for them.
     fn insert(&mut self, set: RecordSet, stored: Stored) {
         let rtype = set.rtype();
         self.put(rtype, Value::Positive(set), stored);
@@ -416,8 +417,9 @@ impl NameEntry {
         // every other write removes a positive CNAME set: records of another type and a NODATA of
         // one both say the name is not an alias. Without that, a name that changed either way would
         // answer one type as an alias and another with what it held before, until the older entry
-        // expired. DNSSEC lets signatures and denial records sit beside a CNAME, and this rule
-        // makes no exception for them.
+        // expired. DNSSEC lets signatures and denial records sit beside a CNAME. Signatures travel
+        // inside each set and denials live in the span store, so the rule needs no exception for
+        // them.
         //
         // A write displaces what it contradicts, and only that. A NODATA for
         // the CNAME type contradicts nothing stored beside it, so it displaces

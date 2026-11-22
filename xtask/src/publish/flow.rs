@@ -593,7 +593,7 @@ mod tests {
         }
     }
 
-    /// The tag of the newest dev release and its release, for the order rule of dev releases: an
+    /// The tag of the newest dev release and its release, for the rule against an older build: an
     /// older commit, behind.
     fn history() -> Hub {
         Hub {

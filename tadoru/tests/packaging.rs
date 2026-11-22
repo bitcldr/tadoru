@@ -2897,8 +2897,8 @@ mod publish_job {
             .expect("a number of minutes")
     }
 
-    /// `publish` needs the tests, runs where its rule puts it, holds two write permissions and no
-    /// more, and is the one writer of its job group.
+    /// `publish` needs the tests, runs on the self-hosted runner, holds two write permissions and
+    /// no more, and is the one writer of its job group.
     #[test]
     fn publish_runs_after_the_tests_as_the_one_writer() {
         let job = job();

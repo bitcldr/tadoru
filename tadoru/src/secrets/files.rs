@@ -252,10 +252,10 @@ impl Files {
         }
     }
 
-    /// Write `value` as the secret, in the order of the feature file: a temporary file, synced, then
-    /// renamed over the name, which is the commit, then the sync of `node/`, `secrets/` and the
-    /// state root. The chain is synced at each write, so a directory that an earlier attempt made is
-    /// durable before this one says that it is. `done` is the time of the change of the file.
+    /// Write `value` as the secret, in this order: a temporary file, synced, then renamed over the
+    /// name, which is the commit, then the sync of `node/`, `secrets/` and the state root. The
+    /// chain is synced at each write, so a directory that an earlier attempt made is durable before
+    /// this one says that it is. `done` is the time of the change of the file.
     pub(crate) fn write(&self, secret: NodeSecret, value: &Secret) -> Outcome<Option<SystemTime>> {
         let walk = match self.walk(true) {
             Ok(Found::Walked(walk)) => walk,

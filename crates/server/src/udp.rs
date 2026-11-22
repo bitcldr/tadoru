@@ -361,13 +361,8 @@ fn bind(
     Ok((socket.into(), handle, given))
 }
 
-/// Read, hand the query to a task, and do it again.
-///
-/// A forwarded query waits up to three seconds, so one slow lookup would hold every other query on
-/// this socket. Each query now runs in its own task, at the cost of one copy of the datagram and
-/// one task per query. The number in flight is bounded, and the bound is what keeps a flood from
-/// turning into memory. The DNS message of one datagram from `client`, and what its PROXY header
-/// said, or `None` where the datagram is dropped.
+/// The DNS message of one datagram from `client`, and what its PROXY header said, or `None` where
+/// the datagram is dropped.
 ///
 /// From a listed source the datagram must start with a header, which takes `Carrier::Datagram`:
 /// a version 1 header and a version 2 header for `STREAM` are refused. The answer goes back to the
@@ -457,6 +452,12 @@ async fn sample_kernel_drops(address: SocketAddr, sockets: Vec<(usize, u64)>) {
     }
 }
 
+/// Read, hand the query to a task, and do it again.
+///
+/// A forwarded query waits up to three seconds, so one slow lookup would hold every other query on
+/// this socket. Each query runs in its own task, at the cost of one copy of the datagram and one
+/// task per query. The number in flight is bounded, and the bound is what keeps a flood from
+/// turning into memory.
 async fn worker(
     socket: UdpSocket,
     service: DnsService,

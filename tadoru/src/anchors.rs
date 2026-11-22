@@ -1,7 +1,6 @@
 //! The RFC 5011 state of the root in `STATE_ROOT/trust-anchors.toml`: the read at a start, the
 //! merge with the keys of this build, the write, and the anchor task that refreshes the root's key
 //! set and writes the file after each refresh.
-//!
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

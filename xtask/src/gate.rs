@@ -1,7 +1,7 @@
 //! The gate rules that read GitHub: that CI passed for the commit, the choice of the newest dev
 //! release, the version of a tag, the order of tags and where the notes start. Each takes the
-//! parsed answers of `gh api`, and `checkout.rs` holds the git part of the order rule for dev
-//! releases. The version rules come from `tadoru_core`.
+//! parsed answers of `gh api`, and `checkout.rs` holds the git part of the rule against an older
+//! build. The version rules come from `tadoru_core`.
 
 use serde::Deserialize;
 use tadoru_core::Version;

@@ -865,8 +865,9 @@ fn write_temporary(path: &Path, bytes: &[u8]) -> Result<PathBuf, Problem> {
     // makes the rename a copy, which is not atomic.
     //
     // The name carries the process and a count, so two writers cannot truncate each other's file.
-    // Passes run one at a time, but a shared name would make any second writer, such as a manual
-    // refresh, a way to corrupt a pair. Found by review.
+    // Passes run one at a time under one guard, the manual refresh among them. The name of the
+    // process and a count are a second defense, so a writer outside that guard cannot truncate the
+    // file of another. Found by review.
     static WRITING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let count = WRITING.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let temporary = parent.join(format!(

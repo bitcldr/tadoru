@@ -1400,8 +1400,8 @@ mod tests {
     }
 
     /// A retired listener with a request in flight closes the connection with `H3_NO_ERROR`. This
-    /// held before the guard too, because h3 closes with that code when it drops, and the test
-    /// keeps it so.
+    /// held before the `Closer` of `serve` too, because h3 closes with that code when it drops, and
+    /// the test keeps it so.
     #[tokio::test]
     async fn a_retired_doh3_listener_with_a_request_in_flight_closes_with_no_error() {
         let served = retirable(DnsService::new().with_zones(testing::zones()));
