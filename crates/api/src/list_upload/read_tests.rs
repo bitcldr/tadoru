@@ -331,8 +331,7 @@ async fn a_read_that_nobody_waits_for_keeps_the_place_until_its_task_ends() {
 }
 
 /// A read past its deadline is the `503 out-of-time` of the read, with its own words. Its task goes
-/// on and keeps the place until it ends, which a release of its own lets it do (reviews LD-004,
-/// LD-A-004).
+/// on and keeps the place until it ends, which a release of its own lets it do.
 #[tokio::test]
 async fn a_read_past_its_deadline_is_its_own_503_and_keeps_the_place_until_it_ends() {
     let server = serving("slow-read", &large());
@@ -354,8 +353,8 @@ async fn a_read_past_its_deadline_is_its_own_503_and_keeps_the_place_until_it_en
 }
 
 /// A revision that stops running, and whose files go, before its file is read: `409
-/// stale-revision`. The same damage to the revision that runs is `500 storage`. Neither names a root
-/// (reviews LD-P-004 and Q6).
+/// stale-revision`. The same damage to the revision that runs is `500 storage`. Neither names a
+/// root.
 #[tokio::test]
 async fn a_file_that_went_is_409_where_its_revision_moved_and_500_where_it_runs() {
     let server = serving("pruned", "ads.example.com\n");

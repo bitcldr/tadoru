@@ -151,11 +151,11 @@ fn a_long_line_is_cut_with_its_mark() {
     assert_eq!(lines.entries[2].line().len(), 65_536);
 }
 
-/// A buffer larger than its octets is counted by the allocation that the ring keeps (review
-/// LR-A-002). 1,000 octets in a buffer of 70,000 are copied, with no mark, so the ring keeps no
-/// handle of the large buffer and counts 1,000. 100 octets in a buffer of 4,096 are shared, and
-/// count 4,096. Breaks: a buffer past the cut shared because its octets fit, and the ring pins
-/// 70,000; a shared line counted by its length, and it counts 100.
+/// A buffer larger than its octets is counted by the allocation that the ring keeps. 1,000 octets
+/// in a buffer of 70,000 are copied, with no mark, so the ring keeps no handle of the large buffer
+/// and counts 1,000. 100 octets in a buffer of 4,096 are shared, and count 4,096. Breaks: a buffer
+/// past the cut shared because its octets fit, and the ring pins 70,000; a shared line counted by
+/// its length, and it counts 100.
 #[test]
 fn a_spare_capacity_is_copied_or_counted() {
     let (mut writer, reader) = server();
@@ -319,11 +319,11 @@ fn tight() -> (Writer, Reader) {
     )
 }
 
-/// A copy takes exactly the octets that were reserved for it (review LR-7A-001). Under a held
-/// ring of 1024 octets, three copies of 256 wait, and a fourth is reserved: at its allocation the
-/// copies alive are 1024, as the ring counts, and none is past the cut. A fifth is lost before any
-/// allocation. Break B10: a copy made before the backlog admits it, and at the moment of the fifth
-/// copy 1,280 octets are alive.
+/// A copy takes exactly the octets that were reserved for it. Under a held ring of 1024 octets,
+/// three copies of 256 wait, and a fourth is reserved: at its allocation the copies alive are 1024,
+/// as the ring counts, and none is past the cut. A fifth is lost before any allocation. Break B10:
+/// a copy made before the backlog admits it, and at the moment of the fifth copy 1,280 octets are
+/// alive.
 #[test]
 fn a_copy_takes_exactly_its_reservation() {
     let (mut writer, reader) = tight();
@@ -494,10 +494,9 @@ fn a_closed_writer_accounts_its_backlog() {
 }
 
 /// A line that a panic left in the ring and in the backlog is not lost at the close, also where a
-/// reader holds the ring then (review LR-7A-002). Two lines wait, the next push moves the first
-/// into the ring and stops there, a reader takes the ring, and the close finds the lock held: it
-/// discards the second alone. Break B17: no mark of the last line put into the ring, and the close
-/// counts both as lost.
+/// reader holds the ring then. Two lines wait, the next push moves the first into the ring and
+/// stops there, a reader takes the ring, and the close finds the lock held: it discards the second
+/// alone. Break B17: no mark of the last line put into the ring, and the close counts both as lost.
 #[test]
 fn a_close_after_a_cut_move_counts_no_line_twice() {
     let (mut writer, reader) = tight();
@@ -543,11 +542,11 @@ fn a_push_after_a_cut_move_puts_no_line_twice() {
 }
 
 /// A drain that a panic stops part way keeps the octets of the ring counted for the backlog, also
-/// after a caller caught the panic (review LR-7A-V2-001). Four copies of 256 wait, the ring frees,
-/// a retry moves three, and moving the fourth evicts the first and stops. A reader then takes the
-/// poisoned ring, and two more copies of 256 are lost before any allocation, so the copies alive
-/// never pass the 1024 octets of the ring. Break B19: the count of the ring set at the end of the
-/// drain alone, so it stays at 0, both copies are made, and 1,280 octets are alive.
+/// after a caller caught the panic. Four copies of 256 wait, the ring frees, a retry moves three,
+/// and moving the fourth evicts the first and stops. A reader then takes the poisoned ring, and two
+/// more copies of 256 are lost before any allocation, so the copies alive never pass the 1024
+/// octets of the ring. Break B19: the count of the ring set at the end of the drain alone, so it
+/// stays at 0, both copies are made, and 1,280 octets are alive.
 #[test]
 fn a_cut_drain_keeps_the_ring_counted() {
     let (mut writer, reader) = tight();
@@ -574,9 +573,9 @@ fn a_cut_drain_keeps_the_ring_counted() {
     drop(hold);
 }
 
-/// The writer never waits on the probe of a test (review LR-7A-003). While a test holds the record
-/// of the steps, a writer on another thread pushes 50 lines and ends, and the steps that came then
-/// are not recorded. Break B18: the record taken with `lock`, and the writer waits for the test.
+/// The writer never waits on the probe of a test. While a test holds the record of the steps, a
+/// writer on another thread pushes 50 lines and ends, and the steps that came then are not
+/// recorded. Break B18: the record taken with `lock`, and the writer waits for the test.
 #[test]
 fn the_writer_goes_on_while_a_test_reads_the_probe() {
     let (mut writer, reader) = tight();

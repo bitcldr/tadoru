@@ -156,7 +156,7 @@ fn the_place_is_a_list_file() {
 }
 
 /// The words of a source that reads a URL hold its scheme and its host alone: no port, path, query
-/// or fragment, which can hold a token (decision 478, review UR-001).
+/// or fragment, which can hold a token.
 #[test]
 fn a_url_shows_its_scheme_and_host_alone() {
     for (url, shown) in [

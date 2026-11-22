@@ -1,5 +1,4 @@
-//! `uploaded` on the rows of the sources (`11-console-parity/02-allow-and-block-lists.md`,
-//! "`uploaded`", review AB-A-002).
+//! `uploaded` on the rows of the sources.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

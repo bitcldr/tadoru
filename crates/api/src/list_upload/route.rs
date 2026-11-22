@@ -201,7 +201,7 @@ pub async fn upload(
         .into_response();
     };
     // 64 ASCII hexadecimal digits before the parse, which reads each pair as a number and so takes
-    // `+a` too (review UA-001).
+    // `+a` too.
     let parsed = |text: &str| {
         (text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit()))
             .then(|| blocklist::Checksum::parse(text))
@@ -364,7 +364,7 @@ enum Accept {
 /// for any revision, and `POST /api/blocking/sources/{id}/accept` takes it after a refusal.
 ///
 /// A function that gives the future, so a test counts each call as it is made, a call whose future
-/// runs in a task of its own among them (review UA2-004).
+/// runs in a task of its own among them.
 fn accept_pass<'a>(
     state: &'a ApiState,
     source: &'a SourceId,

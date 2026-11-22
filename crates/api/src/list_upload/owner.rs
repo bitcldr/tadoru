@@ -1,5 +1,4 @@
-//! Who owns the list file of an upload (`11-console-parity/02-allow-and-block-lists.md`, "Who owns
-//! the file", reviews AB-P-012 and AB-A-014).
+//! Who owns the list file of an upload.
 //!
 //! Source ids are unique and paths are not, so another source can read `blocklists/<id>.txt`. An
 //! upload never changes the input of another source. Each rule compares `list_path()`, so
@@ -75,8 +74,7 @@ impl Unowned {
         let problem = match self {
             Self::NotUploaded { origin } => {
                 // The scheme and the host of a URL alone, never its path or its query, which can
-                // hold a token: the words go into the answer and, with a key, into the ledger
-                // (decision 478, review UR-001).
+                // hold a token: the words go into the answer and, with a key, into the ledger.
                 let reads = match origin {
                     Origin::Url(url) => format!("a list at {}", scheme_and_host(url)),
                     Origin::Path(path) => path.display().to_string(),

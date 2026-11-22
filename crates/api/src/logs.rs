@@ -1,6 +1,5 @@
 //! The ring of the recent lines of the log: 10,000 lines or 4 MiB, in memory, which the thread
-//! `log` of the binary writes and `GET /api/logs` reads (ADR-339 point 4,
-//! `11-console-parity/04-logs-and-stats.md`, "The ring").
+//! `log` of the binary writes and `GET /api/logs` reads.
 //!
 //! The binary keeps the formats of a line and the threads of its sinks. This module keeps the
 //! lines, their order and their bounds.
@@ -130,7 +129,7 @@ pub struct Entry {
 enum Octets {
     /// The allocation of the pipe, shared with the other sinks. It counts its whole capacity.
     Shared(Arc<Vec<u8>>),
-    /// A copy that the ring made, in an allocation of exactly its length (review LR-7A-001).
+    /// A copy that the ring made, in an allocation of exactly its length.
     Owned(Owned),
 }
 
@@ -223,8 +222,7 @@ pub struct Room {
     pub bytes: usize,
 }
 
-/// The lines of a replay, oldest first, and the lines of its range that it does not hold
-/// (11.04 task 11, review LF11-P-006).
+/// The lines of a replay, oldest first, and the lines of its range that it does not hold.
 #[derive(Debug)]
 pub struct Replay {
     /// The entries of the range that fit the room, the newest kept. Each counts its
@@ -468,16 +466,15 @@ pub struct Writer {
     backlog: VecDeque<Arc<Entry>>,
     /// The costs of `backlog` together, and the reservation of a line on its way into it.
     backlog_bytes: usize,
-    /// The octets of the ring when the writer last held its lock. Only the writer changes the
-    /// ring, so this is what the ring holds. It takes each octet that comes into the ring at once,
-    /// before any later step can panic, so it is never below what the ring holds, also after a
-    /// panic that a caller caught (review LR-7A-V2-001).
+    /// The octets of the ring when the writer last held its lock. Only the writer changes the ring,
+    /// so this is what the ring holds. It takes each octet that comes into the ring at once, before
+    /// any later step can panic, so it is never below what the ring holds, also after a panic that
+    /// a caller caught.
     held: usize,
     /// The seq of the next line that the ring accepts.
     next: u64,
     /// The seq of the last line that the writer put into the ring. It is set right after the push,
-    /// so a line that a panic left in the ring and in the backlog is never counted as lost
-    /// (review LR-7A-002).
+    /// so a line that a panic left in the ring and in the backlog is never counted as lost.
     published: u64,
     /// Whether [`Writer::close`] ran. The close records no step for a test.
     closed: bool,
@@ -537,9 +534,8 @@ impl Writer {
         self.replay_without(from, before, &std::collections::BTreeSet::new(), room)
     }
 
-    /// Like [`Writer::replay`], but leave out each seq of `sent`, which belongs to a live line
-    /// that the sink already got (decision 550, reviews LF11-001 and LF11-C-001). None of them
-    /// counts as `unavailable`.
+    /// Like [`Writer::replay`], but leave out each seq of `sent`, which belongs to a live line that
+    /// the sink already got. None of them counts as `unavailable`.
     pub fn replay_without(
         &mut self,
         from: Option<Seq>,

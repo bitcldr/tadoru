@@ -151,8 +151,7 @@ fn unread_upload(
 
 /// The role before the body: no credential is `401`, a viewer `403`, and the server's own uid on
 /// the socket with no credential `401`, because the route takes no socket. None of them polls the
-/// body of 16 MiB that it declares, none takes the place of the large bodies, and none writes
-/// (reviews UR-003, UR-A-004).
+/// body of 16 MiB that it declares, none takes the place of the large bodies, and none writes.
 #[tokio::test]
 async fn the_role_is_refused_before_a_byte_of_the_body_is_read() {
     let server = server_as(Role::Viewer, "", &[]);
@@ -576,8 +575,8 @@ async fn a_keyed_try_that_lands_between_the_look_and_the_refusal_is_a_repeat() {
     assert_eq!(current(&server), landed);
 }
 
-/// With no key, an equal upload against the same base that lands first: this one is the `409` of
-/// a moved base, never `unchanged` (reviews UP-001 and UR-P-005).
+/// With no key, an equal upload against the same base that lands first: this one is the `409` of a
+/// moved base, never `unchanged`.
 #[tokio::test]
 async fn an_equal_upload_with_no_key_that_lands_first_is_409() {
     let server = server("min_rules = 1\n", &[]);
@@ -859,7 +858,7 @@ fn the_schema_of_the_answer_names_two_required_members() {
 
 /// The words of a source that reads a URL hold its scheme and its host alone: a token in the path
 /// or the query of the URL reaches neither the answer nor the refusal that a key records, nor its
-/// retry (decision 478, review UR-001).
+/// retry.
 #[tokio::test]
 async fn a_url_source_is_refused_without_its_path_or_query() {
     let server = server(
@@ -931,7 +930,7 @@ fn late(after: Duration) -> Body {
 
 /// The 10 seconds of the body count from the head, before the proof of the caller: a proof of 6
 /// seconds and a body of 5 each fit alone, and together they are `408`, with nothing written and
-/// the place of the large bodies free (review UR-002).
+/// the place of the large bodies free.
 #[tokio::test(start_paused = true)]
 async fn the_body_of_an_upload_counts_its_ten_seconds_from_the_head() {
     let server = server("min_rules = 1\n", &[]);
@@ -1111,7 +1110,7 @@ async fn the_same_request_with_accept_serves_the_smaller_list() {
     assert_eq!(rows[0]["serving"]["rules"], 40, "{rows}");
     assert!(rows[0]["last_attempt"].get("refused").is_none(), "{rows}");
     // The same request again, with no key: the revision runs this text, and its accept pass runs
-    // under it (decision of Q2 of the plan of task 19).
+    // under it.
     let (status, again) = call(&server.router, put("ours", &query, &[], smaller)).await;
     assert_eq!(status, StatusCode::OK, "{again}");
     assert_eq!(again["unchanged"], true, "{again}");
@@ -1223,8 +1222,7 @@ async fn an_accept_pass_past_the_deadline_is_202_and_publishes_after() {
 }
 
 /// The pass of a `202` that a newer revision supersedes after the answer, with the same source and
-/// the same limits, publishes nothing: the `202` says that the pass runs, not that it publishes
-/// (review UA2-003).
+/// the same limits, publishes nothing: the `202` says that the pass runs, not that it publishes.
 // The hold of the refresher exists in a build with debug assertions alone.
 #[cfg(debug_assertions)]
 #[tokio::test]
@@ -1273,9 +1271,8 @@ async fn an_accept_with_the_guard_held_past_the_deadline_is_not_started() {
 }
 
 /// A keyed repeat of an upload with `accept` asks for no accept pass and has no `accepted`. The
-/// count of the passes asked for is taken as each is asked, before any wait, so a pass whose
-/// future is made and dropped counts, and so does a pass sent to a task of its own, at its first
-/// poll (review UA2-004).
+/// count of the passes asked for is taken as each is asked, before any wait, so a pass whose future
+/// is made and dropped counts, and so does a pass sent to a task of its own, at its first poll.
 #[tokio::test]
 async fn a_keyed_repeat_with_accept_runs_no_pass() {
     let server = serving_a_hundred("repeat").await;
@@ -1351,7 +1348,7 @@ async fn a_keyed_shrink_is_recorded_and_accept_with_a_new_key_lands() {
 
 /// An `accept` of 64 characters that are not all hexadecimal digits, such as `+a` 32 times, which
 /// the parse of each pair would take, is `400` before the identity, with a key too, and makes no
-/// revision. The control: the hexadecimal checksum of the list lands it (review UA-001).
+/// revision. The control: the hexadecimal checksum of the list lands it.
 #[tokio::test]
 async fn an_accept_that_is_not_hexadecimal_is_400_with_a_key_too() {
     let server = serving_a_hundred("ours").await;
@@ -1371,8 +1368,8 @@ async fn an_accept_that_is_not_hexadecimal_is_400_with_a_key_too() {
 }
 
 /// Where nothing serves the source, as after a start that served no set, the upload compares the
-/// list with the copy on disk: `409 list-shrinks` against its 100 rules, while the row shows nothing
-/// serving (review UA-002).
+/// list with the copy on disk: `409 list-shrinks` against its 100 rules, while the row shows
+/// nothing serving.
 #[tokio::test]
 async fn with_nothing_serving_the_copy_on_disk_is_the_baseline() {
     let server = serving_a_hundred("ours").await;

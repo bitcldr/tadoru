@@ -113,10 +113,10 @@ async fn two_held(
     (gate, held)
 }
 
-/// The guard refuses before the route, on the socket and on a door, for `GET` and `HEAD` (review
-/// LR-8P-001): no credential `401`, a viewer `403` with the text of a read, also with a query that
-/// does not read or a key given twice, and also while both permits are held. An operator gets the
-/// `400` of the query. No refusal of the guard reads the ring. Breaks: no row (a `500`); a row of
+/// The guard refuses before the route, on the socket and on a door, for `GET` and `HEAD`: no
+/// credential `401`, a viewer `403` with the text of a read, also with a query that does not read
+/// or a key given twice, and also while both permits are held. An operator gets the `400` of the
+/// query. No refusal of the guard reads the ring. Breaks: no row (a `500`); a row of
 /// `Needs::Viewer` (the viewer reads).
 #[tokio::test]
 async fn the_guard_refuses_before_the_route() {
@@ -295,9 +295,9 @@ async fn a_stopped_log_says_so() {
     assert_eq!(page["lost"], 3, "{page}");
 }
 
-/// Two reads held after their snapshots while the ring turns over twice: the copies that are
-/// alive stay within two snapshots and the ring, and the ring took each line (review
-/// LR-8P-010). Break: a snapshot that copies every match.
+/// Two reads held after their snapshots while the ring turns over twice: the copies that are alive
+/// stay within two snapshots and the ring, and the ring took each line. Break: a snapshot that
+/// copies every match.
 #[tokio::test]
 async fn two_snapshots_held_across_the_turn_of_the_ring() {
     let (_dir, state, token, mut writer, served) = served(Role::Operator);
@@ -364,11 +364,11 @@ async fn a_third_read_is_busy() {
     assert_eq!(status, StatusCode::OK);
 }
 
-/// The permit lives with the bytes of the page, which the watch of its connection holds (reviews
-/// LR-8P-003 and LB1-A-007b): while the body has sent its first chunk and not its last, the
-/// permit is held, and a chunk that the transport keeps is a copy that holds no permit. The
-/// permit goes back when the body drops, or with its last chunk. Breaks: a permit given back
-/// before the body ends; the bytes of the page kept past the body.
+/// The permit lives with the bytes of the page, which the watch of its connection holds: while the
+/// body has sent its first chunk and not its last, the permit is held, and a chunk that the
+/// transport keeps is a copy that holds no permit. The permit goes back when the body drops, or
+/// with its last chunk. Breaks: a permit given back before the body ends; the bytes of the page
+/// kept past the body.
 #[tokio::test]
 async fn the_permit_lives_with_the_bytes_of_the_page() {
     use http_body_util::BodyExt as _;
@@ -405,14 +405,14 @@ async fn the_permit_lives_with_the_bytes_of_the_page() {
     assert_eq!(served.permits_left(), Served::READS);
 }
 
-/// A read that is cancelled gives its permit back (reviews LR-8P-009 and LB-P-001). With the one
-/// blocking thread of a runtime held busy, a read queued behind it whose handler is dropped gives
-/// its permit back at once, and makes no read when the thread is free. A read running at the
-/// gate whose handler is dropped keeps its permit until the gate opens. A read whose task panics
-/// answers `500` that names the task and no text of the panic, and its permit is back. Breaks: the
-/// permit left in the handoff at the end of the handler; no abort of the task and a closure that
-/// reads with no permit, together. Each of those two alone is covered by the other: the abort keeps
-/// a cancelled closure from running, and a closure that runs finds no permit and reads nothing.
+/// A read that is cancelled gives its permit back. With the one blocking thread of a runtime held
+/// busy, a read queued behind it whose handler is dropped gives its permit back at once, and makes
+/// no read when the thread is free. A read running at the gate whose handler is dropped keeps its
+/// permit until the gate opens. A read whose task panics answers `500` that names the task and no
+/// text of the panic, and its permit is back. Breaks: the permit left in the handoff at the end of
+/// the handler; no abort of the task and a closure that reads with no permit, together. Each of
+/// those two alone is covered by the other: the abort keeps a cancelled closure from running, and a
+/// closure that runs finds no permit and reads nothing.
 #[test]
 fn cancelled_reads_give_their_permits_back() {
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -605,9 +605,9 @@ async fn no_ring_and_no_watch_are_unavailable() {
     assert!(body.contains("logs-unavailable"), "{body}");
 }
 
-/// A change keeps its refusal text, and a read of the log has its own (Q2 of the plan): a viewer's
-/// `PATCH` of a setting is refused with the text of a change, and a viewer's read of the log with
-/// the text of a read. Break: the text of a read for every row of an operator.
+/// A change keeps its refusal text, and a read of the log has its own: a viewer's `PATCH` of a
+/// setting is refused with the text of a change, and a viewer's read of the log with the text of a
+/// read. Break: the text of a read for every row of an operator.
 #[tokio::test]
 async fn a_change_keeps_its_refusal_text() {
     let (_dir, state, viewer, _writer, _served) = served(Role::Viewer);

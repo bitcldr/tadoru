@@ -1,11 +1,10 @@
 //! The three routes of the secrets of the node: `GET /api/node/secrets`, and `PUT` and `DELETE
-//! /api/node/secrets/{name}` (`11-console-parity/07-web-service.md`, "The secrets of a node",
-//! ADR-343 points 6 to 10).
+//! /api/node/secrets/{name}`.
 //!
 //! On the socket, the kernel's word proves the caller of all three where no credential arrived:
-//! root and the uid of the server can write `secrets/node/` on the disk already (ADR-343 point
-//! 10). It proves them for these routes alone, and gives them no role of an admin. A credential
-//! that arrives decides, as on every door.
+//! root and the uid of the server can write `secrets/node/` on the disk already. It proves them for
+//! these routes alone, and gives them no role of an admin. A credential that arrives decides, as on
+//! every door.
 //!
 //! The handlers write no file. A change travels over a channel to a task of the binary, which hands
 //! it to the secret task, the one writer of `secrets/node/`, and answers on a oneshot, as the cache
@@ -64,12 +63,11 @@ impl SecretControl {
         self
     }
 
-    /// Send `ask` and wait for its answer, both within the one wait of the control (reviews
-    /// SR-C-001, SR-A-001 and SR-K-002). An ask that the channel did not take was not sent, because
-    /// the task is gone, as at a stop, or because its room stayed full for the whole wait. Either
-    /// way the ask and its permit are dropped, and nothing of it ran. An ask that the channel took
-    /// and that got no reply is not answered: the wait passed, or the task dropped the reply, and
-    /// the task may still run it or may not.
+    /// Send `ask` and wait for its answer, both within the one wait of the control. An ask that the
+    /// channel did not take was not sent, because the task is gone, as at a stop, or because its
+    /// room stayed full for the whole wait. Either way the ask and its permit are dropped, and
+    /// nothing of it ran. An ask that the channel took and that got no reply is not answered: the
+    /// wait passed, or the task dropped the reply, and the task may still run it or may not.
     async fn ask<T>(&self, ask: SecretAsk, answer: oneshot::Receiver<T>) -> Asked<T> {
         let deadline = tokio::time::Instant::now() + self.wait;
         match tokio::time::timeout_at(deadline, self.asks.send(ask)).await {
@@ -115,10 +113,10 @@ pub struct ChangeAsk {
     pub reply: oneshot::Sender<ChangeAnswer>,
     /// Held until the change is answered and logged, and dropped then.
     pub permit: OwnedSemaphorePermit,
-    /// The charge of the body that the value of a write is read from, held with the value until
-    /// the change is answered and logged, and dropped with the permit. So a change that the task
-    /// still holds after the handler answered keeps the bytes of its body counted (task 26e of
-    /// `11-console-parity/02-allow-and-block-lists.md`). `None` for a clear, which reads no body.
+    /// The charge of the body that the value of a write is read from, held with the value until the
+    /// change is answered and logged, and dropped with the permit. So a change that the task still
+    /// holds after the handler answered keeps the bytes of its body counted. `None` for a clear,
+    /// which reads no body.
     pub keep: Option<Arc<Charge>>,
 }
 
@@ -483,8 +481,7 @@ async fn change(
     });
     match control.ask(ask, answer).await {
         Asked::Answered(answered) => answer_of(answered),
-        // Nothing took the change, and its permit went back with it (reviews SR-C-001 and
-        // SR-K-002).
+        // Nothing took the change, and its permit went back with it.
         Asked::Closed => unwritten(
             "the change did not reach the writer of the secrets, so the value of before stands. \
              The server is stopping",
@@ -495,8 +492,7 @@ async fn change(
              wait, so the value of before stands. Send it again",
         )
         .into_response(),
-        // Taken, and no result: the wait passed, or the task that hands it on ended (review
-        // SR-K-001).
+        // Taken, and no result: the wait passed, or the task that hands it on ended.
         Asked::Unanswered => uncertain(
             "the writer of the secrets took the change, and its result did not come: the wait \
              passed, or the task that hands the change on ended. Whether it took is not known, and \

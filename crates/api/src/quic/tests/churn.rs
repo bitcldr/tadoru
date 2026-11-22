@@ -436,11 +436,10 @@ async fn an_accept_that_quinn_does_not_track_refuses_every_attempt() {
     assert_eq!(places.pressing_now(), 0);
 }
 
-/// Attempts from an address that nothing proved, whose handshakes fail after their accept, press
-/// on the threshold of a Retry until quinn drops them. With a threshold of two, two clients that
-/// trust another root fail; quinn still drives both, and the next unproven attempt gets a Retry
-/// before it is served. Break: the count of an unproven attempt that ends with its handshake: no
-/// Retry (review DB-P-005, plan Q3).
+/// Attempts from an address that nothing proved, whose handshakes fail after their accept, press on
+/// the threshold of a Retry until quinn drops them. With a threshold of two, two clients that trust
+/// another root fail; quinn still drives both, and the next unproven attempt gets a Retry before it
+/// is served. Break: the count of an unproven attempt that ends with its handshake: no Retry.
 #[tokio::test]
 async fn failed_unproven_handshakes_press_on_the_threshold() {
     let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();

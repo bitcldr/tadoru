@@ -1,12 +1,10 @@
-//! The read of the ring: the lines that match a level, a span of time and a cursor, newest first
-//! or oldest first, within a bound of lines and of octets (`11-console-parity/04-logs-and-stats.md`,
-//! "The ring", task 7b).
+//! The read of the ring: the lines that match a level, a span of time and a cursor, newest first or
+//! oldest first, within a bound of lines and of octets.
 //!
 //! A read holds the lock of the ring while it scans the entries and copies the handles of those
 //! that match, and lets go before the caller writes any JSON. It allocates nothing under the lock.
 //! A cursor is checked against the seqs that the ring holds before any arithmetic on it, so a
-//! cursor that a client made up, such as seq 0 or `u64::MAX`, reads as any other (review
-//! LR-P-003).
+//! cursor that a client made up, such as seq 0 or `u64::MAX`, reads as any other.
 
 use std::sync::{Arc, PoisonError};
 
@@ -173,11 +171,11 @@ impl Snapshot {
     }
 
     /// The seq to send in `after` at the next poll, so that the poll starts past each line that
-    /// this read looked at, matched or not. After a cursor: the newest line of
-    /// the page where more lines match, else the newest line of the ring, and never below the
-    /// cursor. The newest lines: the newest line of the ring. Before a cursor: the newest line of
-    /// the page. `None` where the ring and the page are empty. A page that task 8 cuts shorter
-    /// takes the newest line that it writes instead.
+    /// this read looked at, matched or not. After a cursor: the newest line of the page where more
+    /// lines match, else the newest line of the ring, and never below the cursor. The newest lines:
+    /// the newest line of the ring. Before a cursor: the newest line of the page. `None` where the
+    /// ring and the page are empty. A page that the route cuts shorter takes the newest line that
+    /// it writes instead.
     #[must_use]
     pub fn newer(&self) -> Option<Seq> {
         match self.anchor {
@@ -215,7 +213,7 @@ impl Snapshot {
 
     /// Whether the writer ended in a panic. The read takes it before the lock, and the writer sets
     /// it after its last change under the lock, so a read that says so holds each line that the
-    /// ring will ever hold (review LR-7B-001).
+    /// ring will ever hold.
     #[must_use]
     pub const fn stopped(&self) -> bool {
         self.stopped
