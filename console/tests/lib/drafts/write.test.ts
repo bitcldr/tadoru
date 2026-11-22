@@ -16,7 +16,7 @@ import {
 } from "../../../lib/drafts/write.ts"
 import { serverTag } from "../../helpers.ts"
 
-// The identity of an upload, as the page keeps it (ADR-069.3).
+// The identity of an upload, as the page keeps it.
 type Upload = { id: string; action: "block" | "allow"; accept: string | null; body: string }
 
 const UPLOAD: Upload = { id: "ours", action: "block", accept: null, body: "ads.example.com\n" }
@@ -174,7 +174,7 @@ test("a 200 settles the key, also on a resend", async () => {
   assert.equal(nextKey(resent.outcome), NEW)
 })
 
-test("a refusal that ADR-023.5 counts as failed settles the key", async () => {
+test("any other refusal, such as a 404, a 413, a 503 or another 409, is failed and settles the key", async () => {
   for (const [status, kind] of [
     [409, "list-shared"],
     [409, "source-not-uploaded"],

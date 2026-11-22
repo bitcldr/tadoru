@@ -248,8 +248,8 @@ test("a failed read of a settings file throws its problem", async () => {
   })
 })
 
-// 07-server-state.md, "A page opened again, and drafts": the form of a page opened again starts
-// from a read of this visit, so it shows its loading state until that read lands.
+// The form of a page opened again starts from a read of this visit, so it shows
+// its loading state until that read lands.
 test("a settings page opened again finds no answer of its last visit", async () => {
   const client = makeQueryClient()
   let revision = 41

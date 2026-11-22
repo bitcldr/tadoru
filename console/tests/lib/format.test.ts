@@ -44,8 +44,8 @@ test("formatDuration gives tenths of a millisecond below 1 ms", () => {
   assert.equal(formatDuration(450, "en"), "0.5 ms")
 })
 
-// Decision 146 of the maintainer: "0.0 ms" would say that an answer took no
-// time, so a time under 0.05 ms, 0 included, gives "<0.1 ms".
+// "0.0 ms" would say that an answer took no time, so a time under 0.05
+// ms, 0 included, gives "<0.1 ms".
 test("formatDuration gives <0.1 ms for a time that rounds to 0.0 ms", () => {
   assert.equal(formatDuration(0, "en"), "<0.1 ms")
   assert.equal(formatDuration(30, "en"), "<0.1 ms")

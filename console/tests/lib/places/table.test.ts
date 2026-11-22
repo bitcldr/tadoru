@@ -190,8 +190,8 @@ test("no list gives no zone", () => {
   assert.deepEqual(zonePlaces([], "admin", t), [])
 })
 
-// docs/07-parity/01-new-settings.md, "The secret". The box finds each secret as it finds a field,
-// right after the field that it follows, and opens it on its tab.
+// The box finds each secret as it finds a field, right after the field
+// that it follows, and opens it on its tab.
 test("each secret has one place right after the field that it follows, on the tab of its section", () => {
   const settings = placeEntries().filter((entry) => entry.kind === "setting")
   for (const secret of SECRETS) {

@@ -1,5 +1,4 @@
-// The rules of "Add a public forwarder" (docs/07-parity/02-forwarders.md, "The button", "The
-// picker" and "The picker of a forward by name").
+// The rules of "Add a public forwarder".
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
@@ -291,8 +290,8 @@ test("an add keeps the old lines, and adds only the entries that the input does 
 })
 
 // The catalog writes each plain entry as the field shows a saved one, with its port, such as
-// 9.9.9.9:53 and [2620:fe::fe]:53 (server 11.05 task 25). So an add of a service that the list
-// holds already adds nothing, and an add of a service that the list holds in part adds the rest.
+// 9.9.9.9:53 and [2620:fe::fe]:53. So an add of a service that the list holds already adds
+// nothing, and an add of a service that the list holds in part adds the rest.
 test("an add of a service already in the list, written as the server shows it, adds nothing", () => {
   const shown = "9.9.9.9:53\n149.112.112.112:53\n[2620:fe::fe]:53"
   assert.deepEqual(outcomeOfUse("forwarders", { list: shown }, QUAD9, "udp", "add"), {

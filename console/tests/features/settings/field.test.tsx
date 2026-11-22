@@ -299,8 +299,8 @@ test("a viewer sees the words of each pick of a set, and an empty set says None 
   assert.equal(screen.queryByText(words("settings.set.none")) !== null, true)
 })
 
-// What the form gives each row, on the pages of the settings: the mark of a change from changedKeys
-// (CA-A2-002), the row that a refusal names, and the line of an inherited value from
+// What the form gives each row, on the pages of the settings: the mark of a change from
+// changedKeys, the row that a refusal names, and the line of an inherited value from
 // inheritedPhrase. The server holds the file of the page, and a PATCH gives refusal where a test
 // sets one.
 function playFile(file: "server" | "node", start: Record<string, unknown>) {

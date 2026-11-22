@@ -1,5 +1,5 @@
-// 07-server-state.md, "A page opened again, and drafts". A new answer of the query of a settings
-// file lands under the draft of the form.
+// A new answer of the query of a settings file lands under the draft of
+// the form.
 import assert from "node:assert/strict"
 import { afterEach, test } from "node:test"
 
@@ -213,8 +213,8 @@ test("the dry run sends the body with the guard of the save, and marks nothing",
   stop()
 })
 
-// docs/07-parity/02-forwarders.md, "The read": the picker reads the catalog under its key while it
-// is open, and the query does not poll. A problem of the read is the error of the query.
+// The picker reads the catalog under its key while it is open, and the query does not
+// poll. A problem of the read is the error of the query.
 test("forwarderCatalogQuery reads the catalog under keys.forwarderCatalog with no poll", async () => {
   const catalog = [{ id: "quad9-secure", service: "Quad9", operator: "Quad9", in_use: [] }]
   const { calls, send } = stubFetch(() => json(catalog))
@@ -228,8 +228,8 @@ test("forwarderCatalogQuery reads the catalog under keys.forwarderCatalog with n
   await assert.rejects(makeQueryClient().fetchQuery(failing), (error: { status?: number }) => error.status === 500)
 })
 
-// docs/07-parity/01-new-settings.md, "The secret". The state of the secrets and the health, both
-// watched. The test counts the reads of the health.
+// The state of the secrets and the health, both watched. The test
+// counts the reads of the health.
 async function secretsPage(send: typeof fetch) {
   session.set({ identity: { id: "1", user: "dana", role: "admin" }, csrf: "token-1" })
   const client = makeQueryClient()

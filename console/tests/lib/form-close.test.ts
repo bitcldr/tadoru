@@ -103,7 +103,7 @@ test("a view gives a back only with onBack, and backLoses alone changes nothing"
   assert.equal(backOf(true, true), "backLoses")
 })
 
-test("without onBack, each step of Cancel and of a close stays as ADR-049.4 says", () => {
+test("without onBack, each step of Cancel and of a close stays as a form drawer closes", () => {
   for (const edited of [true, false]) {
     for (const state of ["idle", "armed"] as const) {
       for (const sending of [true, false]) {

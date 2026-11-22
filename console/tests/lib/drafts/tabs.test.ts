@@ -103,8 +103,8 @@ test("a tab with an edit is marked changed", () => {
   })
 })
 
-// CA-A2-002: an edit of the layout of an access list alone, such as a new
-// empty row, changes nothing, so its tab has no mark. A deny row has one.
+// An edit of the layout of an access list alone, such as a new empty row,
+// changes nothing, so its tab has no mark. A deny row has one.
 test("an empty access row alone gives no tab mark", () => {
   const draft = newDraft({ allow_recursion: ["10.0.0.0/8"] }, serverTag(41))
   const empty = editDraft(draft, "allow_recursion", '[{"deny":false,"entry":"10.0.0.0/8"},{"deny":false,"entry":""}]')

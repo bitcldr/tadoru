@@ -207,8 +207,8 @@ test("clear with an older generation keeps the newer session", () => {
   assert.equal(get(), null)
 })
 
-// ADR-003: the session lives in memory only. The scan covers the same tree
-// as the scan for fetch, because the session also reaches contexts/ and
+// The session lives in memory only. The scan covers the same tree as
+// the scan for fetch, because the session also reaches contexts/ and
 // components/. The one exception is the key "theme" in lib/theme.ts.
 test("no code of the console uses localStorage, sessionStorage or indexedDB", () => {
   const files = sourceFiles().filter((path) => !path.endsWith(".d.ts"))

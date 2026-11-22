@@ -345,9 +345,9 @@ test("afterSave keeps a null picked during the save of another value", () => {
   assert.equal(changes[0]?.new, null)
 })
 
-// docs/07-parity/01-new-settings.md, "The access list": an edit of the
-// layout of the rows alone, which editDraft keeps while the user types, goes
-// with the save, because the saved value is the value that it gives.
+// An edit of the layout of the rows alone, which editDraft keeps while the
+// user types, goes with the save, because the saved value is the value that
+// it gives.
 const ACCESS_BASE = { allow_recursion: ["10.0.0.0/8"] }
 
 function savedAccess(input: string) {
@@ -372,9 +372,9 @@ test("afterSave of saved drops an empty row that the save did not send", () => {
   assert.deepEqual(after.conflicts, [])
 })
 
-// Decision 395: the save drops an edit of the layout alone only for the
-// settings of its body. A new empty row of a list that the save did not send
-// stays on the screen.
+// The save drops an edit of the layout alone only for the settings of its
+// body. A new empty row of a list that the save did not send stays on the
+// screen.
 test("afterSave of saved keeps an empty row of a list that the body did not send", () => {
   let draft = newDraft({ ...ACCESS_BASE, name: "dns1" }, serverTag(41))
   const rows = '[{"deny":false,"entry":"10.0.0.0/8"},{"deny":false,"entry":""}]'

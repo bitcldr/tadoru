@@ -236,8 +236,8 @@ test("matchesPattern matches one part of the path for each $ part", () => {
   assert.equal(matchesPattern("/cache/", "/cache-old/"), false)
 })
 
-// ADR-047: the old address of a zone opens /zones/<id>/, and a zone whose id
-// is "zone" still opens at /zones/zone/.
+// The old address of a zone opens /zones/<id>/, and a zone whose id is
+// "zone" still opens at /zones/zone/.
 test("oldZoneAddress gives the id of an old address of a zone, and null for any other", () => {
   assert.equal(oldZoneAddress({ id: "zone" }, { id: "home-arpa" }), "home-arpa")
   assert.equal(oldZoneAddress({ id: "zone" }, { id: "zone" }), "zone")
@@ -246,8 +246,9 @@ test("oldZoneAddress gives the id of an old address of a zone, and null for any 
   assert.equal(oldZoneAddress({ id: "home-arpa" }, { id: "other" }), null)
 })
 
-// ADR-047: the route of a zone sends an old address to the path of its zone, in place of the old
-// entry of the history, and the new address is not sent on again.
+// The route of a zone sends an old address to the path of its zone, in
+// place of the old entry of the history, and the new address is not
+// sent on again.
 test("zoneRedirect sends an old address of a zone to the path of its zone, once", () => {
   const target = zoneRedirect({ id: "zone" }, { id: "home-arpa" })
   assert.deepEqual(target, { to: "/zones/$id/", params: { id: "home-arpa" }, replace: true })

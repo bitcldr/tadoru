@@ -1,6 +1,6 @@
-// 07-server-state.md, "The client". The interceptors and call of lib/api/client.ts, on
-// the one client that the generator makes. This file loads the generated client, as the route
-// functions of lib/api/ do, so it can send calls that no moved route sends yet.
+// The interceptors and call of lib/api/client.ts, on the one client that the generator makes.
+// This file loads the generated client, as the route functions of lib/api/ do, so it can send
+// calls that no moved route sends yet.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { join, relative, sep } from "node:path"
@@ -328,7 +328,7 @@ test("a break in the middle of the body gives the network problem", async () => 
   assert.equal(result.problem.detail, "connection reset")
 })
 
-// ADR-023.4: an abort gives the network problem, also after the answer started.
+// An abort gives the network problem, also after the answer started.
 test("an abort in the middle of the body gives the network problem", async () => {
   const controller = new AbortController()
   const send = cutBody((body, request) => {
@@ -340,8 +340,9 @@ test("an abort in the middle of the body gives the network problem", async () =>
   assert.equal(result.problem.type, NETWORK_PROBLEM_TYPE)
 })
 
-// ADR-023.4: a 503 cut by the deadline while the server still writes stays unknown, so the save
-// sends it again. So a cut in the body of a failure is a network problem too.
+// A 503 cut by the deadline while the server still writes stays unknown, so
+// the save sends it again. So a cut in the body of a failure is a network
+// problem too.
 test("a break or an abort in the middle of the body of a failure gives the network problem", async () => {
   const failure = (status: number) => ({ status, headers: { "content-type": "application/problem+json" } })
   const cut = cutBody((body) => body.error(new Error("connection reset")), failure(503))

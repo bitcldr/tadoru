@@ -123,8 +123,8 @@ function fieldOf(key: string): Field {
   return found
 }
 
-// CA-A-004: "Your value" of an access input that does not parse shows its
-// rows as typed, with ! before a deny entry, and never the JSON of the draft.
+// "Your value" of an access input that does not parse shows its rows as
+// typed, with ! before a deny entry, and never the JSON of the draft.
 test("mineShown gives the value that the save sends, or the input as typed", () => {
   const list = fieldOf("allow_recursion")
   const typed = '[{"deny":false,"entry":"10.0.0.0/8"},{"deny":true,"entry":"!10.1.0.0/16"},{"deny":false,"entry":" "}]'
@@ -138,8 +138,7 @@ test("mineShown gives the value that the save sends, or the input as typed", () 
       ],
     },
   })
-  // An allow row with a typed ! stays an allow line, with the entry as typed
-  // (CA-A2-001).
+  // An allow row with a typed ! stays an allow line, with the entry as typed.
   const allow = '[{"deny":false,"entry":"!10.1.0.0/16"}]'
   assert.deepEqual(mineShown(list, allow).shape, {
     kind: "access",

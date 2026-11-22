@@ -35,7 +35,8 @@ test("each key of the table has the text of the table", () => {
   }
 })
 
-// The feature file cannot write the Command sign (04-doc-style.md, rule 1).
+// The feature file cannot write the Command sign: the docs use no character
+// that a keyboard cannot type.
 test("the keys of the shortcut on a Mac are the Command sign and K", () => {
   assert.equal(english("searchBox.keysMac"), "⌘K")
 })

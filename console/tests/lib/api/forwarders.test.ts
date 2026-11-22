@@ -1,5 +1,4 @@
-// docs/07-parity/02-forwarders.md, "The read": GET /api/forwarders/catalog, the public forwarders
-// of the picker.
+// GET /api/forwarders/catalog, the public forwarders of the picker.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 

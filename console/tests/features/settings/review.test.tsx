@@ -197,8 +197,9 @@ test("the entries of a list keep no indent for a viewer and in a conflict", () =
   )
 })
 
-// PX-A-003: the form gives the review its fields with their rules, so a set shows its old and its
-// new words in the order of the schema, not in the order of the file.
+// The form gives the review its fields with their rules, so a set shows
+// its old and its new words in the order of the schema, not in the
+// order of the file.
 test("the review of a page shows the words of a set in the order of the schema", async () => {
   const user = userEvent.setup()
   serve((request, path) => {

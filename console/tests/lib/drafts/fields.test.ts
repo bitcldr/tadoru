@@ -274,10 +274,9 @@ for (const file of FILES) {
   })
 }
 
-// A setting that takes the value of another setting while the file leaves
-// it out names that setting (docs/07-parity/01-new-settings.md, "The value
-// that another setting gives"). rules.test.ts holds it to no default in the
-// read schema.
+// A setting that takes the value of another setting while the file
+// leaves it out names that setting. rules.test.ts holds it to no
+// default in the read schema.
 const INHERITS: Record<string, string> = {
   forwarder_timeout_ms: "upstream_timeout_ms",
   forwarder_retries: "max_retries",
@@ -330,9 +329,8 @@ test("blocking.toml has its 18 single settings, and no field for the four lists"
   )
 })
 
-// The setting Blocking of docs/07-parity/03-blocklists.md: a switch of
-// BlockingPatch, alone in the first section of the first tab, with the
-// default on from Blocking.
+// The setting Blocking: a switch of BlockingPatch, alone in the first
+// section of the first tab, with the default on from Blocking.
 test("enabled is a switch of BlockingPatch, first in the tab Answers", () => {
   const [first] = TABS.blocking
   assert.equal(first?.id, "answers")
@@ -349,8 +347,8 @@ test("enabled is a switch of BlockingPatch, first in the tab Answers", () => {
   assert.equal(ruled.restart, false)
 })
 
-// 07.01 task 8a: the section "Message size over UDP" of the tab Resolving,
-// right after Upstreams, holds the two sizes of EDNS, each in bytes.
+// The section "Message size over UDP" of the tab Resolving, right after
+// Upstreams, holds the two sizes of EDNS, each in bytes.
 test("the section payload holds the two EDNS sizes in bytes, after Upstreams on the tab Resolving", () => {
   const resolving = TABS.server.find((group) => group.id === "resolving")
   assert.deepEqual(resolving?.sections, ["resolution", "upstreams", "payload", "forwarding"])
@@ -364,10 +362,9 @@ test("the section payload holds the two EDNS sizes in bytes, after Upstreams on 
   )
 })
 
-// 07.01 tasks 8b and 8c: the section "Connections and buffers" of the tab
-// Listening, right after Listeners, holds the three waits of a TCP connection
-// in seconds, the backlog of TCP with no unit, and the two buffers of UDP in
-// KiB.
+// The section "Connections and buffers" of the tab Listening, right after
+// Listeners, holds the three waits of a TCP connection in seconds, the
+// backlog of TCP with no unit, and the two buffers of UDP in KiB.
 test("the section sockets holds the TCP waits, the backlog and the UDP buffers, after Listeners on the tab Listening", () => {
   const listening = TABS.node.find((group) => group.id === "listening")
   assert.deepEqual(listening?.sections, ["identity", "listeners", "sockets", "whoCanAsk", "proxy", "outboundProxy"])
@@ -385,10 +382,10 @@ test("the section sockets holds the TCP waits, the backlog and the UDP buffers, 
   )
 })
 
-// 07.01 task 14: the section "Outbound proxy" of the tab Listening, right
-// after Behind a proxy, holds the address, the set of the requests, the hosts
-// that go direct and the user. The password of the user is the secret right
-// after the user, and no setting of the section waits for a restart.
+// The section "Outbound proxy" of the tab Listening, right after Behind a
+// proxy, holds the address, the set of the requests, the hosts that go direct
+// and the user. The password of the user is the secret right after the user,
+// and no setting of the section waits for a restart.
 test("the section outboundProxy holds the proxy, its set, its bypass and its user, after Behind a proxy", () => {
   const listening = TABS.node.find((group) => group.id === "listening")
   assert.equal(listening?.sections.at(-1), "outboundProxy")
@@ -426,9 +423,9 @@ test("a set is exactly an array whose items have closed words", () => {
   }
 })
 
-// 07.01 task 10a: "Rate limits" ends with the window in minutes and the
-// network of a client as text, whose lengths the server checks. Task 10b puts
-// the bar of UDP right after the bar that it takes while it is not set.
+// "Rate limits" ends with the window in minutes and the network of a client as
+// text, whose lengths the server checks. The bar of UDP goes right after the
+// bar that it takes while it is not set.
 test("the section rateLimits ends with the window in minutes and the network of a client as text", () => {
   const limits = fieldsOf("server").filter((field) => field.section === "rateLimits")
   assert.deepEqual(
@@ -640,9 +637,9 @@ test("limitsPhrase gives a field that inherits its range and no default", () => 
   ])
 })
 
-// 07.01 task 4: decision 363 makes forwarder_concurrency a whole number, so
-// the range and the default come from the schema, and a later server that
-// allows 3 needs no change of the form.
+// forwarder_concurrency is a whole number, so the range and the default
+// come from the schema, and a later server that allows 3 needs no change
+// of the form.
 test("forwarder_concurrency is a whole number with no unit, right after forwarder_retries", () => {
   const field = fieldOf("forwarder_concurrency")
   assert.equal(field.file, "server")
@@ -661,8 +658,8 @@ test("limitsPhrase gives forwarder_concurrency the range 1 to 2 of the server, t
   ])
 })
 
-// 07.01 task 5: recursion_parallel is a count of 1 to 3, so the range and the
-// default come from the schema, as for forwarder_concurrency.
+// recursion_parallel is a count of 1 to 3, so the range and the default
+// come from the schema, as for forwarder_concurrency.
 test("recursion_parallel is a whole number with no unit, right after hedge", () => {
   const field = fieldOf("recursion_parallel")
   assert.equal(field.file, "server")
@@ -681,8 +678,8 @@ test("limitsPhrase gives recursion_parallel the range 1 to 3 of the server, then
   ])
 })
 
-// 07.01 task 11: http_help_page is a switch of the server 11.07 task 4, on by
-// default, with no restart, after "Tell clients about encrypted DNS".
+// http_help_page is a switch, on by default, with no restart, after
+// "Tell clients about encrypted DNS".
 test("http_help_page is a switch that is on by default, right after advertise_encrypted", () => {
   const field = fieldOf("http_help_page")
   assert.equal(field.file, "node")
@@ -695,10 +692,10 @@ test("http_help_page is a switch that is on by default, right after advertise_en
   assert.equal(keys.indexOf("http_help_page"), keys.indexOf("advertise_encrypted") + 1)
 })
 
-// 07.01 task 1: the two switches of the log of server 11.04 tasks 12 and 13
-// sit after "Log format", and the section "Log file" of task 11 follows
-// "Logging and metrics" on the tab Logging and clock. No setting of the log
-// has the restart mark, because a revision applies each one at once.
+// The two switches of the log sit after "Log format", and the section "Log
+// file" follows "Logging and metrics" on the tab Logging and clock. No
+// setting of the log has the restart mark, because a revision applies each
+// one at once.
 test("the log switches follow log_format, and the section logFile follows logging on the tab Logging and clock", () => {
   const logging = TABS.node.find((group) => group.id === "loggingAndClock")
   assert.deepEqual(logging?.sections, ["logging", "logFile", "clock"])
@@ -730,10 +727,10 @@ test("limitsPhrase gives the days of log files 0 to 365, and their room 16 to 65
   ])
 })
 
-// 07.01 task 2: the section "Query log store" follows "Disk and API" on its
-// tab. The place is a choice of the two closed words of the
-// schema, and the room is a whole number in MiB. Both carry the restart mark,
-// because a change of either waits for a restart.
+// The section "Query log store" follows "Disk and API" on its tab. The place
+// is a choice of the two closed words of the schema, and the room is a whole
+// number in MiB. Both carry the restart mark, because a change of either
+// waits for a restart.
 test("the section store follows diskAndApi, with the place and the room of the query log, both marked for a restart", () => {
   const disk = TABS.node.find((group) => group.id === "diskAndApi")
   assert.deepEqual(disk?.sections.slice(0, 2), ["diskAndApi", "store"])
@@ -805,9 +802,9 @@ test("limitsPhrase gives each TCP wait the range of the server in seconds, then 
   }
 })
 
-// 11.06 task 12: the server applies the backlog and the buffers to the
-// sockets that run, so none has the restart mark. A buffer has no default in
-// the schema, because the kernel gives the size while the file leaves it out.
+// The server applies the backlog and the buffers to the sockets that run, so
+// none has the restart mark. A buffer has no default in the schema, because
+// the kernel gives the size while the file leaves it out.
 test("limitsPhrase gives the backlog its range and default, and each UDP buffer its range in KiB alone", () => {
   const backlog = fieldOf("tcp_backlog")
   assert.equal(backlog.restart, false)
@@ -827,8 +824,8 @@ test("limitsPhrase gives the backlog its range and default, and each UDP buffer 
   }
 })
 
-// docs/07-parity/01-new-settings.md, "The secret". A secret is no setting of node.toml, so the test
-// holds its name to the closed set of the secret routes (SecretName), and never to NodePatch.
+// A secret is no setting of node.toml, so the test holds its name to the closed set of the
+// secret routes (SecretName), and never to NodePatch.
 test("each name of SECRETS is in the closed set of the secret routes, once, and no secret is a field or a setting", () => {
   const names = SECRETS.map((secret) => secret.name)
   const closed = (fixture.components.schemas as unknown as Record<string, { enum?: string[] }>).SecretName?.enum ?? []
@@ -857,8 +854,8 @@ test("tls_pkcs12_file is a text field right after tls_private_key_file, and its 
   assert.equal(SECRETS.find((secret) => secret.name === "tls_pkcs12_password")?.after, "tls_pkcs12_file")
 })
 
-// 07.01 task 13b: console_http3 of server 11.07 task 20 is a switch right after console_listen,
-// off by default. Unlike console_listen, the console can change it: the doors over TCP stay.
+// console_http3 is a switch right after console_listen, off by default. Unlike
+// console_listen, the console can change it: the doors over TCP stay.
 test("console_http3 is a switch that the console can change, right after console_listen", () => {
   const field = fieldOf("console_http3")
   assert.equal(field.file, "node")
@@ -872,8 +869,8 @@ test("console_http3 is a switch that the console can change, right after console
   assert.equal(keys.indexOf("console_http3"), keys.indexOf("console_listen") + 1)
 })
 
-// 07.01 task 15: the section "Updates" of server 11.09 task 7 ends the tab Disk and API, after
-// "Query log store". Both settings are switches, off by default, with no restart mark.
+// The section "Updates" ends the tab Disk and API, after "Query log store". Both
+// settings are switches, off by default, with no restart mark.
 test("the section updates follows store on the tab Disk and API, with two switches that are off", () => {
   assert.deepEqual(TABS.node.find((group) => group.id === "diskAndApi")?.sections, ["diskAndApi", "store", "updates"])
   for (const key of ["update_check", "update_prereleases"]) {
@@ -887,9 +884,9 @@ test("the section updates follows store on the tab Disk and API, with two switch
   }
 })
 
-// 07.01 task 13a: tls_self_signed is a switch of the server 11.07 task 18, off by default, with no
-// restart. It is the last source of the certificate, so it follows the PKCS #12 file, and the
-// password of that file still comes right after the file.
+// tls_self_signed is a switch, off by default, with no restart. It is the last source of the
+// certificate, so it follows the PKCS #12 file, and the password of that file still comes
+// right after the file.
 test("tls_self_signed is a switch that is off by default, right after tls_pkcs12_file", () => {
   const field = fieldOf("tls_self_signed")
   assert.equal(field.file, "node")
@@ -912,8 +909,8 @@ test("limitsPhrase gives a set no part, and the list of the hosts that go direct
   ])
 })
 
-// PX-A-004: a text whose schema counts bytes says bytes in its limits, and a
-// text with no x-max-bytes keeps characters.
+// A text whose schema counts bytes says bytes in its limits, and a text
+// with no x-max-bytes keeps characters.
 test("limitsPhrase gives the user of the proxy its range in bytes, not characters", () => {
   const [phrase] = limitsPhrase(fieldOf("outbound_proxy_user"))
   assert.deepEqual(phrase, { key: "settings.limits.bytes.range", values: { least: 1, most: 255 } })

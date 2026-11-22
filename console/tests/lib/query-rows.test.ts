@@ -194,7 +194,8 @@ test("recordTypeInfoKey gives the key of the description of a type by its name, 
   assert.equal(recordTypeInfoKey("OPT"), null)
 })
 
-// Decision 241: each result word has its plain description, which the path panel shows beside it.
+// Each result word has its plain description, which the path panel
+// shows beside it.
 // RESULT_WORDS holds every word that resultOf gives.
 test("each result word has its description", () => {
   // Every source of the generated union, so a source that a newer server adds fails the type check

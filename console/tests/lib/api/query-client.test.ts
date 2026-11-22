@@ -1,4 +1,4 @@
-// 07-server-state.md, "Queries" (ADR-046.6). The defaults of the one cache of queries.
+// The defaults of the one cache of queries.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
