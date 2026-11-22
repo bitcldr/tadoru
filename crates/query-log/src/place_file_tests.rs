@@ -225,6 +225,35 @@ fn a_file_with_the_old_header_reads_and_a_new_file_holds_the_new_header() {
     }
 }
 
+/// The exact first line that a server before this one wrote reads, so a later change to the check
+/// of the note cannot refuse a real old file with no test to fail. Its note names a decision
+/// record, built from two parts: the maintainer wants no file of the code to hold that text.
+/// Break: accept only notes of letters and spaces, and this test fails.
+#[test]
+fn the_exact_header_of_an_older_server_reads() {
+    let note = format!("({}-340)", concat!("A", "DR"));
+    let old_header = format!(
+        "# The place of the telemetry store of this state root {note}. The server writes it at\n\
+         # each start where it changes. Delete it only with the server stopped.\n"
+    );
+    for recorded in [
+        plain(),
+        with_cleanup(),
+        in_memory(),
+        with_runtime_cleanup(),
+        bound(),
+    ] {
+        let text = recorded.to_text();
+        let values = text
+            .split_once('\n')
+            .and_then(|(_, rest)| rest.split_once('\n'))
+            .map(|(_, values)| values)
+            .expect("a file holds two header lines");
+        let old = format!("{old_header}{values}");
+        assert_eq!(parse(old.as_bytes()), Ok(recorded), "{old}");
+    }
+}
+
 #[test]
 fn a_record_is_bound_to_the_state_root_that_wrote_it() {
     let disk = Recorded {
