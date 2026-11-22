@@ -1,5 +1,5 @@
 //! The response time of a range of hours, from the bands of time of its buckets
-//! (`telemetry/latency.rs`).
+//! (`latency.rs`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

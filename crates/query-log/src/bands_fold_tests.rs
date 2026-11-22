@@ -1,5 +1,5 @@
 //! The bands of time in the fold: the band of each time, the blob of each bucket, and what moves it
-//! (`telemetry/bands.rs`).
+//! (`bands.rs`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

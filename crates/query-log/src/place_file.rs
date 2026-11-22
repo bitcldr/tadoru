@@ -608,7 +608,7 @@ pub fn write(state_root: &Path, recorded: &Recorded) -> Result<(), PlaceUnwritte
 
 /// Write `recorded` into the file in the directory that `directory` holds, every step relative to
 /// that descriptor: `telemetry.place.new` with mode 0600, a sync, a rename over the file and a sync
-/// of the directory, as [`write`] does by a path. A restore writes through the state root that it
+/// of the directory, as [`write()`] does by a path. A restore writes through the state root that it
 /// pinned, so a root moved or swapped after its check takes no write.
 /// `shown` names the state root in the errors and keys the failures of a test.
 pub fn write_through(

@@ -335,7 +335,7 @@ pub(in crate::control) const MIGRATION_23: &str = "
 
 /// The pages that one chunk of [`give_back`] frees: 16 MiB at the page of 4 KiB, so the
 /// write-ahead log holds one chunk at a time, as the give-back of the query log does
-/// (`telemetry/room.rs`).
+/// (`room.rs` of `query-log`).
 const GIVE_BACK_PAGES: u64 = 4096;
 
 /// After migration 23 commits, outside its transaction: give the pages of the old table back to

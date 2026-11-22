@@ -1,4 +1,4 @@
-//! The fold of the hours on a snapshot of its own (`telemetry/folding.rs`): the thread reads, the
+//! The fold of the hours on a snapshot of its own (`folding.rs`): the thread reads, the
 //! writer goes on writing rows, and a publication writes only what is still true.
 //!
 //! The tests turn a [`Folding`] by hand on the connection of a [`Log`], as the writer loop does,

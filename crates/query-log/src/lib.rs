@@ -10454,7 +10454,7 @@ fn write_top(
 /// inserted. The current hour is written again at each pass of five minutes, and a delete and an
 /// insert of the whole list left a hole of the old rows in each pass of these rowid tables. The
 /// holes took about 330 bytes an hour more in the worst case, past the budget of the counts, a 24th
-/// of `Retention::COUNTS_PER_DAY` (`telemetry/budget_tests.rs`).
+/// of `Retention::COUNTS_PER_DAY` (`budget_tests.rs`).
 fn write_tally(
     connection: &Connection,
     hour: i64,
