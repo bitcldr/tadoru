@@ -34,6 +34,8 @@ thiserror.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+# The manifests that `tests/boundary.rs` reads, which holds the crates that the query path builds.
+toml.workspace = true
 # The bench of the cached path (`benches/cached_path.rs`), which `harness = false` runs itself.
 criterion.workspace = true
 # The count of allocations of the budget test (`tests/allocations.rs`, decision 869).
