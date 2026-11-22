@@ -1,7 +1,6 @@
-//! The way out of a thaw that no frame from its head reaches past its row (task 13f of
-//! `01-serial-witness.md`, ADR-312, R-W10-003, R-W102-003): the thaw with the server stopped, which
-//! holds no witness, and the `SerialMove` of the next start. A reset comes first where the history
-//! has no room.
+//! The way out of a thaw that no frame from its head reaches past its row: the thaw with the server
+//! stopped, which holds no witness, and the `SerialMove` of the next start. A reset comes first
+//! where the history has no room.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::generation::{kept_frozen_journal, records_at, running, seat_row, zone_files};
@@ -138,10 +137,10 @@ fn a_thaw_with_a_spent_history_lands_after_a_reset() {
 }
 
 /// `Exhausted` where W lies 2^31 - 1 ahead of H, with F = H, which a crash of a bump to the last
-/// serial one frame from H leaves (R-W10A-002): the thaw names the reset and then the thaw with the
-/// server stopped, and so does the stop of the start. Both, and a start, serve the zone past W. The
-/// control: the reset alone, a start and a thaw in the server, which is refused with the words of
-/// a thaw out of reach. Break: give the reset alone for this case.
+/// serial one frame from H leaves: the thaw names the reset and then the thaw with the server
+/// stopped, and so does the stop of the start. Both, and a start, serve the zone past W. The
+/// control: the reset alone, a start and a thaw in the server, which is refused with the words of a
+/// thaw out of reach. Break: give the reset alone for this case.
 #[test]
 fn a_thaw_with_a_spent_history_out_of_reach_needs_the_reset_and_the_stopped_thaw() {
     for whole in [false, true] {
@@ -186,11 +185,11 @@ fn a_thaw_with_a_spent_history_out_of_reach_needs_the_reset_and_the_stopped_thaw
     }
 }
 
-/// W lies 2^31 - 1 behind H, and W is not F (W13P-004): a thaw with the server stopped keeps H, and
-/// the first start stops the zone with `witness-bound`, since H lies past the bound from F. After a
-/// reset, the second start serves H. The control: W = F, where the first start serves H. The zone
-/// is made with the server stopped, since a generation that holds the witness refuses a candidate
-/// past the bound. Break: a reset that keeps F, and the second start still stops the zone.
+/// W lies 2^31 - 1 behind H, and W is not F: a thaw with the server stopped keeps H, and the first
+/// start stops the zone with `witness-bound`, since H lies past the bound from F. After a reset,
+/// the second start serves H. The control: W = F, where the first start serves H. The zone is made
+/// with the server stopped, since a generation that holds the witness refuses a candidate past the
+/// bound. Break: a reset that keeps F, and the second start still stops the zone.
 #[test]
 fn a_thaw_behind_a_row_far_from_its_first_serial_takes_two_rounds() {
     for gap in [5u32, 0] {
@@ -291,12 +290,12 @@ fn refused_with<T: std::fmt::Debug>(
     }
 }
 
-/// A frozen zone at H = 0 behind a fenced row at F = 0 and W = 2^31 - 1 (R-W13-C3): no raise has
-/// room, so `accept` and `raise` both name the reset, then the thaw with the server stopped, and a
-/// start. Run in that order, the zone serves past W. The control: the same zone behind a fenced row
-/// at W = 100, where both name a raise from 101 to 2^31 - 2, a start and the thaw, and run in that
-/// order the zone serves (A2). Break: name the thaw and then accept for the frozen zone behind its
-/// row, as before, and the printed way out never lifts the fence.
+/// A frozen zone at H = 0 behind a fenced row at F = 0 and W = 2^31 - 1: no raise has room, so
+/// `accept` and `raise` both name the reset, then the thaw with the server stopped, and a start.
+/// Run in that order, the zone serves past W. The control: the same zone behind a fenced row at W =
+/// 100, where both name a raise from 101 to 2^31 - 2, a start and the thaw, and run in that order
+/// the zone serves. Break: name the thaw and then accept for the frozen zone behind its row, as
+/// before, and the printed way out never lifts the fence.
 #[test]
 fn a_frozen_zone_behind_a_fenced_row_gets_a_way_out_that_lands() {
     for spent in [false, true] {
@@ -359,7 +358,7 @@ fn a_frozen_zone_behind_a_fenced_row_gets_a_way_out_that_lands() {
 }
 
 /// A `raise` of a row with no room past it, W = F + 2^31 - 2, names the reset, and not a highest
-/// serial behind W (A1). The reset and the raise then land. The control: W = F + 2^31 - 3, where the
+/// serial behind W. The reset and the raise then land. The control: W = F + 2^31 - 3, where the
 /// raise to W + 1 is taken at once. Break: name F + 2^31 - 2 as the highest serial, which lies
 /// behind W.
 #[test]
@@ -392,11 +391,11 @@ fn a_raise_with_no_room_names_the_reset() {
     }
 }
 
-/// `raise_room` gives exactly the serials that a raise past a row takes: ahead of W, with room
-/// for one more serial inside the bound from F, and one thaw frame from H where the zone is frozen.
-/// Over hand cases across the wrap of 2^32, W behind H among them, and a seeded sample with
-/// serials near each edge (R-W13-C3). Break: start the range at W + 1 alone, and a row behind H
-/// across the wrap gives no range.
+/// `raise_room` gives exactly the serials that a raise past a row takes: ahead of W, with room for
+/// one more serial inside the bound from F, and one thaw frame from H where the zone is frozen.
+/// Over hand cases across the wrap of 2^32, W behind H among them, and a seeded sample with serials
+/// near each edge. Break: start the range at W + 1 alone, and a row behind H across the wrap gives
+/// no range.
 #[test]
 fn the_room_of_a_raise_is_exactly_the_serials_that_it_takes() {
     let takes = |first: u32, witness: u32, head: Option<u32>, serial: u32| {
@@ -453,9 +452,9 @@ fn the_room_of_a_raise_is_exactly_the_serials_that_it_takes() {
 }
 
 /// A frozen zone whose row lies behind its head across the wrap of 2^32, H = 3 and F = W = 2^32 -
-/// 5, takes a `raise` to H + 1, which the old room refused with the reset (R-W13-C3). Run to the
-/// end, a start and the thaw serve the zone past the raised serial. The control: the row at H,
-/// which takes the same raise. Break: start the range at W + 1, and the raise is refused.
+/// 5, takes a `raise` to H + 1, which the old room refused with the reset. Run to the end, a start
+/// and the thaw serve the zone past the raised serial. The control: the row at H, which takes the
+/// same raise. Break: start the range at W + 1, and the raise is refused.
 #[test]
 fn a_raise_past_a_row_behind_the_head_across_the_wrap_lands() {
     for witness in [u32::MAX - 4, 3] {
@@ -475,11 +474,11 @@ fn a_raise_past_a_row_behind_the_head_across_the_wrap_lands() {
 }
 
 /// A zone made over a kept journal frozen at H, where its apex served W = H + 2^31 - 1 from F = H,
-/// has no room past W (R-W13-C3): the refusal names the zone made with the server stopped, then
-/// the reset, then the thaw with the server stopped, and a start. Run in that order, the zone
-/// serves past W. The control: F = H + 100, whose refusal names no reset, and whose way out, the
-/// zone made and thawed with the server stopped and a start, serves too. Break: name the thaw and
-/// the start alone where there is no room, and that start stops the zone at the bound.
+/// has no room past W: the refusal names the zone made with the server stopped, then the reset,
+/// then the thaw with the server stopped, and a start. Run in that order, the zone serves past W.
+/// The control: F = H + 100, whose refusal names no reset, and whose way out, the zone made and
+/// thawed with the server stopped and a start, serves too. Break: name the thaw and the start alone
+/// where there is no room, and that start stops the zone at the bound.
 #[test]
 fn a_zone_made_over_a_frozen_journal_with_no_room_lands_by_its_way_out() {
     for first in [H, H + 100] {

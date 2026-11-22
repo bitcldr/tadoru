@@ -1,5 +1,4 @@
-//! The steps of a statement of a freeze state, and what it reports (task 15d of
-//! `01-serial-witness.md`, ADR-315, W15P-001).
+//! The steps of a statement of a freeze state, and what it reports.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::freeze::{ahead_by_five, example_journal};
@@ -123,8 +122,8 @@ fn a_statement_that_it_is_frozen_appends_one_freeze_frame() {
 /// Over a journal that ends in a freeze that stands, `--frozen-at` writes no frame and binds the
 /// freeze where it stands: its command is `activated` and holds no place, the place of the freeze
 /// stays with the command that wrote it, the journal keeps its octets, and its highest sequence
-/// reaches the freeze. A fault just before its transaction leaves no row, and one just after
-/// leaves it `activated`, never `failed` (W15P-001).
+/// reaches the freeze. A fault just before its transaction leaves no row, and one just after leaves
+/// it `activated`, never `failed`.
 #[cfg(debug_assertions)]
 #[test]
 fn a_statement_over_a_freeze_that_stands_writes_no_frame_and_takes_no_place() {
@@ -179,11 +178,11 @@ fn stop_at_start(dir: &tempfile::TempDir, now: i64) -> Option<String> {
 
 /// What a statement reports of the next start, from the row of the apex as the serial witness holds
 /// it: a row ahead of the zone moves it past the row; a fenced row, a row past the bound, a row
-/// with the mark of a spent history and a lost history with no row each name their stop
-/// and its way out; and a frozen zone behind its row names the thaw with `--serial-bump`. Each stop
-/// is the text that the next start publishes, word for word, since both come from the same
-/// functions (A-002). The controls are the rows at the head of the earlier tests, which serve.
-/// Breaks: a report that reads no row, and a copy of a text that drops a condition of its way out.
+/// with the mark of a spent history and a lost history with no row each name their stop and its way
+/// out; and a frozen zone behind its row names the thaw with `--serial-bump`. Each stop is the text
+/// that the next start publishes, word for word, since both come from the same functions. The
+/// controls are the rows at the head of the earlier tests, which serve. Breaks: a report that reads
+/// no row, and a copy of a text that drops a condition of its way out.
 #[test]
 fn a_statement_reports_each_stop_that_remains() {
     let dir = in_doubt();
@@ -230,13 +229,13 @@ fn a_statement_reports_each_stop_that_remains() {
     }
 }
 
-/// A stop that the replay gives the zone comes before the serial witness in the report (R-W15-001):
-/// the stated zone takes an update that removes a delegation, and a `[[forward]]` to that name,
-/// added as a build before the replay of the check added one, then makes the replay break a check
-/// across the files. The report names that stop, which the next start gives. The control: with no
-/// forward, the zone serves. With a spent history beside the stop of the replay, the report names
-/// both, as the next start does, word for word (R-SP-002). Breaks: a report that reads only the row
-/// of the witness, and one that gives the stop of the replay alone.
+/// A stop that the replay gives the zone comes before the serial witness in the report: the stated
+/// zone takes an update that removes a delegation, and a `[[forward]]` to that name, added as a
+/// build before the replay of the check added one, then makes the replay break a check across the
+/// files. The report names that stop, which the next start gives. The control: with no forward, the
+/// zone serves. With a spent history beside the stop of the replay, the report names both, as the
+/// next start does, word for word. Breaks: a report that reads only the row of the witness, and one
+/// that gives the stop of the replay alone.
 #[test]
 fn a_statement_reports_a_stop_of_the_replay_first() {
     for (forward, spent) in [(true, false), (false, false), (true, true)] {
@@ -273,8 +272,8 @@ fn a_statement_reports_a_stop_of_the_replay_first() {
             );
         }
         drop(manager);
-        // A spent history beside the stop of the replay: the report composes the two as the
-        // start does, word for word (R-SP-002).
+        // A spent history beside the stop of the replay: the report composes the two as the start
+        // does, word for word.
         if spent {
             on_witness(&dir, "UPDATE witness SET spent_at = 100");
         }
@@ -298,10 +297,9 @@ fn a_statement_reports_a_stop_of_the_replay_first() {
 }
 
 /// `--not-frozen` says that an edit of the files of the zone waits in the configuration root, as
-/// the pass of the next start compares the files, since that start takes it in as an edit of a
-/// zone that is not frozen (C-002). The controls: an unchanged root says nothing, and
-/// `--frozen-at` says nothing over the same edit, which then waits for the thaw. Break: a report
-/// that never reads the root.
+/// the pass of the next start compares the files, since that start takes it in as an edit of a zone
+/// that is not frozen. The controls: an unchanged root says nothing, and `--frozen-at` says nothing
+/// over the same edit, which then waits for the thaw. Break: a report that never reads the root.
 #[test]
 fn a_statement_that_it_is_not_frozen_names_an_edit_that_waits() {
     for (edited, stated) in [

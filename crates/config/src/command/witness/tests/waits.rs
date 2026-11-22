@@ -1,5 +1,4 @@
-//! The checks, the lift and the kinds of the wait of a `SerialMove` (task 8c of
-//! `01-serial-witness.md`).
+//! The checks, the lift and the kinds of the wait of a `SerialMove`.
 
 use super::*;
 
@@ -195,9 +194,9 @@ fn a_move_whose_zone_is_at_its_row_lifts_its_wait() {
     }
 }
 
-/// A waiting zone that a generation turns off waits `Off`, and the queue does no work for it,
-/// tick after tick (R-W8-005). The control: the generation that turns it on again serves its text,
-/// so it moves its serial there and ends the wait (D3 of task 9), and the queue has nothing left.
+/// A waiting zone that a generation turns off waits `Off`, and the queue does no work for it, tick
+/// after tick. The control: the generation that turns it on again serves its text, so it moves its
+/// serial there and ends the wait, and the queue has nothing left.
 #[test]
 fn a_waiting_zone_turned_off_takes_no_work_of_the_queue() {
     let (_dir, manager, live) = waiting();
@@ -215,9 +214,9 @@ fn a_waiting_zone_turned_off_takes_no_work_of_the_queue() {
 
 /// A frozen zone behind its row waits `Frozen`, which the queue skips. A bump of the zone with no
 /// edit moves it past its row in the one frame of its thaw, and its generation ends the wait: the
-/// zone serves at once, the queue takes nothing, and the journal ends in the freeze and the thaw
-/// (task 10e, which replaced the wake of R-W8A-007). The control: a plain thaw of the same zone is
-/// refused, names the bump and the serial that it writes, and the zone stays stopped.
+/// zone serves at once, the queue takes nothing, and the journal ends in the freeze and the thaw.
+/// The control: a plain thaw of the same zone is refused, names the bump and the serial that it
+/// writes, and the zone stays stopped.
 #[test]
 fn a_bump_of_a_stopped_frozen_zone_with_no_edit_serves_again() {
     for bump in [true, false] {
@@ -267,8 +266,8 @@ fn a_bump_of_a_stopped_frozen_zone_with_no_edit_serves_again() {
 }
 
 /// A waiting zone that another stop of this process holds gets no journal made again: the checks
-/// come before the repair of a missing journal (R-W8A-002). The control: the same zone with no
-/// other stop gets its missing journal made again before its move.
+/// come before the repair of a missing journal. The control: the same zone with no other stop gets
+/// its missing journal made again before its move.
 #[test]
 fn a_stopped_waiting_zone_gets_no_journal_made_again() {
     for stopped in [true, false] {
@@ -288,9 +287,9 @@ fn a_stopped_waiting_zone_gets_no_journal_made_again() {
     }
 }
 
-/// A row of a change of records that a start left for a later build never settles in this
-/// process, so the move stops its zone with the reason of the row, which names the way out
-/// (R-W8A-004). The control: the same move with no such row does not stop for it.
+/// A row of a change of records that a start left for a later build never settles in this process,
+/// so the move stops its zone with the reason of the row, which names the way out. The control: the
+/// same move with no such row does not stop for it.
 #[test]
 fn a_row_left_for_a_later_build_stops_the_waiting_zone() {
     for held in [true, false] {

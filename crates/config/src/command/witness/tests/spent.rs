@@ -229,12 +229,12 @@ fn a_mark_on_a_row_with_room_stops_its_zone_with_a_warning() {
     }
 }
 
-/// The stop of a spent history that the start reads from the store holds the apex, and no zone id
-/// (R-SP-001). The static zone `lab.test` has the mark on its row. After the restart, a generation
-/// that changes another file keeps the zone stopped, and a generation that moves the id `lab-test`
-/// to another apex serves it there. The control of the first test holds too: a new id at the
-/// marked apex stops. Break: keep the stop by the id of the zone that the start stopped, which
-/// stops `other.test`.
+/// The stop of a spent history that the start reads from the store holds the apex, and no zone id.
+/// The static zone `lab.test` has the mark on its row. After the restart, a generation that changes
+/// another file keeps the zone stopped, and a generation that moves the id `lab-test` to another
+/// apex serves it there. The control of the first test holds too: a new id at the marked apex
+/// stops. Break: keep the stop by the id of the zone that the start stopped, which stops
+/// `other.test`.
 #[cfg(debug_assertions)]
 #[test]
 fn a_spent_history_holds_its_apex_and_not_the_zone_id() {
@@ -284,10 +284,9 @@ fn a_spent_history_holds_its_apex_and_not_the_zone_id() {
 }
 
 /// Where the write of the mark fails and the rows do not read back either, the zone stops with one
-/// reason, the spent history and the failed read together, and a generation keeps that reason
-/// word for word (R-SPA-001). The control: where the rows read back, the reason is the spent
-/// history alone, and a generation keeps it too. Break: two stops with two ways out, which a
-/// generation flips.
+/// reason, the spent history and the failed read together, and a generation keeps that reason word
+/// for word. The control: where the rows read back, the reason is the spent history alone, and a
+/// generation keeps it too. Break: two stops with two ways out, which a generation flips.
 #[cfg(debug_assertions)]
 #[test]
 fn a_spent_zone_keeps_one_reason_when_its_rows_do_not_read_back() {
@@ -321,10 +320,10 @@ fn a_spent_zone_keeps_one_reason_when_its_rows_do_not_read_back() {
 }
 
 /// Where the write of the mark and the read back both fail, the one reason holds the apex, and no
-/// zone id (R-BAT3-001, decision 94). A generation that changes another file keeps that reason
-/// word for word. A generation that deletes `example-test` and makes `b-test` at the spent apex
-/// stops `b-test` with it, and `example-test` made again at another apex serves. Break: the stop by
-/// the zone id, which lets `b-test` serve.
+/// zone id. A generation that changes another file keeps that reason word for word. A generation
+/// that deletes `example-test` and makes `b-test` at the spent apex stops `b-test` with it, and
+/// `example-test` made again at another apex serves. Break: the stop by the zone id, which lets
+/// `b-test` serve.
 #[cfg(debug_assertions)]
 #[test]
 fn a_spent_zone_whose_rows_do_not_read_back_holds_its_apex() {

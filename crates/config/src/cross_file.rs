@@ -1,9 +1,8 @@
 //! The checks that need two files in front of them.
 //!
 //! One file at a time cannot catch everything. `blocking.toml` defines the sources and
-//! `clients.toml` names them, so a group naming a source that does not exist is a mistake
-//! neither file can see alone. Phase 03 left this for the phase where two files first
-//! refer to each other.
+//! `clients.toml` names them, so a group naming a source that does not exist is a mistake neither
+//! file can see alone. This is the check for two files that refer to each other.
 //!
 //! `server.toml` and the zone files are the second such pair. A `[[forward]]` and a zone that
 //! both answer one name are two answers for it, and neither file sees the other.
@@ -113,11 +112,10 @@ enum Cuts {
 
 /// Check `blocking.toml` and `clients.toml` against each other.
 ///
-/// Two checks, one per direction. Every source a group names is a source `blocking.toml`
-/// defines. And every group a pattern rule names is a group `clients.toml` declares. A group
-/// with `sources = "all"` names no source and a rule with no `groups` names no group, so
-/// neither can be wrong, which is the point of leaving them out (`06-client-groups.md`,
-/// `07-regex-rules.md`).
+/// Two checks, one per direction. Every source a group names is a source `blocking.toml` defines.
+/// And every group a pattern rule names is a group `clients.toml` declares. A group with `sources =
+/// "all"` names no source and a rule with no `groups` names no group, so neither can be wrong,
+/// which is the point of leaving them out.
 ///
 /// Both read names. What the two files build together is [`crate::patterns::compile`], which
 /// runs after this, so a rule that names a group with a typo hears about the typo rather than
@@ -192,8 +190,7 @@ pub(crate) enum RunningPlace {
     Asked(state::telemetry::Storage, state::telemetry::Room),
 }
 
-/// The rule of ADR-320 point 3 for a store in memory, judged on the node (ADR-340 point 3, decision
-/// 290, `11-console-parity/04-logs-and-stats.md`, "The rule of ADR-320, judged on the node").
+/// The rule for a store in memory, judged on the node.
 ///
 /// `server.toml` is the same on every node and `node.toml` is not, so the shared file is never
 /// refused for one node. Only a change of the place that `node` asks for, `telemetry_storage` and
@@ -203,10 +200,10 @@ pub(crate) enum RunningPlace {
 /// memory a later `server.toml` outgrew will run with telemetry off, with the reason
 /// that [`state::telemetry::Unfit`] gives, and can still change its other settings.
 ///
-/// The check reads the place that the revision asks for, never the place where the store runs, so
-/// a revision that waits for a restart is judged as the next start runs it. It is not part of
-/// [`check`], which every start and the recovery run: a start will judge the place itself (task
-/// 15), and turn telemetry off where it does not fit, rather than refuse a revision and stop DNS.
+/// The check reads the place that the revision asks for, never the place where the store runs, so a
+/// revision that waits for a restart is judged as the next start runs it. It is not part of
+/// [`check`], which every start and the recovery run: a start judges the place itself, and turns
+/// telemetry off where it does not fit, rather than refuse a revision and stop DNS.
 ///
 /// The refusal names `telemetry_memory_mib` where the change moved the room, with the storage or
 /// alone, and `telemetry_storage` where it moved the storage alone or no revision runs.
@@ -998,11 +995,10 @@ fn endpoint(address: std::net::SocketAddr) -> (std::net::IpAddr, u16, u32) {
 
 /// A `[[forward]]` that a zone of this server's own already answers is a refused revision.
 ///
-/// Two shapes of the same mistake. A forward for a zone's own name is two answers for one name.
-/// A forward for a name inside a zone is two answers too, because a zone holds every name below
-/// its own name. The exception is a name at or below a cut of the zone:
-/// the zone delegates it, and the forward answers a client that has recursion (ADR-067,
-/// `09-authoritative-zones/01-zone-lookup.md`).
+/// Two shapes of the same mistake. A forward for a zone's own name is two answers for one name. A
+/// forward for a name inside a zone is two answers too, because a zone holds every name below its
+/// own name. The exception is a name at or below a cut of the zone: the zone delegates it, and the
+/// forward answers a client that has recursion.
 ///
 /// Only a zone an operator wrote counts. A forward that beats a zone this build serves itself is
 /// the point of the feature: the reverse zones of RFC 6303 are exactly what an operator sends to
@@ -1273,10 +1269,10 @@ fn no_aname_target_is_narrower_than_its_owner(
 /// no list. A stopped zone, a zone turned off, and an owner that a deeper zone answers for flatten
 /// nothing, as the two checks above read them.
 ///
-/// A list holds the owner's `query_from` where the clients that it allows hold every address of
-/// it, deny entries applied ([`tadoru_core::Recursion::covers`], ADR-342 point 6): two halves of
-/// a network hold the network, and a denied subnet inside it is a hole. Review found a network
-/// that only one entry may hold.
+/// A list holds the owner's `query_from` where the clients that it allows hold every address of it,
+/// deny entries applied ([`tadoru_core::Recursion::covers`]): two halves of a network hold the
+/// network, and a denied subnet inside it is a hole. Review found a network that only one entry may
+/// hold.
 ///
 /// The refusal names the master file of the owner, the target, the route and the list. It names
 /// the narrower `query_from` and a target of the ordinary route first, because a recursion list of
@@ -1847,8 +1843,8 @@ mod tests {
             );
         }
 
-        // A prefix of zero stays legal here, and ADR-032 is why: it is the durable way to stop
-        // blocking for everybody. Review found the first version of this change refusing it.
+        // A prefix of zero stays legal here, because it is the durable way to stop blocking for
+        // everybody. Review found the first version of this change refusing it.
         let raw: crate::raw::Blocking =
             toml::from_str("bypass = [\"0.0.0.0/0\", \"::/0\"]\n").expect("valid TOML");
         crate::blocking::Blocking::validate(raw, Path::new(crate::blocking::FILE))
@@ -2885,7 +2881,7 @@ mod tests {
 
     /// Two stubs whose servers are each named inside the other are refused: the walk of the stub
     /// that a server is named under takes no route of a private name, so neither can start. Where
-    /// one of them holds the address of its own server, both pass (ST3-001).
+    /// one of them holds the address of its own server, both pass.
     #[test]
     fn two_stubs_named_inside_each_other_are_refused() {
         let stub = |apex: &str, text: &str| {
@@ -2920,13 +2916,13 @@ mod tests {
         assert!(check_zones(root(), Some(&open_node()), &recursing, &zones, &glued).is_ok());
     }
 
-    /// A static stub with no server that this server can ask is refused, naming its
-    /// `records.zone`. Without an ordinary route, a server inside the stub with an address is the
-    /// one way in (ST1-003). With recursion or an upstream, a server outside the stub counts where
-    /// the route of its name gives an address: a zone of this server that holds one, a
-    /// `[[forward]]`, or the ordinary route, and not a zone that holds none (ST2-002). An address
-    /// counts in a family that `server.toml` uses, so with `ipv6` off a server with AAAA records
-    /// alone is no way in (ST2-003). A stub that is off is not checked.
+    /// A static stub with no server that this server can ask is refused, naming its `records.zone`.
+    /// Without an ordinary route, a server inside the stub with an address is the one way in. With
+    /// recursion or an upstream, a server outside the stub counts where the route of its name gives
+    /// an address: a zone of this server that holds one, a `[[forward]]`, or the ordinary route,
+    /// and not a zone that holds none. An address counts in a family that `server.toml` uses, so
+    /// with `ipv6` off a server with AAAA records alone is no way in. A stub that is off is not
+    /// checked.
     #[test]
     fn a_stub_with_no_way_in_is_refused() {
         let stubs = |text: &str, enabled: bool| {

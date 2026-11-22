@@ -1,7 +1,7 @@
-//! The edges and the crashes of a rollback that counts from the row (tasks 10b and 10c of
-//! `01-serial-witness.md`): a rollback with no witness held, a row near its bound, and the crashes
-//! and the failed writes of the rows. Each crash test asserts the text that the running revision
-//! holds, the row, the journal, what serves and the queue of moves.
+//! The edges and the crashes of a rollback that counts from the row: a rollback with no witness
+//! held, a row near its bound, and the crashes and the failed writes of the rows. Each crash test
+//! asserts the text that the running revision holds, the row, the journal, what serves and the
+//! queue of moves.
 
 use super::generation::{manager_rows, records_at, replaced, running};
 use super::waits::lab_transactions;
@@ -42,8 +42,8 @@ fn lab_stop(live: &Live) -> String {
 }
 
 /// With no witness held, as the command line with the server stopped, a rollback of a deleted zone
-/// keeps the serial put back, as phase 09 does, and the next start judges it before it serves: it
-/// waits for its move, and its move serves past the row. The control is
+/// keeps the serial put back, as a rollback did before the witness, and the next start judges it
+/// before it serves: it waits for its move, and its move serves past the row. The control is
 /// `a_rollback_after_a_delete_moves_past_the_row` of `rollbacks.rs`, where the process holds the
 /// witness and the rollback moves the text.
 #[test]

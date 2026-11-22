@@ -31,8 +31,8 @@ pub enum Rule {
     ExpiryPastOn,
     /// `record_expiry` turned off while the zone at its head holds an expiry time.
     ExpiryHeld,
-    /// The files of a zone leave no NS record of the apex without an expiry time (ADR-334 point
-    /// 5), the refusal of [`zone::ZoneError::ApexNsExpiry`].
+    /// The files of a zone leave no NS record of the apex without an expiry time, the refusal of
+    /// [`zone::ZoneError::ApexNsExpiry`].
     ApexNsExpiry,
 }
 
@@ -120,8 +120,7 @@ fn line_at(text: &str, offset: usize) -> usize {
 
 /// Where a file of TOML stopped reading, as a log line shows it: its line, from the span of the
 /// error, and never the text of the parser, which can quote a value of the file, such as a string
-/// of the wrong type (task 8s, review LR-8S-006). A file of the state root that another crate reads
-/// uses it too.
+/// of the wrong type. A file of the state root that another crate reads uses it too.
 #[must_use]
 pub fn unread_at(text: &str, error: &toml::de::Error) -> String {
     match error.span() {
@@ -188,9 +187,8 @@ mod tests {
     use super::*;
 
     /// The summary of a refusal names the file, the setting, the line and the rule, and never the
-    /// text of the problem, which quotes the value here (task 8s, review LR-8S-001). An error that
-    /// names no setting, no line and no rule says that the file could not be used. Break: the
-    /// problem added to the summary.
+    /// text of the problem, which quotes the value here. An error that names no setting, no line
+    /// and no rule says that the file could not be used. Break: the problem added to the summary.
     #[test]
     fn the_summary_of_a_refusal_quotes_no_value() {
         let file = Path::new("/etc/tadoru/node.toml");
@@ -224,8 +222,8 @@ mod tests {
         );
     }
 
-    /// A failed read of TOML names its line and not the text of the parser, which quotes the
-    /// string of the wrong type here (review LR-8S-006). Break: the message of the parser kept.
+    /// A failed read of TOML names its line and not the text of the parser, which quotes the string
+    /// of the wrong type here. Break: the message of the parser kept.
     #[test]
     fn a_failed_read_names_its_line_alone() {
         let text = "log_level = \"info\"\nacme_terms_agreed = \"hunter2\"\n";

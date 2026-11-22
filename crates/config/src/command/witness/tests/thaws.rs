@@ -152,12 +152,11 @@ fn a_bump_moves_past_the_row_with_no_change_of_records() {
     }
 }
 
-/// A thaw that no serial moves past its row in one frame is refused before any write, and names
-/// the way out (W10-002). The history is spent where F = 0 and H = W = 2^31 - 1. A serial has room,
-/// and none is one step ahead of H, where F = H + 100 and W = H + 2^31 - 1. The spent history
-/// names the reset. The case out of reach names the thaw with the server stopped and no reset: a
-/// cut or a remake does not drop a standing freeze, and a reset keeps W (R-W102-003, ADR-312). The
-/// zone stays frozen, and the row stays.
+/// A thaw that no serial moves past its row in one frame is refused before any write, and names the
+/// way out. The history is spent where F = 0 and H = W = 2^31 - 1. A serial has room, and none is
+/// one step ahead of H, where F = H + 100 and W = H + 2^31 - 1. The spent history names the reset.
+/// The case out of reach names the thaw with the server stopped and no reset: a cut or a remake
+/// does not drop a standing freeze, and a reset keeps W. The zone stays frozen, and the row stays.
 #[test]
 fn a_thaw_with_no_room_or_no_reach_names_its_way_out() {
     // The history spent: an edit with a new record at 5 needs a serial past 2^31 - 1.
@@ -227,9 +226,9 @@ fn a_thaw_with_no_room_or_no_reach_names_its_way_out() {
 }
 
 /// A thaw that moves a frozen zone to an apex whose row is fenced is refused before its record,
-/// with the reason of the fence, plain and with `--serial-bump` alike (R-W10-002): the thaw would
-/// commit and publish the zone stopped. The zone stays frozen at its old apex. The control: the
-/// same move to an apex whose row served lands.
+/// with the reason of the fence, plain and with `--serial-bump` alike: the thaw would commit and
+/// publish the zone stopped. The zone stays frozen at its old apex. The control: the same move to
+/// an apex whose row served lands.
 #[test]
 fn a_thaw_to_an_apex_that_the_witness_stops_is_refused() {
     for fenced in [true, false] {
@@ -279,12 +278,12 @@ fn a_thaw_to_an_apex_that_the_witness_stops_is_refused() {
 }
 
 /// A thaw whose edit turns the zone off is not judged against the row, as the serve gate does not
-/// judge a zone turned off (R-W102-002). `lab-test` is frozen and edited to a zone turned off at
-/// `other.test`, whose row is fenced. A freeze takes no zone turned off, so phase 09 refuses such a
-/// thaw, with its way out: thaw first, then turn the zone off. That refusal comes, plain and with
-/// `--serial-bump`, and not the stop of the fence, which no zone turned off meets. The zone stays
-/// frozen, and the row stays fenced at 50. The control, with the zone turned on, is the refusal of
-/// the fence in the test above.
+/// judge a zone turned off. `lab-test` is frozen and edited to a zone turned off at `other.test`,
+/// whose row is fenced. A freeze takes no zone turned off, so such a thaw is refused, with its way
+/// out: thaw first, then turn the zone off. That refusal comes, plain and with `--serial-bump`,
+/// and not the stop of the fence, which no zone turned off meets. The zone stays frozen, and the
+/// row stays fenced at 50. The control, with the zone turned on, is the refusal of the fence in
+/// the test above.
 #[test]
 fn a_thaw_that_turns_its_zone_off_is_not_judged() {
     let (dir, manager, live) = running(1);
@@ -327,10 +326,9 @@ fn a_thaw_that_turns_its_zone_off_is_not_judged() {
     assert_eq!((fenced.serial, fenced.state), (50, WitnessState::Fenced));
 }
 
-/// A plain thaw of an edit at or past the bound from the first serial names the first serial
-/// and the bound, and the bump, as the refusal of an edit does (R-W10A-003). `lab.test` served
-/// 1000 first and 1100 last, and is frozen at 1100 with an edit at 1000 + 2^31 + 5. The bump
-/// writes 1101.
+/// A plain thaw of an edit at or past the bound from the first serial names the first serial and
+/// the bound, and the bump, as the refusal of an edit does. `lab.test` served 1000 first and 1100
+/// last, and is frozen at 1100 with an edit at 1000 + 2^31 + 5. The bump writes 1101.
 #[test]
 fn a_plain_thaw_past_the_bound_names_the_bound() {
     let (dir, manager, live) = running(1000);
@@ -361,7 +359,7 @@ fn a_plain_thaw_past_the_bound_names_the_bound() {
 }
 
 /// A thaw sent by `submit`, as any path can send a command, whose files are behind the row, is
-/// refused by the serve gate of its generation before its stage, its rows and its frame (W10-004).
+/// refused by the serve gate of its generation before its stage, its rows and its frame.
 /// `example.test` waits frozen at 2 behind its row, and the thaw keeps its files at 2: its record
 /// holds, so `check_thaw` passes, and the gate refuses the move. Nothing runs, nothing is written,
 /// and the zone stays frozen. The control: the same thaw of a zone at its row lands.
@@ -437,10 +435,10 @@ fn a_thaw_sent_around_the_command_is_refused_by_the_gate() {
     }
 }
 
-/// A frozen zone whose row lies H + 2^31 - 2 ahead of its head H thaws in one frame to
-/// H + 2^31 - 1, and the next start replays it with nothing between the freeze and the thaw, and
-/// judges `Same`. The control: a row at H + 2^31 - 1, with F = H, leaves no serial inside the bound,
-/// and the bump is refused with the reset, before any write (W10-002).
+/// A frozen zone whose row lies H + 2^31 - 2 ahead of its head H thaws in one frame to H + 2^31 -
+/// 1, and the next start replays it with nothing between the freeze and the thaw, and judges
+/// `Same`. The control: a row at H + 2^31 - 1, with F = H, leaves no serial inside the bound, and
+/// the bump is refused with the reset, before any write.
 #[test]
 fn a_frozen_zone_raised_to_2_pow_31_minus_2_thaws_in_one_frame() {
     const H: u32 = 1000;
@@ -546,11 +544,11 @@ fn a_clock_that_jumps_past_one_frame_takes_the_serial_after_the_row() {
     }
 }
 
-/// A thaw under the scheme `date` across midnight UTC, and with the clock behind the row
-/// (W10-007). `lab.test` serves 2026103105 by `date`, and is frozen with an edit that keeps the
-/// serial. A bump at 2026-11-01 00:00:05 UTC writes 2026110100, the first serial of the new day. A
-/// bump with the clock at 2026-10-30, behind the row, counts on: 2026103106. The control: a plain
-/// thaw of the same edit is refused with the bump.
+/// A thaw under the scheme `date` across midnight UTC, and with the clock behind the row.
+/// `lab.test` serves 2026103105 by `date`, and is frozen with an edit that keeps the serial. A bump
+/// at 2026-11-01 00:00:05 UTC writes 2026110100, the first serial of the new day. A bump with the
+/// clock at 2026-10-30, behind the row, counts on: 2026103106. The control: a plain thaw of the
+/// same edit is refused with the bump.
 #[test]
 fn a_thaw_under_date_crosses_midnight_and_counts_on_behind_the_clock() {
     const SERIAL: u32 = 2_026_103_105;
@@ -589,14 +587,13 @@ fn a_thaw_under_date_crosses_midnight_and_counts_on_behind_the_clock() {
     }
 }
 
-/// The crash points of a bump that moves past its row: before the rows, after them and before
-/// the flip, and an append of the thaw that fails. Each next start serves the bumped serial, the
-/// row holds it, and the journal holds the freeze and the thaw. Where the start cannot finish the
+/// The crash points of a bump that moves past its row: before the rows, after them and before the
+/// flip, and an append of the thaw that fails. Each next start serves the bumped serial, the row
+/// holds it, and the journal holds the freeze and the thaw. Where the start cannot finish the
 /// staged generation, the old frozen zone waits behind a row at the bumped serial, and the next
 /// bump writes the serial after it: one extra serial. Where that serial was the last one frame from
-/// H, the start stops the zone with `witness-bound`, and the next thaw is refused with that stop
-/// (R-W10A-002). A crash after the flip and before the append of the thaw ends as the failed append
-/// does (R-W10-006).
+/// H, the start stops the zone with `witness-bound`, and the next thaw is refused with that stop. A
+/// crash after the flip and before the append of the thaw ends as the failed append does.
 #[test]
 fn a_bump_that_crashes_serves_its_serial_at_the_next_start() {
     use crate::command::CrashBefore;
@@ -680,12 +677,11 @@ fn a_bump_that_crashes_serves_its_serial_at_the_next_start() {
     assert_eq!(served(&live, "lab-test").0, 7);
     drop(manager);
 
-    // The same, where the bump went to the last serial one frame from H, H + 2^31 - 1 with
-    // F = H: the row left there holds the last serial inside the bound, so the start stops the
-    // zone with `witness-bound`, and the next thaw is refused with that stop before any write
-    // (R-W10A-002). The stop names the reset, as each `witness-bound` stop does. A reset keeps W,
-    // so it does not free this zone, and task 13 owns its way out (R-W102-003): the test asserts
-    // the stop, not that advice.
+    // The same, where the bump went to the last serial one frame from H, H + 2^31 - 1 with F = H:
+    // the row left there holds the last serial inside the bound, so the start stops the zone with
+    // `witness-bound`, and the next thaw is refused with that stop before any write. The stop names
+    // the reset, as each `witness-bound` stop does. A reset keeps W, so it does not free this zone,
+    // and its way out is not here: the test asserts the stop, not that advice.
     const H: u32 = 1000;
     let (dir, manager, live) = running(H);
     freeze(&manager, "lab-test", NOW + 10);
@@ -729,8 +725,8 @@ fn a_bump_that_crashes_serves_its_serial_at_the_next_start() {
 
 /// A checkpoint never moves a serial: a zone that waits for its move is refused by hand, and the
 /// tick passes over it with no failure kept and its entry one retry wait ahead, to the next due
-/// zone, which it checkpoints (W10-005, R-W10-005). Once the move lands, the tick reads the zone
-/// again, and a checkpoint by hand lands and writes no row.
+/// zone, which it checkpoints. Once the move lands, the tick reads the zone again, and a checkpoint
+/// by hand lands and writes no row.
 #[test]
 fn a_zone_that_waits_takes_no_checkpoint_until_its_move() {
     let (_dir, manager, _live) = super::waits::example_waiting(false);
@@ -747,8 +743,7 @@ fn a_zone_that_waits_takes_no_checkpoint_until_its_move() {
     assert_eq!(manager.generations.current().unwrap(), running);
 
     // A second zone, `lab-test`, with a journal from a freeze and a thaw, due for the room of the
-    // set after the waiting zone: the same tick passes over the first and checkpoints the second
-    // (R-W10-005).
+    // set after the waiting zone: the same tick passes over the first and checkpoints the second.
     super::add_zone(&manager, "lab", 1, NOW + 111);
     freeze(&manager, "lab-test", NOW + 112);
     thaw(&manager, "lab-test", NOW + 113, false).unwrap();

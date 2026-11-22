@@ -104,8 +104,8 @@ fn a_move_of_three_steps_serves_its_target_alone() {
 
 /// A move of three steps writes the times of the SOA that it moves and of nothing else, also for a
 /// zone that the store holds no point of: the times come from the candidate, not from the stopped
-/// stand-in that the zone serves while it waits (review R-RT3-001). The next start keeps them.
-/// Break: take the zone that `live` serves as the zone before the move.
+/// stand-in that the zone serves while it waits. The next start keeps them. Break: take the zone
+/// that `live` serves as the zone before the move.
 #[cfg(debug_assertions)]
 #[test]
 fn a_move_of_three_steps_times_its_soa_alone() {
@@ -166,9 +166,9 @@ fn a_move_of_three_steps_times_its_soa_alone() {
 }
 
 /// A generation that lifts the wait of a zone takes its zone before from the stopped stand-in that
-/// served during the wait, which holds none of its records: no record of it takes the time of
-/// that generation, and the zone is unrepaired until task 4 (review R-RT3-001). Break: diff the
-/// stand-in, and every record takes the time of the generation.
+/// served during the wait, which holds none of its records: no record of it takes the time of that
+/// generation, and the zone is unrepaired. Break: diff the stand-in, and every record takes the
+/// time of the generation.
 #[test]
 fn a_generation_that_lifts_a_wait_times_no_record() {
     let (_dir, manager, live) = waiting();
@@ -245,9 +245,9 @@ fn a_failed_write_of_the_row_after_the_append_stops_the_zone_until_a_start() {
     assert_eq!(lab_transactions(&dir), [(1, 2)]);
 }
 
-/// `lab.test` at serial 0, behind its row at F = W = 2^31 - 1, moves in two steps to 2^31: the
-/// last step changes one ten-digit serial for another, but the move as a whole changes `0` into a
-/// ten-digit serial. The room counts that change of nine octets (R-W8-002).
+/// `lab.test` at serial 0, behind its row at F = W = 2^31 - 1, moves in two steps to 2^31: the last
+/// step changes one ten-digit serial for another, but the move as a whole changes `0` into a
+/// ten-digit serial. The room counts that change of nine octets.
 #[cfg(debug_assertions)]
 fn wide_move() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     let (dir, manager, _live) = serving();
@@ -313,7 +313,7 @@ fn a_move_whose_serial_grows_is_held_to_the_room_of_its_change() {
 
 /// A move refused for room before any write of its source waits `Refused`: the queue does not take
 /// it again until a change of the configuration, and the next run after one moves it, with no
-/// restart (R-W8-004). The control: with the room made and no generation, the queue takes nothing.
+/// restart. The control: with the room made and no generation, the queue takes nothing.
 #[cfg(debug_assertions)]
 #[test]
 fn a_refused_move_moves_after_a_change_of_the_configuration() {
@@ -336,9 +336,9 @@ fn a_refused_move_moves_after_a_change_of_the_configuration() {
 }
 
 /// The checks of a move read each held zone with its replay, as any writer does: the stop of the
-/// wait of the moving zone is the move's own (R-W8A-003). `example.test` has a journal and is
-/// held stopped. The control: a writer that is no move meets the stop of the wait of `lab.test`
-/// and reads no held zone.
+/// wait of the moving zone is the move's own. `example.test` has a journal and is held stopped. The
+/// control: a writer that is no move meets the stop of the wait of `lab.test` and reads no held
+/// zone.
 #[test]
 fn the_checks_of_a_move_replay_each_held_zone() {
     let (_dir, manager, _live) = waiting();
@@ -371,10 +371,10 @@ fn the_checks_of_a_move_replay_each_held_zone() {
     assert_eq!(other.counts_for_tests(), (0, 0));
 }
 
-/// A generation that changes a zone that waits for its move, and serves its staged text, judges
-/// it: its serial moves in its text, the wait ends, and no frame goes into its journal (D3 of task
-/// 9). The controls: with no generation, the move moves the records that the start judged through
-/// its journal, and a wait for a restart stays through the same generation.
+/// A generation that changes a zone that waits for its move, and serves its staged text, judges it:
+/// its serial moves in its text, the wait ends, and no frame goes into its journal. The controls:
+/// with no generation, the move moves the records that the start judged through its journal, and a
+/// wait for a restart stays through the same generation.
 #[test]
 fn a_generation_that_serves_a_waiting_zone_ends_its_wait() {
     for between in ["edit", "none", "failed"] {
@@ -429,8 +429,8 @@ fn a_generation_that_serves_a_waiting_zone_ends_its_wait() {
 }
 
 /// A generation while a zone with a journal waits leaves the head of the wait behind the head of
-/// the zone, so the move reads the zone again from its files and its journal, and moves it
-/// (R-W8A-010, Q8). The control: with no generation, the move takes the candidate of its wait.
+/// the zone, so the move reads the zone again from its files and its journal, and moves it. The
+/// control: with no generation, the move takes the candidate of its wait.
 #[test]
 fn a_move_after_a_generation_reads_its_zone_again() {
     for between in [true, false] {

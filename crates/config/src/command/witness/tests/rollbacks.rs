@@ -28,8 +28,8 @@ fn delete_lab() -> Payload {
 /// A rollback after a delete of the zone counts past the row of its apex (case B). `lab.test`
 /// served 40, then 41, and was deleted. The rollback puts back its revision at 40, and the zone
 /// serves 42, which its row and the configuration root hold. The control: the same history in a
-/// process that holds no witness, as a command of the command line with the server stopped,
-/// keeps 40, as phase 09 did.
+/// process that holds no witness, as a command of the command line with the server stopped, keeps
+/// 40, as a rollback did before the witness.
 #[test]
 fn a_rollback_after_a_delete_moves_past_the_row() {
     let (dir, manager, live) = running(40);
@@ -81,10 +81,10 @@ fn a_rollback_after_a_delete_moves_past_the_row() {
 }
 
 /// A rollback that puts back an apex that the zone no longer serves counts from the row of that
-/// apex. `lab-test` served `lab.test` at 40 and 41, then moved to `other.test` and served
-/// 9000 there. The rollback to its revision at 40 serves `lab.test` at 42: the serials of
-/// `other.test` are of another apex. The control: a process that holds no witness keeps 40 and
-/// warns, as phase 09 did.
+/// apex. `lab-test` served `lab.test` at 40 and 41, then moved to `other.test` and served 9000
+/// there. The rollback to its revision at 40 serves `lab.test` at 42: the serials of `other.test`
+/// are of another apex. The control: a process that holds no witness keeps 40 and warns, as a
+/// rollback did before the witness.
 #[test]
 fn a_rollback_that_puts_back_an_apex_counts_from_its_row() {
     let moved = || {
@@ -138,12 +138,12 @@ fn a_rollback_that_puts_back_an_apex_counts_from_its_row() {
     assert!(running_text(&manager, "lab-test").contains("(40 3600"));
 }
 
-/// A rollback counts past every zone that serves its apex now, whatever its id (W10-001). Zone
-/// `a-test` served `example.test` at 40 and 41, and moved to `away.test`. Zone `example-test` then
-/// served `example.test` at 42 and took an update to 43, which the row holds as well. The
-/// rollback to the revision where `a-test` served 41 removes
-/// `example-test`, and `a-test` serves 44: past the 43 that the apex served under another id. The
-/// control: with no update, the apex served 42, and `a-test` serves 43.
+/// A rollback counts past every zone that serves its apex now, whatever its id. Zone `a-test`
+/// served `example.test` at 40 and 41, and moved to `away.test`. Zone `example-test` then served
+/// `example.test` at 42 and took an update to 43, which the row holds as well. The rollback to the
+/// revision where `a-test` served 41 removes `example-test`, and `a-test` serves 44: past the 43
+/// that the apex served under another id. The control: with no update, the apex served 42, and
+/// `a-test` serves 43.
 #[test]
 fn a_rollback_counts_past_every_zone_that_serves_its_apex() {
     for updated in [true, false] {
@@ -233,12 +233,12 @@ fn a_rollback_counts_past_every_zone_that_serves_its_apex() {
 }
 
 /// A rollback after a delete of a zone that kept its journal counts from the row alone, not from
-/// that journal (R-W102-001), and the row holds the serial of each update (task 11, R-W10-001).
-/// The journal names the id of the zone and not which zone of that id wrote it, so it does not
-/// tell which apex its serials belong to. `example.test` takes an update to 2, which the update
-/// writes into its row. The zone is deleted, its journal stays, and the rollback to its revision
-/// at 1 moves the zone past the row to 3, with no `SerialMove`. The control: with no update, the
-/// row holds 1, and the rollback serves 1, the content that the apex served at 1.
+/// that journal, and the row holds the serial of each update. The journal names the id of the zone
+/// and not which zone of that id wrote it, so it does not tell which apex its serials belong to.
+/// `example.test` takes an update to 2, which the update writes into its row. The zone is deleted,
+/// its journal stays, and the rollback to its revision at 1 moves the zone past the row to 3, with
+/// no `SerialMove`. The control: with no update, the row holds 1, and the rollback serves 1, the
+/// content that the apex served at 1.
 #[test]
 fn a_rollback_of_a_zone_with_a_kept_journal_counts_from_its_row_alone() {
     for updated in [true, false] {
@@ -439,10 +439,10 @@ fn a_rollback_whose_next_serial_is_not_ahead_of_each_stops_its_zone() {
     }
 }
 
-/// A stronger stop wins over the stop of a rollback (W10-003): a fenced row, a move that has no
-/// room inside the bound, and a frozen journal too far behind the row. Each case is a rollback
-/// that would stop for no serial ahead of the others, and each zone shows the stop with the way
-/// out of its own cause.
+/// A stronger stop wins over the stop of a rollback: a fenced row, a move that has no room inside
+/// the bound, and a frozen journal too far behind the row. Each case is a rollback that would stop
+/// for no serial ahead of the others, and each zone shows the stop with the way out of its own
+/// cause.
 #[test]
 fn a_stronger_stop_wins_over_the_stop_of_a_rollback() {
     // A fenced row.
@@ -523,12 +523,12 @@ fn a_stronger_stop_wins_over_the_stop_of_a_rollback() {
 }
 
 /// A rollback that cannot choose a serial leaves a wait for a thaw as it is: the way out of a
-/// frozen zone behind its row is the thaw, which a restart does not change (R-W10-004).
-/// `new.test` holds a row at 1000 + 2^31, and `new-test`, made and frozen at 1000 by a command with
-/// the server stopped, waits frozen at the start. A rollback that keeps its files has no serial
-/// ahead of the others for it, and the zone keeps the reason of its wait. The control: the same
-/// zone not frozen waits for its move, and the rollback stops it with its own reason. The row lies
-/// where no command of this build puts it, since no other state gives a frozen zone no order.
+/// frozen zone behind its row is the thaw, which a restart does not change. `new.test` holds a row
+/// at 1000 + 2^31, and `new-test`, made and frozen at 1000 by a command with the server stopped,
+/// waits frozen at the start. A rollback that keeps its files has no serial ahead of the others for
+/// it, and the zone keeps the reason of its wait. The control: the same zone not frozen waits for
+/// its move, and the rollback stops it with its own reason. The row lies where no command of this
+/// build puts it, since no other state gives a frozen zone no order.
 #[test]
 fn a_rollback_stop_leaves_a_wait_for_a_thaw_as_it_is() {
     const FAR: u32 = 1000 + (1 << 31);
@@ -594,13 +594,13 @@ fn a_rollback_stop_leaves_a_wait_for_a_thaw_as_it_is() {
     }
 }
 
-/// A rollback counts past the update of a zone that was deleted since, whatever its id, because
-/// the update wrote its serial into the row of the apex (R-W10-001, task 11). Zone `a-test` serves
-/// `example.test` at 40. A generation deletes it, and makes `example-test` there at 41, which takes
-/// an update to 42. A generation deletes `example-test`. The rollback to the revision of `a-test`
-/// puts it back, and it serves 43, past the 42 that the apex served, with no `SerialMove`. The
-/// control: with no update, the apex served 41, and `a-test` serves 42. Before task 11 it served 42
-/// after the update too: the serial of the update of `example-test`, with other records.
+/// A rollback counts past the update of a zone that was deleted since, whatever its id, because the
+/// update wrote its serial into the row of the apex. Zone `a-test` serves `example.test` at 40. A
+/// generation deletes it, and makes `example-test` there at 41, which takes an update to 42. A
+/// generation deletes `example-test`. The rollback to the revision of `a-test` puts it back, and it
+/// serves 43, past the 42 that the apex served, with no `SerialMove`. The control: with no update,
+/// the apex served 41, and `a-test` serves 42. Before an update wrote its serial into the row, it
+/// served 42 there too, with other records.
 #[test]
 fn a_rollback_counts_past_the_update_of_a_zone_deleted_since() {
     for updated in [true, false] {

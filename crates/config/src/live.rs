@@ -36,11 +36,9 @@ pub struct Snapshot {
     /// here rather than by a path of their own, so a request reads entries and settings from
     /// one revision.
     pub blocking: Blocking,
-    /// Who each query is, and which group that client is in
-    /// (`04-blocking-and-first-deploy/05-client-identity.md`,
-    /// `04-blocking-and-first-deploy/06-client-groups.md`). Here rather than read per
-    /// query, because a name and the id that stands for it are one revision's answer and
-    /// the query log writes both.
+    /// Who each query is, and which group that client is in. Here rather than read per query,
+    /// because a name and the id that stands for it are one revision's answer and the query log
+    /// writes both.
     ///
     /// The whole checked value rather than the client table alone. A `ClientId` carries a
     /// `GroupId`, and a snapshot without the group list holds a number that resolves to
@@ -260,7 +258,7 @@ impl Live {
         let revision = snapshot.revision;
         let held = self.hold();
         // Under the lock, so two writers of one revision cannot both take it for new, and a writer
-        // held behind another decides after that one has published (review AC-005).
+        // held behind another decides after that one has published.
         let new = self.load().revision != revision;
         activate(&snapshot);
         let published = Arc::new(snapshot);
@@ -659,9 +657,9 @@ mod tests {
         assert!(!logged.contains("transfer"), "{logged}");
     }
 
-    /// Writers that publish one revision at once log its warnings once, because the one that
-    /// finds the revision new decides it under the publishing lock (review AC-005). They all wait
-    /// behind a holder of the lock first, so each asks while the old revision still runs.
+    /// Writers that publish one revision at once log its warnings once, because the one that finds
+    /// the revision new decides it under the publishing lock. They all wait behind a holder of the
+    /// lock first, so each asks while the old revision still runs.
     #[test]
     fn two_writers_of_one_revision_log_once() {
         let (dispatch, read) = crate::zones::tests::capture();
@@ -697,7 +695,7 @@ mod tests {
     }
 
     /// A writer held behind another, here one inside `while_current`, logs nothing until it has
-    /// published, and then logs once (review AC-005).
+    /// published, and then logs once.
     #[test]
     fn a_writer_held_behind_another_logs_after_its_publication() {
         let (dispatch, read) = crate::zones::tests::capture();

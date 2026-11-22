@@ -5,9 +5,6 @@
 //! server. It reads bytes and text and answers text, so the command line and a route share it.
 //! The command line reads the file and prints. This module only decides what the names and the
 //! patterns are, and what the new text of `blocking.toml` is.
-//!
-//! See `docs/11-console-parity/02-allow-and-block-lists.md`, "The import and the export of the
-//! entries".
 
 use std::collections::BTreeSet;
 

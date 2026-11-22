@@ -1,6 +1,4 @@
-//! The writer of the expiry sweep against the ledger, the journal and the serial witness (task 20
-//! of `11-console-parity/01-zone-editing.md`, crash points 2, 4 and 5, reviews SW-P-001 to
-//! SW-P-006).
+//! The writer of the expiry sweep against the ledger, the journal and the serial witness.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::sync::Mutex;
@@ -253,9 +251,9 @@ fn the_list_of_differences_takes_the_sweep() {
     assert_eq!(serials(), Some(vec![(1, 2)]));
 }
 
-/// A sweep that a check across files refuses removes nothing, and writes no row and no frame
-/// (crash point 4). The timed cut `iot` and its glue would leave the `[[forward]]` of
-/// `iot.example.test` inside the zone. The control: with no forward the cut goes.
+/// A sweep that a check across files refuses removes nothing, and writes no row and no frame. The
+/// timed cut `iot` and its glue would leave the `[[forward]]` of `iot.example.test` inside the
+/// zone. The control: with no forward the cut goes.
 #[test]
 fn a_sweep_that_a_check_across_files_refuses_writes_nothing() {
     let cut = format!(
@@ -295,8 +293,8 @@ fn a_sweep_that_a_check_across_files_refuses_writes_nothing() {
     }
 }
 
-/// A sweep that a rule of the zone refuses removes nothing, and writes no row and no frame
-/// (crash point 4): the timed NS of the cut `sec` leaves its DS, which has no time, with no cut.
+/// A sweep that a rule of the zone refuses removes nothing, and writes no row and no frame: the
+/// timed NS of the cut `sec` leaves its DS, which has no time, with no cut.
 #[test]
 fn a_sweep_that_a_rule_refuses_writes_nothing() {
     let cut = format!(
@@ -376,10 +374,9 @@ fn the_clock_blocks_a_sweep_with_no_row() {
     ));
 }
 
-/// The sweep holds the lock of the clock from its limit through its publish, so no hold and no
-/// stop lands between them (reviews SW-P-001, SW-004 and SW-A-002). The lock is held at the point
-/// before the row of the ledger and at the point after the publish. The control: after the sweep
-/// it is free.
+/// The sweep holds the lock of the clock from its limit through its publish, so no hold and no stop
+/// lands between them. The lock is held at the point before the row of the ledger and at the point
+/// after the publish. The control: after the sweep it is free.
 #[test]
 fn the_sweep_holds_the_lock_of_the_clock_through_its_writes() {
     let (_dir, manager, _live) = timed();
@@ -461,12 +458,12 @@ fn a_zone_passed_over_gets_no_row() {
     );
 }
 
-/// A crash at each step of a sweep (crash point 2), and what the next start makes of it. Before
-/// the row: nothing, and the next sweep removes the records. After the row and before the row of
-/// the witness: the start fails the row, and the records stay. After the row of the witness: the
-/// disk holds the new row and no frame, the start fails the row, the serve gate moves the serial
-/// past the row, and the next sweep counts past it. After the append and after the publish: the
-/// start replays the one frame and finishes the row with its place.
+/// A crash at each step of a sweep, and what the next start makes of it. Before the row: nothing,
+/// and the next sweep removes the records. After the row and before the row of the witness: the
+/// start fails the row, and the records stay. After the row of the witness: the disk holds the new
+/// row and no frame, the start fails the row, the serve gate moves the serial past the row, and the
+/// next sweep counts past it. After the append and after the publish: the start replays the one
+/// frame and finishes the row with its place.
 #[test]
 fn a_crash_at_each_step_of_a_sweep_is_settled_by_the_next_start() {
     for step in [
@@ -562,7 +559,7 @@ fn a_crash_at_each_step_of_a_sweep_is_settled_by_the_next_start() {
     }
 }
 
-/// A row of the ledger that does not write fails the sweep with nothing written (F1).
+/// A row of the ledger that does not write fails the sweep with nothing written.
 #[test]
 fn a_row_that_does_not_write_writes_nothing() {
     let (dir, manager, live) = timed();
@@ -581,9 +578,9 @@ fn a_row_that_does_not_write_writes_nothing() {
 }
 
 /// The first journal of a zone with none, made after the row, fails: the row is `failed`, and no
-/// frame (F3). Where the settle of the row fails too, the row stays at `received`, the next
-/// sweep passes over the zone, and a start fails the row. The control: the next
-/// sweep after a good settle removes the records.
+/// frame. Where the settle of the row fails too, the row stays at `received`, the next sweep passes
+/// over the zone, and a start fails the row. The control: the next sweep after a good settle
+/// removes the records.
 #[test]
 fn a_first_journal_that_fails_fails_the_row() {
     for settle_fails in [false, true] {
@@ -625,10 +622,10 @@ fn a_first_journal_that_fails_fails_the_row() {
     }
 }
 
-/// A row of the witness that does not write fails the sweep with no frame, in each way that it
-/// can (F4, review SW-P-004): before its commit the old row stands, and the next sweep takes the
-/// serial after it; after its commit the reload reads the new row, and the next sweep counts past
-/// it; and where the reload fails too, the zone stops.
+/// A row of the witness that does not write fails the sweep with no frame, in each way that it can:
+/// before its commit the old row stands, and the next sweep takes the serial after it; after its
+/// commit the reload reads the new row, and the next sweep counts past it; and where the reload
+/// fails too, the zone stops.
 #[cfg(debug_assertions)]
 #[test]
 fn a_row_of_the_witness_that_does_not_write_writes_no_frame() {
@@ -672,7 +669,7 @@ fn a_row_of_the_witness_that_does_not_write_writes_no_frame() {
     }
 }
 
-/// How an append of a sweep fails at the disk, in each test of F5.
+/// How an append of a sweep fails at the disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Fault {
     /// The write fails before any octet, and the file is cut back.
@@ -686,11 +683,10 @@ enum Fault {
 }
 
 /// An append that fails at the disk leaves the row at `received` and the zone unsettled: the next
-/// sweep passes over it, and a start decides the row by what the journal holds (F5, reviews SW-003
-/// and SW-A-006). A failed write and a failed sync cut the file back, so the start finds no frame,
-/// fails the row and moves the serial past the row of the witness. A torn tail is cut by the start
-/// in the same way. A whole frame that a crash kept is the commit of the sweep: the start replays
-/// it and finishes the row.
+/// sweep passes over it, and a start decides the row by what the journal holds. A failed write and
+/// a failed sync cut the file back, so the start finds no frame, fails the row and moves the serial
+/// past the row of the witness. A torn tail is cut by the start in the same way. A whole frame that
+/// a crash kept is the commit of the sweep: the start replays it and finishes the row.
 #[test]
 fn an_append_that_fails_waits_for_the_next_start() {
     for fault in [Fault::Write, Fault::Sync, Fault::Torn, Fault::Kept] {
@@ -777,9 +773,9 @@ fn an_append_that_fails_waits_for_the_next_start() {
     }
 }
 
-/// A finish that fails twice leaves the sweep served and its row at `received` with its place,
-/// and the next sweep passes over the zone until a start finishes the row (F7, review SW-P-002).
-/// Where the place fails too, the sweep is `Unwitnessed`. The control is the first test.
+/// A finish that fails twice leaves the sweep served and its row at `received` with its place, and
+/// the next sweep passes over the zone until a start finishes the row. Where the place fails too,
+/// the sweep is `Unwitnessed`. The control is the first test.
 #[test]
 fn a_finish_that_fails_holds_the_zone_until_the_next_start() {
     for place_fails in [false, true] {
@@ -890,9 +886,9 @@ fn a_sweep_whose_id_is_taken_writes_nothing() {
 }
 
 /// A frame past the bound of the writer is a refusal for the bound before anything is written: no
-/// row of the ledger, no row of the witness, no frame, and every record stays (review SW-002,
-/// decision 522). The writer is held to 200 octets, which the frame of the cut passes. The control:
-/// the same sweep with the bound of the build removes the cut.
+/// row of the ledger, no row of the witness, no frame, and every record stays. The writer is held
+/// to 200 octets, which the frame of the cut passes. The control: the same sweep with the bound of
+/// the build removes the cut.
 #[cfg(debug_assertions)]
 #[test]
 fn a_frame_past_the_bound_of_the_writer_writes_nothing() {
@@ -936,8 +932,8 @@ fn a_frame_past_the_bound_of_the_writer_writes_nothing() {
 }
 
 /// A panic inside a sweep, here in the zones hook of its publish, leaves the zone clock whole: the
-/// lock goes before the panic goes on, so the next tick and the next sweep read the clock (review
-/// SW-A-001). The control is every other test, whose sweep returns.
+/// lock goes before the panic goes on, so the next tick and the next sweep read the clock. The
+/// control is every other test, whose sweep returns.
 #[test]
 fn a_panic_inside_a_sweep_leaves_the_clock_whole() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -1071,9 +1067,8 @@ fn past_midnight() -> i64 {
 
 /// The serial of a zone of the scheme `date` counts at the wall clock read under the lock, so a
 /// sweep after midnight takes the serial of the new day; and it counts from the row of the witness,
-/// so a row ahead of that serial, with another content, moves it past the row (plan pass Q2,
-/// review SW-A-007). The control: with the row at the serial of the zone, the sweep takes the first
-/// serial of the day.
+/// so a row ahead of that serial, with another content, moves it past the row. The control: with
+/// the row at the serial of the zone, the sweep takes the first serial of the day.
 #[cfg(debug_assertions)]
 #[test]
 fn the_serial_of_a_date_zone_counts_at_the_clock_and_past_the_row() {

@@ -1,6 +1,5 @@
-//! The lists of differences of a `SerialMove` and of the lift of a wait (task 10c of
-//! `docs/12-zone-replication/03-ixfr.md`, ADR-195, ADR-316). Each zone is padded, so a list can
-//! hold a difference at all (risk K1 of the plan).
+//! The lists of differences of a `SerialMove` and of the lift of a wait. Each zone is padded, so a
+//! list can hold a difference at all.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -102,11 +101,11 @@ fn since(live: &Live, serial: u32) -> bool {
 /// update adds one difference from N. Every other zone keeps its list, the same one, a held zone
 /// too: `lab.test` takes two updates, then a third whose zones hook panics, which leaves its head
 /// unsettled. The move then reads it as a held zone, and `Zones::with_zones_from` puts it back
-/// without its list, which the name `Generation` of ADR-316 gives back. The control: before the
-/// move the zone is stopped with no list, and the update after it adds a difference that applies
-/// strictly. Breaks: `write_move` that names no zone (as before task 10c) leaves no list, and the
-/// update then starts one empty. A fresh publish that names the moved zone alone leaves
-/// `lab.test` with no list. A move that names every zone `Fresh(Move)` starts it again.
+/// without its list, which the name `Generation` gives back. The control: before the move the zone
+/// is stopped with no list, and the update after it adds a difference that applies strictly.
+/// Breaks: `write_move` that names no zone leaves no list, and the update then starts one empty. A
+/// fresh publish that names the moved zone alone leaves `lab.test` with no list. A move that names
+/// every zone `Fresh(Move)` starts it again.
 #[test]
 fn a_serial_move_starts_the_list_empty_with_the_reason_move() {
     let dir = example_at_3();

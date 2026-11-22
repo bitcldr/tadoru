@@ -81,10 +81,10 @@ impl std::fmt::Display for FileError {
     }
 }
 
-/// A refusal as a log line shows it: the file, the setting, the line and the token of the rule,
-/// and never the text of the problem, which can quote a value that the server refused, such as a
-/// string of the wrong type (task 8s, review LR-8S-001). The full text goes to the person who
-/// asked: the answer of the API, and `tadoru config validate` or `tadoru config apply`.
+/// A refusal as a log line shows it: the file, the setting, the line and the token of the rule, and
+/// never the text of the problem, which can quote a value that the server refused, such as a string
+/// of the wrong type. The full text goes to the person who asked: the answer of the API, and
+/// `tadoru config validate` or `tadoru config apply`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Logged(String);
 

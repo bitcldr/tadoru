@@ -25,9 +25,9 @@ pub mod rewrite;
 /// The name of the journal in the directory of its zone.
 pub const FILE: &str = "updates.jnl";
 
-/// How the header base of the file of a journal stands to the base that the ledger records for
-/// that journal (ADR-151, point 5). A prune writes the file first and the ledger after it, so a
-/// crash between the two leaves the file above the ledger.
+/// How the header base of the file of a journal stands to the base that the ledger records for that
+/// journal. A prune writes the file first and the ledger after it, so a crash between the two
+/// leaves the file above the ledger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BasePair {
     /// The same sequence with the same checksum.
@@ -41,9 +41,9 @@ pub enum BasePair {
     Broken,
 }
 
-/// The one rule of point 5 of ADR-151 for the base `file` of the header of a journal against the
-/// base `ledger` that the ledger records for it, each a sequence and its checksum. The start, the
-/// recovery, the cut and the prune all read the two through it.
+/// The one rule for the base `file` of the header of a journal against the base `ledger` that the
+/// ledger records for it, each a sequence and its checksum. The start, the recovery, the cut and
+/// the prune all read the two through it.
 pub fn base_pair(ledger: (u64, [u8; 32]), file: (u64, [u8; 32])) -> BasePair {
     match file.0.cmp(&ledger.0) {
         std::cmp::Ordering::Less => BasePair::Broken,
@@ -63,8 +63,7 @@ pub enum FrozenJournal {
     Damaged(zone::journal::Frozen),
 }
 
-/// How a restore takes a frozen journal of the state root
-/// (`ConfigManager::frozen_at_restore`, `09-authoritative-zones/06-freeze-thaw.md`).
+/// How a restore takes a frozen journal of the state root (`ConfigManager::frozen_at_restore`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrozenAtRestore {
     /// The running revision holds the zone and the journal reads frozen: the restore is refused
@@ -72,9 +71,8 @@ pub enum FrozenAtRestore {
     Held(zone::journal::Frozen),
     /// The running revision holds the zone as a stub, which no thaw takes, over a journal that
     /// reads frozen. A restore that changes the stub is refused for its trace of a journal
-    /// ([`crate::command::StubAtRestore`]), and one that drops it or leaves it goes on, because
-    /// the adoption of the restored revision holds no file of a stub for a freeze (ADR-332
-    /// point 6).
+    /// ([`crate::command::StubAtRestore`]), and one that drops it or leaves it goes on, because the
+    /// adoption of the restored revision holds no file of a stub for a freeze.
     HeldStub(zone::journal::Frozen),
     /// The running revision holds no such zone, so no thaw takes it.
     Orphan(zone::journal::Frozen),
@@ -331,21 +329,21 @@ impl Journal {
     #[allow(dead_code)]
     pub(crate) fn open_reading() {}
 
-    /// Write the new journal that `header` names to `updates.jnl.new` in the directory of its
-    /// zone, with no frame, as `Journal::create` writes a journal, synced with both directories:
-    /// step 1 of the order of ADR-079 for the applier and a remake. A cut copies its frames as the
-    /// file holds them with `Journal::copy_new`, so no caller writes the frames of a file again
-    /// through the writer and its bound (review JFFP-008, plan pass CBP-004). An existing
-    /// `updates.jnl.new` is an error. A write that fails takes the new file away again where it
-    /// can.
+    /// Write the new journal that `header` names to `updates.jnl.new` in the directory of its zone,
+    /// with no frame, as `Journal::create` writes a journal, synced with both directories: step 1
+    /// of the order of a new journal, which the applier, a cut and a remake all take: the new file,
+    /// the row of the ledger, the old file aside, the new file in place, and the record in place. A
+    /// cut copies its frames as the file holds them with `Journal::copy_new`, so no caller writes
+    /// the frames of a file again through the writer and its bound. An existing `updates.jnl.new`
+    /// is an error. A write that fails takes the new file away again where it can.
     pub(crate) fn write_new(zones: &Path, header: &Header) -> Result<(), JournalFileError> {
         Self::create_named(zones, header, &format!("{FILE}.new")).map(drop)
     }
 
     /// Move `updates.jnl.new` of zone `zone` into place, sync the directory of the zone, and open
-    /// the journal: step 4 of the order of ADR-079. A journal in place is an error, because only
-    /// step 3 moves it. It reads the extent of the journal, because no caller takes more of it
-    /// (plan pass AUP-004).
+    /// the journal: step 4 of the order of a new journal. A journal in place is an error, because
+    /// only step 3 moves it. It reads the extent of the journal, because no caller takes more of
+    /// it.
     pub(crate) fn place(zones: &Path, zone: &ZoneId) -> Result<Self, JournalFileError> {
         let directory = zones.join(zone.as_str());
         let path = directory.join(FILE);
@@ -527,9 +525,8 @@ impl Journal {
 
     /// Cut a short frame after the last whole transaction, and sync the file. The start calls this
     /// for a torn append, where the ledger holds no witness that an answer depended on it: no place
-    /// and no highest sequence at or past it. A damaged frame and
-    /// an append that failed are not cut here: the design never cuts damage, and a failed append is
-    /// read again first.
+    /// and no highest sequence at or past it. A damaged frame and an append that failed are not cut
+    /// here: a cut never takes damage, and a failed append is read again first.
     pub fn cut(&mut self) -> Result<(), JournalFileError> {
         match self.tail {
             Tail::None => return Ok(()),
@@ -570,7 +567,7 @@ impl Journal {
     /// Check and encode `transactions` as the next frames of this journal, in their order, and
     /// write nothing: each sequence the one after the one before, the first the one after the last
     /// whole transaction, each one that the ledger can hold. A `SerialMove` encodes its whole group
-    /// before it writes the row of the witness, so a refusal comes before that row (W8-005).
+    /// before it writes the row of the witness, so a refusal comes before that row.
     pub fn encode(&self, transactions: &[Transaction]) -> Result<Encoded, JournalFileError> {
         if self.tail != Tail::None {
             return Err(JournalFileError::Tail {
@@ -793,9 +790,9 @@ thread_local! {
     static FAIL_NEXT_NEW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Make the next new journal of this thread fail at the write of its header, as a full disk
-/// does, for a test of the binary, which cannot fill a disk: the step 1 of a cut or a remake that
-/// records nothing (plan pass CBP-003).
+/// Make the next new journal of this thread fail at the write of its header, as a full disk does,
+/// for a test of the binary, which cannot fill a disk: the step 1 of the order of a new journal
+/// that records nothing.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub fn fail_next_new_journal_for_tests() {
     FAIL_NEXT_NEW.with(|fail| fail.set(true));
@@ -1025,8 +1022,8 @@ mod tests {
 
     /// A journal put in place with frames stands after its last frame, as `Journal::open` would
     /// stand it, and takes the next transaction in order. No caller of the place keeps such a
-    /// journal today: a cut copies its frames and drops the journal that the place gives. The
-    /// place reads the extent of the new journal, which keeps none of its frames (AUP-004).
+    /// journal today: a cut copies its frames and drops the journal that the place gives. The place
+    /// reads the extent of the new journal, which keeps none of its frames.
     #[test]
     fn a_journal_put_in_place_stands_after_its_last_frame() {
         let dir = tempfile::tempdir().unwrap();

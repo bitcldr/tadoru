@@ -367,10 +367,6 @@
 #: Where to serve the management API alone, over TLS, for a script on another
 #: host. An address with a port after it, or without one to use 8453. The rules
 #: of console_listen apply. Empty by default.
-#:
-#: This release refuses an address here, and says why: a token or a session
-#: cookie sent over plain HTTP is one any machine on the path can read and reuse.
-#: Phase 10 lifts this with a listener that carries TLS (ADR-018).
 
 # api_listen = []
 

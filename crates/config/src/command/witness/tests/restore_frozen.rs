@@ -1,6 +1,5 @@
-//! The frozen journals of a restore against the rows of its preflight (task 18a of
-//! `01-serial-witness.md`, W17P-004). The preflight here is written by hand, with the rows that a
-//! merge leaves, so the tests hold the check alone.
+//! The frozen journals of a restore against the rows of its preflight. The preflight here is
+//! written by hand, with the rows that a merge leaves, so the tests hold the check alone.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::collections::BTreeMap;
@@ -115,9 +114,9 @@ fn damage_tail(dir: &tempfile::TempDir) {
 /// A frozen journal is refused where the row after the restore lies 2^31 - 1 ahead of its head,
 /// whole and with a damaged frame after its freeze. The whole one names the thaw. The damaged one,
 /// whose zone the start stops for its journal, names the cut, the statement of the freeze, a start
-/// and the thaw (A-002). The controls: 2^31 - 2 ahead, where a thaw frame passes the row, and a
-/// row one behind the head, which any thaw passes. Breaks: hold the row to `thaws_past` alone,
-/// which refuses the row behind the head, and one way out for both.
+/// and the thaw. The controls: 2^31 - 2 ahead, where a thaw frame passes the row, and a row one
+/// behind the head, which any thaw passes. Breaks: hold the row to `thaws_past` alone, which
+/// refuses the row behind the head, and one way out for both.
 #[test]
 fn a_frozen_journal_past_the_reach_of_a_thaw_refuses_the_restore() {
     for damaged in [false, true] {
@@ -165,10 +164,9 @@ fn a_frozen_journal_past_the_reach_of_a_thaw_refuses_the_restore() {
     }
 }
 
-/// A row past the bound holds the journal to its serial as a row does (R-BAT1-002): a frozen
-/// journal whose head that serial leaves out of reach refuses, and so does a journal that does not
-/// read. The control: a row past the bound at the head of the journal refuses nothing. Break: read
-/// the rows alone.
+/// A row past the bound holds the journal to its serial as a row does: a frozen journal whose head
+/// that serial leaves out of reach refuses, and so does a journal that does not read. The control:
+/// a row past the bound at the head of the journal refuses nothing. Break: read the rows alone.
 #[test]
 fn a_row_past_the_bound_holds_a_frozen_journal_too() {
     let dir = frozen_node();
@@ -190,13 +188,12 @@ fn a_row_past_the_bound_holds_a_frozen_journal_too() {
 }
 
 /// A journal whose freeze frame is damaged reads thawed from its whole frames, and can have lost
-/// that freeze, so it refuses the restore as one that does not say (A-003). A journal that a cut of
-/// a damaged tail made, which recorded that it did not read what it dropped, refuses where the
-/// manager opens and reads the ledger (C-A001). Where no manager opens, a whole thawed journal
-/// refuses too, since nothing reads the ledger: that fails safe (A-003). Each way out names the
-/// statement before the restore. The control: a whole thawed journal passes with the manager.
-/// Breaks: take a damaged thawed reading as thawed, read no ledger, and pass a thawed journal
-/// where no manager opens.
+/// that freeze, so it refuses the restore as one that does not say. A journal that a cut of a
+/// damaged tail made, which recorded that it did not read what it dropped, refuses where the
+/// manager opens and reads the ledger. Where no manager opens, a whole thawed journal refuses too,
+/// since nothing reads the ledger: that fails safe. Each way out names the statement before the
+/// restore. The control: a whole thawed journal passes with the manager. Breaks: take a damaged
+/// thawed reading as thawed, read no ledger, and pass a thawed journal where no manager opens.
 #[test]
 fn a_thawed_reading_that_can_hide_a_freeze_refuses_the_restore() {
     let row = [("lab.test", HEAD)];

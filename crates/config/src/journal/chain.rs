@@ -113,7 +113,7 @@ pub struct Chain {
 }
 
 /// The chain of `zone` under the running revision `revision`, or `None` where the zone has no
-/// anchor and keeps the rule of ADR-078.
+/// anchor and keeps the rule that the start stops a zone whose files are behind its journal.
 ///
 /// The anchor follows `standing`. A marked zone has its base mark. A zone that the revision neither
 /// marks nor lists has the header base of a journal made under the revision that no link from

@@ -83,10 +83,9 @@ pub struct FileEntry {
     pub bytes: u64,
     /// SHA-256 of the contents.
     ///
-    /// The feature file said BLAKE3. ADR-001 allows crypto primitives from
-    /// ring and RustCrypto only, and the reference BLAKE3 crate is neither.
-    /// The job here is noticing a file that a full disk truncated, which any
-    /// modern hash does, and these files are kilobytes, so the speed BLAKE3
+    /// BLAKE3 is not used here: crypto primitives come from ring and RustCrypto only, and the
+    /// reference BLAKE3 crate is neither. The job here is noticing a file that a full disk
+    /// truncated, which any modern hash does, and these files are kilobytes, so the speed BLAKE3
     /// would buy is speed nothing is waiting for.
     pub digest: [u8; 32],
     pub scope: Scope,
@@ -472,13 +471,10 @@ impl Generations {
 
     /// Write a file set into a new generation and verify what was written.
     ///
-    /// `revision` is supplied rather than allocated here. The feature file puts
-    /// the number in `control.sqlite`, inside the transaction that records the
-    /// command that caused the change, so that two writers cannot get the same
-    /// one. That database is `08-state-stores.md`. Counting the directories
-    /// instead would give a number that goes backwards after a restore, which
-    /// is the thing the file rules out, so this takes the number from whoever
-    /// allocated it.
+    /// `revision` is supplied rather than allocated here. The number is kept in `control.sqlite`,
+    /// inside the transaction that records the command that caused the change, so that two writers
+    /// cannot get the same one. Counting the directories instead would give a number that goes
+    /// backwards after a restore, so this takes the number from whoever allocated it.
     pub fn stage(
         &self,
         revision: u64,
@@ -934,8 +930,8 @@ impl Generations {
     /// Every revision on disk, smallest first, as [`Generations::revisions`] gives them, or the
     /// error where the store, an entry of it, or the metadata of a name like a revision does not
     /// read. For the prune of a journal, which keeps what every revision on the disk needs, so a
-    /// revision that it cannot see deletes nothing (ADR-151, point 1). Review found the errors of
-    /// the listing passed over, and the floor of the revision behind them lost with them.
+    /// revision that it cannot see deletes nothing. Review found the errors of the listing passed
+    /// over, and the floor of the revision behind them lost with them.
     pub fn revisions_strict(&self) -> Result<Vec<u64>, ConfigError> {
         match std::fs::read_dir(&self.root) {
             Ok(entries) => self.revisions_in(entries, Vanished::Fails),
@@ -1429,10 +1425,9 @@ pub(crate) fn manifest_of(files: &FileSet) -> Vec<FileEntry> {
 }
 
 /// The size of the record that a stage of revision `revision` after `parent` writes, with every
-/// field as the stage fills it but the nonce, which is random. The nonce is counted at
-/// `[255; 16]`, which TOML writes at its longest, so the bound is never below the record and at
-/// most 32 bytes above it. A dry run and a save judge a set by it alike (task 10e of
-/// `11-console-parity/02-allow-and-block-lists.md`).
+/// field as the stage fills it but the nonce, which is random. The nonce is counted at `[255; 16]`,
+/// which TOML writes at its longest, so the bound is never below the record and at most 32 bytes
+/// above it. A dry run and a save judge a set by it alike.
 ///
 /// # Errors
 ///
@@ -2371,7 +2366,7 @@ mod tests {
 
     /// Two records with no nonce, as an older build wrote them, under one revision and with other
     /// files, have two identities: the digest of the stored bytes covers every file. The same
-    /// stored record, read twice, has one (RVN1-03, RVN1-06).
+    /// stored record, read twice, has one.
     #[test]
     fn records_with_no_nonce_are_named_by_their_files() {
         let entry = |digest: u8| {
@@ -2457,8 +2452,7 @@ mod tests {
         }
     }
 
-    /// A nonce that is not 16 bytes does not read, so no record carries an empty or a short one
-    /// (RV1-004, RVN1-05).
+    /// A nonce that is not 16 bytes does not read, so no record carries an empty or a short one.
     #[test]
     fn a_nonce_that_is_not_sixteen_bytes_does_not_read() {
         let record =

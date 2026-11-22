@@ -1,5 +1,4 @@
-//! The journal writers against the serial witness (task 11 of `01-serial-witness.md`, ADR-194
-//! Decision 7).
+//! The journal writers against the serial witness.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::generation::manager_rows;
@@ -195,7 +194,7 @@ fn an_update_that_sends_a_serial_behind_the_row_gets_the_next_one() {
 }
 
 /// An SOA that an update sends past the bound gets the serial after the row, where that has room
-/// (D7 of task 10, RFC 2136 section 3.6). The zone serves 1000, and the row holds F = 1 and W =
+/// (RFC 2136 section 3.6). The zone serves 1000, and the row holds F = 1 and W =
 /// 1000. An SOA sent at 1000 + 2^31 - 500 is ahead of the row and past the bound, and the change
 /// serves 1001, with no line of a move past the row. The control: an SOA sent at
 /// 1000 + 2^31 - 1500, inside the bound, serves as sent.
@@ -241,10 +240,10 @@ fn row_of(manager: &ConfigManager) -> Option<WitnessRow> {
 }
 
 /// A change of the times of aging alone keeps its serial, and judges `Same`: it moves no SOA and
-/// writes no row (W11-001, ADR-156). `example-test` with `[update.aging]` takes a timed add of `t`
-/// at serial 2, which the row holds, and then a repeat add of `t` eight days later, past the
-/// no-refresh interval, which moves its time alone. The control: an update of the same zone that
-/// adds a record moves the serial to 3 and gives its row.
+/// writes no row. `example-test` with `[update.aging]` takes a timed add of `t` at serial 2, which
+/// the row holds, and then a repeat add of `t` eight days later, past the no-refresh interval,
+/// which moves its time alone. The control: an update of the same zone that adds a record moves the
+/// serial to 3 and gives its row.
 #[test]
 fn a_change_of_times_alone_judges_same() {
     let (_dir, manager, live) = example();
@@ -629,11 +628,11 @@ fn example_id() -> zone::ZoneId {
     zone::ZoneId::new("example-test").unwrap()
 }
 
-/// A writer whose history has no next serial inside the bound stops its zone with `witness-bound`
-/// (ADR-194 Decision 1, W11-002). `example.test` has F = 1 and serves 1, and a restore raises its
-/// row to the last serial, F + 2^31 - 1. An update is then refused with SERVFAIL, the zone serves
-/// nothing, its reason names the reset, and no journal is made. The control: a row at
-/// F + 2^31 - 2, and the update serves the last serial.
+/// A writer whose history has no next serial inside the bound stops its zone with `witness-bound`.
+/// `example.test` has F = 1 and serves 1, and a restore raises its row to the last serial,
+/// F + 2^31 - 1. An update is then refused with SERVFAIL, the zone serves nothing, its reason names
+/// the reset, and no journal is made. The control: a row at F + 2^31 - 2, and the update serves the
+/// last serial.
 ///
 /// The stop logs the line of a stop at the bound, with its fields: the zone, the apex,
 /// the first serial 1, the serial of the row 2^31, whose next serial passes the bound, and the
@@ -721,10 +720,9 @@ fn a_clock_past_the_bound_gives_a_writer_the_serial_after_the_row() {
 }
 
 /// A row out of reach of one frame from the zone stops it for as long as the process runs, with a
-/// reason that names a restart (W11-002). No real path leaves a row there while its zone serves:
-/// the test sets it in the memory of the process, with F = 101 and W = 2^31, while the zone
-/// serves 1. The update is refused with SERVFAIL. The control: a row at 6, and the update serves
-/// 7.
+/// reason that names a restart. No real path leaves a row there while its zone serves: the test
+/// sets it in the memory of the process, with F = 101 and W = 2^31, while the zone serves 1. The
+/// update is refused with SERVFAIL. The control: a row at 6, and the update serves 7.
 #[test]
 fn a_row_out_of_reach_stops_its_zone_and_names_a_restart() {
     for far in [true, false] {
@@ -902,11 +900,10 @@ fn a_generation_whose_rows_do_not_read_back_stops_its_zones() {
     assert!(reason.contains("did not read back"), "{reason}");
 }
 
-/// A checkpoint that builds the zone that serves keeps a row that lies ahead of it (D14 of task
-/// 11). Update `u1` serves 2. Update `u2`, whose row commits and fails, leaves the row at 3. A
-/// checkpoint by hand then lands, writes no row, and the zone serves 2. The next update serves 4.
-/// The control: with no `u2`, the checkpoint lands with the row at 2, and the next update serves
-/// 3.
+/// A checkpoint that builds the zone that serves keeps a row that lies ahead of it. Update `u1`
+/// serves 2. Update `u2`, whose row commits and fails, leaves the row at 3. A checkpoint by hand
+/// then lands, writes no row, and the zone serves 2. The next update serves 4. The control: with no
+/// `u2`, the checkpoint lands with the row at 2, and the next update serves 3.
 #[cfg(debug_assertions)]
 #[test]
 fn a_checkpoint_keeps_a_row_ahead_of_what_it_serves() {
@@ -944,13 +941,13 @@ pub(super) fn records_with_a(serial: u32) -> String {
     )
 }
 
-/// The stop of a spent history holds the apex, whichever zone serves it, and not the id of the
-/// zone that met it (R-W11-001). `example-test` reaches the last serial F + 2^31 - 1 with the record
-/// `a`, and the next update stops it. A generation deletes it and makes `b-test` at the same apex,
-/// with the same records at the same serial, which the row names: `b-test` stays stopped with
-/// `witness-bound`, though its judgment alone gives `Same`. A generation then makes a zone with the
-/// id `example-test` at `other.test`, and it serves: the id does not carry the stop. The control:
-/// with no spent history, `b-test` at the same apex and serial serves.
+/// The stop of a spent history holds the apex, whichever zone serves it, and not the id of the zone
+/// that met it. `example-test` reaches the last serial F + 2^31 - 1 with the record `a`, and the
+/// next update stops it. A generation deletes it and makes `b-test` at the same apex, with the same
+/// records at the same serial, which the row names: `b-test` stays stopped with `witness-bound`,
+/// though its judgment alone gives `Same`. A generation then makes a zone with the id
+/// `example-test` at `other.test`, and it serves: the id does not carry the stop. The control: with
+/// no spent history, `b-test` at the same apex and serial serves.
 #[test]
 fn a_spent_history_stops_whichever_zone_serves_its_apex() {
     const LAST: u32 = 1 << 31;
@@ -1023,9 +1020,9 @@ fn a_spent_history_stops_whichever_zone_serves_its_apex() {
 }
 
 /// With the row at the zone, C = W = 1000 and F = 1, a clock of `unixtime` past the bound reaches
-/// the bound arm of the judgment: the scheme gives the clock, which is ahead of the zone and of
-/// the row and past the bound, so the change takes W + 1, 1001, with no line of a move past the
-/// row (R-W11A-001). The control: a clock inside the bound serves as the scheme gives it.
+/// the bound arm of the judgment: the scheme gives the clock, which is ahead of the zone and of the
+/// row and past the bound, so the change takes W + 1, 1001, with no line of a move past the row.
+/// The control: a clock inside the bound serves as the scheme gives it.
 #[test]
 fn a_clock_past_the_bound_at_the_row_takes_the_serial_after_it() {
     let (_dir, manager, _live) = example();

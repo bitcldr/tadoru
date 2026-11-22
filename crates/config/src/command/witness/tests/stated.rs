@@ -1,6 +1,5 @@
-//! The statements of a freeze state in the doubt of a start (task 15b of `01-serial-witness.md`,
-//! ADR-315). The statements here are written into the ledger as the command writes them, so the
-//! tests hold the reading alone.
+//! The statements of a freeze state in the doubt of a start. The statements here are written into
+//! the ledger as the command writes them, so the tests hold the reading alone.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::freeze::{ahead_by_five, example_journal, remade, seeded_pair};
@@ -189,11 +188,11 @@ fn a_statement_of_a_gone_journal_lets_the_zone_serve_its_files() {
     }
 }
 
-/// A statement made over a journal that read never lifts the doubt that its journal went later
-/// (A-001): `example-test` over a remade journal is stated not frozen, serves at a start, and then
-/// its file goes with the server stopped. The next start stops it: the journal is gone, and the
-/// frames that it took after the statement can have held a freeze. The control: a statement made
-/// over the gone journal lifts it. Break: the arm of a gone journal that takes any statement.
+/// A statement made over a journal that read never lifts the doubt that its journal went later:
+/// `example-test` over a remade journal is stated not frozen, serves at a start, and then its file
+/// goes with the server stopped. The next start stops it: the journal is gone, and the frames that
+/// it took after the statement can have held a freeze. The control: a statement made over the gone
+/// journal lifts it. Break: the arm of a gone journal that takes any statement.
 #[test]
 fn a_statement_over_a_journal_that_read_does_not_lift_its_loss() {
     for over_gone in [false, true] {
@@ -229,12 +228,12 @@ fn a_statement_over_a_journal_that_read_does_not_lift_its_loss() {
 }
 
 /// The state that a restore leaves, after a freeze that came after a statement over a journal that
-/// read (A-001, decision 82): `example-test` over a remade journal is stated not frozen, serves,
-/// and is frozen, so a freeze frame lands after the statement. Then a rollback with the server
-/// stopped lists the zone with no anchor, as the revision of a restore does, and the journal file
-/// goes. The next start stops the zone with `freeze-uncertain`, "is gone": the statement says
-/// nothing of the freeze that went with the file. The control: a statement made over the gone
-/// journal lifts the doubt. Break: the arm of a gone journal that takes any statement.
+/// read: `example-test` over a remade journal is stated not frozen, serves, and is frozen, so a
+/// freeze frame lands after the statement. Then a rollback with the server stopped lists the zone
+/// with no anchor, as the revision of a restore does, and the journal file goes. The next start
+/// stops the zone with `freeze-uncertain`, "is gone": the statement says nothing of the freeze that
+/// went with the file. The control: a statement made over the gone journal lifts the doubt. Break:
+/// the arm of a gone journal that takes any statement.
 #[test]
 fn a_restore_after_a_freeze_does_not_take_a_statement_over_a_journal_that_read() {
     for over_gone in [false, true] {
@@ -494,7 +493,7 @@ fn the_walk_ends_at_a_journal_that_a_statement_binds() {
 
 /// The reason of each doubt names the command with its flags: `--not-frozen` for each, and
 /// `--frozen-at <serial>` for a journal that does not read and for a replaced one, not for a gone
-/// journal, which no freeze can be stated for. Break: the reasons of task 12.
+/// journal, which no freeze can be stated for. Break: the reasons without the flags.
 #[test]
 fn the_reason_of_each_doubt_names_the_command_with_its_flags() {
     let id = super::waits::example();

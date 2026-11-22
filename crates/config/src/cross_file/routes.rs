@@ -1,6 +1,4 @@
-//! The routes of the forwarders of `server.toml`, by the proxy settings of `node.toml`
-//! (`11-console-parity/08-outbound-proxy.md`, "Forwarders through a proxy", ADR-346 points 5 and
-//! 7).
+//! The routes of the forwarders of `server.toml`, by the proxy settings of `node.toml`.
 //!
 //! The one selector, [`Routes::select`], runs on the whole target of each entry of `forwarders`
 //! and of each `to`, as each connection runs it. An entry is refused where its target splits
@@ -81,8 +79,8 @@ const KEPT_WORDS: &str = "a forwarder under onion with addresses is served as be
                           addresses go past Tor. The next change of the configuration is refused \
                           until the entry is taken out, so take it out";
 
-/// A listed entry under `onion` that a generation judged as running serves, with the warning of
-/// decision 773. It shows the entry by its scheme and host alone, as each refusal does.
+/// A listed entry under `onion` that a generation judged as running serves, with a warning. It
+/// shows the entry by its scheme and host alone, as each refusal does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeptOnion {
     file: std::path::PathBuf,
@@ -115,9 +113,9 @@ pub(crate) enum Judged {
     /// The entry is served as before, and a warning names the way out, so a
     /// server of an older build that holds one still starts. A change that keeps it is refused.
     Running,
-    /// A generation of the history, which a backup carries: the entry passes, and a rollback to
-    /// it refuses it, as for the lists of proxies of ADR-349. A reader that takes
-    /// one value out of a text that a write took, such as the anchors of the generation that runs,
+    /// A generation of the history, which a backup carries: the entry passes, and a rollback to it
+    /// refuses it, as for a list of proxies that trusts a whole family. A reader that takes one
+    /// value out of a text that a write took, such as the anchors of the generation that runs,
     /// judges it so too: it serves nothing, so it warns of nothing.
     History,
 }
@@ -205,10 +203,10 @@ fn named(routes: &Routes, text: &str) -> Result<Forwarder, Why> {
         .proxy()
         .is_some_and(|proxy| proxy.kind() == ProxyKind::Socks5)
         && routes.kinds().contains(&RequestKind::Forwarders);
-    // The route first, on the name and port alone, and the named form only on a SOCKS5 route, so
-    // an entry on any other route keeps the refusal of today, whatever else it holds (review
-    // PS-X-001). A text whose name or port does not read has no target: on a SOCKS5 proxy for the
-    // forwarders it says its fault, and else it keeps that refusal too.
+    // The route first, on the name and port alone, and the named form only on a SOCKS5 route, so an
+    // entry on any other route keeps the refusal of today, whatever else it holds. A text whose
+    // name or port does not read has no target: on a SOCKS5 proxy for the forwarders it says its
+    // fault, and else it keeps that refusal too.
     let target = match Target::of_named(text) {
         Ok(target) => target,
         Err(error) if socks => return Err(Why::Entry(error)),
@@ -234,8 +232,7 @@ fn named(routes: &Routes, text: &str) -> Result<Forwarder, Why> {
 
 /// The refusal of today of an entry with no list of addresses, where its route is not a SOCKS5
 /// proxy. Where the entry names a host, the words add the other way out, which a change of
-/// `node.toml` can have taken away: a SOCKS5 proxy for the forwarders looks the name up (task 15
-/// of `08-outbound-proxy.md`, decision 798).
+/// `node.toml` can have taken away: a SOCKS5 proxy for the forwarders looks the name up.
 fn today(file: &Path, setting: &str, text: &str) -> ConfigError {
     let mut refused = entry_refused(file, setting, text, &ForwarderError::NoAddressList);
     let host =
@@ -296,19 +293,20 @@ fn under_onion(name: &PeerName) -> bool {
     }
 }
 
-/// A build before task 14 took a listed entry under `onion` in a new generation. A test can judge
-/// as such a build on its own thread, so it can make the running generation that such a build
-/// left: a test of this crate with [`older_build::with`], and a test of the binary with
-/// `config::take_onion_as_an_older_build_for_tests`. Only in a test build with debug assertions, as
-/// `admit_any_count_for_tests`: the release binary holds no way past the refusal.
+/// A build from before the refusal of a listed forwarder under `onion` in a new generation took
+/// one. A test can judge as such a build on its own thread, so it can make the running generation
+/// that such a build left: a test of this crate with [`older_build::with`], and a test of the
+/// binary with `config::take_onion_as_an_older_build_for_tests`. Only in a test build with debug
+/// assertions, as `admit_any_count_for_tests`: the release binary holds no way past the refusal.
 pub(crate) mod older_build {
-    /// Whether this thread judges as a build before task 14.
+    /// Whether this thread judges as a build from before the refusal of a listed `onion` forwarder.
     #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
     pub(crate) fn on() -> bool {
         false
     }
 
-    /// Whether this thread judges as a build before task 14, as a test set it.
+    /// Whether this thread judges as a build from before the refusal of a listed `onion` forwarder,
+    /// as a test set it.
     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     pub(crate) fn on() -> bool {
         ON.with(std::cell::Cell::get)
@@ -319,13 +317,14 @@ pub(crate) mod older_build {
         static ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
-    /// Judge as a build before task 14 on this thread while `on` holds.
+    /// Judge as a build from before the refusal of a listed `onion` forwarder on this thread while
+    /// `on` holds.
     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     pub(crate) fn set(on: bool) {
         ON.with(|held| held.set(on));
     }
 
-    /// Run `body` as a build before task 14, on this thread.
+    /// Run `body` as a build from before the refusal of a listed `onion` forwarder, on this thread.
     #[cfg(test)]
     pub(crate) fn with<T>(body: impl FnOnce() -> T) -> T {
         set(true);
@@ -335,9 +334,9 @@ pub(crate) mod older_build {
     }
 }
 
-/// Make each new generation on this thread take a listed forwarder under `onion` while `on`
-/// holds, as a build before task 14 of `11-console-parity/08-outbound-proxy.md` did. For a test of
-/// a server, a start or an archive that such a build left.
+/// Make each new generation on this thread take a listed forwarder under `onion` while `on` holds,
+/// as a build from before the refusal of a listed `onion` forwarder did. For a test of a server, a
+/// start or an archive that such a build left.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub fn take_onion_as_an_older_build_for_tests(on: bool) {
     older_build::set(on);
