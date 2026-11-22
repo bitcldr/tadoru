@@ -1632,6 +1632,32 @@ fn each_install_of_cargo_fuzz_names_its_version() {
     }
 }
 
+/// Each use of the cache action keeps `~/.cargo/bin` as it is. With the default, the save step of the
+/// action removes the files that were there when it started, which includes `rustup` on a runner that
+/// keeps its home between jobs. The first cache miss then broke every later job of the runner.
+#[test]
+fn each_use_of_the_cache_action_leaves_the_cargo_bin_of_the_runner_alone() {
+    for name in ["ci.yml", "scheduled.yml", "release.yml"] {
+        let text = workflow(name);
+        let lines: Vec<&str> = text.lines().collect();
+        for (at, line) in lines.iter().enumerate() {
+            if !line.contains("uses: Swatinem/rust-cache@") {
+                continue;
+            }
+            let step: Vec<&str> = lines[at + 1..]
+                .iter()
+                .copied()
+                .take_while(|next| !next.trim_start().starts_with("- "))
+                .collect();
+            assert!(
+                step.iter().any(|next| next.trim() == "cache-bin: false"),
+                "{name} line {}: the cache action cleans ~/.cargo/bin",
+                at + 1
+            );
+        }
+    }
+}
+
 /// Each job of ci.yml runs a pull request on a hosted runner, and only a push on the self-hosted
 /// runner: a pull request of Dependabot, or a run by hand, never reaches the runner that holds the
 /// token of a release. ci.yml starts on no event that runs with the secrets of the repository for
