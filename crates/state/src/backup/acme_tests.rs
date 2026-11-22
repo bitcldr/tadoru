@@ -1,8 +1,8 @@
 //! A backup copies the ACME store, `pki/acme/`, in tries: it keeps a try where each file is the
 //! published file that its name named at the read, and where `current` names a certificate whose
-//! three files the try holds (task 16b of `11-console-parity/07-web-service.md`, review BL-Y-003,
-//! the plan pass AB-P). A writer here writes as `acme::Store` does: each file through a temporary
-//! file and a rename, a new certificate whole before the rename of `current`, then a prune.
+//! three files the try holds. A writer here writes as `acme::Store` does: each file through a
+//! temporary file and a rename, a new certificate whole before the rename of `current`, then a
+//! prune.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -147,13 +147,13 @@ fn restored(dir: &Path, what: &What, archive: &Path) -> BTreeMap<String, Vec<u8>
     found
 }
 
-/// The test of task 16b: a renewal that makes C, moves `current` to C and prunes all but C and B,
-/// between the listing and the read of `current`. The first try finds `current` renamed over and
-/// goes again. The second holds C whole beside `current` at C, and B, and a restore of it serves C.
-/// With A there the prune removes it too; with B alone it removes nothing, and only the check of
-/// `current` sees the renewal. Break: keep a try whose `current` no longer names the file read
-/// (the checks of the identity and the times of a file in `changed`); the archive of B alone then
-/// holds `current` at B, and the assert at C fails.
+/// A renewal between the listing and the read: it makes C, moves `current` to C and prunes all but
+/// C and B, between the listing and the read of `current`. The first try finds `current` renamed
+/// over and goes again. The second holds C whole beside `current` at C, and B, and a restore of it
+/// serves C. With A there the prune removes it too; with B alone it removes nothing, and only the
+/// check of `current` sees the renewal. Break: keep a try whose `current` no longer names the file
+/// read (the checks of the identity and the times of a file in `changed`); the archive of B alone
+/// then holds `current` at B, and the assert at C fails.
 #[test]
 fn a_renewal_between_the_listing_and_the_read_goes_in_whole() {
     for with_a in [true, false] {

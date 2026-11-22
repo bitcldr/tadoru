@@ -13,16 +13,15 @@ description = "The SQLite stores of the state root, one concrete type per concer
 [dependencies]
 dns-proto.workspace = true
 metrics.workspace = true
-# One archive per backup, with a checksum per file and the secrets encrypted
-# (`docs/03-config-store-and-api/14-backup-restore.md`).
+# One archive per backup, with a checksum per file and the secrets encrypted.
 tar.workspace = true
 flate2.workspace = true
 blake3.workspace = true
-# With `zeroize`, the copy of the key that the cipher holds is wiped when it drops (AM-Y-002).
+# With `zeroize`, the copy of the key that the cipher holds is wiped when it drops.
 chacha20poly1305 = { workspace = true, features = ["zeroize"] }
 argon2.workspace = true
 # HKDF splits the output of argon2 into the key that seals and the key of the MAC over the
-# manifest, an HMAC-SHA256 that it checks in constant time (ADR-380).
+# manifest, an HMAC-SHA256 that it checks in constant time.
 ring.workspace = true
 # The output of argon2 and the keys that HKDF makes from it are wiped when they drop.
 zeroize.workspace = true
@@ -34,7 +33,7 @@ serde_json.workspace = true
 tempfile.workspace = true
 tadoru-core.workspace = true
 # The open and the migration of a database file, and `StoreError`, which `state` shares with the
-# query log (ADR-378).
+# query log.
 sqlite-base.workspace = true
 # The backup, the restore and the rewrite of the state root carry `telemetry.sqlite` and read
 # `telemetry.place`, so they reach the query log.

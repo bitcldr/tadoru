@@ -508,9 +508,9 @@ fn the_sweep_of_a_start_deletes_every_copy() {
     );
 }
 
-/// RW-R3-002. The sweep of a start sorts out a file aside of `auth.sqlite` under the lock of the
-/// accounts: it waits for an account command that holds it, which can be writing the copy. Break:
-/// the sweep of a start with no lock of the accounts.
+/// The sweep of a start sorts out a file aside of `auth.sqlite` under the lock of the accounts: it
+/// waits for an account command that holds it, which can be writing the copy. Break: the sweep of a
+/// start with no lock of the accounts.
 #[test]
 fn the_sweep_of_a_start_waits_for_an_account_command() {
     let dir = tempfile::tempdir().unwrap();

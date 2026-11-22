@@ -468,9 +468,8 @@ fn a_name_outside_ascii_where_a_database_opens_is_refused() {
 
 /// A file of the config root under a name that looks like a side file of a database, or like a
 /// database, is backed up, staged and put back whole, with the mode of a file of the config root,
-/// and no file beside it goes: no database opens under `generations/` (reviews PB-X-003 and
-/// PB-A-002). Break: apply the rule of side files under `generations/` too, and the archive that
-/// the backup wrote is refused.
+/// and no file beside it goes: no database opens under `generations/`. Break: apply the rule of
+/// side files under `generations/` too, and the archive that the backup wrote is refused.
 #[test]
 fn a_file_of_the_config_root_under_such_a_name_comes_back_whole() {
     use std::os::unix::fs::PermissionsExt as _;

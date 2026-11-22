@@ -387,10 +387,10 @@ fn the_deadline_of_an_apex_never_moves_back() {
     );
 }
 
-/// A deadline that no row, no statement and no quarantine row sets counts 2^32 - 1 seconds, and
-/// the quarantine row holds no EXPIRE: a reset of a row from before migration 3. The controls: a
-/// stated EXPIRE counts, a later reset of the same row counts the EXPIRE that the quarantine row
-/// keeps from that statement (R5AA-002), and the EXPIRE of a row counts.
+/// A deadline that no row, no statement and no quarantine row sets counts 2^32 - 1 seconds, and the
+/// quarantine row holds no EXPIRE: a reset of a row from before migration 3. The controls: a stated
+/// EXPIRE counts, a later reset of the same row counts the EXPIRE that the quarantine row keeps
+/// from that statement, and the EXPIRE of a row counts.
 #[test]
 fn a_deadline_with_no_expire_counts_the_largest_value() {
     let (_dir, store) = store();
@@ -449,10 +449,10 @@ fn a_deadline_with_no_expire_counts_the_largest_value() {
     assert_eq!(deadline("lab.test"), (NOW + 7_201, Some(7_200)));
 }
 
-/// `accept` and `raise` keep the largest EXPIRE that the row served (R5A-001): a write that
-/// carries another, larger or smaller, is refused, the no-op `accept` included, and the row keeps
-/// its EXPIRE. The controls: the stored EXPIRE is taken, and so is no EXPIRE, which keeps it. A
-/// stated EXPIRE goes into the quarantine row alone.
+/// `accept` and `raise` keep the largest EXPIRE that the row served: a write that carries another,
+/// larger or smaller, is refused, the no-op `accept` included, and the row keeps its EXPIRE. The
+/// controls: the stored EXPIRE is taken, and so is no EXPIRE, which keeps it. A stated EXPIRE goes
+/// into the quarantine row alone.
 #[test]
 fn accept_and_raise_keep_the_largest_expire() {
     let (_dir, store) = store();
@@ -505,9 +505,9 @@ fn accept_and_raise_keep_the_largest_expire() {
 }
 
 /// An `accept` or a `raise` of a row that holds no EXPIRE, with no stated EXPIRE, is refused: the
-/// deadline needs one, and the fallback of 2^32 - 1 is for a reset of an older row alone
-/// (R5A-002). That holds for a new row, and for a row from before migration 3. The control: the
-/// same writes with a stated EXPIRE are taken.
+/// deadline needs one, and the fallback of 2^32 - 1 is for a reset of an older row alone. That
+/// holds for a new row, and for a row from before migration 3. The control: the same writes with a
+/// stated EXPIRE are taken.
 #[test]
 fn a_row_with_no_expire_needs_a_stated_one() {
     let (_dir, store) = store();
@@ -580,10 +580,10 @@ fn fill_quarantine(store: &SerialWitness, rows: usize, until: i64) {
 }
 
 /// A full quarantine refuses a command that needs a new quarantine row, at step 2 and at the read
-/// of its intent before step 1, with a message that names the limit, and the witness row stays.
-/// The controls: an apex whose quarantine row stands takes the command, and so does a
-/// new apex once a row has passed its deadline, which neither the intent nor step 2 counts
-/// (R5AA-001). The read of the intent keeps its prune of the passed row nowhere.
+/// of its intent before step 1, with a message that names the limit, and the witness row stays. The
+/// controls: an apex whose quarantine row stands takes the command, and so does a new apex once a
+/// row has passed its deadline, which neither the intent nor step 2 counts. The read of the intent
+/// keeps its prune of the passed row nowhere.
 #[test]
 fn a_full_quarantine_refuses_a_new_quarantine_row() {
     let (_dir, store) = store();
@@ -735,8 +735,8 @@ fn a_reset_with_no_zone_frees_a_place_for_a_merge() {
 
 /// The prune keeps a row whose witness row stands after its deadline, also once the served serial
 /// moved on: a secondary that refreshed while the served serial was behind its own still holds its
-/// copy (ADR-322 point 5, IX14B-P-002). It deletes a row past its deadline whose apex has no witness
-/// row. The controls: before the deadline both stay, and a later prune keeps the first row still.
+/// copy. It deletes a row past its deadline whose apex has no witness row. The controls: before the
+/// deadline both stay, and a later prune keeps the first row still.
 #[test]
 fn the_prune_keeps_a_row_while_a_witness_row_stands() {
     let (_dir, store) = store();
@@ -894,8 +894,8 @@ fn a_reset_of_a_covered_row_takes_its_serials_with_the_arc_that_stands() {
 }
 
 /// A reset of a row that is not covered writes every serial: a row of the table `uncovered`, and a
-/// fenced row (ADR-322 point 2, IX14B-P-001). Each reset takes its apex out of `uncovered`. The
-/// control: the same row, covered and served, writes its own serials.
+/// fenced row. Each reset takes its apex out of `uncovered`. The control: the same row, covered and
+/// served, writes its own serials.
 #[test]
 fn a_reset_of_a_row_that_is_not_covered_writes_every_serial() {
     let (_dir, store) = store();
@@ -1014,9 +1014,9 @@ fn a_statement_of_raise_writes_its_arc() {
 }
 
 /// A statement that leaves out an end of a standing arc that some serial passes is refused: that
-/// arc is known, and a statement never drops a serial of it (A-14B-005). The controls: one that
-/// holds both ends lands, and over a standing arc of every serial any passable statement lands.
-/// Break: drop the check of the standing arc, and the first statement lands.
+/// arc is known, and a statement never drops a serial of it. The controls: one that holds both ends
+/// lands, and over a standing arc of every serial any passable statement lands. Break: drop the
+/// check of the standing arc, and the first statement lands.
 #[test]
 fn a_statement_holds_the_ends_of_a_known_standing_arc() {
     let (_dir, store) = store();

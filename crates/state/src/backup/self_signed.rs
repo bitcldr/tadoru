@@ -219,8 +219,7 @@ pub(super) fn copy(
         each(&file.relative, &bytes)?;
     }
     // Before the copy counts: the lock, `pki/`, the store, each directory and each file are still
-    // what the listing found, so the archive holds one state of the store (reviews BL-P-001,
-    // BL-X-001 and BL-X-002).
+    // what the listing found, so the archive holds one state of the store.
     locked(&directories[0].handle, held.as_ref(), &lock_path)?;
     still(&root, pki, &pki_path, &directories[0].handle, &store_path)?;
     for directory in &directories {

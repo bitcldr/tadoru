@@ -134,8 +134,8 @@ pub enum Checked {
     NoMac,
 }
 
-/// What a restore with a passphrase does with an archive that has no MAC: an archive written
-/// before ADR-380, or one whose MAC somebody removed with every sealed file.
+/// What a restore with a passphrase does with an archive that has no MAC: an archive written by a
+/// build before the MAC, or one whose MAC somebody removed with every sealed file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WithoutMac {
     Refuse,

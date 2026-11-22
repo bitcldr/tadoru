@@ -1,13 +1,12 @@
-//! The largest SOA EXPIRE that an apex served, and the table `quarantine` of `serials.sqlite`
-//! (ADR-195 point 6, `docs/12-zone-replication/01-serial-witness.md`, "The largest EXPIRE and the
-//! whole-zone time").
+//! The largest SOA EXPIRE that an apex served, and the table `quarantine` of `serials.sqlite`,
+//! which give the time that an IXFR answers with the whole zone.
 //!
 //! After `reset`, `accept` or `raise`, a serial of the new history of an apex can reuse the number
 //! of an old one, which a secondary that was cut off can still hold. So the apex sends the whole
 //! zone for every IXFR until a deadline: the time of the command plus the largest EXPIRE that a
 //! copy of the zone can still be held for. A quarantine row holds that deadline, by apex. It is a
-//! table of its own, because a `reset` of an apex with no zone deletes the witness row, and a
-//! zone made again at the apex must still wait (IXC-001).
+//! table of its own, because a `reset` of an apex with no zone deletes the witness row, and a zone
+//! made again at the apex must still wait.
 
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
@@ -181,12 +180,12 @@ pub(super) enum OldWrite {
 /// Write the quarantine row of `apex` for the command `command` at `now`, with the EXPIRE of the
 /// witness row and the stated one in `counted`, and the old serials of `old_serials`. A row that
 /// stands adds its own EXPIRE, so a reset counts what an earlier statement gave before the
-/// fallback (R5AA-002). `until` becomes `now` plus the larger, or plus [`UNKNOWN_EXPIRE`] where
-/// none holds one. A row that stands keeps the later `until` and the larger EXPIRE, and `command`
-/// takes its place only where it moves `until` ahead, so the id names the command of the
-/// deadline. The arc is taken with the one that stands, or put in its place, as `old_serials`
-/// says. The caller checked the apex, and pruned the passed rows. It gives the row before and after, by what each says, for the
-/// intent of the command.
+/// fallback. `until` becomes `now` plus the larger, or plus [`UNKNOWN_EXPIRE`] where none holds
+/// one. A row that stands keeps the later `until` and the larger EXPIRE, and `command` takes its
+/// place only where it moves `until` ahead, so the id names the command of the deadline. The arc is
+/// taken with the one that stands, or put in its place, as `old_serials` says. The caller checked
+/// the apex, and pruned the passed rows. It gives the row before and after, by what each says, for
+/// the intent of the command.
 ///
 /// # Errors
 ///
@@ -400,12 +399,12 @@ fn prunable(
     Ok(row.until <= now && !has_witness_row(transaction, &row.apex)?)
 }
 
-/// Delete each quarantine row whose `until` is at or before `now` and whose apex has no witness row,
-/// and give how many went. No zone served at such an apex since the command,
-/// because a serve makes a witness row, so each secondary failed every refresh for the largest
-/// EXPIRE, and dropped its copy. Any other row stays until a command replaces it, also once the zone
-/// serves past its old serials: a secondary that refreshed while the served serial was behind its
-/// own still holds its copy (IX14B-P-002).
+/// Delete each quarantine row whose `until` is at or before `now` and whose apex has no witness
+/// row, and give how many went. No zone served at such an apex since the command, because a serve
+/// makes a witness row, so each secondary failed every refresh for the largest EXPIRE, and dropped
+/// its copy. Any other row stays until a command replaces it, also once the zone serves past its
+/// old serials: a secondary that refreshed while the served serial was behind its own still holds
+/// its copy.
 pub(super) fn prune(transaction: &Transaction<'_>, now: i64) -> Result<usize, StoreError> {
     transaction
         .execute(

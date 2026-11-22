@@ -71,10 +71,10 @@ fn deadline_of(store: &SerialWitness, name: &str) -> Option<QuarantineRow> {
 }
 
 /// Where the merge keeps the row of the witness, because its W is ahead or equal, or because two
-/// first serials meet, the larger EXPIRE of the copy still comes in (R5AA-007). The zone and the
-/// time of the row stay, as for every write that changes nothing that the row says. The controls:
-/// a smaller EXPIRE of the copy, and none, leave the larger one of the witness, and a W of the copy
-/// that is ahead takes the larger of the two as well.
+/// first serials meet, the larger EXPIRE of the copy still comes in. The zone and the time of the
+/// row stay, as for every write that changes nothing that the row says. The controls: a smaller
+/// EXPIRE of the copy, and none, leave the larger one of the witness, and a W of the copy that is
+/// ahead takes the larger of the two as well.
 #[test]
 fn the_larger_expire_of_the_copy_comes_in_where_the_row_of_the_witness_stays() {
     let (_dir, local) = store();
@@ -142,9 +142,9 @@ fn the_larger_expire_of_the_copy_comes_in_where_the_row_of_the_witness_stays() {
 }
 
 /// A larger EXPIRE alone is no change of what a row says, so it fences no row in a witness with a
-/// lost history, nor from a copy of another lineage: the row keeps its state and takes the EXPIRE
-/// (RSA-005, SWC-002). No rule of task 6 changes. The control: a W of the copy that is ahead
-/// changes the row, and fences it there.
+/// lost history, nor from a copy of another lineage: the row keeps its state and takes the EXPIRE.
+/// No other rule of the merge changes. The control: a W of the copy that is ahead changes the row,
+/// and fences it there.
 #[test]
 fn a_larger_expire_alone_fences_no_row() {
     for (lost, foreign) in [(true, false), (false, true)] {

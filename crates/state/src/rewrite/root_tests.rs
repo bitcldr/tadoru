@@ -5,9 +5,9 @@
 use super::fixture::{FILE, fixture};
 use super::*;
 
-/// RW-003. Run as root over a state root of another user, the open refuses before any lock or
-/// sweep, so a refused run makes no file that the user of the server cannot open. Break: no check
-/// of the owner of the root.
+/// Run as root over a state root of another user, the open refuses before any lock or sweep, so a
+/// refused run makes no file that the user of the server cannot open. Break: no check of the owner
+/// of the root.
 #[test]
 fn root_over_a_root_of_another_user_is_refused_before_anything() {
     let (dir, _) = fixture("NONE", 4096, true);
@@ -34,9 +34,9 @@ fn root_over_a_root_of_another_user_is_refused_before_anything() {
     assert_eq!(names(dir.path()), before);
 }
 
-/// RW-A-003, RW-R3-001. A flush that fails after the sweep says that it followed the delete of the
-/// copies, not a rename, and it is a harmless failure, not an unresolved store. Breaks: one text for
-/// every flush of the directory; the failure called unresolved.
+/// A flush that fails after the sweep says that it followed the delete of the copies, not a rename,
+/// and it is a harmless failure, not an unresolved store. Breaks: one text for every flush of the
+/// directory; the failure called unresolved.
 #[test]
 fn a_failed_flush_after_the_sweep_says_so() {
     let (dir, _) = fixture("NONE", 4096, true);
@@ -54,10 +54,10 @@ fn a_failed_flush_after_the_sweep_says_so() {
     assert!(!words.contains("rename"), "{words}");
 }
 
-/// RW-A-002. The gate and the lock of the accounts are made and held in the directory that the
-/// root opened, though a path above it names another directory by the time they are taken: the
-/// other directory gets no file, and the opened one gets both. This is the lock that the sweep of
-/// the start takes. Break: the lock by a path (the files go to the directory that the path names).
+/// The gate and the lock of the accounts are made and held in the directory that the root opened,
+/// though a path above it names another directory by the time they are taken: the other directory
+/// gets no file, and the opened one gets both. This is the lock that the sweep of the start takes.
+/// Break: the lock by a path (the files go to the directory that the path names).
 #[test]
 fn the_accounts_lock_of_an_opened_root_is_made_in_that_root() {
     let dir = tempfile::tempdir().unwrap();

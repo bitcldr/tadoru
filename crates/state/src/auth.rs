@@ -8,15 +8,15 @@
 //! in one transaction, a rename disconnected a credential, and a restore of one
 //! half moved authority between installations.
 //!
-//! Secrets are still never configuration. What changed is which side the
-//! identity is on, not whether a verifier may sit in a file somebody edits.
+//! Secrets are still never configuration. What changed is which side the identity is on, not
+//! whether a verifier may sit in a file somebody edits.
 //!
 //! One writer. `synchronous=FULL`, because a lost write here is an account change
 //! that appeared to work and did not.
 //!
-//! This file is the schema and the reading and writing of it.
-//! `10-auth-tokens.md` owns what the values mean: how a password becomes a
-//! verifier, how a setup token is minted and spent, and what a session is worth.
+//! This file is the schema and the reading and writing of it. What the values mean is decided
+//! outside it: how a password becomes a verifier, how a setup token is minted and spent, and what a
+//! session is worth.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -30,10 +30,9 @@ use crate::open::{Durability, Freed, Migration, open_as};
 /// The file name inside the state root.
 pub const FILE: &str = "auth.sqlite";
 
-// There is no `totp_seed` column here. Phase 16 builds two-factor login,
-// and a column nothing reads or writes is a shape that
-// phase has to guess right without a single caller to check it against. It arrives with
-// the code that uses it. Found by review.
+// There is no `totp_seed` column here. No two-factor login is built, and a column nothing reads or
+// writes is a shape that the login would have to guess right without a single caller to check it
+// against. It arrives with the code that uses it. Found by review.
 
 /// How many bytes of randomness an account identifier carries.
 ///
@@ -93,11 +92,10 @@ pub const MAX_TEXT: usize = 1024;
 pub(crate) const MIGRATIONS: &[Migration] = &[Migration {
     version: 1,
     statements: "
-        -- The whole account in one place: who somebody is, what they may do, and
-        -- what proves it (ADR-021). The role used to live in a `users.toml`, and that
-        -- split one object across two consistency boundaries: a rename disconnected
-        -- a credential, a delete waited for a later pass to finish it, and a
-        -- restore of one half moved authority between installations.
+        -- The whole account in one place: who somebody is, what they may do, and what proves it.
+        -- The role used to live in a `users.toml`, and that split one object across two consistency
+        -- boundaries: a rename disconnected a credential, a delete waited for a later pass to
+        -- finish it, and a restore of one half moved authority between installations.
         CREATE TABLE accounts (
             -- Immutable, and never reused. The name cannot be the key: a name can
             -- be renamed and a name can come back, and either one binds an old
@@ -114,18 +112,16 @@ pub(crate) const MIGRATIONS: &[Migration] = &[Migration {
             -- and cannot log in, which is what an administrator adding somebody
             -- leaves behind until that person sets one.
             --
-            -- The verifier, not the password. `10-auth-tokens.md` says which
-            -- algorithm writes it, and the string carries its own parameters so
-            -- that changing them does not need a migration.
+            -- The verifier, not the password, as `tadoru_core::verifier` writes it. The string
+            -- carries its own parameters so that changing them does not need a migration.
             verifier    TEXT,
             created_at  INTEGER NOT NULL,
             updated_at  INTEGER NOT NULL
         ) STRICT;
 
-        -- Tokens that stand in for a password: the one-time setup token (ADR-008)
-        -- and the API tokens that follow it. The token itself is not here, only what
-        -- proves one: a caller presenting a token is checked against `verifier`, the
-        -- same way a password is.
+        -- Tokens that stand in for a password: the one-time setup token and the API tokens that
+        -- follow it. The token itself is not here, only what proves one: a caller presenting a
+        -- token is checked against `verifier`, the same way a password is.
         CREATE TABLE tokens (
             id          TEXT    PRIMARY KEY,
             verifier    TEXT    NOT NULL,
@@ -143,24 +139,20 @@ pub(crate) const MIGRATIONS: &[Migration] = &[Migration {
             -- account that can administer.
             account     TEXT,
             created_at  INTEGER NOT NULL,
-            -- When it stops working, or null for a token that does not expire.
-            -- An API token that never expires is a deliberate choice
-            -- (`10-auth-tokens.md`), and a setup token always has one.
+            -- When it stops working, or null for a token that does not expire. An API token that
+            -- never expires is a deliberate choice, and a setup token always has one.
             expires_at  INTEGER,
             -- When it was used up. A setup token is spent once. An API token is
             -- never spent, and this stays null for it.
             spent_at    INTEGER,
-            -- What each kind is. A setup token acts as nobody and always expires,
-            -- because one that lived for ever would be a way in that nothing
-            -- closes (ADR-008). An API token always acts as somebody, because a
-            -- token that acts as nobody can do nothing. Enforced here rather than
-            -- in the code that writes it, so no caller can leave it out.
-            -- Found by review.
-            -- The last line is not a loophole. A newer build can add a kind with
-            -- rules of its own, and this build must be able to hold that row and
-            -- refuse to read it, which is the same rule as refusing a newer schema
-            -- version. What it must not do is quietly accept a **known** kind that
-            -- breaks the rules above.
+            -- What each kind is. A setup token acts as nobody and always expires, because one that
+            -- lived for ever would be a way in that nothing closes. An API token always acts as
+            -- somebody, because a token that acts as nobody can do nothing. Enforced here rather
+            -- than in the code that writes it, so no caller can leave it out. Found by review. The
+            -- last line is not a loophole. A newer build can add a kind with rules of its own, and
+            -- this build must be able to hold that row and refuse to read it, which is the same
+            -- rule as refusing a newer schema version. What it must not do is quietly accept a
+            -- **known** kind that breaks the rules above.
             CHECK (
                 (kind = 'setup' AND account IS NULL AND expires_at IS NOT NULL)
                 OR (kind = 'api' AND account IS NOT NULL)
@@ -174,11 +166,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[Migration {
 
         CREATE INDEX tokens_by_owner ON tokens (account);
 
-        -- A logged-in browser. A program sends a token on every request and needs
-        -- none of this. A browser sends a cookie, and a cookie is sent whether or not
-        -- the page meant to send it. So a session carries a second value that only a
-        -- page which read it can send back, which is what stops another site from
-        -- making a request in this account's name (`10-auth-tokens.md`).
+        -- A logged-in browser. A program sends a token on every request and needs none of this. A
+        -- browser sends a cookie, and a cookie is sent whether or not the page meant to send it. So
+        -- a session carries a second value that only a page which read it can send back, which is
+        -- what stops another site from making a request in this account's name.
         CREATE TABLE sessions (
             -- Public. It is in the cookie and it is what finds the row.
             id          TEXT    PRIMARY KEY,
@@ -193,21 +184,19 @@ pub(crate) const MIGRATIONS: &[Migration] = &[Migration {
             -- not consent to stay logged in for a month.
             expires_at  INTEGER NOT NULL,
 
-            -- A session cannot name an account that does not exist, and it goes when
-            -- the account does. So changing a password is not enough to end other
-            -- sessions, and removing the account is. A session is node-local, so this
-            -- delete happens on each node as it applies the command that carries the
-            -- removal (ADR-023).
+            -- A session cannot name an account that does not exist, and it goes when the account
+            -- does. So changing a password is not enough to end other sessions, and removing the
+            -- account is. A session is node-local, so this delete happens on each node as it
+            -- applies the command that carries the removal.
             FOREIGN KEY (account) REFERENCES accounts (id) ON DELETE CASCADE
         ) STRICT;
 
         CREATE INDEX sessions_by_owner ON sessions (account);
         CREATE INDEX sessions_by_expiry ON sessions (expires_at);
 
-        -- What was done to an account, and by whom. The role used to be
-        -- configuration, so a role change was a revision in the generation history
-        -- and the audit came free. An account is not configuration now, so the
-        -- record lives with the object it describes (ADR-021), the same way the
+        -- What was done to an account, and by whom. The role used to be configuration, so a role
+        -- change was a revision in the generation history and the audit came free. An account is
+        -- not configuration now, so the record lives with the object it describes, the same way the
         -- query log records its own redactions.
         --
         -- Append only. Nothing deletes from this table, and a deleted account leaves
@@ -389,11 +378,11 @@ impl Actor {
 
 /// What `change_account` did.
 ///
-/// One outcome type per operation, rather than one shared list of everything that can
-/// go wrong with an account. A shared list makes every caller handle what cannot happen
-/// to it: a removal had to answer about a name being taken, and a password change about
-/// the last administrator. A caller that has to write an arm for an unreachable state
-/// writes a guess there (ADR-011: make invalid states unrepresentable). Found by review.
+/// One outcome type per operation, rather than one shared list of everything that can go wrong with
+/// an account. A shared list makes every caller handle what cannot happen to it: a removal had to
+/// answer about a name being taken, and a password change about the last administrator. A caller
+/// that has to write an arm for an unreachable state writes a guess there, so the type makes those
+/// states unrepresentable. Found by review.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Changed {
     /// It happened, and this is the account after the change.
@@ -508,8 +497,7 @@ pub struct AuthStore {
     connection: Mutex<Connection>,
     path: PathBuf,
     /// Why the write-ahead log holds frames that the last cut of this store could not take, or
-    /// `None` after a cut (ADR-328 points 2 and 3). The gauge [`names::LOG_CUT_PENDING`] follows
-    /// it.
+    /// `None` after a cut. The gauge [`names::LOG_CUT_PENDING`] follows it.
     pending: Mutex<Option<String>>,
 }
 
@@ -554,8 +542,8 @@ fn gauge_of(pending: &Option<String>) {
     metrics::gauge!(names::LOG_CUT_PENDING).set(if pending.is_some() { 1.0 } else { 0.0 });
 }
 
-/// The most that `auth.sqlite-wal` keeps on the disk after SQLite resets it, in bytes (ADR-328
-/// point 9): a log that a long reader let grow goes back to this, even where a cut never ends.
+/// The most that `auth.sqlite-wal` keeps on the disk after SQLite resets it, in bytes: a log that a
+/// long reader let grow goes back to this, even where a cut never ends.
 pub const LOG_LIMIT: i64 = 1024 * 1024;
 
 impl AuthStore {
@@ -638,7 +626,7 @@ impl AuthStore {
     /// recorder of metrics installed after that cut.
     pub fn publish_log_cut(&self) {
         // The lock of the state is held through the set of the gauge, as a cut holds it, so a cut
-        // between the read and the set cannot be written over (AZ-R2-001).
+        // between the read and the set cannot be written over.
         let pending = self
             .pending
             .lock()
@@ -677,7 +665,7 @@ impl AuthStore {
             LogCut::Pending(problem) => Some(problem.clone()),
             LogCut::Cut | LogCut::Clean => None,
         };
-        // The state and its gauge change under one hold of the lock (AZ-R2-001).
+        // The state and its gauge change under one hold of the lock.
         let was = {
             let mut pending = self
                 .pending
@@ -688,8 +676,8 @@ impl AuthStore {
             was
         };
         match (was, now) {
-            // The line says that the log was not cut, and not that it holds a deleted row: a
-            // login leaves frames too (AZ-002).
+            // The line says that the log was not cut, and not that it holds a deleted row: a login
+            // leaves frames too.
             (None, Some(problem)) => tracing::warn!(
                 path = %self.path.display(),
                 %problem,
@@ -1228,10 +1216,10 @@ impl AuthStore {
     /// The kind and the expiry are checked here as well, so a caller cannot spend
     /// an API token as though it were the setup token.
     ///
-    /// `id` names the token. **The caller has already checked what was presented
-    /// against the token's verifier**: that check needs the hashing algorithm,
-    /// which is `10-auth-tokens.md`'s and not this crate's. This store cannot
-    /// enforce it, and saying so is better than implying otherwise.
+    /// `id` names the token. **The caller has already checked what was presented against the
+    /// token's verifier**: that check needs the hashing algorithm, which is
+    /// `tadoru_core::verifier`'s and not this crate's. This store cannot enforce it, and saying so
+    /// is better than implying otherwise.
     ///
     /// `None` means the token was not usable: it does not exist, it is not a setup
     /// token, it is spent, or it has expired.

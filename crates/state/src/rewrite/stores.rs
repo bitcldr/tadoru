@@ -110,8 +110,8 @@ impl Store {
                 newest: TELEMETRY_NEWEST,
                 tables: TELEMETRY_TABLES,
                 application_id: 0,
-                // Maintainer decision 152: a full check of a large log reads each index once per
-                // row. The row comparison holds the rows.
+                // A full check of a large log reads each index once per row. The row comparison
+                // holds the rows.
                 check: Check::Quick,
                 lists: true,
                 blockers: &[],
@@ -171,8 +171,8 @@ pub fn sweep(root: &Root, store: Store) -> Result<Vec<Swept>, StoreError> {
 /// place is not known, and nothing of the query log is touched.
 ///
 /// The sweep of `auth.sqlite` runs under the gate and the lock of the accounts, exclusive, where
-/// its publication left a file aside, as the command takes them: an account command can be
-/// writing the copy that it would discard (RW-R3-002).
+/// its publication left a file aside, as the command takes them: an account command can be writing
+/// the copy that it would discard.
 pub fn sweep_all(state_root: &Path) -> Result<Vec<Swept>, StoreError> {
     let Some(root) = Root::open(state_root)? else {
         return Ok(Vec::new());
@@ -197,7 +197,7 @@ pub fn sweep_all(state_root: &Path) -> Result<Vec<Swept>, StoreError> {
 /// sorted, with no write and no lock. Empty where the state root is not there. The start asks it
 /// where it takes the state root as the place of the query log while `telemetry.place` names the
 /// runtime root or does not read, the case that [`sweep_all`] leaves alone: an aside there was
-/// never sorted out, and ADR-330 point 6 keeps a store with an unresolved publication closed.
+/// never sorted out, and a store with an unresolved publication stays closed.
 pub fn asides(state_root: &Path, store: Store) -> Result<Vec<String>, StoreError> {
     let Some(root) = Root::open(state_root)? else {
         return Ok(Vec::new());

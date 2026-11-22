@@ -12,9 +12,9 @@ const CHEAP: Cost = Cost {
     lanes: 1,
 };
 
-/// The archive that `tadoru backup` wrote at b924d293d, before ADR-380: alice as a viewer, a
-/// sealed `auth.sqlite`, and the passphrase below. Made once by the binary of that commit, and
-/// never written again.
+/// The archive that `tadoru backup` wrote at b924d293d, before the MAC: alice as a viewer, a sealed
+/// `auth.sqlite`, and the passphrase below. Made once by the binary of that commit, and never
+/// written again.
 const FIXTURE: &str = "tests/fixtures/archive-b924d293d.tar.gz";
 const FIXTURE_PASSPHRASE: &str = "the passphrase of the archive of b924d293d";
 

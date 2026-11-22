@@ -11,8 +11,8 @@ pub(super) fn store() -> (tempfile::TempDir, SerialWitness) {
     (dir, store)
 }
 
-/// The witness zeroes the cells that a delete drops, and adds no write for it: FAST (ADR-328 point
-/// 6). Break: open it with the default of SQLite.
+/// The witness zeroes the cells that a delete drops, and adds no write for it: FAST. Break: open it
+/// with the default of SQLite.
 #[test]
 fn the_witness_zeroes_the_cells_that_it_drops() {
     let (_dir, store) = store();
@@ -116,7 +116,7 @@ pub(super) fn refusal(result: Result<(), StoreError>, kind: &str) -> String {
     }
 }
 
-/// Set the mark of a lost history by hand, as task 7 will through the store.
+/// Set the mark of a lost history by hand.
 fn lose_history(dir: &tempfile::TempDir) {
     by_hand(dir)
         .execute("UPDATE store SET history_lost = 50", [])

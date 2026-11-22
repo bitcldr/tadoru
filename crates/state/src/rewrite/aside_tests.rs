@@ -72,11 +72,11 @@ fn published_beside_theirs(dir: &Path, path: &Path) -> String {
     aside
 }
 
-/// RW-R2-001, RW-R3-002. What a crash at each step of the publication leaves, and what the next
-/// sweep does: the old file held aside goes; the copy that was to be published goes where nobody
-/// wrote it; a file of another process held aside goes back beside a copy that nobody wrote, and
-/// the copy goes; anything else stays, and the look refuses the store. Breaks: the sweep deletes
-/// every file aside; the sweep keeps the copy after a put back; no refusal for a file it kept.
+/// What a crash at each step of the publication leaves, and what the next sweep does: the old file
+/// held aside goes; the copy that was to be published goes where nobody wrote it; a file of another
+/// process held aside goes back beside a copy that nobody wrote, and the copy goes; anything else
+/// stays, and the look refuses the store. Breaks: the sweep deletes every file aside; the sweep
+/// keeps the copy after a put back; no refusal for a file it kept.
 #[test]
 fn the_sweep_sorts_out_a_publication_that_stopped() {
     // The old file, aside after the exchange; the copy at the name of the store.
@@ -124,11 +124,11 @@ fn the_sweep_sorts_out_a_publication_that_stopped() {
     assert_eq!(left_of_look(&looked), Some(Left::Unchanged), "{looked:?}");
 }
 
-/// RW-R3-002. A published copy that somebody wrote since the crash, beside the file of another
-/// process that the exchange held aside: the sweep keeps both, each with its row, and the look
-/// refuses the store. And a copy aside that somebody wrote while it had the name, before a put
-/// back: kept too. Break: no proof that the copy is the one that was checked (the file aside goes
-/// back, and the copy and its new row go).
+/// A published copy that somebody wrote since the crash, beside the file of another process that
+/// the exchange held aside: the sweep keeps both, each with its row, and the look refuses the
+/// store. And a copy aside that somebody wrote while it had the name, before a put back: kept too.
+/// Break: no proof that the copy is the one that was checked (the file aside goes back, and the
+/// copy and its new row go).
 #[test]
 fn a_copy_written_since_is_never_discarded() {
     let (dir, path) = fixture("NONE", 4096, true);
@@ -164,9 +164,8 @@ fn a_copy_written_since_is_never_discarded() {
     assert_eq!(rows(&dir.path().join(&aside), "LIVE-since"), 1);
 }
 
-/// RW-R3-001. A put back that fails leaves the publication unresolved, said apart from a copy
-/// that does not delete, and the look refuses the store. Break: a failed put back reported as
-/// harmless.
+/// A put back that fails leaves the publication unresolved, said apart from a copy that does not
+/// delete, and the look refuses the store. Break: a failed put back reported as harmless.
 #[test]
 fn a_put_back_that_fails_is_unresolved() {
     let (dir, path) = fixture("NONE", 4096, true);

@@ -111,8 +111,8 @@ fn a_merge_never_changes_a_local_mark() {
 }
 
 /// Across two F the row is fenced. The W of the copy that wins lies at its own last serial, so it
-/// has room from the local F, and its mark does not come (WG-C01): the preview shows none, and the
-/// store holds none. The control: the local W that wins keeps its own mark.
+/// has room from the local F, and its mark does not come: the preview shows none, and the store
+/// holds none. The control: the local W that wins keeps its own mark.
 #[test]
 fn across_two_first_serials_a_copy_mark_comes_only_at_the_last_serial() {
     let (_dir, local) = store();

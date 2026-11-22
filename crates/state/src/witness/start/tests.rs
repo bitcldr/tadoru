@@ -591,11 +591,11 @@ fn a_file_past_the_limit_of_its_size_is_damaged() {
     }
 }
 
-/// A file of the second migration, as task 5 left it, opens marked: the open brings it to the
-/// last migration before the check of the schema, so its row reads with no EXPIRE and no mark of
-/// a spent history, and its quarantine is empty. The controls: the same file with the table `applied` of the second
-/// migration gone is damaged, so the check reads the schema after the migration, and with the
-/// table `witness` gone it is damaged too, though migration 3 fails on it (R5AA-004).
+/// A file of the second migration opens marked: the open brings it to the last migration before the
+/// check of the schema, so its row reads with no EXPIRE and no mark of a spent history, and its
+/// quarantine is empty. The controls: the same file with the table `applied` of the second
+/// migration gone is damaged, so the check reads the schema after the migration, and with the table
+/// `witness` gone it is damaged too, though migration 3 fails on it.
 #[test]
 fn a_file_of_the_second_migration_opens_marked_with_the_last() {
     for drop in [None, Some("applied"), Some("witness")] {
@@ -623,7 +623,7 @@ fn a_file_of_the_second_migration_opens_marked_with_the_last() {
         control(&dir).mark_witness_since(NOW - 10).unwrap();
         let found = start(&dir);
         if let Some(table) = drop {
-            // With `witness` gone, migration 3 itself fails on the schema (R5AA-004).
+            // With `witness` gone, migration 3 itself fails on the schema.
             let WitnessFound::Damaged { problem, .. } = &found.found else {
                 panic!("{table}: {:?}", found.found);
             };
@@ -811,7 +811,7 @@ fn a_quarantine_past_the_limit_of_rows_is_damaged() {
 }
 
 /// A file whose quarantine lacks its column `name` is damaged: the check of the schema reads each
-/// column that a write writes (R5AA-005). The control: the whole table reads.
+/// column that a write writes. The control: the whole table reads.
 #[test]
 fn a_quarantine_with_a_column_gone_is_damaged() {
     for drop_name in [false, true] {

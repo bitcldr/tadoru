@@ -1,7 +1,6 @@
 //! A backup holds the lock of the store of the certificate that the node makes shared, from the
 //! listing of the store to its last read, reads it through the descriptors of the listing, and
-//! leaves the lock out of the archive (task 16a of `11-console-parity/07-web-service.md`, review
-//! SS-P-003 and the plan pass BL-P).
+//! leaves the lock out of the archive.
 
 use std::sync::mpsc;
 use std::time::Duration;

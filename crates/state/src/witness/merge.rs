@@ -11,9 +11,9 @@
 //!
 //! The same transaction takes the union of the table `applied` by id, and settles for good each
 //! open entry of the copy, so no entry waits for an audit row of a ledger that the restore
-//! replaced (SWG-002). It takes the union of the quarantine rows by apex too, and each row keeps
-//! the larger EXPIRE of the two, so a deadline after a new history never comes in shorter than
-//! either side holds it.
+//! replaced. It takes the union of the quarantine rows by apex too, and each row keeps the larger
+//! EXPIRE of the two, so a deadline after a new history never comes in shorter than either side
+//! holds it.
 
 use rusqlite::{OptionalExtension as _, Transaction, params};
 
@@ -31,19 +31,19 @@ use crate::error::StoreError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MergeKind {
     /// The witness had no row of the apex. The row of the copy comes in, fenced where the history
-    /// of the witness is lost (SWF-001) or the copy has another lineage (SWC-002).
+    /// of the witness is lost or the copy has another lineage.
     New,
     /// Both rows have one first serial. W becomes the one of the two that is ahead, and the digest
-    /// goes with it. At an equal W, the row of the witness stays (SWE-001).
+    /// goes with it. At an equal W, the row of the witness stays.
     OneFirst,
     /// The two rows have two first serials. The row keeps the first serial of the witness, takes
     /// the W of the copy where it is ahead and inside the bound, and comes in fenced.
     TwoFirsts,
     /// The two rows have two first serials, and the W of the copy lies at or past the bound from
     /// the first serial of the witness, ahead of the W of the witness or exactly 2^31 from it. The
-    /// row keeps the first serial and W of the witness, and comes in fenced (RSA-006). The preview
-    /// names the W of the copy, which a `raise` or a `reset` must pass. A W of the copy that is
-    /// behind the W of the witness is [`MergeKind::TwoFirsts`]: the next serial passes it.
+    /// row keeps the first serial and W of the witness, and comes in fenced. The preview names the
+    /// W of the copy, which a `raise` or a `reset` must pass. A W of the copy that is behind the W
+    /// of the witness is [`MergeKind::TwoFirsts`]: the next serial passes it.
     TwoFirstsPastBound,
 }
 
@@ -95,13 +95,12 @@ impl SerialWitness {
     ///
     /// Before any write, it counts the union of the apexes of the two, and refuses a union past
     /// [`MAX_WITNESS_ROWS`]. Where the copy holds a mark of a lost history and this witness does
-    /// not, the merge sets the mark of this witness at `now`, before the rows. Each row
-    /// of the copy then merges by the rules of [`MergeKind`]. A fence comes first: a fenced row on
-    /// either side, or two first serials, give a fenced row (SWF-002). In a witness with a lost
-    /// history, and for a copy of another lineage (SWC-002), a row that the merge adds or changes
-    /// comes in fenced, and a row that it leaves as it was keeps its state (RSA-005). Whichever
-    /// row stays, it keeps the larger `max_expire` of the two, which changes no rule of a row and
-    /// fences nothing (R5AA-007).
+    /// not, the merge sets the mark of this witness at `now`, before the rows. Each row of the copy
+    /// then merges by the rules of [`MergeKind`]. A fence comes first: a fenced row on either side,
+    /// or two first serials, give a fenced row. In a witness with a lost history, and for a copy of
+    /// another lineage, a row that the merge adds or changes comes in fenced, and a row that it
+    /// leaves as it was keeps its state. Whichever row stays, it keeps the larger `max_expire` of
+    /// the two, which changes no rule of a row and fences nothing.
     ///
     /// The union of the quarantine rows by apex, after the count of the witness rows: the later
     /// `until` and the larger `max_expire` stay. The passed local rows go first, a passed row of
@@ -182,7 +181,7 @@ impl SerialWitness {
             });
         }
         quarantine::check_copy(&archive.quarantine, now)?;
-        // A merge is a write, so it spends an armed seam as a batch does (RSA-009).
+        // A merge is a write, so it spends an armed seam as a batch does.
         #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
         let fail = run == Run::Commit
             && self
@@ -195,7 +194,7 @@ impl SerialWitness {
         let file = read_file(&transaction)?
             .ok_or_else(|| StoreError::unreadable("store", "1", "no row"))?;
 
-        // The preflight of the union of the apexes, before any write (SWR-005).
+        // The preflight of the union of the apexes, before any write.
         let locals = archive
             .rows
             .iter()
@@ -250,7 +249,7 @@ impl SerialWitness {
         // deletes counts nowhere. It comes after the rows, because the prune
         // reads the witness rows of the merged store.
         quarantine::union(&transaction, &archive.quarantine, now)?;
-        // The marks of the copy, also where its row changes nothing here (R-14B-001).
+        // The marks of the copy, also where its row changes nothing here.
         uncovered::union(&transaction, &archive.uncovered)?;
         if run == Run::Preview {
             return Ok(merge);
@@ -468,7 +467,7 @@ pub(super) fn merge_row(
         local.clone()
     };
     // The larger EXPIRE comes in whichever row stays, and it is no change of what the row says, so
-    // it fences nothing (R5AA-007).
+    // it fences nothing.
     row.max_expire = local.max_expire.max(archive.max_expire);
     // The mark of a spent history: the local mark stays, and the mark of the copy comes
     // only where the merged W is the last serial from the F that the row keeps.

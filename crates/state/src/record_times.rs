@@ -1,5 +1,4 @@
-//! The time that each record of a zone last changed on this node: `record_times.sqlite` (ADR-307,
-//! `docs/09-authoritative-zones/07-zone-types.md`, "The time a record last changed").
+//! The time that each record of a zone last changed on this node: `record_times.sqlite`.
 //!
 //! The store is derived state. If it goes, only the times go, so it never stops a start. A start
 //! reads the whole store and checks every value before it gives a row. A store that fails any
@@ -110,7 +109,7 @@ pub enum TimesHead {
 /// The point of the times of a zone: the place in its history that its rows match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimesPoint {
-    /// The records version of ADR-095 Decision 7.
+    /// The records version: the version of the inputs of a zone.
     pub version: [u8; 16],
     pub revision: u64,
     /// The identity of the record of the revision.

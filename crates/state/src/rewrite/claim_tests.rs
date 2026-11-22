@@ -5,9 +5,9 @@
 use super::fixture::fixture;
 use super::*;
 
-/// RW-R2-002. The claim makes `owner.sqlite` in the opened root through its descriptor where it is
-/// missing, holds it, and a second claim finds it held. A directory that took the path of the
-/// root since the open gets no file. Break: the claim by the path of the root.
+/// The claim makes `owner.sqlite` in the opened root through its descriptor where it is missing,
+/// holds it, and a second claim finds it held. A directory that took the path of the root since the
+/// open gets no file. Break: the claim by the path of the root.
 #[test]
 fn the_claim_is_the_lock_file_of_the_opened_root() {
     let (dir, _) = fixture("NONE", 4096, true);

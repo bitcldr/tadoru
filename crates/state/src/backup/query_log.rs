@@ -1,5 +1,4 @@
-//! The query log of an archive at a restore: it goes only into the state root (task 18c of
-//! `11-console-parity/04-logs-and-stats.md`, decisions 717, 720 and 722, ADR-368).
+//! The query log of an archive at a restore: it goes only into the state root.
 //!
 //! The plan reads the state root before the mark and writes nothing. Under the mark the restore
 //! writes `telemetry.place` for the state root first, where the plan moves the place or the file is

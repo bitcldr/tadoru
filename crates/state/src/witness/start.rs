@@ -1,5 +1,4 @@
-//! The open of `serials.sqlite` at a start (ADR-194 Decisions 11 and 12,
-//! `docs/12-zone-replication/01-serial-witness.md`, "The start" and "A lost or damaged witness").
+//! The open of `serials.sqlite` at a start, and a lost or damaged witness.
 //!
 //! The mark `witness_since` of `control.sqlite` says that the witness exists. Beside it, the start
 //! finds one of five things: no mark and no store, which is the first start of this build. No mark
@@ -73,10 +72,10 @@ pub enum WitnessFound {
         problem: String,
     },
     /// No mark and no store, and a restore that brings the copy of an archive: the node has no
-    /// witness of its own (SWC-002, ADR-317). The restore wrote the mark `witness_since` first,
-    /// moved aside what stood under the names of the store, and made a new store with the mark of
-    /// a lost history at `now`, so the merge fences each row that the copy brings. `moved` names
-    /// each file that it moved aside, such as an empty file.
+    /// witness of its own. The restore wrote the mark `witness_since` first, moved aside what stood
+    /// under the names of the store, and made a new store with the mark of a lost history at `now`,
+    /// so the merge fences each row that the copy brings. `moved` names each file that it moved
+    /// aside, such as an empty file.
     Unowned { moved: Vec<PathBuf> },
 }
 
@@ -202,10 +201,10 @@ impl SerialWitness {
     ///
     /// It opens as [`SerialWitness::open_at_start`] does, a loss included: the mark first where
     /// none stands, then the move aside, then the new store with the mark of a lost history. A
-    /// `-wal` or a `-shm` with no file is such a loss (W17P-002). Where neither the mark nor a
-    /// store stands, it makes no store and gives `None` when the archive carries no copy, and it
-    /// takes the path of a loss when it does, as [`WitnessFound::Unowned`]. It checks the three
-    /// names of the store first ([`SerialWitness::check_names`]).
+    /// `-wal` or a `-shm` with no file is such a loss. Where neither the mark nor a store stands,
+    /// it makes no store and gives `None` when the archive carries no copy, and it takes the path
+    /// of a loss when it does, as [`WitnessFound::Unowned`]. It checks the three names of the store
+    /// first ([`SerialWitness::check_names`]).
     ///
     /// # Errors
     ///
@@ -267,7 +266,7 @@ impl SerialWitness {
                     return Ok(Some(WitnessStart { store, found, rows }));
                 }
                 // A migration that meets another schema than its version names, such as a table
-                // that is gone, is damage too (R5AA-004). Any other failure of it moves nothing.
+                // that is gone, is damage too. Any other failure of it moves nothing.
                 Err(
                     error @ (StoreError::Unreadable { .. }
                     | StoreError::MigrationFailed { schema: true, .. }),
@@ -338,8 +337,8 @@ pub enum WitnessLook {
 impl SerialWitness {
     /// What stands under the name of the store under `state_root`, for a reader that must change
     /// nothing: no schema is written, nothing is moved, no store is made, and no octet or name of
-    /// the store changes. The file is read as immutable, and a `-wal` with frames that a crash
-    /// left beside it is [`WitnessLook::Pending`] (R-W13-001).
+    /// the store changes. The file is read as immutable, and a `-wal` with frames that a crash left
+    /// beside it is [`WitnessLook::Pending`].
     ///
     /// # Errors
     ///
@@ -359,7 +358,7 @@ impl SerialWitness {
             Ok(_) => {}
         }
         // A log with frames in it is folded in by its next writer. A reader that changes nothing
-        // cannot read it, so it says that the log waits (R-W13-001).
+        // cannot read it, so it says that the log waits.
         let size = |at: &Path| std::fs::symlink_metadata(at).map_or(0, |found| found.len());
         if size(&wal) > 0 {
             return Ok(WitnessLook::Pending);
@@ -766,7 +765,7 @@ pub(super) fn make_lost(state_root: &Path, now: i64) -> Result<(), (Step, String
 /// Write `octets` to `path` and sync the file.
 ///
 /// Whatever stands at `path` goes first, a link as a link, and the file is made new, so no write
-/// follows a link or reaches a file of a second name (R-W17-001).
+/// follows a link or reaches a file of a second name.
 fn write_synced(path: &Path, octets: &[u8]) -> Result<(), String> {
     use std::io::Write as _;
     match std::fs::remove_file(path) {
