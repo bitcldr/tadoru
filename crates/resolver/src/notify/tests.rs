@@ -368,45 +368,57 @@ mod sources {
         }
     }
 
-    /// `bind_exact` keeps to the ports of `local`, and picks again past a port in use.
+    /// `bind_exact` keeps to the ports of `local`, and picks again past a port in use. The test needs
+    /// one port that stays free, and the machine can give it to another process at any moment, as
+    /// the tests of this crate open many sockets at once. So a pair of ports that fails is replaced
+    /// by a new pair, up to five times, and only the last pair can fail the test.
     #[tokio::test]
     async fn the_socket_takes_a_port_that_is_not_excluded() {
-        let held = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let taken = held.local_addr().unwrap().port();
-        let other = if taken == u16::MAX {
-            taken - 1
-        } else {
-            taken + 1
-        };
-        let (low, high) = (taken.min(other), taken.max(other));
-        let mut excluded = Vec::new();
-        if low > 1024 {
-            excluded.push(1024..=low - 1);
-        }
-        if high < u16::MAX {
-            excluded.push(high + 1..=u16::MAX);
-        }
-        let ports = PortSet::excluding(&excluded).unwrap();
-        let target = SocketAddr::from((Ipv4Addr::LOCALHOST, 53));
         let sources = [IpAddr::V4(Ipv4Addr::LOCALHOST)];
-        let mut bound = 0;
-        for _ in 0..20 {
-            // `other` can be in use by something else on this machine, which is the error path.
-            if let Ok(socket) = bind_exact(
-                target,
-                Local {
-                    ports: Some(&ports),
-                    sources: &sources,
-                },
-            )
-            .await
-            {
-                assert_eq!(socket.local_addr().unwrap().port(), other);
-                bound += 1;
+        let target = SocketAddr::from((Ipv4Addr::LOCALHOST, 53));
+        for attempt in 1..=5 {
+            let held = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let taken = held.local_addr().unwrap().port();
+            let other = if taken == u16::MAX {
+                taken - 1
+            } else {
+                taken + 1
+            };
+            // A port that something else holds now cannot be the free one.
+            if std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, other)).is_err() && attempt < 5 {
+                continue;
             }
+            let (low, high) = (taken.min(other), taken.max(other));
+            let mut excluded = Vec::new();
+            if low > 1024 {
+                excluded.push(1024..=low - 1);
+            }
+            if high < u16::MAX {
+                excluded.push(high + 1..=u16::MAX);
+            }
+            let ports = PortSet::excluding(&excluded).unwrap();
+            let mut bound = 0;
+            for _ in 0..20 {
+                // `other` can be in use by something else on this machine, which is the error path.
+                if let Ok(socket) = bind_exact(
+                    target,
+                    Local {
+                        ports: Some(&ports),
+                        sources: &sources,
+                    },
+                )
+                .await
+                {
+                    assert_eq!(socket.local_addr().unwrap().port(), other);
+                    bound += 1;
+                }
+            }
+            // One pick in two lands on the port in use, so a bind with no second pick passes about
+            // ten times in twenty.
+            if bound >= 18 {
+                return;
+            }
+            assert!(attempt < 5, "{bound} of 20 binds took port {other}");
         }
-        // One pick in two lands on the port in use, so a bind with no second pick passes about ten
-        // times in twenty.
-        assert!(bound >= 18, "{bound} of 20 binds took port {other}");
     }
 }
