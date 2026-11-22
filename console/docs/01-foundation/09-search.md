@@ -370,6 +370,10 @@ screen reader only.
   read.
 - `tests/features/settings/find.test.ts`: the step of a setting on the open tab, on another tab,
   and of an unknown key.
+- `tests/features/settings/find.test.tsx`, rendered: the DNS page at `?setting=` opens the tab of
+  the setting, focuses its input, marks its row until the timer of the mark ends, and takes the
+  key out of the address. Each
+  settings route keeps `tab` and `setting` in the address.
 - `tests/lib/leave-guard.test.ts`: a move that adds or takes out `?setting=` does not ask.
 - `tests/lib/places/words.test.ts` holds `common.json` to the table of words.
 - `tests/lib/places/match.test.ts` also holds the fuzzy match: "sl" finds Server log and Search

@@ -821,7 +821,7 @@ Server feature 11.05:
   - `tests/lib/drafts/values.test.ts`: the line with no value, with a value, after an edit of the
     field that it inherits, while that input is empty, and while it does not parse. The key with a
     unit and the key with none.
-  - `tests/features/settings/field.test.ts`: the line under the limits of the field
+  - `tests/features/settings/field.test.tsx`: the line under the limits of the field
   - As built: the fixture and `lib/api/gen/` come from server cca7ea22. `inheritedPhrase` takes a
     third argument, the fields of the form with their rules, so "Use the default" on the field that
     it inherits shows that default. The line shows only where the field says "Not set", so an
@@ -888,8 +888,8 @@ Server feature 11.06:
   - `tests/lib/drafts/values.test.ts`: the kind in `inputOf`, `valueOf`, `valueShape` and
     `sameValue`
   - `tests/lib/drafts/fields.test.ts`: the kind against the schema
-  - `tests/features/settings/field.test.ts`: the names of each row, the focus after "Add an entry"
-    and "Remove", and the view of a viewer
+  - `tests/features/settings/field.test.tsx`: the names of each row, the focus after "Add an entry"
+    and "Remove", the row that a refusal names, and the view of a viewer
   - As built: the fixture and `lib/api/gen/` come from server fc54ab28. `rowOfProblem` takes the
     `setting` of the refusal, such as `allow_recursion[1]`, and reads its index itself, so the form
     passes `refusal.problem.setting` to the field. The rules of "Add an entry", "Remove" and the
@@ -1110,8 +1110,10 @@ Server feature 11.07:
   - Tests: `tests/lib/api/secrets.test.ts`. Each route sends its method, its path and the forgery
     token, and a `PUT` sends `{"value": ...}`.
   - Tests: `tests/features/settings/secret-outcome.test.ts`, for each row of the table of answers
+  - Tests: `tests/features/settings/secret.test.tsx`, rendered: the one password input of the
+    drawer, the write, the read that a viewer never sends, and the classes of a field
   - Tests: `tests/features/settings/secret-row.test.ts`, on the pure rules of the row
-    (`secretRow`, `secretRead`, `missingValue`), because Node does not run a `.tsx` test. An
+    (`secretRow`, `secretRead`, `missingValue`). An
     `admin` sees "Set password" where it is not set, and "Change password" and "Clear password"
     where it is set. An `operator` sees the state and the line of `adminOnly`, and no button. A
     `viewer` sees the line of `viewer`, and no request is sent. The states: set, not set, set but
@@ -1121,7 +1123,8 @@ Server feature 11.07:
   - Tests: `tests/lib/drafts/fields.test.ts`. Each name of `SECRETS` is in the closed set of the
     routes, and no secret is in `FIELDS`.
   - Tests: `tests/lib/drafts/draft.test.ts`, with no secret in `changesOf` and `bodyOf`
-  - Tests: `tests/lib/places/table.test.ts`, `tests/features/settings/find.test.ts`,
+  - Tests: `tests/lib/places/table.test.ts`, `tests/features/settings/find.test.ts` and
+    `find.test.tsx`,
     `tests/lib/api/keys.test.ts`, and a test that the value leaves the cache of changes after the
     answer
 - [x] 13a. `tls_self_signed` and the new help of `tls_server_name`, after 11.07 tasks 17 and 18.
@@ -1208,7 +1211,7 @@ Server feature 11.08:
   - `tests/lib/drafts/values.test.ts`: the set in its order, and a word that the schema does not
     list
   - `tests/lib/drafts/rules.test.ts`: with no `items.enum`, the set becomes a list
-  - `tests/features/settings/field.test.ts`: the legend and the check boxes
+  - `tests/features/settings/field.test.tsx`: the legend and the check boxes
   - `tests/features/settings/words.test.ts`: the words of the set
   - As built: the fixture and `lib/api/gen/` come from server 7ad1a707a, the commit of 11.08 task 15. Its document changes only descriptions: of `outbound_proxy`, and of `upstream` and `server`,
     which can now name a forwarder by its name. `WAITING` of `tests/lib/drafts/fields.test.ts` is

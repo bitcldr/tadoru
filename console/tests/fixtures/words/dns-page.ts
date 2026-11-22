@@ -1,0 +1,43 @@
+// A copy of the tables "Words on the screen" of the design page "The DNS Page" of the console. The
+// design leaves this repository (decision 918), so the tests read no page of it. A change of the
+// table changes the design page, this copy and common.json together. Each row is a key of
+// common.json and its English text.
+export const DNS_PAGE_WORDS: readonly (readonly [string, string])[] = [
+  ["settings.dns.title", "DNS"],
+  ["settings.dns.file", "server.toml, shared by every node"],
+  ["settingsSections.server.resolution", "Resolution"],
+  ["settingsSections.server.upstreams", "Upstreams"],
+  ["settingsSections.server.forwarding", "Forwarding by name"],
+  ["settingsSections.server.cache", "Cache"],
+  ["settingsSections.server.dnssec", "DNSSEC"],
+  ["settingsSections.server.subnet", "Client subnet"],
+  ["settingsSections.server.rebinding", "Rebinding protection"],
+  ["settingsSections.server.rateLimits", "Rate limits"],
+  ["settingsSections.server.privacy", "Query log and privacy"],
+  ["settingsSections.server.zones", "Zone defaults"],
+  ["settingsTabs.server.resolving", "Resolving"],
+  ["settingsTabs.server.cacheAndDnssec", "Cache and DNSSEC"],
+  ["settingsTabs.server.safety", "Safety"],
+  ["settingsTabs.server.privacy", "Query log and privacy"],
+  ["settingsTabs.server.zones", "Zones"],
+  ["settings.table.empty", "No entries."],
+  ["settings.table.add.forward", "Add a forward"],
+  ["settings.table.add.negative_trust_anchor", "Add a suffix"],
+  ["settings.table.editTitle.forward", "Edit the forward of {{suffix}}"],
+  ["settings.table.editTitle.negative_trust_anchor", "Edit the checks of {{suffix}}"],
+  ["settings.table.about.forward", "The names under the suffix go to these servers instead of the forwarders."],
+  [
+    "settings.table.about.negative_trust_anchor",
+    "The server does not check the signatures of names under the suffix until the end time.",
+  ],
+  ["settings.table.edit", "Edit"],
+  ["settings.table.remove", "Remove"],
+  ["settings.table.editLabel", "Edit {{suffix}}"],
+  ["settings.table.removeLabel", "Remove {{suffix}}"],
+  ["settings.table.done", "Done"],
+  ["settings.table.required", "Fill this in."],
+  ["settings.table.forwardTo", "To {{to}}"],
+  ["settings.table.forwardInsecure", "To {{to}}, not validated"],
+  ["settings.table.until", "No checks until {{time}}"],
+  ["settings.table.untilUnknown", "No end time"],
+]

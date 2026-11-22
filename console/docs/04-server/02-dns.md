@@ -234,10 +234,11 @@ is silent.
   "Use the default" only while it holds a value, an empty input on its `null` is no change, and a
   reset sends `"zones.ns_ttl": null`. `showsNotSet` and `resetLine` say "Not set" and that the
   save takes the setting out, for a field with no default.
-- `tests/features/settings/field.test.ts`: the input of a setting takes its placeholder and the
-  line after "Use the default" from `showsNotSet` and `resetLine`. A wide row puts the label, the
-  short text, the limits and the error on the left and the input on the right, keeps the order of
-  the parts, and opens the help from the button beside the label (ADR-067).
+- `tests/features/settings/field.test.tsx`, rendered: an input says "Not set" while the file
+  leaves its value out, and "Use the default" names what the save does, for a field with a default
+  and for one with none. A wide row puts the label, the short text, the limits and the error on
+  the left and the input on the right, keeps the order of the parts, and opens the help from the
+  button beside the label (ADR-067).
 - `tests/features/settings/words.test.ts`: holds `common.json` to the table above. It checks by key
   that each `server.toml` field has a label, a short text and a help that are not empty. For each
   field of `FIELDS`, the short text is one sentence of at most 16 words, no longer than its help.

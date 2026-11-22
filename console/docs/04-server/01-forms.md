@@ -866,19 +866,22 @@ These are the words of the frame of the form. The words of each page, section an
   otherwise not. `tabOf` of a setting on each tab, and of a key that no field holds. `tabMarks`
   gives no mark, a change, and an error before a conflict before a change. `parseTab` of a known id, no id, an unknown id and `other`.
 - `tests/lib/feedback/toast.test.ts`: `saved` with an action and with none.
-- `tests/features/settings/field.test.ts`: from 56rem of form, the label and the short text are
-  in the left column, and the input spans both lines of the right column (ADR-067). The label,
-  its button, the input and the short text keep their order in the page, and the button is not
-  in the label. The input names the short text in `aria-describedby`, and the help shows only in
-  the popup. The button opens on a tap and a key and not on hover, has the name
-  `settings.about`, opens above on a phone, and sets no focus of its own, so Base UI gives the
-  focus back after Escape. The popup is as wide as the
-  popup of a donut legend.
-- `tests/features/settings/review.test.ts`: the review table has a fixed layout and no column of
-  its own width, with or without a prefix. On a phone, the label takes its own line over the two
-  values. The label of a row breaks a word only where it must. A refusal is a row of its own
-  under its change. An entry of a list has a hanging indent in the review, and not in the
-  viewer or the conflict view. A long list or text still breaks inside its column.
+- `tests/features/settings/field.test.tsx`, rendered: from 56rem of form, the label and the
+  short text are in the left column, and the input spans both lines of the right column
+  (ADR-067). The label, its button, the input and the short text keep their order in the page,
+  and the button is not in the label. The input names the short text and the limits in
+  `aria-describedby`, and the help shows only in the popup, from the button `settings.about`.
+  The mark of a change follows `changedKeys`. `tests/components/forms/help-tip.test.tsx` holds
+  the button: a tap and a key open it and a hover does not, it opens above on a phone, and it
+  gives the focus back after Escape.
+- `tests/features/settings/review.test.tsx`, rendered: the review table has a fixed layout and
+  no column of its own width, with or without a prefix. On a phone, the label takes its own line
+  over the two values. The label of a row breaks a word only where it must. A refusal is a row of
+  its own under its change, once. An entry of a list has a hanging indent in the review, and not
+  in the viewer or the conflict view. A long list or text still breaks inside its column. The
+  review of a page shows the words of a set in the order of the schema.
+- `tests/features/settings/form-header.test.tsx`, rendered: the header names the page, then
+  "File" and the name of its file.
 - `tests/features/settings/words.test.ts`: each field of `FIELDS` has a short text of one sentence
   with at most 16 words, no longer than its help.
 - `tests/features/settings/words.test.ts`: holds `common.json` to the table above.

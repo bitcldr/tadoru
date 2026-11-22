@@ -52,6 +52,9 @@ test("the ids of a setting and of its row and section", () => {
   assert.equal(sectionId("listeners"), "section-listeners")
 })
 
+// The mark is a rule of app/globals.css, which happy-dom does not apply, so the test reads the style
+// sheet: it holds two sources together, the timer of the form and the fade of the style sheet.
+// find.test.tsx holds that the form acts on ?setting= and that the settings routes keep it.
 test("the mark of the style sheet lasts as long as the timer of the form", () => {
   const css = readFileSync(join(ROOT, "app/globals.css"), "utf8")
   assert.match(css, new RegExp(`\\[data-found\\] \\{\\s*animation: found-fade ${MARK_MILLISECONDS / 1000}s`))
@@ -60,14 +63,6 @@ test("the mark of the style sheet lasts as long as the timer of the form", () =>
     css,
     /prefers-reduced-motion: reduce\) \{\s*\[data-found\] \{\s*animation: none;\s*background-color: var\(--accent\);/,
   )
-})
-
-test("the form acts on ?setting= and the settings routes read it", () => {
-  const form = readFileSync(join(ROOT, "features/settings/form.tsx"), "utf8")
-  assert.match(form, /useFind\(file, active\)/)
-  const router = readFileSync(join(ROOT, "app/router.tsx"), "utf8")
-  assert.equal(router.match(/validateSearch: settingsSearch/g)?.length, 3)
-  assert.match(router, /textKeys\(search, \["tab", "setting"\]\)/)
 })
 
 // A secret is no field, but the search box finds it: its tab opens, and its first button takes the

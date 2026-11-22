@@ -259,9 +259,33 @@ The Major findings:
       a tip, and the weight of the title of a refusal in the review of the records.
   - Each of 5c to 5f also moves the read of a words table of `docs/` out of the test files that it
     rewrites, into a literal table or a shared fixture of `tests/fixtures/words/` (decision 918).
-  - [ ] 5c. Settings: `tests/features/settings/field.test.ts`, `review.test.ts`, `find.test.ts`,
+  - [x] 5c. Settings: `tests/features/settings/field.test.ts`, `review.test.ts`, `find.test.ts`,
         `secret-row.test.ts`, and the scan of the keys of the labels of values in `words.test.ts`.
         [about 600]
+    - As built: rendered tests in `tests/features/settings/` replace the scans. `field.test.tsx`
+      holds "Not set" and the line after "Use the default", the two columns of a wide row, the
+      order of its parts, the description of the input and the help in its popup, the line of an
+      inherited value, the rows of an access list with their names, their focus and the row that a
+      refusal names, the boxes of a set, and what a viewer sees. On the pages, it holds the mark
+      of a change from `changedKeys`, which an empty row alone does not give. `review.test.tsx`
+      holds the table of the review, its refusal row, the indent of an entry, and the words of a
+      set in the order of the schema. `find.test.tsx` holds `?setting=` on the DNS page, the end of
+      the mark after `MARK_MILLISECONDS`, and the search of the three settings routes.
+      `secret.test.tsx` holds the drawer of a secret, the read that a viewer never sends and the
+      classes of a field. `form-header.test.tsx` holds the label "File". Each test failed against a
+      break of the line that it holds.
+    - As built: `field.test.ts` and `review.test.ts` go whole. The pure tests of `find.test.ts`
+      and `secret-row.test.ts` stay. The test of the mark in `find.test.ts` still reads
+      `app/globals.css`, which happy-dom does not apply: it holds the timer of the form and the
+      fade of the style sheet together. The weight of the label of a box of a set is held by the
+      scan of `tests/components/font-weight.test.ts`.
+    - As built: one line has no test now. The drawer of a secret sends through `runSecret`, which
+      resets the mutation after its answer. The page shows nothing of that reset. The test holds
+      that the cache keeps no value after the write, which `secretChange` gives on its own.
+    - As built: `words.test.ts` reads copies of the tables of its design pages in
+      `tests/fixtures/words/` (decision 918): `forms.ts`, `dns-page.ts`, `this-node.ts`,
+      `blocking-settings.ts` and `forwarders.ts`, with `new-settings.ts` and `zone-transfers.ts`
+      of C104. The rows of the table of the setting Blocking are a literal in the test.
   - [ ] 5d. Overview and cache: `tests/features/overview/device-series.test.ts`, `donuts.test.ts`,
         `donut.test.ts`, `health-status.test.ts`, `names-reach.test.ts`, `series.test.ts` and
         `words.test.ts`, `tests/features/cache/dnssec-tip.test.ts`, `layout.test.ts`, `times.test.ts`,
