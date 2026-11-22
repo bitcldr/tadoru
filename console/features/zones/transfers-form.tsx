@@ -64,9 +64,7 @@ type TransfersDrawerProps = {
 
 // "Transfers and NOTIFY of home.arpa": the form drawer of the settings of
 // zone.toml that the panel shows, then its review in the same drawer.
-// The form lives inside the drawer, so each open starts
-// from the read. The design is in docs/06-serve/04-zone-replication.md,
-// under "Change the transfers of a zone".
+// The form lives inside the drawer, so each open starts from the read.
 export function TransfersDrawer({ open, onClose, onClosed, finalFocus, name, ...rest }: TransfersDrawerProps) {
   const { t } = useTranslation()
   return (
@@ -216,8 +214,8 @@ function TransfersForm({ onClose, rows, replication, tag, limits, saving, onSave
           ) : null}
         </FormDrawerBody>
         {/* Cancel stays in the review, so a close that it arms shows on it.
-            The arm ends when the focus moves to Back (ADR-049.4), and when
-            the view changes (ADR-052). */}
+            The arm ends when the focus moves to Back, and when
+            the view changes. */}
         <FormDrawerFooter edited={edited} sending={saving}>
           <FormDrawerCancel />
           <Button

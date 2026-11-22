@@ -1,7 +1,7 @@
 // One page of the server log, and the rule of the poll. reads.ts runs the reads on the
 // cache of queries, and lib/page-walk.ts holds the walk of the pages. Only the newest page takes
 // new lines, while the reader sees its top. Anywhere else the lines do not move, and the poll
-// counts the new lines. The design is in docs/07-parity/05-server-log.md.
+// counts the new lines.
 import { format } from "date-fns"
 
 import type { LogAnswer, LogAsk, LogFilter, LogLevel, LogLine } from "../../lib/api/logs.ts"
@@ -177,7 +177,7 @@ function withNotes(page: LogPage, answer: LogAnswer): LogPage {
 
 // What the answer of the page that shows does to the walk. A page with a cursor whose answer has
 // `reset` holds the newest lines of a new run of the server, not an older page. The walk then
-// goes to the newest page, and the panel shows the note of a restart (ADR-073.4).
+// goes to the newest page, and the panel shows the note of a restart.
 export function afterReset(walk: Walk, page: LogPage | undefined): { walk: Walk; restart: boolean } {
   return walk.length > 0 && page?.reset === true ? { walk: NEWEST, restart: true } : { walk, restart: false }
 }

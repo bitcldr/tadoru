@@ -1,9 +1,8 @@
 // The path of one answer: the device, its group and policy, the decision of
-// the server, each server that forwarding or recursion asked, and the answer.
-// The rules are in docs/02-monitor/03-query-log.md. A row with no `path`, such
-// as an answer from the cache, has no server between the decision and the
-// answer. The component calls `t`, so this file gives no English, except the
-// names of the IANA registry.
+// the server, each server that forwarding or recursion asked, and the
+// answer. A row with no `path`, such as an answer from the cache, has no
+// server between the decision and the answer. The component calls `t`, so
+// this file gives no English, except the names of the IANA registry.
 import type { DevicePolicy } from "../../lib/api/devices.ts"
 import type { Query } from "../../lib/api/queries.ts"
 import { formatDuration } from "../../lib/format.ts"

@@ -1,7 +1,6 @@
 // The rules of "Add a public forwarder": whether the button shows, the services that the search
-// shows, the transports and the facts of a service, the inputs that a pick sets, and the view of
-// the entry form of a forward. The design is in docs/07-parity/02-forwarders.md. The picker
-// (forwarder-picker.tsx) draws them.
+// shows, the transports and the facts of a service, the inputs that a pick sets, and the view
+// of the entry form of a forward. The picker (forwarder-picker.tsx) draws them.
 
 import type { ForwarderProfile } from "../../lib/api/forwarders.ts"
 import type { IdleWord } from "../../lib/form-close.ts"
@@ -49,8 +48,9 @@ export function shownProfiles(
   return { profiles, picked: profiles.some((profile) => profile.id === picked) ? picked : null }
 }
 
-// The transports in the order of the picker: encrypted first, so the first pick of a service is
-// encrypted where it offers that. The catalog gives h3 with server 11.05 task 21.
+// The transports in the order of the picker: encrypted first, so the first pick
+// of a service is encrypted where it offers that. The catalog of a newer server
+// gives h3.
 const TRANSPORTS: readonly string[] = ["tls", "https", "quic", "h3", "tcp", "udp"]
 
 // One radio of "Transport". A transport that the console does not know shows as the server writes
@@ -227,9 +227,10 @@ export function outcomeOfUse(
 }
 
 // The view of the entry form of a forward: the form, or the picker in its place. "Back"
-// and "Use this forwarder" go back to the form. A close by the user in the picker acts as "Back".
-// A close in the form gives "drawer": the drawer applies ADR-049, point 4. The entry form sends
-// no close: the drawer runs "Back" for each close in the picker, and handles the rest itself.
+// and "Use this forwarder" go back to the form. A close by the user in the picker acts as
+// "Back". A close in the form gives "drawer": the drawer closes a form with no change at
+// once, and arms Cancel in a form with a change. The entry form sends no close: the drawer
+// runs "Back" for each close in the picker, and handles the rest itself.
 export type PickerView = "form" | "picker"
 export type PickerEvent = "pick" | "back" | "use" | "close"
 
@@ -247,7 +248,7 @@ export function pickerView(view: PickerView, event: PickerEvent): PickerView | "
   }
 }
 
-// The picker shows second in its drawer, in place of the entry form of a forward (ADR-070.3).
+// The picker shows second in its drawer, in place of the entry form of a forward.
 // `onBack` goes back to the form, and `edited` says whether the entry form holds a change.
 export type PickerBack = { onBack: () => void; edited: boolean }
 

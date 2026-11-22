@@ -1,7 +1,7 @@
-// What the page of one zone does with a change: the words of each question,
-// the step after an outcome, and the type of the read that keeps the tag. The design is in
-// docs/06-serve/01-zones.md, under "Turn off, freeze, thaw". The component
-// calls `t`, so this file gives keys of common.json.
+// What the page of one zone does with a change: the words of each
+// question, the step after an outcome, and the type of the read that
+// keeps the tag. The component calls `t`, so this file gives keys of
+// common.json.
 import type { Problem } from "../../lib/api/problem.ts"
 import type { ZoneRow } from "../../lib/api/zones.ts"
 import type { Notice } from "../../lib/feedback/toast.ts"

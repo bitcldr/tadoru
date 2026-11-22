@@ -78,9 +78,8 @@ import { splitRecord, withoutFinalDot } from "@/lib/record-line"
 import { canChangeRecords } from "@/lib/zone-rights"
 
 // The page of one zone, /zones/<id>/: its header, its records page by page,
-// and "Download zone file". The id comes from the path. The page
-// does not poll. It reads on open and on "Read again". The design
-// is a draft in docs/06-serve/01-zones.md.
+// and "Download zone file". The id comes from the path. The page does not
+// poll. It reads on open and on "Read again".
 export function ZonePage() {
   const { id } = useParams({ from: "/dashboard/zones/$id" })
   // A new id gives a new body, so no state of the old zone stays.

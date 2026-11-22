@@ -1,8 +1,7 @@
-// The marks of the rows of the records table: the word at the end of a row
-// with a change, and the lines whose pages "Changes on pages" names. The
-// design is in docs/06-serve/01-zones.md ("Change the records") and
-// 05-replace-and-notes.md ("Replace the records on the page"). The component
-// calls `t` with the word, so this file gives no English.
+// The marks of the rows of the records table: the word at the end of a
+// row with a change, and the lines whose pages "Changes on pages"
+// names. The component calls `t` with the word, so this file gives no
+// English.
 import { type RecordEdit, type RecordsDraft, type RecordsRead, replacedLines, rowEdits } from "./records-draft.ts"
 
 // The mark of a row: the key of its word, whether it is struck through, and

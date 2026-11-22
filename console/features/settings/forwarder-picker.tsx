@@ -90,9 +90,8 @@ type ForwarderDrawerProps = {
 
 // "Add a public forwarder" in the form drawer. The catalog loads as
 // the drawer opens, not with the page, and nothing polls it. The picker holds
-// no text of the user but the search, so each close closes at once. The
-// focus goes back to the button that opened it. The design is in
-// docs/07-parity/02-forwarders.md, under "The picker".
+// no text of the user but the search, so each close closes at once. The focus
+// goes back to the button that opened it.
 export function ForwarderDrawer({ open, target, list, resolution, onClose, onUse }: ForwarderDrawerProps) {
   const { t } = useTranslation()
   return (
@@ -108,7 +107,7 @@ export function ForwarderDrawer({ open, target, list, resolution, onClose, onUse
 }
 
 type ForwarderPickerProps = Pick<ForwarderDrawerProps, "open" | "target" | "list" | "resolution" | "onUse"> & {
-  // The picker shows second in its drawer, in place of the entry form of a forward (ADR-070.3).
+  // The picker shows second in its drawer, in place of the entry form of a forward.
   back?: PickerBack
 }
 
@@ -117,9 +116,9 @@ type ForwarderPickerProps = Pick<ForwarderDrawerProps, "open" | "target" | "list
 // search sends nothing and picks nothing. The search stays above the part
 // that scrolls, as the title and the footer do. Each open starts with no
 // search and no pick. As a second view, the drawer keeps the title of the
-// form, so the picker gives its own line at its top (ADR-070.1). Its footer
-// says "Back", and "Back" and each close by the user go back to the first
-// view (pickerFooter). It takes the focus as it shows (pickerFocus).
+// form, so the picker gives its own line at its top. Its footer says
+// "Back", and "Back" and each close by the user go back to the first view
+// (pickerFooter). It takes the focus as it shows (pickerFocus).
 export function ForwarderPicker({ open, target, list, resolution, onUse, back }: ForwarderPickerProps) {
   const { t } = useTranslation()
   const id = useId()

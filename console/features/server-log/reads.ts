@@ -105,8 +105,9 @@ export function leaveNewest(client: QueryClient, filters: ServerLogFilters): Pro
   return client.cancelQueries({ queryKey: pageKey(filters, null), exact: true })
 }
 
-// A restart of the server ends the walk (ADR-073.4). The pages with a cursor go with no read, and
-// the newest page reads again. The panel sets the walk to the newest page first.
+// A restart of the server ends the walk. The pages with a cursor go with no
+// read, and the newest page reads again. The panel sets the walk to the newest
+// page first.
 export function restartServerLog(client: QueryClient, filters: ServerLogFilters): Promise<void> {
   client.removeQueries({
     queryKey: keys.logPage(filters),

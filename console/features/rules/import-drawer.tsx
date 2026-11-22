@@ -42,10 +42,8 @@ type ImportDrawerProps = {
   onImported: (into: ImportInto) => void
 }
 
-// "Import from a file" of the Rules page, in the form drawer: the fields
-// "Into" and "File", then the review of the import in the same drawer
-// (ADR-069.2). The design is in docs/07-parity/03-blocklists.md, under "The
-// Rules page: import and export".
+// "Import from a file" of the Rules page, in the form drawer: the fields "Into"
+// and "File", then the review of the import in the same drawer.
 export function ImportDrawer({ open, start, state, link, onClose, onImported }: ImportDrawerProps) {
   const { t } = useTranslation()
   const [reviewing, setReviewing] = useState(false)
@@ -100,7 +98,7 @@ function ImportForm({ open, start, state, link, onReview, onImported }: ImportFo
   const [sent, setSent] = useState<Sent>(null)
   const fileButton = useRef<HTMLButtonElement>(null)
   const reviewButton = useRef<HTMLButtonElement>(null)
-  // What takes the focus as the form comes back after "Back" (ADR-070.3).
+  // What takes the focus as the form comes back after "Back".
   const focusAfter = useRef<"file" | "review" | null>(null)
 
   useEffect(() => {

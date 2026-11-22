@@ -5,14 +5,13 @@ import { formatHourOfDate } from "@/lib/format"
 import { type NoteLine, utcText } from "@/features/zones/notes"
 
 // The expiry time and the comment of a record, under its data, as labeled
-// values (docs/06-serve/05-replace-and-notes.md, "The comment and the expiry
-// time on the page"). The labels use the interface face in muted-foreground
-// at 400, as the labels of the data fields do. The comment is the words of a
-// person, so it is body text in the interface face. A value that the draft
-// changes shows struck through, with the new value under it. The time is the
-// local time of the browser, to the minute, and its tip gives UTC, as the zone
-// file writes it. A time at or before the read says "Past its expiry time" in
-// ochre, so the word carries the state.
+// values. The labels use the interface face in muted-foreground at 400, as the
+// labels of the data fields do. The comment is the words of a person, so it is
+// body text in the interface face. A value that the draft changes shows struck
+// through, with the new value under it. The time is the local time of the
+// browser, to the minute, and its tip gives UTC, as the zone file writes it. A
+// time at or before the read says "Past its expiry time" in ochre, so the word
+// carries the state.
 export function RowNotes({ lines }: { lines: NoteLine[] }) {
   const { t } = useTranslation()
   if (lines.length === 0) return null

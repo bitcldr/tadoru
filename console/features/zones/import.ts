@@ -1,7 +1,6 @@
-// The rules of a zone file in the Add dialog. The design is in
-// docs/06-serve/02-zone-files-and-stubs.md, under "A primary from a zone
-// file". The component holds the file, and these functions give the bound
-// and the words of a zone file to the rules of lib/file-text.ts.
+// The rules of a zone file in the Add dialog. The component holds the
+// file, and these functions give the bound and the words of a zone file
+// to the rules of lib/file-text.ts.
 import type { Problem } from "../../lib/api/problem.ts"
 import { type FileError, type FileText, fileText, fileValues } from "../../lib/file-text.ts"
 import type { Phrase } from "../../lib/phrase.ts"

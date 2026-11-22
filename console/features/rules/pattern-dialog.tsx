@@ -162,7 +162,7 @@ function PatternForm({ entry, added, onDone }: Omit<PatternDialogProps, "open" |
         </Field>
         {/* An allow rule takes no answer and no address, so they stand under the
             action and are disabled for one, in place of a hide, so no field
-            moves (ADR-086). The inputs keep them, and patternOf sends none for
+            moves. The inputs keep them, and patternOf sends none for
             an allow rule. */}
         <Field data-disabled={allow || undefined}>
           <FieldLabel htmlFor={`${id}-mode`}>{t("rules.dialog.answer")}</FieldLabel>

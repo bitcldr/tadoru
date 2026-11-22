@@ -47,8 +47,7 @@ import {
 } from "@/features/query-log/reads"
 
 // The query log: the title with Clear, the time range with the poll bar, the
-// filters, the line of dropped rows and the rows. The design is in
-// docs/02-monitor/03-query-log.md.
+// filters, the line of dropped rows and the rows.
 export function QueryLog() {
   const { t } = useTranslation()
   return (

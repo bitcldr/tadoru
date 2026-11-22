@@ -45,11 +45,9 @@ type ImportProps = {
 }
 
 // "Import records from a file", in the form drawer beside the records:
-// the file and the box, then the review of the import in
-// the same drawer (ADR-069.2). The review takes the place of the form, so the
-// title says "Review your changes" then. The design is in
-// docs/06-serve/02-zone-files-and-stubs.md, under "Import records into a
-// zone".
+// the file and the box, then the review of the import in the same
+// drawer. The review takes the place of the form, so the title says
+// "Review your changes" then.
 export function RecordsImportDrawer({ open, onOpenChange, zone, ...rest }: ImportProps) {
   const { t } = useTranslation()
   const name = withoutFinalDot(zone.name)

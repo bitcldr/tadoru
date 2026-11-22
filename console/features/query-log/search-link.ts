@@ -1,5 +1,4 @@
-// The target of "Search lists for this name" in the path of one answer. The design
-// is in docs/02-monitor/03-query-log.md.
+// The target of "Search lists for this name" in the path of one answer.
 import { addressForm, inSubnet } from "../../lib/address-form.ts"
 import type { DevicePolicy } from "../../lib/api/devices.ts"
 import type { Query } from "../../lib/api/queries.ts"

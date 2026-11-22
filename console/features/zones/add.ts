@@ -1,6 +1,6 @@
-// The rules of the Add dialog and of the keys of the zone changes. The design
-// is in docs/06-serve/01-zones.md, under "Add a zone". The component keeps
-// the text that the user typed, and these functions turn it into the body.
+// The rules of the Add dialog and of the keys of the zone changes. The
+// component keeps the text that the user typed, and these functions turn
+// it into the body.
 import type { NewImport, NewStubServer, NewZone, NewZoneKind, SerialScheme } from "../../lib/api/zones.ts"
 import type { Pending } from "../../lib/drafts/draft.ts"
 import { keyFor, pendingAfter } from "../../lib/drafts/key.ts"

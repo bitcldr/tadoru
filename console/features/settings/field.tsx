@@ -206,10 +206,9 @@ function UseDefault({ field, value, input, onInput }: Pick<SettingProps, "field"
 }
 
 // The classes of the row. Under 56rem of form (@4xl), the row is one
-// column, as wide as a line of text. From 56rem, the left column is about 60
-// characters of the short text, and the input fills the rest (ADR-025,
-// ADR-067). A thin line under each row leads the eye from the label to its
-// input.
+// column, as wide as a line of text. From 56rem, the left column is
+// about 60 characters of the short text, and the input fills the rest.
+// A thin line under each row leads the eye from the label to its input.
 export const ROW =
   "max-w-3xl border-l-2 pl-3 @4xl:grid @4xl:max-w-none @4xl:grid-cols-[minmax(0,26rem)_minmax(0,1fr)] @4xl:grid-rows-[auto_1fr] @4xl:gap-x-8 @4xl:gap-y-1 @4xl:border-b @4xl:pb-6 @4xl:last:border-b-0 @4xl:last:pb-0"
 // The label and its button share a line as high as the button. Beside an

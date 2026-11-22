@@ -69,8 +69,7 @@ function SetupForm() {
       }
       onDone={() => {
         saved(t("setup.done"))
-        // The move comes first, so the setup page reads nothing more (07-server-state.md, "The end
-        // of a session").
+        // The move comes first, so the setup page reads nothing more.
         void leaveSession(client, () => navigate({ to: LOGIN_PATH, replace: true }))
       }}
     />

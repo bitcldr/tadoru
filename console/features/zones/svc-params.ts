@@ -1,6 +1,5 @@
-// The parameters of an SVCB or HTTPS record (RFC 9460), as the server reads
-// and writes them in crates/dns-proto/src/svcb.rs. The design is in
-// docs/06-serve/03-record-fields.md.
+// The parameters of an SVCB or HTTPS record (RFC 9460), as the server reads and
+// writes them in crates/dns-proto/src/svcb.rs.
 import type { Phrase } from "../../lib/phrase.ts"
 import { type DataWord, quoted, stringBytes } from "./record-text.ts"
 import { base64Error, serverIpv6, strictIpv4 } from "./value-checks.ts"

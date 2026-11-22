@@ -44,9 +44,8 @@ import { withoutFinalDot } from "@/lib/record-line"
 // document, so there is no panel while it cannot be read. An
 // `operator` or an `admin` gets "Edit", which opens the drawer of
 // transfers-form.tsx. A writer of a frozen zone gets the line
-// "Thaw the zone first." in its place, and a viewer gets neither.
-// `tag` is the tag of the read of the zone, for the save. The design is in
-// docs/06-serve/04-zone-replication.md.
+// "Thaw the zone first." in its place, and a viewer gets neither. `tag` is
+// the tag of the read of the zone, for the save.
 export function TransfersPanel({ zone, tag }: { zone: ZoneRow; tag: string | undefined }) {
   const api = useApi()
   if (api.kind === "error") return null

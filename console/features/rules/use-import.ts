@@ -19,12 +19,12 @@ export type Imports = {
   send: (request: ImportRequest) => Promise<SentOutcome<ListImported> | null>
 }
 
-// The import of the Rules page (ADR-069.3), as the upload of the Blocklists
-// page: the page keeps the pending key, not the drawer, so a close of the
-// drawer keeps it, and the resend of the same request sends the key and the
-// tag of its first try (nextSend), so it gets the first answer. A saved
-// import gives its toast with "Show in History", also where the drawer has
-// closed. A file that adds nothing gives the info toast.
+// The import of the Rules page, as the upload of the Blocklists page: the
+// page keeps the pending key, not the drawer, so a close of the drawer
+// keeps it, and the resend of the same request sends the key and the tag of
+// its first try (nextSend), so it gets the first answer. A saved import
+// gives its toast with "Show in History", also where the drawer has closed.
+// A file that adds nothing gives the info toast.
 export function useImport(etag: string | undefined): Imports {
   const { t } = useTranslation()
   const navigate = useNavigate()

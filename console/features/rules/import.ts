@@ -1,8 +1,6 @@
 // The rules of "Import from a file" of the Rules page: the help of each list,
 // the checks of the file, the wait for the draft and its save, the review,
-// the place of each refusal, and the toast. The design is in
-// docs/07-parity/03-blocklists.md, under "The Rules page: import and export"
-// and "The review of a write". The component calls `t`, so this
+// the place of each refusal, and the toast. The component calls `t`, so this
 // file gives keys of common.json and no English, apart from the words of the
 // server.
 
@@ -54,12 +52,12 @@ export function importFileError(file: FileText): Phrase | null {
   }
 }
 
-// Why the import waits, or null (ADR-069.4, decision 366): a change in the
-// draft of the page first, then its save. An import saves at once, so it
-// never sends while the page holds a change that it would leave behind. Last,
-// the import needs the tag of a read of blocking.toml for If-Match: after a
-// save, the page reads the file again, and the import waits for that read
-// (`read` is false until it comes).
+// Why the import waits, or null: a change in the draft of the page first,
+// then its save. An import saves at once, so it never sends while the page
+// holds a change that it would leave behind. Last, the import needs the tag
+// of a read of blocking.toml for If-Match: after a save, the page reads the
+// file again, and the import waits for that read (`read` is false until it
+// comes).
 export function importWaits(draft: boolean, saving: boolean, read: boolean): Phrase | null {
   if (draft) return phrase("rules.import.waits")
   if (saving) return phrase("blocklists.waitsSave")
@@ -181,7 +179,7 @@ function phrase(key: string, values: Phrase["values"] = {}): Phrase {
 }
 
 // What the server names the command of an import by, and so the pending
-// identity of its key (ADR-069.3): the list and the text.
+// identity of its key: the list and the text.
 export type ImportRequest = { into: ImportInto; text: string }
 
 // An import that waits for its outcome: its key, its request and the tag of
@@ -191,12 +189,12 @@ export type PendingImport = PendingSend<ImportRequest>
 // One send of an import. A test gives its own wait between the resends.
 export type ImportSend = PendingImport & { wait?: (ms: number) => Promise<void> }
 
-// The import, with the resends and the key rule of the upload (ADR-069.3),
-// and like it with no signal of the page: a close of the drawer does not
-// stop it. A 500 can name a command whose write did not end, so its outcome
-// is not known (writeOutcome). An import makes a revision of blocking.toml,
-// so a saved import runs the actions of the file, and the page reads the
-// lists again. A 409 stale-revision marks the file stale too.
+// The import, with the resends and the key rule of the upload, and like it
+// with no signal of the page: a close of the drawer does not stop it. A 500
+// can name a command whose write did not end, so its outcome is not known
+// (writeOutcome). An import makes a revision of blocking.toml, so a saved
+// import runs the actions of the file, and the page reads the lists again.
+// A 409 stale-revision marks the file stale too.
 export function importChange(send?: typeof fetch) {
   return {
     mutationFn: async ({ request, key, etag, wait }: ImportSend) =>

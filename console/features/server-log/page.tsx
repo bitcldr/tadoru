@@ -61,8 +61,7 @@ export function ServerLogPage() {
   return <ServerLog />
 }
 
-// The page: the title and its intro, the filters, and the lines, one page at a time. The design
-// is in docs/07-parity/05-server-log.md.
+// The page: the title and its intro, the filters, and the lines, one page at a time.
 function ServerLog() {
   const { t } = useTranslation()
   const filters = parseServerLog(useSearch({ from: "/dashboard/logs" }))
@@ -137,8 +136,9 @@ function LogPanel({ filters, pollPlace, sizing }: LogPanelProps) {
   })
   const newest = pages[0]
   const last = pages[pages.length - 1]
-  // A page with a cursor whose answer has reset holds the newest lines of a new run, not an older
-  // page (afterReset, ADR-073.4). The newest page shows at once, and the walk restarts.
+  // A page with a cursor whose answer has reset holds the newest lines of a new
+  // run, not an older page (afterReset). The newest page shows at once, and the
+  // walk restarts.
   const { walk, restart } = afterReset(held, held.length > 0 ? last?.data : undefined)
   const onNewest = walk.length === 0
   const page = onNewest ? newest : last
@@ -226,7 +226,7 @@ function LogPanel({ filters, pollPlace, sizing }: LogPanelProps) {
     body = (
       <>
         {/* The notes come from the newest page, which each count brings up to date, so a log that
-            stops while the reader is on an older page still says so (SL4-A-007). */}
+            stops while the reader is on an older page still says so. */}
         <Notes page={top ?? data} />
         <FreshLine page={top} size={filters.size} busy={reading} onShow={showNewest} />
         {parts === "rows" ? (
@@ -313,8 +313,9 @@ function Notes({ page }: { page: LogPage }) {
   )
 }
 
-// The line of new lines: one button that shows the newest page. Away from the top of the newest
-// page the poll counts the new lines, and the lines do not move (ADR-073.2).
+// The line of new lines: one button that shows the newest page. Away from the
+// top of the newest page the poll counts the new lines, and the lines do not
+// move.
 function FreshLine({
   page,
   size,

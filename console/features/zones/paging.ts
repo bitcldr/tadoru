@@ -1,5 +1,4 @@
-// The rule of the pages of the records of a zone, as pure functions. The
-// design is in docs/06-serve/01-zones.md.
+// The rule of the pages of the records of a zone, as pure functions.
 import type { Problem } from "../../lib/api/problem.ts"
 import type { RecordsCursor, RecordsPage } from "../../lib/api/zones.ts"
 

@@ -1,6 +1,6 @@
 // The Data column of the records table as labeled fields, and the short
-// time after a TTL. The design is in docs/06-serve/01-zones.md. The labels
-// are keys of common.json, and the component calls `t`.
+// time after a TTL. The labels are keys of common.json, and the
+// component calls `t`.
 import { dataWords } from "./record-text.ts"
 import { absoluteName } from "./records-draft.ts"
 

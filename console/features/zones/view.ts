@@ -1,9 +1,8 @@
 // The rules of the Zones pages: the rows of the list, the word of a state, the
 // id of a new zone, the lines of the records, and who can change a zone. The
-// design is in docs/06-serve/01-zones.md. The component calls `t`, so this
-// file gives keys of common.json and no English, except the words of the
-// server. The server gives `frozen_since` in seconds since the Unix epoch, and
-// `now` is in milliseconds.
+// component calls `t`, so this file gives keys of common.json and no English,
+// except the words of the server. The server gives `frozen_since` in seconds
+// since the Unix epoch, and `now` is in milliseconds.
 import type { Problem } from "../../lib/api/problem.ts"
 import type { RecordLine, ZoneRow } from "../../lib/api/zones.ts"
 import { DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS } from "../../lib/hours.ts"

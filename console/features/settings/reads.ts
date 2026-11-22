@@ -70,11 +70,11 @@ export type Save = {
   settle: (outcome: SaveOutcome, sent: Pending) => void
 }
 
-// The save of a settings file, with the resends of ADR-023 (sendGuarded), so it never throws. It
-// keeps the session of its start (startChange). The `settle` of the save puts the outcome into the form first, so
-// the read that a saved or a stale save starts lands on the draft of the save. Then a saved save
-// runs the actions of the file, and a save that met a newer revision marks the file stale, so the
-// merge runs on the new read. A page that closed gives aborted, and changes nothing.
+// The save of a settings file, with the resends of sendGuarded, so it never throws. It keeps the
+// session of its start (startChange). The `settle` of the save puts the outcome into the form
+// first, so the read that a saved or a stale save starts lands on the draft of the save. Then a
+// saved save runs the actions of the file, and a save that met a newer revision marks the file
+// stale, so the merge runs on the new read. A page that closed gives aborted, and changes nothing.
 export function saveChange(file: SettingsFile, send?: typeof fetch) {
   return {
     mutationFn: ({ sent, etag, signal }: Save) =>
@@ -102,8 +102,9 @@ export function checkChange(file: SettingsFile, send?: typeof fetch) {
 }
 
 // The public forwarders of "Add a public forwarder". The picker reads them only while it is open,
-// and does not poll. A save of server.toml or of node.toml marks them stale: `in_use`
-// follows server.toml, and the mark of decision 360 follows the proxy of node.toml.
+// and does not poll. A save of server.toml or of node.toml marks them stale: `in_use` follows
+// server.toml, and the mark on each profile, whether this node can reach it now, follows the proxy
+// of node.toml.
 export function forwarderCatalogQuery(send?: typeof fetch) {
   return {
     queryKey: keys.forwarderCatalog,

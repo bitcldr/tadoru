@@ -67,11 +67,10 @@ type Opened = Place & { entry?: Entry }
 
 // The Rules page: the names that the operator blocks or allows, and the
 // patterns, of blocking.toml. Three tabs, one for each list, with the
-// active tab in ?tab= (ADR-024.7). "Find a name" filters the rows of the
-// active tab in the browser. The page reads the file on open and keeps the
-// draft of the three lists, with one save and one review (ADR-040,
-// ADR-043). Only an operator and an admin see the add buttons, the menu of a
-// row and the save bar. The design is in docs/03-filter/04-rules.md.
+// active tab in ?tab=. "Find a name" filters the rows of the active tab
+// in the browser. The page reads the file on open and keeps the draft
+// of the three lists, with one save and one review. Only an operator
+// and an admin see the add buttons, the menu of a row and the save bar.
 export function Rules() {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -357,8 +356,8 @@ type TabsProps = {
 
 // The three tabs, the filter, and the list of the active tab. The filter
 // stays when the tab changes. Only the active list is drawn, because a
-// hidden list has no height to measure. A tab with a change, a conflict or
-// a refusal shows its mark (ADR-024.5).
+// hidden list has no height to measure. A tab with a change, a conflict
+// or a refusal shows its mark.
 function RuleTabs(props: TabsProps) {
   const { state, writer, filter, onFilter, target, focus, onTargetDone, actions, onAdd, onPick } = props
   const { t, i18n } = useTranslation()
