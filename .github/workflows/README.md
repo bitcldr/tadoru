@@ -2,7 +2,7 @@
 
 Three files, each with one reason to run. The self-hosted runner runs one job at a time, so a job of one file
 waits for the job that runs now in another. The times are those of runner01. The decisions are ADR-372 to ADR-375 in
-`docs/00-project/02-decisions.md`.
+`server/00-project/02-decisions.md` of the repository bitcldr/tadoru-docs.
 
 | File            | Starts on                                                      | Runs on                                                                        | What it does                                                                                                                                                                                  | Cost                                                                                                                                                           |
 | --------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |

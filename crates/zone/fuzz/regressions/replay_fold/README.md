@@ -5,7 +5,7 @@ cannot come back quietly between fuzz runs.
 
 `tests/regressions.rs` replays them, and a named test there says what each input must do.
 
-- `mended-break`: no crash. It holds the one difference of the fold (`05-dynamic-updates.md`). The
+- `mended-break`: no crash. It holds the one difference of the fold (`server/09-authoritative-zones/05-dynamic-updates.md` of bitcldr/tadoru-docs). The
   first transaction adds an alias at `www`, which holds an address, so the zone after it breaks a
   rule. The second removes the address. The replay one by one refuses the first transaction, and
   the fold gives the zone after the second, which keeps every rule.
