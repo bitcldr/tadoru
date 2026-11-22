@@ -21,7 +21,9 @@ tadoru/
 │   ├── zone/         # Authoritative engine: compiles a master file, then answers from it. Pure. Fuzzable.
 │   ├── resolver/     # Recursive iteration, forwarders over UDP/TCP/DoT/DoH/DoQ/DoH3, DNSSEC validation. Depends on cache, never the reverse.
 │   ├── config/       # Config manager: TOML files, watcher, generations, snapshot builder. Sole writer of config.
-│   ├── state/        # SQLite stores: control, auth, leases, telemetry, serials, record times. Concrete types, one per concern.
+│   ├── state/        # SQLite stores: control, auth, leases, serials, record times, and the backup and rewrite of the state root. Concrete types, one per concern. The telemetry store leaves for query-log (ADR-378).
+│   ├── sqlite-base/  # Planned (ADR-378). What every SQLite store shares: the open and the migration of a file, its modes, the copy of a live file, StoreError. No store of its own.
+│   ├── query-log/    # Planned (ADR-378). telemetry.sqlite: the row of each query, the queue, the writer thread, the folds, the reads, telemetry.place.
 │   ├── zone-store/   # Planned (ADR-379). The files of the zones in the state root: the journal and its marks, the learned stubs, the zone clock. Never depends on config.
 │   ├── settings/     # Planned (ADR-379, stage L3). What the configuration files say, and the snapshot that the server runs. Writes nothing.
 │   ├── file-io/      # Planned (ADR-379). A write that no reader sees half of, the place where a TOML file stopped reading, a TOML date. No crate of the workspace.
@@ -134,6 +136,28 @@ Dependency rules that prevent cycles (from external review):
   makes this true comes in stages, and until a stage lands, its files are still in `config`. `zone-store` never
   depends on `config`, and `state` never depends on `zone-store`. `file-io` and `cert-files` depend on no crate of
   the workspace. `settings` never depends on `config`, `state` or `zone-store`.
+- The query log leaves `state` for `query-log`, over `sqlite-base` (ADR-378). The move comes in stages, and until a
+  stage lands, its code is still in `state`. After the last stage, these rules hold:
+  - `pipeline` depends on `query-log`, for the row of a query and the sender that queues it with `try_send`
+    (`03-config-store-and-api/11-query-log.md`). The writer lives in the same crate and runs on a thread of its
+    own. So `rusqlite` is under the query path, and the archive and the accounts are not. `pipeline` never depends
+    on `state`, and a test holds this.
+  - `query-log` depends on `sqlite-base`, on `tadoru-core` and on `dns-proto`. The filter `subtree` reads each name
+    as a `Name` of `dns-proto`. `query-log` never depends on `state`.
+  - `state` depends on `query-log`, and `query-log` never on `state`. The backup, the restore and the rewrite of
+    the state root carry `telemetry.sqlite` and read `telemetry.place`, so they reach the query log, and not the
+    reverse.
+  - `sqlite-base` holds the open and the migration of a SQLite file, which both store crates use, and `StoreError`.
+    It depends on no crate of the workspace. Only `state` and `query-log` depend on it. No production path gives a
+    raw connection to code of another crate. Three hooks of the tests give one, behind `test-support` and debug
+    assertions, and they are the only exceptions: `ControlStore::lock_for_tests`, `SerialWitness::lock_for_tests`
+    and `hold_read` of the query log. `state` owns
+    `control.sqlite`, `auth.sqlite`, `serials.sqlite` and `record_times.sqlite`, and `query-log` owns
+    `telemetry.sqlite`. The backup, the restore and the rewrite of `state` reach every store as an administrator.
+  - `config` depends on `query-log` for the values of `telemetry_storage` and `telemetry_memory_mib` (`Storage`,
+    `Room`), and for `Retention`, which the checked configuration gives to the store.
+  - The events of the moved code keep the targets `state::telemetry::...` and `state::open`, which each event
+    names, so the target `state` of `manual/observability.md` still covers them.
 - `config` and `state` are separate crates because they are separate technologies with
   separate failure modes (ADR-012). Neither exposes a universal storage trait; both
   offer concrete types whose public APIs speak domain types only (ADR-006, ADR-011).

@@ -12621,3 +12621,101 @@ is the sub-tasks of task 22 of that file, 22a to 22n, and ARCH-2 closes by its e
   - The tests that drive the whole applier through `ConfigManager` stay in `config`, in every stage.
   - Phase 11 closes only after the last stage, which waits for task 16 and for quiet windows on the hottest files of
     the phase.
+
+## ADR-378: The query log gets a crate of its own, over a crate of the SQLite code that both store crates share (carries out decision 860, adds to ADR-012 and ADR-022)
+
+Decided 2026-11-21 by the maintainer (decision 860) and by Zeus (decisions 901, 903 and 906), for task 14 of
+`11-console-parity/10-audit-fixes.md`. The reviews are the plan pass TP-P-001 to TP-P-008, and the reviews of the
+first two commits, TM-A-001 to TM-A-004 and TM-X-001.
+
+- **Context:**
+  - `pipeline` depends on `state` for the row of a query and for the sender that queues it. `state` also holds the
+    archive, the accounts and their crypto. So the query path compiles with `tar`, `flate2`, `argon2` and
+    `chacha20poly1305`, and each change of `state` reaches it. The crate map shows no such edge (ARCH-1).
+  - The query log is the largest part of `state`, about 55,000 of 117,000 lines. ADR-022 already keeps
+    `telemetry.sqlite` as a store of its own, because it holds much data and can lose some.
+  - The query log opens its file with the runner of `state` (`open.rs`), and it returns `StoreError`. The backup
+    and the rewrite of `state` read the file of the query log and `telemetry.place`. So a crate of the query log
+    under `state` cannot use `state`. A crate of the query log over `state` makes the backup reach up.
+- **Decision:**
+  1. A crate `query-log` holds the query log and its statistics: all that was `state::telemetry`, with
+     `telemetry.place`. It depends on `sqlite-base`, `dns-proto` and `tadoru-core`, and never on `state`. The
+     values of the settings of the store, `Storage`, `Room`, `Retention` and `Unfit`, live there too. Before stage
+     L3 of ADR-379 they move into `tadoru-core`, and `query-log` re-exports them. So `config` depends on
+     `query-log` for them until L3. The crate `settings` of ADR-379 reads them from `tadoru-core`, with no edge to
+     `query-log`.
+  2. A crate `sqlite-base` holds what every SQLite store shares: the open and the migration of a file, the modes of
+     its files, the copy of a live database, and `StoreError`. It depends on no crate of the workspace. Only
+     `state` and `query-log` depend on it. It owns no domain store and no domain schema. The runner of the
+     migrations owns the generic table `schema_version`: its format, its reads and the version that each step
+     adds. Each store owns its sequence of migrations, and the runner applies it.
+  3. The public API of `sqlite-base` hands out a raw `rusqlite::Connection`. That is an exception to the rule that
+     a store crate speaks domain types only (ADR-006, ADR-011). The API has five parts:
+     - the open and the migration: `open_as`, `open_versioned`, `open_committing_with` and
+       `open_committing_within`, with `Steps` and its aliases `CommitStep`, `PrepareStep` and `Opened`, and with
+       `Migration`, `Durability` and `Freed`.
+     - the path, the modes and the holders of a file, and the constants of an open.
+     - `online_backup` and `COPY_SUFFIX`.
+     - `StoreError` with its constructors, and `Left`.
+     - for the tests, under the feature `test-support`: the fixture `open::open`, and the hook `open::seen`.
+
+     Each store has one owner, the crate whose type opens it for writes (ADR-022). `state` owns `control.sqlite`,
+     `auth.sqlite`, `serials.sqlite` and `record_times.sqlite`. `query-log` owns `telemetry.sqlite`. Two parts of
+     `state` reach every store of the state root as an administrator, and they are the only exceptions. The backup
+     and the restore (`state::backup`) copy and install the files. The rewrite (`state::rewrite`) writes each
+     store again with the server stopped. No other code opens a store that its crate does not own.
+
+     Three rules hold the exception of the raw connection:
+     - Only `state` and `query-log` depend on `sqlite-base`, in any table of a manifest, and a test holds this.
+     - No production path of either crate hands a `Connection` of a store to code of another crate: not as a
+       re-export, the return of a method, a field, a reference or the argument of a callback. Three hooks of
+       the tests give one, and they are the only exceptions: `ControlStore::lock_for_tests` of `state`, for
+       `control.sqlite`, `SerialWitness::lock_for_tests` of `state`, for `serials.sqlite`, and `hold_read` of
+       `query-log`, for `telemetry.sqlite`. Each is behind `test-support` and debug assertions. Any other item
+       that gives a `Connection` is refused, behind that gate or not.
+     - A new item of `sqlite-base` that gives a `Connection` names its caller in its doc.
+  4. `state` depends on `query-log`. The backup, the restore and the rewrite of the state root carry
+     `telemetry.sqlite` and read `telemetry.place`. They stay in `state`, which owns the state root as a whole.
+  5. `pipeline` depends on `query-log`, and not on `state`. It still reaches SQLite through that crate, because the
+     writer lives beside the row. The query path only queues a row with `try_send`, and the writer runs on a thread
+     of its own. A test of `pipeline` refuses `state` and the crates of the archive in its graph.
+  6. The metric names of the serial witness live in `state::witness::names`, beside the store. The names of the
+     accounts live beside their store the same way.
+  7. The events of the moved code keep their targets, `state::telemetry::...` and `state::open`, as constants that
+     each event names. So the target `state` of `manual/observability.md` still covers the query log, and
+     `TADORU_LOG=info,state=debug` still works. The ring of the log lists the two new crates as crates of the
+     server.
+  8. A hook changes a path of production where a test sets it. It exists in each build of the tests of its own
+     crate (`cfg(test)`), release included. Elsewhere it needs both the feature `test-support` and debug
+     assertions. So no release binary holds one, and a test in another crate that sets it runs only in a debug
+     build. A fixture, which only adds a function, opens under `any(test, feature = "test-support")` where a
+     test of another crate needs it in a release build, with an entry in `ADDITIVE` of
+     `tadoru/tests/hook_gates.rs`. Other helpers of the tests can stay behind debug assertions.
+  9. Each move is a commit that only moves items (decision 862). The callers follow one crate at a time, and in
+     that time `state` re-exports the new crate as `state::telemetry`. The re-export goes after the last caller
+     moves. The fuzz target `bands_decode` moves to `crates/query-log/fuzz/` with the code that it reads.
+- **Rejected:**
+  - The row, its words and the sender in `tadoru-core`, and the writer in `state`. ARCH-1 calls this "better
+    still". The maintainer chose the whole module (decision 860), so the row, its writer and its reads change
+    together in one crate.
+  - `query-log` over `state`, with traits that the binary gives to the backup and the rewrite. It changes the
+    restore of ADR-365, ADR-368 and ADR-371, and it makes the runner of `state` public to each crate that names
+    `state`.
+  - A copy of the open and the migration runner in `query-log`. The runner holds the crash points of each
+    migration, and two copies of it can drift apart.
+  - New targets `query_log` and `sqlite_base`, with two rows of the manual. A filter `state=debug` of an operator
+    then stops covering the query log, with no warning.
+  - The name `telemetry` for the crate. Seven crates have a module `telemetry` of metric names, so the name is
+    ambiguous at their roots, and one word means two things (ARCH-18).
+- **Consequences:**
+  - `pipeline` no longer compiles `state`, the archive or its crypto, and it builds beside them.
+  - `StoreError` stays one type for both crates, so the API maps their refusals as before. The rule of one error
+    type per operation or module (decision 866) can split it later.
+  - The constructors of `StoreError` and the open of `sqlite-base` are public in Rust. Point 3 and its boundary
+    test keep the open away from `api` and `config`.
+  - A test of `state` that starts a query log gets the production constants of the query log, as the tests of
+    `api` and of the binary already do.
+  - A rename of a module of the query log no longer renames the target of its events. A new event names its
+    target, and a test refuses one that does not.
+  - A crate names `query-log` in its manifest where it uses the query log: `pipeline`, `config`, `api` and the
+    binary. `server` names it in its tests alone.
