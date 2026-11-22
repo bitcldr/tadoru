@@ -1,4 +1,4 @@
-// ADR-017: the content security policy of the server refuses inline styles.
+// The content security policy of the server refuses inline styles.
 // So no code of the console writes a style attribute or a style element.
 // Only components/ui/, which the shadcn CLI owns, is left out.
 import assert from "node:assert/strict"

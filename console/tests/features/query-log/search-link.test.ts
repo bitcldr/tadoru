@@ -51,8 +51,8 @@ test("a device that its own address picks is searched by the address", () => {
   })
 })
 
-// Decision 192: a search has no listener, so a device that only its listening address picks is
-// searched by its name.
+// A search has no listener, so a device that only its listening address
+// picks is searched by its name.
 test("a device that its own address does not pick is searched by its name", () => {
   assert.deepEqual(searchTargetOf(row({ client: "192.168.7.4", client_name: "iot" }), DEVICES), {
     name: "ads.example.com",

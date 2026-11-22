@@ -235,7 +235,7 @@ test("a save that meets a newer revision keeps the edits, and the next save send
   assert.deepEqual(sent, [serverTag(3), serverTag(6)])
 })
 
-// ADR-036.9: a read that started before a save never lands over the save.
+// A read that started before a save never lands over the save.
 test("a read that answers during a save does not swap the saved lists for the old ones", async () => {
   const { server, calls, edit } = await opened({ client: [LAPTOP], group: [KIDS] })
   act(() => edit().add("client", PHONE))
@@ -266,7 +266,7 @@ test("a read that answers during a save does not swap the saved lists for the ol
   await waitFor(() => assert.equal(edit().state.etag, serverTag(4)))
 })
 
-// ADR-036.9: a read that started before a pick drops its answer too.
+// A read that started before a pick drops its answer too.
 test("a read that answers after a pick does not land over the pick", async () => {
   const { server, calls, edit } = await opened({ client: [LAPTOP, PHONE], group: [KIDS] })
   act(() => edit().remove("client", keyOf(edit().state, "client", "laptop")))

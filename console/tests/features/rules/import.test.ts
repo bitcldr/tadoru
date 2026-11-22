@@ -1,5 +1,4 @@
-// The pure rules of the import of the Rules page (docs/07-parity/03-blocklists.md,
-// "The Rules page: import and export" and "The review of a write", ADR-069).
+// The pure rules of the import of the Rules page.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 

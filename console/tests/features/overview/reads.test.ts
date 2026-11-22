@@ -63,8 +63,8 @@ test("the top blocked names read ten rows of the range, under a key of the range
   assert.deepEqual(read, { from: rangeOf("7d", to).from, to, ...answer })
 })
 
-// The times of the whole range, as the server gives them (decision 179 of the maintainer), with the
-// ends of the range, so the card can tell whether `since` is later than the first hour.
+// The times of the whole range, as the server gives them, with the ends of the range,
+// so the card can tell whether `since` is later than the first hour.
 test("the response times read the ends of the range at the time of the read, under a key of the range, with its ends", async () => {
   const answer = { answers: 4, queries: 4, counting: true, behind: false, since: 0, p50: { from_us: 0, to_us: 100 } }
   const { calls, send } = stubFetch(() => json(answer))

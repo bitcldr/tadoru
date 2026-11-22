@@ -1,7 +1,5 @@
-// The rules of "Import records from a file": the wait, the identity and the
-// key of a send, the review, the step of each answer and the toast. The
-// design is in docs/06-serve/02-zone-files-and-stubs.md, under "Import
-// records into a zone".
+// The rules of "Import records from a file": the wait, the identity and the key
+// of a send, the review, the step of each answer and the toast.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 

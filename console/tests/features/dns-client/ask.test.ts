@@ -192,8 +192,8 @@ test("an error of a field under Options opens Options, and an error of another f
   assert.equal(opensOptions({ server: "words", timeout: { key: "dnsClient.wholeNumber", values: {} } }), true)
 })
 
-// docs/07-parity/04-tools.md, "The form of the DNS client": the button "Options" gives the count
-// of the options that the query sends with a value other than the default.
+// The button "Options" gives the count of the options that the query sends
+// with a value other than the default.
 test("no option differs from the defaults as the page opens", () => {
   assert.equal(changedOptions(NEW_FIELDS), 0)
   assert.equal(changedOptions(fields()), 0)
@@ -257,9 +257,9 @@ test("the first error is the first field of the form on the screen", () => {
   assert.equal(check.ok ? null : firstError(check.errors), "name")
 })
 
-// Task 8h: the options stand in three groups, each in the order of the screen: the
-// switches of the question, then "Class"; "Send EDNS", then the DO bit and the payload size under
-// it; the switch of TCP, then the time of one attempt.
+// The options stand in three groups, each in the order of the screen: the switches of the
+// question, then "Class"; "Send EDNS", then the DO bit and the payload size under it; the switch
+// of TCP, then the time of one attempt.
 test("the order of the form follows the groups of Options", () => {
   assert.deepEqual(FORM_ORDER.slice(FORM_ORDER.indexOf("type") + 1), [
     "recursion",
@@ -277,7 +277,7 @@ test("the order of the form holds each field once", () => {
   assert.deepEqual([...FORM_ORDER].sort(), Object.keys(NEW_FIELDS).sort())
 })
 
-// Task 8f: "Transport" follows the scheme at the start of "Server". The server reads five
+// "Transport" follows the scheme at the start of "Server". The server reads five
 // schemes, in lower case alone (Forwarder::parse of crates/core/src/forwarder.rs).
 const SCHEMES = [
   ["tcp://1.1.1.1", "tcp"],
@@ -408,9 +408,9 @@ test("the choice survives a pick of an entry with a scheme, and shows again afte
   assert.equal(shownTransport(pick(edited, "1.1.1.1")), "auto")
 })
 
-// Task 8h: while EDNS is off, the DO bit and the payload size stay on the screen, disabled, in
-// place of a hide, so no field moves when EDNS changes. "Transport" is locked by a
-// scheme of "Server". The form sends no locked field.
+// While EDNS is off, the DO bit and the payload size stay on the screen, disabled,
+// in place of a hide, so no field moves when EDNS changes. "Transport" is locked
+// by a scheme of "Server". The form sends no locked field.
 test("lockedFields gives the DO bit and the payload size while EDNS is off, and Transport under a scheme", () => {
   assert.deepEqual([...lockedFields(fields())], [])
   assert.deepEqual([...lockedFields(fields({ edns: false }))].sort(), ["dnssec", "payloadSize"])

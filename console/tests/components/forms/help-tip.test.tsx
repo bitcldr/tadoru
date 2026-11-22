@@ -1,6 +1,6 @@
-// HelpTip of components/forms/help-tip.tsx, rendered: the info button beside a label that opens the
-// whole help of a field (03-design-system.md, "Layout" and "Words", decision 318). The width of the
-// screen is a stand-in of useIsMobile. Each assert compares a text or a boolean, never an element.
+// HelpTip of components/forms/help-tip.tsx, rendered: the info button beside a label that opens
+// the whole help of a field. The width of the screen is a stand-in of useIsMobile. Each assert
+// compares a text or a boolean, never an element.
 import assert from "node:assert/strict"
 
 import { act, render, screen, waitFor } from "@testing-library/react"

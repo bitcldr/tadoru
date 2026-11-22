@@ -123,7 +123,7 @@ test("nsTtlBody sends a new value, null to clear the value of the zone, and noth
   assert.deepEqual(nsTtlBody(OWN, "x"), {})
 })
 
-test("nsTtlEdited: a new value is a change, and a value that the user takes back is none (ZN-A-001)", () => {
+test("nsTtlEdited: a new value is a change, and a value that the user takes back is none", () => {
   assert.equal(nsTtlEdited(OWN, "3600"), false)
   assert.equal(nsTtlEdited(OWN, " 3600 "), false)
   // The same value in another text is no change, so Review stays off.

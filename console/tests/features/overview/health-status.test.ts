@@ -110,9 +110,9 @@ test("the status icon takes the place of the health line, beside the title of th
   assert.match(page, /<h1[^>]*>\{t\("nav\.overview"\)\}<\/h1>\s*<HealthStatus panel=\{health\} retry=\{retry\} \/>/)
 })
 
-// Decision 241: each problem has a second line, in the muted color under it, that says what it
-// means and what to do. The words of the server, where they come, sit between the two, with a
-// line at their left. A popup with many problems scrolls inside, so none is cut off.
+// Each problem has a second line, in the muted color under it, that says what it means and
+// what to do. The words of the server, where they come, sit between the two, with a line at
+// their left. A popup with many problems scrolls inside, so none is cut off.
 test("each problem of the popup has its line of help under it, after the words of the server", () => {
   const source = sourceOf(STATUS)
   const help = source.indexOf("{t(problemHelp(problem).key, problemHelp(problem).values)}")

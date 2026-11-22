@@ -1,5 +1,4 @@
-// The pure rules of the upload of a list file (docs/07-parity/03-blocklists.md,
-// "Upload a list from this computer" and "The review of a write", ADR-069).
+// The pure rules of the upload of a list file.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
@@ -328,7 +327,7 @@ test("a 200 and a keyed repeat give the saved toast with the revision of the ans
   assert.equal(t(saved.key, saved.values), "ours is saved as revision 12. The server reads it in a moment.")
 })
 
-// Task 6: "A list shrinks".
+// A list that shrinks, and "Upload it anyway".
 const CHECKSUM = "b".repeat(64)
 
 test("a 409 list-shrinks shows under the review and offers Upload it anyway with its checksum", () => {
@@ -375,8 +374,9 @@ test("an accept is part of the request: the check carries it, and it takes its o
   assert.equal(idError(uploadCheck(form("fresh"), after, pending)), "blocklists.dialog.idTaken")
 })
 
-// UA6-A-001: after an unknown outcome of "Upload it anyway", "Back" and a new review of the same file
-// take the accept of the pending upload, so the resend keeps its key.
+// After an unknown outcome of "Upload it anyway", "Back" and a new
+// review of the same file take the accept of the pending upload, so the
+// resend keeps its key.
 test("a new review of the file of a pending accept takes its accept, and so its key", () => {
   const plain: UploadRequest = { id: "fresh", action: "block", text: "ads.example.com\n" }
   const accepting: UploadRequest = { ...plain, accept: CHECKSUM }
@@ -402,8 +402,9 @@ test("a new review of the file of a pending accept takes its accept, and so its 
   assert.equal(acceptOf(null, plain), null)
 })
 
-// UA6-A-002: a 422 accept-mismatch drops the accept, so the next "Upload and save" sends without it
-// and gets a new 409 list-shrinks with the checksum of this file.
+// A 422 accept-mismatch drops the accept, so the next "Upload and save"
+// sends without it and gets a new 409 list-shrinks with the checksum of
+// this file.
 test("a 422 accept-mismatch drops the accept, and every other refusal keeps it", () => {
   assert.equal(acceptAfter(CHECKSUM, problem(422, "accept-mismatch")), null)
   for (const other of [problem(409, "stale-revision"), problem(503, "busy"), problem(409, "list-shared")]) {
@@ -412,8 +413,8 @@ test("a 422 accept-mismatch drops the accept, and every other refusal keeps it",
   assert.equal(acceptAfter(null, problem(409, "list-shared")), null)
 })
 
-// UA6-A-003: a keyed resend of a refused list-shrinks replays it as 409 already-refused, with no
-// checksum, so no button shows. The refusal settles the key, so "Upload and save" takes a new key.
+// A keyed resend of a refused list-shrinks replays it as 409 already-refused, with no checksum, so
+// no button shows. The refusal settles the key, so "Upload and save" takes a new key.
 test("a replayed list-shrinks gives no Upload it anyway, and the next send takes a new key", () => {
   const replay = problem(409, "already-refused", { detail: "the list keeps 40 of the 1,000 rules" })
   assert.deepEqual(uploadProblem(replay, "ours", "add"), { field: null, phrase: null, lines: [] })
@@ -448,7 +449,7 @@ test("the line of an unknown outcome tells the user to read the list again", () 
   )
 })
 
-// Task 5c: the third place of "Add a list", and the key on the page.
+// The third place of "Add a list", and the key on the page.
 test("Add a list offers a file from this computer to a writer", () => {
   assert.deepEqual(placesOf(false, true), ["url", "path", "upload"])
   assert.deepEqual(placesOf(false), ["url", "path"])

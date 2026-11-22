@@ -1,8 +1,7 @@
 // Every value on a page has a label or a heading that says what it is, and
-// every heading has the weight 600 (03-design-system.md, "Type" and "Words").
-// The first test holds the rule of the weight over every file, and
-// stays. The others read the source of one page each, and go in tasks 5f, 5g
-// and 5h of docs/07-parity/07-audit-fixes.md.
+// every heading has the weight 600. The first test holds the rule of the weight
+// over every file, and stays. The others read the source of one page each, and
+// go once a rendered test holds the same rule.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { relative } from "node:path"
@@ -32,8 +31,7 @@ test("every heading and every title of a dialog has the weight 600", () => {
 })
 
 // The title of a card of numbers is a heading at 600, which the test above
-// holds. The label of each number is small gray text at 400, not a heading
-// (03-design-system.md, "Type"; decision 145 of the maintainer).
+// holds. The label of each number is small gray text at 400, not a heading.
 test("the label of a number of a card is small gray text at 400", () => {
   const source = sourceOf("features/overview/cards.tsx")
   const labels = [...source.matchAll(/<dt className="([^"]*)"/g)].map((match) => match[1] ?? "")

@@ -1,5 +1,5 @@
 // The comment and the expiry time of a record in the draft and the record
-// dialog (docs/06-serve/05-replace-and-notes.md, ADR-074 points 3 to 5).
+// dialog.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 

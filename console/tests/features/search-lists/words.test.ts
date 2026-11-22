@@ -1,8 +1,8 @@
 // Holds the words of the search of the lists to WORDS, the table "Words on the screen" of its
 // design. Each key of the table has its text in common.json, and each key that the helpers of
-// features/search-lists/ can give has a text. A key that another feature changes has its row in the
-// words table of that file, as search.policy.disabled has in the table of the blocklists of phase
-// 07 (its task 9).
+// features/search-lists/ can give has a text. A key that another feature changes has its row
+// in the words table of that file, as search.policy.disabled has in the table of the
+// blocklists.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 

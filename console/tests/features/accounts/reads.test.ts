@@ -1,4 +1,4 @@
-// 07-server-state.md, "Query keys": the reads of the Accounts page and of Your account.
+// The reads of the Accounts page and of Your account.
 import assert from "node:assert/strict"
 import { afterEach, test } from "node:test"
 

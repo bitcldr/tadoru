@@ -1,7 +1,6 @@
-// 07-server-state.md, "The generator": lib/api/gen/ is the output of the generator on the
-// fixture, as it is. The test runs the generator again into a temporary folder and compares
-// each file. So an edit by hand, or a new version of the generator that writes other code,
-// fails here.
+// lib/api/gen/ is the output of the generator on the fixture, as it is. The test runs the
+// generator again into a temporary folder and compares each file. So an edit by hand, or a
+// new version of the generator that writes other code, fails here.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"

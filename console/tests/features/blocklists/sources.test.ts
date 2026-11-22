@@ -341,7 +341,7 @@ test("a list that reads the place of an upload of its id is an uploaded list", (
   }
 })
 
-// Task 7a: the form of an uploaded list keeps its place and its path.
+// The form of an uploaded list keeps its place and its path.
 test("the inputs of an uploaded list of the read are fixed, and sourceOf keeps its path", () => {
   const read = { id: "ours", path: "blocklists/ours.txt", format: "abp" }
   const inputs = sourceInputs(read, read)

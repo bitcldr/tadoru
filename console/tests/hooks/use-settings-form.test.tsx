@@ -166,7 +166,7 @@ test("a save sends the changed setting with the tag and a key, toasts its revisi
   assert.equal(form().refusal, null)
 })
 
-// ADR-023: the key stays on the draft until the outcome is known.
+// The key stays on the draft until the outcome is known.
 test("a save with no answer keeps its key, and the next save sends the same key", async () => {
   const { server, calls, form } = await opened()
   act(() => form().edit("max_retries", "4"))
@@ -264,7 +264,7 @@ test("a read again of the edited setting waits for a pick, and the save after th
   assert.deepEqual(JSON.parse(String(patch?.init.body)), { max_retries: 4 })
 })
 
-// ADR-036: the save after a check of the same body sends the key of the check.
+// The save after a check of the same body sends the key of the check.
 // A refused save reads nothing again, so only the save itself ends the check.
 test("the check of the review answers, and the save after it sends its key and ends it", async () => {
   const { server, calls, form } = await opened()

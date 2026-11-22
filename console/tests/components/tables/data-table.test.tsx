@@ -1,7 +1,7 @@
-// DataTable of components/tables/data-table.tsx, rendered (UI-4 of the audit of 2026-11-20, task 12
-// of docs/07-parity/07-audit-fixes.md). It draws the header row, the rows and the layout of a
-// phone of each table whose columns a feature keeps. happy-dom lays nothing out, so the tests of
-// the phone read the classes of the breakpoint `md` that do the layout in a browser.
+// DataTable of components/tables/data-table.tsx, rendered. It draws the header row, the rows and
+// the layout of a phone of each table whose columns a feature keeps. happy-dom lays nothing out,
+// so the tests of the phone read the classes of the breakpoint `md` that do the layout in a
+// browser.
 import assert from "node:assert/strict"
 
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"

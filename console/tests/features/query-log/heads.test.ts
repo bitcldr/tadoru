@@ -1,6 +1,6 @@
-// The filters in the head of the table of the query log, and decision 241: the
-// list of the header Result says what each result word means, and the path panel says beside the
-// result of a row what it means. The tests run no browser, so they read the source.
+// The filters in the head of the table of the query log. The list of the header Result says what
+// each result word means, and the path panel says beside the result of a row what it means. The
+// tests run no browser, so they read the source.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
@@ -71,8 +71,9 @@ test("the bar holds no filter of a column, and the filters no native select", ()
   for (const file of [bar, heads]) assert.doesNotMatch(file, /NativeSelect|<select/)
 })
 
-// HD-A-001: the keyed panel mounts again after a pick, so the head that the user used takes the
-// focus once, as the box of the size does after "Rows per page".
+// The keyed panel mounts again after a pick, so the head that the user
+// used takes the focus once, as the box of the size does after "Rows
+// per page".
 test("the head of a move takes the focus once in the new panel", () => {
   const page = source("features/query-log/page.tsx")
   assert.match(page, /const \[focusHead, setFocusHead\] = useState<FilterHead \| null>\(null\)/)
@@ -86,7 +87,7 @@ test("the head of a move takes the focus once in the new panel", () => {
   assert.match(heads, /\{\.\.\.focusProps\("name", focus\)\}/)
 })
 
-// C63, the maintainer (2026-11-15): the head "Code" stood over no cell, so the column looked
+// The maintainer (2026-11-15): the head "Code" stood over no cell, so the column looked
 // empty. Code is a column of its own now, and each row names its response code, as Type names
 // the record type.
 test("each row names its response code in the column Code", () => {
@@ -104,7 +105,7 @@ test("each row names its response code in the column Code", () => {
   assert.doesNotMatch(table, /aria-label=\{id === "result"/)
 })
 
-// HD-A-004: the state shows under the head, so a filter that leaves no row can change again.
+// The state shows under the head, so a filter that leaves no row can change again.
 test("the table draws the state in one row under its head", () => {
   assert.match(table, /<td colSpan=\{span\} className="p-3">\s*\{state\}\s*<\/td>/)
   assert.match(
@@ -113,8 +114,9 @@ test("the table draws the state in one row under its head", () => {
   )
 })
 
-// HD-A-004: a refused text shows its error under the head, and a close of Device with no pick
-// and no Apply drops the typed text, so the next open shows the applied device.
+// A refused text shows its error under the head, and a close of Device with no
+// pick and no Apply drops the typed text, so the next open shows the applied
+// device.
 test("the refused table has the state, and a close of a head resets its text", () => {
   const page = source("features/query-log/page.tsx")
   assert.match(page, /<QueryTable\s+rows=\{NO_ROWS\}\s+state=\{errors\}/)
@@ -124,16 +126,17 @@ test("the refused table has the state, and a close of a head resets its text", (
   assert.match(heads, /setOpen\(next\)\s*if \(!next\) setName\(filters\.name \?\? ""\)/)
 })
 
-// Decision 620: Name finds each name that holds the text, so the box of the names under a name
-// went. The server builds its console, so the head always has its control.
+// Name finds each name that holds the text, so the box of the names under
+// a name went. The server builds its console, so the head always has its
+// control.
 test("the head Name has no box, and a line says what the text finds", () => {
   assert.doesNotMatch(heads, /Checkbox|subtree|probeView/)
   assert.match(heads, /<FieldDescription id=\{`\$\{id\}-help`\}>\{t\("queries\.nameHelp"\)\}<\/FieldDescription>/)
 })
 
-// CN-A-002: a 400 of a read with a part of a name shows the words of the server under the head,
-// the field names them, and a read that got no place among the other searches gets the words of
-// the page in the place of the rows and in the poll bar.
+// A 400 of a read with a part of a name shows the words of the server under the head, the field
+// names them, and a read that got no place among the other searches gets the words of the page
+// in the place of the rows and in the poll bar.
 test("the panel shows a refusal of the part of the name under the head, and the busy words", () => {
   const page = source("features/query-log/page.tsx")
   assert.match(page, /const refused = data === undefined && nameRefused\(filters, page\?\.error \?\? null\)/)

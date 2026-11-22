@@ -1,5 +1,4 @@
-// One page of the server log and the rule of its poll (ADR-073,
-// docs/07-parity/05-server-log.md).
+// One page of the server log and the rule of its poll.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
@@ -199,7 +198,7 @@ test("a full count that knows of more lines waits for a new read of the newest p
   assert.deepEqual(pollPlan(full, ALL, TOP, NOW), { kind: "first" })
 })
 
-// SL2-A-004. A count that filled a page exactly knows of no more line, so the line says "200 new
+// A count that filled a page exactly knows of no more line, so the line says "200 new
 // lines". The poll then asks for one line, so the line can turn into "More than 200".
 test("a full count with no more lines probes for one line after it", () => {
   const full: LogPage = { ...page(), fresh: { after: "e-99", count: 200, full: true, more: false } }
@@ -274,8 +273,8 @@ test("a newest line below the one that the page held is a new run of the server"
   assert.equal(restartedAt(page(), page({ lines: [line(1)] })), false)
 })
 
-// SL3B-A-002. What the panel does with a poll, the problem that the poll bar shows, and the moves
-// of the pager.
+// What the panel does with a poll, the problem that the poll bar shows,
+// and the moves of the pager.
 test("a count that found a new run restarts the walk, and a new read of the newest page only shows the note", () => {
   const problem = { type: "/problems/logs-unavailable", title: "No ring", status: 503 }
   assert.deepEqual(pollOutcome("restarted"), { restart: true, note: true, problem: null })
@@ -330,7 +329,7 @@ test("a fold opens and closes one row, and gives the same set where nothing chan
   assert.deepEqual([...none], [])
 })
 
-// SL4-A-005. A find of the browser works within one part, so the cut goes back to a space.
+// A find of the browser works within one part, so the cut goes back to a space.
 test("the cut of 600 characters goes back to the last space, and stays at 600 with no space", () => {
   const words = Array.from({ length: 120 }, (_, i) => `word${i}`).join(" ")
   const { shown, hidden } = foldOf(words)
@@ -341,7 +340,7 @@ test("the cut of 600 characters goes back to the last space, and stays at 600 wi
   assert.deepEqual(foldOf("z".repeat(650)), { shown: "z".repeat(600), hidden: "z".repeat(50) })
 })
 
-// SL4-A-007. A count carries the notes of the log, also with no new line.
+// A count carries the notes of the log, also with no new line.
 test("a count carries the largest lost and a stop into the newest page", () => {
   const newest = page({ newer: "e-10", lost: 2 })
   const noted = applyCount(newest, step("e-10"), answer({ newer: "e-10", lost: 5, stopped: true }))
@@ -355,7 +354,7 @@ test("a count carries the largest lost and a stop into the newest page", () => {
   assert.equal(counted.fresh.count, 1)
 })
 
-// SL4-A-002 and SL4-A-004. A new read of the same page keeps the unfolded rows; a move and a new
+// A new read of the same page keeps the unfolded rows; a move and a new
 // run of the server fold them.
 test("a new read of the same page keeps the folds, and a move or a new run folds every line", () => {
   assert.equal(keepsFolds("reread"), true)

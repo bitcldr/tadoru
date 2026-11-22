@@ -1,8 +1,8 @@
-// Text meets WCAG 2.1 AA contrast in both themes (03-design-system.md, "The
-// quality floor"): at least 4.5:1 for normal text. The three state colors are
-// text on many pages, so these tests read their values and the values of each
-// surface under them from app/globals.css, and compute each ratio. The tests
-// run no browser, so they mix a tint as the browser does.
+// Text meets WCAG 2.1 AA contrast in both themes: at least 4.5:1 for normal
+// text. The three state colors are text on many pages, so these tests read
+// their values and the values of each surface under them from
+// app/globals.css, and compute each ratio. The tests run no browser, so they
+// mix a tint as the browser does.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { relative } from "node:path"

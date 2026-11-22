@@ -1,4 +1,4 @@
-// ADR-076: the console picks from a closed list with ChoiceBox of
+// The console picks from a closed list with ChoiceBox of
 // components/forms/choice-box.tsx, never with a native select. This scan holds
 // the rule over every page and component, which no rendered test of one page
 // can. The rendered tests of the box are in tests/components/forms/choice-box.test.tsx.

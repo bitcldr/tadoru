@@ -447,11 +447,11 @@ test("a certificate gives the words of the server on why it failed", () => {
   ])
 })
 
-// 07.01 task 13c: the server makes a certificate of its own with tls_self_signed, and names it by
-// the file pki/self-signed/current (server 11.07 task 18). Its expiry, its end near and a failed
-// renewal have other causes than ACME and the files: a busy store, a write that failed, or a clock
-// that the server does not trust yet. So those three states get a help of their own. The other
-// states, and every state of another file, keep the help of their key.
+// The server makes a certificate of its own with tls_self_signed, and names it by the file
+// pki/self-signed/current. Its expiry, its end near and a failed renewal have other causes than
+// ACME and the files: a busy store, a write that failed, or a clock that the server does not trust
+// yet. So those three states get a help of their own. The other states, and every state of another
+// file, keep the help of their key.
 const SELF_SIGNED = "pki/self-signed/current"
 
 for (const state of ["expired", "expires_soon", "renewal_failing"] as const) {
@@ -586,16 +586,16 @@ test("healthLevel gives the worst level, and normal for no problem", () => {
   )
 })
 
-// Decision 241: the line of help of a problem has the key of the problem under
+// The line of help of a problem has the key of the problem under
 // overview.health.help, with the same values.
 test("the line of help of a problem keeps its name and its values", () => {
   const problem = { key: "overview.health.certificate.expired", level: "failing", values: { file: "a.pem" } } as const
   assert.deepEqual(problemHelp(problem), { key: "overview.health.help.certificate.expired", values: { file: "a.pem" } })
 })
 
-// Decision 241: a zone that takes no update gets the line of help of its state, because a stopped
-// zone answers SERVFAIL, a zone turned off answers no name, and the others still answer. A state
-// that a newer server gives gets the line of other.
+// A zone that takes no update gets the line of help of its state, because a stopped zone answers
+// SERVFAIL, a zone turned off answers no name, and the others still answer. A state that a newer
+// server gives gets the line of other.
 test("the line of help of a zone follows its state", () => {
   type ZoneState = NonNullable<Health["zones"]>[number]["state"]
   const cases: [ZoneState, string][] = [
@@ -614,10 +614,10 @@ test("the line of help of a zone follows its state", () => {
   }
 })
 
-// Server 11.07 task 7: each unreadable secret of the node gives one degraded problem with its name
-// and a key for its reason, with a link to its row on the This node page. The
-// line of help follows the group of the reason, as the table of the troubleshooting page of the
-// server does. A reason of a newer server gets the key and the help of other, with the word.
+// Each unreadable secret of the node gives one degraded problem with its name and a key for its
+// reason, with a link to its row on the This node page. The line of help follows the group of
+// the reason, as the table of the troubleshooting page of the server does. A reason of a newer
+// server gets the key and the help of other, with the word.
 type SecretReason = NonNullable<Health["secrets"]>[number]["reason"]
 
 const SECRET_HELP: [SecretReason, string][] = [

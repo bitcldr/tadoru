@@ -29,7 +29,7 @@ function outsideLayers(css: string): string {
   return out
 }
 
-test("the dim behind the box has no blur (decision 264)", () => {
+test("the dim behind the box has no blur", () => {
   // The overlay of the primitive blurs, so a rule outside the layers turns the blur off.
   const css = readFileSync(`${ROOT}/app/globals.css`, "utf8")
   const rule = outsideLayers(css).match(/\[data-slot="dialog-overlay"\]\s*\{([^}]*)\}/)?.[1]

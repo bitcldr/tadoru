@@ -1,7 +1,6 @@
-// The top lists of features/overview/top-table.tsx on DataTable, rendered (task 12 of
-// docs/07-parity/07-audit-fixes.md). Each list is a table that the title of its panel names. The
-// key of a row is cut at the end of its cell, so the text of the key gives its full text in its
-// title: the name, or a device with its address.
+// The top lists of features/overview/top-table.tsx on DataTable, rendered. Each list is a table
+// that the title of its panel names. The key of a row is cut at the end of its cell, so the
+// text of the key gives its full text in its title: the name, or a device with its address.
 import assert from "node:assert/strict"
 
 import { render, screen, within } from "@testing-library/react"

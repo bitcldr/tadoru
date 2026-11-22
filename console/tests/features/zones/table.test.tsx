@@ -1,6 +1,6 @@
-// The zones table of features/zones/table.tsx on DataTable, rendered (task 12 of
-// docs/07-parity/07-audit-fixes.md). The page makes a new onRemove at each render, and an open
-// menu of a row stays open when the table draws again, as the menus of the devices tables do.
+// The zones table of features/zones/table.tsx on DataTable, rendered. The page makes a new
+// onRemove at each render, and an open menu of a row stays open when the table draws again,
+// as the menus of the devices tables do.
 import assert from "node:assert/strict"
 
 import { render, screen, within } from "@testing-library/react"

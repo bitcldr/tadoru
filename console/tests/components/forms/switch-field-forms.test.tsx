@@ -1,9 +1,9 @@
-// Task 8i of docs/07-parity/04-tools.md, rendered: the source form of Blocklists, the pattern form
-// of Rules and the group form of Devices draw each switch with SwitchField, so each switch has its
-// label as its name. A field that an on/off choice controls stands under that choice, and is
-// disabled in place while the choice rules it out, so no field moves. A
-// disabled field names the help of the choice too, so a screen reader says why. Each assert
-// compares a text, a number or a boolean, never an element.
+// The switches of three forms, rendered: the source form of Blocklists, the pattern form of Rules
+// and the group form of Devices draw each switch with SwitchField, so each switch has its label as
+// its name. A field that an on/off choice controls stands under that choice, and is disabled in
+// place while the choice rules it out, so no field moves. A disabled field names the help of the
+// choice too, so a screen reader says why. Each assert compares a text, a number or a boolean,
+// never an element.
 import assert from "node:assert/strict"
 
 import { QueryClientProvider } from "@tanstack/react-query"
