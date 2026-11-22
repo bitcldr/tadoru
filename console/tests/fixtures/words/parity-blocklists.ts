@@ -308,4 +308,40 @@ export const PARITY_BLOCKLISTS_WORDS: readonly (readonly [string, string, string
     "The change gives the list {{id}} a reach that only an admin gives: {{grant}}.",
     "needs-admin",
   ],
+  [
+    "blocklists.unreached.inside",
+    'The list is at an address inside your network. An admin can turn on "Reach an address inside your network" for it.',
+    "unreached",
+  ],
+  [
+    "blocklists.unreached.redirected_inside",
+    "The list sent the server on to an address inside your network, and a redirect never goes there.",
+    "unreached",
+  ],
+  [
+    "blocklists.unreached.forbidden",
+    "The list is at an address that no list can reach, such as a link-local address.",
+    "unreached",
+  ],
+  ["blocklists.unreached.unresolved", "The server did not find the address of the host of the list.", "unreached"],
+  [
+    "blocklists.unreached.unconnected",
+    "The server did not connect to the host of the list. No connection worked, no TLS handshake worked, or no answer came in time.",
+    "unreached",
+  ],
+  ["blocklists.unreached.proxy", "The outbound proxy failed. An admin can read why.", "unreached"],
+  ["blocklists.unreached.status", "The host of the list answered, but not with a list.", "unreached"],
+  [
+    "blocklists.unreached.redirects",
+    "The list redirects in a way that the server does not follow, such as to http:// or too many times.",
+    "unreached",
+  ],
+  ["blocklists.unreached.answer", "The server did not read the answer of the host of the list.", "unreached"],
+  ["blocklists.unreached.file", "The server did not read the list file of the running revision.", "unreached"],
+  [
+    "blocklists.unreached.defect",
+    "This server did not read the body of the list. That is a fault of this server.",
+    "unreached",
+  ],
+  ["blocklists.unreached.other", "The server did not reach the list: {{kind}}.", "unreached"],
 ]

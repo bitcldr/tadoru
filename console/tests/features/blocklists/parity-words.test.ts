@@ -21,6 +21,7 @@ const LANDED = new Set([
   "import",
   "private",
   "needs-admin",
+  "unreached",
 ])
 
 function landedRows(): [string, string][] {

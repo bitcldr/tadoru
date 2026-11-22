@@ -297,7 +297,7 @@ test("each key that the helpers give has a text", () => {
     last_attempt: { state: "refused", at: 1, refused: "a".repeat(64), same_body_as: "other", stored: false },
     interval_minutes: 90,
   }
-  const lines = rowLines(source).flatMap((line) => (line.kind === "phrase" ? [line] : []))
+  const lines = rowLines(source, "operator").flatMap((line) => (line.kind === "phrase" ? [line] : []))
   const question = acceptQuestion(source)
   // The line under the toast of a run that kept nothing for a source is a
   // text of common.json.
@@ -338,10 +338,14 @@ test("each key that the helpers give has a text", () => {
     question.question,
     question.detail,
     problemQuestion.detail,
-    passPhrase("tiny", { kind: "done", source: { ...source, state: "ok" } }),
-    passPhrase("tiny", { kind: "done", source }),
-    passPhrase("tiny", { kind: "done", source: { ...source, state: "ok", last_attempt: { state: "read", at: 1 } } }),
-    passPhrase("tiny", { kind: "running" }),
+    passPhrase("tiny", { kind: "done", source: { ...source, state: "ok" } }, "operator"),
+    passPhrase("tiny", { kind: "done", source }, "operator"),
+    passPhrase(
+      "tiny",
+      { kind: "done", source: { ...source, state: "ok", last_attempt: { state: "read", at: 1 } } },
+      "operator",
+    ),
+    passPhrase("tiny", { kind: "running" }, "operator"),
     ...summaries(),
     notKept,
   ]

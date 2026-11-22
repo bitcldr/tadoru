@@ -85,8 +85,8 @@ test("the actions of the blocklists page use the form for one with a count of on
       phrase({ kind: "failed", refreshed: 0, count: 3, problem: fault }),
       "0 of 3 lists refreshed. A fault ended the run. Read the log of the server.",
     ],
-    [passPhrase("tiny", { kind: "done", source: report(1) }), "tiny serves 1 rule"],
-    [passPhrase("tiny", { kind: "done", source: report(1200) }), "tiny serves 1,200 rules"],
+    [passPhrase("tiny", { kind: "done", source: report(1) }, "operator"), "tiny serves 1 rule"],
+    [passPhrase("tiny", { kind: "done", source: report(1200) }, "operator"), "tiny serves 1,200 rules"],
     [{ key: "blocklists.refreshing", values: { current: 2, total: 3 } }, "Refreshing 2 of 3"],
   ]
   for (const [phrase, text] of cases) {

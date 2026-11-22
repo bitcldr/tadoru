@@ -29,11 +29,13 @@ import {
   stateOf,
   totalsOf,
   unreadParts,
+  failureLine,
+  unreachedPhrase,
 } from "../../../features/blocklists/view.ts"
 import { nextSend } from "../../../lib/drafts/write.ts"
 import type { Entry } from "../../../lib/drafts/list-changes.ts"
 import { SECOND_MS } from "../../../lib/hours.ts"
-import { laterWord, withZone } from "../../helpers.ts"
+import { laterWord, readFixture, withZone } from "../../helpers.ts"
 
 type Unread = NonNullable<SourceReport["serving"]>["counts"]["unread"]
 type Counts = NonNullable<SourceReport["serving"]>["counts"]
@@ -261,6 +263,7 @@ test("rowLines gives the problem, the same list, the unsaved list and the interv
       interval_minutes: 480,
       last_attempt: { state: "failed", at: AT, problem: "The body is not text", same_body_as: "light", stored: false },
     }),
+    "operator",
   )
   assert.deepEqual(lines, [
     { kind: "server", text: "The body is not text" },
@@ -271,9 +274,12 @@ test("rowLines gives the problem, the same list, the unsaved list and the interv
 })
 
 test("rowLines leaves out each line that does not apply", () => {
-  assert.deepEqual(rowLines(source()), [])
-  assert.deepEqual(rowLines(source({ last_attempt: { state: "read", at: AT, stored: true } })), [])
-  assert.deepEqual(rowLines(source({ last_attempt: { state: "read", at: AT, problem: "", same_body_as: null } })), [])
+  assert.deepEqual(rowLines(source(), "operator"), [])
+  assert.deepEqual(rowLines(source({ last_attempt: { state: "read", at: AT, stored: true } }), "operator"), [])
+  assert.deepEqual(
+    rowLines(source({ last_attempt: { state: "read", at: AT, problem: "", same_body_as: null } }), "operator"),
+    [],
+  )
 })
 
 test("intervalPhrase gives hours for whole hours and minutes for the rest", () => {
@@ -381,7 +387,7 @@ test("acceptQuestion gives the description without a problem when the server nam
 
 test("passPhrase of a done answer that serves gives the saved toast with the rules", () => {
   const answer = { kind: "done", source: source({ id: "tiny", serving: serving(3, 40) }) } as const
-  assert.deepEqual(passPhrase("tiny", answer), {
+  assert.deepEqual(passPhrase("tiny", answer, "operator"), {
     key: "blocklists.serves",
     values: { id: "tiny", count: 3 },
     toast: "saved",
@@ -391,14 +397,14 @@ test("passPhrase of a done answer that serves gives the saved toast with the rul
 })
 
 test("passPhrase of a done answer that serves nothing gives the info toast with the problem", () => {
-  assert.deepEqual(passPhrase("tiny", { kind: "done", source: REFUSED }), {
+  assert.deepEqual(passPhrase("tiny", { kind: "done", source: REFUSED }, "operator"), {
     key: "blocklists.servesNone",
     values: { id: "tiny" },
     toast: "info",
     problem: null,
     detail: "It holds 3 block rules, and the fewest this source is allowed is 10",
   })
-  assert.deepEqual(passPhrase("far", { kind: "done", source: source({ id: "far", state: "empty" }) }), {
+  assert.deepEqual(passPhrase("far", { kind: "done", source: source({ id: "far", state: "empty" }) }, "operator"), {
     key: "blocklists.servesNone",
     values: { id: "far" },
     toast: "info",
@@ -417,7 +423,7 @@ test("passPhrase of a serving source whose last pass did not work gives the info
       serving: serving(12, 40),
       last_attempt: { state, at: AT, problem: "It holds 3 block rules" },
     })
-    assert.deepEqual(passPhrase("tiny", { kind: "done", source: report }), {
+    assert.deepEqual(passPhrase("tiny", { kind: "done", source: report }, "operator"), {
       key: "blocklists.keepsOld",
       values: { id: "tiny" },
       toast: "info",
@@ -430,17 +436,17 @@ test("passPhrase of a serving source whose last pass did not work gives the info
 test("passPhrase of a serving source whose last pass worked gives the saved toast", () => {
   for (const state of ["read", "unchanged", "recompiled"] as const) {
     const report = source({ id: "tiny", serving: serving(12, 40), last_attempt: { state, at: AT } })
-    assert.equal(passPhrase("tiny", { kind: "done", source: report }).toast, "saved")
+    assert.equal(passPhrase("tiny", { kind: "done", source: report }, "operator").toast, "saved")
   }
 })
 
 test("passPhrase of a done answer takes the id of the report", () => {
   const answer = { kind: "done", source: source({ id: "hagezi-pro", serving: serving(5, 40) }) } as const
-  assert.equal(passPhrase("other", answer).values.id, "hagezi-pro")
+  assert.equal(passPhrase("other", answer, "operator").values.id, "hagezi-pro")
 })
 
 test("passPhrase of a running answer gives the info toast", () => {
-  assert.deepEqual(passPhrase("tiny", { kind: "running" }), {
+  assert.deepEqual(passPhrase("tiny", { kind: "running" }, "operator"), {
     key: "blocklists.running",
     values: { id: "tiny" },
     toast: "info",
@@ -714,4 +720,69 @@ test("deleteKept drops the key of a delete once the read moved from its tag", ()
   const next = nextSend(deleteKept(kept, { entries: [ours], etag: '"r7"' }), { id: "ours" }, '"r7"')
   assert.notEqual(next.key, "key-1")
   assert.equal(next.etag, '"r7"')
+})
+
+// A pass that the server held to a public address, as an operator reads it: the words of its kind.
+const INSIDE = {
+  state: "unreachable" as const,
+  at: AT,
+  problem: "the list is at an address inside this network",
+  unreached: "inside" as const,
+}
+
+test("unreachedPhrase has words for each kind of the schema, and other for a kind it does not know", () => {
+  const schema = readFixture().components?.schemas?.UnreachedKind as { enum?: unknown[] } | undefined
+  const kinds = (schema?.enum ?? []).filter((kind) => typeof kind === "string")
+  assert.equal(kinds.length, 11)
+  for (const kind of kinds) {
+    assert.deepEqual(unreachedPhrase({ state: "unreachable", at: AT, unreached: kind as typeof INSIDE.unreached }), {
+      key: `blocklists.unreached.${kind}`,
+      values: { kind },
+    })
+  }
+  const later = { state: "unreachable", at: AT, unreached: "tunnel" } as unknown as typeof INSIDE
+  assert.deepEqual(unreachedPhrase(later), { key: "blocklists.unreached.other", values: { kind: "tunnel" } })
+  assert.equal(unreachedPhrase({ state: "refused", at: AT, problem: "3 rules" }), null)
+  assert.equal(unreachedPhrase(undefined), null)
+})
+
+test("rowLines gives the words of the kind to every role, and the text of the server to an admin alone", () => {
+  const report = source({ state: "empty", last_attempt: INSIDE })
+  const kind = { kind: "phrase", key: "blocklists.unreached.inside", values: { kind: "inside" }, color: null }
+  assert.deepEqual(rowLines(report, "operator"), [kind])
+  assert.deepEqual(rowLines(report, "viewer"), [kind])
+  assert.deepEqual(rowLines(report, "admin"), [kind, { kind: "server", text: INSIDE.problem }])
+})
+
+test("a pass with no kind, such as a refusal of a gate or a record of an older server, gives the text of the server", () => {
+  for (const role of ["admin", "operator", "viewer"] as const) {
+    const refused = source({ state: "refused", last_attempt: { state: "refused", at: AT, problem: "3 rules" } })
+    assert.deepEqual(rowLines(refused, role), [{ kind: "server", text: "3 rules" }])
+    assert.equal(failureLine(refused.last_attempt, role), "3 rules")
+  }
+})
+
+test("failureLine and the toast of a pass give the kind below admin, and the text of the server to an admin", () => {
+  assert.deepEqual(failureLine(INSIDE, "operator"), { key: "blocklists.unreached.inside", values: { kind: "inside" } })
+  assert.equal(failureLine(INSIDE, "admin"), INSIDE.problem)
+  // A kind with no text, which no server sends now, still gives the kind to an admin.
+  assert.deepEqual(failureLine({ ...INSIDE, problem: null }, "admin"), {
+    key: "blocklists.unreached.inside",
+    values: { kind: "inside" },
+  })
+  assert.equal(failureLine({ state: "read", at: AT }, "operator"), null)
+  const empty = source({ state: "empty", last_attempt: INSIDE })
+  assert.deepEqual(passPhrase("hagezi-pro", { kind: "done", source: empty }, "operator").detail, {
+    key: "blocklists.unreached.inside",
+    values: { kind: "inside" },
+  })
+  assert.equal(passPhrase("hagezi-pro", { kind: "done", source: empty }, "admin").detail, INSIDE.problem)
+  const kept = source({ last_attempt: INSIDE })
+  assert.deepEqual(passPhrase("hagezi-pro", { kind: "done", source: kept }, "operator"), {
+    key: "blocklists.keepsOld",
+    values: { id: "hagezi-pro" },
+    toast: "info",
+    problem: null,
+    detail: { key: "blocklists.unreached.inside", values: { kind: "inside" } },
+  })
 })

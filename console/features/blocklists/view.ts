@@ -311,14 +311,53 @@ export function totalsOf(sources: readonly SourceReport[]): Totals {
   return { lists: sources.length, rules, bytes, byAction: split ? byAction : null }
 }
 
-// The lines under a row, only those that apply, in this order: the problem
-// of the last pass, the list with the same body, a list that the disk did
-// not get, and how often the server reads the source. The server leaves out
-// a `stored` of true.
-export function rowLines(source: SourceReport): RowLine[] {
+// The kinds of `unreached` that the console has words for. Another kind,
+// from a newer server, gets the words of `other` with its own name.
+const UNREACHED = new Set([
+  "inside",
+  "redirected_inside",
+  "forbidden",
+  "unresolved",
+  "unconnected",
+  "proxy",
+  "status",
+  "redirects",
+  "answer",
+  "file",
+  "defect",
+])
+
+// Why the last pass reached no list, in plain words, or null where it kept
+// a body or a gate refused it.
+export function unreachedPhrase(last: LastAttempt | undefined | null): Phrase | null {
+  const kind: string | null | undefined = last?.unreached
+  if (typeof kind !== "string") return null
+  return { key: `blocklists.unreached.${UNREACHED.has(kind) ? kind : "other"}`, values: { kind } }
+}
+
+// Why the last pass kept nothing, as one line: the problem of the server
+// for an admin, which then names the address and the reason. Every other
+// role reads the words of the server for the kind, so the console gives its
+// own words of the kind in their place. A pass with no kind, such as a gate
+// that refused the body, gives the problem of the server to every role.
+export function failureLine(last: LastAttempt | undefined | null, role: Role): Phrase | string | null {
+  const kind = unreachedPhrase(last)
+  if (kind !== null && role !== "admin") return kind
+  return last?.problem || kind
+}
+
+// The lines under a row, only those that apply, in this order: why the last
+// pass kept nothing, the list with the same body, a list that the disk did
+// not get, and how often the server reads the source. A pass that reached no
+// list gives its kind in plain words, and for an admin the text of the
+// server under it, with the address. The server leaves out a `stored` of
+// true.
+export function rowLines(source: SourceReport, role: Role): RowLine[] {
   const lines: RowLine[] = []
   const last = source.last_attempt
-  if (last?.problem) lines.push({ kind: "server", text: last.problem })
+  const kind = unreachedPhrase(last)
+  if (kind !== null) lines.push({ kind: "phrase", ...kind, color: null })
+  if (last?.problem && (kind === null || role === "admin")) lines.push({ kind: "server", text: last.problem })
   if (last?.same_body_as) {
     lines.push({ kind: "phrase", key: "blocklists.sameAs", values: { id: last.same_body_as }, color: null })
   }
@@ -417,10 +456,10 @@ const FAILED_ATTEMPTS = new Set(["refused", "unreachable", "failed"])
 // The toast after a refresh or an accept of the source `id`. A list that
 // serves with a pass that worked gives the `saved` toast. A list that keeps
 // its old copy, because the server refused the new body or did not reach
-// the host, gives the `info` toast with the problem of the server. So does a
-// list that serves nothing, because the request worked and the list did
-// not. A pass that goes on gives the `info` toast.
-export function passPhrase(id: string, answer: PassAnswer): PassToast {
+// the host, gives the `info` toast with why (failureLine, by the role). So
+// does a list that serves nothing, because the request worked and the list
+// did not. A pass that goes on gives the `info` toast.
+export function passPhrase(id: string, answer: PassAnswer, role: Role): PassToast {
   if (answer.kind === "running") {
     return { key: "blocklists.running", values: { id }, toast: "info", problem: null, detail: null }
   }
@@ -432,7 +471,7 @@ export function passPhrase(id: string, answer: PassAnswer): PassToast {
       values: { id: source.id },
       toast: "info",
       problem: null,
-      detail: last.problem || null,
+      detail: failureLine(last, role),
     }
   }
   if (source.state === "ok") {
@@ -449,7 +488,7 @@ export function passPhrase(id: string, answer: PassAnswer): PassToast {
     values: { id: source.id },
     toast: "info",
     problem: null,
-    detail: last?.problem || null,
+    detail: failureLine(last, role),
   }
 }
 

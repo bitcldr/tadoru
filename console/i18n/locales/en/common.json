@@ -2468,6 +2468,20 @@
       "refused": "A check of the server refused the copy of the last read. The list keeps the copy that it served before, if it has one. The line under the row says which check. For example, an error page of a proxy in place of the list holds too many lines that are not names."
     },
     "sameAs": "Same list as {{id}}",
+    "unreached": {
+      "inside": "The list is at an address inside your network. An admin can turn on \"Reach an address inside your network\" for it.",
+      "redirected_inside": "The list sent the server on to an address inside your network, and a redirect never goes there.",
+      "forbidden": "The list is at an address that no list can reach, such as a link-local address.",
+      "unresolved": "The server did not find the address of the host of the list.",
+      "unconnected": "The server did not connect to the host of the list. No connection worked, no TLS handshake worked, or no answer came in time.",
+      "proxy": "The outbound proxy failed. An admin can read why.",
+      "status": "The host of the list answered, but not with a list.",
+      "redirects": "The list redirects in a way that the server does not follow, such as to http:// or too many times.",
+      "answer": "The server did not read the answer of the host of the list.",
+      "file": "The server did not read the list file of the running revision.",
+      "defect": "This server did not read the body of the list. That is a fault of this server.",
+      "other": "The server did not reach the list: {{kind}}."
+    },
     "notStored": "The server did not save this list to disk. A restart loses it.",
     "everyHours": "Read every {{count, number}} hours",
     "everyHours_one": "Read every hour",

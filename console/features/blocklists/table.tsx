@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next"
 import { CodeTip } from "@/components/feedback/code-tip"
 import { type ColumnClass, DataTable } from "@/components/tables/data-table"
 import { PhoneLabel } from "@/components/tables/phone-label"
+import { useSession } from "@/contexts/session"
 import type { SourceReport } from "@/lib/api/blocklists"
 import type { JoinedRow, Mark, SourceRefusal } from "@/features/blocklists/edits"
 import { problemText } from "@/lib/feedback/problem-message"
@@ -91,6 +92,8 @@ type TableProps = {
 
 function Table({ rows, stateKnown, refusal = null, actions, busy = null }: TableProps) {
   const { t, i18n } = useTranslation()
+  // An admin reads the text of the server under the kind of a failure (rowLines).
+  const role = useSession()?.identity.role ?? "viewer"
   const lang = i18n.language
   // The id of the name of each source, which its "Details" points to.
   const nameId = useId()
@@ -215,7 +218,7 @@ function Table({ rows, stateKnown, refusal = null, actions, busy = null }: Table
       rowClass="max-md:flex-wrap max-md:gap-x-4 max-md:gap-y-1"
       group={(row) => {
         const source = row.original.report
-        const lines = source ? rowLines(source) : []
+        const lines = source ? rowLines(source, role) : []
         const refused = refusal !== null && refusal.key === row.original.key ? refusal.problem : null
         const own = actions ? actions(row.original) : null
         const under = lines.length > 0 || source?.serving !== undefined || own !== null || refused !== null

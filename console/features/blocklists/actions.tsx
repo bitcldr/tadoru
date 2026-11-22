@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next"
 
 import { Ask } from "@/components/feedback/ask"
 import { Button } from "@/components/ui/button"
+import { useSession } from "@/contexts/session"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { SourceReport } from "@/lib/api/blocklists"
 import { type Pass, passChange, runChange } from "@/features/blocklists/reads"
@@ -81,6 +82,8 @@ type RowActionsProps = {
 // replaces its row, and the page reads the list again (passChange).
 export function RowActions({ source, waiting, onRunning }: RowActionsProps) {
   const { t } = useTranslation()
+  // The words of a failure follow the role (failureLine). Only a writer has the row actions.
+  const role = useSession()?.identity.role ?? "viewer"
   const [asked, setAsked] = useState(false)
   const accept = acceptOf(source)
   // The question of the accept, only for a row that offers it.
@@ -92,7 +95,7 @@ export function RowActions({ source, waiting, onRunning }: RowActionsProps) {
   const { mutate, isPending: running } = useMutation(
     passChange(
       (result) => {
-        if (result.ok) showToast(passPhrase(source.id, result.data), t)
+        if (result.ok) showToast(passPhrase(source.id, result.data, role), t)
         else failed(result.problem, t)
       },
       () => onRunning(null),
