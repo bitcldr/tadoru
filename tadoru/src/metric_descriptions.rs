@@ -7,7 +7,7 @@ use blocklist::telemetry as blocklist;
 use cache::telemetry as cache;
 use config::telemetry as config;
 use pipeline::telemetry as pipeline;
-use query_log::names as querylog;
+use query_log::telemetry as querylog;
 use resolver::telemetry as resolver;
 use server::telemetry as server;
 use state::auth::names as auth;

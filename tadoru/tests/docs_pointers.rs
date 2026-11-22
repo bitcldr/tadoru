@@ -64,7 +64,7 @@ const ALLOWED: [(&str, &str, &str); 15] = [
         "the name of a moment that the comment of the test defines and uses",
     ),
     (
-        "crates/query-log/src/telemetry/place_file_old_header.txt",
+        "crates/query-log/src/place_file_old_header.txt",
         "(ADR-340)",
         "the header that servers before the one of today wrote in telemetry.place, which the \
          reader still takes",
@@ -625,13 +625,13 @@ fn no_source_file_of_the_server_points_at_the_design_docs() {
         "bench/run.sh",
         "bench/queries.py",
         "crates/state/fuzz/.gitignore",
-        "crates/query-log/src/telemetry.rs",
+        "crates/query-log/src/lib.rs",
         "crates/api/src/reference.rs",
         "tadoru/src/main.rs",
         "packaging/tadoru.service",
         "differential/zones/example-test/records.zone",
         "crates/config/testdata/pkcs12/write.c",
-        "crates/query-log/src/telemetry/place_file_old_header.txt",
+        "crates/query-log/src/place_file_old_header.txt",
     ] {
         assert!(
             files.iter().any(|file| file == path),
@@ -905,7 +905,7 @@ fn the_scan_keeps_the_source_files_and_leaves_out_the_rest() {
         "packaging/tadoru.service",
         "differential/zones/example-test/records.zone",
         "crates/config/testdata/pkcs12/write.c",
-        "crates/query-log/src/telemetry/place_file_old_header.txt",
+        "crates/query-log/src/place_file_old_header.txt",
     ] {
         assert!(kept(path), "{path}");
     }

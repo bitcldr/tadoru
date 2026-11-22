@@ -663,7 +663,7 @@ fn a_file_without_auto_vacuum_ends_limited_and_says_so() {
     let ended = metrics::with_local_recorder(&counted, || {
         let mut scrub = Scrub::owed_at_start();
         let ended = scrub_to_the_end(&mut scrub, &connection, &path);
-        assert_eq!(counted.of(names::SCRUB_PENDING), 0);
+        assert_eq!(counted.of(telemetry::SCRUB_PENDING), 0);
         ended
     });
     assert_eq!(ended, Ended::Limited);
@@ -836,7 +836,7 @@ fn kill_a_child_at(test: &str, point: &str, state_root: &Path) {
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            &format!("telemetry::scrub_tests::{test}"),
+            &format!("scrub_tests::{test}"),
             "--ignored",
             "--test-threads=1",
         ])
@@ -1407,7 +1407,7 @@ fn the_gauge_reads_1_from_a_redaction_until_its_scrub_ends() {
         scrub.run(&connection, &path);
     });
     assert_eq!(
-        counted.of(names::SCRUB_PENDING),
+        counted.of(telemetry::SCRUB_PENDING),
         0,
         "control: the scrub ended"
     );
@@ -1436,7 +1436,7 @@ fn the_gauge_reads_1_from_a_redaction_until_its_scrub_ends() {
     assert_eq!(answer.recv().unwrap().unwrap(), 70);
     assert!(scrub.owed());
     assert_eq!(
-        counted.of(names::SCRUB_PENDING),
+        counted.of(telemetry::SCRUB_PENDING),
         1,
         "the redaction answered while the gauge said the scrub ended"
     );
@@ -1456,7 +1456,7 @@ fn the_gauge_reads_1_from_a_redaction_until_its_scrub_ends() {
         });
         assert!(chunk.reached(OUTER), "the pass took no chunk");
         assert_eq!(
-            late.of(names::SCRUB_PENDING),
+            late.of(telemetry::SCRUB_PENDING),
             1,
             "the gauge said the scrub ended in the middle of a chunk"
         );
@@ -1516,7 +1516,7 @@ fn the_gauge_reaches_a_recorder_installed_after_the_start() {
     let counted = Counted::default();
     metrics::with_local_recorder(&counted, || scrub.run(&connection, &path));
     assert_eq!(
-        counted.of(names::SCRUB_PENDING),
+        counted.of(telemetry::SCRUB_PENDING),
         1,
         "the late recorder missed the debt"
     );
@@ -1529,7 +1529,7 @@ fn the_gauge_reaches_a_recorder_installed_after_the_start() {
             }
         }
     });
-    assert_eq!(counted.of(names::SCRUB_PENDING), 0);
+    assert_eq!(counted.of(telemetry::SCRUB_PENDING), 0);
 }
 
 /// A read of the free list that fails after a chunk is a failed step: the debt stays, nothing ends,
@@ -1746,6 +1746,6 @@ fn a_scrub_left_at_the_move_off_runs_no_step_and_reads_0() {
     metrics::with_local_recorder(&counted, || scrub.leave_at_off(&path));
     assert!(!scrub.owed());
     assert_eq!(free_pages(&connection), before);
-    assert_eq!(counted.of(names::SCRUB_PENDING), 0);
+    assert_eq!(counted.of(telemetry::SCRUB_PENDING), 0);
     assert_eq!(super::scrub::left_at_off::take(&path), Some(true));
 }

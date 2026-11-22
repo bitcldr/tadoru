@@ -773,7 +773,7 @@ fn the_peak_of_a_redaction_stays_under_its_figure() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "telemetry::redact_room_tests::child_measures_the_peak_of_a_redaction",
+                "redact_room_tests::child_measures_the_peak_of_a_redaction",
                 "--ignored",
                 "--test-threads=1",
                 "--nocapture",

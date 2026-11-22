@@ -4,7 +4,7 @@ use dns_proto::Name;
 use rusqlite::{Connection, OpenFlags};
 
 use super::{Filter, MAX_VALUES, NameFilter, NamePart, Values};
-use crate::telemetry::{
+use crate::{
     Cursor, Kind, Live, Policy, Privacy, QueryRow, Reader, Retention, Source, TelemetryStore,
     write_batch,
 };
@@ -397,9 +397,9 @@ fn a_duration_window_with_name_contains_gives_full_pages() {
         .collect();
     let (_dir, reader) = written(&rows);
     let filter = with(|f| f.name_contains = NamePart::new("ads"));
-    let order = crate::telemetry::Order {
-        sort: crate::telemetry::Sort::Duration,
-        direction: crate::telemetry::Direction::Descending,
+    let order = crate::Order {
+        sort: crate::Sort::Duration,
+        direction: crate::Direction::Descending,
     };
     let mut cursor = Cursor::Newest;
     let mut pages = Vec::new();

@@ -23,7 +23,7 @@ const EXPOSED: [(&str, &str); 4] = [
     ("crates/state/src/control.rs", "lock_for_tests"),
     ("crates/state/src/control.rs", "open_through"),
     ("crates/state/src/witness.rs", "lock_for_tests"),
-    ("crates/query-log/src/telemetry.rs", "hold_read"),
+    ("crates/query-log/src/lib.rs", "hold_read"),
 ];
 
 /// Who may open a store.
@@ -129,42 +129,42 @@ const SITES: &[(&str, &str, Role)] = &[
         Role::Administrator,
     ),
     (
-        "crates/query-log/src/telemetry.rs",
+        "crates/query-log/src/lib.rs",
         "write_old_log",
         Role::Owner("telemetry.sqlite"),
     ),
     (
-        "crates/query-log/src/telemetry.rs",
+        "crates/query-log/src/lib.rs",
         "open",
         Role::Owner("telemetry.sqlite"),
     ),
     (
-        "crates/query-log/src/telemetry.rs",
+        "crates/query-log/src/lib.rs",
         "open_in_thread",
         Role::Owner("telemetry.sqlite"),
     ),
     (
-        "crates/query-log/src/telemetry.rs",
+        "crates/query-log/src/lib.rs",
         "settle",
         Role::Owner("telemetry.sqlite"),
     ),
     (
-        "crates/query-log/src/telemetry.rs",
+        "crates/query-log/src/lib.rs",
         "alter_log",
         Role::Owner("telemetry.sqlite"),
     ),
     (
-        "crates/query-log/src/telemetry.rs",
+        "crates/query-log/src/lib.rs",
         "hold_read",
         Role::Owner("telemetry.sqlite"),
     ),
     (
-        "crates/query-log/src/telemetry/gate.rs",
+        "crates/query-log/src/gate.rs",
         "version",
         Role::Owner("telemetry.sqlite"),
     ),
     (
-        "crates/query-log/src/telemetry/mount.rs",
+        "crates/query-log/src/mount.rs",
         "read_only",
         Role::Owner("telemetry.sqlite"),
     ),

@@ -11,7 +11,7 @@ use super::{
     edge, rows as between, window_count, window_rows,
 };
 use crate::error::StoreError;
-use crate::telemetry::{
+use crate::{
     Live, NameFilter, NamePart, Privacy, QueryRow, Reader, Retention, Source, TelemetryStore,
     Values, write_batch,
 };
@@ -1362,7 +1362,7 @@ fn place_filters() -> [(&'static str, Filter); 14] {
         (
             "policy",
             Filter {
-                policy: Values::new(vec![crate::telemetry::Policy::Bypassed]),
+                policy: Values::new(vec![crate::Policy::Bypassed]),
                 ..none.clone()
             },
         ),

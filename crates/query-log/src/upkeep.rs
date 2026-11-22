@@ -550,7 +550,7 @@ pub(super) mod said {
     static READY: Mutex<Vec<(PathBuf, u64)>> = Mutex::new(Vec::new());
 
     /// The writer of the store at `path` said that it is ready, with `dropped` rows lost.
-    pub(in crate::telemetry) fn ready(path: &Path, dropped: u64) {
+    pub(crate) fn ready(path: &Path, dropped: u64) {
         READY
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

@@ -352,7 +352,7 @@ pub(super) mod measures {
         !UNCHECKED.with(Cell::get)
     }
 
-    pub(in crate::telemetry) fn add() {
+    pub(crate) fn add() {
         MEASURES.with(|count| count.set(count.get() + 1));
     }
 

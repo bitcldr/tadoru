@@ -35,7 +35,7 @@ const ADDITIVE: &[(&str, &str, &str)] = &[
          path of production calls",
     ),
     (
-        "crates/query-log/src/telemetry.rs",
+        "crates/query-log/src/lib.rs",
         "any(test, feature = \"test-support\")",
         "`telemetry::test_pages`, which reads the pages of a database file for a test and which no \
          path of production calls",

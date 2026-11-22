@@ -152,7 +152,7 @@ fn a_sort_past_its_guard_is_stopped_and_the_store_goes_on() {
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "telemetry::guard_tests::a_sort_past_its_guard_is_stopped_and_the_store_goes_on",
+                "guard_tests::a_sort_past_its_guard_is_stopped_and_the_store_goes_on",
                 "--nocapture",
                 "--test-threads=1",
             ])

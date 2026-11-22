@@ -1356,7 +1356,7 @@ pub(super) mod prune_now {
     }
 
     /// Keep the ask of the file at `path` for its next turn.
-    pub(in crate::telemetry) fn put_back(path: &Path, done: Sender<()>) {
+    pub(crate) fn put_back(path: &Path, done: Sender<()>) {
         ASKED
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1364,7 +1364,7 @@ pub(super) mod prune_now {
     }
 
     /// The ask of the file at `path`, where the turn wrote enough rows.
-    pub(in crate::telemetry) fn take(path: &Path, wrote: usize) -> Option<Sender<()>> {
+    pub(crate) fn take(path: &Path, wrote: usize) -> Option<Sender<()>> {
         let mut asked = ASKED
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1391,7 +1391,7 @@ pub(super) mod between_writes {
         HOOK.with(|slot| *slot.borrow_mut() = None);
     }
 
-    pub(in crate::telemetry) fn run() {
+    pub(crate) fn run() {
         HOOK.with(|slot| {
             if let Some(hook) = slot.borrow().as_ref() {
                 hook();
@@ -1510,7 +1510,7 @@ pub(super) mod held {
         Held { reached, go, ended }
     }
 
-    pub(in crate::telemetry) fn take(path: &Path) -> Option<Points> {
+    pub(crate) fn take(path: &Path) -> Option<Points> {
         let mut waiting = WAITING
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1519,7 +1519,7 @@ pub(super) mod held {
     }
 
     /// Make the stops of `points` the stops of this thread, which `cancel` cancels.
-    pub(in crate::telemetry) fn install(points: Option<Points>, cancel: Arc<AtomicBool>) {
+    pub(crate) fn install(points: Option<Points>, cancel: Arc<AtomicBool>) {
         let points = points.map(|points| Points {
             cancel: Some(cancel),
             ..points
@@ -1528,7 +1528,7 @@ pub(super) mod held {
     }
 
     /// Stop here where this thread was asked to, once.
-    pub(in crate::telemetry) fn stop(stop: Stop) {
+    pub(crate) fn stop(stop: Stop) {
         CURRENT.with(|current| {
             let mut current = current.borrow_mut();
             let Some(points) = current.as_mut() else {
@@ -1557,7 +1557,7 @@ pub(super) mod held {
     }
 
     /// Say that the thread ends, and whether its read worked.
-    pub(in crate::telemetry) fn finish(worked: bool) {
+    pub(crate) fn finish(worked: bool) {
         if let Some(points) = CURRENT.with(|current| current.borrow_mut().take()) {
             let _ = points.ended.send(worked);
         }
@@ -1568,7 +1568,7 @@ pub(super) mod held {
         FAIL_START.with(|fail| fail.set(true));
     }
 
-    pub(in crate::telemetry) fn fail_a_start() -> Option<std::io::Error> {
+    pub(crate) fn fail_a_start() -> Option<std::io::Error> {
         FAIL_START
             .with(|fail| fail.replace(false))
             .then(|| std::io::Error::other("a test fails the start of the thread"))
