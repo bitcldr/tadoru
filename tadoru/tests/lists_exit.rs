@@ -1,8 +1,8 @@
-//! The exit tests of allow and block lists, through the built binary and its routes (task 29 of
-//! `11-console-parity/02-allow-and-block-lists.md`). An uploaded list blocks its names after the
-//! pass of its revision. An allow source over a block source answers its name normally, for the
-//! groups that use it. A backup carries an uploaded list, and a restore onto a fresh root serves it
-//! with no network. The way back of "A downgrade" is in `downgrade.rs`, with the older builds.
+//! The exit tests of allow and block lists, through the built binary and its routes. An uploaded
+//! list blocks its names after the pass of its revision. An allow source over a block source
+//! answers its name normally, for the groups that use it. A backup carries an uploaded list, and a
+//! restore onto a fresh root serves it with no network. The way back to an older build is in
+//! `downgrade.rs`, with the older builds.
 
 // A test panics where a program would answer, and that is the point of `expect` here: the message
 // says which step of the setup failed.

@@ -1,9 +1,8 @@
-//! The serial witness of the built binary (`12-zone-replication/01-serial-witness.md`, task 7,
-//! decision 91 BP-001). A first start makes `serials.sqlite`, and the zone serves. A start after
-//! the file is deleted stops every zone of the operator: its SOA answers SERVFAIL, and the log says
-//! that the witness is lost. Two tests hold the call of the start itself, and fail where it goes:
-//! a command of the witness that a fresh state root refuses until one start, and a restore that
-//! moves a zone past the serial that it served after the backup.
+//! The serial witness of the built binary. A first start makes `serials.sqlite`, and the zone
+//! serves. A start after the file is deleted stops every zone of the operator: its SOA answers
+//! SERVFAIL, and the log says that the witness is lost. Two tests hold the call of the start
+//! itself, and fail where it goes: a command of the witness that a fresh state root refuses until
+//! one start, and a restore that moves a zone past the serial that it served after the backup.
 
 // A test panics where a program would answer, and that is the point of `expect` here: the message
 // says which step of the setup failed.
@@ -58,9 +57,9 @@ fn a_deleted_witness_stops_every_zone_and_a_kept_one_serves() {
     assert!(witness.exists(), "the start made the witness again");
 }
 
-/// BP-001, test 1. On a fresh state root, `raise` refuses: no start made the witness. One start
-/// and stop of the server makes it, and the same `raise` lands. Break: no call of the witness at
-/// the start, and the second `raise` still refuses.
+/// On a fresh state root, `raise` refuses: no start made the witness. One start and stop of the
+/// server makes it, and the same `raise` lands. Break: no call of the witness at the start, and the
+/// second `raise` still refuses.
 #[test]
 fn a_fresh_state_root_takes_a_raise_after_one_start() {
     let dir = tempfile::tempdir().expect("a temporary directory");
@@ -94,11 +93,11 @@ fn a_fresh_state_root_takes_a_raise_after_one_start() {
     assert!(rows.contains("other.test"), "{rows}");
 }
 
-/// BP-001, test 2, and the first test of task 17f. A zone backed up at 100 serves 105 after a hand
-/// edit that a start adopts. A restore of the archive puts back the records of 100, and the zone
-/// then answers a serial past 105. The control: with no change after the backup, the restore
-/// moves nothing, and the zone answers 100. Break: no call of the witness at the start, so no
-/// witness exists to back up or to merge, and the zone answers 100.
+/// A zone backed up at 100 serves 105 after a hand edit that a start adopts. A restore of the
+/// archive puts back the records of 100, and the zone then answers a serial past 105. The control:
+/// with no change after the backup, the restore moves nothing, and the zone answers 100. Break: no
+/// call of the witness at the start, so no witness exists to back up or to merge, and the zone
+/// answers 100.
 #[test]
 fn a_restore_answers_past_the_serial_that_the_zone_served_after_the_backup() {
     for changed in [true, false] {

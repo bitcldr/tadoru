@@ -471,8 +471,8 @@ fn a_relay_that_waits_for_go_ends_when_it_is_dropped() {
     ends_in_time(guard);
 }
 
-/// A relay whose connect to the server never ends stops it and ends when it is dropped (review
-/// IC-K-002). Break: wait for the connect alone, and the drop waits 10 seconds.
+/// A relay whose connect to the server never ends stops it and ends when it is dropped. Break: wait
+/// for the connect alone, and the drop waits 10 seconds.
 #[test]
 fn a_relay_whose_connect_waits_ends_when_it_is_dropped() {
     let dir = tempfile::tempdir().expect("a temporary directory");
@@ -604,9 +604,8 @@ fn a_lost_answer_gets_the_first_answer(restart: bool) {
 /// A run whose answers are all lost ends with the command to run again, which names each root of
 /// the run as an absolute path. The run gives its roots relative to its directory. The printed
 /// command, run with the server stopped from another directory that holds an installation of the
-/// same relative name, takes the path with no server over the first roots, finds the names that
-/// the first try landed, and changes nothing in the other directory (reviews IC-X-001, IC-A-001 and
-/// IC-K-001).
+/// same relative name, takes the path with no server over the first roots, finds the names that the
+/// first try landed, and changes nothing in the other directory.
 #[test]
 fn the_command_to_run_again_reaches_the_same_installation() {
     let dir = tempfile::tempdir().expect("a temporary directory");

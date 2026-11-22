@@ -258,17 +258,17 @@ fn transferred(listen: &str) -> u32 {
 }
 
 /// The NOTIFY of a start names the serial that the start serves, after the moves of the serial
-/// witness, and a secondary that transfers at once on it gets that serial (NTBIN-P-002). A zone at
-/// 100, with a notify list, gets one NOTIFY of 100 at its first start, and no other in the time of
-/// a second copy. It is backed up, edited by hand to 105, and started again: one NOTIFY of 105, so
-/// a restart notifies again. The restore puts back the records of 100, and the start moves the
-/// zone past the 105 that it served, to 106: the first NOTIFY of that start names 106, and the
-/// transfer that follows it reads 106. Each NOTIFY comes from 127.0.0.1, the address that the
-/// system picks with no `outbound_addresses`. Breaks: no start of the task (no NOTIFY); two tasks
-/// (two NOTIFY at a start). The place of the start after the moves of the witness is not what
-/// holds 106: a zone whose serial must move waits stopped until its move lands, and the task
-/// leaves a stopped zone out, which the task test `a_stopped_zone_an_aname_zone_and_a_stub_send_none`
-/// holds. So the task started above the moves passes this test.
+/// witness, and a secondary that transfers at once on it gets that serial. A zone at 100, with a
+/// notify list, gets one NOTIFY of 100 at its first start, and no other in the time of a second
+/// copy. It is backed up, edited by hand to 105, and started again: one NOTIFY of 105, so a restart
+/// notifies again. The restore puts back the records of 100, and the start moves the zone past the
+/// 105 that it served, to 106: the first NOTIFY of that start names 106, and the transfer that
+/// follows it reads 106. Each NOTIFY comes from 127.0.0.1, the address that the system picks with
+/// no `outbound_addresses`. Breaks: no start of the task (no NOTIFY); two tasks (two NOTIFY at a
+/// start). The place of the start after the moves of the witness is not what holds 106: a zone
+/// whose serial must move waits stopped until its move lands, and the task leaves a stopped zone
+/// out, which the task test `a_stopped_zone_an_aname_zone_and_a_stub_send_none` holds. So the task
+/// started above the moves passes this test.
 #[test]
 fn a_start_notifies_the_serial_that_it_serves_once() {
     let secondary = Secondary::new(true);
@@ -320,12 +320,12 @@ fn a_start_notifies_the_serial_that_it_serves_once() {
 
 /// A server with no notify list sends no NOTIFY to any address, at its start or after an update:
 /// the counters of every NOTIFY datagram and of every round of the server have no series, so
-/// nothing went to an address that the fake secondary does not see either (NTBIN-P-004). The
-/// control is a server whose `[zones]` names the fake: its zone with no list of its own notifies it
-/// once at the start, and once more at the serial of an update, so the datagrams read 2 and the
-/// rounds that were answered read 2 (A-NTB-002). Beside it, a zone that writes `notify = []`
-/// notifies nobody, though `[zones]` names a list. Break: a zone that writes `notify = []` takes
-/// the list of `[zones]`, and the fake gets a NOTIFY of `two.test`.
+/// nothing went to an address that the fake secondary does not see either. The control is a server
+/// whose `[zones]` names the fake: its zone with no list of its own notifies it once at the start,
+/// and once more at the serial of an update, so the datagrams read 2 and the rounds that were
+/// answered read 2. Beside it, a zone that writes `notify = []` notifies nobody, though `[zones]`
+/// names a list. Break: a zone that writes `notify = []` takes the list of `[zones]`, and the fake
+/// gets a NOTIFY of `two.test`.
 #[test]
 fn no_list_sends_nothing() {
     let secondary = Secondary::new(true);
@@ -400,13 +400,12 @@ fn lines_with(text: &str, words: &[&str]) -> usize {
         .count()
 }
 
-/// A start that fails at its last step sends no NOTIFY (NTBIN-P-001). A directory where the setup
-/// token goes fails the start at the token, after the listeners serve and before the updates: the
-/// server ends with an error, and the fake gets nothing. Control: the same data directory with the
-/// directory gone starts and notifies. The zone has a REFRESH of 0, so its round sends at once,
-/// with no jitter: a task that starts too early sends before the start fails. Break: start the
-/// task above the setup token, at the place of the refresh of the learned stubs, and the fake gets
-/// a NOTIFY.
+/// A start that fails at its last step sends no NOTIFY. A directory where the setup token goes
+/// fails the start at the token, after the listeners serve and before the updates: the server ends
+/// with an error, and the fake gets nothing. Control: the same data directory with the directory
+/// gone starts and notifies. The zone has a REFRESH of 0, so its round sends at once, with no
+/// jitter: a task that starts too early sends before the start fails. Break: start the task above
+/// the setup token, at the place of the refresh of the learned stubs, and the fake gets a NOTIFY.
 #[test]
 fn a_start_that_fails_sends_no_notify() {
     let secondary = Secondary::new(true);
@@ -432,13 +431,13 @@ fn a_start_that_fails_sends_no_notify() {
     assert!(first.is_some(), "the control: {}", logged(dir.path(), 2));
 }
 
-/// A start whose socket of the API another program holds sends no NOTIFY (review R-NTB-001). The
-/// start binds the socket before it starts the task of NOTIFY, so the held socket fails the start
-/// with the error of the API, and the fake gets nothing. The zone has a REFRESH of 0, so a task
-/// that starts first sends at once. The debug hold of the stop keeps the process alive for the
-/// time of a NOTIFY before it ends, so a task that started is seen every time, not only where it
-/// wins the race with the exit. Control: with the socket let go, the start takes it over and
-/// notifies. Break: bind the socket in `run`, after the task starts, and the fake gets a NOTIFY.
+/// A start whose socket of the API another program holds sends no NOTIFY. The start binds the
+/// socket before it starts the task of NOTIFY, so the held socket fails the start with the error of
+/// the API, and the fake gets nothing. The zone has a REFRESH of 0, so a task that starts first
+/// sends at once. The debug hold of the stop keeps the process alive for the time of a NOTIFY
+/// before it ends, so a task that started is seen every time, not only where it wins the race with
+/// the exit. Control: with the socket let go, the start takes it over and notifies. Break: bind the
+/// socket in `run`, after the task starts, and the fake gets a NOTIFY.
 #[cfg(debug_assertions)]
 #[test]
 fn a_start_whose_api_socket_is_held_sends_no_notify() {
@@ -471,7 +470,7 @@ fn a_start_whose_api_socket_is_held_sends_no_notify() {
 }
 
 /// A signal that comes just after the bind of `api.sock` stops the start before NOTIFY and before
-/// the API serves anybody (review R-NTB2-001). See [`a_signal_in_a_hold_of_the_start`].
+/// the API serves anybody. See [`a_signal_in_a_hold_of_the_start`].
 #[cfg(debug_assertions)]
 #[test]
 fn a_signal_during_the_start_sends_no_notify_and_runs_no_change() {
@@ -488,10 +487,10 @@ fn a_signal_in_run_before_the_doors_serve_sends_no_notify_and_runs_no_change() {
     a_signal_in_a_hold_of_the_start("TADORU_TEST_HOLD_IN_RUN");
 }
 
-/// A signal that comes while a reconcile of the watcher holds the lock of the walk stops the
-/// start the same way (review R-NTS-001): the start takes that lock for the client of NOTIFY
-/// before its last look for a stop. Break: take the lock in `begin`, after the look, and the
-/// NOTIFY, the change and the update all go. See [`a_signal_in_a_hold_of_the_start`].
+/// A signal that comes while a reconcile of the watcher holds the lock of the walk stops the start
+/// the same way: the start takes that lock for the client of NOTIFY before its last look for a
+/// stop. Break: take the lock in `begin`, after the look, and the NOTIFY, the change and the update
+/// all go. See [`a_signal_in_a_hold_of_the_start`].
 #[cfg(debug_assertions)]
 #[test]
 fn a_signal_while_the_walk_is_held_sends_no_notify_and_applies_nothing() {
@@ -534,7 +533,7 @@ fn a_signal_in_a_hold_of_the_start(variable: &str) {
         let hold = dir.path().join("hold-start");
         let held_stop = dir.path().join("hold-stop");
         // Where a thread holds the lock of the walk, the start marks the moment that it tries to
-        // take that lock itself, so the signal comes while it waits there (review R-NTS2-001).
+        // take that lock itself, so the signal comes while it waits there.
         let mark = dir.path().join("mark-walk");
         // The steps of the start, at debug, beside the holds.
         let steps = Path::new("info,tadoru::start=debug");
@@ -649,8 +648,8 @@ fn a_signal_in_a_hold_of_the_start(variable: &str) {
     }
 }
 
-/// A signal that comes during an early step of the start lets that step finish, and the start
-/// then stops through its own stop (review A-NTS-OLD-1). See [`an_early_stop`].
+/// A signal that comes during an early step of the start lets that step finish, and the start then
+/// stops through its own stop. See [`an_early_stop`].
 #[cfg(debug_assertions)]
 #[test]
 fn a_signal_in_an_early_step_lets_it_finish_and_stops() {
@@ -658,41 +657,39 @@ fn a_signal_in_an_early_step_lets_it_finish_and_stops() {
 }
 
 /// The same where the collector of the signals is held before its first read: the look after the
-/// step reads the streams of the collector itself, so the start stops all the same (review
-/// R-ES-001). Break: a look that reads the record of the collector alone, and the start goes on to
-/// the moves.
+/// step reads the streams of the collector itself, so the start stops all the same. Break: a look
+/// that reads the record of the collector alone, and the start goes on to the moves.
 #[cfg(debug_assertions)]
 #[test]
 fn a_signal_that_the_collector_reads_late_still_stops_the_start() {
     an_early_stop(Early::Late);
 }
 
-/// A signal during the load of the blocklists cuts the load, which writes nothing: the start
-/// stops while the load is still held, and replays nothing (review R-ES-002). Control: the load
-/// ends, and the start goes on. Break: the load of the blocklists with no look at a signal, and the
-/// start waits for the hold.
+/// A signal during the load of the blocklists cuts the load, which writes nothing: the start stops
+/// while the load is still held, and replays nothing. Control: the load ends, and the start goes
+/// on. Break: the load of the blocklists with no look at a signal, and the start waits for the
+/// hold.
 #[cfg(debug_assertions)]
 #[test]
 fn a_signal_in_the_load_of_the_blocklists_cuts_it() {
     an_early_stop(Early::Load);
 }
 
-/// A second signal after the runtime stopped, while the stop drains the query log, ends the
-/// process at once with the warning and status 1 (review R-ES-003). Control: with the hold let go,
-/// the stop ends with status 0. Break: the thread of the signals on the runtime of the server, and
-/// the second signal is not heard.
+/// A second signal after the runtime stopped, while the stop drains the query log, ends the process
+/// at once with the warning and status 1. Control: with the hold let go, the stop ends with
+/// status 0. Break: the thread of the signals on the runtime of the server, and the second signal
+/// is not heard.
 #[cfg(debug_assertions)]
 #[test]
 fn a_second_signal_after_the_runtime_ends_the_early_stop() {
     an_early_stop(Early::Again);
 }
 
-/// One signal, which the look of the start read while the collector of the signals was held, and
-/// on which the stop began: once the collector goes on, the stop waits in its hold after the
-/// runtime, with no warning, and only a second signal ends it with status 1 (reviews R-ES2-001 and
-/// LS-C2-002). Control: with the hold let go, the stop ends with status 0. Break: a look that
-/// counts a stream of its own, so the collector reads the one signal again as a second one, and
-/// the process ends with status 1 while it is held.
+/// One signal, which the look of the start read while the collector of the signals was held, and on
+/// which the stop began: once the collector goes on, the stop waits in its hold after the runtime,
+/// with no warning, and only a second signal ends it with status 1. Control: with the hold let go,
+/// the stop ends with status 0. Break: a look that counts a stream of its own, so the collector
+/// reads the one signal again as a second one, and the process ends with status 1 while it is held.
 #[cfg(debug_assertions)]
 #[test]
 fn one_signal_that_the_collector_reads_late_is_not_a_second_one() {
@@ -929,14 +926,13 @@ fn an_early_stop(case: Early) {
     }
 }
 
-/// The stop of NOTIFY is the return of `Notifier::stop`, and not the signal (review R-NTS-001).
-/// The zone of REFRESH 0 notifies the fake at once. SIGTERM, then the debug hold right after that
-/// return keeps the stop there, while an update commits: NOERROR, and serial 2 in a query answer.
-/// The fake gets no NOTIFY of serial 2 while the hold lasts, and the server ends with status 0.
-/// Control: the same update before the signal gets a NOTIFY of serial 2. A third case runs with
-/// standard output a pipe that the test filled before the start, and the stop ends within its
-/// bound all the same. Break: a stop of NOTIFY that leaves the task running, and the fake gets a
-/// NOTIFY of serial 2 in the hold.
+/// The stop of NOTIFY is the return of `Notifier::stop`, and not the signal. The zone of REFRESH 0
+/// notifies the fake at once. SIGTERM, then the debug hold right after that return keeps the stop
+/// there, while an update commits: NOERROR, and serial 2 in a query answer. The fake gets no NOTIFY
+/// of serial 2 while the hold lasts, and the server ends with status 0. Control: the same update
+/// before the signal gets a NOTIFY of serial 2. A third case runs with standard output a pipe that
+/// the test filled before the start, and the stop ends within its bound all the same. Break: a stop
+/// of NOTIFY that leaves the task running, and the fake gets a NOTIFY of serial 2 in the hold.
 #[cfg(all(debug_assertions, target_os = "linux"))]
 #[test]
 fn no_notify_goes_out_after_the_stop_of_notify() {
@@ -1019,8 +1015,8 @@ fn logs_within(dir: &Path, run: usize, words: &str, bound: Duration) -> bool {
     false
 }
 
-/// A start that cannot bind `api.sock` takes the stop of a running server, and a signal still
-/// ends that stop (review R-NTB2-002). See [`a_failed_start_stops`].
+/// A start that cannot bind `api.sock` takes the stop of a running server, and a signal still ends
+/// that stop. See [`a_failed_start_stops`].
 #[cfg(debug_assertions)]
 #[test]
 fn a_start_that_cannot_bind_the_api_stops_and_a_signal_ends_it() {
@@ -1316,13 +1312,13 @@ fn a_family_that_outbound_addresses_lacks_gets_no_notify() {
 }
 
 /// A notify list that names this server itself gets one bounded round, and whether the reply of
-/// this server ends it depends on the RA bit (NTBIN-P-004, Q1). A server with no forwarder offers
-/// no recursion: its NOTIMP has RA clear, so the round ends after one copy with the info line of
-/// NOTIMP, once. A server with a forwarder offers recursion to 127.0.0.1, so its NOTIMP carries
-/// RA, and the check of a reply drops a reply with RA set: the round sends its copies at 0, 2 and
-/// 6 seconds and holds 3 near 10 seconds, before the fourth at 14, with no line of NOTIMP. The
-/// server answers a query of its zone all the while. Break: a check of a reply that takes RA, and
-/// the round of the second server ends at the first NOTIMP, with 1 copy and the line.
+/// this server ends it depends on the RA bit. A server with no forwarder offers no recursion: its
+/// NOTIMP has RA clear, so the round ends after one copy with the info line of NOTIMP, once. A
+/// server with a forwarder offers recursion to 127.0.0.1, so its NOTIMP carries RA, and the check
+/// of a reply drops a reply with RA set: the round sends its copies at 0, 2 and 6 seconds and holds
+/// 3 near 10 seconds, before the fourth at 14, with no line of NOTIMP. The server answers a query
+/// of its zone all the while. Break: a check of a reply that takes RA, and the round of the second
+/// server ends at the first NOTIMP, with 1 copy and the line.
 #[test]
 fn a_list_that_names_this_server_gets_one_bounded_round() {
     for recursive in [false, true] {

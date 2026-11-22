@@ -1,13 +1,11 @@
-//! The way back to an older build, through the binaries (task 25b of
-//! `11-console-parity/01-zone-editing.md`, "A downgrade", reviews ZE-C-003 and T25A-A-001). Each
-//! test takes an older build from a variable and runs at the check of a release:
+//! The way back to an older build, through the binaries. Each test takes an older build from a
+//! variable and runs at the check of a release:
 //!
 //! - `TADORU_OLD_BINARY`: a build before schema 24 of `control.sqlite`, such as one of schema 23.
 //!   The way back of the lists needs
 //!   it to be from before the key `action` of a source too, such as the parent of `b6dc7bf9c`,
 //!   which is before schema 24 as well, so one build serves both.
-//! - `TADORU_OLD_BINARY_BEFORE_T24`: a build of schema 24 from before the merge of a zone file, of
-//!   tasks 20 to 23.
+//! - `TADORU_OLD_BINARY_BEFORE_T24`: a build of schema 24 from before the merge of a zone file.
 //!
 //! Build one with `git worktree add <dir> <commit>` and `cargo build -p tadoru` there. Each test
 //! runs one server at a time on a port that no other test holds, and kills it at its end, a failure
@@ -550,10 +548,9 @@ fn met_by(old: &Path, root: &Path, keys: &[&str]) -> (String, Vec<(u16, String)>
 }
 
 /// A build of schema 24 from before the merge of a zone file opens the root of this build, and
-/// reads a row of kind `import` as a change (reviews ZI24-A-008, T25A-A-001). The rows are those of
-/// real merges through the route of this build, and a pending, a failed and an unknown row at the
-/// next place of the journal of the zone, as a crash before the append and the start after it
-/// leave them. Asserted:
+/// reads a row of kind `import` as a change. The rows are those of real merges through the route of
+/// this build, and a pending, a failed and an unknown row at the next place of the journal of the
+/// zone, as a crash before the append and the start after it leave them. Asserted:
 ///
 /// - a pending or an applied merge, which has no outcomes, does not read in the scan of the placed
 ///   rows at the start, so the zone stops, and a change of it is `503` `unsettled`;
@@ -650,7 +647,7 @@ fn a_build_before_the_merge_of_a_file_cannot_read_its_rows() {
     }
 
     // A pending or an applied merge stops every zone at the start of the older build, the zone
-    // `other` too, which no merge names (review T25B-A-001).
+    // `other` too, which no merge names.
     for key in ["pending", "applied"] {
         let root = dir.path().join(key);
         copied(&base, &root);
@@ -688,10 +685,9 @@ fn large_list() -> String {
     text
 }
 
-/// The way back of "A downgrade" of `11-console-parity/02-allow-and-block-lists.md` (task 29,
-/// review AB-P-013), through the binaries. First the premise: the older build refuses to start on a
-/// fresh root that holds `action` of a source, `enabled`, or a list file past 4 MiB, so a variable
-/// that names a build that knows them fails here rather than passing on nothing.
+/// The way back of a downgrade, through the binaries. First the premise: the older build refuses to
+/// start on a fresh root that holds `action` of a source, `enabled`, or a list file past 4 MiB, so
+/// a variable that names a build that knows them fails here rather than passing on nothing.
 ///
 /// Then this build runs a block list with `ads.example.com` and `tracker.example.com`, an allow
 /// source that holds `ads.example.com`, a list past 4 MiB with `big.example.org`, and

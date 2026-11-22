@@ -1,6 +1,6 @@
-//! The exit criterion of the log through the built binary (task 20 of
-//! `11-console-parity/04-logs-and-stats.md`): a server writes lines at each level, `GET /api/logs`
-//! gives them by level and by time, and a poll by `after` reads the new lines alone.
+//! The exit criterion of the log through the built binary: a server writes lines at each level,
+//! `GET /api/logs` gives them by level and by time, and a poll by `after` reads the new lines
+//! alone.
 //!
 //! The server writes its lines for real causes, with `log_level = "trace"`: an error where
 //! `metrics_listen` names a port that the test holds, a warning where a `PATCH /api/node` asks for

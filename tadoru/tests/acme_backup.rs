@@ -1,5 +1,4 @@
-//! A backup beside the writer of the ACME store, `acme::Store` (task 16b of
-//! `11-console-parity/07-web-service.md`, review BL-Y-003): a renewal between the listing of
+//! A backup beside the writer of the ACME store, `acme::Store`: a renewal between the listing of
 //! `pki/acme/` and the read of `current` leaves an archive whose restore serves the new
 //! certificate, and `tadoru backup` says where the archive holds a copy of `current` at no
 //! certificate that the copy holds.
@@ -71,11 +70,11 @@ fn restored(archive: &Path) -> tempfile::TempDir {
     target
 }
 
-/// The test of task 16b with the writer of the server: certificate B serving. Between the listing
-/// and the read of `current`, a renewal writes C, makes it serve, and prunes all but C and B, as
-/// the renewal task does, which removes nothing here. The archive holds C whole, so a restore of it
-/// serves C, with B as the one before. Break: keep a try whose `current` was renamed over after its
-/// open (the checks of a file in `state::backup::acme`); the restore then serves B.
+/// The test with the writer of the server: certificate B serving. Between the listing and the read
+/// of `current`, a renewal writes C, makes it serve, and prunes all but C and B, as the renewal
+/// task does, which removes nothing here. The archive holds C whole, so a restore of it serves C,
+/// with B as the one before. Break: keep a try whose `current` was renamed over after its open (the
+/// checks of a file in `state::backup::acme`); the restore then serves B.
 #[cfg(debug_assertions)]
 #[test]
 fn a_renewal_during_a_backup_keeps_the_certificate_that_serves() {

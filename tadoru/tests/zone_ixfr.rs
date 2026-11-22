@@ -1,8 +1,8 @@
-//! Incremental zone transfers through the built binary (`12-zone-replication/03-ixfr.md`, task
-//! 15b). A server of one node answers an IXFR with the differences that it published since its
-//! start, and the whole zone where it holds none from the serial of the client. Each answer over
-//! TCP is read back through `dns_proto::transfer::Reader`, the check of a secondary. The tests that
-//! ask `dig` skip where it is not on the path, and fail there where `TADORU_REQUIRE_DIG` is set.
+//! Incremental zone transfers through the built binary. A server of one node answers an IXFR with
+//! the differences that it published since its start, and the whole zone where it holds none from
+//! the serial of the client. Each answer over TCP is read back through
+//! `dns_proto::transfer::Reader`, the check of a secondary. The tests that ask `dig` skip where it
+//! is not on the path, and fail there where `TADORU_REQUIRE_DIG` is set.
 //!
 //! The zone holds 24 hosts beside its SOA and NS: a difference fits only where the zone outweighs
 //! two SOA records and twice what it deletes, and a zone of three records holds none.
@@ -415,8 +415,8 @@ fn an_update_gives_one_difference_and_a_restart_the_whole_zone() {
 
 /// A hand edit while the server runs changes `h03` and the serial, and an IXFR from the serial
 /// before it gets one difference that deletes the old record of `h03` and adds the new one: a
-/// generation of a running process keeps the version before it (IX15-P-006). Break: the lists
-/// `Off`, or the generation named `Start`, and the answer is the whole zone.
+/// generation of a running process keeps the version before it. Break: the lists `Off`, or the
+/// generation named `Start`, and the answer is the whole zone.
 #[test]
 fn a_hand_edit_while_the_server_runs_gives_one_difference() {
     let dir = data_dir();
@@ -445,8 +445,8 @@ fn a_hand_edit_while_the_server_runs_gives_one_difference() {
 
 /// The history of `lab.test` in a data directory at serials 100 and 101, one start each, with the
 /// server stopped after it. Where `covered`, the first start runs with no zone, so the witness
-/// exists before the zone first serves, and its row is covered (IX15-P-001); else the zone is in
-/// the config root at the first start, which seeds its row and marks it uncovered.
+/// exists before the zone first serves, and its row is covered; else the zone is in the config root
+/// at the first start, which seeds its row and marks it uncovered.
 fn served_twice(covered: bool) -> (tempfile::TempDir, String) {
     let dir = data_dir();
     let mut run = 1;
@@ -479,11 +479,11 @@ fn reset(dir: &Path) {
 
 /// After `tadoru zone witness reset` of a covered row, whose arc is 100..101, the start says that
 /// the apex sends whole zones after a new history, and an IXFR at the serial of the zone, 101, gets
-/// the whole zone over TCP with the reason `whole-zone-time`, and TC with no record over UDP
-/// (R-IX15A-001). The dig of this machine prints no header for an IXFR over UDP, so the TC bit is
-/// read from the answer alone (A-IX15-005). The control, the same history with no reset, gets
-/// the SOA alone over TCP and over UDP, and says nothing of a history. Break: drop the precedence
-/// of the whole-zone time, and the IXFR at 101 gets the SOA.
+/// the whole zone over TCP with the reason `whole-zone-time`, and TC with no record over UDP. The
+/// dig of this machine prints no header for an IXFR over UDP, so the TC bit is read from the answer
+/// alone. The control, the same history with no reset, gets the SOA alone over TCP and over UDP,
+/// and says nothing of a history. Break: drop the precedence of the whole-zone time, and the IXFR
+/// at 101 gets the SOA.
 #[test]
 fn after_a_reset_an_ixfr_at_the_serial_gets_the_whole_zone() {
     for reset_it in [true, false] {
@@ -526,8 +526,8 @@ fn after_a_reset_an_ixfr_at_the_serial_gets_the_whole_zone() {
 }
 
 /// A reset of a row that the first start seeded, which is not covered, counts every serial: the
-/// apex sends whole zones, and its line names `tadoru zone witness raise` with `--old-serials`
-/// (IX15-P-001, IX15-P-003). The control is the covered row of the test above.
+/// apex sends whole zones, and its line names `tadoru zone witness raise` with `--old-serials`. The
+/// control is the covered row of the test above.
 #[test]
 fn a_reset_of_a_row_that_is_not_covered_counts_every_serial() {
     let (dir, listen) = served_twice(false);
@@ -548,12 +548,12 @@ fn a_reset_of_a_row_that_is_not_covered_counts_every_serial() {
     assert!(history[0].contains("way_out"), "{log}");
 }
 
-/// Inside a whole-zone time, a `SerialMove` lands at N (IX5P-001, IX15-P-002): the history of
-/// [`served_twice`], `reset` where `reset_it`, and the row of `lab.test` moved to 102 by hand with
-/// the server stopped, as a restore of an older copy of the zone leaves it. The zone serves 101
-/// behind its row, and has no edit to adopt, so the start moves its serial in its journal, to 103.
-/// A restore of a static zone moves its serial in the revision of the restore instead, a
-/// generation, so it proves no `SerialMove`.
+/// Inside a whole-zone time, a `SerialMove` lands at N: the history of [`served_twice`], `reset`
+/// where `reset_it`, and the row of `lab.test` moved to 102 by hand with the server stopped, as a
+/// restore of an older copy of the zone leaves it. The zone serves 101 behind its row, and has no
+/// edit to adopt, so the start moves its serial in its journal, to 103. A restore of a static zone
+/// moves its serial in the revision of the restore instead, a generation, so it proves no
+/// `SerialMove`.
 #[cfg(debug_assertions)]
 fn behind_its_row(reset_it: bool) -> (tempfile::TempDir, String) {
     let (dir, listen) = served_twice(true);

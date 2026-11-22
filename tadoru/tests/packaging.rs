@@ -7,8 +7,8 @@
 //! `cargo test`, on any platform.
 //!
 //! The test that earns its place is the last one. The unit and the installer name two roots as
-//! text, the code compiles them in, and a change to the code cannot fail a file that only
-//! mentions them. See `docs/04-blocking-and-first-deploy/13-packaging-basics.md`.
+//! text, the code compiles them in, and a change to the code cannot fail a file that only mentions
+//! them.
 
 // A test panics where a program would answer, and that is the point of `expect` here: the message
 // says which step of the setup failed.
@@ -244,8 +244,8 @@ fn the_unit_allows_a_descriptor_for_every_socket() {
     // listening socket for each door.
     let replaced = LISTENERS * 2 * (1 + workers) + QUIC_LISTENERS * quic + DOORS;
     // The commit starts the new listeners before it stops the old ones, the abort of a task ends
-    // its connections a moment later, and a door drains its own. So for a while the connections
-    // of the new listeners come on top of the old (review SH-C2-003).
+    // its connections a moment later, and a door drains its own. So for a while the connections of
+    // the new listeners come on top of the old.
     let reconnected = LISTENERS * server::tcp::MAX_CONNECTIONS + DOORS * api::tcp::CONNECTIONS;
     // The other files of the process: the databases and their journals, the log, the watch of
     // the configuration, the runtime, and the management socket with its clients. A count by
@@ -412,8 +412,8 @@ fn instructions(text: &str) -> Vec<String> {
 }
 
 /// The release image compiles nothing and runs nothing on the target platform, so no build runs
-/// under emulation, and its binary is the whole top layer that `cargo xtask release
-/// check-payload` reads (step 5 of "The build" in docs/18-ops-polish/01-packaging-final.md).
+/// under emulation, and its binary is the whole top layer that `cargo xtask release check-payload`
+/// reads.
 #[test]
 fn the_release_image_runs_nothing_on_its_platform_and_copies_the_binary_last() {
     let file = packaged("release/Release.Dockerfile");
@@ -915,9 +915,9 @@ fn runner_jobs() -> Vec<(String, String)> {
     found
 }
 
-/// T-R11: each job that tests on the self-hosted runner recovers right after its checkout and
-/// again last, whatever happened. Each container and volume of a test carries the label of its
-/// job. No workflow points the guards at another root.
+/// Each job that tests on the self-hosted runner recovers right after its checkout and again last,
+/// whatever happened. Each container and volume of a test carries the label of its job. No workflow
+/// points the guards at another root.
 #[test]
 fn each_test_job_recovers_first_and_last() {
     let mut all = test_jobs();
@@ -982,9 +982,9 @@ fn each_test_job_recovers_first_and_last() {
     }
 }
 
-/// A-6: in the first step of each job that tests on the runner, `recover` comes before `foreign`,
-/// and `foreign` before the check of the ports. `unit` makes its marker right before the
-/// installer runs, and runs no installer before.
+/// In the first step of each job that tests on the runner, `recover` comes before `foreign`, and
+/// `foreign` before the check of the ports. `unit` makes its marker right before the installer
+/// runs, and runs no installer before.
 #[test]
 fn each_prelude_recovers_then_refuses_then_checks_ports() {
     let mut all = test_jobs();
@@ -1406,8 +1406,8 @@ fn the_workflow_lint_checks_each_script_of_the_release() {
     assert!(any_script, "packaging/release holds no script to check");
 }
 
-/// T-C1: `image-source` of `ci.yml` builds `packaging/Dockerfile` with the commit time and the
-/// short hash, checks that the version names that hash, and recovers on the self-hosted runner.
+/// `image-source` of `ci.yml` builds `packaging/Dockerfile` with the commit time and the short
+/// hash, checks that the version names that hash, and recovers on the self-hosted runner.
 /// `ci passed` needs every other job, this one included, and fails where this one failed.
 #[test]
 fn image_source_builds_the_dockerfile_and_is_outside_the_gate() {
@@ -1668,10 +1668,10 @@ fn a_pull_request_runs_each_job_of_ci_on_a_hosted_runner() {
     );
 }
 
-/// T-C2: the gate of `image-source` runs against a repository made here. A change under
-/// `console/` or of `Cargo.lock` builds, a change under `crates/` alone does not, and a push with
-/// no earlier commit builds. A push back to an older commit, and a push to a commit of another
-/// line, build where they take a change away. A pull request compares its head with its base.
+/// The gate of `image-source` runs against a repository made here. A change under `console/` or of
+/// `Cargo.lock` builds, a change under `crates/` alone does not, and a push with no earlier commit
+/// builds. A push back to an older commit, and a push to a commit of another line, build where they
+/// take a change away. A pull request compares its head with its base.
 #[cfg(unix)]
 #[test]
 fn the_path_gate_of_image_source() {
@@ -2712,7 +2712,7 @@ mod unpack_payload {
         payload.refused(&payload.sha, host, None, "not the four files");
     }
 
-    /// T-U1: `--emulated` passes the payload of the other machine, with the lines of the job.
+    /// `--emulated` passes the payload of the other machine, with the lines of the job.
     #[test]
     fn an_emulated_payload_of_the_other_machine_passes() {
         let payload = Payload::new();
@@ -2738,7 +2738,7 @@ mod unpack_payload {
         );
     }
 
-    /// T-U2: an emulated job on a runner of its own machine is no emulation.
+    /// An emulated job on a runner of its own machine is no emulation.
     #[test]
     fn an_emulated_payload_of_the_host_machine_is_refused() {
         let payload = Payload::new();
@@ -2747,7 +2747,7 @@ mod unpack_payload {
         payload.refused_with(&payload.sha, host, None, &["--emulated"], message);
     }
 
-    /// T-U3: `--emulated` keeps the check of the sums, of the plan and of the ELF machine.
+    /// `--emulated` keeps the check of the sums, of the plan and of the ELF machine.
     #[test]
     fn an_emulated_payload_keeps_every_other_check() {
         let (host, other) = machines();
@@ -2782,7 +2782,7 @@ mod unpack_payload {
         payload.refused_with(&payload.sha, other, None, &emulated, "is not the flat plan");
     }
 
-    /// T-U4: a fifth argument other than `--emulated` is a usage error.
+    /// A fifth argument other than `--emulated` is a usage error.
     #[test]
     fn a_fifth_argument_other_than_emulated_is_refused() {
         let payload = Payload::new();
@@ -2801,10 +2801,9 @@ mod unpack_payload {
     }
 }
 
-/// The job `publish` of the release workflow: "Publication" in
-/// `docs/18-ops-polish/01-packaging-final.md`. The tests read its text, and run its own steps,
-/// in order, against fake `gh`, `skopeo`, `stat`, `curl` and helper: a gate that fails stops the
-/// job before the helper runs, and the login is removed after every end.
+/// The job `publish` of the release workflow. The tests read its text, and run its own steps, in
+/// order, against fake `gh`, `skopeo`, `stat`, `curl` and helper: a gate that fails stops the job
+/// before the helper runs, and the login is removed after every end.
 #[cfg(unix)]
 mod publish_job {
     use std::collections::BTreeMap;
@@ -2898,8 +2897,8 @@ mod publish_job {
             .expect("a number of minutes")
     }
 
-    /// `publish` needs the tests, runs where the ADR puts it, holds two write permissions and
-    /// no more, and is the one writer of W3.
+    /// `publish` needs the tests, runs where its rule puts it, holds two write permissions and no
+    /// more, and is the one writer of its job group.
     #[test]
     fn publish_runs_after_the_tests_as_the_one_writer() {
         let job = job();
@@ -2931,10 +2930,9 @@ mod publish_job {
         }
     }
 
-    /// W2: no checkout, no build, and nothing that keeps a file past the job. Each action of
-    /// publish runs with the write token, and the actions of the other jobs hand it what it runs,
-    /// so every action of the workflow is pinned by its commit. The downloads take the IDs of this
-    /// run.
+    /// No checkout, no build, and nothing that keeps a file past the job. Each action of publish
+    /// runs with the write token, and the actions of the other jobs hand it what it runs, so every
+    /// action of the workflow is pinned by its commit. The downloads take the IDs of this run.
     #[test]
     fn publish_builds_nothing_and_pins_its_actions() {
         let job = job();
@@ -3610,9 +3608,8 @@ esac
         assert_eq!(runner.job().as_deref(), Some("Publish the release"));
     }
 
-    /// T-P2: whatever gh the runner has, a recent one, an old one, none or one that hangs, the
-    /// job downloads the checked release, and its link in release-bin is the gh of the later
-    /// steps.
+    /// Whatever gh the runner has, a recent one, an old one, none or one that hangs, the job
+    /// downloads the checked release, and its link in release-bin is the gh of the later steps.
     #[test]
     fn the_pinned_gh_is_used_whatever_the_runner_has() {
         for (answer, hang, missing) in [
@@ -3672,9 +3669,9 @@ esac
         assert!(runner.helper().is_empty());
     }
 
-    /// T-P1: a skopeo that is not the one of the setup stops the job at "Check skopeo", before
-    /// the helper: none, another version, one that hangs, one of another owner, one that others
-    /// can write, and no policy beside it.
+    /// A skopeo that is not the one of the setup stops the job at "Check skopeo", before the
+    /// helper: none, another version, one that hangs, one of another owner, one that others can
+    /// write, and no policy beside it.
     #[test]
     fn a_skopeo_that_is_not_the_setup_stops_the_job() {
         type Change = fn(&mut Runner);
@@ -3713,8 +3710,8 @@ esac
         }
     }
 
-    /// T-P3: a login file that an earlier job left never counts. A login that writes nothing
-    /// stops the job at the login.
+    /// A login file that an earlier job left never counts. A login that writes nothing stops the
+    /// job at the login.
     #[test]
     fn a_login_that_an_earlier_job_left_never_counts() {
         let Some(mut runner) = Runner::new() else {
@@ -3775,7 +3772,7 @@ esac
         }
     }
 
-    /// T-P4: `plan` and `publish` take gh in one way.
+    /// `plan` and `publish` take gh in one way.
     #[test]
     fn plan_and_publish_check_gh_the_same_way() {
         let (_, plan) = jobs(&release_workflow())
@@ -3828,9 +3825,8 @@ esac
         }
     }
 
-    /// T-P5: the login and the helper run with the new home of the job, the explicit login file,
-    /// and the checked gh and skopeo. The configuration in the home of the runner reaches none
-    /// of them.
+    /// The login and the helper run with the new home of the job, the explicit login file, and the
+    /// checked gh and skopeo. The configuration in the home of the runner reaches none of them.
     #[test]
     fn publish_reads_no_configuration_of_the_runner_home() {
         let Some(mut runner) = Runner::new() else {
@@ -3944,9 +3940,8 @@ esac
     }
 }
 
-/// The notes of a release group the changes by the labels that each pull request carries: the
-/// types of "Tracking on GitHub" in AGENTS.md. A label that no pull request carries groups
-/// nothing, and the last group takes the rest.
+/// The notes of a release group the changes by the labels that each pull request carries. A label
+/// that no pull request carries groups nothing, and the last group takes the rest.
 #[test]
 fn the_release_notes_group_by_the_labels_of_the_pull_requests() {
     let path = root().join(".github/release.yml");
@@ -4360,8 +4355,8 @@ mv "$table.new" "$table"
         }
     }
 
-    /// T-R1: a container and a volume with a name of the tests and no label. `foreign` refuses
-    /// them, and `recover` leaves them.
+    /// A container and a volume with a name of the tests and no label. `foreign` refuses them, and
+    /// `recover` leaves them.
     #[test]
     fn an_object_with_a_name_of_the_tests_and_no_label_stays() {
         let runner = Runner::new();
@@ -4399,7 +4394,7 @@ mv "$table.new" "$table"
         runner.install();
     }
 
-    /// T-R2: the prelude recovers the leftovers of every other job before it checks the ports.
+    /// The prelude recovers the leftovers of every other job before it checks the ports.
     #[test]
     fn the_prelude_recovers_what_any_test_job_left() {
         let runner = Runner::new();
@@ -4418,8 +4413,8 @@ mv "$table.new" "$table"
         );
     }
 
-    /// T-R2, from the workflow: the first step of each test job of release.yml, as the workflow
-    /// writes it, recovers what every test job left, and then passes its check of the ports.
+    /// From the workflow: the first step of each test job of release.yml, as the workflow writes
+    /// it, recovers what every test job left, and then passes its check of the ports.
     #[test]
     fn each_prelude_of_the_release_recovers_what_any_test_job_left() {
         for (name, job) in super::test_jobs() {
@@ -4469,8 +4464,8 @@ mv "$table.new" "$table"
         }
     }
 
-    /// T-R3: each part of an install alone, with the marker, goes. A removal that fails leaves
-    /// the marker, after every other removal was tried, and the next clean pass removes it.
+    /// Each part of an install alone, with the marker, goes. A removal that fails leaves the
+    /// marker, after every other removal was tried, and the next clean pass removes it.
     #[test]
     fn recover_tries_each_part_of_an_install() {
         type Part = fn(&Runner);
@@ -4549,7 +4544,7 @@ mv "$table.new" "$table"
         assert!(runner.exists("usr/bin/tadoru"));
     }
 
-    /// T-R4: a labelled container of `docker create` goes with its anonymous volume.
+    /// A labelled container of `docker create` goes with its anonymous volume.
     #[test]
     fn a_created_container_goes_with_its_anonymous_volume() {
         let runner = Runner::new();
@@ -4578,8 +4573,8 @@ mv "$table.new" "$table"
         assert!(runner.fake("docker/volumes/0123abcd").exists());
     }
 
-    /// T-R5: a container, a volume or a tag that does not go fails the step by name, and its
-    /// label stays for the next recovery.
+    /// A container, a volume or a tag that does not go fails the step by name, and its label stays
+    /// for the next recovery.
     #[test]
     fn an_object_that_does_not_go_fails_the_step() {
         for (fail, message, left) in [
@@ -4610,9 +4605,9 @@ mv "$table.new" "$table"
         }
     }
 
-    /// F-1: Docker that prints a warning on its error output and still answers gives the label
-    /// of its standard output alone. A container or a volume with an empty label, or one that
-    /// reads `<no value>`, is still refused, and `recover` leaves it.
+    /// Docker that prints a warning on its error output and still answers gives the label of its
+    /// standard output alone. A container or a volume with an empty label, or one that reads
+    /// `<no value>`, is still refused, and `recover` leaves it.
     #[test]
     fn a_warning_of_docker_is_no_label() {
         for label in [None, Some("<no value>")] {
@@ -4645,9 +4640,9 @@ mv "$table.new" "$table"
         }
     }
 
-    /// R-1: a unit tadoru.service that no test made stops the job, wherever it is: a vendor
-    /// unit that is enabled and stopped, or a unit of /run that is neither, with none of the
-    /// paths, accounts or groups of the install.
+    /// A unit tadoru.service that no test made stops the job, wherever it is: a vendor unit that is
+    /// enabled and stopped, or a unit of /run that is neither, with none of the paths, accounts or
+    /// groups of the install.
     #[test]
     fn a_unit_of_the_service_that_no_test_made_is_refused() {
         for (place, enabled) in [
@@ -4676,7 +4671,7 @@ mv "$table.new" "$table"
         runner.refuses("foreign", "multi-user.target.wants/tadoru.service is there");
     }
 
-    /// R-2: a query that fails is a failure, never an empty answer. Docker that does not list or
+    /// A query that fails is a failure, never an empty answer. Docker that does not list or
     /// inspect, systemctl, getent, ss, df and buildx that fail each stop the step, and a marked
     /// install keeps its marker.
     #[test]
@@ -4772,8 +4767,8 @@ mv "$table.new" "$table"
         }
     }
 
-    /// T-R6: a listener on the loopback or a wildcard holds the port, over UDP and TCP. The
-    /// address of systemd-resolved does not.
+    /// A listener on the loopback or a wildcard holds the port, over UDP and TCP. The address of
+    /// systemd-resolved does not.
     #[test]
     fn ports_refuses_a_listener_on_the_loopback_or_a_wildcard() {
         for protocol in ["udp", "tcp"] {
@@ -4791,8 +4786,8 @@ mv "$table.new" "$table"
         }
     }
 
-    /// T-R7: `emulation` needs the entry of QEMU, enabled, with the flag F, and an arm64
-    /// container that says `aarch64`.
+    /// `emulation` needs the entry of QEMU, enabled, with the flag F, and an arm64 container that
+    /// says `aarch64`.
     #[test]
     fn emulation_needs_qemu_with_the_flag_f() {
         let entry = "root/proc/sys/fs/binfmt_misc/qemu-aarch64";
@@ -4827,7 +4822,7 @@ mv "$table.new" "$table"
         ));
     }
 
-    /// T-R8: `host` needs sudo without a password, systemd as PID 1, and a running system.
+    /// `host` needs sudo without a password, systemd as PID 1, and a running system.
     #[test]
     fn host_needs_sudo_and_a_running_systemd() {
         let runner = Runner::new();
@@ -4845,9 +4840,9 @@ mv "$table.new" "$table"
         }
     }
 
-    /// T-L1: the build of the helper takes no target, compiler, flag, wrapper or target
-    /// directory from the runner, and builds for the host that rustc names. `cargo-config`
-    /// refuses a cargo configuration of the runner and passes the one of the checkout.
+    /// The build of the helper takes no target, compiler, flag, wrapper or target directory from
+    /// the runner, and builds for the host that rustc names. `cargo-config` refuses a cargo
+    /// configuration of the runner and passes the one of the checkout.
     #[test]
     fn the_helper_build_takes_no_inherited_target_or_compiler() {
         let (_, plan) = super::jobs(&super::release_workflow())
@@ -4941,7 +4936,7 @@ mv "$table.new" "$table"
         runner.passes(&check);
     }
 
-    /// T-R9: the old builders of the release go. The current one, a node and the others stay.
+    /// The old builders of the release go. The current one, a node and the others stay.
     #[test]
     fn builders_removes_the_old_builders_of_the_release() {
         let runner = Runner::new();
@@ -4957,8 +4952,8 @@ mv "$table.new" "$table"
         assert_eq!(left, "default\ntadoru-release-2-1\nother\n");
     }
 
-    /// T-R10: `disk` passes at its floor and refuses below it, and names the caches. `tools`
-    /// names each missing tool.
+    /// `disk` passes at its floor and refuses below it, and names the caches. `tools` names each
+    /// missing tool.
     #[test]
     fn disk_refuses_below_its_floor() {
         let gb = 1024 * 1024;
@@ -4979,9 +4974,9 @@ mv "$table.new" "$table"
         );
     }
 
-    /// C-2, C-3: the marker of a disposable host and the small tmpfs of `root-tests`, left by a
-    /// job that was killed, go at the next recovery. The record comes before the marker, and the
-    /// tmpfs has a fixed mount point that belongs to the user of the job.
+    /// The marker of a disposable host and the small tmpfs of `root-tests`, left by a job that was
+    /// killed, go at the next recovery. The record comes before the marker, and the tmpfs has a
+    /// fixed mount point that belongs to the user of the job.
     #[test]
     fn a_killed_root_test_leaves_no_marker_and_no_tmpfs() {
         let runner = Runner::new();
@@ -5015,8 +5010,8 @@ mv "$table.new" "$table"
         runner.refuses("tmpfs 9x", "'9x' is not a number of MB");
     }
 
-    /// C-2: a marker of a disposable host with no record is not a test's. `disposable` refuses
-    /// it, and `recover` leaves it.
+    /// A marker of a disposable host with no record is not a test's. `disposable` refuses it, and
+    /// `recover` leaves it.
     #[test]
     fn a_marker_of_a_disposable_host_that_no_test_made_stays() {
         let runner = Runner::new();
@@ -5036,9 +5031,9 @@ mv "$table.new" "$table"
         assert!(!runner.exists("var/lib/tadoru-root-tests"));
     }
 
-    /// C-3: a tmpfs that does not unmount fails the recovery, and the marker still goes first. A
-    /// table of mounts that does not read, a file that no test made in the directory of the root
-    /// tests, and a job without sudo fail it too.
+    /// A tmpfs that does not unmount fails the recovery, and the marker still goes first. A table
+    /// of mounts that does not read, a file that no test made in the directory of the root tests,
+    /// and a job without sudo fail it too.
     #[test]
     fn a_tmpfs_that_stays_mounted_fails_the_recovery() {
         let mut runner = Runner::new();
@@ -5087,10 +5082,10 @@ mv "$table.new" "$table"
         assert!(runner.exists("etc/tadoru-disposable-test-host"));
     }
 
-    /// CX-1, CX-2: a test that a cancel killed leaves its servers in the unit of the root tests,
-    /// and they keep the tmpfs busy. The recovery stops that unit by its name, and waits until it
-    /// is gone, before it unmounts the tmpfs. It stops no unit that is not loaded, and resets one
-    /// that failed, so the next test can use the name.
+    /// A test that a cancel killed leaves its servers in the unit of the root tests, and they keep
+    /// the tmpfs busy. The recovery stops that unit by its name, and waits until it is gone, before
+    /// it unmounts the tmpfs. It stops no unit that is not loaded, and resets one that failed, so
+    /// the next test can use the name.
     #[test]
     fn the_recovery_stops_the_root_tests_before_it_unmounts_their_tmpfs() {
         let runner = Runner::new();
@@ -5148,10 +5143,10 @@ mv "$table.new" "$table"
         assert!(!runner.fake("scope").exists());
     }
 
-    /// CX-3: a symbolic link, or an object of another type, at a path of the root tests is not a
-    /// test's. `disposable`, `tmpfs` and the recovery refuse it, and leave it and what it points to
-    /// as they are. So does a directory /etc or /var/lib that does not belong to root. OX-11: the
-    /// size of the tmpfs is from 1 to 1024 MB, since 0 is a tmpfs with no limit.
+    /// A symbolic link, or an object of another type, at a path of the root tests is not a test's.
+    /// `disposable`, `tmpfs` and the recovery refuse it, and leave it and what it points to as they
+    /// are. So does a directory /etc or /var/lib that does not belong to root. The size of the
+    /// tmpfs is from 1 to 1024 MB, since 0 is a tmpfs with no limit.
     #[test]
     fn the_paths_of_the_root_tests_refuse_links_and_other_types() {
         let elsewhere = |runner: &Runner| runner.path("elsewhere");

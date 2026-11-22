@@ -1,7 +1,6 @@
 //! The packaged service keeps a query log in memory across a restart, and across a stop and a
-//! start, through systemd (task 20 of `11-console-parity/04-logs-and-stats.md`, a check of a
-//! release). The unit keeps `/run/tadoru` from a stop to the next start
-//! (`RuntimeDirectoryPreserve=yes`), and a reboot empties it.
+//! start, through systemd (a check of a release). The unit keeps `/run/tadoru` from a stop to the
+//! next start (`RuntimeDirectoryPreserve=yes`), and a reboot empties it.
 //!
 //! The test is `#[ignore]`, and it changes the service, so it runs only on a host that is there for
 //! tests, such as a virtual machine. It refuses to
@@ -619,7 +618,7 @@ fn refuse_a_host_that_is_not_for_tests() -> serde_json::Value {
             &telemetry["effective"]["storage"]
         ),
         (&serde_json::json!("disk"), &serde_json::json!("disk")),
-        "this test needs a query log on the disk (review LX-Y-002): {telemetry}"
+        "this test needs a query log on the disk: {telemetry}"
     );
     let stores = stores_in_memory().unwrap_or_else(|problem| panic!("{problem}"));
     assert!(

@@ -1,9 +1,7 @@
-//! The delete of an uploaded list through the query path of the running binary
-//! (`11-console-parity/02-allow-and-block-lists.md`, "The list file of a source: read and delete",
-//! review LD-002). A name of the list blocks before `DELETE /api/blocking/sources/{id}/list`, and
-//! gets the answer of the upstream at once after it, while the sweep is held and the compiled set of
-//! the list is still in memory. It blocks again after a rollback and the pass that
-//! compiles the file again.
+//! The delete of an uploaded list through the query path of the running binary. A name of the list
+//! blocks before `DELETE /api/blocking/sources/{id}/list`, and gets the answer of the upstream at
+//! once after it, while the sweep is held and the compiled set of the list is still in memory. It
+//! blocks again after a rollback and the pass that compiles the file again.
 
 #![allow(clippy::expect_used)]
 

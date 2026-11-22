@@ -83,10 +83,10 @@ fn no_page_points_into_the_design_tree() {
 
 /// No page names a design file.
 ///
-/// `06-config-cli.md` is a pointer into the design tree with the path left off, so a page
-/// that names one sends a reader looking for a file the manual does not hold. The manual's
-/// own pages have no number in front of them, so the rule is the numbering. Found by
-/// review, which was right that the two tests above let this through.
+/// A numbered file name of the design tree is a pointer with the path left off, so a page that
+/// names one sends a reader looking for a file the manual does not hold. The manual's own pages
+/// have no number in front of them, so the rule is the numbering. Found by review, which was right
+/// that the two tests above let this through.
 #[test]
 fn no_page_names_a_design_file() {
     for (name, page) in pages() {
@@ -142,8 +142,8 @@ fn no_page_says_where_a_rule_came_from() {
 
 /// No page cites a decision.
 ///
-/// An `ADR-000` marker means nothing without the log it is in, and the log is in `docs/`.
-/// The page states what the server does, and the reason where the reason changes what
+/// A numbered decision marker means nothing without the log it is in, and the log is not in this
+/// repository. The page states what the server does, and the reason where the reason changes what
 /// somebody does.
 #[test]
 fn no_page_cites_a_decision() {
@@ -245,11 +245,11 @@ fn the_page_of_metrics_names_every_metric() {
     }
 }
 
-/// `manual/server/backup.md` on a frozen journal at a restore (task 18b, decision 91 BP-002). A restore
-/// refuses a frozen journal that the serial witness after it leaves out of reach of a thaw, so the
-/// page no longer says that every frozen journal that no thaw takes gives a warning and the restore
-/// goes on, and it names the refusal and its way out. The words are read with the line breaks
-/// folded, so a break inside the old sentence does not hide it. Break: put the old sentence back.
+/// `manual/server/backup.md` on a frozen journal at a restore. A restore refuses a frozen journal
+/// that the serial witness after it leaves out of reach of a thaw, so the page no longer says that
+/// every frozen journal that no thaw takes gives a warning and the restore goes on, and it names
+/// the refusal and its way out. The words are read with the line breaks folded, so a break inside
+/// the old sentence does not hide it. Break: put the old sentence back.
 #[test]
 fn the_backup_page_names_the_refusal_of_a_frozen_journal() {
     let page = std::fs::read_to_string(server().join("backup.md")).expect("backup.md reads");
@@ -273,10 +273,10 @@ fn the_backup_page_names_the_refusal_of_a_frozen_journal() {
     }
 }
 
-/// `manual/server/zones.md` on a hand edit of a zone with no update rule (R-B8-003 of r-b8). Once the
-/// serial witness is open, a crash after the row of a change and before the change leaves the
-/// zone a journal entry at the next start, so a hand edit waits for its checkpoint: the page names
-/// that exception beside the rule that such a zone takes a hand edit at once. Break: drop it.
+/// `manual/server/zones.md` on a hand edit of a zone with no update rule. Once the serial witness
+/// is open, a crash after the row of a change and before the change leaves the zone a journal entry
+/// at the next start, so a hand edit waits for its checkpoint: the page names that exception beside
+/// the rule that such a zone takes a hand edit at once. Break: drop it.
 #[test]
 fn the_zones_page_names_the_hand_edit_that_a_crash_holds_back() {
     let page = std::fs::read_to_string(server().join("zones.md")).expect("zones.md reads");
@@ -294,9 +294,9 @@ fn the_zones_page_names_the_hand_edit_that_a_crash_holds_back() {
     }
 }
 
-/// The count of `README.md` is the count of `manual/server/rfcs.md`: "Tadoru implements N RFCs ... and M
-/// drafts" names as many RFCs and drafts as the page has rows, one row for each (review R-NTB-005).
-/// Break: add a row to the page and leave the count.
+/// The count of `README.md` is the count of `manual/server/rfcs.md`: "Tadoru implements N RFCs ...
+/// and M drafts" names as many RFCs and drafts as the page has rows, one row for each. Break: add a
+/// row to the page and leave the count.
 #[test]
 fn the_readme_counts_the_rows_of_the_page_of_rfcs() {
     let page = std::fs::read_to_string(server().join("rfcs.md")).expect("rfcs.md reads");
