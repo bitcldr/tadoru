@@ -16,7 +16,7 @@ pub mod auth;
 pub mod auth_lock;
 pub mod backup;
 pub mod control;
-pub mod error;
+pub use sqlite_base::error;
 mod flock;
 /// How a database is opened and migrated.
 ///
@@ -25,7 +25,7 @@ mod flock;
 /// any table without going through the type that owns it. The architecture asks
 /// for public APIs that speak domain types; a connection is the opposite of
 /// that. Found by review.
-mod open;
+use sqlite_base::open;
 pub mod owner;
 #[cfg(test)]
 mod page_tests;

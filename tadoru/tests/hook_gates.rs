@@ -29,7 +29,7 @@ const FEATURES: [&str; 3] = ["test-support", "test-routes", "test-flight"];
 /// (`each_fixture_names_one_file`), so an entry lets through no file of another crate.
 const ADDITIVE: &[(&str, &str, &str)] = &[
     (
-        "crates/state/src/open.rs",
+        "crates/sqlite-base/src/open.rs",
         "any(test, feature = \"test-support\")",
         "`open::open`, which opens a database for a test with the default of SQLite and which no \
          path of production calls",

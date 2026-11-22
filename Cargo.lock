@@ -2686,6 +2686,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sqlite-base"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "rustix",
+ "tempfile",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
 name = "state"
 version = "0.1.0"
 dependencies = [
@@ -2702,6 +2713,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "sqlite-base",
  "tadoru-core",
  "tar",
  "tempfile",

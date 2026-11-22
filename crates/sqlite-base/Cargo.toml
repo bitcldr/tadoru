@@ -1,0 +1,27 @@
+[package]
+name = "sqlite-base"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The parts that every SQLite store of the state root shares: the open and the migration of a database file, the modes of its files, the copy of a live database, and the error of a store. It owns no domain store and no domain schema. Its runner owns the generic table of the migrations, and only the store crates depend on it."
+
+# Rule: only `state` and `query-log` depend on this crate, because its open hands out a raw
+# `rusqlite::Connection` (ADR-378). It depends on no crate of the workspace.
+[dependencies]
+rusqlite.workspace = true
+rustix.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[features]
+# The record of each open that the tests of `state` read, behind `debug_assertions` too, and
+# `open::open`, a fixture that opens a database with the default of SQLite for a test. Off in an
+# ordinary build of the binary.
+test-support = []
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
