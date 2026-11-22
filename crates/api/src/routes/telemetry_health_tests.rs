@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use state::telemetry::{
+use query_log::{
     Effective, Emptied, Full, Left, LeftFile, Lifecycle, Off, OldCopy, Place, Reports, Retention,
     Room, Root, Storage, StoreId, Unmeasured,
 };

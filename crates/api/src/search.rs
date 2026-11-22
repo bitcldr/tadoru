@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use blocklist::{Action, Effect};
 use dns_proto::{Name, RecordType};
+use query_log::{Origin, Policy};
 use serde::{Serialize, Serializer};
-use state::telemetry::{Origin, Policy};
 use tadoru_core::ClientName;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 

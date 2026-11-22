@@ -4,7 +4,7 @@
 //! parameter takes. No text of a request goes further than this: `state` binds each value.
 
 use dns_proto::{Name, Rcode, RecordType};
-use state::telemetry::{Filter, MAX_VALUES, NameFilter, NamePart, Policy, Source, Values};
+use query_log::{Filter, MAX_VALUES, NameFilter, NamePart, Policy, Source, Values};
 
 use super::Range;
 use crate::problem::Problem;

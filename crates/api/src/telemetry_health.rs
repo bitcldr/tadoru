@@ -5,8 +5,8 @@
 //! path of this machine, which the full report gives as it gives the file of a certificate: to the
 //! socket and to a caller with a credential of any role, never to the answer of liveness.
 
+use query_log::{Emptied, Full, Off, OldCopy, Reports, Root, Storage};
 use serde::Serialize;
-use state::telemetry::{Emptied, Full, Off, OldCopy, Reports, Root, Storage};
 
 /// The state of the telemetry store.
 #[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
@@ -367,7 +367,7 @@ impl From<&OldCopy> for OldCopyHealth {
 
 impl TelemetryHealth {
     /// The field for `node` of the running revision and the reports of its store, read in one step
-    /// ([`state::TelemetryStore::reports`]).
+    /// ([`query_log::TelemetryStore::reports`]).
     pub(crate) fn of(node: &config::Node, reports: &Reports) -> Self {
         Self {
             requested: RequestedPlace {
@@ -377,7 +377,7 @@ impl TelemetryHealth {
             effective: reports.effective.as_ref().map(|effective| EffectivePlace {
                 storage: effective.storage().into(),
                 directory: effective.directory().display().to_string(),
-                memory_mib: effective.room().map(state::telemetry::Room::mib),
+                memory_mib: effective.room().map(query_log::Room::mib),
             }),
             off: reports.off.as_ref().map(|off| TelemetryOff {
                 reason: off.into(),

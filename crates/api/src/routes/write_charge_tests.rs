@@ -219,7 +219,7 @@ const RECORDS: &[Case] = &[
 /// whose write path the test holds, with what the test reads of its state.
 struct Served {
     _dir: tempfile::TempDir,
-    _writer: state::telemetry::Writer,
+    _writer: query_log::Writer,
     router: Router,
     manager: Arc<config::ConfigManager>,
     bodies: Arc<crate::guard::Budgets>,
