@@ -58,13 +58,16 @@ export function placesOf(fromCatalog: boolean, upload = false): readonly Place[]
   return upload ? ["url", "path", "upload"] : ["url", "path"]
 }
 
-// "Reach an address inside your network" (`private`) of a list at a web
-// address: a switch for an admin, and its value as text for every other role,
-// because only an admin may set it. A file in the config root and a file
-// from this computer take no such field, because a path takes no private.
-export function privateField(role: Role, place: Place): "switch" | "text" | null {
-  if (place !== "url") return null
-  return role === "admin" ? "switch" : "text"
+// "Reach an address inside your network" (`private`): a switch for an admin,
+// and its value as text for every other role, because only an admin may set
+// it. A path takes no private, so for a file in the config root the switch
+// of an admin is disabled in place (`disabled`), and the text of another role
+// says off: the choice of the place rules it out, and no field moves. A file
+// from this computer opens another form, which has no such field.
+export function privateField(role: Role, place: Place): "switch" | "disabled" | "text" | null {
+  if (place === "upload") return null
+  if (role !== "admin") return "text"
+  return place === "url" ? "switch" : "disabled"
 }
 
 // What the list does: it blocks its names, or it allows them.

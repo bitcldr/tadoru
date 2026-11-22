@@ -217,15 +217,18 @@ export function SourceForm({
   const fixed = inputs.fixedOrigin === true && !version
   // "Reach an address inside your network" stands under the web address.
   const privateShown = session === null ? null : privateField(session.identity.role, place)
+  // The help of the place says why a file takes no reach inside the network.
+  const whereHelp = t("blocklists.dialog.help.where")
   const placeField =
     places.length === 1 || fixed ? (
       // One place is no choice, so the form names it as text.
       <Field>
         <FieldTitle>{t("blocklists.dialog.where")}</FieldTitle>
         <p className="text-sm">{t(`blocklists.dialog.${place}`)}</p>
+        {place === "path" ? <FieldDescription id={`${id}-where-help`}>{whereHelp}</FieldDescription> : null}
       </Field>
     ) : (
-      <Row id={`${id}-where`} label={t("blocklists.dialog.where")}>
+      <Row id={`${id}-where`} label={t("blocklists.dialog.where")} help={whereHelp}>
         <ChoiceBox
           id={`${id}-where`}
           value={place}
@@ -290,20 +293,26 @@ export function SourceForm({
             {text("origin")}
           </Row>
         )}
-        {privateShown === "switch" ? (
+        {privateShown === "switch" || privateShown === "disabled" ? (
+          // A path takes no reach, so the switch stays in place, disabled, and the inputs keep
+          // its value for a move back to a web address. sourceOf sends none for a path.
           <SwitchField
             id={`${id}-private`}
             label={t("blocklists.dialog.private")}
             help={t("blocklists.dialog.help.private")}
             checked={inputs.private === true}
             onCheckedChange={(on) => set("private", on)}
+            disabled={privateShown === "disabled"}
+            ruledBy={`${id}-where-help`}
           />
         ) : null}
         {privateShown === "text" ? (
           // Only an admin may set it, so another role reads its value.
           <Field>
             <FieldTitle>{t("blocklists.dialog.private")}</FieldTitle>
-            <p className="text-sm">{t(`blocklists.dialog.privateValue.${inputs.private === true ? "on" : "off"}`)}</p>
+            <p className="text-sm">
+              {t(`blocklists.dialog.privateValue.${inputs.private === true && where === "url" ? "on" : "off"}`)}
+            </p>
             <FieldDescription>{t("blocklists.dialog.help.private")}</FieldDescription>
           </Field>
         ) : null}

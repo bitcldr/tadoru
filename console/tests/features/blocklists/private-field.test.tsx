@@ -49,13 +49,38 @@ test("an admin turns the reach on with a switch under the web address, and Done 
   assert.deepEqual(done, [{ id: "nas", url: "https://nas.home.arpa/block.txt", private: true }])
 })
 
-test("the reach shows only while the list is at a web address", async () => {
+test("for a file of the config root, the switch of an admin stays in place, disabled, and names the help of the place", async () => {
   const user = userEvent.setup()
-  const drawer = await open()
+  const done: Entry[] = []
+  const drawer = await open(undefined, (entry) => done.push(entry))
+  await user.click(within(drawer).getByRole("switch", { name: LABEL }))
   await user.click(within(drawer).getByRole("combobox", { name: "Where the list is" }))
   await user.click(await screen.findByRole("option", { name: "A file in the config root" }))
-  await waitFor(() => assert.equal(within(drawer).queryAllByRole("switch", { name: LABEL }).length, 0))
-  assert.equal(fieldNames(drawer).includes(LABEL), false)
+  const reach = within(drawer).getByRole("switch", { name: LABEL })
+  await waitFor(() => assert.equal(reach.hasAttribute("disabled") || reach.hasAttribute("data-disabled"), true))
+  assert.equal(reach.closest('[data-slot="field"]')?.hasAttribute("data-disabled"), true)
+  const described = (reach.getAttribute("aria-describedby") ?? "").split(" ")
+  assert.deepEqual(
+    described.map((each) => document.getElementById(each)?.textContent),
+    [HELP, String(english("blocklists.dialog.help.where"))],
+  )
+  // The inputs keep the switch, and a path sends no private.
+  assert.equal(reach.getAttribute("aria-checked"), "true")
+  await user.type(within(drawer).getByRole("textbox", { name: "Name" }), "mine")
+  await user.type(within(drawer).getByRole("textbox", { name: "File" }), "lists/mine.txt")
+  await user.click(within(drawer).getByRole("button", { name: "Done" }))
+  assert.deepEqual(done, [{ id: "mine", path: "lists/mine.txt" }])
+})
+
+test("an operator changes another field of a marked list, and the entry keeps private true", async () => {
+  session.role = "operator"
+  const user = userEvent.setup()
+  const done: Entry[] = []
+  const entry = { id: "lan", url: "https://10.0.0.20/hosts.txt", private: true }
+  const drawer = await open(entry, (each) => done.push(each))
+  await user.type(within(drawer).getByRole("textbox", { name: "Read every" }), "6")
+  await user.click(within(drawer).getByRole("button", { name: "Done" }))
+  assert.deepEqual(done, [{ ...entry, refresh_hours: 6 }])
 })
 
 test("an operator reads the reach as text, with its help, and gets no switch", async () => {
