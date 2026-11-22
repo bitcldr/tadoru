@@ -14,7 +14,7 @@ export type ColumnClass = { head?: string; cell?: string }
 export type PhoneLayout = "stack" | "keep"
 
 // The padding of the header and of the cells. "row": a row of data, 40 px high with one line of
-// text, in the 36 to 40 px of a row of the design system, and higher where a cell wraps.
+// text, inside the 36 to 40 px that a row of the console takes, and higher where a cell wraps.
 // "list": a short list in a panel, such as a top list of the overview. "line": a row whose
 // class sets its height, such as a row of a virtual table.
 export type TableSize = "row" | "list" | "line"

@@ -1,6 +1,6 @@
-// Holds the words of the blocklists page to WORDS, the table "Words on the screen" of its design.
-// Each key of the table has its text in common.json, and each key that the helpers of
-// features/blocklists/ can give has a text.
+// Holds the words of the blocklists page to WORDS, its table of words. Each key of the table has
+// its text in common.json, and each key that the helpers of features/blocklists/ can give has a
+// text.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
@@ -24,9 +24,8 @@ import {
 import type { Phrase } from "../../../lib/phrase.ts"
 import { english } from "../../helpers.ts"
 
-// A copy of the table "Words on the screen" of the design page "The Blocklists" of the console. The
-// design leaves this repository, so the test reads no page of it. A change of the
-// table changes the design page, this copy and common.json together.
+// The words of the Blocklists page. Each row is a key of common.json and its English text. A change
+// of a word changes this table and common.json together.
 const WORDS: readonly (readonly [string, string])[] = [
   ["blocklists.title", "Blocklists"],
   ["blocklists.totalLists", "{{count, number}} lists"],
@@ -262,7 +261,7 @@ test("each action of the page has its text", () => {
   }
 })
 
-// An error says what to do (the design page "Design System" of the console, "Words").
+// An error says what to do.
 test("each failed toast of Refresh all says what to do", () => {
   const texts: Record<string, string> = {
     "blocklists.refreshFault":

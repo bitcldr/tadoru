@@ -1,7 +1,6 @@
-// Holds the words of the DNS client to the copy of its table "Words on the screen" in the section
-// "DNS client" of the design page "The Tools". Each key of the table has its text in common.json,
-// and each key that the helpers of features/dns-client/ can give has a text and a row. A scan of
-// the source of the feature holds the rules of "What the page never keeps".
+// Holds the words of the DNS client to DNS_CLIENT_WORDS, its table of words. Each key of the table
+// has its text in common.json, and each key that the helpers of features/dns-client/ can give has a
+// text and a row. A scan of the source of the feature holds what the page never keeps.
 import assert from "node:assert/strict"
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
@@ -234,9 +233,8 @@ function withoutComments(source: string): string {
   return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1")
 }
 
-// What the page never keeps (the design page "The Tools"): no toast, no log, no storage, no write
-// of the address, and no key of the cache. Each pattern has lines that it must catch, so a test
-// shows that the scan can fail.
+// What the page never keeps: no toast, no log, no storage, no write of the address, and no key of
+// the cache. Each pattern has lines that it must catch, so a test shows that the scan can fail.
 const REFUSED: { what: string; pattern: RegExp; caught: string[] }[] = [
   { what: "a toast helper", pattern: /lib\/feedback\/toast/, caught: ['import { info } from "@/lib/feedback/toast"'] },
   { what: "sonner", pattern: /\bsonner\b/, caught: ['import { toast } from "sonner"'] },

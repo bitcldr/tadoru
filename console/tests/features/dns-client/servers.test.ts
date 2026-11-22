@@ -22,10 +22,9 @@ const TRANSPORT_WORDS = { udp: "UDP", tcp: "TCP", tls: "DoT", https: "DoH", h3: 
 const wordsOf = (server: KnownServer, provider: keyof typeof WORDS) =>
   `${WORDS[provider]} ${TRANSPORT_WORDS[server.transport]} ${server.does}`
 
-// A copy of the table of the public services, "The known servers", of the design page "The Tools"
-// of the console. The design leaves this repository, so the test reads no page of
-// it. A change of the table changes the design page, this copy and PUBLIC_SERVERS together. Each
-// row gives the provider, the addresses, the name of DoT, the URL of DoH and the transports.
+// The known public services, row by row. A change of a service changes this table and
+// PUBLIC_SERVERS together. Each row gives the provider, the addresses, the name of DoT, the URL of
+// DoH and the transports.
 const SOURCE_ROWS: readonly {
   provider: string
   addresses: readonly string[]

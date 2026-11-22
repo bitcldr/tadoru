@@ -1,7 +1,5 @@
-// A copy of the tables "Words on the screen" of the design page "Accounts and Your Account" of the
-// console. The design leaves this repository, so the tests read no page of it. A
-// change of the table changes the design page, this copy and common.json together. Each row is a
-// key of common.json and its English text.
+// The words of the pages Accounts and Your account. Each row is a key of common.json and its
+// English text. A change of a word changes this table and common.json together.
 export const ACCOUNTS_WORDS: readonly (readonly [string, string])[] = [
   ["accounts.title", "Accounts"],
   ["accounts.adminOnly", "Only an administrator can see this page"],

@@ -1,10 +1,9 @@
-// The row of one setting, Setting of features/settings/field.tsx, rendered: "Not set" and
-// the line after "Use the default" (showsNotSet and resetLine of lib/drafts/values.ts), the two
-// columns of a wide row, the description of the input and the help in its popup,
-// the rows of an access list and the boxes of a set (docs of "The New Settings"), and what a viewer
-// sees. The tests of the settings form hold what the form gives the row: the mark of a change, the
-// row of a refusal and the line of an inherited value. Each assert compares a text, a number or a
-// boolean, never an element.
+// The row of one setting, Setting of features/settings/field.tsx, rendered: "Not set" and the
+// line after "Use the default" (showsNotSet and resetLine of lib/drafts/values.ts), the two
+// columns of a wide row, the description of the input and the help in its popup, the rows of an
+// access list and the boxes of a set, and what a viewer sees. The tests of the settings form
+// hold what the form gives the row: the mark of a change, the row of a refusal and the line of
+// an inherited value. Each assert compares a text, a number or a boolean, never an element.
 import assert from "node:assert/strict"
 
 import { act, render, screen, waitFor, within } from "@testing-library/react"

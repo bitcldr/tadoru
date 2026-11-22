@@ -1,8 +1,8 @@
-// The reads and the changes of a settings form on the cache of queries. A new
-// answer of the query of the file lands under the draft ("A page opened again, and drafts"): the
-// first read gives the draft, and a later read, such as "Read again", a rollback or the read after a
-// save, keeps the edits on top of the new answer, by the merge after a conflict. The save and the
-// dry run are mutations. Tests give their own fetch as the last parameter.
+// The reads and the changes of a settings form on the cache of queries. A new answer of the query
+// of the file lands under the draft: the first read gives the draft, and a later read, such as
+// "Read again", a rollback or the read after a save, keeps the edits on top of the new answer, by
+// the merge after a conflict. The save and the dry run are mutations. Tests give their own fetch as
+// the last parameter.
 
 import type { MutationFunctionContext, QueryFunctionContext } from "@tanstack/query-core"
 

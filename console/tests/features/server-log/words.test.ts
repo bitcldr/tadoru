@@ -1,6 +1,5 @@
-// Holds the words of the server log to WORDS, the table "Words on the screen" of its design. Each
-// key of the table has its text in common.json, and each key that the helpers of
-// features/server-log/ give has a text.
+// Holds the words of the server log to WORDS, its table of words. Each key of the table has its
+// text in common.json, and each key that the helpers of features/server-log/ give has a text.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
@@ -8,9 +7,8 @@ import { levelWord } from "../../../features/server-log/lines.ts"
 import { SERVER_LOG_LEVELS, SERVER_LOG_RANGES } from "../../../lib/polling/server-log-filters.ts"
 import { english } from "../../helpers.ts"
 
-// A copy of the table "Words on the screen" of the design page "Server Log" of the console. The
-// design leaves this repository, so the test reads no page of it. A change of the
-// table changes the design page, this copy and common.json together.
+// The words of the Server log page. Each row is a key of common.json and its English text. A change
+// of a word changes this table and common.json together.
 const WORDS: readonly (readonly [string, string])[] = [
   ["nav.serverLog", "Server log"],
   ["serverLog.title", "Server log"],

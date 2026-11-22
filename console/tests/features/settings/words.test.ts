@@ -1,9 +1,8 @@
-// Holds the words of the settings forms to the tables "Words on the screen" of the design pages
-// "The Settings Forms" (the frame of the form), "The DNS Page", "The This Node Page" and "The
-// Blocking Settings", and to the keys of the settings in the table of "Zone Transfers and NOTIFY"
-// (the transfers of the DNS page). The tests read copies of those tables in tests/fixtures/words/.
-// Each field of server.toml and node.toml in lib/drafts/fields.ts has a label, a
-// short text and a help in common.json. The tables do not hold them, so the test checks them by key.
+// Holds the words of the settings forms to their tables of words in tests/fixtures/words/:
+// FORMS_WORDS (the frame of the form), DNS_PAGE_WORDS, THIS_NODE_WORDS and BLOCKING_SETTINGS_WORDS,
+// and to the keys of the settings in ZONE_TRANSFERS_WORDS (the transfers of the DNS page). Each
+// field of server.toml and node.toml in lib/drafts/fields.ts has a label, a short text and a help
+// in common.json. The tables do not hold them, so the test checks them by key.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
@@ -175,11 +174,10 @@ test("the header of a form shows no line of the running revision", () => {
   }
 })
 
-// The words of the new settings of the design page "The New Settings", from its copy. Its
-// tables of words hold the keys of every task of that file, and only the keys
-// of a task that landed are in common.json. The frame gives a key and its
-// text. A field gives its key under settingsFields, its label and its short
-// text. Each task that lands adds its keys here.
+// The words of the settings of NEW_SETTINGS_WORDS. LANDED_FRAME and LANDED_FIELDS list the keys of
+// the table that the forms show, and common.json holds the words of the table for each of them. The
+// frame gives a key and its text. A field gives its key under settingsFields, its label and its
+// short text. A change that adds words to a form adds its keys here.
 const NEW_SETTINGS = NEW_SETTINGS_WORDS
 const LANDED_FRAME = [
   "settings.inherits",
@@ -509,13 +507,11 @@ test("the help of http_listen and acme_http_listen each quote the label of the o
   assert.ok(help("http_path").includes("/.well-known/acme-challenge/"))
 })
 
-// The help of each log setting holds the facts of "Words on the screen" of
-// the design page "The New Settings". TADORU_LOG wins over the lines of a
-// failed answer. A machine with no time zone keeps UTC with a warning, and a
-// new zone shows after a restart. The Server log page keeps the time zone of
-// the browser, because it reads at_ms. A day count of 0 writes no file, and
-// the day of a file follows "Local time in the log", so the help of the days
-// quotes that label, and the help of the room quotes the label of the days.
+// The help of each log setting holds these facts. TADORU_LOG wins over the lines of a failed
+// answer. A machine with no time zone keeps UTC with a warning, and a new zone shows after a
+// restart. The Server log page keeps the time zone of the browser, because it reads at_ms. A day
+// count of 0 writes no file, and the day of a file follows "Local time in the log", so the help of
+// the days quotes that label, and the help of the room quotes the label of the days.
 test("the help of each log setting holds the facts of its row", () => {
   const help = (key: string) => String(english(`settingsFields.node.${key}.help`))
   const label = (key: string) => `"${english(`settingsFields.node.${key}.label`)}"`
@@ -530,10 +526,9 @@ test("the help of each log setting holds the facts of its row", () => {
   assert.ok(help("log_file_mib").includes(label("log_file_days")))
 })
 
-// The help of the query log store holds the facts of "Words on the screen" of
-// the design page "The New Settings" and of the section "The query log in
-// memory" of the server manual of configuration. Memory needs a tmpfs, a
-// reboot empties it, DNS answers where it is missing, and a change of either
+// The help of the query log store holds these facts, as the section "The query
+// log in memory" of manual/server/configuration.md does. Memory needs a tmpfs,
+// a reboot empties it, DNS answers where it is missing, and a change of either
 // setting waits for a restart. A room of 64 MiB holds 204 days of counts and
 // the 1826 days by default need 571 MiB, so the help of the room and of "Keep
 // the hourly counts for" each give both numbers and quote the label of the
@@ -650,11 +645,9 @@ test("the words of a refused field above the review list hold its label and the 
   assert.equal(english("settings.check.named"), "{{label}}: {{detail}}")
 })
 
-// The setting Blocking of the Blocking page takes its words from the table "The
-// setting Blocking and the top bar" of the design page of the blocklists: the name of
-// the section, the label and the short text in one cell, and the help. A copy of its rows, with
-// the cells as the page has them. A change of the table changes the design page,
-// this copy and common.json together.
+// The words of the setting Blocking of the Blocking page: the name of the section, the label and
+// the short text in one cell, and the help, with the cells as the page has them. A change of a word
+// changes this table and common.json together.
 const BLOCKING_SETTING_ROWS: readonly (readonly [string, string])[] = [
   ["settingsSections.blocking.enabled", "Blocking"],
   [
@@ -683,9 +676,9 @@ test("the setting Blocking has the words of the table of the setting and the top
   assert.equal(english("settingsFields.blocking.enabled.help"), rows.get("settingsFields.blocking.enabled.help"))
 })
 
-// The words of "Add a public forwarder" (the design page "Public Forwarders", from its copy). Its table holds every
-// key of settings.catalog, and the help of Forwarders and of Servers of a forward. Each task of
-// that file that changes a help changes its row in the same commit.
+// The words of "Add a public forwarder", from FORWARDERS_WORDS. The table holds every key of
+// settings.catalog, and the help of Forwarders and of Servers of a forward. A change of a help
+// changes its row in the same commit.
 const FORWARDERS = rowsOf(FORWARDERS_WORDS)
 
 test("each key of the public forwarders has the text of the table, with the help of the two fields", () => {
@@ -757,10 +750,9 @@ test("each secret has the words of a field, and the PKCS #12 helps give the two 
   assert.ok(String(english("settingsFields.node.tls_pkcs12_file.help")).includes(label("tls_pkcs12_password")))
 })
 
-// Each closed word of outbound_proxy_for in the schema has the words of
-// the table of the set, and common.json holds no other word. The help of
-// each setting of the proxy holds the facts of its row (the design page
-// "The New Settings").
+// Each closed word of outbound_proxy_for in the schema has the words of the table of the set, and
+// common.json holds no other word. The help of each setting of the proxy holds the facts that the
+// test below lists.
 test("each word of the set of the proxy has the text of the table, and the schema lists no other", () => {
   const words = english("settingsFields.node.outbound_proxy_for.choices") as Record<string, string>
   const schema = rulesOf(readFixture(), "node").get("outbound_proxy_for")?.choices

@@ -1,6 +1,6 @@
 // FileField of components/forms/file-field.tsx, rendered: the button "Choose a
 // file" named with the label of the field, and the line of the chosen file with
-// its size, in the words of its design. Each assert compares a text.
+// its size. Each assert compares a text.
 import assert from "node:assert/strict"
 
 import { render, screen } from "@testing-library/react"

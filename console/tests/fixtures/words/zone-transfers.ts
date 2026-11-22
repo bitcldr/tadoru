@@ -1,7 +1,6 @@
-// A copy of the tables "Words on the screen" of the design page "Zone Transfers and NOTIFY" of the
-// console. The design leaves this repository, so the tests read no page of it and
-// share this copy. A change of the table changes the design page, this copy and common.json
-// together. Each row is a key of common.json and its English text.
+// The words of the zone transfers and of NOTIFY, in the settings, on the zones pages and on the
+// History page. Several tests read this table. Each row is a key of common.json and its English
+// text. A change of a word changes this table and common.json together.
 export const ZONE_TRANSFERS_WORDS: readonly (readonly [string, string])[] = [
   ["settingsSections.server.transfers", "Transfers and NOTIFY"],
   ["settingsFields.server.zones.transfer.allow.label", "Who can transfer the zones"],

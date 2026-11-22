@@ -1,14 +1,12 @@
-// Holds the tagline of the sidebar and the node name of the top bar to their rows of the table
-// "Words on the screen" of the design of the shell (SHELL_WORDS).
+// Holds the tagline of the sidebar and the node name of the top bar to their rows of SHELL_WORDS,
+// the words of the shell.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { english } from "../helpers.ts"
 
-// Rows of the table "Words on the screen" of the design page "The Shell" of the console: a key of
-// common.json and its English text. The design leaves this repository, so the test
-// reads no page of it and copies the rows that it holds. A change of the table changes the design
-// page, this copy and common.json together.
+// The words of the shell that this test uses. Each row is a key of common.json and its English
+// text. A change of a word changes this table and common.json together.
 const SHELL_WORDS: readonly (readonly [string, string])[] = [
   ["app.tagline", "<ja>辿る</ja>, to trace a path to its end"],
   ["shell.node", "Node {{node}}"],

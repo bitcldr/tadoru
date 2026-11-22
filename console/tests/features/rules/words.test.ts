@@ -1,6 +1,6 @@
-// Holds the words of the Rules page to WORDS, the table "Words on the screen" of its design. Each
-// key of the table has its text in common.json, and each key that the helpers of features/rules/
-// can give, or that the page builds from a list or a mode, has a text.
+// Holds the words of the Rules page to WORDS, its table of words. Each key of the table has its
+// text in common.json, and each key that the helpers of features/rules/ can give, or that the page
+// builds from a list or a mode, has a text.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
@@ -12,9 +12,8 @@ import { emptyPhrase, RULE_LISTS, RULE_TABS, totalsOf } from "../../../features/
 import { initialLists } from "../../../lib/drafts/lists-draft.ts"
 import { english } from "../../helpers.ts"
 
-// A copy of the table "Words on the screen" of the design page "The Rules Page" of the console. The
-// design leaves this repository, so the test reads no page of it. A change of the
-// table changes the design page, this copy and common.json together.
+// The words of the Rules page. Each row is a key of common.json and its English text. A change of a
+// word changes this table and common.json together.
 const WORDS: readonly (readonly [string, string])[] = [
   ["rules.title", "Rules"],
   ["rules.totalBlock", "{{count, number}} blocked names"],

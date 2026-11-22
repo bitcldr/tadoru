@@ -38,7 +38,7 @@ type Files = { server: ServerSettings; node: NodeSettings; blocking: BlockingSet
 type Read<T> = (signal?: AbortSignal, send?: typeof fetch) => Promise<Result<Settings<T>>>
 
 // One value in the body of a change. A null puts the setting back to its
-// default (C6). The server refuses an object, so this type keeps it out of
+// default. The server refuses an object, so this type keeps it out of
 // the body.
 export type SettingValue = boolean | number | string | readonly (number | string)[] | null
 

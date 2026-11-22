@@ -1,8 +1,7 @@
-// Holds the words of the search of the lists to WORDS, the table "Words on the screen" of its
-// design. Each key of the table has its text in common.json, and each key that the helpers of
-// features/search-lists/ can give has a text. A key that another feature changes has its row
-// in the words table of that file, as search.policy.disabled has in the table of the
-// blocklists.
+// Holds the words of the search of the lists to WORDS, its table of words. Each key of the table
+// has its text in common.json, and each key that the helpers of features/search-lists/ can give has
+// a text. A key that another feature changes has its row in the table of words of that feature, as
+// search.policy.disabled has in the table of the blocklists.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
@@ -13,9 +12,8 @@ import type { Phrase } from "../../../lib/phrase.ts"
 import { PARITY_BLOCKLISTS_WORDS } from "../../fixtures/words/parity-blocklists.ts"
 import { english, laterWord } from "../../helpers.ts"
 
-// A copy of the table "Words on the screen" of the search of the lists of the design page "The
-// Tools" of the console. The design leaves this repository, so the test reads no
-// page of it. A change of the table changes the design page, this copy and common.json together.
+// The words of the search of the lists, a page of the tools. Each row is a key of common.json and
+// its English text. A change of a word changes this table and common.json together.
 const WORDS: readonly (readonly [string, string])[] = [
   ["nav.tools", "Tools"],
   ["nav.searchLists", "Search lists"],

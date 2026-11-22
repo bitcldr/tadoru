@@ -1,4 +1,4 @@
-// Holds the words of the blocking switch to WORDS, the table "Words on the screen" of its design.
+// Holds the words of the blocking switch to WORDS, its table of words.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
@@ -7,9 +7,8 @@ import { CHOICES, changedPhrase, endPhrase, innerPhrase } from "../../../lib/blo
 import { PARITY_BLOCKLISTS_WORDS } from "../../fixtures/words/parity-blocklists.ts"
 import { english } from "../../helpers.ts"
 
-// A copy of the table "Words on the screen" of the design page "The Blocking Switch" of the
-// console. The design leaves this repository, so the test reads no page of it. A
-// change of the table changes the design page, this copy and common.json together.
+// The words of the blocking switch. Each row is a key of common.json and its English text. A change
+// of a word changes this table and common.json together.
 const WORDS: readonly (readonly [string, string])[] = [
   ["blocking.on", "Blocking on"],
   ["blocking.off", "Blocking off"],

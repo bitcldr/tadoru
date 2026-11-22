@@ -1,7 +1,5 @@
-// A copy of the tables "Words on the screen" of the design page "The Overview" of the console. The
-// design leaves this repository, so the tests read no page of it. A change of the
-// table changes the design page, this copy and common.json together. Each row is a key of
-// common.json and its English text.
+// The words of the Overview page. Each row is a key of common.json and its English text. A change
+// of a word changes this table and common.json together.
 export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
   ["overview.range.24h", "24 hours"],
   ["overview.range.7d", "7 days"],

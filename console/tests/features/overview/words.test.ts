@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
-// Holds the words of the overview to the copy of the table "Words on the screen"
-// of the design page "The Overview". The parts of the page that are built have
-// their keys in common.json, with the text of the table.
+// Holds the words of the overview to OVERVIEW_WORDS, its table of words. The
+// parts of the page that are built have their keys in common.json, with the
+// text of the table.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 

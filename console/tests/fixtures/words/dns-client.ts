@@ -1,8 +1,6 @@
-// A copy of the table "Words on the screen" of the section "DNS client" of the design page "The
-// Tools" of the console. The table of the section "Search lists" of the same page is not part of it.
-// The design leaves this repository, so the tests read no page of it. A change of the
-// table changes the design page, this copy and common.json together. Each row is a key of
-// common.json and its English text.
+// The words of the DNS client, a page of the tools. The words of the search of the lists, the
+// other page of the tools, are not part of it. Each row is a key of common.json and its English
+// text. A change of a word changes this table and common.json together.
 export const DNS_CLIENT_WORDS: readonly (readonly [string, string])[] = [
   ["nav.dnsClient", "DNS client"],
   ["dnsClient.closed", "Only an operator or an administrator can ask a DNS server."],

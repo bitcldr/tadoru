@@ -1,5 +1,5 @@
-// Holds the words of the query log to WORDS, the table "Words on the screen" of its design. The
-// parts of the page that are built have their keys in common.json, with the text of the table.
+// Holds the words of the query log to WORDS, its table of words. The parts of the page that are
+// built have their keys in common.json, with the text of the table.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
@@ -8,9 +8,8 @@ import { pathOf, rcodeInfoKey } from "../../../features/query-log/path.ts"
 import { typeInfoKey } from "../../../lib/path-line.ts"
 import { english, laterWord } from "../../helpers.ts"
 
-// A copy of the table "Words on the screen" of the design page "The Query Log" of the console. The
-// design leaves this repository, so the test reads no page of it. A change of the
-// table changes the design page, this copy and common.json together.
+// The words of the Query log page. Each row is a key and its English text, and a key with "*"
+// stands for a family of keys. A change of a word changes this table and common.json together.
 const WORDS: readonly (readonly [string, string])[] = [
   ["queries.range.label", "Time range"],
   ["queries.range.1h", "Last hour"],

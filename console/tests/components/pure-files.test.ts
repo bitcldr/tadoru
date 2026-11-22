@@ -1,4 +1,4 @@
-// The rule "Code that Node runs" of the TypeScript style: node --test loads
+// The rule for code that Node runs: node --test loads
 // each pure file with the type stripping of Node, with no build step. So a
 // pure file imports its code with a relative path that ends in .ts, and
 // imports no React package, no .tsx file and no hook. An import type line is

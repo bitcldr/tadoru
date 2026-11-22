@@ -6,7 +6,7 @@ import { formatClock, formatDayClock } from "./format.ts"
 import type { Phrase } from "./phrase.ts"
 import type { LogRange } from "./polling/log-filters.ts"
 
-// A color of the design system, or none.
+// A color of the palette of the console (globals.css), or none.
 export type ResultColor = "crimson" | "ochre" | "pine" | null
 
 export type RowResult = Phrase & { color: ResultColor }

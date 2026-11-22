@@ -2,8 +2,8 @@
 // spanText, such as "23 h 56 min", and never as a count of seconds. A record line
 // keeps its TTL as a count of seconds, as a line of a zone file does. The rules are spanParts of
 // lib/format.ts and spanText of features/cache/view.ts, with their own tests, and
-// tests/features/cache/page.test.tsx holds the page. The words come from the copy of the table of
-// the design page "The Cache".
+// tests/features/cache/page.test.tsx holds the page. The words come from CACHE_WORDS, the table of
+// the words of the cache page.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 

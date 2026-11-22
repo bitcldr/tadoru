@@ -1,7 +1,5 @@
-// A copy of the tables "Words on the screen" of the design page "The This Node Page" of the
-// console. The design leaves this repository, so the tests read no page of it. A
-// change of the table changes the design page, this copy and common.json together. Each row is a
-// key of common.json and its English text.
+// The words of the This node form of the settings. Each row is a key of common.json and its English
+// text. A change of a word changes this table and common.json together.
 export const THIS_NODE_WORDS: readonly (readonly [string, string])[] = [
   ["settings.node.title", "This node"],
   ["settings.node.file", "node.toml of this node"],

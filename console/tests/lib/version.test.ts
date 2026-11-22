@@ -8,10 +8,8 @@ import type { Info } from "../../lib/api/info.ts"
 import { versionPhrase } from "../../lib/version.ts"
 import { english } from "../helpers.ts"
 
-// Rows of the table "Words on the screen" of the design page "The Shell" of the console: a key of
-// common.json and its English text. The tests read no page of the design, so the
-// rows are copied here. A change of the table changes the design page, this copy and common.json
-// together.
+// The words of the shell that this test uses. Each row is a key of common.json and its English
+// text. A change of a word changes this table and common.json together.
 const SHELL_WORDS: readonly (readonly [string, string])[] = [
   ["shell.version", "Version {{version}}"],
   ["shell.versionBuild", "Version {{version}} (build {{build}})"],

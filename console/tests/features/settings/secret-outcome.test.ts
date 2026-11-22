@@ -1,5 +1,4 @@
-// Each row of the table of answers of a secret (the design page "The New Settings" of the console,
-// "The secret").
+// Each answer to a change or a clear of a secret, and what the form does with it.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 

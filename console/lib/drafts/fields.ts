@@ -19,7 +19,7 @@ export type SettingsFile = "server" | "node" | "blocking"
 // `whole` is a whole number. `list` is a list of text, one entry on each
 // line. `ports` is exclude_ports: a number for one port, or text such as
 // 8000-8100 for a range. `table` is an array of tables, which the form shows
-// a list of entries, each edited in a dialog (C3). `access` is a list of
+// a list of entries, each edited in a dialog. `access` is a list of
 // addresses and subnets with deny entries that start with `!`, which the
 // form shows as rows of "Allow" and "Deny" (lib/drafts/access.ts). `set` is
 // a list of the closed words of `items.enum`, which the form shows as a check
