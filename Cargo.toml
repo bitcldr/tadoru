@@ -9,8 +9,8 @@ license = "Apache-2.0"
 repository = "https://github.com/bitcldr/tadoru"
 
 [workspace.dependencies]
-# Foundation (ADR-001). Protocol logic is always hand-rolled; these are the
-# runtime, TLS, and HTTP building blocks only.
+# Foundation. Protocol logic is always hand-rolled; these are the runtime, TLS, and HTTP building
+# blocks only.
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 log = "0.4"
@@ -24,23 +24,23 @@ metrics-exporter-prometheus = { version = "0.17", default-features = false, feat
 arc-swap = "1"
 socket2 = { version = "0.6", features = ["all"] }
 thiserror = "2"
-# The filesystem calls `std` does not expose: `openat` with `O_NOFOLLOW`, which is the only way
-# to walk a path without a link arriving between a check and an open (ADR-030). A safe wrapper,
-# so `unsafe_code = deny` stands. `process` is for `geteuid`, the service account that owns a
-# certificate file (ADR-059).
+# The filesystem calls `std` does not expose: `openat` with `O_NOFOLLOW`, which is the only way to
+# walk a path without a link arriving between a check and an open. A safe wrapper, so
+# `unsafe_code = deny` stands. `process` is for `geteuid`, the service account that owns a
+# certificate file.
 rustix = { version = "1", features = ["fs", "process"] }
-# Configuration is TOML text and the file set is deserialized into raw types
-# before being validated into domain types (ADR-012).
+# Configuration is TOML text and the file set is deserialized into raw types before being validated
+# into domain types.
 serde = { version = "1", features = ["derive"] }
 toml = "0.9"
-# Programmatic edits keep the comments and the layout somebody wrote
-# (`02-config-files.md`), which serializing a struct over the file cannot.
+# Programmatic edits keep the comments and the layout somebody wrote, which serializing a struct
+# over the file cannot.
 toml_edit = "0.23"
 # The command line: `--data-dir` and the `config` subcommands.
 clap = { version = "4", features = ["derive"] }
-# The management API (ADR-001 permits the HTTP stack; the DNS path stays clear of
-# it). `utoipa` derives the OpenAPI document from the handlers' own types, so the
-# schema cannot drift from the code.
+# The management API (a proven HTTP stack is allowed for it; the DNS path stays clear of it).
+# `utoipa` derives the OpenAPI document from the handlers' own types, so the schema cannot drift
+# from the code.
 axum = { version = "0.8", default-features = false, features = [
   "http1",
   "json",
@@ -53,14 +53,14 @@ tower-http = { version = "0.7", features = ["timeout"] }
 utoipa = { version = "6", features = ["axum_extras"] }
 serde_json = "1"
 # `http2` and `server-auto` for DNS over HTTPS, whose one listener speaks both versions and reads
-# which one from the first octets (`08-encrypted-transports/02-doh.md`).
+# which one from the first octets.
 hyper = { version = "1", features = ["http1", "http2", "server", "client"] }
 hyper-util = { version = "0.1", features = ["tokio", "server", "server-auto", "http1", "http2"] }
 # The body half of hyper 1, for reading one answer into a string. The command line is
 # the only client here, and its answers are small.
 http-body-util = "0.1"
 # The request, header and status types of DNS over HTTPS. hyper already brings this crate into the
-# lock, and `server` names it for the pure reader of a request (`08-encrypted-transports/02-doh.md`).
+# lock, and `server` names it for the pure reader of a request.
 http = "1"
 # The body type of a DNS over HTTPS answer. hyper already brings it into the lock.
 bytes = "1"
@@ -72,44 +72,43 @@ tempfile = "3"
 # Transaction identifiers must be unpredictable (RFC 5452 section 9.2), so this
 # is a security dependency rather than a convenience one.
 rand = "0.9"
-# Hashing a configuration generation's files, so a truncated one is not
-# activated. RustCrypto, which is what ADR-001 allows.
+# Hashing a configuration generation's files, so a truncated one is not activated. RustCrypto, a
+# proven stack, which the rule for dependencies allows.
 sha2 = "0.10"
 # The base64 of a digest, in the test that the policy of the console holds each inline script.
 # `metrics-exporter-prometheus` already brings this version into the lock.
 base64 = "0.22"
-# Passwords are hashed with argon2id, which is deliberately slow
-# (`docs/03-config-store-and-api/10-auth-tokens.md`). RustCrypto again.
+# Passwords are hashed with argon2id, which is deliberately slow. RustCrypto again.
 argon2 = "0.6"
 # Comparing a secret without leaking how much of it matched.
 subtle = "2"
-# State is SQLite (ADR-012). `bundled` compiles SQLite into the binary, so a
-# deployment needs no system library and every install runs one known version.
+# State is SQLite. `bundled` compiles SQLite into the binary, so a deployment needs no system
+# library and every install runs one known version.
 rusqlite = { version = "0.37", features = ["bundled", "backup"] }
-# One archive per backup (`docs/03-config-store-and-api/14-backup-restore.md`).
-# `tar` writes the entries and `flate2` compresses the stream.
+# One archive per backup. `tar` writes the entries and `flate2` compresses the stream.
 tar = "0.4"
 flate2 = "1"
 # A checksum per file in the archive. Faster than SHA-256 over a multi-gigabyte
 # database, which is the size a backup reaches.
 blake3 = "1"
-# The secrets in an archive are encrypted, because an archive travels. RustCrypto,
-# which is what ADR-001 allows.
+# The secrets in an archive are encrypted, because an archive travels. RustCrypto, a proven stack,
+# which the rule for dependencies allows.
 chacha20poly1305 = "0.11"
-# The reader of a PKCS #12 file in `config/src/pkcs12.rs` (ADR-343). The format logic is ours, and
-# these give its parts, which ADR-001 allows: the types of the file and its KDF, the MAC, and the
-# types of the schemes. Each one is a release. A move to another line is a task of its own, with an
-# ADR (point 4 of ADR-343). `pkcs5` reads only the IV of a cipher that rule 5 names, and takes no
-# feature: `3des` slices the IV of Triple DES of PBES2 without a check of its length.
+# The reader of a PKCS #12 file in `config/src/pkcs12.rs`. The format logic is ours, and these give
+# its parts, which the rule for dependencies allows: the types of the file and its KDF, the MAC, and
+# the types of the schemes. Each one is a release. A move to another line is a task of its own,
+# which runs the tests of each rule and both fuzz targets again. `pkcs5` reads only the IV of a
+# cipher that rule 5 names, and takes no feature: `3des` slices the IV of Triple DES of PBES2
+# without a check of its length.
 pkcs12 = { version = "0.1.0", default-features = false, features = ["kdf"] }
 pkcs5 = { version = "0.7.1", default-features = false }
 hmac = "0.12.1"
 sha1 = "0.10.7"
 der = { version = "0.7.10", features = ["alloc", "oid"] }
 spki = "0.7.3"
-# The decryption of a safe and of a key (task 12 of the reader). PBKDF2 runs here rather than
-# inside `pkcs5`, whose derived key has no wiping drop. The feature `zeroize` wipes each key
-# schedule and the state of CBC when they drop.
+# The decryption of a safe and of a key. PBKDF2 runs here rather than inside `pkcs5`, whose derived
+# key has no wiping drop. The feature `zeroize` wipes each key schedule and the state of CBC when
+# they drop.
 pbkdf2 = "0.12.2"
 aes = { version = "0.8.4", features = ["zeroize"] }
 cbc = { version = "0.1.2", features = ["zeroize"] }
@@ -119,22 +118,20 @@ rc2 = { version = "0.8.1", features = ["zeroize"] }
 # that no exporter writes.
 cms = "0.2.3"
 
-# Benchmarks, for a question about a data structure rather than about a server
-# (`docs/04-blocking-and-first-deploy/14-benchmark-harness.md`). Development only, and
-# without the plotting features: the console output is what a record quotes.
+# Benchmarks, for a question about a data structure rather than about a server. Development only,
+# and without the plotting features: the console output is what a record quotes.
 criterion = { version = "0.8", default-features = false, features = [
   "cargo_bench_support",
 ] }
 
 # The count of allocations in a test, which a counting global allocator of our own would need
-# `unsafe` for, and the workspace denies it (decision 869). Development only, in heap-testing mode:
-# the test reads the totals of one profiler and nothing is written to a file.
+# `unsafe` for, and the workspace denies it. Development only, in heap-testing mode: the test reads
+# the totals of one profiler and nothing is written to a file.
 dhat = "0.3"
 
-# TLS for fetching a blocklist over HTTPS (ADR-001 names rustls). `ring` rather than the
-# default provider, because ADR-001 names ring for crypto primitives. `tokio-rustls` is the
-# stream, and the platform's own trust store is what a homelab with a private root needs
-# (`04-blocking-and-first-deploy/01-blocklist-engine.md`).
+# TLS for fetching a blocklist over HTTPS: rustls is the TLS stack of the server. `ring` rather than
+# the default provider, because ring is the one provider of crypto primitives. `tokio-rustls` is the
+# stream, and the platform's own trust store is what a homelab with a private root needs.
 rustls = { version = "0.23", default-features = false, features = [
   "ring",
   "std",
@@ -150,48 +147,46 @@ rustls-native-certs = "0.8"
 # paths on Linux, at the versions it already brings (`crates/config/src/trust_store.rs`).
 rustls-pki-types = { version = "1", features = ["std"] }
 openssl-probe = "0.2"
-# Wipes the master secret of a stored TLS session when the store drops it (ADR-175). rustls already
-# builds it, so the build gains no crate.
+# Wipes the master secret of a stored TLS session when the store drops it. rustls already builds it,
+# so the build gains no crate.
 zeroize = "1.9"
-# QUIC for DNS over QUIC and DNS over HTTP/3 (ADR-001 names quinn). No default features, so
-# `ring` stays the one crypto provider and no platform verifier or logging bridge comes in.
+# QUIC for DNS over QUIC and DNS over HTTP/3: quinn is the QUIC stack of the server. No default
+# features, so `ring` stays the one crypto provider and no platform verifier or logging bridge comes
+# in.
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
-# HTTP/3 over quinn, for DNS over HTTPS on HTTP/3 (ADR-001 names h3). Both are still at 0.0, where
-# every release can break the API, so a caret already holds each to the one version. The HTTP/3
-# tests hold their behavior.
+# HTTP/3 over quinn, for DNS over HTTPS on HTTP/3: h3 is the HTTP/3 stack. Both are still at 0.0,
+# where every release can break the API, so a caret already holds each to the one version. The
+# HTTP/3 tests hold their behavior.
 h3 = "0.0.8"
 h3-quinn = { version = "0.0.10", default-features = false }
-# The DNSSEC signature check and the DS digest (ADR-046,
-# `07-dnssec-validation/02-signature-validation.md`). The version `rustls` locks, so the build holds
-# one ring. In `resolver`, `crates/resolver/src/crypto.rs` is the only file that names it. `acme`
-# signs its requests with it and hashes with it (`08-encrypted-transports/06-acme.md`).
-# `alloc` is what RSA needs, and nothing else is asked for. `rustls` turns on the defaults of the same
-# ring, so the build holds them anyway. This line says what the check needs.
+# The DNSSEC signature check and the DS digest. The version `rustls` locks, so the build holds one
+# ring. In `resolver`, `crates/resolver/src/crypto.rs` is the only file that names it. `acme` signs
+# its requests with it and hashes with it. `alloc` is what RSA needs, and nothing else is asked for.
+# `rustls` turns on the defaults of the same ring, so the build holds them anyway. This line says
+# what the check needs.
 ring = { version = "0.17", default-features = false, features = ["alloc"] }
-# The expiry date of the DoT certificate, for the health report and its gauge. The server parses
-# no DER itself, and rcgen already brings this reader into the lock (ADR-061,
-# `08-encrypted-transports/01-dot.md`). No feature: the server reads a field and verifies nothing.
+# The expiry date of the DoT certificate, for the health report and its gauge. The server parses no
+# DER itself, and rcgen already brings this reader into the lock. No feature: the server reads a
+# field and verifies nothing.
 x509-parser = { version = "0.18", default-features = false }
-# The offset of the time zone of the machine, for `log_local_time` (ADR-339, "Local time" of
-# `11-console-parity/04-logs-and-stats.md`). `time` is in the lock already, through `x509-parser`.
-# The feature `local-offset` reads the zone through `localtime_r` and adds one small crate,
-# `num_threads`. No formatting feature: the log writes the time itself.
+# The offset of the time zone of the machine, for `log_local_time`. `time` is in the lock already,
+# through `x509-parser`. The feature `local-offset` reads the zone through `localtime_r` and adds
+# one small crate, `num_threads`. No formatting feature: the log writes the time itself.
 time = { version = "0.3", default-features = false, features = ["local-offset"] }
-# Whether the DoT certificate holds the host name and each address that discovery names
-# (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`). The version `rustls` locks,
-# so the build holds one. No crypto feature: the report reads names and verifies no signature.
+# Whether the DoT certificate holds the host name and each address that discovery of designated
+# resolvers names. The version `rustls` locks, so the build holds one. No crypto feature: the report
+# reads names and verifies no signature.
 webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["alloc"] }
 # A certificate for the tests of that fetch, which need a server they can trust. Development
 # only.
 rcgen = "0.14"
 
-# Pattern rules, which decide a name by its shape rather than by a list
-# (`docs/04-blocking-and-first-deploy/07-regex-rules.md`). This engine matches in time linear
-# in the length of the name whatever the pattern, so one line of a configuration file cannot
-# stop the server. A backtracking engine takes exponential time on a pattern such as `(a+)+b`.
-# A name is ASCII, so most of the Unicode tables are weight with nothing to match. Two of them
-# stay: `\w`, `\d` and `\b` are in the patterns people already wrote, and `(?i)` is what makes
-# a pattern case-insensitive. A refused `\w` would be a list an operator cannot carry over.
+# Pattern rules, which decide a name by its shape rather than by a list. This engine matches in time
+# linear in the length of the name whatever the pattern, so one line of a configuration file cannot
+# stop the server. A backtracking engine takes exponential time on a pattern such as `(a+)+b`. A
+# name is ASCII, so most of the Unicode tables are weight with nothing to match. Two of them stay:
+# `\w`, `\d` and `\b` are in the patterns people already wrote, and `(?i)` is what makes a pattern
+# case-insensitive. A refused `\w` would be a list an operator cannot carry over.
 regex = { version = "1", default-features = false, features = [
   "std",
   "perf",
@@ -199,9 +194,8 @@ regex = { version = "1", default-features = false, features = [
   "unicode-case",
 ] }
 
-# Filesystem events, so an edit made with an editor is noticed. Events are
-# hints: what decides is the hash of what is on disk when we look
-# (`docs/03-config-store-and-api/05-file-watcher.md`).
+# Filesystem events, so an edit made with an editor is noticed. Events are hints: what decides is
+# the hash of what is on disk when we look.
 notify = "8"
 
 # Internal crates

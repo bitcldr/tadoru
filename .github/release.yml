@@ -1,6 +1,5 @@
-# The groups of the notes that GitHub writes for a release (V6 of
-# docs/18-ops-polish/01-packaging-final.md). Each pull request carries the label of its type, as
-# "Tracking on GitHub" in AGENTS.md says. A change with none of these labels goes last.
+# The groups of the notes that GitHub writes for a release. Each pull request carries the label of
+# its type, as "Tracking on GitHub" in AGENTS.md says. A change with none of these labels goes last.
 changelog:
   exclude:
     labels: [duplicate, invalid, wontfix]

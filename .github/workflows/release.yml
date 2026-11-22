@@ -1,10 +1,10 @@
 name: Release
 
-# The release of one commit: docs/18-ops-polish/01-packaging-final.md and ADR-358. `plan` decides
-# whether this run may release and which commit and version, and builds the helper. `build` makes
-# the payload of both targets and the image on the self-hosted runner. `image`, `unit` and
-# `oldest-libc` test those bytes on amd64, and `arm64-emulated` the arm64 payload under emulation, on
-# the same runner. `publish` writes the release and the image from those bytes.
+# The release of one commit, built once and never replaced. `plan` decides whether this run may
+# release and which commit and version, and builds the helper. `build` makes the payload of both
+# targets and the image on the self-hosted runner. `image`, `unit` and `oldest-libc` test those
+# bytes on amd64, and `arm64-emulated` the arm64 payload under emulation, on the same runner.
+# `publish` writes the release and the image from those bytes.
 on:
   # A CI run of a push to main that passed. The run is in the context of the default branch, and
   # its commit is `workflow_run.head_sha`, never `github.sha` (G2).
@@ -62,7 +62,7 @@ jobs:
               || (github.event_name == 'workflow_run'
                   && github.event.workflow_run.event == 'push'
                   && github.event.workflow_run.conclusion == 'success')))
-    # The self-hosted runner, as every job of the release (ADR-374).
+    # The self-hosted runner, as every job of the release.
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 30
     permissions:
@@ -143,8 +143,8 @@ jobs:
       - name: Check the cargo configuration
         run: packaging/runner.sh cargo-config "$GITHUB_WORKSPACE"
 
-      # R3: the channel of rust-toolchain.toml, whatever the runner sets. `build` takes it from
-      # here, so it can select the toolchain before it reads a file of its checkout.
+      # The channel of rust-toolchain.toml, whatever the runner sets. `build` takes it from here, so
+      # it can select the toolchain before it reads a file of its checkout.
       - name: Install the toolchain
         id: toolchain
         run: |
@@ -218,8 +218,8 @@ jobs:
   build:
     name: build
     needs: plan
-    # R1: the self-hosted runner, with a read-only token. The build of both targets runs here,
-    # with no emulation (ADR-359).
+    # The self-hosted runner, with a read-only token. The build of both targets runs here, with no
+    # emulation.
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 90
     permissions:
@@ -312,10 +312,10 @@ jobs:
           echo "$want  $HELPER" | sha256sum --check --strict
           chmod 0755 "$HELPER"
 
-      # R3, with the two targets of the release. The channel is the one that `plan` read at the
-      # planned commit, so this step reads no file of the checkout. It comes before check-plan,
-      # whose `cargo metadata` would otherwise run the toolchain that the runner names. The helper
-      # checks later that rustc is the channel of rust-toolchain.toml.
+      # The channel of rust-toolchain.toml, with the two targets of the release. The channel is the
+      # one that `plan` read at the planned commit, so this step reads no file of the checkout. It
+      # comes before check-plan, whose `cargo metadata` would otherwise run the toolchain that the
+      # runner names. The helper checks later that rustc is the channel of rust-toolchain.toml.
       - name: Install the toolchain
         run: |
           set -euo pipefail
@@ -971,7 +971,7 @@ jobs:
           if [ "$without" = "no" ]; then
             echo "resolution needs AF_NETLINK here, and the unit refuses it" >&2
             echo "add the family back to packaging/tadoru.service and to its line in" >&2
-            echo "tadoru/tests/packaging.rs, and say so in 13-packaging-basics.md" >&2
+            echo "tadoru/tests/packaging.rs, and say why in the comment above it in the unit" >&2
             exit 1
           fi
           echo "resolution works without the family, which is why the unit refuses it"
@@ -1051,11 +1051,11 @@ jobs:
         if: always()
         run: packaging/runner.sh recover
 
-  # The arm64 payload under QEMU user emulation on the x86-64 runner (ADR-373). It proves the
-  # archive and its sum, the ELF machine of the binary, the exact version on glibc 2.31, that the
-  # image holds the archive binary, and that the image starts and answers. It does not prove the
-  # behavior of a native arm64 machine, the unit, the installer, port 53 with the capability, or
-  # the restart. check-payload and publication hold the image digest.
+  # The arm64 payload under QEMU user emulation on the x86-64 runner. It proves the archive and its
+  # sum, the ELF machine of the binary, the exact version on glibc 2.31, that the image holds the
+  # archive binary, and that the image starts and answers. It does not prove the behavior of a
+  # native arm64 machine, the unit, the installer, port 53 with the capability, or the restart.
+  # check-payload and publication hold the image digest.
   arm64-emulated:
     name: the arm64 payload runs under emulation
     needs: [plan, build]
@@ -1173,7 +1173,7 @@ jobs:
     # Each event that reaches here passed the condition of `plan`. A run by hand also needs its
     # input `publish`, which the other events do not carry.
     if: github.event_name == 'push' || github.event_name == 'workflow_run' || inputs.publish == true
-    # The self-hosted runner, with the write token there (ADR-374).
+    # The self-hosted runner, with the write token there.
     runs-on: [self-hosted, Linux, X64]
     # Above the sum of the step limits below (278), so each step, and the cleanup last, has its
     # time.
@@ -1264,7 +1264,7 @@ jobs:
           POLICY: /etc/containers/policy.json
         run: |
           set -euo pipefail
-          setup="Set it up as 'The self-hosted runner' in server/18-ops-polish/01-packaging-final.md of bitcldr/tadoru-docs says"
+          setup="Build skopeo 1.13.3 from its tag v1.13.3 with DISABLE_CGO=1 and an empty GIT_COMMIT, install it at $SKOPEO as root with mode 0755, and put the policy of containers at $POLICY"
           if [ ! -f "$SKOPEO" ] || [ -L "$SKOPEO" ]; then
             echo "::error::skopeo 1.13.3 is missing at $SKOPEO. $setup"
             exit 1

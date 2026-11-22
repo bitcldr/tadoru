@@ -1,7 +1,7 @@
 # The server under test. `bench/run.sh` copies this file, so edit the copy for one run and this one
 # for every run.
 #
-# See docs/04-blocking-and-first-deploy/14-benchmark-harness.md.
+# See manual/server/benchmarks.md.
 
 # Where it answers. The port is above 1024, so the run needs no privilege and no capability.
 # `run.sh --listen` rewrites this line for a run from a second machine.

@@ -1,5 +1,5 @@
-# A move of this pin checks that std still drops the handle of a thread after the destructors of
-# its thread-locals, which the panic hook of `tadoru/src/logging/errors.rs` relies on (ADR-327).
+# A move of this pin checks that std still drops the handle of a thread after the destructors of its
+# thread-locals, which the panic hook of `tadoru/src/logging/errors.rs` relies on.
 [toolchain]
 channel = "1.100.0"
 components = ["clippy", "rustfmt"]

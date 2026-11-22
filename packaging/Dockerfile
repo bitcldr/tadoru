@@ -1,18 +1,18 @@
 # The container image, built in three stages so the final one holds the binary and nothing else.
 #
-# See docs/04-blocking-and-first-deploy/13-packaging-basics.md. Read what that file says about the
-# listener before you run this. The default is 127.0.0.1:5300, and a published port on a bridge
-# network cannot reach loopback inside the container. Host networking is the deployment that works
-# today, and manual/server/install.md says what it costs.
+# Read what manual/server/install.md says about the listener before you run this. The default is
+# 127.0.0.1:5300, and a published port on a bridge network cannot reach loopback inside the
+# container. Host networking is the deployment that works today, and manual/server/install.md says
+# what it costs.
 
-# The web console, built from console/ and its lock file (ADR-351). The image never takes the
-# console/out/ of a checkout: .dockerignore keeps it out of the context, so the image embeds the
-# build of this stage alone. The major of Node is the one of mise.toml at the root, and the tag
-# moves within that major, as rust:1-bookworm moves within Rust 1. pnpm is the version that
-# `packageManager` of console/package.json names, through corepack. Node stopped shipping corepack in
-# Node 25, so the stage installs a pinned corepack with npm, and the pin moves by hand.
-# tadoru/tests/packaging.rs holds both to mise.toml. The stage runs on the platform of the build,
-# so a build for amd64 and arm64 builds the console once: its files are the same for both.
+# The web console, built from console/ and its lock file. The image never takes the console/out/ of
+# a checkout: .dockerignore keeps it out of the context, so the image embeds the build of this stage
+# alone. The major of Node is the one of mise.toml at the root, and the tag moves within that major,
+# as rust:1-bookworm moves within Rust 1. pnpm is the version that `packageManager` of
+# console/package.json names, through corepack. Node stopped shipping corepack in Node 25, so the
+# stage installs a pinned corepack with npm, and the pin moves by hand. tadoru/tests/packaging.rs
+# holds both to mise.toml. The stage runs on the platform of the build, so a build for amd64 and
+# arm64 builds the console once: its files are the same for both.
 FROM --platform=$BUILDPLATFORM node:26-bookworm-slim AS console
 WORKDIR /src/console
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
@@ -46,12 +46,12 @@ ARG TADORU_COMMIT
 # whatever is newest on the day somebody builds it. The feature `console` embeds console/out/, so
 # `console_listen` can serve the console (manual/server/install.md).
 RUN cargo build --release --locked -p tadoru --bin tadoru --features console
-# The right to bind port 53, carried by the binary itself (ADR-062). Docker gives a capability to
-# root alone and never as an ambient one, so `--cap-add NET_BIND_SERVICE` does not reach uid 65532,
-# and on host networking the host's limit of port 1024 applies. A file capability is raised at
-# exec while the container's bounding set holds it, and Docker's default set does. A container
-# started with `--cap-drop ALL` must add NET_BIND_SERVICE back, or the binary does not start.
-# Found by the packaging workflow, which had never passed its port 53 step.
+# The right to bind port 53, carried by the binary itself. Docker gives a capability to root alone
+# and never as an ambient one, so `--cap-add NET_BIND_SERVICE` does not reach uid 65532, and on host
+# networking the host's limit of port 1024 applies. A file capability is raised at exec while the
+# container's bounding set holds it, and Docker's default set does. A container started with
+# `--cap-drop ALL` must add NET_BIND_SERVICE back, or the binary does not start. Found by the
+# packaging workflow, which had never passed its port 53 step.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends libcap2-bin \
  && setcap cap_net_bind_service=+ep target/release/tadoru \

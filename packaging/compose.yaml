@@ -3,7 +3,7 @@
 # Run it from this directory, because compose resolves every relative path in here against this
 # file rather than against where you stand.
 #
-# See docs/04-blocking-and-first-deploy/13-packaging-basics.md.
+# See manual/server/install.md.
 
 services:
   tadoru:

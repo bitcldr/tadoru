@@ -107,9 +107,8 @@ jobs:
           rustup toolchain install "$channel" --profile minimal
           echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
 
-      # The four files the design names (`docs/04-blocking-and-first-deploy/01-blocklist-engine.md`).
-      # `--fail` so a 404 or a 503 stops the job here rather than making the test say the list
-      # is empty.
+      # The four files that the test reads. `--fail` so a 404 or a 503 stops the job here rather
+      # than making the test say the list is empty.
       - name: Fetch the lists
         run: |
           set -euo pipefail
@@ -121,8 +120,9 @@ jobs:
           curl -sS --fail --retry 3 -o lists/oisd-domainswild.txt https://small.oisd.nl/domainswild
           curl -sS --fail --retry 3 -o lists/oisd-domainswild2.txt \
             https://small.oisd.nl/domainswild2
-          # And the three Adblock lists, which `03-abp-syntax.md` reads. The AdGuard DNS filter
-          # is the one with the rare shapes in it: exceptions, `$badfilter`, regular expressions.
+          # And the three Adblock lists, for the reader of the Adblock syntax. The AdGuard DNS
+          # filter is the one with the rare shapes in it: exceptions, `$badfilter`, regular
+          # expressions.
           curl -sS --fail --retry 3 -o lists/oisd-abp.txt https://small.oisd.nl/
           curl -sS --fail --retry 3 -o lists/hagezi-abp.txt \
             https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/pro.txt
@@ -144,11 +144,10 @@ jobs:
         run: cargo test -p blocklist --test adblock_lists -- --ignored --nocapture
 
       # Reads each address of the catalog of known lists with the fetcher of the server, and reads
-      # each body with the format and the limits of its entry
-      # (`docs/11-console-parity/02-allow-and-block-lists.md`, "The catalog", task 28). It names
-      # each list that is down or no longer reads, and it shows nothing about its license.
-      # `!cancelled()` so that a failed step before this one does not skip it. The output must
-      # say that the one test ran, so a name that matches nothing cannot pass.
+      # each body with the format and the limits of its entry. It names each list that is down or no
+      # longer reads, and it shows nothing about its license. `!cancelled()` so that a failed step
+      # before this one does not skip it. The output must say that the one test ran, so a name that
+      # matches nothing cannot pass.
       - name: Read the lists of the catalog
         if: ${{ !cancelled() }}
         run: |
@@ -183,18 +182,16 @@ jobs:
           echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
 
       # Asks each public forwarder of the catalog one question over each transport that the catalog
-      # lists (`docs/11-console-parity/05-resolver-and-forwarders.md`, task 20). It shows that an
-      # entry answers, and nothing about its policy.
+      # lists. It shows that an entry answers, and nothing about its policy.
       - name: Ask the public forwarders
         run: cargo test -p tadoru --test catalog_forwarders_answer -- --ignored --nocapture
 
-  # The three tests of the query log in memory that need root (decision 831): the test of the
-  # packaged service and the two tests on a small tmpfs. The job builds the binary from the source
-  # of the commit, installs the service on the runner with packaging/install.sh, and moves its
-  # listener to port 53. The runner is a dedicated machine that the maintainer can rebuild (the
-  # maintainer, 2026-11-20). The steps of the tests are those of the job `unit` of packaging.yml at
-  # 5781bd295, lines 633-726, less the condition of a release call, and with python3 for jq, which
-  # the runner lacks.
+  # The three tests of the query log in memory that need root: the test of the packaged service and
+  # the two tests on a small tmpfs. The job builds the binary from the source of the commit,
+  # installs the service on the runner with packaging/install.sh, and moves its listener to port 53.
+  # The runner is a dedicated machine that the maintainer can rebuild (the maintainer, 2026-11-20).
+  # The steps of the tests are those of the job `unit` of packaging.yml at 5781bd295, lines 633-726,
+  # less the condition of a release call, and with python3 for jq, which the runner lacks.
   #
   # The recovery of packaging/runner.sh comes first, before any other check, and again last,
   # whatever happened. The marker of a test install comes right before the installer, after a
@@ -592,15 +589,15 @@ jobs:
   # The night splits into three parts, one job each, so a job of a release waits for one part at a
   # time, not for the whole rotation. A part runs its targets side by side, 30 minutes each.
   #
-  # The corpus of each target stays on the runner, in ~/.cache/tadoru-fuzz-corpus/<target>, so
-  # each turn starts where the last one stopped. Not the cache of GitHub: that needs an upload and
-  # a download each night, and it shares 10 GB with the Rust caches of the gate. A directory per
+  # The corpus of each target stays on the runner, in ~/.cache/tadoru-fuzz-corpus/<target>, so each
+  # turn starts where the last one stopped. Not the cache of GitHub: that needs an upload and a
+  # download each night, and it shares 10 GB with the Rust caches of the gate. A directory per
   # target keeps its corpus when a new target moves the others to another night. After each run,
   # libFuzzer merges the corpus into a new directory that keeps only the inputs that add coverage,
   # and that directory takes its place. The job refuses to start while the whole directory holds
   # more than 4 GB, and it fails where a part ends above that size. So 4 GB is a threshold at the
-  # start of a part, not a cap: a part can grow the corpora past it ("The self-hosted runner" in
-  # docs/18-ops-polish/01-packaging-final.md says how to clear them by hand).
+  # start of a part, not a cap: a part can grow the corpora past it, and a person clears them by
+  # hand on the runner.
   fuzz-rotation:
     needs: smoke-fuzz
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.suite == 'all' || inputs.suite == 'fuzz-rotation') }}
@@ -1092,8 +1089,8 @@ jobs:
           echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
 
       # A pass of the watcher 10 bytes below the bound of 256 MiB, with a stop between the change of
-      # `blocking.toml` and its list (`docs/11-console-parity/02-allow-and-block-lists.md`, task 10d,
-      # review WP-K-002). It writes two sets of 256 MiB, so it is left out of `cargo test`.
+      # `blocking.toml` and its list. It writes two sets of 256 MiB, so it is left out of
+      # `cargo test`.
       - name: A list near the bound of the set survives a stop
         run: cargo test -p config --lib watcher::tests::owed::a_list_near_the_bound_of_the_set_survives_a_stop -- --ignored --exact --nocapture
 
@@ -1124,9 +1121,8 @@ jobs:
 
       # The test runs itself again in a user, network and mount namespace of its own, where every
       # lookup of the process reaches a fake DNS server, and checks that a forwarder that a SOCKS5
-      # proxy reaches by its name makes none (`docs/11-console-parity/08-outbound-proxy.md`, task
-      # 12a, review PF-P-001). A hosted Ubuntu runner needed a sysctl for user namespaces first.
-      # Debian 13 on the runner allows them, and the device tests of `ci.yml` prove it on each
-      # push. No job changes a setting of the kernel of the runner.
+      # proxy reaches by its name makes none. A hosted Ubuntu runner needed a sysctl for user
+      # namespaces first. Debian 13 on the runner allows them, and the device tests of `ci.yml`
+      # prove it on each push. No job changes a setting of the kernel of the runner.
       - name: A named forwarder makes no lookup
         run: cargo test -p resolver --lib named::a_named_upstream -- --ignored --nocapture

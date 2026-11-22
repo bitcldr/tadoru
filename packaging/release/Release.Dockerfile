@@ -1,6 +1,5 @@
-# The image of a release (ADR-359). It compiles nothing: it copies the two binaries of the release
-# build into the runtime layout of packaging/Dockerfile, so the image runs the very binary of each
-# archive. See "The build", step 5, in docs/18-ops-polish/01-packaging-final.md.
+# The image of a release. It compiles nothing: it copies the two binaries of the release build into
+# the runtime layout of packaging/Dockerfile, so the image runs the very binary of each archive.
 #
 # The context is a directory that holds `tadoru-amd64` and `tadoru-arm64`, each taken from its
 # release archive. `release.yml` builds it with `--provenance=false --sbom=false`, one image name,
@@ -21,8 +20,8 @@ RUN apt-get update \
  && mkdir -p /seed/data /seed/run/tadoru
 ARG TARGETARCH
 COPY tadoru-${TARGETARCH} /tadoru
-# The right to bind port 53, carried by the binary itself (ADR-062). packaging/Dockerfile says why
-# a capability of the container does not reach uid 65532.
+# The right to bind port 53, carried by the binary itself. packaging/Dockerfile says why a
+# capability of the container does not reach uid 65532.
 RUN setcap cap_net_bind_service=+ep /tadoru \
  && getcap /tadoru
 

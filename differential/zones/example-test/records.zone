@@ -1,5 +1,5 @@
-; The parent zone of the differential test against BIND. Each group of lines is one case of
-; docs/09-authoritative-zones/01-zone-lookup.md, and questions.txt asks about each of them.
+; The parent zone of the differential test against BIND. Each group of lines is one case of the
+; lookup in a zone, and questions.txt asks about each of them.
 $TTL 300
 @          IN SOA   ns1 admin ( 1 3600 600 604800 300 )
 @          IN NS    ns1

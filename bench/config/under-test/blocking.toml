@@ -1,5 +1,4 @@
-# Three real lists, read from files rather than fetched. See
-# docs/04-blocking-and-first-deploy/14-benchmark-harness.md.
+# Three real lists, read from files rather than fetched. See manual/server/benchmarks.md.
 #
 # `bench/run.sh` copies the files into `blocklists/` inside the scratch config root, because a
 # source path is read from the config root and a symbolic link along the way is refused. The lists

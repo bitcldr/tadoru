@@ -1,7 +1,6 @@
 #!/bin/sh
 #
 # The guards, the recovery and the cleanup of the jobs that test a release on the self-hosted runner.
-# See "The self-hosted runner" in docs/18-ops-polish/01-packaging-final.md.
 #
 #   packaging/runner.sh tools NAME...            each NAME is on the PATH
 #   packaging/runner.sh disk MIN_GB DIR...       the file system of each DIR has MIN_GB free
@@ -36,9 +35,9 @@ root=${TADORU_RUNNER_ROOT:-}
 key=org.tadoru.test
 repository=tadoru-test
 marker="$root/etc/tadoru-packaging-test"
-# The marker of decision 822, which allows the destructive host tests, and the directory of the
-# root tests: the record that a test made that marker, and the mount point of the small tmpfs. The
-# paths are fixed, so a recovery finds what a killed job left.
+# The marker of a disposable test host, which allows the destructive host tests, and the directory
+# of the root tests: the record that a test made that marker, and the mount point of the small
+# tmpfs. The paths are fixed, so a recovery finds what a killed job left.
 disposable="$root/etc/tadoru-disposable-test-host"
 scratch="$root/var/lib/tadoru-root-tests"
 record="$scratch/disposable-test-host"
@@ -598,7 +597,7 @@ tmpfs() {
 
 emulation() {
     [ $# -eq 1 ] || fail "usage: runner.sh emulation IMAGE"
-    setup="this runner cannot run arm64 programs. Set up QEMU user emulation as 'The self-hosted runner' in docs/18-ops-polish/01-packaging-final.md says"
+    setup="this runner cannot run arm64 programs. Register QEMU user emulation for arm64 in binfmt_misc, with the flag F, and keep it over a reboot"
     entry="$root/proc/sys/fs/binfmt_misc/qemu-aarch64"
     [ -f "$entry" ] || fail "$setup: there is no $entry"
     [ "$(sed -n 1p "$entry")" = enabled ] || fail "$setup: qemu-aarch64 is not enabled"

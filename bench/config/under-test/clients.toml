@@ -1,5 +1,5 @@
 # Two groups, which is what says whether one search per source costs anything. See
-# docs/04-blocking-and-first-deploy/14-benchmark-harness.md.
+# manual/server/benchmarks.md.
 #
 # The generator is one address, so it lands in one group. Run once with the generator in `one` and
 # once in `five` to measure the difference. `run.sh --group` rewrites the client below.
