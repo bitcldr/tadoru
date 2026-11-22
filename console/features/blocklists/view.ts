@@ -48,7 +48,7 @@ export type AcceptOf = { kind: "accept"; checksum: string } | { kind: "no-checks
 export type PassToast = Phrase & {
   toast: "saved" | "info" | "failed"
   problem: Problem | null
-  detail: Phrase | string | null
+  detail: Phrase | string | readonly (Phrase | string)[] | null
 }
 
 const STATE_COLORS: Readonly<Record<string, StateWord["color"]>> = {
@@ -335,15 +335,17 @@ export function unreachedPhrase(last: LastAttempt | undefined | null): Phrase | 
   return { key: `blocklists.unreached.${UNREACHED.has(kind) ? kind : "other"}`, values: { kind } }
 }
 
-// Why the last pass kept nothing, as one line: the problem of the server
-// for an admin, which then names the address and the reason. Every other
-// role reads the words of the server for the kind, so the console gives its
-// own words of the kind in their place. A pass with no kind, such as a gate
-// that refused the body, gives the problem of the server to every role.
-export function failureLine(last: LastAttempt | undefined | null, role: Role): Phrase | string | null {
+// Why the last pass kept nothing: the words of its kind, and for an admin
+// the problem of the server under them, which names the address and the
+// reason. Every other role reads the words of the server for the kind in the
+// problem, so the console gives its own words of the kind alone. A pass with
+// no kind, such as a gate that refused the body, gives the problem of the
+// server to every role. The row and the toast after a pass use it.
+export function failureLines(last: LastAttempt | undefined | null, role: Role): (Phrase | string)[] {
   const kind = unreachedPhrase(last)
-  if (kind !== null && role !== "admin") return kind
-  return last?.problem || kind
+  const text = last?.problem || null
+  if (kind === null) return text === null ? [] : [text]
+  return role === "admin" && text !== null ? [kind, text] : [kind]
 }
 
 // The lines under a row, only those that apply, in this order: why the last
@@ -355,9 +357,9 @@ export function failureLine(last: LastAttempt | undefined | null, role: Role): P
 export function rowLines(source: SourceReport, role: Role): RowLine[] {
   const lines: RowLine[] = []
   const last = source.last_attempt
-  const kind = unreachedPhrase(last)
-  if (kind !== null) lines.push({ kind: "phrase", ...kind, color: null })
-  if (last?.problem && (kind === null || role === "admin")) lines.push({ kind: "server", text: last.problem })
+  for (const line of failureLines(last, role)) {
+    lines.push(typeof line === "string" ? { kind: "server", text: line } : { kind: "phrase", ...line, color: null })
+  }
   if (last?.same_body_as) {
     lines.push({ kind: "phrase", key: "blocklists.sameAs", values: { id: last.same_body_as }, color: null })
   }
@@ -453,10 +455,14 @@ function sentence(text: string): string {
 // The states of a pass that did not take a new body.
 const FAILED_ATTEMPTS = new Set(["refused", "unreachable", "failed"])
 
+function orNone(lines: (Phrase | string)[]): (Phrase | string)[] | null {
+  return lines.length > 0 ? lines : null
+}
+
 // The toast after a refresh or an accept of the source `id`. A list that
 // serves with a pass that worked gives the `saved` toast. A list that keeps
 // its old copy, because the server refused the new body or did not reach
-// the host, gives the `info` toast with why (failureLine, by the role). So
+// the host, gives the `info` toast with why (failureLines, by the role). So
 // does a list that serves nothing, because the request worked and the list
 // did not. A pass that goes on gives the `info` toast.
 export function passPhrase(id: string, answer: PassAnswer, role: Role): PassToast {
@@ -471,7 +477,7 @@ export function passPhrase(id: string, answer: PassAnswer, role: Role): PassToas
       values: { id: source.id },
       toast: "info",
       problem: null,
-      detail: failureLine(last, role),
+      detail: orNone(failureLines(last, role)),
     }
   }
   if (source.state === "ok") {
@@ -488,7 +494,7 @@ export function passPhrase(id: string, answer: PassAnswer, role: Role): PassToas
     values: { id: source.id },
     toast: "info",
     problem: null,
-    detail: failureLine(last, role),
+    detail: orNone(failureLines(last, role)),
   }
 }
 
