@@ -6,8 +6,7 @@
 // lists that changed. The hook of a page keeps the state and runs the
 // effects. The sources of the Blocklists page are the case of one list, and
 // the Rules page has three. The devices page has the two lists of
-// clients.toml. The design is in docs/03-filter/02-blocklists.md,
-// under "Change the sources".
+// clients.toml.
 
 import type { Result } from "../api/client.ts"
 import type { Problem } from "../api/problem.ts"
@@ -33,14 +32,14 @@ import { sameValue } from "./values.ts"
 
 // One list of the draft. `name` is its key in the file, such as `source`.
 // `nameOf` names an entry in the review. `moves` is false for a list that
-// the console never reorders. `id` names the member that never
-// changes, where the list has one, for "Keep your list" (ADR-042.3).
+// the console never reorders. `id` names the member that never changes,
+// where the list has one, for "Keep your list".
 export type ListSpec = { name: string; nameOf: (entry: Entry) => string; moves: boolean; id?: string }
 
 // A read of another list that came over the edits. The rows and the review
-// keep the old base until the user picks a list (ADR-040.3). `keys` are the
-// keys that the read takes where the conflict ends with no pick: the key of
-// an equal entry of the old base, else a new key.
+// keep the old base until the user picks a list. `keys` are the keys that
+// the read takes where the conflict ends with no pick: the key of an equal
+// entry of the old base, else a new key.
 export type Theirs = {
   list: readonly Entry[]
   keys: readonly string[]
@@ -88,8 +87,8 @@ export type ListsState = {
   stale: boolean
   refusal: ListRefusal | null
   // The key and the body of the last dry run of the review. A save of the
-  // same body takes its key, so the server answers the check as it answers
-  // that save (ADR-036.2).
+  // same body takes its key, so the server answers the check as it
+  // answers that save.
   checked: Pending<ListsBody> | null
 }
 
@@ -299,8 +298,7 @@ export function rowsOf(state: ListsState, name: string): Row[] {
 // The refusal that the page shows above its lists, or null. A refusal whose
 // key names a row of a list shows under that row, so it does not show above
 // too. A key that names no row, such as after "Take the list of revision N"
-// of its list, shows above, so the words of the server stay in view
-// (ADR-040.6).
+// of its list, shows above, so the words of the server stay in view.
 export function refusalAbove(state: ListsState): ListRefusal | null {
   const refusal = state.refusal
   if (refusal === null || refusal.key === null) return refusal
@@ -329,8 +327,8 @@ export function startListsCheck(state: ListsState, random?: Random): ListsSave |
 }
 
 // The answer of the check, with the key of the entry that a refusal names by
-// its place in a sent list, or null. A 404 or a 405 means that the server has
-// no dry run, and gives no check (ADR-036.6).
+// its place in a sent list, or null. A 404 or a 405 means that the server
+// has no dry run, and gives no check.
 export function listsCheckOf(
   check: ListsSave,
   result: Result<CheckedChange>,
@@ -344,8 +342,8 @@ export function listsCheckOf(
 }
 
 // The state after the review closed with no save. A refusal of the check
-// that names an entry becomes the refusal of the page, so the row of that
-// entry shows the words of the server (ADR-040.6).
+// that names an entry becomes the refusal of the page, so the row of
+// that entry shows the words of the server.
 export function afterCheckClosed(state: ListsState, check: { check: Check; key: string | null } | null): ListsState {
   // The stale line belongs to the review, so it goes with it.
   const closed = { ...state, stale: false }
@@ -361,7 +359,7 @@ export function afterListsSave(
   outcome: SaveOutcome,
 ): { state: ListsState; notices: Notice[] } {
   const pending = pendingAfter(outcome, state.pending)
-  // Each outcome of a save removes the check (ADR-036.2).
+  // Each outcome of a save removes the check.
   const known = { ...state, pending, unknown: false, checked: null }
   switch (outcome.kind) {
     case "saved": {
@@ -404,7 +402,7 @@ export function afterListsSave(
 }
 
 // A read that lands while the review is open runs the check again, where the
-// draft can save. Else the run of the check ends (ADR-036.9).
+// draft can save. Else the run of the check ends.
 export function checkAfterRead(reviewing: boolean, state: ListsState): boolean {
   return reviewing && requestOf(state) !== null
 }

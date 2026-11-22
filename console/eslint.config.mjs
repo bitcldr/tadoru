@@ -1,9 +1,7 @@
-// The lint of the console (06-single-page-app.md, "The stack"): the recommended rules of
-// typescript-eslint, of React, of the hooks of React, of the routes of TanStack Router and of the
-// queries of TanStack Query (07-server-state.md), the recommended rules of accessibility of
-// jsx-a11y, and the rule of the layers of ADR-048 (01-architecture.md, "Layers of the code").
-// `pnpm lint` fails on a warning too, so a rule at warn stops a commit as an error does
-// (07-audit-fixes.md, task 14).
+// The lint of the console: the recommended rules of typescript-eslint, of React, of the hooks of
+// React, of the routes of TanStack Router and of the queries of TanStack Query, the recommended
+// rules of accessibility of jsx-a11y, and the rule of the layers of the code. `pnpm lint` fails on
+// a warning too, so a rule at warn stops a commit as an error does.
 import { join } from "node:path"
 
 import query from "@tanstack/eslint-plugin-query"
@@ -15,7 +13,8 @@ import react from "eslint-plugin-react"
 import reactHooks from "eslint-plugin-react-hooks"
 import tseslint from "typescript-eslint"
 
-// The features of ADR-048. A test makes sure that the folders of features/ are this list.
+// The features, each a folder of features/. A test makes sure that the folders of features/ are
+// this list.
 export const FEATURES = [
   "accounts",
   "blocklists",
@@ -45,8 +44,8 @@ export function layerZones(features) {
       except: [`./${feature}`],
       message: "A feature never imports another feature. Move the shared part to the core first.",
     })),
-    { target: CORE, from: "./features", message: "The core never imports a feature (ADR-048)." },
-    { target: ["./features", ...CORE], from: "./app", message: "Only app/ imports app/ (ADR-048)." },
+    { target: CORE, from: "./features", message: "The core never imports a feature." },
+    { target: ["./features", ...CORE], from: "./app", message: "Only app/ imports app/." },
   ]
 }
 
@@ -66,7 +65,7 @@ export function layersBlock({ root, features }) {
 
 export default defineConfig([
   // .next is a leftover of the Next.js build, in a checkout that once ran it. lib/api/gen is the
-  // output of the generator of the API client, which nobody edits (07-server-state.md). The
+  // output of the generator of the API client, which nobody edits. The
   // imports of tests/fixtures/layout resolve only in its own tree, and its test lints it alone.
   globalIgnores(["out/**", "dist/**", ".next/**", "lib/api/gen/**", "tests/fixtures/layout/**"]),
   tseslint.configs.recommended,
@@ -80,7 +79,7 @@ export default defineConfig([
   // A read takes the fetch, the clock and the deadline of a test as its last parameters: `send`,
   // `now` and `deadline`. They do not change what the read means, so they stay out of its key. The
   // rule skips these three names and still checks every other value of each query function, so a
-  // key that misses a real part of the read fails the lint (decision 891).
+  // key that misses a real part of the read fails the lint.
   {
     rules: {
       "@tanstack/query/exhaustive-deps": ["error", { allowlist: { variables: ["send", "now", "deadline"] } }],

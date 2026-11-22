@@ -1,6 +1,6 @@
 // The words of one row of the query log: its result, its record type, its
-// response code and its device. The rules are in docs/02-monitor/
-// 03-query-log.md. The component calls `t`, so this file gives no English.
+// response code and its device. The component calls `t`, so this file gives no
+// English.
 import type { Query } from "./api/queries.ts"
 import { formatClock, formatDayClock } from "./format.ts"
 import type { Phrase } from "./phrase.ts"

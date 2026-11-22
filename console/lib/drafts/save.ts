@@ -1,8 +1,7 @@
 // The guarded send of a settings form, of a rollback and of a change of a
 // zone: one try, and two resends with the same key and body while the outcome
 // is not known. The server hashes the key with the body, so a resend never
-// applies the change twice. The design is in docs/04-server/01-forms.md, under
-// "When the server refuses", and the rollback uses it too.
+// applies the change twice. The rollback uses it too.
 // The zones pages send their changes with sendKeyed.
 
 import type { Result } from "../api/client.ts"

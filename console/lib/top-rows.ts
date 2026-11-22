@@ -1,5 +1,4 @@
-// The rows of the top lists of names, devices and blocked names. The rules are in
-// docs/02-monitor/02-overview.md.
+// The rows of the top lists of names, devices and blocked names.
 import type { BlockedRank, Rank } from "./api/stats.ts"
 import { logHref } from "./polling/log-filters.ts"
 import type { OverviewRange } from "./polling/overview-range.ts"

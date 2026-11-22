@@ -1,4 +1,4 @@
-// The rules of a form drawer (components/forms/form-drawer.tsx, ADR-049).
+// The rules of a form drawer (components/forms/form-drawer.tsx).
 
 import type { Drawer } from "@base-ui/react/drawer"
 
@@ -28,12 +28,12 @@ export type CancelState = "idle" | "armed"
 // - "hold": the form sends, so nothing closes it, and Cancel does not arm.
 //   The outcome of the send decides whether the drawer closes.
 // - "back": the view shows second in the drawer, so the request goes back to
-//   the first view, and the drawer stays (ADR-070.3).
+//   the first view, and the drawer stays.
 export type CloseStep = "close" | "arm" | "discard" | "hold" | "back"
 
-// What a close by the user does in the view that the drawer shows
-// (ADR-070.3):
-// - "none": the view shows first, or alone. A close follows ADR-049.4.
+// What a close by the user does in the view that the drawer shows:
+// - "none": the view shows first, or alone. A close closes a form with no
+//   change at once, and arms Cancel in a form with a change.
 // - "back": the view shows second, such as a picker over the form that it
 //   fills, and loses nothing that the user typed. Each close goes back at
 //   once.
@@ -121,8 +121,8 @@ export type IdleWord = "cancel" | "back" | "close"
 // that loses something of its own on a close, such as a new token that the
 // server shows once, gives its own words. So does a view with `backLoses`,
 // whose armed button goes back and does not close: "Discard and go back",
-// with the line "Click again to go back without your changes." (ADR-070.3).
-// The feature keeps those words (ADR-070.4).
+// with the line "Click again to go back without your changes.". The feature
+// keeps those words.
 export type ArmedWords = { word: string; line: string }
 
 export const DISCARD_WORDS: ArmedWords = { word: "feedback.discardChanges", line: "feedback.discardAgain" }

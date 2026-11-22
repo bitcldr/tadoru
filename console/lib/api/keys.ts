@@ -1,6 +1,6 @@
-// The keys of the cache of queries, and what each change of the server does to them
-// (07-server-state.md, "Query keys" and "Changes"). Each key starts with the family of its routes,
-// so a reader can see it, and a prefix matches a family. No React here: a test runs it in Node.
+// The keys of the cache of queries, and what each change of the server does to them. Each key
+// starts with the family of its routes, so a reader can see it, and a prefix matches a family.
+// No React here: a test runs it in Node.
 import type { InfiniteData, QueryClient, QueryFilters, QueryKey } from "@tanstack/query-core"
 
 import * as session from "../session/store.ts"
@@ -40,8 +40,9 @@ export const keys = {
   cache: ["cache"],
   cacheName: (name: string) => ["cache", name],
   settings: (file: SettingsFile) => ["settings", file],
-  // A save of server.toml or of node.toml marks it: `in_use` follows server.toml, and the mark of
-  // decision 360 follows the proxy of node.toml.
+  // A save of server.toml or of node.toml marks it: `in_use` follows
+  // server.toml, and the mark on each profile, whether this node can reach it
+  // now, follows the proxy of node.toml.
   forwarderCatalog: ["forwarders", "catalog"],
   // Which secrets of the node are set. No answer holds a value.
   nodeSecrets: ["secrets", "node"],
@@ -123,7 +124,7 @@ const restart = (key: QueryKey, exact = true): Action => ({ do: "restart", key, 
 // A change that writes a revision: the History page reads its first page again.
 const newRevision = (): Action[] => [restart(keys.revisions)]
 
-// The actions of each change, as the table of 07-server-state.md, "Changes", gives them.
+// The actions of each change on the cache.
 export function afterChange(change: Change): Action[] {
   switch (change.kind) {
     case "settings": {

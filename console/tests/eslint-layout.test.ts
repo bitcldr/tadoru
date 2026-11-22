@@ -1,4 +1,4 @@
-// ADR-048: a feature never imports another feature, the core never imports a
+// A feature never imports another feature, the core never imports a
 // feature, and only app/ imports app/. import/no-restricted-paths holds the
 // rule. It skips an import that it cannot resolve, so a case that does not
 // resolve proves nothing. Each case of the fixture first makes sure that
@@ -29,8 +29,8 @@ const { FEATURES, layerZones, layersBlock } = (await import(
 const FIXTURE = join(ROOT, "tests", "fixtures", "layout")
 
 const FEATURE_ERROR = "A feature never imports another feature. Move the shared part to the core first."
-const CORE_ERROR = "The core never imports a feature (ADR-048)."
-const APP_ERROR = "Only app/ imports app/ (ADR-048)."
+const CORE_ERROR = "The core never imports a feature."
+const APP_ERROR = "Only app/ imports app/."
 
 // The message of a zone, without the words that the rule puts before it.
 function zoneMessage(message: Linter.LintMessage): string {

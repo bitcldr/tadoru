@@ -1,7 +1,6 @@
 // The rules of a settings form that are not one value and not one save: the
 // draft after each read, the count of changes, and the settings that the
-// table does not know. The design is in docs/04-server/01-forms.md, under
-// "The form".
+// table does not know.
 
 import type { Notice } from "../feedback/toast.ts"
 import type { Phrase } from "../phrase.ts"

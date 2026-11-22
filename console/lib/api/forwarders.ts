@@ -1,7 +1,7 @@
-// GET /api/forwarders/catalog: the public forwarders of "Add a public forwarder". The table is
-// built into the server, and `in_use` of each profile reads the running revision. The design is in
-// docs/07-parity/02-forwarders.md, under "The read". Tests give their own fetch as the last
-// parameter.
+// GET /api/forwarders/catalog: the public forwarders of "Add a public
+// forwarder". The table is built into the server, and `in_use` of each
+// profile reads the running revision. Tests give their own fetch as the
+// last parameter.
 import { call, type Result } from "./client.ts"
 import { readForwarderCatalog as readForwarderCatalogRoute } from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"

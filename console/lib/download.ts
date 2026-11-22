@@ -1,8 +1,8 @@
 // Saves a text or the bytes that the server gave as a file of the browser:
-// "Download zone file" and "Download the file" of a blocklist use it
-// (ADR-048.3). The text goes through a Blob and an object URL, and the
-// browser downloads the link by itself. So the policy of the server
-// (default-src 'self') does not meet it, and the text stays out of the cache.
+// "Download zone file" and "Download the file" of a blocklist use it. The
+// text goes through a Blob and an object URL, and the browser downloads the
+// link by itself. So the policy of the server (default-src 'self') does not
+// meet it, and the text stays out of the cache.
 
 // The parts of the page and of `URL` that the save uses. A test gives its own.
 export type DownloadWorld = {

@@ -6,7 +6,7 @@ import { useNodeName } from "@/hooks/use-node-name"
 const FOCUS_RING = "focus-visible:ring-ring/50 rounded-md outline-none focus-visible:ring-3"
 
 // The name of this node in the top bar, such as "Node dns1", in the place
-// where the node selector of phase 05 goes. A node with no name shows
+// where the node selector of a cluster goes. A node with no name shows
 // nothing. The box takes only the room that the page name and the blocking
 // switch leave, so in a full bar the name gives up its width first and ends
 // in an ellipsis. The keyboard and a tap reach it, and its tooltip holds the

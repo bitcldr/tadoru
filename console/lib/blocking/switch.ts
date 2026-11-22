@@ -1,7 +1,6 @@
 // The rules of the blocking switch in the top bar: the state with its end
-// time, the choices to turn blocking off, the countdown, the end time and the
-// words of the toast. The design is in docs/03-filter/01-blocking-switch.md,
-// and the setting off of blocking.toml in docs/07-parity/03-blocklists.md.
+// time, the choices to turn blocking off, the countdown, the end time and
+// the words of the toast.
 // The component calls `t`, so this file gives keys of common.json and no
 // English. Each time is in epoch milliseconds of the browser.
 import type { BlockingChange, BlockingState } from "../api/blocking.ts"
@@ -36,8 +35,8 @@ const HOUR_SECONDS = 3600
 // The Switch of an answer of the server. `now` is the time of the read. The
 // end comes from the time left, not from the clock of the server, so a wrong
 // browser clock does not move the end. The server rounds the time left down,
-// so an off with 0 seconds left ends within the second, and is on. A server
-// before 11.02 task 7 sends no `enabled`, so only `false` is the setting off.
+// so an off with 0 seconds left ends within the second, and is on. An older
+// server sends no `enabled`, so only `false` is the setting off.
 export function switchOf(state: BlockingState, now: number): Switch {
   const inner = innerOf(state, now)
   return state.enabled === false ? { kind: "setting-off", inner } : inner

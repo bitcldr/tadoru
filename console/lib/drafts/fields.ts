@@ -2,12 +2,11 @@
 // of server.toml and node.toml, and each single setting of blocking.toml.
 // An entry gives the place and the
 // kind of a field. The limits, the default, the closed words and the restart
-// mark come from the schema of the server at run time (rules.ts, ADR-031). A
-// test holds the names and the kinds to the schemas ServerPatch, NodePatch
-// and BlockingPatch of tests/fixtures/openapi.json. The label, the short text
-// and the help of a field are keys of common.json:
-// settingsFields.<file>.<key>.label, .short and .help. The design is in
-// docs/04-server/01-forms.md.
+// mark come from the schema of the server at run time (rules.ts). A test
+// holds the names and the kinds to the schemas ServerPatch, NodePatch and
+// BlockingPatch of tests/fixtures/openapi.json. The label, the short text and
+// the help of a field are keys of common.json:
+// settingsFields.<file>.<key>.label, .short and .help.
 
 import type { SecretName } from "../api/secrets.ts"
 import { formatBytes } from "../format.ts"
@@ -292,10 +291,10 @@ export const FIELDS: readonly Field[] = [
     text("http_client_header"),
     text("http_path"),
   ]),
-  // The proxy of the requests that the server makes for itself, which of
-  // them go through it, what goes direct, and its user (server 11.08 tasks 14
-  // and 15). The password of the user is the secret outbound_proxy_password,
-  // which SECRETS puts right after the user. A change applies with no restart.
+  // The proxy of the requests that the server makes for itself, which of them
+  // go through it, what goes direct, and its user. The password of the user is
+  // the secret outbound_proxy_password, which SECRETS puts right after the
+  // user. A change applies with no restart.
   ...section("node", "outboundProxy", [
     text("outbound_proxy"),
     set("outbound_proxy_for"),
@@ -309,17 +308,18 @@ export const FIELDS: readonly Field[] = [
     list("http3_listen"),
     text("tls_certificate_file"),
     text("tls_private_key_file"),
-    // A PKCS #12 file in place of the two PEM files (server 11.07 task 15). Its password is the
-    // secret tls_pkcs12_password, which SECRETS puts right after it.
+    // A PKCS #12 file in place of the two PEM files. Its password is
+    // the secret tls_pkcs12_password, which SECRETS puts right after
+    // it.
     text("tls_pkcs12_file"),
-    // A certificate that the server makes and signs itself, the last source of the certificate
-    // (server 11.07 task 18). It follows the PKCS #12 file and its password.
+    // A certificate that the server makes and signs itself, the last source of
+    // the certificate. It follows the PKCS #12 file and its password.
     flag("tls_self_signed"),
     text("tls_server_name"),
     flag("advertise_encrypted"),
-    // The page that a browser gets at the DoH path (server 11.07 task 4). It
-    // serves on the DoH listeners, the plain HTTP listener of a proxy and the
-    // Unix socket of http_socket.
+    // The page that a browser gets at the DoH path. It serves on the DoH
+    // listeners, the plain HTTP listener of a proxy and the Unix socket of
+    // http_socket.
     flag("http_help_page"),
     whole("quic_backlog"),
     whole("quic_idle_timeout_seconds", "seconds"),
@@ -334,8 +334,8 @@ export const FIELDS: readonly Field[] = [
     list("acme_http_listen"),
     list("acme_dns01_skip"),
   ]),
-  // The two switches of the log (server 11.04 tasks 12 and 13) follow the
-  // format of a line. A revision applies each one at once.
+  // The two switches of the log follow the format of a line. A revision
+  // applies each one at once.
   ...section("node", "logging", [
     choice("log_level"),
     choice("log_format"),
@@ -343,8 +343,8 @@ export const FIELDS: readonly Field[] = [
     flag("log_local_time"),
     text("metrics_listen"),
   ]),
-  // The file of the log, one for each day in logs/ of the state root (server
-  // 11.04 task 11). 0 days writes no file.
+  // The file of the log, one for each day in logs/ of the state root. 0 days
+  // writes no file.
   ...section("node", "logFile", [whole("log_file_days", "days"), whole("log_file_mib", "MiB")]),
   ...section("node", "clock", [
     whole("clock_grace_minutes", "minutes"),
@@ -357,20 +357,21 @@ export const FIELDS: readonly Field[] = [
   ...section("node", "diskAndApi", [
     whole("cache_snapshot_minutes", "minutes"),
     { ...list("console_listen"), readOnly: true },
-    // HTTP/3 on the UDP port of each address of console_listen, which a browser learns from the
-    // Alt-Svc of an answer over TCP (server 11.07 tasks 20 and 21). The console can change it,
-    // because the doors over TCP stay as they are.
+    // HTTP/3 on the UDP port of each address of console_listen, which a
+    // browser learns from the Alt-Svc of an answer over TCP. The
+    // console can change it, because the doors over TCP stay as they
+    // are.
     flag("console_http3"),
     { ...list("api_listen"), readOnly: true },
     access("api_trust"),
     text("api_client_header"),
   ]),
-  // Where the query log and the statistics live, and their room in memory
-  // (server 11.04 task 19). Both wait for a restart, so their schema carries
-  // x-restart (decision 361 places them here, beside the cache on the disk).
+  // Where the query log and the statistics live, and their room in memory. Both
+  // wait for a restart, so their schema carries x-restart and they stand here,
+  // beside the cache on the disk.
   ...section("node", "store", [choice("telemetry_storage"), whole("telemetry_memory_mib", "MiB")]),
-  // The check of a newer release on GitHub, about once a day, and whether a pre-release counts
-  // (server 11.09 task 7). Both are off by default, and a change applies at once.
+  // The check of a newer release on GitHub, about once a day, and whether a
+  // pre-release counts. Both are off by default, and a change applies at once.
   ...section("node", "updates", [flag("update_check"), flag("update_prereleases")]),
   // Off turns blocking off for every device, as a revision that a restart
   // keeps. The switch of the top bar is the other state, in memory.
@@ -378,7 +379,7 @@ export const FIELDS: readonly Field[] = [
   // file that names it.
   ...section("blocking", "enabled", [{ ...flag("enabled"), onIsDefault: true }]),
   // The two addresses show only while the draft holds the mode address
-  // (features/settings/blocking.ts, ADR-040.7).
+  // (features/settings/blocking.ts).
   ...section("blocking", "answer", [
     choice("mode"),
     text("block_v4"),

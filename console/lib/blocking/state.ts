@@ -10,9 +10,10 @@ import { type Result, unwrap } from "../api/client.ts"
 import { keys, startChange } from "../api/keys.ts"
 import { type Switch, switchOf } from "./switch.ts"
 
-// The Switch after a read. `changed` is true when a change set the state while the read ran. Then
-// the read drops its answer, because the answer can be older than the answer of the change
-// (ADR-020.2), and the query keeps `held`, the Switch of the change. A failed read throws its
+// The Switch after a read. `changed` is true when a change set the
+// state while the read ran. Then the read drops its answer, because the
+// answer can be older than the answer of the change, and the query
+// keeps `held`, the Switch of the change. A failed read throws its
 // Problem, so the query keeps its last Switch with the problem.
 export function takeRead(
   result: Result<BlockingState>,
@@ -41,11 +42,11 @@ export function switchQuery(send?: typeof fetch) {
 }
 
 // The change of the switch. It first stops the reads of the switch in flight, so none lands over
-// its answer (ADR-046.12). It keeps the session of its start, so an answer after a log out changes
-// nothing (startChange). A change that works sets the Switch of its answer, with no second read. A
-// failed change keeps the state, because the state on the server did not change, and reads the
-// switch again in place of the read that it stopped. The caller shows the Result in a toast, so the
-// change never throws.
+// its answer. It keeps the session of its start, so an answer after a log out changes nothing
+// (startChange). A change that works sets the Switch of its answer, with no second read. A failed
+// change keeps the state, because the state on the server did not change, and reads the switch
+// again in place of the read that it stopped. The caller shows the Result in a toast, so the change
+// never throws.
 export function switchChange(send?: typeof fetch) {
   return {
     mutationFn: (change: BlockingChange) => setBlockingState(change, send),

@@ -24,9 +24,9 @@ type FileFieldProps = {
 // The field of a text file: a button that opens a hidden file input, the
 // name and size of the chosen file, the help and the error. The caller gives
 // the label, the help, the bound and the error. The zones use it, and the
-// blocking lists will too (ADR-048.3). The input has no `accept` filter,
-// because text files have many names. Each error is a line with
-// role="alert", and the focus moves to the button.
+// blocking lists will too. The input has no `accept` filter, because text
+// files have many names. Each error is a line with role="alert", and the
+// focus moves to the button.
 export function FileField({ label, help, file, maxBytes, error, attempt, onChange, buttonRef }: FileFieldProps) {
   const { t, i18n } = useTranslation()
   const id = useId()

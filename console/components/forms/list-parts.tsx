@@ -58,8 +58,8 @@ type ReviewProps = {
   groups: ChangeGroup[]
   // The line under the title: what "Save changes" sends.
   about: string
-  // The line about the comments of the file (ADR-040.3), that of
-  // blocking.toml where the page gives none.
+  // The line about the comments of the file, that of blocking.toml
+  // where the page gives none.
   comments?: string
   // The line that asks for a pick while a read of another list waits.
   pickFirst: string
@@ -72,8 +72,8 @@ type ReviewProps = {
   saving: boolean
   unknown: boolean
   refusal: { problem: Problem; key: string | null } | null
-  // The dry run of the review, with the key of the entry that a refusal
-  // names, or null where the server has no dry run (ADR-036.6).
+  // The dry run of the review, with the key of the entry that a refusal names,
+  // or null where the server has no dry run.
   check: { check: Check; key: string | null } | null
   onOpen: () => void
   onClose: () => void
@@ -92,11 +92,11 @@ const TONES: Record<CheckTone, { icon: RemixiconComponentType; color: string }> 
 }
 
 // "Review and save" and its review in the form drawer: one line for
-// each change of each list, by entry, and the line about the comments of the
-// file (ADR-040.3). "Save changes" sends the list. A refusal at a place shows
-// the words of the server under the line of its entry, and any other one
-// above the list, with the file and the setting that it names. As it opens,
-// the review sends the dry run and shows its answer above the list, and a
+// each change of each list, by entry, and the line about the comments of
+// the file. "Save changes" sends the list. A refusal at a place shows the
+// words of the server under the line of its entry, and any other one above
+// the list, with the file and the setting that it names. As it opens, the
+// review sends the dry run and shows its answer above the list, and a
 // refusal of the check marks the line of its entry the same way. The answer
 // never locks "Save changes". The review opens from the save bar,
 // not from a form, so "Back" closes the drawer and the draft stays on the

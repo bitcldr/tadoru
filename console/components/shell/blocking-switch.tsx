@@ -26,9 +26,9 @@ const FOCUS_RING = "focus-visible:ring-ring/50 rounded-md outline-none focus-vis
 // turn blocking off from a menu, and on with one button. A viewer sees the
 // state and the countdown, with no menu and no button. At 360 px,
 // the words "Blocking on" and "Blocking off" are only for screen readers, and
-// the end time moves into the tooltip of the countdown. The design is in
-// docs/03-filter/01-blocking-switch.md. While the setting of blocking.toml
-// turns blocking off, SwitchSettingOff takes the place of the switch.
+// the end time moves into the tooltip of the countdown. While the setting of
+// blocking.toml turns blocking off, SwitchSettingOff takes the place of the
+// switch.
 //
 // After a change works, the focus moves to the control that took the place
 // of the old one: "Turn on" after a choice of the menu, the menu button after
@@ -225,8 +225,7 @@ function SwitchOff({
       {stale}
       <span className="flex items-center gap-1.5">
         {/* Under 640 px the word is gone, so the icon differs from the
-            shield of "on" in its shape too, not in its color alone
-            (03-design-system.md, "Color"). */}
+            shield of "on" in its shape too, not in its color alone. */}
         <RiShieldCrossLine aria-hidden="true" className="text-ochre size-4 shrink-0" />
         <span className="text-ochre max-sm:sr-only">{word}</span>
       </span>

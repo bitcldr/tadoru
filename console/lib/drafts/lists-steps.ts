@@ -106,8 +106,7 @@ export function listsStep(edit: ListsEdit, action: ListsAction): ListsStep {
       const answer = listsCheckOf(action.start, action.result)
       return still({ ...edit, check: answer.check === null ? null : { check: answer.check, key: answer.key } })
     }
-    // The review closed. A refusal of the check that names an entry goes to the row of that entry
-    // (ADR-040.6).
+    // The review closed. A refusal of the check that names an entry goes to the row of that entry.
     case "close":
       return still({ ...edit, draft: afterCheckClosed(draft, edit.check), check: null, reviewing: false })
     // The run of the check ends with the save, or with a read that leaves nothing to check. The

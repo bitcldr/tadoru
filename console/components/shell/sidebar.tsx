@@ -31,10 +31,10 @@ import { VersionLine } from "./version-line"
 // last. It is the inset sidebar of shadcn:
 // it sits on the gray of the sidebar, and the page sits beside it in a
 // rounded panel (SidebarInset in dashboard-frame.tsx). On a wide screen it
-// folds to a rail of icons (collapsible="icon", decision 319): the mark, the
-// icon of each page with its name in a tooltip, the icon of the help and the
-// first letter of the user. The group labels and the version hide. On a
-// narrow screen it opens as a sheet, and a move to a page closes the sheet.
+// folds to a rail of icons (collapsible="icon"): the mark, the icon of each
+// page with its name in a tooltip, the icon of the help and the first letter
+// of the user. The group labels and the version hide. On a narrow screen it
+// opens as a sheet, and a move to a page closes the sheet.
 // The leave guard asks before a move while the page holds changes that are
 // not saved.
 export function ShellSidebar({ session }: { session: Session }) {

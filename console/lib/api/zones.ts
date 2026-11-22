@@ -1,10 +1,8 @@
 // The zone routes: list, read, add, remove and change a zone, read its
 // records in pages and change them, export it as a zone file, and freeze and
 // thaw it. Also make a zone from a zone file, replace the records of one, and
-// import the records of a zone file into one.
-// The design is in docs/06-serve/01-zones.md and 02-zone-files-and-stubs.md.
-// The client sends the forgery token. Tests give their own fetch as the last
-// parameter.
+// import the records of a zone file into one. The client sends the forgery
+// token. Tests give their own fetch as the last parameter.
 import type { QueryFunctionContext } from "@tanstack/query-core"
 
 import { call, type Result, unwrap } from "./client.ts"

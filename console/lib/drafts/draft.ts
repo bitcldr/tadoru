@@ -1,7 +1,6 @@
 // The draft of a settings form: the copy that the form read, the edits of the
 // user, and the last save with no known outcome. From these come the changes,
-// the body of the PATCH, the review list and the field of a problem. The
-// design is in docs/04-server/01-forms.md, under "The draft".
+// the body of the PATCH, the review list and the field of a problem.
 
 import type { Problem } from "../api/problem.ts"
 import type { SettingsBody, SettingValue } from "../api/settings.ts"
@@ -148,7 +147,7 @@ export function restartPhrase(changes: readonly Change[]): Phrase | null {
 // the form. A problem that names another file gives null too. A name that no
 // editable field of the file holds gives null. A scope keeps only the fields
 // of its keys: a member of an entry with the name of a single setting, such
-// as mode of a pattern, is no field of the Rules page (ADR-040.6).
+// as mode of a pattern, is no field of the Rules page.
 export function fieldOfProblem(
   file: SettingsFile,
   problem: Pick<Problem, "setting" | "file">,
@@ -164,8 +163,8 @@ export function fieldOfProblem(
 
 // The revision that an ETag names, for the merge and the toasts alone:
 // "41.9f86d081884c7d659a2feaa0c55ad015" gives 41. The server writes
-// "<revision>.<record>", with 32 lowercase hexadecimal digits of the record
-// (contract 2, ADR-029). Any other tag gives null, a bare revision such as
+// "<revision>.<record>", with 32 lowercase hexadecimal digits of the
+// record (contract 2). Any other tag gives null, a bare revision such as
 // "41" too. The server writes the revision as a u64, and Number rounds one
 // above 2^53. The number is for display and comparison alone. The console
 // never sends it back, and If-Match takes the tag as it came.

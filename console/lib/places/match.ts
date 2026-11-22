@@ -1,6 +1,5 @@
-// The match of the search box: which places a query finds, in what order,
-// and in which group. The design is in docs/01-foundation/09-search.md,
-// under "The match".
+// The match of the search box: which places a query finds, in what order, and
+// in which group.
 
 import { type Prepared, prepare, single } from "fuzzysort"
 
@@ -39,7 +38,7 @@ const HELP_LEAST = 3
 // the letters run together, and 0.4 or less where they hide inside words.
 // So a fuzzy match counts from 0.5. A group keeps its best ten fuzzy
 // matches, which cuts the long tail of a short query, such as the 21 of
-// "aa". docs/01-foundation/09-search.md gives the counts.
+// "aa".
 const FUZZY_LEAST = 0.5
 const FUZZY_LIMIT = 10
 

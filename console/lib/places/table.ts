@@ -1,8 +1,8 @@
 // The places that the search box of the shell opens: each page of the
 // sidebar, Your account, the tabs of the pages, each setting of the
-// settings forms with each secret of This node, and each zone of the server. A label is the key of common.json that the page itself
-// shows, so the box and the page say the same thing. The design is in
-// docs/01-foundation/09-search.md, under "The places".
+// settings forms with each secret of This node, and each zone of the
+// server. A label is the key of common.json that the page itself shows,
+// so the box and the page say the same thing.
 
 import type { Translate } from "../feedback/problem-message.ts"
 import { FIELDS, SECRETS, type SettingsFile, TABS } from "../drafts/fields.ts"

@@ -13,9 +13,9 @@ declare module "@tanstack/query-core" {
   }
 }
 
-// The defaults of 07-server-state.md, "Queries".
-// - No retry of a read: a failed read shows its error and "Try again". No resend of a change: the
-//   resends of a save are the rules of ADR-023.
+// The defaults of the cache of queries.
+// - No retry of a read: a failed read shows its error and "Try again". No resend of a change: a
+//   save makes its own resends (sendGuarded).
 // - No read on focus or on reconnect. A page reads on open, on "Read again" and on its poll.
 // - networkMode "always": a read or a change while the browser says "offline" still goes out, and
 //   gives the network problem, so a save never waits.

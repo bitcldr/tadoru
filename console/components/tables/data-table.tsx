@@ -14,8 +14,9 @@ export type ColumnClass = { head?: string; cell?: string }
 export type PhoneLayout = "stack" | "keep"
 
 // The padding of the header and of the cells. "row": a row of data, 40 px high with one line of
-// text, in the 36 to 40 px of 03-design-system.md ("Layout"), and higher where a cell wraps. "list": a short list in a panel, such as a top list of the
-// overview. "line": a row whose class sets its height, such as a row of a virtual table.
+// text, in the 36 to 40 px of a row of the design system, and higher where a cell wraps.
+// "list": a short list in a panel, such as a top list of the overview. "line": a row whose
+// class sets its height, such as a row of a virtual table.
 export type TableSize = "row" | "list" | "line"
 
 const SIZE: Readonly<Record<TableSize, { headRow: string; head: string; cell: string; above: string }>> = {
@@ -74,8 +75,8 @@ type DataTableProps<TFeatures extends TableFeatures, TData extends RowData> = {
   onRowClick?: (row: Row<TFeatures, TData>, event: MouseEvent<HTMLTableRowElement>) => void
 }
 
-// The shared table of the console (UI-4 of the audit of 2026-11-20). Each feature keeps its
-// columns of TanStack Table, and this draws the header row, the rows and the layout of a phone.
+// The shared table of the console. Each feature keeps its columns of TanStack Table, and this
+// draws the header row, the rows and the layout of a phone.
 // Each cell draws through FlexRender, so a cell stays mounted while its columns stay the same.
 export function DataTable<TFeatures extends TableFeatures, TData extends RowData>({
   table,

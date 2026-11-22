@@ -1,5 +1,5 @@
-// The version of the server, from GET /api/info, for the line under "Help"
-// in the sidebar. The design is in docs/01-foundation/01-shell.md.
+// The version of the server, from GET /api/info, for the line under "Help" in
+// the sidebar.
 
 import type { Info } from "./api/info.ts"
 import type { Phrase } from "./phrase.ts"

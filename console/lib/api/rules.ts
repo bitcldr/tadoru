@@ -1,6 +1,5 @@
 // The import and the export of the entries of blocking.toml, for the Rules
-// page. The design is in docs/07-parity/03-blocklists.md, under "The import
-// and the export". Tests give their own fetch as the last parameter.
+// page. Tests give their own fetch as the last parameter.
 import { call, type Result } from "./client.ts"
 import { exportEntries as exportRoute, importEntries as importRoute } from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"

@@ -1,9 +1,9 @@
 // The dry run of "Review and save". As the review opens, the form
 // sends its body to POST /api/server/check or /api/node/check, with the
 // If-Match and the key that the save sends. A check records nothing, so the
-// server answers it as it answers the save of the same key. The answer never
-// locks the save: the user can still save and get the answer of the save. The
-// design is in docs/04-server/01-forms.md, under "The check in the review".
+// server answers it as it answers the save of the same key. The answer
+// never locks the save: the user can still save and get the answer of the
+// save.
 
 import type { Result } from "../api/client.ts"
 import { NETWORK_PROBLEM_TYPE, type Problem } from "../api/problem.ts"
@@ -98,9 +98,9 @@ export function shownProblem(check: Check | null, changes: readonly Change[]): P
 // The problem of shownProblem, with the label of the refused field before the
 // words of the server, where the refusal names a field of this form with no
 // row in the list. An example is ecs_network, which the server names when
-// ecs_send turns off alone. The words of the server start with a verb, such as
-// "names a network, ...", so the label gives them their subject (decision
-// 616). Any other problem shows as shownProblem gives it.
+// ecs_send turns off alone. The words of the server start with a verb, such
+// as "names a network, ...", so the label gives them their subject. Any other
+// problem shows as shownProblem gives it.
 export function labeledProblem(
   file: SettingsFile,
   check: Check | null,

@@ -49,8 +49,8 @@ const KIND_ICONS = {
 // shortcut, and the box that finds a page, a tab, a setting or a zone. The
 // box is a dialog with an inline combobox, which shows the groups of
 // searchPlaces and does no filter of its own. A choice closes the box, and the move to the
-// place starts once it is closed, so the focus of the box does not fight the
-// focus of the page. The design is in docs/01-foundation/09-search.md.
+// place starts once it is closed, so the focus of the box does not fight the focus of the
+// page.
 export function SearchBox() {
   const { t } = useTranslation()
   const session = useSession()
