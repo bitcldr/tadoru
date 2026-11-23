@@ -13,18 +13,18 @@ use super::mount::{AfterMake, Figures, fake};
 use super::*;
 
 const OUTER: Duration = Duration::from_secs(60);
-const MIB: u64 = 1024 * 1024;
+pub(super) const MIB: u64 = 1024 * 1024;
 const TMPFS: u64 = 0x0102_1994;
-const ID: StoreId = StoreId::from_bytes([3; 16]);
+pub(super) const ID: StoreId = StoreId::from_bytes([3; 16]);
 const OTHER: StoreId = StoreId::from_bytes([4; 16]);
 
-struct Roots {
+pub(super) struct Roots {
     _dir: tempfile::TempDir,
     state: PathBuf,
     runtime: PathBuf,
 }
 
-fn roots() -> Roots {
+pub(super) fn roots() -> Roots {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("state");
     let runtime = dir.path().join("run");
@@ -46,7 +46,7 @@ fn retention(mib: u64) -> Retention {
     }
 }
 
-fn memory(roots: &Roots, id: StoreId) -> Asked {
+pub(super) fn memory(roots: &Roots, id: StoreId) -> Asked {
     Asked {
         storage: Storage::Memory,
         room: Room::new(64).unwrap(),
@@ -57,7 +57,7 @@ fn memory(roots: &Roots, id: StoreId) -> Asked {
     }
 }
 
-fn tmpfs(roots: &Roots, free: u64) -> fake::Given {
+pub(super) fn tmpfs(roots: &Roots, free: u64) -> fake::Given {
     fake::give(
         &roots.runtime,
         Some(TMPFS),
@@ -69,12 +69,12 @@ fn tmpfs(roots: &Roots, free: u64) -> fake::Given {
     )
 }
 
-fn directory(roots: &Roots, id: StoreId) -> PathBuf {
+pub(super) fn directory(roots: &Roots, id: StoreId) -> PathBuf {
     roots.runtime.join(id.directory_name())
 }
 
 /// A log that waits for its place, which may write everything once it is open.
-fn unplaced() -> Telemetry {
+pub(super) fn unplaced() -> Telemetry {
     let telemetry = TelemetryStore::start_unplaced(retention(512));
     telemetry.store.reload(retention(512), true, true);
     telemetry
@@ -87,7 +87,7 @@ fn named(at: i64) -> QueryRow {
     }
 }
 
-fn settled(store: &TelemetryStore) -> Lifecycle {
+pub(super) fn settled(store: &TelemetryStore) -> Lifecycle {
     store.stage.wait_while_opening(OUTER)
 }
 

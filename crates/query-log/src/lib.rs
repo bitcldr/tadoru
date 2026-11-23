@@ -177,6 +177,8 @@ mod target_tests;
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(not(test), allow(dead_code, reason = "only the tests call it"))]
 pub mod test_pages;
+#[cfg(test)]
+mod turn_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod unfit_tests;
 mod upkeep;
@@ -272,11 +274,21 @@ pub const FILE: &str = "telemetry.sqlite";
 /// name of escaped bytes, a full alias chain and a full path. Review corrected the
 /// first version of this note, which called the worst case a few hundred
 /// kilobytes. The path of an answer added 8 kilobytes to the bound of a row. The depth absorbs a burst, and it stops a stalled writer from
-/// growing into the server's memory.
+/// growing into the server's memory. The turn of the writer holds up to [`BATCH_MOST`] rows more,
+/// which it took off the queue, so the worst case of both is near 110 megabytes.
 pub const QUEUE_DEPTH: usize = 4096;
 
-/// How many rows one transaction writes.
+/// How many rows a turn of the writer waits for, up to [`BATCH_WAIT`], before it writes them.
 pub const BATCH: usize = 256;
+
+/// The most rows that one turn of the writer of a store on the disk writes, in one transaction.
+/// Once a turn holds [`BATCH`] rows, it takes the rows that already wait on the queue, with no wait,
+/// up to this many. So a fixed cost of a turn, such as a delete of the prune that waits for the
+/// disk, is shared by every row that waited behind it, and the writer keeps up with more rows a
+/// second. Half the queue, so the rows that a turn holds beside a full queue stay within the bound
+/// of its memory. A store in memory keeps [`BATCH`] a turn: its checks of the room, of the
+/// allowance of a fold and of the prune run at each turn, and its writes wait for no disk.
+pub const BATCH_MOST: usize = QUEUE_DEPTH / 2;
 
 /// How long the writer waits for a batch to fill before writing what it has.
 ///
@@ -3197,16 +3209,35 @@ fn write_rows(
         // The guard of the memory of the writer's statements counts from here, in memory.
         guard::writer::rebase();
 
-        // Fill the batch until it is full or the wait is spent. `recv_timeout`
-        // rather than `recv`, so a quiet server still writes what it has.
-        while batch.len() < BATCH {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                break;
-            }
-            timing.lap(upkeep::Part::Other);
-            let received = waiting.recv_timeout(left);
-            timing.lap(upkeep::Part::Waited);
+        // Fill the batch until it holds `BATCH` rows or the wait is spent. `recv_timeout`
+        // rather than `recv`, so a quiet server still writes what it has. Then, on the disk, take
+        // the rows that already wait, with no wait, up to `BATCH_MOST`: a turn that took long,
+        // such as one whose prune waited for the disk, writes the rows behind it in one
+        // transaction, not 256 a turn.
+        let most = if sink.memory.is_none() {
+            BATCH_MOST
+        } else {
+            BATCH
+        };
+        while batch.len() < most {
+            let received = if batch.len() < BATCH {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                timing.lap(upkeep::Part::Other);
+                let received = waiting.recv_timeout(left);
+                timing.lap(upkeep::Part::Waited);
+                received
+            } else {
+                match waiting.try_recv() {
+                    Ok(work) => Ok(work),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+                    }
+                }
+            };
             match received {
                 Ok(Work::Row(row)) => batch.push(row),
                 // The batch first, so a redaction never runs before rows that were
@@ -3232,6 +3263,8 @@ fn write_rows(
 
         #[cfg(test)]
         let wrote = batch.len();
+        #[cfg(test)]
+        written_batches::took(path, wrote);
         timing.lap(upkeep::Part::Other);
         sink.write(&mut batch);
         timing.lap(upkeep::Part::Write);
@@ -3884,7 +3917,11 @@ fn write_and_clear_as(
     let count = batch.len();
     let mut full = false;
     match write_batch(connection, batch, privacy, live) {
-        Ok(()) => metrics::counter!(telemetry::ROWS).increment(count as u64),
+        Ok(()) => {
+            #[cfg(test)]
+            written_batches::record(connection, count);
+            metrics::counter!(telemetry::ROWS).increment(count as u64);
+        }
         Err(error) => {
             full = in_memory && batch_was_full(&error);
             match full {
@@ -3903,6 +3940,68 @@ fn write_and_clear_as(
     }
     batch.clear();
     full
+}
+
+/// The rows of each batch that a writer wrote, and of each turn that it took, by the file of its
+/// store, for the tests: the size of a transaction is not in the file.
+#[cfg(test)]
+pub(crate) mod written_batches {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, PoisonError};
+
+    use rusqlite::Connection;
+
+    static BATCHES: Mutex<Vec<(PathBuf, usize)>> = Mutex::new(Vec::new());
+    static TURNS: Mutex<Vec<(PathBuf, usize)>> = Mutex::new(Vec::new());
+
+    fn file_of(path: &Path) -> PathBuf {
+        path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+    }
+
+    pub(super) fn record(connection: &Connection, rows: usize) {
+        if let Some(path) = connection.path() {
+            let file = file_of(Path::new(path));
+            BATCHES
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((file, rows));
+        }
+    }
+
+    /// A turn of the writer of the store at `file` took `rows` rows off the queue, with none, for
+    /// the tests of a store in memory, which writes a turn in pieces.
+    pub(super) fn took(file: &Path, rows: usize) {
+        if rows > 0 {
+            TURNS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((file_of(file), rows));
+        }
+    }
+
+    /// The rows that each turn of the writer of the store at `file` took, in order.
+    pub(crate) fn turns_of(file: &Path) -> Vec<usize> {
+        let file = file_of(file);
+        TURNS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(of, _)| *of == file)
+            .map(|(_, rows)| *rows)
+            .collect()
+    }
+
+    /// The rows of each batch written to the store at `file`, in order.
+    pub(crate) fn of(file: &Path) -> Vec<usize> {
+        let file = file_of(file);
+        BATCHES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(of, _)| *of == file)
+            .map(|(_, rows)| *rows)
+            .collect()
+    }
 }
 
 /// Where the writer writes its rows: its connection, what it counts, and in memory the held
@@ -4543,7 +4642,11 @@ fn drain(
         }
         let count = batch.len();
         match write_batch(connection, &batch, privacy, live) {
-            Ok(()) => metrics::counter!(telemetry::ROWS).increment(count as u64),
+            Ok(()) => {
+                #[cfg(test)]
+                written_batches::record(connection, count);
+                metrics::counter!(telemetry::ROWS).increment(count as u64);
+            }
             Err(error) => {
                 tracing::error!(target: TARGET, %error, rows = count, "could not write query log rows at shutdown");
                 Loss::WriteFailed.count(count as u64);
@@ -6843,35 +6946,6 @@ mod tests {
             "a gauge does not"
         );
         assert!(telemetry::SCRUBS.ends_with("_total"), "a counter says so");
-    }
-
-    /// A shutdown writes everything on the queue, not one batch of it. A queue
-    /// holding more than a batch used to lose the rest.
-    #[test]
-    fn stopping_writes_the_whole_queue() {
-        let dir = tempfile::tempdir().unwrap();
-        let telemetry = opened(dir.path(), Retention::default());
-
-        // More than one batch, and fewer than the queue holds.
-        let rows = BATCH * 3;
-        for n in 0..rows {
-            telemetry.log.record(QueryRow::new(
-                1000 + i64::try_from(n).unwrap_or(0),
-                1,
-                0,
-                Source::Cache,
-            ));
-        }
-        drop(telemetry.writer);
-
-        let written = telemetry
-            .store
-            .reader()
-            .unwrap()
-            .between(0, i64::MAX, None, rows * 2)
-            .unwrap();
-        assert_eq!(written.rows.len(), rows, "the shutdown lost rows");
-        assert_eq!(written.dropped_in_range, 0);
     }
 
     /// Two rows written in one millisecond come back in a fixed order, so a caller

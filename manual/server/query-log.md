@@ -721,15 +721,25 @@ came in since, even past the 100 ms, so the data does not keep growing past its 
 that deletes slower than queries come, rows can then drop as `queue_full`.
 
 A measure of the writer on one test machine (16 cores, a network disk) gives these rates. The
-file was near the default `retention_mib`, and its hourly counts were behind. On the disk, the
-writer stopped for 12 to 14 seconds at a time, and the log dropped rows at 500 queries a second and
-above. The same file on a tmpfs kept every row up to 2,000 queries a second, and dropped some at
-4,000. Why the writer stops for that long on the disk is not known yet.
+file was near the default `retention_mib`, and its hourly counts were behind. On the disk, rows
+waited 12 to 14 seconds in the queue, and the log dropped rows at 500 queries a second and above.
+The same file on a tmpfs kept every row up to 2,000 queries a second, and dropped some at 4,000.
+
+The cause on the disk is the prune by size. One delete of 1000 old rows changes about 2,000 pages
+of the indexes by client and by time taken, and its commit waits about 0.6 seconds for the disk to
+flush them. In that build a turn of the writer wrote 256 rows at most, so the writer kept up with
+about 340 rows a second.
+
+On the disk, a turn now waits for up to 256 rows, and then also takes the rows that wait behind
+it, up to 2048 in one write. A probe gives rough figures for this. It ran on the same machine while
+other builds ran beside it, at a load average of 8 to 12, with the file over its size. The log kept
+every row at 500 queries a second. At 1,000 a second it wrote about 690 a second, and dropped the
+rest. A log in memory still takes 256 rows a turn.
 
 You see the dropped rows in `dns_querylog_dropped_total{reason="queue_full"}`, and a read of a
 range says how many rows it dropped. If that counter grows on a busy server, run the log in memory
-with `telemetry_storage = "memory"`, which kept up with at least four times that rate in the
-measure.
+with `telemetry_storage = "memory"`. In the first measure above, the log on a tmpfs kept every row
+up to 2,000 queries a second.
 
 Nothing is pruned until the server has read its configuration, so a start never prunes to
 limits that you did not set. Where the counts and the lists of the hours take all the room and
