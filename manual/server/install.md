@@ -576,7 +576,7 @@ What else follows the same list, for a zone that writes none:
 
 Over plain UDP, a client outside `allow_recursion` that asks your zones too often now gets empty
 answers with the TC bit set, and asks again over TCP. An answer to ANY over UDP holds one record
-set. [When something is refused](troubleshooting.md) has both.
+set. [Troubleshooting](troubleshooting.md) has both.
 
 ## Who the server resolves for
 
@@ -658,7 +658,7 @@ name needs an entry too.
 Do not make the server wait for the time. Do not add `After=time-sync.target` to its unit. The
 server can be the resolver that the time client asks, and then each of the two waits for the
 other. `tadoru health` says what the server thinks of the clock, and
-[When something is refused](troubleshooting.md) says what each state means.
+[Troubleshooting](troubleshooting.md) says what each state means.
 
 ## Ask it something
 
@@ -849,7 +849,7 @@ before the server has opened any of its stores.
 
 A writer cut off half way is what the stop exists to avoid. The queries in flight then get up to
 five seconds, and the stop abandons them after that. A stop that never finishes is worse than one
-that loses the last answer. [When something is refused](troubleshooting.md) has the answers a
+that loses the last answer. [Troubleshooting](troubleshooting.md) has the answers a
 stop gives.
 
 ## Metrics

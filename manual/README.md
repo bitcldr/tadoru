@@ -32,7 +32,7 @@ The pages of the server are in `server/`.
 | [Logs and metrics](server/observability.md)            | Read the log, choose what it holds, and every metric            |
 | [Backup and restore](server/backup.md)                 | Backup, restore, and what a restore replaces                    |
 | [The databases](server/databases.md)                   | What each SQLite file holds, its tables, and what a backup does |
-| [When something is refused](server/troubleshooting.md) | What a refusal means, and what to do                            |
+| [Troubleshooting](server/troubleshooting.md)           | Find a problem by its symptom, and what to do about it          |
 
 These pages are for whoever builds, measures or changes the server:
 

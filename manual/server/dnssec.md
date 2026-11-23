@@ -8,7 +8,7 @@ default, and it needs no entry in a file.
 
 This page says what a client sends, what it gets back, and what each answer means. The entries that
 change the check are in [Configuration](configuration.md). The failures are in
-[When something is refused](troubleshooting.md).
+[Troubleshooting](troubleshooting.md).
 
 ## What the server checks
 
@@ -30,12 +30,12 @@ is `insecure`.
 
 The server trusts its clock once a time client sets it. Before that, a signature whose times fail
 gives SERVFAIL, because a wrong clock and a wrong signature look the same. "Signed names fail, and
-the server does not trust the clock" in [When something is refused](troubleshooting.md) covers that case.
+the server does not trust the clock" in [Troubleshooting](troubleshooting.md) covers that case.
 
 The server keeps the keys of the root current by itself. "DNSSEC" in
 [Configuration](configuration.md) says how, and which metrics follow it. If every signed name
 fails, read "Every name fails validation, because of the root keys" in
-[When something is refused](troubleshooting.md).
+[Troubleshooting](troubleshooting.md).
 
 The query log writes the state of each answer in its `dnssec` column. [The query log](query-log.md)
 has the column. The column reads `unchecked` where the check is off, and it is empty for an answer
@@ -65,11 +65,11 @@ that no closer name exists. A client that checks signatures itself needs that re
 ## A SERVFAIL from a signature that failed
 
 A `bogus` answer is SERVFAIL with an Extended DNS Error code, which `dig` shows on an `EDE:` line.
-The code names the fault. "An `EDE:` line in `dig`" in [When something is refused](troubleshooting.md)
+The code names the fault. "An `EDE:` line in `dig`" in [Troubleshooting](troubleshooting.md)
 lists each code and what to do about it.
 
 To see the records that failed, ask again with `dig +cd`. "One signed name answers SERVFAIL, and
-`dig +cd` answers it" in [When something is refused](troubleshooting.md) shows the two queries. It also
+`dig +cd` answers it" in [Troubleshooting](troubleshooting.md) shows the two queries. It also
 says what to do about a zone that stays broken.
 
 ## The cache

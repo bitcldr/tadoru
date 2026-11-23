@@ -127,7 +127,7 @@ this node and are derived, so a backup does not carry them and a restore deletes
 The server opens the file at each start and writes it after each change of the records of a zone commits, before the new
 view is published. A change writes the rows of the records that it changed, and the point of the zone moves with it. A start checks the point of each zone against the zone. Where the files of the zone are unchanged, it
 moves the point forward. For any other mismatch it shows no times for that zone. Where the server cannot keep a time exact, it keeps
-none for that zone and logs it once ([When something is refused](troubleshooting.md) has the line). DNS answers do not
+none for that zone and logs it once ([Troubleshooting](troubleshooting.md) has the line). DNS answers do not
 change.
 
 If you delete the file, only the times go. Every record shows no time until it changes again, and the server makes a new

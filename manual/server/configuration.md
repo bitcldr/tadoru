@@ -1474,7 +1474,7 @@ What each one is strongest at, and what that costs you:
 
 Cloudflare, Google, Quad9 and AdGuard validate DNSSEC. This server also checks the signatures
 of each answer, with `dnssec_validation`. The upstream must keep the signatures, and
-[When something is refused](troubleshooting.md) says what happens where it removes them.
+[Troubleshooting](troubleshooting.md) says what happens where it removes them.
 
 Every address above answers plain DNS on port 53, with no encryption. The service you name
 reads every question your house asks, and so can anybody on the path to it. Cloudflare, Google,
@@ -1526,7 +1526,7 @@ forwarder_retries = 1
 For an alias that leaves your own zone, that is the target rather than the name your client
 typed. The log line for a refusal names it, so copy the name from there. A name under an entry
 is not covered by it, and an allowed answer is served without being cached.
-[When something is refused](troubleshooting.md) has the refusal and the ranges it covers.
+[Troubleshooting](troubleshooting.md) has the refusal and the ranges it covers.
 
 `rebind_inside` is for the addresses on your network that look global. A provider that
 delegates an IPv6 prefix to your house puts your own machines on global addresses. No default
@@ -1599,7 +1599,7 @@ the built-in one. `localhost` is the exception. A zone of yours at `localhost`, 
 under it, is refused, and loopback addresses do not make it allowed. `tadoru config validate` says
 so before you apply anything. Every program on every client takes that name as itself, and it takes
 every name under it the same way.
-[When something is refused](troubleshooting.md) has the refusal a `localhost` zone gets.
+[Troubleshooting](troubleshooting.md) has the refusal a `localhost` zone gets.
 
 ### Walking from the root instead
 
@@ -1758,7 +1758,7 @@ needs one, because the forwarders cannot see that server.
 `rebind_protection` on a forward is the setting of that name, for one suffix. Your router
 answers private addresses for the names it handed out. That setting refuses exactly those, so
 a forward to a router needs it off. Without that line every name under the suffix
-answers SERVFAIL, and [When something is refused](troubleshooting.md) has the refusal.
+answers SERVFAIL, and [Troubleshooting](troubleshooting.md) has the refusal.
 
 Off covers the names of that suffix and no others. A name outside the suffix, in the same
 answer from the same destination, is still refused. So a destination cannot answer one query
@@ -1767,7 +1767,7 @@ with a private address for a name you never forwarded.
 An alias from a name outside the suffix into it is refused as well, and `dnssec = "validate"` on the
 forward does not change that. A signature proves who wrote the alias, not that it is safe to follow.
 `rebind_allow` names each question that may follow such an alias, and
-[When something is refused](troubleshooting.md) has the refusal.
+[Troubleshooting](troubleshooting.md) has the refusal.
 
 A public resolver cannot see the names behind your forward, so it can answer such an alias with
 nothing at its target, or say that the target does not exist. Where the server validates, it then
@@ -2619,7 +2619,7 @@ refused for any of these:
 
 Each refusal names the source, the entry, or the rule by its position. The last one in the list
 above names no rule, because it is about every pattern of the file together. It says how many
-patterns there were and the limit. [When something is refused](troubleshooting.md) has what to do about
+patterns there were and the limit. [Troubleshooting](troubleshooting.md) has what to do about
 one.
 
 A `path` source is read from the config root, so the list is part of every revision and every
@@ -2820,7 +2820,7 @@ on its own, so nothing is refused along the way:
 Delete the old id first and you get a revision where a group names an id that is gone. That
 revision is refused, and the last good configuration keeps serving.
 
-[When something is refused](troubleshooting.md) has what to do about a refusal.
+[Troubleshooting](troubleshooting.md) has what to do about a refusal.
 
 A `/0` subnet is refused because `default` already means every query. It also hides every
 `arrived_on` entry, because a subnet is read first.
@@ -2890,8 +2890,7 @@ on judges again. [The expiry time of a record](zones.md#the-expiry-time-of-a-rec
 
 A zone with a `query_from` narrower than the zone of an ANAME that points into it is refused,
 because the addresses of the ANAME go to every client of the owner's zone. That holds for every zone
-that the target reaches through a CNAME or a DNAME of your zones. [When something is
-refused](troubleshooting.md) has the message.
+that the target reaches through a CNAME or a DNAME of your zones. [Troubleshooting](troubleshooting.md) has the message.
 
 A `primary` zone holds its records here, in `records.zone`. A `stub` zone is on other servers,
 and this server knows their names. A stub takes its name servers from `primaries`, or, without
@@ -3133,14 +3132,14 @@ five minutes after the last update, or at its next look where that update is old
 updates wait, it can wait up to ten minutes more. A restart in that time does not cancel it. The
 server does not write a zone that `tadoru health` names as `stopped`, or as `at_files` because
 nothing says which updates its files hold. See "A zone that answers SERVFAIL, or takes no update" in
-[When something is refused](troubleshooting.md).
+[Troubleshooting](troubleshooting.md).
 
 ## Changing a file by hand
 
 Edit it, save it, and the watcher notices. A file that validates becomes the next
 revision, and the running server uses it without a restart. A file that does not validate
 is refused, the last good configuration keeps serving, and the refusal goes in the audit
-trail. [When something is refused](troubleshooting.md) shows what a refusal looks like.
+trail. [Troubleshooting](troubleshooting.md) shows what a refusal looks like.
 
 Each file you save is its own change, and the zones are the exception. Every zone change waiting
 to be applied is one change, for the reason the zone section above gives.
@@ -3152,7 +3151,7 @@ exception. The server records the list in `pending-lists.toml` in the state root
 `blocking.toml`, and the next start takes the list from that record, while the file still holds the
 bytes that you saved. Where that record does not read, no edit of a file is applied until
 `tadoru config recover-pending` sets it aside, as
-[When something is refused](troubleshooting.md#edits-of-files-that-wait-for-a-record-of-owed-lists) says.
+[Troubleshooting](troubleshooting.md#edits-of-files-that-wait-for-a-record-of-owed-lists) says.
 
 The command line can check a file before the server sees it, and can submit one whether or
 not the server is running. [The command line](cli.md) has both.

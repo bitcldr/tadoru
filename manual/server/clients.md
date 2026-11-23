@@ -179,7 +179,7 @@ Two files name one source, so a rename takes three steps in this order.
 
 The watcher makes one revision per file it sees change. Delete the old id first, and one
 revision has a group naming an id that is gone, which the server refuses.
-[When something is refused](troubleshooting.md) has that refusal and what it prints.
+[Troubleshooting](troubleshooting.md) has that refusal and what it prints.
 
 ## Reading the policy back
 
@@ -417,5 +417,5 @@ tadoru config validate clients.toml
 ```
 
 [Configuration](configuration.md) has each key with its bounds, and
-[When something is refused](troubleshooting.md) has the refusals you meet most, with what to do about
+[Troubleshooting](troubleshooting.md) has the refusals you meet most, with what to do about
 them.

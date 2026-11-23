@@ -1,7 +1,80 @@
-# When something is refused
+# Troubleshooting
 
 Tadoru refuses rather than guesses, and every refusal names what is wrong. This page has
-the refusals you meet, and what to do about each one.
+the refusals you meet, and what to do about each one. Start with the symptom below: each group
+lists the common cases first.
+
+## Find it by the symptom
+
+**Nothing resolves**
+
+- [Nothing resolves](#nothing-resolves)
+- [A client gets empty answers with the TC bit set](#a-client-gets-empty-answers-with-the-tc-bit-set)
+- [A listener on a device that answers nothing](#a-listener-on-a-device-that-answers-nothing)
+- [A listed address that gets no answer](#a-listed-address-that-gets-no-answer)
+- [Every name times out on a machine with several addresses](#every-name-times-out-on-a-machine-with-several-addresses)
+- [SERVFAIL for every name, and the log says no root server answered](#servfail-for-every-name-and-the-log-says-no-root-server-answered)
+- [Names are slow on a network with broken IPv6](#names-are-slow-on-a-network-with-broken-ipv6)
+- [A client this server does not resolve for](#a-client-this-server-does-not-resolve-for)
+- [A client that stops getting answers, with no error](#a-client-that-stops-getting-answers-with-no-error)
+- [A listener that cannot read or accept](#a-listener-that-cannot-read-or-accept)
+- [Every name fails validation, because of the root keys](#every-name-fails-validation-because-of-the-root-keys)
+- [Signed names fail, and the server does not trust the clock](#signed-names-fail-and-the-server-does-not-trust-the-clock)
+
+**One name fails**
+
+- [One name answers SERVFAIL and the rest work](#one-name-answers-servfail-and-the-rest-work)
+- [A zone stopped answering clients outside the house after an upgrade](#a-zone-stopped-answering-clients-outside-the-house-after-an-upgrade)
+- [REFUSED for a name of your own zone](#refused-for-a-name-of-your-own-zone)
+- [A zone that the serial witness stops](#a-zone-that-the-serial-witness-stops)
+- [A name that answers its old address](#a-name-that-answers-its-old-address)
+- [A new name that answers NXDOMAIN](#a-new-name-that-answers-nxdomain)
+- [A name keeps its old address while the upstreams are down](#a-name-keeps-its-old-address-while-the-upstreams-are-down)
+- [SERVFAIL, and the upstream failures say `referral`](#servfail-and-the-upstream-failures-say-referral)
+- [One signed name answers SERVFAIL, and `dig +cd` answers it](#one-signed-name-answers-servfail-and-dig-cd-answers-it)
+- [A name answers SERVFAIL after its owner fixed it](#a-name-answers-servfail-after-its-owner-fixed-it)
+- [A forwarded suffix that answers nothing](#a-forwarded-suffix-that-answers-nothing)
+- [A zone that answers SERVFAIL, or takes no update](#a-zone-that-answers-servfail-or-takes-no-update)
+- [A record past its expiry time is still there](#a-record-past-its-expiry-time-is-still-there)
+
+**A change is refused**
+
+- [A setting the server cannot use](#a-setting-the-server-cannot-use)
+- [A file or a value that does not read as TOML](#a-file-or-a-value-that-does-not-read-as-toml)
+- [A change that seems to do nothing](#a-change-that-seems-to-do-nothing)
+- [The API refuses](#the-api-refuses)
+- [The command line refuses](#the-command-line-refuses)
+- [A change of records that the API refuses](#a-change-of-records-that-the-api-refuses)
+- [An update that is refused](#an-update-that-is-refused)
+- [A change refused with `needs-admin`](#a-change-refused-with-needs-admin)
+- [A blocklist this server will not take](#a-blocklist-this-server-will-not-take)
+- [A rollback that is refused](#a-rollback-that-is-refused)
+- [A file that is too large](#a-file-that-is-too-large)
+- [A file name the configuration skips](#a-file-name-the-configuration-skips)
+
+**A start stops**
+
+- [A start that stops](#a-start-that-stops)
+- [A first start that does not adopt the files](#a-first-start-that-does-not-adopt-the-files)
+- [A start that a secret of the node stops](#a-start-that-a-secret-of-the-node-stops)
+- [A restore that did not finish](#a-restore-that-did-not-finish)
+- [A database that does not upgrade](#a-database-that-does-not-upgrade)
+- [A state root an older build wrote](#a-state-root-an-older-build-wrote)
+- [A certificate file the server will not take](#a-certificate-file-the-server-will-not-take)
+- [A log setting the server will not take](#a-log-setting-the-server-will-not-take)
+
+**A backup or a restore fails**
+
+- [A restore that did not finish](#a-restore-that-did-not-finish)
+- [A database that a backup cannot copy](#a-database-that-a-backup-cannot-copy)
+- [A restore that the serial witness refuses](#a-restore-that-the-serial-witness-refuses)
+- [The MAC of an archive](#the-mac-of-an-archive)
+- [The lock of the certificate that the node makes, in a backup](#the-lock-of-the-certificate-that-the-node-makes-in-a-backup)
+- [The ACME store, in a backup](#the-acme-store-in-a-backup)
+- [An account command beside a restore](#an-account-command-beside-a-restore)
+- [A restore and the times of records](#a-restore-and-the-times-of-records)
+
+If your problem is not here, the log says what the server refused. [Logs and metrics](observability.md) shows how to read it.
 
 ## A setting the server cannot use
 

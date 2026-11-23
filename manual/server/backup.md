@@ -425,7 +425,7 @@ nothing more. A later build adds a way to finish such a restore.
 
 It also compares the files of one generation against each other. A group that names a source
 `blocking.toml` does not define is refused here too, and nothing in your state root is
-touched. [When something is refused](troubleshooting.md) has that refusal and the way out.
+touched. [Troubleshooting](troubleshooting.md) has that refusal and the way out.
 
 An older build could write a revision that records a file under a name that the config root
 skips, such as `.notes` or `notes~`. The restore says so on a line of its own, with the

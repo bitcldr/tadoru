@@ -93,7 +93,7 @@ The console has its own build in `console/`.
 | [Backup and restore][backup]                 | Backup, restore, and what a restore replaces                    |
 | [The databases][databases]                   | What each SQLite file holds, its tables, and what a backup does |
 | [Measure how fast it answers][benchmarks]    | Measure how fast your own hardware answers                      |
-| [When something is refused][troubleshooting] | What a refusal means, and what to do                            |
+| [Troubleshooting][troubleshooting]           | Find a problem by its symptom, and what to do about it          |
 | [Supported RFCs][rfcs]                       | Every RFC that the server follows, and how much of it           |
 | [Build and test from source][building]       | Build from source, tests, lints and fuzzing                     |
 | [The crates][crates]                         | What each crate of the workspace holds                          |

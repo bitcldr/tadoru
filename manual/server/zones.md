@@ -218,7 +218,7 @@ quotes, write `\"` for a quotation mark. A word with none of those characters ne
 A backslash at the very end of a file, with no line end after it, escapes nothing. A file that the
 server runs keeps loading: the server drops the backslash and logs a warning that names the file
 and the line. A new text of a `.zone` file that ends so is refused.
-[When something is refused](troubleshooting.md) says what to change.
+[Troubleshooting](troubleshooting.md) says what to change.
 
 A backslash right before an LF (line feed) line end is refused in every file. In a file with CRLF
 line ends, as Windows writes them, a backslash right before the line end escapes the CR (carriage
@@ -485,7 +485,7 @@ Not Ready. That is so in four cases:
 - One day after the last lookup that succeeded.
 
 A lookup that succeeds with no address of a family gives a set too. That family answers with no
-records and the SOA. [When something is refused](troubleshooting.md) says why a name stays Not
+records and the SOA. [Troubleshooting](troubleshooting.md) says why a name stays Not
 Ready, and which metrics and log lines show the lookups.
 
 The lifetime of an answer is the smallest lifetime of its sources. The sources are the ANAME
@@ -546,7 +546,7 @@ Each of these is a refused revision:
   inside `encrypted_allow_recursion` where this node has an encrypted listener.
 - An ANAME in the generic form, `\#` and the data in hex, because the type has no number.
 
-[When something is refused](troubleshooting.md) has each refusal, and what to do.
+[Troubleshooting](troubleshooting.md) has each refusal, and what to do.
 
 ## `home.arpa` is the name to use
 
@@ -593,7 +593,7 @@ absence holds. None of these names sends a query off this machine, unless you po
 one of them yourself.
 
 Your own zone takes over any of them except three. You cannot write a zone for `localhost`, for
-`onion`, or for `resolver.arpa`. [When something is refused](troubleshooting.md) says why for each.
+`onion`, or for `resolver.arpa`. [Troubleshooting](troubleshooting.md) says why for each.
 
 ## A blocked name stays blocked
 
@@ -685,7 +685,7 @@ an update waits refuses that update.
 An update is applied whole or not at all. The answer repeats the zone section of the update and
 carries a response code. NOERROR means that the change is in the journal on the disk, and an update
 that changes nothing gets it too. Any other code means that nothing changed.
-[When something is refused](troubleshooting.md) has the table of every code, what it means, and what
+[Troubleshooting](troubleshooting.md) has the table of every code, what it means, and what
 to do about it.
 
 A sender that no rule names gets REFUSED, never NOTAUTH or code 18. So a stranger cannot learn
@@ -706,13 +706,13 @@ loses nothing. The journal is not text for you to edit. The server prunes it: on
 leave many transactions behind that no kept revision needs, it drops them, and writes the rest to
 `updates.jnl.prune` before it renames that file over the journal. A backup archive carries no journal
 ([Backup and restore](backup.md)). If the journal is lost or damaged, the zone stops, and
-[When something is refused](troubleshooting.md) says how to bring it back.
+[Troubleshooting](troubleshooting.md) says how to bring it back.
 
 ### The checkpoint
 
 `records.zone` does not change on every update. A checkpoint runs when the journal of a zone grows
 past a limit, or five minutes after the last change of a zone without an update policy. It writes the
-zone into `records.zone` as a new revision. [When something is refused](troubleshooting.md) has the
+zone into `records.zone` as a new revision. [Troubleshooting](troubleshooting.md) has the
 numbers. The checkpoint keeps the comments and the layout of the file where it can. Where it
 cannot, it writes the zone whole, and the log says that the layout was not kept. A backslash right
 before a CRLF line end is written as `\013` in place, so the word keeps the CR. An update that
@@ -750,7 +750,7 @@ secondary takes the change. `tadoru zone thaw --serial-bump` raises it for you a
 the file as you wrote it. A file that does not read is refused with its line, and the zone stays
 frozen until a thaw goes through. The serial must also be ahead of the last serial that the zone
 served, which [The serial](#the-serial) says more of. [The command line](cli.md) has both commands,
-and [When something is refused](troubleshooting.md) has each refusal.
+and [Troubleshooting](troubleshooting.md) has each refusal.
 
 A freeze lives in the journal of the zone. Where the journal is lost, does not read to its end, or
 was replaced by a cut or a remake that could not read the old one, the freeze can be lost with it.
@@ -936,8 +936,8 @@ Each client gets a share of the server. One address runs at most 2 transfers at 
 most 6 a minute. One range, a `/24` of IPv4 or a `/56` of IPv6, runs at most 2 at once and starts
 at most 12 a minute. The server runs at most 10 at once. One address takes at most 1 GiB of
 transfers an hour, and one transfer runs for 10 minutes at most. A transfer past a limit gets
-SERVFAIL, and the connection goes on. [When something is
-refused](troubleshooting.md#a-zone-transfer-that-is-refused) has each refusal.
+SERVFAIL, and the connection goes on. [A zone transfer that
+is refused](troubleshooting.md#a-zone-transfer-that-is-refused) has each refusal.
 
 Test a rule from the machine of the secondary, with the address that the rule names:
 
@@ -1023,7 +1023,7 @@ Two headers make it safe to send again. `Idempotency-Key` names the change, and 
 with it gets the first answer for 24 hours. `If-Match` takes the `ETag` of the records that you
 read, so a change made while you looked is a `409`, and nothing is lost. The change goes into the
 journal of the zone, as an update does. [API Reference](api.md) has every field, and
-[When something is refused](troubleshooting.md) says what each refusal means.
+[Troubleshooting](troubleshooting.md) says what each refusal means.
 
 ### Replace the records of a set
 
@@ -1172,7 +1172,7 @@ data that differs in case alone, where the type folds it.
 An update that adds a record turned off changes nothing, and the record stays off. A checkpoint
 keeps each `;off` line where it is. `tadoru zone records` prints the records of a zone as the
 server serves them, with each record turned off as its `;off` line, and `tadoru zone list` counts
-them. [When something is refused](troubleshooting.md) has the messages.
+them. [Troubleshooting](troubleshooting.md) has the messages.
 
 ## The time of a refresh
 
@@ -1190,7 +1190,7 @@ server refuses a mark of another form and a second mark. It also refuses a mark 
 own, on a directive, on an `;off` line, on the SOA or on an ANAME record. Any other comment is a
 comment, such as `; refreshed=` with a space after the `;`. The server keeps the text `;refreshed=` for this mark,
 so do not start a note with it. A static stub refuses the mark, because a stub is no primary
-and none of its records ages: delete the mark. [When something is refused](troubleshooting.md) has
+and none of its records ages: delete the mark. [Troubleshooting](troubleshooting.md) has
 the messages.
 
 The server writes the mark too. A checkpoint, which writes the changes of the journal into
@@ -1505,7 +1505,7 @@ and `witness` act on primary zones alone. `records`, and `export` with the serve
 zone, which holds no records. With the server stopped, `export` answers that the revision holds no
 zone of that id. `PATCH /api/zones/{id}` changes the other settings of a stub. A stub that holds the journal of a
 primary zone takes no change from a `PATCH`, a hand edit, a rollback or a restore, and only its
-deletion: delete it, then make the zone again, roll back or restore. A refusal of `create` says that the id can name a stub zone. [When something is refused](troubleshooting.md) has the messages.
+deletion: delete it, then make the zone again, roll back or restore. A refusal of `create` says that the id can name a stub zone. [Troubleshooting](troubleshooting.md) has the messages.
 
 ## A stub zone that learns its servers
 
@@ -1558,7 +1558,7 @@ request. `DELETE /api/zones/{id}` deletes a stub in one revision: its `zone.toml
 when a stub leaves the configuration. Over the socket, the server's own uid and root make and
 delete a stub with no account, as they make and delete a primary. On a TCP door, an account with the role `operator` or `admin` is needed. `tadoru zone
 create` makes primary zones alone. [The API](api.md) has the request, and
-[When something is refused](troubleshooting.md) has its refusals.
+[Troubleshooting](troubleshooting.md) has its refusals.
 
 ## What this build does not do
 
@@ -1673,5 +1673,5 @@ revision did not change, `records.zone` or a file it includes, is normally one f
 the revision before it. So a change to `server.toml` does not copy a large zone. A file that carries
 an access control list, or a directory of the store with a default one, is copied instead.
 
-[When something is refused](troubleshooting.md) has the refusals you meet most, with what to do about
+[Troubleshooting](troubleshooting.md) has the refusals you meet most, with what to do about
 them.

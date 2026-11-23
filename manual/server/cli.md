@@ -280,7 +280,7 @@ landed is not applied twice: the same text sent again prints that the file is un
 `rollback` writes the old content as a new revision rather than moving a pointer
 backwards. The history keeps going forwards, so it loses nothing about which revision ran.
 It is also the way out of a damaged generation, which
-[When something is refused](troubleshooting.md) covers.
+[Troubleshooting](troubleshooting.md) covers.
 
 `recover-pending` moves the record of owed lists, `pending-lists.toml` in the state root, to
 `pending-lists.toml.set-aside-<time>`, in UTC, and changes nothing else. Run it with the server

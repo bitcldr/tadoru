@@ -47,7 +47,7 @@ a home network and up to a few hundred for five years of the busiest hours, and 
 not open the log, as for the copy above. Until it ends, the routes of the log answer 503
 `query-log-starting`, and the rows of the queries wait in memory, 4096 of them at most. Past
 that, a row is lost and counted. A crash, or a stop that comes while the log still opens, loses
-the rows that wait. [When something is refused](troubleshooting.md) has more, under "The query
+the rows that wait. [Troubleshooting](troubleshooting.md) has more, under "The query
 log answers query-log-starting".
 
 The health report says where the log is, in the `query_log` field of `GET /api/health` and in the
@@ -157,7 +157,7 @@ that failed its signature check. The list is empty where the answer carried no c
 query with no OPT record, because the codes go in that record. A row that an older build wrote
 has no such field, because that build did not record its codes. The text that goes with each
 code is not kept. Neither privacy setting clears the numbers, because a number names neither a machine
-nor a name. [When something is refused](troubleshooting.md) says what each code means, under "An `EDE:` line
+nor a name. [Troubleshooting](troubleshooting.md) says what each code means, under "An `EDE:` line
 in `dig`".
 
 `upstream` names the upstream that answered a forwarded query: its address and port, such as
@@ -600,7 +600,7 @@ Those counts include the rows that wait for the fold of their hour: a redaction 
 them first, by the privacy settings. Before the query log has read those settings, a redaction of
 `client` answers 503 with the type `/problems/privacy-not-read`. Nothing is cleared, and no record
 is written. A running server reads the settings before it serves the API, so it does not send this answer:
-it is a guard. Where it comes, [When something is refused](troubleshooting.md#a-redaction-answers-privacy-not-read)
+it is a guard. Where it comes, [Troubleshooting](troubleshooting.md#a-redaction-answers-privacy-not-read)
 says what to do. A redaction of `name` keeps no counts, so it does not wait.
 
 The clearing is written down in the query log's own record: when, which column, how many
