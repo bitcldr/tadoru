@@ -240,6 +240,13 @@ impl Price {
                 + size_of::<Arc<CacheKey>>() * 2,
         }
     }
+
+    /// The price of `set` stored alone under `key`, as the value it is stored as: what the set
+    /// owns and the block of its `Arc`. So the price kept is what the entry measures after the
+    /// write.
+    pub(crate) fn of_set(set: &RecordSet, key: &CacheKey) -> Self {
+        Self::of(set.shared_heap_size(), key.heap_size(), Shape::Types(1))
+    }
 }
 
 /// How many failures the list of a name holds after its first push. `Vec` allocates four for an
@@ -293,7 +300,7 @@ impl Shard {
             expires_at,
             validation,
         } = incoming;
-        let price = Price::of(set.heap_size(), key.heap_size(), Shape::Types(1));
+        let price = Price::of_set(&set, &key);
         let stored = Stored {
             ttl,
             expires_at,
@@ -301,7 +308,7 @@ impl Shard {
             validation,
         };
         self.store(key, hash, price, at, |entry| {
-            entry.insert(set, stored);
+            entry.insert(Arc::new(set), stored);
         })
     }
 
@@ -878,18 +885,15 @@ impl Shard {
     /// one too large to keep, never meets it.
     #[cfg(test)]
     pub(crate) fn pricing(&self, key: &CacheKey, set: &RecordSet) -> Pricing {
+        let price = Price::of_set(set, key);
         Pricing {
             held: self.names.contains_key(key),
             accounted: self.accounted_bytes(),
-            cost: Price::of(set.heap_size(), key.heap_size(), Shape::Types(1)).cost,
-            kept: Price::of(set.heap_size(), key.heap_size(), Shape::Types(1)).kept,
+            cost: price.cost,
+            kept: price.kept,
             budget: self.budget,
             largest: self.largest_entry(),
-            slot: self.has_slot_after(
-                Price::of(set.heap_size(), key.heap_size(), Shape::Types(1)).cost,
-                0,
-                0,
-            ),
+            slot: self.has_slot_after(price.cost, 0, 0),
         }
     }
 

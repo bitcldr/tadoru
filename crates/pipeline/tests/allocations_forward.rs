@@ -4,7 +4,8 @@
 //! The part of the cache of a forward holds its suffix, a name, so building the part copies it. A
 //! query with ECS on reads the network-aware store before the plain cache, and an empty store must
 //! cost that query nothing: no lock, no part and no read of the clock. So the two counts are equal.
-//! A copy of the suffix for a store that holds nothing shows as one block more with ECS on.
+//! A copy of the suffix for a store that holds nothing shows as one block more with ECS on. The
+//! count itself is held to `BUDGET` too, so a copy that both paths make shows as well.
 //!
 //! `dhat` replaces the global allocator of this test binary, so the binary holds this one test, for
 //! the reason `tests/allocations.rs` gives. Each count is of the second query of its service, after
@@ -26,6 +27,11 @@ use tadoru_core::{
 
 #[global_allocator]
 static ALLOCATOR: dhat::Alloc = dhat::Alloc;
+
+/// The allocations that one cached A answer under a forward makes today, with ECS on or off. A
+/// task that lowers the count lowers this number, and no commit raises it without saying why. A
+/// hit shares the record set the cache holds, and copies none of it.
+const BUDGET: u64 = 20;
 
 /// `host.corp.test.` type A, class IN, with the RD bit and no EDNS.
 fn query() -> Vec<u8> {
@@ -126,5 +132,9 @@ fn an_empty_network_store_costs_a_forward_no_allocation() {
     assert_eq!(
         blocks_on, blocks_off,
         "with ECS on and nothing tailored, a query allocated more"
+    );
+    assert_eq!(
+        blocks_off, BUDGET,
+        "the count moved: a rise is a regression, and a fall is a gain that lowers BUDGET"
     );
 }

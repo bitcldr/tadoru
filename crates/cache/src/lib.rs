@@ -26,8 +26,8 @@ type NameHasher = std::collections::hash_map::RandomState;
 #[cfg(test)]
 type NameHasher = std::hash::BuildHasherDefault<std::collections::hash_map::DefaultHasher>;
 use std::hash::BuildHasher;
-use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dns_proto::{Class, Name, RecordType};
@@ -258,7 +258,7 @@ impl StaleLimits {
 /// One value with the moment it stops being usable.
 ///
 /// Not `Clone`, because of the atomic below. Nothing needs to clone one: a
-/// lookup copies the record set out and leaves the entry where it is.
+/// lookup takes a count of the record set and leaves the entry where it is.
 #[derive(Debug)]
 pub struct Cached {
     pub value: Value,
@@ -394,7 +394,7 @@ impl NameEntry {
     /// with the old address until the old entry expired. DNSSEC lets signatures and denial records
     /// sit beside a CNAME. Signatures travel inside each set and denials live in the span store, so
     /// the rule needs no exception for them.
-    fn insert(&mut self, set: RecordSet, stored: Stored) {
+    fn insert(&mut self, set: Arc<RecordSet>, stored: Stored) {
         let rtype = set.rtype();
         self.put(rtype, Value::Positive(set), stored);
     }
@@ -972,6 +972,19 @@ pub enum RestoreRefusal {
     ClockBehind,
 }
 
+/// A set that no other holder shares, for an entry to hold.
+///
+/// Each entry counts the whole block of its set, so two entries that shared one would count one
+/// allocation twice. A set the decoder read is held by its snapshot alone and moves in as it is. A
+/// set that another holder also has, such as a clone of the snapshot restored into another part,
+/// is copied, and the copy owns no spare room.
+fn own(mut set: Arc<RecordSet>) -> Arc<RecordSet> {
+    match Arc::get_mut(&mut set) {
+        Some(_) => set,
+        None => Arc::new(RecordSet::clone(&set)),
+    }
+}
+
 /// The wall-clock seconds of `at`, by its distance from the pair `now` and `wall`, rounded down.
 fn wall_seconds(at: Instant, now: Instant, wall: Duration) -> i64 {
     let moment = match at.checked_duration_since(now) {
@@ -1319,6 +1332,24 @@ impl Cache {
         anchors: Vec<u8>,
         since: Option<Instant>,
     ) -> Vec<u8> {
+        snapshot::encode(&self.snapshot_of(generation, forwards, identity, anchors, since))
+    }
+
+    /// The snapshot that [`Cache::write_snapshot`] encodes.
+    ///
+    /// Each set in it is a count of the set its entry holds, and not a copy. So the snapshot costs
+    /// little beside the cache, and the read lock of each shard is held for the walk and the counts
+    /// alone. A set that the cache replaces or evicts while the snapshot lives stays allocated, at
+    /// its full size and outside the count of the cache, until the snapshot is dropped at the end
+    /// of the write.
+    fn snapshot_of(
+        &self,
+        generation: Generation,
+        forwards: &[Partition],
+        identity: Vec<u8>,
+        anchors: Vec<u8>,
+        since: Option<Instant>,
+    ) -> snapshot::Snapshot {
         // The wall clock first. A pause between the two reads then makes the wall moment earlier
         // than the monotonic one, so an entry loses the pause rather than gaining it. Found by
         // review.
@@ -1390,7 +1421,8 @@ impl Cache {
                     // Kinds 2 and 3 carry the SOA of a denial, and the format has no kind without
                     // one. So a bare denial stays out, and a restart loses it.
                     let held = match &entry.value {
-                        Value::Positive(set) => snapshot::Held::Records(set.clone()),
+                        // A count of the set, and no copy of it.
+                        Value::Positive(set) => snapshot::Held::Records(Arc::clone(set)),
                         Value::NoRecordsOfThisType(denial) => snapshot::Held::NoRecords {
                             rtype: slot?,
                             soa: denial.soa.clone()?,
@@ -1412,12 +1444,12 @@ impl Cache {
                 tick,
             );
         }
-        snapshot::encode(&snapshot::Snapshot {
+        snapshot::Snapshot {
             written,
             identity,
             anchors,
             blocks,
-        })
+        }
     }
 
     /// File each name of `snapshot` under `generation`.
@@ -1435,6 +1467,7 @@ impl Cache {
     /// then stops and counts the rest `flushed`.
     ///
     /// The snapshot is taken by value, and each set moves into the cache rather than being copied.
+    /// A set that a clone of the snapshot also holds is copied, so no two entries share one.
     /// The records of a block go once it is filed. The list of blocks stays until the end, and
     /// it holds no record.
     pub fn restore(
@@ -1487,7 +1520,7 @@ impl Cache {
                     continue;
                 };
                 let (slot, value) = match saved.held {
-                    snapshot::Held::Records(set) => (Some(set.rtype()), Value::Positive(set)),
+                    snapshot::Held::Records(set) => (Some(set.rtype()), Value::Positive(own(set))),
                     snapshot::Held::NoRecords { rtype, soa } => (
                         Some(rtype),
                         Value::NoRecordsOfThisType(Box::new(Denial::new(soa))),
@@ -4801,7 +4834,7 @@ mod tests {
         let later = now + Duration::from_secs(20);
         let mut entry = NameEntry::default();
         entry.insert(
-            addresses(EXAMPLE, 10, 1),
+            addresses(EXAMPLE, 10, 1).into(),
             stored(Ttl::new(10).unwrap(), now + Duration::from_secs(10), 0),
         );
         entry.fail(
@@ -4843,7 +4876,7 @@ mod tests {
         // and a write of data clears the failure. The other order never holds
         // both. Found by review.
         let mut entry = NameEntry::default();
-        entry.insert(addresses(EXAMPLE, 3_600, 1), stored(ttl, hour, 0));
+        entry.insert(addresses(EXAMPLE, 3_600, 1).into(), stored(ttl, hour, 0));
         entry.fail(RecordType::A, Value::Failed, stored(ttl, hour, 0));
         assert_eq!(entry.failures.len(), 1, "both are held");
         let hit = entry.get(RecordType::A, now, 1).expect("a hit");
@@ -4873,7 +4906,7 @@ mod tests {
         };
 
         let mut entry = with_failures();
-        entry.insert(addresses(EXAMPLE, 3_600, 1), stored(ttl, hour, 0));
+        entry.insert(addresses(EXAMPLE, 3_600, 1).into(), stored(ttl, hour, 0));
         assert!(!failed(&entry, RecordType::A), "data of its type clears it");
         assert!(
             failed(&entry, RecordType::MX),
@@ -4881,7 +4914,7 @@ mod tests {
         );
 
         let mut entry = with_failures();
-        entry.insert(alias(EXAMPLE, 3_600), stored(ttl, hour, 0));
+        entry.insert(alias(EXAMPLE, 3_600).into(), stored(ttl, hour, 0));
         assert!(
             !failed(&entry, RecordType::MX),
             "a positive alias clears every type"
@@ -4945,7 +4978,7 @@ mod tests {
         let ends = now + Duration::from_secs(10);
         let window = Duration::from_secs(60);
         let mut entry = NameEntry::default();
-        entry.insert(addresses(EXAMPLE, 10, 1), stored(ttl, ends, 0));
+        entry.insert(addresses(EXAMPLE, 10, 1).into(), stored(ttl, ends, 0));
         entry.fail(RecordType::MX, Value::Failed, stored(ttl, ends, 0));
 
         entry.expire(now + Duration::from_secs(30), window);
@@ -5366,7 +5399,7 @@ mod tests {
             .map(|set| {
                 (
                     Some(set.rtype()),
-                    Value::Positive(set.clone()),
+                    Value::Positive(Arc::new(set.clone())),
                     Ttl::new(3_600).unwrap(),
                     now + Duration::from_secs(3_600),
                     tadoru_core::Validation::Unchecked,
@@ -5398,7 +5431,7 @@ mod tests {
         let wire = newcomer();
         for records in [1, 4, 20] {
             let set = [addresses(&wire, 3_600, records)];
-            let own = kept(&set[0]).heap_size() + key(&wire).heap_size();
+            let own = kept(&set[0]).shared_heap_size() + key(&wire).heap_size();
             let mut between = 0;
             for budget in budgets() {
                 let by_store = stored_in(budget, records.max(4), &set, now);
@@ -5840,9 +5873,9 @@ mod tests {
             filler(&wire, RecordType::AAAA),
             filler(&wire, RecordType::MX),
         ];
-        let values: usize = types.iter().map(|set| kept(set).heap_size()).sum();
+        let values: usize = types.iter().map(|set| kept(set).shared_heap_size()).sum();
         // Sets of addresses on either side of the bytes of the types together.
-        let size = |records| kept(&addresses(&wire, 3_600, records)).heap_size();
+        let size = |records| kept(&addresses(&wire, 3_600, records)).shared_heap_size();
         let below = (1..=u8::MAX).rev().find(|n| size(*n) < values).unwrap();
         assert!(
             size(below + 1) >= values,
@@ -6114,7 +6147,7 @@ mod tests {
         // Expired twenty seconds ago, inside the minute of the window; and a second name past it.
         let mut dead = read.blocks[0].clone();
         dead.name = name(&host(7));
-        dead.values[0].held = snapshot::Held::Records(addresses(&host(7), 300, 1));
+        dead.values[0].held = snapshot::Held::Records(addresses(&host(7), 300, 1).into());
         read.blocks[0].values[0].expires = read.written - 20;
         dead.values[0].expires = read.written - 120;
         read.blocks.push(dead);
@@ -6282,7 +6315,7 @@ mod tests {
         );
         assert_eq!(
             held(&beside),
-            [snapshot::Held::Records(addresses(&beside, 300, 1))]
+            [snapshot::Held::Records(addresses(&beside, 300, 1).into())]
         );
         assert_eq!(
             held(&nodata),
@@ -8588,7 +8621,7 @@ mod tests {
             fill(&roomy);
             assert!(roomy.len() > 49, "the roomy shard holds {}", roomy.len());
 
-            let cache = one_shard(56 * 1024);
+            let cache = one_shard(48 * 1024);
             fill(&cache);
             // A map of 64 buckets holds 56 names, and the shard leaves an eighth of them free.
             assert_eq!(cache.len(), 49);
@@ -8638,6 +8671,303 @@ mod tests {
             );
             assert_eq!(cache.len(), 49);
             assert!(reading(&cache.shards[0]).map_capacity() <= 56);
+        }
+    }
+
+    /// A set in the cache is shared with the hits that read it. These tests hold what that changes:
+    /// the bytes an entry counts, what a hit keeps when its entry changes or goes, and that no two
+    /// entries share one set.
+    mod shared_sets {
+        use super::*;
+        use std::sync::Weak;
+
+        /// `host.example.test.`, 19 bytes on the wire.
+        const HOST: &[u8] = b"\x04host\x07example\x04test\x00";
+
+        /// The set a positive hit holds.
+        fn shared(hit: &Hit) -> &Arc<RecordSet> {
+            match &hit.value {
+                Value::Positive(set) => set,
+                other => panic!("not a set: {other:?}"),
+            }
+        }
+
+        /// What the entries of the one shard of `cache` count, keys included.
+        fn entry_bytes(cache: &Cache) -> usize {
+            reading(&cache.shards[0]).entry_bytes()
+        }
+
+        /// Store `set` at `now` after one ask, as a query does.
+        fn put(cache: &Cache, set: RecordSet, now: Instant) {
+            cache.record(&key(HOST));
+            assert!(cache.insert(Generation::INITIAL, set, Kept::UNCHECKED, now));
+        }
+
+        /// The bytes of an entry by hand, on a 64-bit target. The first table of types std
+        /// allocates has 4 buckets of 64 bytes and a control byte each, and a group of 16 control
+        /// bytes: 276. The block of the shared set holds the set (80 bytes) and its two counts
+        /// (16): 96. The name is 19 bytes, and each payload slot 104. Before the set was shared,
+        /// the slot of a type held the set inline: 4 buckets of 128 bytes and a control byte, and
+        /// the group, made a table of 532, and no block. So one address counted 655 then.
+        #[cfg(target_pointer_width = "64")]
+        #[test]
+        fn an_entry_counts_its_shared_set_once() {
+            let now = Instant::now();
+            let ttl = Ttl::new(3_600).unwrap();
+            let one = |set: RecordSet| {
+                let mut entry = NameEntry::default();
+                entry.insert(Arc::new(set), stored(ttl, now, 0));
+                entry.heap_size()
+            };
+            assert_eq!(one(addresses(HOST, 3_600, 1)), 276 + 96 + 19 + 104);
+            assert_eq!(one(addresses(HOST, 3_600, 4)), 276 + 96 + 19 + 4 * 104);
+            // The target of the alias is 11 bytes, the heap part of its payload.
+            assert_eq!(one(alias(HOST, 3_600)), 276 + 96 + 19 + 104 + 11);
+            // In a cache, the entry and its key: the name of the key is 19 bytes more.
+            let cache = cache();
+            put(&cache, addresses(HOST, 3_600, 1), now);
+            assert_eq!(entry_bytes(&cache), 276 + 96 + 19 + 104 + 19);
+        }
+
+        /// The price a newcomer is weighed at is what its entry counts after the write, so the
+        /// size limit reads one number before and after.
+        #[test]
+        fn the_price_of_a_set_is_what_its_entry_measures() {
+            let now = Instant::now();
+            for count in [1, 4, 20] {
+                let cache = cache();
+                let set = addresses(HOST, 3_600, count);
+                let price = cache.pricing(Generation::INITIAL, &set);
+                put(&cache, set, now);
+                assert_eq!(price.kept, entry_bytes(&cache), "{count} addresses");
+            }
+        }
+
+        /// Two reads of one entry hold one set: a hit copies no record. A stale read shares it as
+        /// a fresh one does.
+        #[test]
+        fn two_hits_share_one_set() {
+            let now = Instant::now();
+            let cache = Cache::with_shards(
+                1,
+                TtlLimits::default(),
+                StaleLimits::new(Ttl::new(3_600).unwrap(), Ttl::new(30).unwrap()).unwrap(),
+                Cache::DEFAULT_BYTES,
+            );
+            put(&cache, addresses(HOST, 10, 2), now);
+            let first = cache.get(&key(HOST), RecordType::A, now).unwrap();
+            let second = cache.get(&key(HOST), RecordType::A, now).unwrap();
+            assert!(Arc::ptr_eq(shared(&first), shared(&second)));
+
+            // Past its time to live, inside the stale window.
+            let later = now + Duration::from_secs(20);
+            assert!(cache.get(&key(HOST), RecordType::A, later).is_none());
+            let stale = cache
+                .get_or_stale(&key(HOST), RecordType::A, later, WALL)
+                .unwrap();
+            let again = cache
+                .get_or_stale(&key(HOST), RecordType::A, later, WALL)
+                .unwrap();
+            assert_eq!(stale.freshness, Freshness::Stale);
+            assert_eq!(stale.ttl, Ttl::new(30).unwrap(), "the stale answer TTL");
+            assert!(Arc::ptr_eq(shared(&stale), shared(&again)));
+            assert!(Arc::ptr_eq(shared(&stale), shared(&first)));
+        }
+
+        /// A flush while a hit holds the set: the entry and its bytes go at once, and the hit
+        /// keeps its records until it drops them, which frees the set.
+        #[test]
+        fn a_flush_while_a_hit_holds_the_set() {
+            let now = Instant::now();
+            let baseline = cache().accounted_bytes();
+            let cache = cache();
+            put(&cache, addresses(HOST, 3_600, 2), now);
+            let hit = cache.get(&key(HOST), RecordType::A, now).unwrap();
+            let held: Weak<RecordSet> = Arc::downgrade(shared(&hit));
+            // The control: before the flush the name is held and counted.
+            assert!(cache.get(&key(HOST), RecordType::A, now).is_some());
+            assert!(entry_bytes(&cache) > 0);
+            assert!(cache.accounted_bytes() > baseline);
+
+            assert_eq!(cache.flush(&tadoru_core::cached::Flush::All).answers, 1);
+            assert_eq!(entry_bytes(&cache), 0);
+            // The counting table of admission stays, as it does in an empty cache.
+            assert_eq!(cache.accounted_bytes(), baseline);
+            assert!(cache.get(&key(HOST), RecordType::A, now).is_none());
+            assert_eq!(
+                hit.set().unwrap().to_records(hit.ttl),
+                addresses(HOST, 3_600, 2).to_records(Ttl::new(3_600).unwrap()),
+                "the hit keeps what it read"
+            );
+
+            // A new set at the name leaves the old hit as it was.
+            put(&cache, addresses(HOST, 3_600, 4), now);
+            assert_eq!(hit.set().unwrap().count(), 2);
+            assert!(held.upgrade().is_some(), "the hit holds the set");
+            drop(hit);
+            assert!(held.upgrade().is_none(), "the last holder freed the set");
+        }
+
+        /// A write that replaces an entry while a hit holds its set: the hit keeps the old
+        /// records, the next read gets the new ones, the count is that of the new entry alone, and
+        /// a claim with the old expiry does not claim the new entry.
+        #[cfg(target_pointer_width = "64")]
+        #[test]
+        fn a_replacement_while_a_hit_holds_the_old_set() {
+            let now = Instant::now();
+            let cache = cache();
+            put(&cache, addresses(HOST, 3_600, 1), now);
+            let old = cache.get(&key(HOST), RecordType::A, now).unwrap();
+            let held = Arc::downgrade(shared(&old));
+
+            let later = now + Duration::from_secs(1);
+            put(&cache, addresses(HOST, 3_600, 4), later);
+            let new = cache.get(&key(HOST), RecordType::A, later).unwrap();
+            assert_eq!(old.set().unwrap().count(), 1);
+            assert_eq!(new.set().unwrap().count(), 4);
+            assert!(!Arc::ptr_eq(shared(&old), shared(&new)));
+            // The new entry alone, as `an_entry_counts_its_shared_set_once` gives it, and its key.
+            assert_eq!(entry_bytes(&cache), 276 + 96 + 19 + 4 * 104 + 19);
+
+            assert_ne!(old.expires_at, new.expires_at);
+            assert!(!cache.claim(&key(HOST), RecordType::A, old.expires_at, later));
+            assert!(cache.claim(&key(HOST), RecordType::A, new.expires_at, later));
+
+            drop(old);
+            assert!(
+                held.upgrade().is_none(),
+                "the old set went with its last hit"
+            );
+        }
+
+        /// The same when the old set is stale: the stale hit keeps its records, its stale TTL and
+        /// its freshness, and the next read is the new fresh set.
+        #[test]
+        fn a_replacement_while_a_stale_hit_holds_the_old_set() {
+            let now = Instant::now();
+            let cache = Cache::with_shards(
+                1,
+                TtlLimits::default(),
+                StaleLimits::new(Ttl::new(3_600).unwrap(), Ttl::new(30).unwrap()).unwrap(),
+                Cache::DEFAULT_BYTES,
+            );
+            put(&cache, addresses(HOST, 10, 1), now);
+            let later = now + Duration::from_secs(20);
+            let stale = cache
+                .get_or_stale(&key(HOST), RecordType::A, later, WALL)
+                .unwrap();
+            let held = Arc::downgrade(shared(&stale));
+            put(&cache, addresses(HOST, 300, 3), later);
+            let fresh = cache
+                .get_or_stale(&key(HOST), RecordType::A, later, WALL)
+                .unwrap();
+            assert_eq!(stale.freshness, Freshness::Stale);
+            assert_eq!(stale.ttl, Ttl::new(30).unwrap());
+            assert_eq!(stale.set().unwrap().count(), 1);
+            assert_eq!(fresh.freshness, Freshness::Fresh);
+            assert_eq!(fresh.set().unwrap().count(), 3);
+            assert!(!Arc::ptr_eq(shared(&stale), shared(&fresh)));
+            drop(stale);
+            assert!(held.upgrade().is_none());
+        }
+
+        /// A snapshot cloned and restored into two parts gives each entry a set of its own, so no
+        /// allocation is counted twice. A snapshot that nothing else holds moves its sets in.
+        #[cfg(target_pointer_width = "64")]
+        #[test]
+        fn a_cloned_snapshot_restores_a_set_of_its_own_into_each_part() {
+            let now = Instant::now();
+            let source = cache();
+            put(&source, addresses(HOST, 3_600, 1), now);
+            let bytes =
+                source.write_snapshot(Generation::INITIAL, &[], Vec::new(), Vec::new(), None);
+            let read = snapshot::decode(&bytes).unwrap();
+            let copy = read.clone();
+            let set_of = |snapshot: &snapshot::Snapshot| match &snapshot.blocks[0].values[0].held {
+                snapshot::Held::Records(set) => Arc::as_ptr(set),
+                other => panic!("not a set: {other:?}"),
+            };
+            assert_eq!(set_of(&read), set_of(&copy), "a clone shares the set");
+            let copied = set_of(&copy);
+
+            let cache = cache();
+            let second = Generation::new(2);
+            assert_eq!(
+                cache
+                    .restore(read, Generation::INITIAL, &[], || true)
+                    .unwrap()
+                    .filed,
+                1
+            );
+            // The clone now holds its set alone, so it moves in.
+            assert_eq!(cache.restore(copy, second, &[], || true).unwrap().filed, 1);
+
+            let first = cache.get(&key(HOST), RecordType::A, now).unwrap();
+            let other = CacheKey::new(name(HOST), Class::IN, second);
+            let other = cache.get(&other, RecordType::A, now).unwrap();
+            assert!(!Arc::ptr_eq(shared(&first), shared(&other)));
+            assert_ne!(
+                Arc::as_ptr(shared(&first)),
+                copied,
+                "the shared set was copied"
+            );
+            assert_eq!(
+                Arc::as_ptr(shared(&other)),
+                copied,
+                "the set held alone moved"
+            );
+            assert_eq!(first.set(), other.set());
+            // Two entries, each with its own block, as one address and its key count.
+            assert_eq!(entry_bytes(&cache), 2 * (276 + 96 + 19 + 104 + 19));
+        }
+
+        /// A snapshot holds the sets it was made of, and not copies. A set the cache replaces
+        /// while the snapshot lives stays allocated whole, outside the count of the cache, and
+        /// the drop of the snapshot frees it.
+        #[test]
+        fn a_snapshot_keeps_a_replaced_set_until_it_is_dropped() {
+            let now = Instant::now();
+            let cache = cache();
+            // Ten copies of one record: a set of one, with room for ten in its payload vector.
+            let roomy = RecordSet::new(
+                addresses(HOST, 3_600, 1)
+                    .to_records(Ttl::new(3_600).unwrap())
+                    .into_iter()
+                    .cycle()
+                    .take(10)
+                    .collect(),
+            )
+            .unwrap();
+            assert_eq!(roomy.count(), 1);
+            let whole = roomy.heap_size();
+            assert!(
+                RecordSet::clone(&roomy).heap_size() < whole,
+                "the set has spare room"
+            );
+            put(&cache, roomy, now);
+
+            let taken = cache.snapshot_of(Generation::INITIAL, &[], Vec::new(), Vec::new(), None);
+            let held = match &taken.blocks[0].values[0].held {
+                snapshot::Held::Records(set) => {
+                    assert_eq!(set.heap_size(), whole, "the set itself, and no copy");
+                    Arc::downgrade(set)
+                }
+                other => panic!("not a set: {other:?}"),
+            };
+            put(&cache, addresses(HOST, 3_600, 2), now);
+            let fresh = super::cache();
+            put(&fresh, addresses(HOST, 3_600, 2), now);
+            assert_eq!(
+                entry_bytes(&cache),
+                entry_bytes(&fresh),
+                "the new entry alone"
+            );
+            assert!(held.upgrade().is_some(), "the snapshot keeps the old set");
+            drop(taken);
+            assert!(
+                held.upgrade().is_none(),
+                "the drop of the snapshot freed it"
+            );
         }
     }
 }

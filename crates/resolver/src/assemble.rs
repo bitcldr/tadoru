@@ -335,7 +335,8 @@ fn lookup(
             note_due(&key, question.qtype, &hit);
             return Some(match hit.value {
                 // Claimed only here, where the whole answer is positive. A due alias whose target
-                // is a denial keeps its claim for a later answer that is positive.
+                // is a denial keeps its claim for a later answer that is positive. The hit holds a
+                // count of the set the cache holds, and the records are built from it.
                 Value::Positive(set) => {
                     records.extend(set.to_records(hit.ttl));
                     // The signatures over the set, which travel inside it. The writer takes them

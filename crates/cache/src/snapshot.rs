@@ -34,6 +34,7 @@
 //! ```
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use dns_proto::{Class, Name, Record, RecordType, Ttl};
 use tadoru_core::{RecordSet, Unsigned, Validation};
@@ -107,8 +108,11 @@ pub struct Saved {
 /// What one value holds. A failure has no kind, so the format cannot carry one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Held {
-    /// Kind 1: the records of one type.
-    Records(RecordSet),
+    /// Kind 1: the records of one type. Shared, so a write takes a count of each set the cache
+    /// holds rather than a copy, and a read moves each set it decodes into the cache. A set that a
+    /// clone of the snapshot shares is copied at the restore, so each entry holds a set of its own
+    /// and counts no allocation that another entry counts.
+    Records(Arc<RecordSet>),
     /// Kind 2: the name has no records of this type, with the SOA of the denial.
     NoRecords {
         rtype: RecordType,
@@ -596,7 +600,7 @@ impl<'a> Reader<'a> {
             records.push(record.into_owned());
         }
         let held = match kind {
-            1 => Held::Records(set_of(records).ok_or(SnapshotProblem::NotItsOwn)?),
+            1 => Held::Records(Arc::new(set_of(records).ok_or(SnapshotProblem::NotItsOwn)?)),
             _ => {
                 let [soa] = <[Record<'static>; 1]>::try_from(records)
                     .map_err(|_| SnapshotProblem::NotItsOwn)?;
@@ -686,7 +690,7 @@ mod tests {
                     idle: 12,
                     values: vec![
                         saved(
-                            Held::Records(set("www.example.com", 300)),
+                            Held::Records(set("www.example.com", 300).into()),
                             300,
                             written + 200,
                         ),
@@ -722,7 +726,8 @@ mod tests {
                                 Ttl::new(120).unwrap(),
                                 RData::Cname(name("www.example.com")),
                             )])
-                            .unwrap(),
+                            .unwrap()
+                            .into(),
                         ),
                         120,
                         written - 10,
@@ -946,7 +951,7 @@ mod tests {
         assert_eq!(decode(&encode(&twice)), Err(SnapshotProblem::Unholdable));
 
         let mut elsewhere = sample();
-        elsewhere.blocks[0].values[0].held = Held::Records(set("mail.example.com", 300));
+        elsewhere.blocks[0].values[0].held = Held::Records(set("mail.example.com", 300).into());
         assert_eq!(
             decode(&encode(&elsewhere)),
             Err(SnapshotProblem::Unholdable)

@@ -1,5 +1,7 @@
 //! What the cache holds for one name.
 
+use std::sync::Arc;
+
 use dns_proto::{
     Class, ExtendedError, InfoCode, Name, RData, Rcode, Record, RecordType, Rrsig, Ttl,
 };
@@ -314,6 +316,13 @@ impl RecordSet {
                 .as_ref()
                 .map_or(0, |proof| size_of::<Evidence>() + proof.heap_size())
     }
+
+    /// Bytes this set occupies where an `Arc` holds it, as a cache entry does: what it owns, and
+    /// the one block of the `Arc`, which holds the set and the strong and the weak count in front
+    /// of it. A set is aligned to a count at most, so the block has no padding.
+    pub fn shared_heap_size(&self) -> usize {
+        size_of::<Self>() + 2 * size_of::<usize>() + self.heap_size()
+    }
 }
 
 /// What a cache entry holds.
@@ -328,10 +337,15 @@ impl RecordSet {
 /// which the memory bound then paid for in evictions: the flood test slowed by
 /// a factor of eight and the cache held fewer names for the same budget.
 /// Denials are the rarer half of the traffic, so they carry the indirection.
+///
+/// A set is shared, and not boxed. A hit takes a count of the set the cache holds, so a lookup copies
+/// no record under the lock of its shard, and the records of the answer are built from the shared
+/// set. Nothing writes through the `Arc`, so a set that a hit holds stays as it was read, whatever
+/// the cache does to its entry after that.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
     /// Records, with the set semantics above.
-    Positive(RecordSet),
+    Positive(Arc<RecordSet>),
     /// The name does not exist, for any type (RFC 2308 section 2.1). Stored
     /// beside the per-type entries rather than under a type, because it answers
     /// a question about any of them.
@@ -380,9 +394,17 @@ impl BadAnswer {
 }
 
 impl Value {
+    /// Bytes it owns, for the memory bound.
+    ///
+    /// A positive value counts the block of its `Arc` beside what the set owns, because the slot of
+    /// the entry holds a pointer and not the set. The block is counted once per entry. Each entry
+    /// holds a set of its own, so no allocation is counted twice. A hit that still holds a set
+    /// after its entry went keeps the whole set alive outside the count, its block and all that
+    /// it owns, until it drops it, which is for the length of one lookup. A snapshot that the
+    /// cache writes does the same, for every set it holds, until the write ends.
     pub fn heap_size(&self) -> usize {
         match self {
-            Self::Positive(set) => set.heap_size(),
+            Self::Positive(set) => set.shared_heap_size(),
             Self::NameDoesNotExist(denial) | Self::NoRecordsOfThisType(denial) => {
                 size_of::<Denial>() + denial.heap_size()
             }
@@ -993,6 +1015,21 @@ mod tests {
         };
         assert_eq!(with(256) - with(16), 240);
         assert!(with(16) > addresses().heap_size());
+    }
+
+    /// A positive value counts what its set owns and the block of its `Arc`, and the set counts
+    /// what it owns alone. By hand, on a 64-bit target: the name `www.example.com` is 17 bytes on
+    /// the wire, one payload slot is 104, and the block holds the set (80 bytes) and two counts
+    /// (16).
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_positive_value_counts_its_set_and_the_block_that_shares_it() {
+        assert_eq!(addresses().heap_size(), 17 + 104);
+        assert_eq!(addresses().shared_heap_size(), 96 + 17 + 104);
+        assert_eq!(
+            Value::Positive(Arc::new(addresses())).heap_size(),
+            96 + 17 + 104
+        );
     }
 
     fn nsec_set(owner: &str) -> RecordSet {
