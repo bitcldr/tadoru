@@ -246,12 +246,12 @@ async fn answer(
     };
     match outcome {
         Response::Answered => {
-            write(&mut send, &out).await;
+            write(&mut send, out).await;
             Ended::Done
         }
         Response::AnsweredThenClose => {
             closing.notify_one();
-            if write(&mut send, &out).await {
+            if write(&mut send, out).await {
                 let _ = tokio::time::timeout(LAST_ANSWER_WAIT, send.stopped()).await;
             }
             Ended::Close
@@ -267,7 +267,7 @@ async fn answer(
 }
 
 /// Send `answer` with its length field and end the stream, in one write. Answers whether it went.
-async fn write(send: &mut quinn::SendStream, answer: &[u8]) -> bool {
+async fn write(send: &mut quinn::SendStream, answer: Vec<u8>) -> bool {
     let Some(framed) = frame(answer) else {
         let _ = send.reset(UNSPECIFIED_ERROR);
         return false;
@@ -422,10 +422,10 @@ mod tests {
                 let port = serving_bound(bound, config, service(), QUIC_READ_TIMEOUT).port();
                 let (relay, moved) = testing::moving_relay(port).await;
                 let connection = connect(relay, root).await;
-                let control = ask(&connection, &frame(&query(0)).unwrap()).await;
+                let control = ask(&connection, &frame(query(0)).unwrap()).await;
                 assert!(control.is_ok(), "the control");
 
-                let framed = frame(&query(0)).unwrap();
+                let framed = frame(query(0)).unwrap();
                 let (mut send, mut recv) = connection.open_bi().await.unwrap();
                 send.write_all(&framed[..4]).await.unwrap();
                 tokio::time::sleep(Duration::from_millis(200)).await;
@@ -475,14 +475,14 @@ mod tests {
     async fn a_query_is_answered_on_its_stream_with_id_zero() {
         let (address, root) = serving(service());
         let connection = connect(address, root).await;
-        let answer = ask(&connection, &frame(&query(0)).unwrap()).await.unwrap();
+        let answer = ask(&connection, &frame(query(0)).unwrap()).await.unwrap();
         let message = unframe(&answer).expect("one framed message with the ID 0");
         let parsed = dns_proto::Message::parse(message).unwrap();
         assert_eq!(parsed.id, 0);
         assert_eq!(parsed.answers.len(), 1);
 
         // Two more on two streams of the same connection, at once.
-        let framed = frame(&query(0)).unwrap();
+        let framed = frame(query(0)).unwrap();
         let (first, second) = tokio::join!(ask(&connection, &framed), ask(&connection, &framed));
         assert!(first.is_ok() && second.is_ok());
     }
@@ -496,7 +496,7 @@ mod tests {
         let mut query = query(0);
         query[10..12].copy_from_slice(&1u16.to_be_bytes());
         query.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 0]);
-        let answer = ask(&connection, &frame(&query).unwrap()).await.unwrap();
+        let answer = ask(&connection, &frame(query).unwrap()).await.unwrap();
         let message = unframe(&answer).expect("one framed message with the ID 0");
         assert_eq!(message.len(), 468);
         let parsed = dns_proto::Message::parse(message).unwrap();
@@ -508,6 +508,69 @@ mod tests {
             .map(|(code, _)| code)
             .collect();
         assert_eq!(codes, [dns_proto::PADDING]);
+    }
+
+    /// The write of a DoQ answer sends 65,535 octets whole, and resets the stream for one past
+    /// that: no octet of a frame reaches the client first. The test drives `write` itself, with
+    /// no pipeline behind it, because no query makes the pipeline answer past the field.
+    #[tokio::test]
+    async fn the_write_of_an_answer_past_the_length_field_resets_the_stream_and_sends_nothing() {
+        let (certified, root) = testing::another_certified();
+        let tuning = quic::Tuning {
+            idle_timeout: Duration::from_secs(30),
+            max_streams: 100,
+            backlog: 256,
+        };
+        let crypto = quic::crypto(certified, Protocol::Doq).unwrap();
+        let config = quic::server_config(crypto, tuning, Protocol::Doq);
+        let endpoint = quinn::Endpoint::server(config, "127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = endpoint.local_addr().unwrap();
+        tokio::spawn(async move {
+            let connection = endpoint.accept().await.unwrap().await.unwrap();
+            // The size of the answer is the first octet of the query on the stream.
+            while let Ok((mut send, mut recv)) = connection.accept_bi().await {
+                tokio::spawn(async move {
+                    let asked = recv.read_to_end(16).await.unwrap();
+                    let len = match asked[0] {
+                        0 => 65_536,
+                        _ => 65_535,
+                    };
+                    write(&mut send, vec![0xAB; len]).await;
+                });
+            }
+        });
+        let connection = connect(address, root).await;
+
+        // Read in chunks and keep them: `read_to_end` drops what it holds when a reset comes.
+        let (mut send, mut recv) = connection.open_bi().await.unwrap();
+        send.write_all(&[0]).await.unwrap();
+        send.finish().unwrap();
+        let mut received = Vec::new();
+        let ended = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match recv.read_chunk(usize::MAX, true).await {
+                    Ok(Some(chunk)) => received.extend_from_slice(&chunk.bytes),
+                    other => break other.map(|_| ()),
+                }
+            }
+        })
+        .await
+        .expect("the stream ends");
+        assert!(
+            matches!(ended, Err(quinn::ReadError::Reset(_))),
+            "the stream was reset: {ended:?}"
+        );
+        assert!(
+            received.is_empty(),
+            "{} octets arrived first",
+            received.len()
+        );
+
+        // The reset of one stream does not take the connection with it.
+        let answer = ask(&connection, &[1]).await.unwrap();
+        assert_eq!(answer[..2], [0xFF, 0xFF]);
+        assert_eq!(answer.len(), 2 + 65_535);
+        assert!(answer[2..].iter().all(|octet| *octet == 0xAB));
     }
 
     /// A UDP relay on loopback between a client and the endpoint at `server`. Answers the address
@@ -549,7 +612,7 @@ mod tests {
         let (server, root) = serving(service());
         let (relay, seen) = relaying(server).await;
         let connection = connect(relay, root).await;
-        let answer = ask(&connection, &frame(&query(0)).unwrap()).await.unwrap();
+        let answer = ask(&connection, &frame(query(0)).unwrap()).await.unwrap();
         let message = unframe(&answer).expect("one framed message with the ID 0");
         let parsed = dns_proto::Message::parse(message).unwrap();
         assert_eq!(parsed.answers.len(), 1);
@@ -588,7 +651,7 @@ mod tests {
             ),
             "{dropped:?}"
         );
-        assert!(ask(&connection, &frame(&query(0)).unwrap()).await.is_ok());
+        assert!(ask(&connection, &frame(query(0)).unwrap()).await.is_ok());
     }
 
     /// A client over its rate limit gets the refusal as its answer, and then the connection
@@ -608,12 +671,12 @@ mod tests {
         );
         let (address, root) = serving(service);
         let connection = connect(address, root).await;
-        assert!(ask(&connection, &frame(&query(0)).unwrap()).await.is_ok());
-        let refused = ask(&connection, &frame(&query(0)).unwrap()).await.unwrap();
+        assert!(ask(&connection, &frame(query(0)).unwrap()).await.is_ok());
+        let refused = ask(&connection, &frame(query(0)).unwrap()).await.unwrap();
         let parsed = dns_proto::Message::parse(unframe(&refused).unwrap()).unwrap();
         assert_eq!(parsed.rcode(), dns_proto::Rcode::REFUSED);
         // The connection accepts no stream after the refusal, so this one gets no answer.
-        assert!(ask(&connection, &frame(&query(0)).unwrap()).await.is_err());
+        assert!(ask(&connection, &frame(query(0)).unwrap()).await.is_err());
         let closed = tokio::time::timeout(Duration::from_secs(5), connection.closed())
             .await
             .unwrap();
@@ -648,11 +711,11 @@ mod tests {
         let (address, root) = serving(service);
         let connection = connect(address, root).await;
         for _ in 0..2 {
-            let answer = ask(&connection, &frame(&query(0)).unwrap()).await.unwrap();
+            let answer = ask(&connection, &frame(query(0)).unwrap()).await.unwrap();
             let parsed = dns_proto::Message::parse(unframe(&answer).unwrap()).unwrap();
             assert_ne!(parsed.rcode(), dns_proto::Rcode::REFUSED);
         }
-        let refused = ask(&connection, &frame(&query(0)).unwrap()).await.unwrap();
+        let refused = ask(&connection, &frame(query(0)).unwrap()).await.unwrap();
         let parsed = dns_proto::Message::parse(unframe(&refused).unwrap()).unwrap();
         assert_eq!(parsed.rcode(), dns_proto::Rcode::REFUSED);
     }
@@ -660,9 +723,9 @@ mod tests {
     /// The frame check: the length field must say the octets after it, and the ID must be 0.
     #[test]
     fn the_frame_is_checked() {
-        let good = frame(&query(0)).unwrap();
+        let good = frame(query(0)).unwrap();
         assert_eq!(unframe(&good), Ok(&good[2..]));
-        assert_eq!(unframe(&frame(&query(1)).unwrap()), Err(Broken::MessageId));
+        assert_eq!(unframe(&frame(query(1)).unwrap()), Err(Broken::MessageId));
         assert_eq!(unframe(&good[..good.len() - 1]), Err(Broken::Length));
         let mut two = good.clone();
         two.extend_from_slice(&good);
@@ -709,9 +772,9 @@ mod tests {
             .unwrap();
         metrics::with_local_recorder(&tally, || {
             runtime.block_on(async {
-                let good = frame(&query(0)).unwrap();
+                let good = frame(query(0)).unwrap();
                 // A query whose ID is not 0.
-                let error = closed_by(&frame(&query(1)).unwrap()).await;
+                let error = closed_by(&frame(query(1)).unwrap()).await;
                 assert!(protocol_error(&error), "an ID of 1: {error:?}");
                 // A stream that ends before the octets its length field promises.
                 let error = closed_by(&good[..good.len() - 3]).await;
@@ -759,7 +822,7 @@ mod tests {
             opened.is_err(),
             "the server allowed a unidirectional stream"
         );
-        assert!(ask(&connection, &frame(&query(0)).unwrap()).await.is_ok());
+        assert!(ask(&connection, &frame(query(0)).unwrap()).await.is_ok());
 
         // The control: the same open against a limit of 8.
         let (certified, root) = testing::another_certified();
@@ -810,7 +873,7 @@ mod tests {
                 let (address, root) = serving_within(service(), Duration::from_millis(300));
                 let connection = connect(address, root).await;
                 let (mut send, mut recv) = connection.open_bi().await.unwrap();
-                send.write_all(&frame(&query(0)).unwrap()).await.unwrap();
+                send.write_all(&frame(query(0)).unwrap()).await.unwrap();
                 let reset =
                     tokio::time::timeout(Duration::from_secs(5), recv.read_to_end(LARGEST_STREAM))
                         .await
@@ -824,7 +887,7 @@ mod tests {
                     ),
                     "{reset:?}"
                 );
-                assert!(ask(&connection, &frame(&query(0)).unwrap()).await.is_ok());
+                assert!(ask(&connection, &frame(query(0)).unwrap()).await.is_ok());
                 assert!(connection.close_reason().is_none());
             });
         });
@@ -857,7 +920,7 @@ mod tests {
                     .with_deadline(Duration::from_millis(300));
                 let (address, root) = serving(service);
                 let connection = connect(address, root).await;
-                let slow = frame(&query_for(b"\x04slow\x07example\x03net\x00")).unwrap();
+                let slow = frame(query_for(b"\x04slow\x07example\x03net\x00")).unwrap();
 
                 let (mut send, mut recv) = connection.open_bi().await.unwrap();
                 send.write_all(&slow).await.unwrap();
@@ -1014,7 +1077,7 @@ mod tests {
         // A round trip on the connection, which carries the ticket the server sends after the
         // handshake. An endpoint with no DoQ behind it closes the stream, which is enough.
         if let Ok((mut send, mut recv)) = first.open_bi().await {
-            let _ = send.write_all(&frame(&query(0)).unwrap()).await;
+            let _ = send.write_all(&frame(query(0)).unwrap()).await;
             let _ = send.finish();
             let _ = tokio::time::timeout(Duration::from_secs(1), recv.read_to_end(LARGEST_STREAM))
                 .await;
@@ -1129,7 +1192,7 @@ mod tests {
             .unwrap()
             .await
             .unwrap();
-        ask(&connection, &frame(&query(0)).unwrap()).await.unwrap();
+        ask(&connection, &frame(query(0)).unwrap()).await.unwrap();
         for _ in 0..100 {
             if counting.issued.load(std::sync::atomic::Ordering::SeqCst) > 0 {
                 break;
@@ -1258,7 +1321,7 @@ mod tests {
             1,
             "the second connection did not resume, so the test proves nothing"
         );
-        let answer = ask(&connection, &frame(&query(0)).unwrap()).await.unwrap();
+        let answer = ask(&connection, &frame(query(0)).unwrap()).await.unwrap();
         assert!(unframe(&answer).is_ok());
 
         // The control: the same configuration with early data allowed. rustls offers early data
@@ -1409,7 +1472,7 @@ mod tests {
                 ..pipeline::Settings::default()
             },
         );
-        let asked = frame(&query_for(b"\x05asked\x07example\x03net\x00")).unwrap();
+        let asked = frame(query_for(b"\x05asked\x07example\x03net\x00")).unwrap();
 
         // Over TCP, which reads `allow_recursion`.
         let bound = crate::tcp::bind("127.0.0.1:0".parse().unwrap()).unwrap();

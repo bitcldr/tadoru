@@ -1031,7 +1031,7 @@ async fn serve_connection<S, C, F>(
                 context = claimed;
             }
 
-            let mut answer = Vec::new();
+            let mut answer = Vec::with_capacity(512);
             let span = trace_span!("query", %client, transport = transport.label());
             let outcome = match transfers {
                 Transfers::Streamed => {
@@ -1290,11 +1290,16 @@ async fn write_answers<W: AsyncWrite + Unpin>(
         if item.transfer.as_ref().is_some_and(|queued| !queued.take()) {
             continue;
         }
-        let Some(framed) = frame(&item.message) else {
+        let message_len = item.message.len();
+        let Some(framed) = frame(std::mem::take(&mut item.message)) else {
             // The pipeline keeps every message inside the wire limit, so
             // this cannot happen. Closing is still safer than sending a
             // length that means something else.
-            warn!(%client, len = item.message.len(), "response too long to frame");
+            warn!(%client, len = message_len, "response too long to frame");
+            // The reader must not hold the connection until its idle wait: it stops now, as
+            // it does for a write that failed.
+            streams.end_as(CutReason::Drain);
+            streams.wake();
             return None;
         };
         // The whole answer goes out under one deadline, so a peer cannot
@@ -1342,13 +1347,16 @@ async fn write_answers<W: AsyncWrite + Unpin>(
 }
 
 /// One message with its two-octet length in front (RFC 1035 section 4.2.2), ready for one
-/// write. `None` for a message too long for the length field to say.
-pub(crate) fn frame(message: &[u8]) -> Option<Vec<u8>> {
+/// write. `None` for a message too long for the length field to say, and then nothing is
+/// built.
+///
+/// The prefix goes in front of the message inside its own buffer: one move of the octets, and a
+/// second buffer only where the message filled its own. The length is checked before the buffer
+/// changes.
+pub(crate) fn frame(mut message: Vec<u8>) -> Option<Vec<u8>> {
     let len = u16::try_from(message.len()).ok()?;
-    let mut framed = Vec::with_capacity(2 + message.len());
-    framed.extend_from_slice(&len.to_be_bytes());
-    framed.extend_from_slice(message);
-    Some(framed)
+    message.splice(0..0, len.to_be_bytes());
+    Some(message)
 }
 
 /// Serve one plain TCP connection over a stream that did not come through the accept loop.
@@ -1417,7 +1425,7 @@ pub async fn write_message<S: AsyncWrite + Unpin>(
     stream: &mut S,
     message: &[u8],
 ) -> io::Result<()> {
-    let framed = frame(message)
+    let framed = frame(message.to_vec())
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "message too long to frame"))?;
     stream.write_all(&framed).await
 }
@@ -1772,7 +1780,7 @@ mod tests {
     async fn a_revision_during_the_read_of_a_message_refuses_it() {
         let service = DnsService::new().with_zones(zones());
         let (mut client, task) = connected_to(service.clone());
-        let framed = frame(&query_bytes(0xA, b"\x07example\x04test\x00")).unwrap();
+        let framed = frame(query_bytes(0xA, b"\x07example\x04test\x00")).unwrap();
         tokio::io::AsyncWriteExt::write_all(&mut client, &framed[..6])
             .await
             .unwrap();
@@ -2510,6 +2518,222 @@ mod tests {
         framed.extend_from_slice(&answer);
         assert_eq!(writes.first(), Some(&framed), "one write held both");
         assert_eq!(writes.len(), 1, "nothing else was written");
+    }
+
+    /// A message of `len` octets, each one a function of its place, so a moved or lost octet shows.
+    fn patterned(len: usize) -> Vec<u8> {
+        (0..len).map(|at| (at % 251) as u8).collect()
+    }
+
+    /// The prefix of a frame is the length in two octets, big endian, at the literal edges of the
+    /// field. A message of 65,536 octets is refused and nothing is built.
+    #[test]
+    fn a_frame_carries_its_literal_length_and_refuses_one_past_the_field() {
+        assert_eq!(frame(Vec::new()), Some(vec![0, 0]));
+        assert_eq!(frame(vec![9, 8, 7]), Some(vec![0, 3, 9, 8, 7]));
+        for (len, prefix) in [
+            (255, [0x00, 0xFF]),
+            (256, [0x01, 0x00]),
+            (65_535, [0xFF, 0xFF]),
+        ] {
+            let message = patterned(len);
+            let framed = frame(message.clone()).expect("fits the field");
+            assert_eq!(framed[..2], prefix, "length {len}");
+            assert_eq!(framed[2..], message[..], "length {len}");
+        }
+        assert_eq!(frame(patterned(65_536)), None);
+        assert_eq!(frame(vec![0; 70_000]), None);
+    }
+
+    /// Every length from 0 to 1,300 and a spread of larger ones: the prefix read on its own says
+    /// the length, and the octets behind it are the message, with spare capacity or none.
+    #[test]
+    fn a_frame_keeps_every_octet_of_a_message_whatever_its_capacity() {
+        let lengths = (0..=1300).chain([4096, 16_000, 32_767, 32_768, 65_534, 65_535]);
+        for len in lengths {
+            for spare in [0, 2, 512] {
+                let message = patterned(len);
+                let mut buffer = Vec::with_capacity(len + spare);
+                buffer.extend_from_slice(&message);
+                let framed = frame(buffer).expect("fits the field");
+                let said = usize::from(framed[0]) * 256 + usize::from(framed[1]);
+                assert_eq!(said, len);
+                assert_eq!(framed.len(), 2 + len);
+                assert_eq!(framed[2..], message[..], "length {len}, spare {spare}");
+            }
+        }
+    }
+
+    /// A stream that takes `step` octets a call, and fails or stalls as `ending` says once it
+    /// holds `after` octets.
+    struct Trickle {
+        got: Arc<std::sync::Mutex<Vec<u8>>>,
+        step: usize,
+        after: usize,
+        ending: Ending,
+    }
+
+    #[derive(Clone, Copy)]
+    enum Ending {
+        /// Takes everything, a few octets a call.
+        Never,
+        /// Takes no octet once `after` are in: a write of zero.
+        Zero,
+        /// Fails once `after` are in.
+        Error,
+    }
+
+    impl AsyncRead for Trickle {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            _: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Pending
+        }
+    }
+
+    impl AsyncWrite for Trickle {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<io::Result<usize>> {
+            let mut got = self.got.lock().unwrap();
+            let room = self.after.saturating_sub(got.len());
+            let take = match self.ending {
+                Ending::Never => buf.len().min(self.step),
+                Ending::Zero | Ending::Error if room == 0 => {
+                    return std::task::Poll::Ready(match self.ending {
+                        Ending::Zero => Ok(0),
+                        _ => Err(io::Error::other("reset")),
+                    });
+                }
+                _ => buf.len().min(self.step).min(room),
+            };
+            got.extend_from_slice(&buf[..take]);
+            std::task::Poll::Ready(Ok(take))
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    /// Run the writer over a `Trickle` with `messages`, and say what the stream got and whether the
+    /// writer gave its half back.
+    async fn written_through(
+        messages: Vec<Vec<u8>>,
+        step: usize,
+        after: usize,
+        ending: Ending,
+    ) -> (Vec<u8>, bool, bool) {
+        let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (sender, pending) = mpsc::channel::<Outgoing>(messages.len().max(1));
+        let count = messages.len();
+        for (at, message) in messages.into_iter().enumerate() {
+            sender
+                .send(Outgoing::answer(message, at + 1 == count))
+                .await
+                .ok()
+                .unwrap();
+        }
+        let gate = Arc::new(pipeline::ConnectionGate::default());
+        let closing = Arc::new(tokio::sync::Notify::new());
+        let streams = Arc::new(transfer::Streams::new(
+            gate,
+            Arc::clone(&closing),
+            Waits::DEFAULT.write,
+        ));
+        let writer = write_answers(
+            pending,
+            Trickle {
+                got: Arc::clone(&got),
+                step,
+                after,
+                ending,
+            },
+            (
+                crate::testing::peer("192.0.2.1:53535"),
+                Transport::Tcp,
+                Waits::DEFAULT.write,
+            ),
+            streams,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let ended = tokio::time::timeout(Duration::from_secs(5), writer)
+            .await
+            .expect("the writer ended");
+        let got = got.lock().unwrap().clone();
+        // The reader waits on this signal: a writer that ends must have given it.
+        let woken = tokio::time::timeout(Duration::ZERO, closing.notified())
+            .await
+            .is_ok();
+        (got, ended.is_some(), woken)
+    }
+
+    /// A stream that takes one octet, or three, a call still gets each frame whole and in order.
+    #[tokio::test]
+    async fn short_writes_still_put_every_frame_on_the_wire_whole() {
+        let first = patterned(300);
+        let second = patterned(5);
+        let mut literal = vec![0x01, 0x2C];
+        literal.extend_from_slice(&first);
+        literal.extend_from_slice(&[0, 5]);
+        literal.extend_from_slice(&second);
+        for step in [1, 3, 1000] {
+            let (got, kept, _) =
+                written_through(vec![first.clone(), second.clone()], step, 0, Ending::Never).await;
+            assert_eq!(got, literal, "step {step}");
+            assert!(kept, "the writer ended in order");
+        }
+    }
+
+    /// A write of zero octets, and an error after the length field went out alone, both end the
+    /// writer with no half returned. What the stream got is a prefix of the frame, never other
+    /// octets.
+    #[tokio::test]
+    async fn a_stalled_or_failed_write_ends_the_writer_and_sends_no_other_octet() {
+        let message = patterned(40);
+        let mut literal = vec![0, 40];
+        literal.extend_from_slice(&message);
+        for ending in [Ending::Zero, Ending::Error] {
+            for after in [0, 1, 2, 3, 41] {
+                let (got, kept, _) = written_through(vec![message.clone()], 2, after, ending).await;
+                assert!(!kept, "the writer ended with an error");
+                assert_eq!(got, literal[..after], "after {after}");
+            }
+        }
+    }
+
+    /// An answer of 65,535 octets goes out with `FF FF` in front. One of 65,536 writes no octet
+    /// and ends the writer, which closes the connection.
+    #[tokio::test]
+    async fn the_writer_sends_the_largest_answer_and_closes_on_one_past_it() {
+        let largest = patterned(65_535);
+        let (got, kept, _) = written_through(vec![largest.clone()], 4096, 0, Ending::Never).await;
+        assert!(kept);
+        assert_eq!(got[..2], [0xFF, 0xFF]);
+        assert_eq!(got[2..], largest[..]);
+
+        let (got, kept, woken) =
+            written_through(vec![patterned(65_536)], 4096, 0, Ending::Never).await;
+        assert!(!kept, "the connection closes");
+        assert!(got.is_empty(), "no length field that means something else");
+        assert!(
+            woken,
+            "the reader is told, so it does not wait out its idle time"
+        );
     }
 
     /// A connection that holds its admission already is not admitted a second time, and it

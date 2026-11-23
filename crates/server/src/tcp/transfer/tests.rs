@@ -717,7 +717,7 @@ async fn a_length_split_across_a_wake_is_read_whole() {
             .await
             .unwrap();
         let mut read = vec![read_message(&mut client).await.unwrap()];
-        let framed = crate::tcp::frame(&asked(0x0D02, RecordType::A)).unwrap();
+        let framed = crate::tcp::frame(asked(0x0D02, RecordType::A)).unwrap();
         let at = if split { 1 } else { 0 };
         client.write_all(&framed[..at]).await.unwrap();
         // The reader takes the octet before the transfer ends.
@@ -1436,7 +1436,7 @@ fn a_withdrawn_relay_ends_the_transfer_whatever_the_reader_waits_on() {
                     .await
                     .unwrap();
                 let mut read: Vec<Vec<u8>> = Vec::new();
-                let rest = crate::tcp::frame(&asked(0x1602, RecordType::A)).unwrap();
+                let rest = crate::tcp::frame(asked(0x1602, RecordType::A)).unwrap();
                 let mut asking = None;
                 match waits {
                     Waits::Length => {}
