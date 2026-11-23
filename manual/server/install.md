@@ -12,6 +12,8 @@ own. "A release" below says where a release is and how to check it. There is no 
 The container and the unit both keep the server running after a power cut. A checkout does not:
 it dies with the terminal.
 
+For a house with one router, [A home network](home-network.md) is one path from the install to the router.
+
 ## A release
 
 The [releases page](https://github.com/bitcldr/tadoru/releases) of the repository lists each

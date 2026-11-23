@@ -17,6 +17,7 @@ The pages of the server are in `server/`.
 | Page                                         | Read it for                                                     |
 | -------------------------------------------- | --------------------------------------------------------------- |
 | [Install and run](server/install.md)         | A container, the systemd unit, a checkout, and where files land |
+| [A home network](server/home-network.md)     | One path for a house: listen, resolve, block, console, router   |
 | [Configuration](server/configuration.md)     | Every setting, its default and its range                        |
 | [The command line](server/cli.md)            | Every command and flag                                          |
 | [Accounts](server/accounts.md)               | Roles, the setup token, passwords, tokens and sessions          |
