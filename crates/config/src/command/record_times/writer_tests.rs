@@ -122,7 +122,7 @@ fn a_refresh_of_a_record_with_no_row_writes_no_row() {
 /// Break: keep the first entry of an identity.
 #[test]
 fn the_fold_of_one_lock_takes_each_change_in_order() {
-    let row = |ttl, at| ([7; 32], Timed::new(ttl, false, at).unwrap());
+    let row = |ttl, at| ([7; 32], Timed::new(ttl, Switch::On, at).unwrap());
     let rows = |set: Vec<TimedRow>, deleted: Vec<[u8; 32]>| TimedRows { set, deleted };
     let mut folded = Folded::default();
     folded.add(Pending::Rows(example(), rows(vec![row(300, 10)], vec![])));
@@ -158,7 +158,7 @@ fn a_freeze_keeps_every_row_and_writes_none() {
         let Mode::Ready(store) = &times.mode else {
             panic!("ready");
         };
-        let rows = [([7; 32], Timed::new(300, false, 150).unwrap())];
+        let rows = [([7; 32], Timed::new(300, Switch::On, 150).unwrap())];
         store
             .write("example-test", TimesWrite::Whole { rows: &rows }, &point)
             .unwrap();

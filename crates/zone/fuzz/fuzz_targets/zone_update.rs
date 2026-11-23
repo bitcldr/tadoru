@@ -1138,6 +1138,15 @@ fn aging_choice(text: &str) -> Option<AgingChoice> {
     })
 }
 
+/// The transport that the model names by a flag, as the zone names it.
+fn transport(udp: bool) -> zone::Transport {
+    if udp {
+        zone::Transport::Udp
+    } else {
+        zone::Transport::Stream
+    }
+}
+
 /// The sender of an aged update and its transport, as an address and as the text that a written
 /// rule of it holds: the sender of every update over TCP and over UDP, and a sender that no rule
 /// names, so the model reads the rules of a sender and of a transport.
@@ -1322,7 +1331,7 @@ fn aging_explained(
         NOW,
         choice.reading,
         sending.sender,
-        sending.udp,
+        transport(sending.udp),
     );
     let (applied, aged) = match (rfc, aged) {
         (Err(rfc), Err(aged)) => {
@@ -1515,13 +1524,13 @@ fuzz_target!(|data: &[u8]| {
     for udp in [false, true] {
         for (held, written) in [(&zone, &WHOLE[..]), (&holed, &HOLED[..])] {
             assert_eq!(
-                held.allows(&update, SENDER, udp),
+                held.allows(&update, SENDER, transport(udp)),
                 expected(held, &update, &apex, written, udp),
                 "the two readings of the policy disagree, over UDP {udp}"
             );
         }
     }
-    let allowed = zone.allows(&update, SENDER, false);
+    let allowed = zone.allows(&update, SENDER, zone::Transport::Stream);
     // Strict mode against an ordered reading of its own. A refusal before the changes is the same
     // in both modes. Past them, the first change that the reading finds ignored, deleting what
     // the zone keeps, or changing nothing is the refusal of strict mode, by its name, its type and

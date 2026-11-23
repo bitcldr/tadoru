@@ -2695,10 +2695,10 @@ fn plain_modes(
     addresses(node.http_listen())
         .chain(http01.iter().copied())
         .filter_map(|address| {
-            let mode = server::https::plain::Mode::of(
-                holds(node.http_listen(), address),
-                http01.contains(&address),
-            )?;
+            let mode = server::https::plain::Mode::of(server::https::plain::Lists {
+                http_listen: holds(node.http_listen(), address),
+                acme_http_listen: http01.contains(&address),
+            })?;
             Some((address, mode))
         })
         .collect()

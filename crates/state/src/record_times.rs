@@ -68,6 +68,22 @@ pub(crate) const MIGRATIONS: &[Migration] = &[Migration {
 
 const _: () = assert!(APPLICATION_ID == 1_413_763_668);
 
+/// Whether a record is served or turned off, which the off flag of a row holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Switch {
+    /// The record is served.
+    On,
+    /// The record is turned off: the zone keeps it and serves it no more.
+    Off,
+}
+
+impl Switch {
+    /// `Off` where `off` is true, as the off flag of a row and of a change of times says.
+    pub const fn from_off(off: bool) -> Self {
+        if off { Self::Off } else { Self::On }
+    }
+}
+
 /// The lifetime, the off flag and the time of one record. Built only by [`Timed::new`], so a row
 /// never holds a value that the read of a start refuses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,8 +95,16 @@ pub struct Timed {
 
 impl Timed {
     /// `None` for a lifetime past [`MAX_TTL`], and for a time of 0 or past [`MAX_TIME`].
-    pub fn new(ttl: u32, off: bool, at: u64) -> Option<Self> {
-        (ttl <= MAX_TTL && (1..=MAX_TIME).contains(&at)).then_some(Self { ttl, off, at })
+    pub fn new(ttl: u32, switch: Switch, at: u64) -> Option<Self> {
+        (ttl <= MAX_TTL && (1..=MAX_TIME).contains(&at)).then_some(Self {
+            ttl,
+            off: switch == Switch::Off,
+            at,
+        })
+    }
+
+    pub fn switch(self) -> Switch {
+        Switch::from_off(self.off)
     }
 
     pub fn ttl(self) -> u32 {
@@ -490,7 +514,7 @@ fn row_of(row: &rusqlite::Row<'_>) -> Result<(String, [u8; 32], Timed), String> 
         other => return Err(format!("of zone {zone} holds the off flag {other}")),
     };
     let at = number(row, 4, "time")?;
-    let timed = Timed::new(ttl, off, at)
+    let timed = Timed::new(ttl, Switch::from_off(off), at)
         .ok_or_else(|| format!("of zone {zone} holds the lifetime {ttl} and the time {at}"))?;
     Ok((zone, digest, timed))
 }

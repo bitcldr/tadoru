@@ -367,7 +367,7 @@ fn a_change_of_times_alone_keeps_the_list() {
                 at(seconds),
                 reading(seconds),
                 sender,
-                false,
+                zone::Transport::Stream,
             )
             .unwrap();
         assert!(!applied.change.is_empty());

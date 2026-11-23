@@ -8,6 +8,7 @@ use tadoru_core::Role;
 
 use super::{bare, call, four_zones_state, json, post, records};
 use config::command::record_times::KnownTimes;
+use state::record_times::Timed;
 
 /// A change of `static-zone` through the route: an add, and a turn off of a served record.
 const CHANGE: &str = r#"{"add": ["new.static.test. 300 IN A 192.0.2.50"],
@@ -131,23 +132,24 @@ async fn a_time_shows_only_for_its_version_and_its_record() {
         ),
         (
             "another lifetime",
-            drifted(|timed| {
-                state::record_times::Timed::new(timed.ttl() + 1, timed.off(), timed.at()).unwrap()
-            }),
+            drifted(|timed| Timed::new(timed.ttl() + 1, timed.switch(), timed.at()).unwrap()),
             None,
         ),
         (
             "another off flag",
             drifted(|timed| {
-                state::record_times::Timed::new(timed.ttl(), !timed.off(), timed.at()).unwrap()
+                Timed::new(
+                    timed.ttl(),
+                    state::record_times::Switch::from_off(!timed.off()),
+                    timed.at(),
+                )
+                .unwrap()
             }),
             None,
         ),
         (
             "a later time",
-            drifted(|timed| {
-                state::record_times::Timed::new(timed.ttl(), timed.off(), timed.at() + 60).unwrap()
-            }),
+            drifted(|timed| Timed::new(timed.ttl(), timed.switch(), timed.at() + 60).unwrap()),
             Some(60),
         ),
         ("no map", None, None),

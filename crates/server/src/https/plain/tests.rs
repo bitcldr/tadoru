@@ -984,3 +984,60 @@ async fn the_responder_alone_counts_no_client() {
         .admit_connection("127.0.0.1".parse().unwrap());
     assert_eq!(exchange(shared.address, &get(TOKEN_PATH)).await, b"");
 }
+
+#[test]
+fn the_lists_that_hold_an_address_give_its_mode() {
+    let of = |http_listen, acme_http_listen| {
+        Mode::of(Lists {
+            http_listen,
+            acme_http_listen,
+        })
+    };
+    assert_eq!(of(true, false), Some(Mode::Doh));
+    assert_eq!(of(false, true), Some(Mode::Challenge));
+    assert_eq!(of(true, true), Some(Mode::Shared));
+    assert_eq!(of(false, false), None);
+}
+
+#[test]
+fn the_standing_of_a_peer_gives_the_intake_of_its_connection() {
+    let forbidden = Intake::Now(Way::Responder(Other::Forbidden));
+    let not_found = Intake::Now(Way::Responder(Other::NotFound));
+    let cases = [
+        (None, Standing::Listed, None),
+        (None, Standing::Trusted, None),
+        (None, Standing::Stranger, None),
+        (Some(Mode::Challenge), Standing::Listed, Some(not_found)),
+        (Some(Mode::Challenge), Standing::Trusted, Some(not_found)),
+        (Some(Mode::Challenge), Standing::Stranger, Some(not_found)),
+        (
+            Some(Mode::Doh),
+            Standing::Listed,
+            Some(Intake::AfterHeader(Mode::Doh)),
+        ),
+        (
+            Some(Mode::Doh),
+            Standing::Trusted,
+            Some(Intake::Now(Way::Proxy)),
+        ),
+        (
+            Some(Mode::Doh),
+            Standing::Stranger,
+            Some(Intake::Now(Way::Forbid)),
+        ),
+        (
+            Some(Mode::Shared),
+            Standing::Listed,
+            Some(Intake::AfterHeader(Mode::Shared)),
+        ),
+        (
+            Some(Mode::Shared),
+            Standing::Trusted,
+            Some(Intake::Now(Way::Proxy)),
+        ),
+        (Some(Mode::Shared), Standing::Stranger, Some(forbidden)),
+    ];
+    for (mode, standing, wanted) in cases {
+        assert_eq!(at_accept(mode, standing), wanted, "{mode:?} {standing:?}");
+    }
+}

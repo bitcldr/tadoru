@@ -20,9 +20,19 @@ thread_local! {
     pub(crate) static RULE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// How an update reached the server, as far as the policy of a zone tells them apart: a rule that
+/// does not take UDP covers an update over a stream alone. This crate does not depend on `core`,
+/// so it names the two ways itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transport {
+    /// Over UDP: the sender is whoever the datagram names, so a rule has to take it.
+    Udp,
+    /// Over TCP or TLS: a connection, which every rule takes.
+    Stream,
+}
+
 impl Zone {
-    /// Whether the policy of the zone lets `sender` make `update`, which came over UDP where `udp`
-    /// says so.
+    /// Whether the policy of the zone lets `sender` make `update`, which came over `transport`.
     ///
     /// The rules whose `from` holds the sender, and which take UDP where the update came over it,
     /// are the rules of this update. Each record of both sections must be covered by one of them.
@@ -32,11 +42,11 @@ impl Zone {
     /// and the NS set at the apex, which that deletion keeps. A rule by address never covers the
     /// SOA or the NS set at the apex. A zone without a policy allows nothing, and so does a sender
     /// outside every rule, an update of no record included.
-    pub fn allows(&self, update: &Update<'_>, sender: IpAddr, udp: bool) -> bool {
+    pub fn allows(&self, update: &Update<'_>, sender: IpAddr, transport: Transport) -> bool {
         let Some(policy) = &self.policy else {
             return false;
         };
-        let rules = policy.rules_of(sender, udp);
+        let rules = policy.rules_of(sender, transport);
         if rules.is_empty() {
             return false;
         }
@@ -58,14 +68,14 @@ impl Zone {
         })
     }
 
-    /// The rules of this zone of `sender`, over UDP where `udp` says so, the rules of an update of
+    /// The rules of this zone of `sender`, over `transport`, the rules of an update of
     /// that sender as [`Zone::allows`] reads them: none for a zone without a policy. A refresh of
     /// aging takes them once for its update. Review found a refresh that read every rule for each
     /// record that it moved.
-    pub(crate) fn rules_of(&self, sender: IpAddr, udp: bool) -> Vec<&UpdateRule> {
+    pub(crate) fn rules_of(&self, sender: IpAddr, transport: Transport) -> Vec<&UpdateRule> {
         self.policy
             .as_ref()
-            .map_or_else(Vec::new, |policy| policy.rules_of(sender, udp))
+            .map_or_else(Vec::new, |policy| policy.rules_of(sender, transport))
     }
 
     /// Whether `rules` cover the set of `name` and `rtype`, as [`Zone::allows`] reads an add: a
@@ -137,12 +147,12 @@ impl UpdatePolicy {
         Self { aging, ..self }
     }
 
-    /// The rules of `sender`, over UDP where `udp` says so, in the order of `zone.toml`.
-    fn rules_of(&self, sender: IpAddr, udp: bool) -> Vec<&UpdateRule> {
+    /// The rules of `sender`, over `transport`, in the order of `zone.toml`.
+    fn rules_of(&self, sender: IpAddr, transport: Transport) -> Vec<&UpdateRule> {
         let sender = sender.to_canonical();
         self.rules
             .iter()
-            .filter(|rule| rule.covers_sender(sender) && (rule.udp || !udp))
+            .filter(|rule| rule.covers_sender(sender) && (rule.udp || transport != Transport::Udp))
             .collect()
     }
 

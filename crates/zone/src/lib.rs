@@ -87,7 +87,7 @@ pub use master::crlf_escapes_for_fuzzing;
 pub use master::{Files, Line, LineError, Problem, made_by_a_signer, read_line, read_owner};
 pub use notes::{Expiry, Notes, RecordComment};
 pub use notify::NotifyTargets;
-pub use policy::{Aging, AgingNow, NamePattern, UpdatePolicy, UpdateRule, UpdateTypes};
+pub use policy::{Aging, AgingNow, NamePattern, Transport, UpdatePolicy, UpdateRule, UpdateTypes};
 pub use publish::{Emptied, Fresh, Publish, PublishError, Published, Publishing};
 pub use record_expiry::ExpirySweep;
 pub use record_import::{ImportLines, ImportRefusal, Imported, MAX_IMPORT_RECORDS, RecordImport};

@@ -767,7 +767,12 @@ pub(crate) fn judge(
             let Some(zone) = zones.covering_in(&update.zone().name, Origin::Operator) else {
                 return Verdict::Prohibited;
             };
-            if transport.is_http() || !zone.allows(update, sender, transport == Transport::Udp) {
+            let over_wire = if transport == Transport::Udp {
+                zone::Transport::Udp
+            } else {
+                zone::Transport::Stream
+            };
+            if transport.is_http() || !zone.allows(update, sender, over_wire) {
                 return Verdict::Prohibited;
             }
             match zone.stopped() {

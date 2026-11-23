@@ -63,7 +63,7 @@ fn seed(manager: &ConfigManager, rows: &[TimedRow]) {
 
 /// One row of a made-up identity, at `at`.
 fn row(at: u64) -> TimedRow {
-    ([7; 32], Timed::new(300, false, at).unwrap())
+    ([7; 32], Timed::new(300, Switch::On, at).unwrap())
 }
 
 /// A zone with no point in the store starts known with no rows; a manager that no start opened,

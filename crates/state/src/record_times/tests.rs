@@ -1,7 +1,7 @@
 use super::*;
 
 fn timed(ttl: u32, off: bool, at: u64) -> Timed {
-    Timed::new(ttl, off, at).unwrap()
+    Timed::new(ttl, Switch::from_off(off), at).unwrap()
 }
 
 fn point(n: u8) -> TimesPoint {
@@ -201,9 +201,9 @@ fn a_write_out_of_range_is_refused() {
     };
     assert!(store.write("a", write, &far).is_err());
     assert!(store.read_all().unwrap().is_empty());
-    assert_eq!(Timed::new(MAX_TTL + 1, false, 1), None);
-    assert_eq!(Timed::new(1, false, 0), None);
-    assert_eq!(Timed::new(1, false, MAX_TIME + 1), None);
+    assert_eq!(Timed::new(MAX_TTL + 1, Switch::On, 1), None);
+    assert_eq!(Timed::new(1, Switch::On, 0), None);
+    assert_eq!(Timed::new(1, Switch::On, MAX_TIME + 1), None);
 }
 
 /// Each value that the checks refuse makes the whole store damaged: it moves aside, the start
@@ -512,11 +512,22 @@ fn a_start_over_damaged_bytes_never_panics() {
                 for (zone, times) in &again.zones {
                     assert!(valid_zone(zone));
                     for timed in times.rows.values() {
-                        assert!(Timed::new(timed.ttl(), timed.off(), timed.at()).is_some());
+                        assert!(Timed::new(timed.ttl(), timed.switch(), timed.at()).is_some());
                     }
                 }
             }
             _ => assert!(again.zones.is_empty()),
         }
     }
+}
+
+#[test]
+fn the_switch_of_a_row_is_the_off_flag_that_it_reads_back() {
+    let on = Timed::new(300, Switch::On, 5).unwrap();
+    let off = Timed::new(300, Switch::Off, 5).unwrap();
+    assert!(!on.off() && off.off());
+    assert_eq!((on.switch(), off.switch()), (Switch::On, Switch::Off));
+    assert_eq!(Switch::from_off(false), Switch::On);
+    assert_eq!(Switch::from_off(true), Switch::Off);
+    assert_ne!(on, off);
 }

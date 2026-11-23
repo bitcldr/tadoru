@@ -11,7 +11,9 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use state::record_times::{RecordTimes, Timed, TimedRow, TimesPoint, TimesStart, TimesWrite};
+use state::record_times::{
+    RecordTimes, Switch, Timed, TimedRow, TimesPoint, TimesStart, TimesWrite,
+};
 use zone::RecordTimesChange;
 
 use super::ConfigManager;
@@ -37,7 +39,7 @@ impl TimedRows {
                 .collect(),
         };
         for set in change.set() {
-            match Timed::new(set.ttl.seconds(), set.off, at) {
+            match Timed::new(set.ttl.seconds(), Switch::from_off(set.off), at) {
                 Some(timed) => rows.set.push((set.identity.octets(), timed)),
                 None => rows.deleted.push(set.identity.octets()),
             }
@@ -1054,7 +1056,7 @@ mod tests {
                 TimedRows {
                     set: vec![(
                         identity("set.example").octets(),
-                        Timed::new(300, true, at).unwrap()
+                        Timed::new(300, Switch::Off, at).unwrap()
                     )],
                     deleted: vec![identity("gone.example").octets()],
                 },

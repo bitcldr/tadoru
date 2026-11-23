@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use http::Method;
 use libfuzzer_sys::fuzz_target;
 use server::https::challenge::{self, Other, Tokens};
-use server::https::plain::{Asked, Intake, Mode, Way, after_header, asked, at_accept};
+use server::https::plain::{Asked, Intake, Mode, Standing, Way, after_header, asked, at_accept};
 
 fn mode(bits: u8) -> Option<Mode> {
     match bits & 3 {
@@ -65,7 +65,12 @@ fuzz_target!(|data: &[u8]| {
     let (path, pending) = text.split_once('\n').unwrap_or((text, ""));
 
     // The way at the accept.
-    let intake = at_accept(accepted, listed, trusted);
+    let standing = match (listed, trusted) {
+        (true, _) => Standing::Listed,
+        (false, true) => Standing::Trusted,
+        (false, false) => Standing::Stranger,
+    };
+    let intake = at_accept(accepted, standing);
     match (accepted, intake) {
         (None, intake) => assert_eq!(intake, None, "an address that serves nothing"),
         (Some(Mode::Challenge), intake) => assert_eq!(

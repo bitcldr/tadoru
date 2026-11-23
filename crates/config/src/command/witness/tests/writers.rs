@@ -270,7 +270,14 @@ fn a_change_of_times_alone_judges_same() {
     };
     let scheme = zone::SerialScheme::Increment;
     let timed = first
-        .update_aged(&add("t", 9), scheme, at(NOW), reading(NOW), sender, false)
+        .update_aged(
+            &add("t", 9),
+            scheme,
+            at(NOW),
+            reading(NOW),
+            sender,
+            zone::Transport::Stream,
+        )
         .unwrap()
         .zone;
     assert_eq!(timed.soa().serial, 2);
@@ -289,7 +296,7 @@ fn a_change_of_times_alone_judges_same() {
             at(later),
             reading(later),
             sender,
-            false,
+            zone::Transport::Stream,
         )
         .unwrap();
     assert_eq!(refreshed.zone.soa().serial, 2);

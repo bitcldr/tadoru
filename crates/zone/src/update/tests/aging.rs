@@ -77,7 +77,7 @@ fn aged_update(zone: &Zone, updates: &[Vec<u8>], reading: AgingNow) -> Applied {
         now(),
         reading,
         SENDER,
-        false,
+        Transport::Stream,
     )
     .expect("an update that applies")
 }
@@ -843,7 +843,7 @@ fn a_renewal_day_by_day_writes_one_transaction() {
                 now(),
                 reading,
                 SENDER,
-                false,
+                Transport::Stream,
             )
             .unwrap();
         if !applied.change.is_empty() {
@@ -1129,7 +1129,11 @@ fn a_refresh_reads_the_rules_of_its_sender_and_its_transport() {
                 now(),
                 AgingNow::Running(time(at)),
                 sender,
-                udp,
+                if udp {
+                    Transport::Udp
+                } else {
+                    Transport::Stream
+                },
             )
             .unwrap();
         let other = if moved { at } else { DAY_1 };

@@ -3,7 +3,7 @@
 //! before any file is replaced, at each run.
 
 use state::record_times::FILE;
-use state::{RecordTimes, Timed, TimesFound, TimesHead, TimesPoint, TimesWrite};
+use state::{RecordTimes, Switch, Timed, TimesFound, TimesHead, TimesPoint, TimesWrite};
 
 use super::*;
 
@@ -24,8 +24,8 @@ fn seeded(root: &Path) {
     let [_, wal, shm, journal] = names(root);
     let store = RecordTimes::open_at_start(root).unwrap().store;
     let rows = [
-        ([1; 32], Timed::new(300, false, 1_700_000_000).unwrap()),
-        ([2; 32], Timed::new(60, true, 1_700_000_100).unwrap()),
+        ([1; 32], Timed::new(300, Switch::On, 1_700_000_000).unwrap()),
+        ([2; 32], Timed::new(60, Switch::Off, 1_700_000_100).unwrap()),
     ];
     let point = TimesPoint {
         version: [7; 16],

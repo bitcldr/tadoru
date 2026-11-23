@@ -19,8 +19,8 @@ use crate::journal::Noted;
 use crate::notes::NotesAfter;
 use crate::serial::is_ahead;
 use crate::{
-    Aging, AgingNow, Aname, Origin, RecordKey, Refreshed, SerialScheme, UpdatePolicy, Zone,
-    ZoneError, ZoneWarning, key_of, record_key,
+    Aging, AgingNow, Aname, Origin, RecordKey, Refreshed, SerialScheme, Transport, UpdatePolicy,
+    Zone, ZoneError, ZoneWarning, key_of, record_key,
 };
 
 /// WKS, which `dns-proto` names by number alone. An add of it replaces the record of the same
@@ -592,7 +592,7 @@ impl Zone {
         self.update_as(update, scheme, now, Mode::Rfc2136, None)
     }
 
-    /// [`Zone::update`] of a client at `sender`, over UDP where `udp` says so, with `reading`, the
+    /// [`Zone::update`] of a client at `sender`, over `transport`, with `reading`, the
     /// clock of aging read once for this update. In a zone whose policy has `[update.aging]`, each
     /// record that the update adds new, and that the zone before did not serve by its identity,
     /// takes the time of `reading`: the time of [`AgingNow::Running`] or [`AgingNow::Held`], and
@@ -617,12 +617,12 @@ impl Zone {
         now: SystemTime,
         reading: AgingNow,
         sender: IpAddr,
-        udp: bool,
+        transport: Transport,
     ) -> Result<Applied, UpdateError> {
         let client = Client {
             reading,
             sender,
-            udp,
+            transport,
         };
         self.update_as(update, scheme, now, Mode::Rfc2136, Some(client))
     }
@@ -739,7 +739,7 @@ impl Zone {
             let mut moved: Vec<(RecordKey, Record<'static>)> = Vec::new();
             // The rules of the sender over its transport, once for the update, as `Zone::allows`
             // takes them, and the answer of each owner and type that a refresh asked.
-            let rules = self.rules_of(client.sender, client.udp);
+            let rules = self.rules_of(client.sender, client.transport);
             let mut covers: HashMap<(Vec<u8>, RecordType), bool> = HashMap::new();
             for (group, traced) in triggered {
                 // The snapshot of the group: its timed members in the zone before that the sets
@@ -1890,7 +1890,7 @@ impl Replaying {
 struct Client {
     reading: AgingNow,
     sender: IpAddr,
-    udp: bool,
+    transport: Transport,
 }
 
 /// How an update reads the changes that RFC 2136 ignores.
@@ -4119,9 +4119,14 @@ a.b.deep A     192.0.2.60
             sender: &str,
             udp: bool,
         ) -> bool {
+            let transport = if udp {
+                Transport::Udp
+            } else {
+                Transport::Stream
+            };
             let bytes = message(prerequisites, updates);
             let update = Update::parse(&bytes).unwrap();
-            zone.allows(&update, sender.parse().unwrap(), udp)
+            zone.allows(&update, sender.parse().unwrap(), transport)
         }
 
         fn dhcid() -> RData<'static> {
@@ -4171,6 +4176,17 @@ a.b.deep A     192.0.2.60
             let zone = example();
             assert!(!allows(&zone, &[], &[], "10.0.0.1", false));
             assert!(allows(&zone, &[], &[], "192.168.1.2", false));
+        }
+
+        /// The transport that a caller names decides which rules cover the update.
+        #[test]
+        fn the_transport_picks_the_rules() {
+            let zone = example();
+            let bytes = message(&[], &[data("printer", IN, 300, a(7))]);
+            let update = Update::parse(&bytes).unwrap();
+            let sender = "192.168.1.7".parse().unwrap();
+            assert!(zone.allows(&update, sender, Transport::Stream));
+            assert!(!zone.allows(&update, sender, Transport::Udp));
         }
 
         /// A rule without `udp` takes an update over TCP and not over UDP.

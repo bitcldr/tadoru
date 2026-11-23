@@ -27,12 +27,20 @@ pub enum Mode {
     Shared,
 }
 
+/// Which of the two lists of plain HTTP addresses hold one address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lists {
+    /// `http_listen` holds the address.
+    pub http_listen: bool,
+    /// `acme_http_listen` holds the address, so the HTTP-01 responder answers on it.
+    pub acme_http_listen: bool,
+}
+
 impl Mode {
-    /// The mode of an address that `http_listen` holds where `doh`, and that answers the
-    /// challenge where `challenge`. `None` for neither.
+    /// The mode of an address that the lists hold. `None` for an address that neither holds.
     #[must_use]
-    pub const fn of(doh: bool, challenge: bool) -> Option<Self> {
-        match (doh, challenge) {
+    pub const fn of(lists: Lists) -> Option<Self> {
+        match (lists.http_listen, lists.acme_http_listen) {
             (true, false) => Some(Self::Doh),
             (false, true) => Some(Self::Challenge),
             (true, true) => Some(Self::Shared),
@@ -74,20 +82,30 @@ pub enum Intake {
     AfterHeader(Mode),
 }
 
-/// The intake of a connection to an address of `mode`, from a peer that is `listed` in
-/// `proxy_protocol_from` and `trusted` in `http_trust`. `None` where the address serves nothing,
-/// which closes the connection.
+/// What the settings say about the peer of a connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// A load balancer of `proxy_protocol_from`, whatever `http_trust` says of it.
+    Listed,
+    /// A proxy of `http_trust` that is not in `proxy_protocol_from`.
+    Trusted,
+    /// Neither.
+    Stranger,
+}
+
+/// The intake of a connection to an address of `mode`, from a peer of this `standing`. `None` where the address
+/// serves nothing, which closes the connection.
 ///
 /// The responder of an address of `acme_http_listen` alone reads no PROXY header, as before the
 /// shared mode, so a PROXY header there is a malformed request, and never makes a sender trusted.
 #[must_use]
-pub fn at_accept(mode: Option<Mode>, listed: bool, trusted: bool) -> Option<Intake> {
-    Some(match mode? {
-        Mode::Challenge => Intake::Now(Way::Responder(Other::NotFound)),
-        mode if listed => Intake::AfterHeader(mode),
-        _ if trusted => Intake::Now(Way::Proxy),
-        Mode::Doh => Intake::Now(Way::Forbid),
-        Mode::Shared => Intake::Now(Way::Responder(Other::Forbidden)),
+pub fn at_accept(mode: Option<Mode>, standing: Standing) -> Option<Intake> {
+    Some(match (mode?, standing) {
+        (Mode::Challenge, _) => Intake::Now(Way::Responder(Other::NotFound)),
+        (mode, Standing::Listed) => Intake::AfterHeader(mode),
+        (_, Standing::Trusted) => Intake::Now(Way::Proxy),
+        (Mode::Doh, Standing::Stranger) => Intake::Now(Way::Forbid),
+        (Mode::Shared, Standing::Stranger) => Intake::Now(Way::Responder(Other::Forbidden)),
     })
 }
 
@@ -236,12 +254,14 @@ pub(crate) async fn serve_plain_within(
             // One load of the table, in the accept loop, so a revision after this accept changes
             // nothing of this connection.
             let snapshot = reading.load_full();
-            let listed = admitting.expects_proxy_header(client.ip());
-            let Some(intake) = at_accept(
-                snapshot.mode(address),
-                listed,
-                snapshot.trusts(client.ip()),
-            ) else {
+            let standing = if admitting.expects_proxy_header(client.ip()) {
+                Standing::Listed
+            } else if snapshot.trusts(client.ip()) {
+                Standing::Trusted
+            } else {
+                Standing::Stranger
+            };
+            let Some(intake) = at_accept(snapshot.mode(address), standing) else {
                 debug!(%client, %address, "closed a connection: the address serves nothing in this revision");
                 return None;
             };

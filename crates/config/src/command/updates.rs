@@ -563,7 +563,12 @@ fn policy_refusal(
         ));
     }
     let over = transport.label();
-    (!zone.allows(update, sender, transport == tadoru_core::Transport::Udp)).then(|| {
+    let over_wire = if transport == tadoru_core::Transport::Udp {
+        zone::Transport::Udp
+    } else {
+        zone::Transport::Stream
+    };
+    (!zone.allows(update, sender, over_wire)).then(|| {
         format!(
             "the update policy of zone {id} does not let this sender make this update over {over}"
         )

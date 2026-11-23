@@ -410,9 +410,13 @@ fn expected(
         Ok(true) => {
             let held = zones().covering(&apex()).cloned();
             let sender = std::net::IpAddr::from([192, 168, 0, 1]);
+            let over_wire = if transport == Transport::Udp {
+                zone::Transport::Udp
+            } else {
+                zone::Transport::Stream
+            };
             let allowed = !transport.is_http()
-                && held
-                    .is_some_and(|zone| zone.allows(&update, sender, transport == Transport::Udp));
+                && held.is_some_and(|zone| zone.allows(&update, sender, over_wire));
             // A code goes over a connection alone, and only in an OPT record.
             let coded = !transport.is_datagram() && update.edns().is_some();
             match (allowed, frozen) {
