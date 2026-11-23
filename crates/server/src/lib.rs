@@ -23,6 +23,10 @@ pub mod proxy;
 pub mod quic;
 mod sessions;
 pub mod tcp;
+#[cfg(any(test, fuzzing))]
+mod tcp_fuzzing;
+#[cfg(fuzzing)]
+pub use tcp_fuzzing::frames_for_fuzzing;
 pub mod telemetry;
 #[cfg(test)]
 mod testing;

@@ -1357,11 +1357,11 @@ pub(crate) fn frame(message: &[u8]) -> Option<Vec<u8>> {
 /// bound to. A stream with no socket under it, such as the one the tests use, has
 /// no such address, so the caller names the listener it stands for.
 ///
-/// For the tests of this crate alone. It reads `client` as the accept loop reads a peer of an IPv6
+/// For the tests of this crate and the fuzz target of the length prefix alone. It reads `client` as the accept loop reads a peer of an IPv6
 /// only socket, so a client in the mapped form is refused as forged. A stream from a socket of both
 /// families, where a real IPv4 client arrives in that form, cannot come here, because no caller
 /// outside the crate can call it.
-#[cfg(test)]
+#[cfg(any(test, fuzzing))]
 pub(crate) async fn serve_stream<S>(
     stream: S,
     client: SocketAddr,

@@ -276,7 +276,7 @@ jobs:
               pipeline
           - crate: server
             targets: >-
-              doh_request proxy_header plain_route
+              doh_request proxy_header plain_route tcp_frames
           - crate: blocklist
             targets: >-
               read_line artifact_decode list_compile

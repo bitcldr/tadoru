@@ -411,7 +411,7 @@ jobs:
               pipeline
           - crate: server
             targets: >-
-              doh_request proxy_header plain_route
+              doh_request proxy_header plain_route tcp_frames
           - crate: blocklist
             targets: >-
               read_line artifact_decode list_compile
@@ -635,6 +635,7 @@ jobs:
         crates/dns-proto:message_parse_keeping
         crates/pipeline:pipeline
         crates/server:doh_request crates/server:proxy_header crates/server:plain_route
+        crates/server:tcp_frames
         crates/blocklist:read_line crates/blocklist:artifact_decode crates/blocklist:list_compile
         crates/cache:snapshot_decode
         crates/query-log:bands_decode crates/state:archive_head

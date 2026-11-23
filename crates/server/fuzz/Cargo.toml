@@ -18,6 +18,20 @@ http = "1"
 [dependencies.server]
 path = ".."
 
+# The service that the connection serves, and the zone that it answers from.
+[dependencies.pipeline]
+path = "../../pipeline"
+
+[dependencies.dns-proto]
+path = "../../dns-proto"
+
+[dependencies.tadoru-core]
+path = "../../core"
+
+[dependencies.tokio]
+version = "1"
+features = ["rt", "time"]
+
 # The DoH target builds `pipeline` with `--cfg fuzzing`, whose transfer module reads
 # `zone::testing`. The feature opens it in a build with debug assertions, as every fuzz build is,
 # the same way `crates/pipeline/fuzz/Cargo.toml` does.
@@ -42,6 +56,13 @@ bench = false
 [[bin]]
 name = "plain_route"
 path = "fuzz_targets/plain_route.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tcp_frames"
+path = "fuzz_targets/tcp_frames.rs"
 test = false
 doc = false
 bench = false
