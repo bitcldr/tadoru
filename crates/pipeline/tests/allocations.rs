@@ -42,7 +42,7 @@ static ALLOCATOR: dhat::Alloc = dhat::Alloc;
 /// The allocations that one cached A answer over UDP makes today. A task that lowers the count
 /// lowers this number, and no commit raises it without saying why. A hit shares the record set the
 /// cache holds, and copies none of it.
-const BUDGET: u64 = 23;
+const BUDGET: u64 = 12;
 
 /// `host.example.test.` type A, class IN, with the RD bit and no EDNS.
 fn query() -> Vec<u8> {

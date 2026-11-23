@@ -17,6 +17,7 @@ pub mod designation;
 pub mod flattened;
 mod gate;
 mod identity;
+mod meters;
 mod path_text;
 pub mod rate;
 pub mod scoped;
@@ -39,7 +40,7 @@ use arc_swap::ArcSwap;
 use std::time::{Duration, Instant};
 
 use cache::{Cache, TtlLimits};
-use metrics::{counter, gauge, histogram};
+use metrics::{counter, gauge};
 use query_log::Source;
 use resolver::{
     Admitted, InFlight, RESOLUTION_TARGET, Request, Resolution, UpstreamHealth, assemble, cacheable,
@@ -429,6 +430,9 @@ struct Inner {
     /// hold. Shared by every clone and kept across a reload, so
     /// a revision resets none of them.
     transfers: Arc<transfer::Transfers>,
+    /// The handles of the counters that every query moves, made once for each recorder. Shared by
+    /// every clone, because the handles belong to the recorder and not to a revision.
+    meters: Arc<meters::Meters>,
 }
 
 /// The servers that each stub zone that learns them learned at its last refresh, by the id of its
@@ -4178,6 +4182,7 @@ impl DnsService {
             edns_marks: Arc::default(),
             payload_marks: Arc::default(),
             transfers: Arc::default(),
+            meters: Arc::new(meters::Meters::new()),
         };
         Self {
             inner: Arc::new(inner),
@@ -5792,8 +5797,6 @@ impl DnsService {
         out: &mut Vec<u8>,
         entry: Entry,
     ) -> Streamed {
-        let transport = ctx.transport.label();
-
         // The rate limit, before the bytes are parsed, so a flood of malformed packets costs a
         // client its budget exactly as a flood of queries does. The address comes from the socket,
         // so nothing has to be read first. A client outside the access list is not counted here: it
@@ -5844,12 +5847,10 @@ impl DnsService {
             let mut counted_later = false;
             let (read, verdict) = match dns_proto::Update::parse(query) {
                 Ok(read) => {
-                    counter!(
-                        telemetry::QUERIES,
-                        "transport" => transport,
-                        "opcode" => Opcode::UPDATE.to_string(),
-                    )
-                    .increment(1);
+                    self.inner
+                        .meters
+                        .now()
+                        .count_query(ctx.transport, Opcode::UPDATE);
                     let mut verdict =
                         update::judge(zones, query_from, &read, sender, ctx.transport);
                     // An OPT record of a version this server does not speak is BADVERS, which
@@ -5888,14 +5889,21 @@ impl DnsService {
                     (Some(read), verdict)
                 }
                 Err(error) => {
-                    counter!(telemetry::MALFORMED, "transport" => transport).increment(1);
+                    self.inner.meters.now().count_malformed(ctx.transport);
                     (
                         None,
                         update::unread(zones, query_from, query, &error, sender),
                     )
                 }
             };
-            let rcode = update::write(query, read.as_ref(), verdict, &ctx, out);
+            let rcode = update::write(
+                query,
+                read.as_ref(),
+                verdict,
+                &ctx,
+                out,
+                &self.inner.meters.now(),
+            );
             // A row for each update, an update that did not read included, as the query log
             // keeps one for each question.
             if let Some(log) = &self.inner.queries {
@@ -5909,36 +5917,31 @@ impl DnsService {
                 )
                 .increment(1);
             }
-            counter!(
-                telemetry::RESPONSES,
-                "transport" => transport,
-                "rcode" => rcode.to_string(),
-            )
-            .increment(1);
-            histogram!(telemetry::QUERY_DURATION, "transport" => transport)
-                .record(ctx.received_at.elapsed().as_secs_f64());
+            {
+                let meters = self.inner.meters.now();
+                meters.count_response(ctx.transport, rcode);
+                meters.record_duration(ctx.transport, ctx.received_at.elapsed());
+            }
             return Streamed::Once(Response::Answered);
         }
 
         // Decode. A packet we cannot read gets no reply at all.
         let Ok(request) = Message::parse(query) else {
-            counter!(telemetry::MALFORMED, "transport" => transport).increment(1);
+            self.inner.meters.now().count_malformed(ctx.transport);
             return Streamed::Once(Response::Drop);
         };
 
         // A response is not a question. Answering one starts a loop between two
         // servers, so drop it.
         if request.flags.kind() == MessageKind::Response {
-            counter!(telemetry::MALFORMED, "transport" => transport).increment(1);
+            self.inner.meters.now().count_malformed(ctx.transport);
             return Streamed::Once(Response::Drop);
         }
 
-        counter!(
-            telemetry::QUERIES,
-            "transport" => transport,
-            "opcode" => request.flags.opcode().to_string(),
-        )
-        .increment(1);
+        self.inner
+            .meters
+            .now()
+            .count_query(ctx.transport, request.flags.opcode());
 
         let budget = self.budget(&request, &ctx);
 
@@ -6126,7 +6129,7 @@ impl DnsService {
             ),
         };
         if let Some(state) = validation {
-            counter!(telemetry::DNSSEC_VALIDATIONS, "state" => state.word()).increment(1);
+            self.inner.meters.now().count_validation(state);
             if let tadoru_core::Validation::Bogus(fault) = state {
                 counter!(telemetry::DNSSEC_BOGUS, "fault" => fault.word()).increment(1);
                 match policy.settings.store_names {
@@ -6221,8 +6224,9 @@ impl DnsService {
                     response.edns.is_some(),
                     written.extended_errors,
                 );
+                let meters = self.inner.meters.now();
                 for code in &sent {
-                    counter!(telemetry::EXTENDED_ERRORS, "code" => code.to_string()).increment(1);
+                    meters.count_extended(*code);
                 }
                 // From the answer rather than from what the client received, so a query with no OPT
                 // record counts too.
@@ -6275,19 +6279,19 @@ impl DnsService {
         }
 
         if outcome == Response::Answered {
-            counter!(
-                telemetry::RESPONSES,
-                "transport" => transport,
-                "rcode" => response.rcode().to_string(),
-            )
-            .increment(1);
+            self.inner
+                .meters
+                .now()
+                .count_response(ctx.transport, response.rcode());
         }
 
         // Measured from the moment the transport received the datagram, so the
         // number covers everything the client waited for, not only our own work.
         let waited = ctx.received_at.elapsed();
-        histogram!(telemetry::QUERY_DURATION, "transport" => transport)
-            .record(waited.as_secs_f64());
+        self.inner
+            .meters
+            .now()
+            .record_duration(ctx.transport, waited);
 
         // The row, after the answer is written and before this returns. Every
         // answered query becomes one, and a query this server would not answer at
@@ -8187,7 +8191,7 @@ impl DnsService {
                             Instant::now(),
                         );
                     }
-                    return read_answer(found);
+                    return read_answer(found, &self.inner.meters);
                 }
                 // A failure holds the question. Stale data behind it answers at once, with no
                 // refresh: that is the failure recheck timer of RFC 8767 section 5.
@@ -8198,7 +8202,7 @@ impl DnsService {
                         counter!(cache::telemetry::STALE_SERVED, "reason" => "held").increment(1);
                         return from_cache(old, Source::Stale);
                     }
-                    return read_answer(failure);
+                    return read_answer(failure, &self.inner.meters);
                 }
                 // The miss counter counts what clients miss. The server's own lookup is no
                 // client's, and one that then finds no place would count a miss for every retry.
@@ -8318,14 +8322,14 @@ impl DnsService {
                     // answer.
                     if !bypass && let Some(found) = self.look(&request, policy, forwarder, None) {
                         if found.negative() != Some("failed") {
-                            return read_answer(found);
+                            return read_answer(found, &self.inner.meters);
                         }
                         if let Some(old) = self.stale(&request, policy, forwarder) {
                             counter!(cache::telemetry::STALE_SERVED, "reason" => "held")
                                 .increment(1);
                             return from_cache(old, Source::Stale);
                         }
-                        return read_answer(found);
+                        return read_answer(found, &self.inner.meters);
                     }
                     let waited = received(heard(&mut answer, origin).await);
                     // The leader ran out of what was left of the budget of its own question: a
@@ -8489,7 +8493,9 @@ impl DnsService {
                     return answer;
                 }
                 match self.look(&request, policy, forwarder, None) {
-                    Some(found) if found.negative() != Some("failed") => read_answer(found),
+                    Some(found) if found.negative() != Some("failed") => {
+                        read_answer(found, &self.inner.meters)
+                    }
                     _ => served("waited"),
                 }
             }
@@ -8720,7 +8726,7 @@ impl DnsService {
         if !self.decided(found.validation, policy) {
             return None;
         }
-        counter!(cache::telemetry::HITS).increment(1);
+        self.inner.meters.now().count_hit();
         let answer = Answer {
             arrived: None,
             records: found.records,
@@ -8755,7 +8761,7 @@ impl DnsService {
         // hit ratio stays the ratio of answers the answer cache held, and a
         // counter of its own counts the spans.
         match self.look(request, policy, forwarder, None) {
-            Some(found) => Some(read_answer(found)),
+            Some(found) => Some(read_answer(found, &self.inner.meters)),
             None => {
                 counter!(cache::telemetry::MISSES).increment(1);
                 None
@@ -11036,7 +11042,7 @@ impl Trigger {
 /// A read of the cache as an answer. One that the spans made is not a hit of the answer cache, so
 /// it moves no hit counter. It counts in `dns_cache_synthesized_total` instead, and the query log
 /// names it apart.
-fn read_answer(found: resolver::CachedAnswer) -> Answer<'static> {
+fn read_answer(found: resolver::CachedAnswer, meters: &meters::Meters) -> Answer<'static> {
     if found.synthesized {
         // The spans make a denial or a wildcard answer. A denial at the end of an alias chain
         // carries the chain as records, so the rcode and the SOA give the kind, not the records.
@@ -11050,13 +11056,13 @@ fn read_answer(found: resolver::CachedAnswer) -> Answer<'static> {
         counter!(cache::telemetry::SYNTHESIZED, "kind" => kind).increment(1);
         from_cache(found, Source::Synthesized)
     } else {
-        from_cache(counted_hit(found), Source::Cache)
+        from_cache(counted_hit(found, meters), Source::Cache)
     }
 }
 
 /// A cache hit, counted: a hit, and a negative hit of its kind where it is one.
-fn counted_hit(found: resolver::CachedAnswer) -> resolver::CachedAnswer {
-    counter!(cache::telemetry::HITS).increment(1);
+fn counted_hit(found: resolver::CachedAnswer, meters: &meters::Meters) -> resolver::CachedAnswer {
+    meters.now().count_hit();
     if let Some(kind) = found.negative() {
         counter!(cache::telemetry::NEGATIVE_HITS, "kind" => kind).increment(1);
     }
@@ -14476,6 +14482,8 @@ mod tests {
     mod declared_network;
     mod fallback;
     mod memory;
+    /// The lines of `/metrics` that a query writes.
+    mod meters;
     /// One set of the name for ANY over UDP.
     mod minimal_any;
     /// The answers of a zone to a client outside the recursion list over UDP.
@@ -30209,16 +30217,15 @@ mod tests {
             validation: tadoru_core::Validation::Secure,
         };
         let tally = browsing::Tally::default();
+        let meters = crate::meters::Meters::new();
         metrics::with_local_recorder(&tally, || {
-            read_answer(read(
-                Rcode::NOERROR,
-                vec![a_record("www.example")],
-                vec![],
-                true,
-            ));
-            read_answer(read(Rcode::NOERROR, vec![], soa(), true));
-            read_answer(read(Rcode::NXDOMAIN, vec![], soa(), true));
-            read_answer(read(Rcode::NXDOMAIN, vec![], soa(), false));
+            read_answer(
+                read(Rcode::NOERROR, vec![a_record("www.example")], vec![], true),
+                &meters,
+            );
+            read_answer(read(Rcode::NOERROR, vec![], soa(), true), &meters);
+            read_answer(read(Rcode::NXDOMAIN, vec![], soa(), true), &meters);
+            read_answer(read(Rcode::NXDOMAIN, vec![], soa(), false), &meters);
         });
         let kind = |kind| tally.of(cache::telemetry::SYNTHESIZED, Some(("kind", kind)));
         assert_eq!(

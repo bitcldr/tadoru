@@ -947,6 +947,7 @@ pub(crate) fn write(
     verdict: Verdict,
     ctx: &crate::QueryContext,
     out: &mut Vec<u8>,
+    meters: &crate::meters::Table,
 ) -> Rcode {
     out.clear();
     let Some(update) = update else {
@@ -1000,7 +1001,7 @@ pub(crate) fn write(
     // One count per code that the answer carries, as the query path counts the codes it sends.
     // Review found the update path counting none.
     for code in sent_codes(out) {
-        counter!(crate::telemetry::EXTENDED_ERRORS, "code" => code.to_string()).increment(1);
+        meters.count_extended(code);
     }
     response.rcode()
 }

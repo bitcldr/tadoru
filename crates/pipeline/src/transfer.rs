@@ -15,7 +15,7 @@ use dns_proto::transfer::{Difference, Oversized, Pack};
 use dns_proto::{
     Edns, ExtendedError, InfoCode, Message, Name, Opcode, Question, Record, RecordType,
 };
-use metrics::{counter, histogram};
+use metrics::counter;
 use query_log::Source;
 
 use crate::{
@@ -856,18 +856,14 @@ impl DnsService {
         policy: &Policy,
         asker: Asker<'_>,
     ) -> Transfer {
-        let transport = ctx.transport.label();
         let mut response = Message::response_to(request, ctx.max_udp_payload);
         response.flags = response.flags.with_authoritative(true);
-        counter!(
-            telemetry::RESPONSES,
-            "transport" => transport,
-            "rcode" => response.rcode().to_string(),
-        )
-        .increment(1);
         let waited = ctx.received_at.elapsed();
-        histogram!(telemetry::QUERY_DURATION, "transport" => transport)
-            .record(waited.as_secs_f64());
+        {
+            let meters = self.inner.meters.now();
+            meters.count_response(ctx.transport, response.rcode());
+            meters.record_duration(ctx.transport, waited);
+        }
         if let Some(log) = &self.inner.queries {
             log.record(row_for(
                 request,

@@ -31,7 +31,7 @@ static ALLOCATOR: dhat::Alloc = dhat::Alloc;
 /// The allocations that one cached A answer under a forward makes today, with ECS on or off. A
 /// task that lowers the count lowers this number, and no commit raises it without saying why. A
 /// hit shares the record set the cache holds, and copies none of it.
-const BUDGET: u64 = 20;
+const BUDGET: u64 = 14;
 
 /// `host.corp.test.` type A, class IN, with the RD bit and no EDNS.
 fn query() -> Vec<u8> {
