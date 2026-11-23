@@ -136,11 +136,9 @@ pub struct Node {
     name: Option<String>,
     listen: Vec<ListenEntry>,
     tls_listen: Vec<ListenEntry>,
-    tls_files: Option<TlsFiles>,
-    tls_pkcs12_file: Option<std::path::PathBuf>,
-    tls_self_signed: bool,
+    /// The one source of the certificate, or none. A type with one slot cannot hold two.
+    certificate: Option<crate::certificate::OwnedSource>,
     acme_settings: crate::certificate::AcmeSettings,
-    acme: Option<crate::certificate::Acme>,
     https_listen: Vec<ListenEntry>,
     http_listen: Vec<ListenEntry>,
     http_socket: bool,
@@ -342,23 +340,35 @@ impl Node {
     /// The files of the certificate that DNS over TLS presents, or `None` where the file names
     /// none.
     pub fn tls_files(&self) -> Option<&TlsFiles> {
-        self.tls_files.as_ref()
+        match &self.certificate {
+            Some(crate::certificate::OwnedSource::Files(files)) => Some(files),
+            _ => None,
+        }
     }
 
     /// The PKCS #12 file of the certificate, or `None` where the file names none. Never named
     /// beside [`Node::tls_files`] or ACME.
     pub fn tls_pkcs12_file(&self) -> Option<&Path> {
-        self.tls_pkcs12_file.as_deref()
+        match &self.certificate {
+            Some(crate::certificate::OwnedSource::Pkcs12(file)) => Some(file),
+            _ => None,
+        }
     }
 
     /// Whether the server makes the certificate of its encrypted listeners itself.
     pub fn tls_self_signed(&self) -> bool {
-        self.tls_self_signed
+        matches!(
+            self.certificate,
+            Some(crate::certificate::OwnedSource::SelfSigned)
+        )
     }
 
     /// The ACME entries, where `acme_names` names a name and every rule between the entries holds.
     pub fn acme(&self) -> Option<&crate::certificate::Acme> {
-        self.acme.as_ref()
+        match &self.certificate {
+            Some(crate::certificate::OwnedSource::Acme(acme)) => Some(acme),
+            _ => None,
+        }
     }
 
     /// The challenge that `acme_challenge` names, read while `acme_names` is empty as well.
@@ -369,18 +379,9 @@ impl Node {
     /// Where the certificate of the encrypted listeners comes from: the PEM files, the PKCS #12
     /// file, ACME, the server itself, or none. Never two, and never none while an encrypted listener holds an address.
     pub fn certificate_source(&self) -> Option<crate::certificate::CertificateSource<'_>> {
-        use crate::certificate::CertificateSource;
-        if let Some(files) = &self.tls_files {
-            return Some(CertificateSource::Files(files));
-        }
-        if let Some(file) = &self.tls_pkcs12_file {
-            return Some(CertificateSource::Pkcs12(file));
-        }
-        if let Some(acme) = &self.acme {
-            return Some(CertificateSource::Acme(acme));
-        }
-        self.tls_self_signed
-            .then_some(CertificateSource::SelfSigned)
+        self.certificate
+            .as_ref()
+            .map(crate::certificate::OwnedSource::source)
     }
 
     /// The addresses that answer DNS over HTTPS. Never
@@ -947,6 +948,7 @@ impl Node {
         held: crate::Held,
     ) -> Result<Self, ConfigError> {
         let defaults = Self::default();
+        let default_self_signed = defaults.tls_self_signed();
         let (telemetry_storage, telemetry_memory_mib) = requested_place(&raw, file)?;
 
         let name = match raw.name {
@@ -1169,7 +1171,7 @@ impl Node {
         // The setting of each refusal of a certificate that the server makes is tls_self_signed,
         // so the console puts the words under that input. Before the checks of
         // the PEM pair, so one PEM file alone beside it reads as two sources.
-        let tls_self_signed = raw.tls_self_signed.unwrap_or(defaults.tls_self_signed);
+        let tls_self_signed = raw.tls_self_signed.unwrap_or(default_self_signed);
         if tls_self_signed && pem_named {
             return Err(self_signed_beside(
                 file,
@@ -1278,8 +1280,14 @@ impl Node {
                     .find(|door| door.port() == HTTPS_PORT),
             },
         )?;
-        let certified =
-            tls_files.is_some() || tls_pkcs12_file.is_some() || acme.is_some() || tls_self_signed;
+        let certificate = crate::certificate::OwnedSource::of(
+            file,
+            tls_files,
+            tls_pkcs12_file,
+            acme,
+            tls_self_signed,
+        )?;
+        let certified = certificate.is_some();
         for (setting, addresses, protocol) in [
             ("tls_listen", &tls_at, "DNS over TLS"),
             ("https_listen", &https_at, "DNS over HTTPS"),
@@ -1514,11 +1522,8 @@ impl Node {
             name,
             listen,
             tls_listen,
-            tls_files,
-            tls_pkcs12_file,
-            tls_self_signed,
+            certificate,
             acme_settings,
-            acme,
             https_listen,
             http_listen,
             http_socket: raw.http_socket.unwrap_or(defaults.http_socket),
@@ -1630,11 +1635,8 @@ impl Default for Node {
             )))],
             // No DNS over TLS until the operator names an address and a certificate.
             tls_listen: Vec::new(),
-            tls_files: None,
-            tls_pkcs12_file: None,
-            tls_self_signed: false,
+            certificate: None,
             acme_settings: crate::certificate::AcmeSettings::default(),
-            acme: None,
             https_listen: Vec::new(),
             http_listen: Vec::new(),
             http_socket: false,
@@ -2701,19 +2703,16 @@ impl From<&Node> for raw::Node {
             tls_listen: Some(written(&node.tls_listen)),
             // No default, so the default file names the pair in prose and writes no key.
             tls_certificate_file: node
-                .tls_files
-                .as_ref()
+                .tls_files()
                 .map(|files| files.certificate.display().to_string()),
             tls_private_key_file: node
-                .tls_files
-                .as_ref()
+                .tls_files()
                 .map(|files| files.private_key.display().to_string()),
             // No default, so the default file names it in prose and writes no key.
             tls_pkcs12_file: node
-                .tls_pkcs12_file
-                .as_ref()
+                .tls_pkcs12_file()
                 .map(|file| file.display().to_string()),
-            tls_self_signed: Some(node.tls_self_signed),
+            tls_self_signed: Some(node.tls_self_signed()),
             acme_names: Some(node.acme_settings.names.clone()),
             acme_directory: Some(node.acme_settings.directory.clone()),
             acme_terms_agreed: Some(node.acme_settings.terms_agreed),
@@ -3294,6 +3293,151 @@ mod tests {
         tls_certificate_file = "/etc/tadoru/tls/chain.pem"
         tls_private_key_file = "/etc/tadoru/tls/key.pem"
     "#;
+
+    /// The four sources of the certificate, as the lines that name each, with the one listener
+    /// that they all serve.
+    const SOURCES: [(&str, &str); 4] = [
+        (
+            "pem",
+            "tls_certificate_file = \"/etc/tadoru/tls/chain.pem\"\n\
+             tls_private_key_file = \"/etc/tadoru/tls/key.pem\"\n",
+        ),
+        (
+            "pkcs12",
+            "tls_pkcs12_file = \"/etc/tadoru/tls/server.p12\"\n",
+        ),
+        (
+            "acme",
+            "acme_terms_agreed = true\nacme_http_listen = [\"127.0.0.1:80\"]\n\
+             acme_names = [\"dns.example.com\"]\n",
+        ),
+        ("self-signed", "tls_self_signed = true\n"),
+    ];
+
+    /// Each source alone reads, and its accessor and `certificate_source` say that source and no
+    /// other. Each pair of sources is refused, with the setting and the words that the pair has
+    /// always had, in either order of the lines.
+    #[test]
+    fn one_source_reads_and_each_pair_of_sources_is_refused_with_its_words() {
+        let listener = "tls_listen = [\"127.0.0.1:853\"]\n";
+        for (name, lines) in SOURCES {
+            let node = parse(&format!("{listener}{lines}")).unwrap_or_else(|error| {
+                panic!("{name}: {error}");
+            });
+            let seen = (
+                node.tls_files().is_some(),
+                node.tls_pkcs12_file().is_some(),
+                node.acme().is_some(),
+                node.tls_self_signed(),
+            );
+            let expected = match name {
+                "pem" => (true, false, false, false),
+                "pkcs12" => (false, true, false, false),
+                "acme" => (false, false, true, false),
+                _ => (false, false, false, true),
+            };
+            assert_eq!(seen, expected, "{name}");
+            let source = node.certificate_source().expect(name);
+            let kind = match source {
+                crate::certificate::CertificateSource::Files(_) => "pem",
+                crate::certificate::CertificateSource::Pkcs12(_) => "pkcs12",
+                crate::certificate::CertificateSource::Acme(_) => "acme",
+                crate::certificate::CertificateSource::SelfSigned => "self-signed",
+            };
+            assert_eq!(kind, name);
+        }
+
+        let beside = "One certificate serves every name, so name one source of the certificate";
+        let words = |pair: (&str, &str)| -> (&'static str, &'static str) {
+            match pair {
+                ("pem", "pkcs12") => (
+                    "tls_pkcs12_file",
+                    "names a PKCS #12 file, and tls_certificate_file or tls_private_key_file \
+                     names a PEM file. One certificate serves every name, so name the PEM files \
+                     or tls_pkcs12_file, not both",
+                ),
+                ("pem", "acme") => (
+                    "acme_names",
+                    "names a certificate to order, and tls_certificate_file names one to read. \
+                     One certificate serves every name, so name the files or acme_names, not both",
+                ),
+                ("pem", "self-signed") => (
+                    "tls_self_signed",
+                    "asks the server to make its certificate, and tls_certificate_file or \
+                     tls_private_key_file names a PEM file. One certificate serves every name, \
+                     so name one source of the certificate",
+                ),
+                ("pkcs12", "acme") => (
+                    "tls_pkcs12_file",
+                    "names a PKCS #12 file, and acme_names names a certificate to order. One \
+                     certificate serves every name, so name tls_pkcs12_file or acme_names, not \
+                     both",
+                ),
+                ("pkcs12", "self-signed") => (
+                    "tls_self_signed",
+                    "asks the server to make its certificate, and tls_pkcs12_file names a PKCS \
+                     #12 file. One certificate serves every name, so name one source of the \
+                     certificate",
+                ),
+                ("acme", "self-signed") => (
+                    "tls_self_signed",
+                    "asks the server to make its certificate, and acme_names names a \
+                     certificate to order. One certificate serves every name, so name one \
+                     source of the certificate",
+                ),
+                other => panic!("no such pair {other:?}"),
+            }
+        };
+        let mut pairs = 0;
+        for (first, (one, one_lines)) in SOURCES.iter().enumerate() {
+            for (two, two_lines) in &SOURCES[first + 1..] {
+                pairs += 1;
+                let (setting, message) = words((one, two));
+                assert!(message.len() > beside.len() - 20, "{one} {two}");
+                for text in [
+                    format!("{listener}{one_lines}{two_lines}"),
+                    format!("{listener}{two_lines}{one_lines}"),
+                ] {
+                    let refused = parse(&text).unwrap_err();
+                    assert_eq!(refused.setting.as_deref(), Some(setting), "{one} {two}");
+                    assert!(
+                        refused.to_string().contains(message),
+                        "{one} {two}: {refused}"
+                    );
+                }
+            }
+        }
+        assert_eq!(pairs, 6);
+    }
+
+    /// A node never holds two sources, even if the reader let a pair through: the one value that
+    /// takes the parts refuses a second part.
+    #[test]
+    fn the_value_of_a_source_refuses_a_second_part() {
+        use crate::certificate::OwnedSource;
+        let files = || TlsFiles {
+            certificate: "/etc/tadoru/tls/chain.pem".into(),
+            private_key: "/etc/tadoru/tls/key.pem".into(),
+        };
+        let file = Path::new("node.toml");
+        let pkcs12 = || Some(std::path::PathBuf::from("/etc/tadoru/tls/server.p12"));
+        assert_eq!(
+            OwnedSource::of(file, None, None, None, false).unwrap(),
+            None
+        );
+        assert_eq!(
+            OwnedSource::of(file, None, None, None, true).unwrap(),
+            Some(OwnedSource::SelfSigned)
+        );
+        assert!(
+            OwnedSource::of(file, Some(files()), None, None, false)
+                .unwrap()
+                .is_some()
+        );
+        assert!(OwnedSource::of(file, Some(files()), pkcs12(), None, false).is_err());
+        assert!(OwnedSource::of(file, Some(files()), None, None, true).is_err());
+        assert!(OwnedSource::of(file, None, pkcs12(), None, true).is_err());
+    }
 
     /// A TLS address with its two files reaches the domain type, and a missing port is 853.
     #[test]

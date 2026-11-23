@@ -42,6 +42,60 @@ pub enum CertificateSource<'a> {
     SelfSigned,
 }
 
+/// [`CertificateSource`] with the value inside, which a [`crate::Node`] keeps. One value holds one
+/// source, so a node cannot hold two.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OwnedSource {
+    /// Two PEM files the operator names.
+    Files(crate::TlsFiles),
+    /// A PKCS #12 file the operator names.
+    Pkcs12(std::path::PathBuf),
+    /// An ACME authority.
+    Acme(Acme),
+    /// A certificate that the server makes and keeps itself.
+    SelfSigned,
+}
+
+impl OwnedSource {
+    /// The one source of the four parts of the file, or `None` where it names none. A second
+    /// source is refused here as the last guard: the reader has refused each pair before, with the
+    /// words of the pair, so this one names no pair.
+    pub(crate) fn of(
+        file: &Path,
+        files: Option<crate::TlsFiles>,
+        pkcs12: Option<std::path::PathBuf>,
+        acme: Option<Acme>,
+        self_signed: bool,
+    ) -> Result<Option<Self>, ConfigError> {
+        let mut named = files
+            .map(Self::Files)
+            .into_iter()
+            .chain(pkcs12.map(Self::Pkcs12))
+            .chain(acme.map(Self::Acme))
+            .chain(self_signed.then_some(Self::SelfSigned));
+        let first = named.next();
+        match named.next() {
+            None => Ok(first),
+            Some(_) => Err(ConfigError::invalid(
+                file,
+                "tls_certificate_file",
+                "names more than one source of the certificate. One certificate serves every \
+                 name, so name one source",
+            )),
+        }
+    }
+
+    /// The source, borrowed.
+    pub(crate) fn source(&self) -> CertificateSource<'_> {
+        match self {
+            Self::Files(files) => CertificateSource::Files(files),
+            Self::Pkcs12(file) => CertificateSource::Pkcs12(file),
+            Self::Acme(acme) => CertificateSource::Acme(acme),
+            Self::SelfSigned => CertificateSource::SelfSigned,
+        }
+    }
+}
+
 /// The ACME entries of `node.toml` as the file writes them, each checked on its own. They are kept
 /// while `acme_names` is empty, so `tadoru config get` prints what the file says.
 #[derive(Debug, Clone, PartialEq, Eq)]
