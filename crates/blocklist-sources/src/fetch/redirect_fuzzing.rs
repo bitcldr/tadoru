@@ -16,7 +16,7 @@
 //! - A reference with no scheme and no `//` stays on the host and the port that were asked, and
 //!   the URL that comes out reads back to that host and port.
 //! - Every target that `Address::of` reads, the one of the base and the one that the result gives,
-//!   starts with a slash, as a request target in origin-form does.
+//!   starts with a slash, as a request target in origin-form does, and builds a request.
 
 use super::Address;
 
@@ -209,6 +209,7 @@ pub fn redirect_for_fuzzing(data: &[u8]) -> Result<(), String> {
     if !base.target.starts_with('/') {
         return Err(format!("the target of {shown} does not start with a slash"));
     }
+    builds(&base)?;
     // A refusal is an answer, and holds no check here.
     let Ok(next) = base.beside(location) else {
         return Ok(());
@@ -226,7 +227,7 @@ pub fn redirect_for_fuzzing(data: &[u8]) -> Result<(), String> {
     }
     let own = parts(location.trim_matches([' ', '\t']));
     if own.scheme.is_some() || own.authority.is_some() {
-        return Ok(());
+        return Address::of(&next).map_or(Ok(()), |to| builds(&to));
     }
     // A reference that names no host stays on the host and port asked.
     let Ok(to) = Address::of(&next) else {
@@ -246,7 +247,20 @@ pub fn redirect_for_fuzzing(data: &[u8]) -> Result<(), String> {
             to.shown()
         ));
     }
-    Ok(())
+    builds(&to)
+}
+
+/// The target of an address builds a request, as the fetch builds it: no byte that the request
+/// line refuses is left in it.
+fn builds(address: &Address) -> Result<(), String> {
+    match address.target.parse::<hyper::Uri>() {
+        Ok(_) => Ok(()),
+        Err(error) => Err(format!(
+            "the target {:?} of {} is no request target: {error}",
+            address.target,
+            address.shown()
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -393,6 +407,12 @@ mod tests {
                 "https://lists.example",
                 "l.txt",
                 "https://lists.example/l.txt",
+            ),
+            (
+                "space-in-path",
+                "https://lists.example/a b/l.txt",
+                "c d",
+                "https://lists.example/a%20b/c d",
             ),
             (
                 "no-path-empty",

@@ -1054,8 +1054,8 @@ impl Address {
             // A request target in origin-form starts with a slash, so a URL with a query or a
             // fragment and no path asks for `/?x=1`, and one with neither asks for `/`.
             target: match target.starts_with('/') {
-                true => String::from(target),
-                false => format!("/{target}"),
+                true => encoded(target),
+                false => encoded(&format!("/{target}")),
             },
         })
     }
@@ -1124,6 +1124,46 @@ impl Address {
             reference.fragment,
         ))
     }
+}
+
+/// A request target with each byte that the request line refuses written as `%XX`, as a browser
+/// or `curl` does: a space, a control byte, `"`, `<`, `>`, `\`, `^`, a backtick, `{`, `|`, `}`, and
+/// every byte of a character outside ASCII. What a URL may hold stays: the unreserved and the
+/// reserved characters of RFC 3986, and `%`, so an escape that is there stays one.
+fn encoded(target: &str) -> String {
+    let mut out = String::with_capacity(target.len());
+    for byte in target.bytes() {
+        match byte {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'.'
+            | b'_'
+            | b'~'
+            | b':'
+            | b'/'
+            | b'?'
+            | b'#'
+            | b'['
+            | b']'
+            | b'@'
+            | b'!'
+            | b'$'
+            | b'&'
+            | b'\''
+            | b'('
+            | b')'
+            | b'*'
+            | b'+'
+            | b','
+            | b';'
+            | b'='
+            | b'%' => out.push(char::from(byte)),
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
 }
 
 /// A URI reference in its five parts (RFC 3986 section 3), each as written.
@@ -2434,6 +2474,50 @@ pub(crate) mod tests {
         }
         assert!(Address::of("https://[::1]/l").is_ok());
         assert!(Address::of("https://[::1]:8443/l").is_ok());
+    }
+
+    /// A target holds no byte that the request line refuses: each is written as `%XX`, and an
+    /// escape that was there stays. Every byte alone builds a request target. Break: return the
+    /// target as it is, and the space below stays a space.
+    #[test]
+    fn a_target_is_written_so_that_the_request_line_takes_it() {
+        assert_eq!(Address::of("https://h/a b").unwrap().target, "/a%20b");
+        assert_eq!(
+            Address::of("https://h/a%20b?q=<1>").unwrap().target,
+            "/a%20b?q=%3C1%3E"
+        );
+        assert_eq!(Address::of("https://h/\u{e9}").unwrap().target, "/%C3%A9");
+        assert_eq!(Address::of("https://h?a b").unwrap().target, "/?a%20b");
+        for byte in 0u8..=255 {
+            let text = format!("https://h/x{}y", char::from(byte));
+            if let Ok(address) = Address::of(&text) {
+                let built = hyper::Request::builder().uri(&address.target).body(());
+                assert!(built.is_ok(), "{byte:#04x}: {:?}", address.target);
+            }
+        }
+    }
+
+    /// A redirect to `/a b` is fetched, with the space written as `%20` on the request line.
+    /// Break: drop the encoding, and the fetch ends with the kind `Defect`.
+    #[tokio::test]
+    async fn a_redirect_to_a_path_with_a_space_is_fetched() {
+        let origin = Origin::start(vec![
+            Canned::status(302).with("location", "/a b?c=d e"),
+            Canned::ok(b"ads.example.com\n"),
+        ])
+        .await;
+        let fetched = origin
+            .fetcher()
+            .fetch(&origin.asking("/l.txt"), &Way::direct())
+            .await
+            .expect("a body");
+        assert!(matches!(fetched, Fetched::Body { .. }));
+        let targets: Vec<String> = origin
+            .requests()
+            .into_iter()
+            .map(|seen| seen.target)
+            .collect();
+        assert_eq!(targets, ["/l.txt", "/a%20b?c=d%20e"]);
     }
 
     /// A bracket holds an IPv6 address alone. The fuzz target found `https://[[]/p`, whose host
