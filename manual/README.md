@@ -20,7 +20,7 @@ The pages of the server are in `server/`.
 | [Configuration](server/configuration.md)     | Every setting, its default and its range                        |
 | [The command line](server/cli.md)            | Every command and flag                                          |
 | [Accounts](server/accounts.md)               | Roles, the setup token, passwords, tokens and sessions          |
-| [Console and remote API](server/console.md)  | The API over TLS for a script on another host, and a proxy      |
+| [Console and remote API](server/console.md)  | Turn on the web console, the API for a script, and a proxy      |
 | [API Reference](server/api.md)               | Every route, with a call you can run                            |
 | [Blocking](server/blocking.md)               | Name a blocklist, allow a name, and read the counts             |
 | [Clients](server/clients.md)                 | Name a client, and which entry wins                             |

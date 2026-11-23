@@ -6,6 +6,31 @@ before. Only a binary built with the console holds the web console.
 [Build and test from source](building.md#build-with-the-web-console) says how to build one. Such a build holds the
 console of the same checkout, from the `console/` directory.
 
+## Turn on the web console
+
+The short path for a home network is a certificate that the server makes for itself. Name an address in `node.toml`.
+An address without a port takes port 5343:
+
+```toml
+console_listen = ["192.168.1.2:5343"]
+tls_self_signed = true
+```
+
+Then follow these steps:
+
+1. Use a binary built with the console. A binary built without it refuses this revision.
+2. Save the revision. The server starts to serve the address with no restart.
+3. Open `https://192.168.1.2:5343/` in a browser. It warns about the certificate, because the server signed it itself.
+4. Compare the SHA-256 fingerprint that the browser shows with the one that `tadoru health` gives over the socket. Then
+   accept the certificate. A fingerprint that changed with no new certificate is the sign of an attack.
+5. On a new server, [Setting Up the First Administrator](../console/setup.md) says how to use the setup token. Then log
+   in with the account.
+
+[Encrypted DNS](encrypted-dns.md#a-certificate-that-the-server-makes) says when the server makes a new certificate, and
+the browser warns again. To get a certificate that a browser trusts at once, name `tls_certificate_file` and
+`tls_private_key_file` in place of `tls_self_signed`, or use `acme_names`. [The web console](#the-web-console) below
+gives the rules of the door, the proxy and HTTP/3.
+
 ## Turn on `api_listen`
 
 Name each address in `node.toml`, with a certificate. An address without a port takes port 8453:
@@ -138,7 +163,9 @@ line with the client address and the name. No line carries a password, a token o
 ## The web console
 
 The web console is a set of web pages inside the binary. It runs in a browser, and it calls the API on the address that
-served it. Turn it on with `console_listen` in `node.toml`. An address without a port takes port 5343:
+served it. [Build and test from source](building.md#build-with-the-web-console) says how to build a binary with it.
+[Turn on the web console](#turn-on-the-web-console) shows the steps. A certificate from files or from ACME works as it
+does for `api_listen`:
 
 ```toml
 console_listen = ["192.168.1.2:5343"]
@@ -155,12 +182,6 @@ Every other path is a page or a file of the console. An address and port cannot 
 
 A binary built without the console refuses a revision that names an address in `console_listen`. It says that this
 build holds no console, so build it with the console or use `api_listen`.
-
-With no other source of a certificate, `tls_self_signed = true` makes the server create one of its own, as
-[Encrypted DNS](encrypted-dns.md#a-certificate-that-the-server-makes) explains. A browser then warns at the first visit
-and after each new certificate. Before you accept the warning, compare the SHA-256 fingerprint that the browser shows with
-the one that `tadoru health` gives over the socket. A fingerprint that changed with no renewal, no change of names and no
-first trusted clock is the sign of an attack.
 
 Give the console a host name that no other web service shares. A browser sends the session cookie to every HTTPS service
 on that host name, whatever the port. So a page of another service on the same name, such as a router page on port 443,
