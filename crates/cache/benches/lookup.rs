@@ -8,10 +8,18 @@
 //! (`cargo bench -p resolver --bench assemble`). Each case cycles through many names, so the number
 //! is not one entry kept hot in the processor cache.
 //!
+//! Two cases run eight threads over the one cache, each lookup a `Cache::record` and then a
+//! `Cache::get`, as the step of the resolver reads a name. `get/zipf-8-threads` reads a Zipf spread
+//! of the names, where a few take most of the reads, and `get/uniform-8-threads` reads each name as
+//! often as the next. The time is that of one lookup: the time of all of them over their count.
+//! The two show what the shard count costs and gains, so they run under `taskset -c 0-7`, where the
+//! cache counts eight cores, one for each thread.
+//!
 //! The numbers go in the benchmark record with the commit hash:
 //!
 //! ```bash
 //! cargo bench -p cache --bench lookup
+//! taskset -c 0-7 cargo bench -p cache --bench lookup -- threads
 //! ```
 
 // A benchmark panics where a program would answer, the same as a test.
@@ -19,7 +27,8 @@
 
 use std::hint::black_box;
 use std::net::Ipv4Addr;
-use std::time::Instant;
+use std::sync::Barrier;
+use std::time::{Duration, Instant};
 
 use cache::{Cache, StaleLimits, TtlLimits};
 use criterion::{Criterion, criterion_group, criterion_main};
@@ -67,6 +76,92 @@ fn check_set(hit: &cache::Hit, key: &CacheKey<'_>, n: usize) {
     assert_eq!(set.rdata(), [want], "the set holds the address of its name");
 }
 
+/// How many threads the cases of many threads run. The bench runs under `taskset -c 0-7`, so the
+/// cache counts as many cores as there are threads, and its shard count is the one a machine of
+/// eight cores gets.
+const THREADS: usize = 8;
+
+/// How many name indexes each sequence of the cases of many threads holds, before it wraps.
+const SEQUENCE: usize = 65_536;
+
+/// A sequence of name indexes, Zipf distributed with an exponent of 1 over `NAMES` names: the name
+/// of rank `r` is asked in proportion to `1 / r`. A few names take most of the reads, which is what
+/// a home network asks. A fixed xorshift seed makes it, so each run reads the same sequence.
+fn zipf() -> Vec<usize> {
+    let weights: Vec<f64> = (1..=NAMES).map(|rank| 1.0 / f64::from(rank)).collect();
+    let total: f64 = weights.iter().sum();
+    let mut cumulative = Vec::with_capacity(weights.len());
+    let mut sum = 0.0;
+    for weight in &weights {
+        sum += weight / total;
+        cumulative.push(sum);
+    }
+    let mut state: u64 = 0x2545_F491_4F6C_DD1D;
+    (0..SEQUENCE)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let point = (state >> 11) as f64 / (1u64 << 53) as f64;
+            cumulative
+                .partition_point(|&below| below < point)
+                .min(NAMES as usize - 1)
+        })
+        .collect()
+}
+
+/// A sequence that asks each name equally often, in order. The control: a spread of the shard
+/// count shows in both cases where it is the cost of more shards, and in the Zipf case alone where
+/// it is fewer hot names that share one lock.
+fn uniform() -> Vec<usize> {
+    (0..SEQUENCE).map(|n| n % NAMES as usize).collect()
+}
+
+/// The time that `THREADS` threads take for `iters` lookups together, from the moment before the
+/// gate that starts them to the end of the last one. Each lookup counts the name for admission and
+/// then reads it, as the step of the resolver does, so the counter of the sketch is in the time.
+/// Each thread starts at its own place in `order`.
+fn on_threads(cache: &Cache, keys: &[CacheKey<'static>], order: &[usize], iters: u64) -> Duration {
+    // Two gates: every thread is ready before the clock starts, and none reads before it.
+    let ready = Barrier::new(THREADS + 1);
+    let start = Barrier::new(THREADS + 1);
+    let now = Instant::now();
+    std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..THREADS)
+            .map(|thread| {
+                // The rest of the division goes to the first threads, so the shares add up.
+                let share =
+                    iters / THREADS as u64 + u64::from((thread as u64) < iters % THREADS as u64);
+                let (ready, start) = (&ready, &start);
+                scope.spawn(move || {
+                    let offset = thread * (SEQUENCE / THREADS);
+                    ready.wait();
+                    start.wait();
+                    for n in 0..share {
+                        let at = order[(offset + n as usize) % SEQUENCE];
+                        cache.record(&keys[at]);
+                        let hit = cache
+                            .get(&keys[at], RecordType::A, now)
+                            .expect("a warm name");
+                        check_set(&hit, &keys[at], at);
+                        black_box(hit);
+                    }
+                    Instant::now()
+                })
+            })
+            .collect();
+        ready.wait();
+        let began = Instant::now();
+        start.wait();
+        let ended = threads
+            .into_iter()
+            .map(|thread| thread.join().expect("a thread ends"))
+            .max()
+            .unwrap_or(began);
+        ended.saturating_duration_since(began)
+    })
+}
+
 fn lookups(c: &mut Criterion) {
     let now = Instant::now();
     let (cache, keys) = filled(now);
@@ -110,6 +205,15 @@ fn lookups(c: &mut Criterion) {
             assert!(missed.is_none(), "no name holds an AAAA");
             black_box(missed)
         })
+    });
+
+    let zipf = zipf();
+    group.bench_function("zipf-8-threads", |b| {
+        b.iter_custom(|iters| on_threads(&cache, &keys, &zipf, iters));
+    });
+    let uniform = uniform();
+    group.bench_function("uniform-8-threads", |b| {
+        b.iter_custom(|iters| on_threads(&cache, &keys, &uniform, iters));
     });
     group.finish();
 }

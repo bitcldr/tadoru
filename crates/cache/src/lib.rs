@@ -21,8 +21,11 @@ use std::collections::HashMap;
 /// for the reason on [`Cache`]'s field. The tests of this crate use one fixed seed instead, so a
 /// test about which name the sketch counts as what gets the same counters on every run: a random
 /// seed made one test fail about one run in seventy, through names that shared counters by chance.
+/// The test `the_shard_hash_is_seeded` holds the hasher of a server to a random seed.
 #[cfg(not(test))]
-type NameHasher = std::collections::hash_map::RandomState;
+type NameHasher = SeededHasher;
+/// The hasher of names in a server, seeded at random for each cache.
+type SeededHasher = std::collections::hash_map::RandomState;
 #[cfg(test)]
 type NameHasher = std::hash::BuildHasherDefault<std::collections::hash_map::DefaultHasher>;
 use std::hash::BuildHasher;
@@ -1210,6 +1213,36 @@ impl Cache {
     /// The shard count when the machine cannot say how many cores it has.
     const FALLBACK_SHARDS: usize = 8;
 
+    /// The shards for each core. A bench of eight threads over a Zipf spread of names, each lookup
+    /// counted for admission and then read, measured 1, 2, 4 and 8 on a shared machine with a load
+    /// of 6 to 17, and the measure was inconclusive. The median favored 4 shards for each core
+    /// (86 ns a lookup against 109 ns for 1), but the noise between rounds was larger than that gap.
+    /// So the count stays at 1 for each core, because that changes nothing. It is not shown to be as
+    /// fast as 4.
+    const SHARDS_PER_CORE: usize = 1;
+
+    /// The fewest bytes of answers that a shard gets where the count goes past one shard for each
+    /// core. A shard has a budget floor of its own and lets one name take a sixteenth of its
+    /// budget. So a small cache split many ways accounts for more than the operator set, and it
+    /// refuses a large answer that a shard of one core keeps. Below this, the count stays at one
+    /// shard for each core.
+    const SPREAD_SHARD_BYTES: usize = 1024 * 1024;
+
+    /// The shard count of a cache of `bytes` on a machine of `cores`, with `per_core` shards asked
+    /// for each core: one shard for each core at the least, as many as `per_core` asks where each
+    /// keeps [`Cache::SPREAD_SHARD_BYTES`] of answers, and a power of two, because the index is a
+    /// mask. A server asks [`Cache::SHARDS_PER_CORE`].
+    fn shard_count(cores: usize, per_core: usize, bytes: usize) -> usize {
+        let cores = cores.max(1);
+        let least = cores.next_power_of_two();
+        let wanted = cores.saturating_mul(per_core).next_power_of_two();
+        let room = Self::split(bytes).0 / Self::SPREAD_SHARD_BYTES;
+        // The largest power of two at or below the room, or none where a shard of that size does
+        // not fit once.
+        let room = room.checked_ilog2().map_or(0, |power| 1 << power);
+        wanted.min(room).max(least)
+    }
+
     /// What RFC 9520 section 3.2 allows a cached failure to live for.
     const MIN_FAILURE: Ttl = match Ttl::new(1) {
         Some(ttl) => ttl,
@@ -1247,11 +1280,19 @@ impl Cache {
     /// The shard count is not configuration. One lock over everything
     /// serializes every lookup on a machine with ten cores, and the right
     /// number of shards is a property of the machine rather than a preference,
-    /// so a wrong value is worse than no choice.
+    /// so a wrong value is worse than no choice. The count is set here, at the start, from the
+    /// cores, and from `bytes` where more than one shard for each core is asked
+    /// (`Cache::shard_count`). A reload keeps it, because a new count is a new cache, and a new
+    /// cache is an empty one.
     pub fn new(limits: TtlLimits, stale: StaleLimits, bytes: usize) -> Self {
         let cores = std::thread::available_parallelism()
             .map_or(Self::FALLBACK_SHARDS, std::num::NonZeroUsize::get);
-        Self::with_shards(cores.next_power_of_two(), limits, stale, bytes)
+        Self::with_shards(
+            Self::shard_count(cores, Self::SHARDS_PER_CORE, bytes),
+            limits,
+            stale,
+            bytes,
+        )
     }
 
     /// The same, with the shard count named.
@@ -2539,6 +2580,23 @@ mod tests {
 
     fn name(wire: &[u8]) -> Name<'static> {
         Name::parse(wire, 0).unwrap().0.into_owned()
+    }
+
+    /// A server picks the shard of a name with a hasher seeded at random for each cache, so nobody
+    /// can compute a list of names that all land in one shard and turn the cache back into one
+    /// lock. The tests of this crate build with a fixed seed, so this one reads the hasher of a
+    /// server itself: two of them hash at least one of eight names apart. Seeded, all eight agree
+    /// about once in 2^512 runs.
+    #[test]
+    fn the_shard_hash_is_seeded() {
+        let (one, two) = (SeededHasher::default(), SeededHasher::default());
+        let names: Vec<Name<'static>> = (0..8).map(|n| name(&host(n))).collect();
+        assert!(
+            names
+                .iter()
+                .any(|name| one.hash_one(name) != two.hash_one(name)),
+            "two caches of a server pick the same shards"
+        );
     }
 
     fn key(wire: &[u8]) -> CacheKey<'static> {
@@ -6773,6 +6831,64 @@ mod tests {
         assert_eq!(cache.len(), 64, "a name was lost between the shards");
         assert!(used.len() > 1, "64 names reached {} shard of 4", used.len());
         assert!(cache.accounted_bytes() > 0);
+    }
+
+    /// The count is one shard for each core at the least, rounded up to a power of two. More shards
+    /// for each core come only where each keeps a mebibyte of answers: the default bytes take 32
+    /// shards at the most, 4 MiB takes 2, and 32 KiB takes none past the count of the cores.
+    #[test]
+    fn the_shard_count_follows_the_cores_and_the_bytes() {
+        const MIB: usize = 1024 * 1024;
+        let count = |cores, per_core, bytes| Cache::shard_count(cores, per_core, bytes);
+        for bytes in [Cache::DEFAULT_BYTES, 4 * MIB, 32 * 1024] {
+            for (cores, shards) in [(0, 1), (1, 1), (3, 4), (16, 16), (64, 64)] {
+                assert_eq!(
+                    count(cores, 1, bytes),
+                    shards,
+                    "{cores} cores, {bytes} bytes"
+                );
+            }
+        }
+        let four = [
+            (Cache::DEFAULT_BYTES, [(1, 4), (3, 16), (16, 32), (64, 64)]),
+            (4 * MIB, [(1, 2), (3, 4), (16, 16), (64, 64)]),
+            (32 * 1024, [(1, 1), (3, 4), (16, 16), (64, 64)]),
+        ];
+        for (bytes, counts) in four {
+            for (cores, shards) in counts {
+                assert_eq!(
+                    count(cores, 4, bytes),
+                    shards,
+                    "{cores} cores, {bytes} bytes"
+                );
+            }
+        }
+    }
+
+    /// The shard count is set at the start, and a reload keeps it: a new count is a new cache, and a
+    /// new cache is an empty one. The reload gives each shard its share of the new bytes, or the
+    /// floor of a shard where the share is below it.
+    #[test]
+    fn a_reload_keeps_the_shard_count() {
+        const MIB: usize = 1024 * 1024;
+        let cache = Cache::new(TtlLimits::default(), StaleLimits::OFF, Cache::DEFAULT_BYTES);
+        let shards = cache.shards.len();
+        let budgets = |cache: &Cache| -> Vec<usize> {
+            cache
+                .shards
+                .iter()
+                .map(|shard| shard.read().unwrap().budget())
+                .collect()
+        };
+        let share = |bytes| (Cache::split(bytes).0 / shards).max(Cache::MIN_SHARD_BYTES);
+        assert_eq!(budgets(&cache), vec![share(Cache::DEFAULT_BYTES); shards]);
+        cache.reload(TtlLimits::default(), StaleLimits::OFF, 4 * MIB);
+        assert_eq!(
+            cache.shards.len(),
+            shards,
+            "the reload changed the shard count"
+        );
+        assert_eq!(budgets(&cache), vec![share(4 * MIB); shards]);
     }
 
     /// A count that is not a power of two would leave shards unreachable,
